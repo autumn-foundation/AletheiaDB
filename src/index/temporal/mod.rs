@@ -202,20 +202,38 @@ pub enum DeduplicationPolicy {
     Reject,
 }
 
+/// Index versions allowed for each logical write that the historical cap
+/// counts. One write adds the new version and up to two structural
+/// carry-forward versions (ADR-0061). The historical cap does not count
+/// structural versions, but this index does. The extra one is headroom.
+pub const INDEX_VERSIONS_PER_LOGICAL_VERSION: usize = 4;
+
 /// Configuration for temporal indexes.
 #[derive(Debug, Clone)]
 pub struct TemporalIndexConfig {
-    /// Maximum versions allowed per entity (default: 1,000,000).
+    /// Maximum versions allowed per entity, structural versions included.
     /// Prevents OOM attacks from malicious or buggy clients creating
     /// unbounded version histories.
+    ///
+    /// Default: [`INDEX_VERSIONS_PER_LOGICAL_VERSION`] times the default
+    /// historical cap, so the historical cap always applies first.
     pub max_versions_per_entity: usize,
+}
+
+impl TemporalIndexConfig {
+    /// A config whose cap fits `logical_cap` writes per entity (the
+    /// historical `max_versions_per_entity`), structural versions included.
+    #[must_use]
+    pub fn for_logical_cap(logical_cap: usize) -> Self {
+        Self {
+            max_versions_per_entity: logical_cap.saturating_mul(INDEX_VERSIONS_PER_LOGICAL_VERSION),
+        }
+    }
 }
 
 impl Default for TemporalIndexConfig {
     fn default() -> Self {
-        Self {
-            max_versions_per_entity: 1_000_000,
-        }
+        Self::for_logical_cap(crate::storage::historical::DEFAULT_MAX_VERSIONS_PER_ENTITY)
     }
 }
 
@@ -883,6 +901,12 @@ impl TemporalIndexes {
     /// Create a new empty temporal index with default configuration.
     pub fn new() -> Self {
         Self::with_config(TemporalIndexConfig::default())
+    }
+
+    /// The configuration of this index.
+    #[must_use]
+    pub fn config(&self) -> &TemporalIndexConfig {
+        &self.config
     }
 
     /// Create a new empty temporal index with custom configuration.

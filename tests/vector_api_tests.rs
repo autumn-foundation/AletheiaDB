@@ -1574,8 +1574,11 @@ fn test_temporal_config_default_temporal_only() {
         config.snapshot_strategy,
         SnapshotStrategy::TransactionInterval(10)
     );
-    assert_eq!(config.retention_policy, RetentionPolicy::KeepN(100));
-    assert_eq!(config.max_snapshots, 100);
+    assert_eq!(config.retention_policy, RetentionPolicy::KeepAll);
+    assert_eq!(
+        config.max_snapshots,
+        aletheiadb::index::vector::temporal::DEFAULT_MAX_SNAPSHOTS
+    );
     assert_eq!(config.full_snapshot_interval, 10);
 }
 

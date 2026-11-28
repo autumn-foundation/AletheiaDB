@@ -3509,3 +3509,31 @@ fn test_backup_never_captures_uncommitted_finalize_window_3425() {
          commit_timestamp: None inside the finalize window"
     );
 }
+
+/// The temporal index cap follows the configured historical cap, with room for
+/// the structural versions that the historical cap does not count. Without
+/// this, a historical cap above a third of the fixed index cap let the index
+/// fill first, during a commit (Issue #3888 follow-up).
+#[test]
+fn temporal_index_cap_follows_historical_cap() {
+    use crate::config::{AletheiaDBConfig, HistoricalConfigBuilder, WalConfigBuilder};
+    let temp_dir = tempfile::tempdir().expect("temp dir");
+    let config = AletheiaDBConfig::builder()
+        .wal(
+            WalConfigBuilder::new()
+                .wal_dir(temp_dir.path().join("wal"))
+                .build(),
+        )
+        .historical(
+            HistoricalConfigBuilder::new()
+                .max_versions_per_entity(5_000_000)
+                .expect("valid cap")
+                .build(),
+        )
+        .build();
+    let db = AletheiaDB::with_unified_config(config).expect("db");
+    assert_eq!(
+        db.temporal_indexes.config().max_versions_per_entity,
+        20_000_000
+    );
+}
