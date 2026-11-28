@@ -194,11 +194,19 @@ pub const DEFAULT_ACQUIRE_TIMEOUT_MS: u64 = 120_000;
 
 /// Ceiling of the exponential probe ladder.
 ///
-/// Caps the worst-case overshoot past `acquire_timeout_ms` at one sleep — the
-/// bound is a deadlock detector, so ~25ms of imprecision on a multi-second
-/// deadline is irrelevant, while the cap keeps a long wait from degenerating
-/// into arbitrarily coarse polling.
-const ACQUIRE_PROBE_MAX: Duration = Duration::from_millis(25);
+/// A waiter at the cap can sleep through a freed lock for up to one cap, so
+/// the cap sets the maximum extra wait. In a standalone model with 64 threads
+/// and no think time, a 25ms cap gave max waits of 77-200ms. A 2ms cap made
+/// the max 3-6x lower (Issue #3803). The cap also limits the overshoot past
+/// `acquire_timeout_ms` to one sleep. Each waiter at the cap wakes 500 times
+/// per second. This cost is low.
+const ACQUIRE_PROBE_MAX: Duration = Duration::from_millis(2);
+
+/// Return the next sleep of the probe ladder. The value is two times
+/// `current`. The value is not more than [`ACQUIRE_PROBE_MAX`].
+fn next_probe(current: Duration) -> Duration {
+    current.saturating_mul(2).min(ACQUIRE_PROBE_MAX)
+}
 
 /// Process-wide default for whether a detected re-entrant acquisition should
 /// panic instead of returning an error (`ALETHEIADB_WAL_REENTRANCY_PANIC=1`).
@@ -776,7 +784,7 @@ impl GroupCommitCoordinator {
     /// 2. **Uncontended fast path**: a single `try_lock`. No clock read, no
     ///    counter bump, no allocation — this is the commit path.
     /// 3. **Contended path**: a bounded probe ladder (yield once, then sleeps
-    ///    from 50µs doubling to a 25ms cap) until `acquire_timeout_ms` elapses.
+    ///    from 50µs doubling to a 2ms cap) until `acquire_timeout_ms` elapses.
     ///    `0` restores legacy unbounded `Mutex::lock`.
     ///
     /// # Errors
@@ -862,7 +870,7 @@ impl GroupCommitCoordinator {
             }
 
             std::thread::sleep(backoff);
-            backoff = (backoff * 2).min(ACQUIRE_PROBE_MAX);
+            backoff = next_probe(backoff);
         }
     }
 
@@ -2000,6 +2008,126 @@ mod tests {
         assert!(
             result.is_ok(),
             "a blocking acquisition that finally wins the mutex must succeed: {result:?}"
+        );
+    }
+
+    // ==================== Issue #3803: ladder fairness ====================
+
+    /// The probe ladder cap must be at most 2ms.
+    ///
+    /// A waiter at the cap can sleep through a freed lock for one full cap.
+    /// In a standalone model with 64 threads and no think time, a 25ms cap
+    /// gave max waits of 77-200ms (Issue #3803).
+    #[test]
+    fn test_probe_ladder_cap_is_at_most_2ms() {
+        assert!(
+            ACQUIRE_PROBE_MAX <= Duration::from_millis(2),
+            "ACQUIRE_PROBE_MAX is {ACQUIRE_PROBE_MAX:?}; the limit is 2ms (Issue #3803)"
+        );
+    }
+
+    /// The ladder starts at 50µs, doubles, and stops at the cap.
+    #[test]
+    fn test_probe_ladder_schedule() {
+        let mut schedule = vec![ACQUIRE_PROBE_INITIAL];
+        while let Some(&last) = schedule.last() {
+            if last == ACQUIRE_PROBE_MAX {
+                break;
+            }
+            schedule.push(next_probe(last));
+        }
+        let micros: Vec<u128> = schedule.iter().map(Duration::as_micros).collect();
+        assert_eq!(micros, [50, 100, 200, 400, 800, 1600, 2000]);
+        assert_eq!(next_probe(ACQUIRE_PROBE_MAX), ACQUIRE_PROBE_MAX);
+    }
+
+    proptest::proptest! {
+        /// The next sleep is not more than the cap. It is not less than the
+        /// smaller of `current` and the cap. A large input does not cause a
+        /// panic.
+        #[test]
+        fn prop_next_probe_is_monotone_and_capped(
+            secs in proptest::prelude::any::<u64>(),
+            nanos in 0u32..1_000_000_000,
+        ) {
+            let current = Duration::new(secs, nanos);
+            let next = next_probe(current);
+            proptest::prop_assert!(next <= ACQUIRE_PROBE_MAX);
+            proptest::prop_assert!(next >= current.min(ACQUIRE_PROBE_MAX));
+        }
+    }
+
+    /// A waiter at the ladder cap must get a freed lock in less than 6ms.
+    ///
+    /// Each trial holds the guard long enough for the waiter to reach the
+    /// cap, then releases it. The test measures the time from release to
+    /// acquisition. The nine hold times are 3ms apart, so the releases fall
+    /// across one full 25ms sleep. The median of the trials must be less
+    /// than 6ms. With a 25ms cap the median is approximately 12ms.
+    ///
+    /// Only Linux runs this test. Timer coalescing on macOS and Windows CI
+    /// runners can add many milliseconds to each wake. The two
+    /// deterministic tests above also pin the cap.
+    #[test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "timer coalescing makes the timing unreliable"
+    )]
+    fn test_waiter_at_ladder_cap_takes_freed_lock_quickly() {
+        const LIMIT: Duration = Duration::from_millis(6);
+        let coord = Arc::new(GroupCommitCoordinator::with_defaults());
+        let mut gaps = Vec::new();
+
+        for hold_ms in (60u64..87).step_by(3) {
+            // The holder sends the time at which it releases the guard. The
+            // time is read before the drop, so a delay can only make the gap
+            // larger.
+            let (release_tx, release_rx) = mpsc::channel::<()>();
+            let (held_tx, held_rx) = mpsc::channel::<()>();
+            let (released_tx, released_rx) = mpsc::channel::<Instant>();
+            let holder_coord = Arc::clone(&coord);
+            let holder = thread::spawn(move || {
+                let guard = holder_coord
+                    .lock_state(LockSite::StartFlush)
+                    .expect("holder acquires the guard");
+                let _ = held_tx.send(());
+                let _ = release_rx.recv_timeout(Duration::from_secs(60));
+                let released = Instant::now();
+                drop(guard);
+                let _ = released_tx.send(released);
+            });
+            held_rx.recv_timeout(WATCHDOG).expect("holder never held");
+
+            let waiter_coord = Arc::clone(&coord);
+            let acquired_rx =
+                spawn_probe(move || waiter_coord.register_transaction().map(|_| Instant::now()));
+
+            // Start the hold time when the waiter is on the contended path.
+            let deadline = Instant::now() + WATCHDOG;
+            while coord.waiters.load(Ordering::Relaxed) == 0 {
+                assert!(Instant::now() < deadline, "waiter never contended");
+                thread::sleep(Duration::from_micros(50));
+            }
+            thread::sleep(Duration::from_millis(hold_ms));
+            let _ = release_tx.send(());
+
+            let released = released_rx
+                .recv_timeout(WATCHDOG)
+                .expect("holder never released");
+            let acquired = acquired_rx
+                .recv_timeout(WATCHDOG)
+                .expect("waiter never acquired")
+                .expect("waiter acquisition failed");
+            holder.join().expect("holder panicked");
+            gaps.push(acquired.saturating_duration_since(released));
+        }
+
+        gaps.sort_unstable();
+        let median = gaps[gaps.len() / 2];
+        assert!(
+            median < LIMIT,
+            "median release-to-acquire gap {median:?} is not less than {LIMIT:?}; \
+             all gaps {gaps:?} (Issue #3803)"
         );
     }
 

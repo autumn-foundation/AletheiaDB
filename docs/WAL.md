@@ -1039,6 +1039,40 @@ non-zero `reentrancy_detections` is always a caller bug.
 > [Commit-path abort record](#commit-path-abort-record-issue-3799).
 > Observation sites wrote nothing and make no durability claim.
 
+#### Contended acquisition ladder (Issue #3803)
+
+A contended acquisition does not park on a futex. It yields once, then
+sleeps 50µs, 100µs, ... up to a **2ms cap**, and tries the lock after each
+sleep. A waiter at the cap can sleep through a freed lock for up to one cap,
+so the cap sets the maximum extra wait. The cap also limits the overshoot
+past `acquire_timeout_ms` to one sleep. The semantics of `acquire_timeout_ms`
+do not change.
+
+`benches/durability_modes.rs` (`group_commit_lock_acquisition`) has 64-thread
+variants. `register_transaction_contended` gives the time per call.
+`register_transaction_tail` prints p50/p99/p99.9/max. Results of two runs on
+a 4-core runner:
+
+| Measurement | 25ms cap (before) | 2ms cap |
+|-------------|-------------------|---------|
+| `contended/64` time per call | 23.4-23.8ns | 19.9ns |
+| `tail/64` p99 | 490-492µs | 521-529µs |
+| `tail/64` max | 3.6-7.4ms | 3.7-4.6ms |
+| `tail/8` max | 1.9-3.3ms | 1.6-2.1ms |
+
+A standalone model with 64 threads and no work outside the lock gave max
+waits of 77-200ms with the 25ms cap. In that model, throughput at the 25ms
+cap was 2-4x lower than at the 2ms cap, and the 2ms cap made the max 3-6x
+lower.
+
+The p99 changes by less than 8%. The first sleeps (50µs, 100µs, 200µs) set
+the p99. The cap does not. `std::sync::Mutex::lock` queues waiters but has no
+timeout. `parking_lot::Mutex::try_lock_for` has a timeout but no lock
+poisoning. This module returns `LockPoisoned` and uses `std::sync::Condvar`.
+Today the commit path serializes on `current_timestamp`, so few threads
+contend for this mutex. If Issue #3804 removes that serialization, measure
+the p99 again.
+
 For the full call-site audit behind this hardening — including why re-entrant
 acquisition was *impossible* in the audited source, and which two mechanisms
 the audit confirmed instead — see the module documentation on
