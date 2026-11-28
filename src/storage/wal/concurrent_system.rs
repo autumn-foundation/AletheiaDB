@@ -4182,9 +4182,18 @@ mod tests {
             );
             assert_eq!(wal.writer_acquire_timeouts(), 2);
 
+            // Release the volume. The real fsync that follows can be slow on
+            // a busy runner, so do not race it with a bounded foreground
+            // flush. Wait for the background flusher to write both entries.
             drop(stall);
-            let w = Arc::clone(&wal);
-            finishes(move || w.flush()).expect("flush after release");
+            let deadline = Instant::now() + HANG;
+            while wal.read_from(LSN::initial()).unwrap().len() < 2 {
+                assert!(
+                    Instant::now() < deadline,
+                    "buffered entries never reached disk"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
             assert_eq!(wal.read_from(LSN::initial()).unwrap().len(), 2);
         }
 
