@@ -113,6 +113,12 @@ impl WalStripe {
         self.id
     }
 
+    /// Get the number of slots in the stripe ring buffer.
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.ring_buffer.capacity()
+    }
+
     /// Append an entry to this stripe (async mode - no waiting).
     ///
     /// # Returns

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ⚠️ Breaking changes
 
+- `StorageError` is now `#[non_exhaustive]` and has a new variant,
+  `WalBackpressureTimeout(WalBackpressureTimeout)` (Issue #3800). An exhaustive
+  `match` on `StorageError` outside this crate needs a `_` arm. The
+  ring-buffer-full append timeout no longer returns `StorageError::WalError`:
+  code that matched its text must match the new variant. A batch that can
+  never fit now returns `StorageError::CapacityExceeded`. New public types:
+  `core::error::WalBackpressureTimeout` and `core::error::WalDrainer` (both
+  `#[non_exhaustive]`).
 - WAL config structs gained fields (Issue #3798), so exhaustive struct-literal
   construction that names every field no longer compiles — add
   `..Default::default()`, or use the builders. Affected:
@@ -72,6 +80,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A WAL backpressure timeout in `Synchronous` mode no longer blocks later WAL
+  appends (Issue #3800). The timed-out batch left its prefix in the ring, and
+  in that mode nothing drained it, so every later append also timed out.
+  `ConcurrentWalSystem` now drains and flushes the ring after the timeout. A
+  framed prefix has no `CommitTx`, so recovery discards it.
 - **SECURITY:** `cargo audit` is clean with no ignores (was 43 advisories plus
   4 ignores).
   - Bumped: rmcp 2.1 -> 3.12, embed_anything 0.6.7 -> 0.7.1,
@@ -110,6 +123,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **On-disk format:** new WAL op tag 14 (`AbortTx`), no WAL version bump. Do
   not downgrade after a WAL holds the record: an older binary reads a final
   record as a torn tail and replays the aborted band.
+- The temporal vector index survives a reopen (Issue #3888, ADR-0063).
+  - `enable_temporal_vector_index` builds the snapshots from historical
+    storage. Thus as-of vector search also covers data that was written
+    before the call. If no vector index exists, the call fills one from
+    current nodes. If the call fails, it removes the indexes that it created.
+  - With index persistence, the database writes the config to
+    `{data_dir}/indexes/temporal_vector_indexes.dat`. A reopen enables the
+    index again and rebuilds it. The database moves a bad file aside.
+  - A second call with a config equal to the active one now does nothing (it
+    was an error). A different config is still an error.
+  - Each temporal vector index now adds its own pre-anchor hook. Before, each
+    enable replaced the hooks of the other indexes.
+  - New API: `AletheiaDB::temporal_vector_snapshot_count` and
+    `AletheiaDB::create_temporal_vector_snapshot`.
+
+- Realistic default caps.
+  - `max_versions_per_entity` (historical) 1,000 -> 1,000,000. The old cap
+    made the 1,001st write to one entity fail with `CapacityExceeded`.
+  - The temporal index cap is now 4× the historical cap (it was a fixed
+    1,000,000). It counts structural versions, which the historical cap does
+    not, so the historical cap now always applies first, also when it is
+    configured above the default.
+  - `TemporalVectorConfig::max_snapshots` 100 -> 10,000
+    (`DEFAULT_MAX_SNAPSHOTS`), and the `RetentionPolicy` default
+    `KeepN(100)` -> `KeepAll`. About one snapshot in 10 is a full index copy;
+    set a lower value for large indexes that need short history.
 
 - Adjacency compaction could tear a concurrent read (Issue #3810). It retired
   the delta entries **before** publishing the CSR that absorbed them, so a
@@ -131,16 +170,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BEHAVIORAL:** WAL appends can now fail instead of blocking indefinitely
   (Issue #3798). When a stripe ring buffer stays full for
   `max_append_block_ms` (default 30s), the append returns a structured
-  `StorageError::WalError` naming the stripe, the wait, the bound, and the
-  likely cause ("the background flusher may be dead or wedged") rather than
-  parking the writer forever. Buffer **closed** still takes precedence over the
-  deadline and keeps its historical `"WAL buffer closed"` wording. Set
-  `max_append_block_ms: 0` to restore the unbounded legacy behavior. The
-  classification is conservative: the timeout is a `StorageError::WalError`,
-  which the MCP surface maps to `INTERNAL` / `retriable: false`, even though a
-  ring-buffer-full timeout is in fact retry-safe (a mid-batch failure leaves a
-  prefix with no `CommitTx` marker, which recovery discards). A dedicated
-  retriable variant is tracked as Issue #3800.
+  `StorageError::WalBackpressureTimeout` naming the stripe, the wait, the bound,
+  and the likely cause (for example "the background flusher may be dead or wedged") rather
+  than parking the writer forever. Buffer **closed** still takes precedence over
+  the deadline and keeps its historical `"WAL buffer closed"` `WalError`
+  wording. Set `max_append_block_ms: 0` to restore the unbounded legacy
+  behavior.
+- **BEHAVIORAL:** the WAL backpressure timeout is now retriable when it is
+  transient (Issue #3800). MCP and HTTP map it to `UNAVAILABLE` (503, with
+  `Retry-After`), `retriable: true`, with `details {stripe, waited_ms,
+  bound_ms, batch_len, entries_placed, ring_capacity, drainer,
+  flusher_healthy}`. With an unhealthy flusher it is `INTERNAL`, not
+  retriable. Before, every timeout was `INTERNAL` / `retriable: false`.
+  Group-commit acquisition timeouts stay `WalError` / `INTERNAL`. See
+  `docs/WAL.md` for retry guidance.
+- **BEHAVIORAL:** a WAL batch that can never fit fails at once (Issue #3800).
+  When nothing drains the ring during the append (`Synchronous` mode, or the
+  group-commit commit path), a batch larger than one stripe ring returns
+  `StorageError::CapacityExceeded` (`FAILED_PRECONDITION`) before it takes an
+  LSN. Before, it waited the full bound under the commit clock, then failed.
 - **BEHAVIORAL:** the **synchronous and handle-based** append paths
   (`append_with_handle`, `append_batch_with_handles`) are bounded by the same
   `max_append_block_ms` (Issue #3798) — they were the remaining unbounded

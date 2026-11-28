@@ -1164,11 +1164,20 @@ fn test_dos_protection_batch_insert_respects_limit() {
 
 #[test]
 fn test_dos_protection_default_limit_reasonable() {
-    // Verify the default limit is 1,000,000 (reasonable for production)
+    // The index cap leaves room for the structural versions that the
+    // historical cap does not count (Issue #3888 follow-up).
     let config = TemporalIndexConfig::default();
     assert_eq!(
-        config.max_versions_per_entity, 1_000_000,
-        "Default limit should be 1 million"
+        config.max_versions_per_entity,
+        crate::storage::historical::DEFAULT_MAX_VERSIONS_PER_ENTITY * 4,
+    );
+    assert_eq!(
+        TemporalIndexConfig::for_logical_cap(10).max_versions_per_entity,
+        40
+    );
+    assert_eq!(
+        TemporalIndexConfig::for_logical_cap(usize::MAX).max_versions_per_entity,
+        usize::MAX
     );
 
     // Verify we can create indexes with default config

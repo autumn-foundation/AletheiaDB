@@ -77,7 +77,7 @@ use super::ring_buffer::{
 use super::stripe::{StripeMetrics, WalStripe};
 use super::{LSN, WalOperation};
 
-use crate::core::error::{Error, Result, StorageError};
+use crate::core::error::{Error, Result, StorageError, WalBackpressureTimeout, WalDrainer};
 
 /// Default number of stripes (should be power of 2).
 pub const DEFAULT_NUM_STRIPES: usize = 16;
@@ -214,11 +214,16 @@ pub struct ConcurrentWal {
     /// Who drains this WAL's stripes for the handle-less (async) append paths
     /// (Issue #3798 review round 2).
     ///
+    /// This follows the durability mode, not the append family: the
+    /// write-transaction path uses the async `append_batch` in every mode, and
+    /// `Synchronous` mode runs no flush thread. The handle-returning paths are
+    /// always [`WalDrainer::CallingThread`].
+    ///
     /// Set from the configured `DurabilityMode` by `ConcurrentWalSystem::new`,
     /// which is the only place that knows it. It defaults to
-    /// [`AppendDrainer::BackgroundFlusher`] so a directly constructed
+    /// [`WalDrainer::BackgroundFlusher`] so a directly constructed
     /// `ConcurrentWal` is unchanged.
-    async_drainer: AppendDrainer,
+    async_drainer: WalDrainer,
     /// Test-only: how many stall windows the deadline of the most recent
     /// `append_batch` call opened, so the "one window per uninterrupted
     /// stall" property is assertable without a flaky wall-clock ceiling.
@@ -229,30 +234,6 @@ pub struct ConcurrentWal {
     /// stderr (Issue #3798 review round 3).
     #[cfg(test)]
     slow_batch_diagnostics: AtomicU64,
-}
-
-/// Who was supposed to drain the stripe a blocked writer is waiting on
-/// (Issue #3798).
-///
-/// The remediations are genuinely different, so they must not share one
-/// message: an append drained by a background flush thread points at
-/// `is_healthy()`, while one drained by its own caller has no flusher to blame
-/// at all.
-///
-/// This is NOT a property of the append family (Issue #3798 review round 2):
-/// the real write-transaction path uses the *async* `append_batch` in **every**
-/// durability mode, and `DurabilityMode::Synchronous` runs no flush thread, so
-/// an async append there is also caller-drained. Hard-coding the flusher on the
-/// async paths sent Synchronous-mode operators to `is_healthy()`, which that
-/// mode reports as `true` by construction. The handle-returning paths are
-/// always caller-drained; the handle-less ones follow
-/// [`ConcurrentWal::async_drainer`].
-#[derive(Clone, Copy)]
-pub(crate) enum AppendDrainer {
-    /// The background flush thread (async / group-commit paths).
-    BackgroundFlusher,
-    /// The calling thread itself (synchronous and handle-returning paths).
-    CallingThread,
 }
 
 /// Guard for tracking active batch operations.
@@ -291,7 +272,7 @@ impl ConcurrentWal {
             total_appends: AtomicU64::new(0),
             shutdown_requested: AtomicBool::new(false),
             active_batches: AtomicUsize::new(0),
-            async_drainer: AppendDrainer::BackgroundFlusher,
+            async_drainer: WalDrainer::BackgroundFlusher,
             #[cfg(test)]
             last_batch_deadline_arms: AtomicU64::new(0),
             #[cfg(test)]
@@ -306,8 +287,13 @@ impl ConcurrentWal {
     /// place that knows the `DurabilityMode`. Deliberately not a public config
     /// field: it is derived state, and a caller who could set it out of step
     /// with the mode would only make the diagnostic lie differently.
-    pub(crate) fn set_async_drainer(&mut self, drainer: AppendDrainer) {
+    pub(crate) fn set_async_drainer(&mut self, drainer: WalDrainer) {
         self.async_drainer = drainer;
+    }
+
+    /// Who drains the stripes for the handle-less append paths.
+    pub(crate) fn async_drainer(&self) -> WalDrainer {
+        self.async_drainer
     }
 
     /// Test-only: stall windows opened by the most recent `append_batch`.
@@ -466,50 +452,60 @@ impl ConcurrentWal {
         AppendDeadline::from_millis(self.config.max_append_block_ms)
     }
 
+    /// Refuse a batch that can never fit its stripe ring (Issue #3800).
+    ///
+    /// A drainer that cannot drain during the append frees no slot until the
+    /// call returns. A batch larger than the ring then waits the full bound
+    /// and fails anyway. Fail at once instead: no wait, no prefix, no LSN.
+    fn check_batch_fits(&self, batch_len: usize, drainer: WalDrainer) -> Result<()> {
+        let capacity = self.get_stripe().capacity();
+        if drainer.drains_during_append() || batch_len <= capacity {
+            return Ok(());
+        }
+        Err(Error::Storage(StorageError::CapacityExceeded {
+            resource: format!(
+                "WAL batch entries per stripe ring buffer (drainer {}: nothing drains the ring \
+                 during this append, so the batch can never fit; split the batch or raise \
+                 stripe_capacity)",
+                drainer.as_str()
+            ),
+            current: batch_len,
+            limit: capacity,
+        }))
+    }
+
     /// Turn a refused blocking append into a caller-facing error (Issue #3798).
     ///
-    /// `Closed` keeps the historical wording verbatim so existing callers and
-    /// tests are unaffected. `TimedOut` is the new, diagnosable case: it names
-    /// what filled up, how long the writer waited, which stripe, and where to
-    /// look next -- which depends on who was meant to drain (`drainer`).
-    ///
-    /// Retriability: the bounded-append timeout is reported as
-    /// `StorageError::WalError`, which the MCP classifier maps to
-    /// `INTERNAL`/`retriable: false`. A ring-buffer-full timeout is in fact
-    /// retry-SAFE (a mid-batch failure leaves a prefix with no CommitTx marker,
-    /// which recovery discards), but `WalError` is a blanket arm shared with
-    /// genuinely durability-unknown failures, so the conservative mapping is
-    /// deliberate. A dedicated retriable variant is tracked as Issue #3800.
+    /// `Closed` keeps the historical `WalError` text. `TimedOut` becomes the
+    /// typed [`StorageError::WalBackpressureTimeout`] (Issue #3800), so the
+    /// MCP and HTTP surfaces can classify it as retriable when it is
+    /// transient. `entries_placed` is the prefix of this call already in the
+    /// ring.
     fn map_append_blocked(
         &self,
         blocked: AppendBlocked,
-        stripe_id: usize,
-        drainer: AppendDrainer,
+        stripe: &WalStripe,
+        drainer: WalDrainer,
+        batch_len: usize,
+        entries_placed: usize,
     ) -> Error {
         match blocked.kind {
             AppendBlockedKind::Closed => Error::Storage(StorageError::WalError {
                 reason: "WAL buffer closed".to_string(),
             }),
-            AppendBlockedKind::TimedOut { waited } => {
-                let culprit = match drainer {
-                    AppendDrainer::BackgroundFlusher => {
-                        "the background flusher may be dead or wedged (check \
-                         ConcurrentWalSystem::is_healthy)"
-                    }
-                    AppendDrainer::CallingThread => {
-                        "no consumer is draining the buffer (Synchronous mode drains on the \
-                         calling thread, only after the append returns, so a batch larger than \
-                         the total ring capacity can never fit)"
-                    }
-                };
-                Error::Storage(StorageError::WalError {
-                    reason: format!(
-                        "WAL append gave up after waiting {:?}: stripe {} ring buffer full and \
-                         nothing drained it within the {} ms bound; {}",
-                        waited, stripe_id, self.config.max_append_block_ms, culprit
-                    ),
-                })
-            }
+            AppendBlockedKind::TimedOut { waited } => Error::Storage(
+                StorageError::WalBackpressureTimeout(WalBackpressureTimeout {
+                    stripe: stripe.id(),
+                    waited_ms: u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+                    bound_ms: self.config.max_append_block_ms,
+                    batch_len,
+                    entries_placed,
+                    ring_capacity: stripe.capacity(),
+                    drainer,
+                    // `ConcurrentWalSystem` sets this from `is_healthy()`.
+                    flusher_healthy: true,
+                }),
+            ),
         }
     }
 
@@ -538,7 +534,7 @@ impl ConcurrentWal {
                 self.total_appends.fetch_add(1, Ordering::Relaxed);
                 Ok(lsn)
             }
-            Err(blocked) => Err(self.map_append_blocked(blocked, stripe.id(), self.async_drainer)),
+            Err(blocked) => Err(self.map_append_blocked(blocked, stripe, self.async_drainer, 1, 0)),
         }
     }
 
@@ -602,7 +598,7 @@ impl ConcurrentWal {
                 Ok((lsn, handle))
             }
             Err(blocked) => {
-                Err(self.map_append_blocked(blocked, stripe.id(), AppendDrainer::CallingThread))
+                Err(self.map_append_blocked(blocked, stripe, WalDrainer::CallingThread, 1, 0))
             }
         }
     }
@@ -635,9 +631,10 @@ impl ConcurrentWal {
     /// Serializing all entries before appending any guarantees zero WAL residue
     /// on a **serialization** failure (e.g. an oversized entry rejected by the
     /// `MAX_WAL_ENTRY_SIZE` guard): no prefix is written, flushed, or replayed.
-    /// A phase-2 append failure (reachable only if the stripe is closed
-    /// mid-batch during teardown) is out of scope and covered by transaction
-    /// framing (#3413).
+    /// A phase-2 append failure (the stripe closes mid-batch, or the #3798
+    /// bound elapses) can leave a prefix. The bound returns
+    /// [`StorageError::WalBackpressureTimeout`] with `entries_placed` set. A
+    /// framed prefix has no `CommitTx`, so recovery discards it (#3413).
     ///
     /// # Example
     ///
@@ -652,6 +649,19 @@ impl ConcurrentWal {
     /// assert_eq!(lsns.len(), 3);
     /// ```
     pub fn append_batch(&self, operations: Vec<WalOperation>) -> Result<Vec<LSN>> {
+        self.append_batch_drained_by(operations, self.async_drainer)
+    }
+
+    /// [`append_batch`](Self::append_batch) with an explicit drainer
+    /// (Issue #3800).
+    ///
+    /// The group-commit commit path holds the membership lock across its
+    /// append, so it passes [`WalDrainer::BlockedFlusher`].
+    pub(crate) fn append_batch_drained_by(
+        &self,
+        operations: Vec<WalOperation>,
+        drainer: WalDrainer,
+    ) -> Result<Vec<LSN>> {
         self.check_not_shutting_down()?;
         let _guard = ActiveBatchGuard::new(&self.active_batches);
 
@@ -659,6 +669,9 @@ impl ConcurrentWal {
         if operations.is_empty() {
             return Ok(Vec::new());
         }
+
+        // Before LSN allocation: a refused batch leaves no LSN hole.
+        self.check_batch_fits(operations.len(), drainer)?;
 
         let count = operations.len() as u64;
 
@@ -743,7 +756,13 @@ impl ConcurrentWal {
                 Err(blocked) => {
                     #[cfg(test)]
                     self.record_batch_deadline_arms(&deadline);
-                    return Err(self.map_append_blocked(blocked, stripe.id(), self.async_drainer));
+                    return Err(self.map_append_blocked(
+                        blocked,
+                        stripe,
+                        drainer,
+                        total_entries,
+                        placed,
+                    ));
                 }
             }
         }
@@ -767,9 +786,9 @@ impl ConcurrentWal {
     /// # Failure atomicity
     ///
     /// Serializing all entries before appending any guarantees zero WAL residue
-    /// on a **serialization** failure. A phase-2 append failure (reachable only
-    /// if the stripe is closed mid-batch during teardown) is out of scope and
-    /// covered by transaction framing (#3413).
+    /// on a **serialization** failure. A phase-2 append failure (the stripe
+    /// closes mid-batch, or the #3798 bound elapses) can leave a prefix; see
+    /// [`append_batch`](Self::append_batch).
     pub fn append_batch_with_handles(
         &self,
         operations: Vec<WalOperation>,
@@ -781,6 +800,9 @@ impl ConcurrentWal {
         if operations.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
+
+        // Before LSN allocation: a refused batch leaves no LSN hole.
+        self.check_batch_fits(operations.len(), WalDrainer::CallingThread)?;
 
         let count = operations.len() as u64;
 
@@ -817,6 +839,7 @@ impl ConcurrentWal {
         // case -- the entries that fit make progress, and the one that cannot
         // then stalls for the full bound against a buffer nothing will drain.
         let mut deadline = self.append_deadline();
+        let total_entries = serialized.len();
         let mut lsns = Vec::with_capacity(serialized.len());
         let mut handles = Vec::with_capacity(serialized.len());
         for (lsn, data) in serialized {
@@ -832,8 +855,10 @@ impl ConcurrentWal {
                 Err(blocked) => {
                     return Err(self.map_append_blocked(
                         blocked,
-                        stripe.id(),
-                        AppendDrainer::CallingThread,
+                        stripe,
+                        WalDrainer::CallingThread,
+                        total_entries,
+                        handles.len(),
                     ));
                 }
             }
@@ -1464,6 +1489,132 @@ mod tests {
         );
     }
 
+    /// Issue #3800: every bounded append path returns the typed timeout, with
+    /// the stripe, the wait, the batch size, the placed prefix, and the
+    /// drainer.
+    #[test]
+    fn bounded_append_paths_report_typed_backpressure_timeout() {
+        use crate::core::error::{WalBackpressureTimeout, WalDrainer};
+
+        const BOUND_MS: u64 = 50;
+
+        fn timeout_of(e: Error) -> WalBackpressureTimeout {
+            match e {
+                Error::Storage(StorageError::WalBackpressureTimeout(t)) => t,
+                other => panic!("expected WalBackpressureTimeout, got: {other:?}"),
+            }
+        }
+        fn check(t: &WalBackpressureTimeout, drainer: WalDrainer, len: usize, placed: usize) {
+            assert_eq!(t.drainer, drainer, "{t:?}");
+            assert_eq!(t.batch_len, len, "{t:?}");
+            assert_eq!(t.entries_placed, placed, "{t:?}");
+            assert_eq!(t.ring_capacity, 2, "{t:?}");
+            assert_eq!(t.stripe, 0, "{t:?}");
+            assert_eq!(t.bound_ms, BOUND_MS, "{t:?}");
+            assert!(t.waited_ms >= BOUND_MS, "{t:?}");
+            assert!(t.flusher_healthy && t.is_transient(), "{t:?}");
+        }
+        let ops = |n: usize| -> Vec<WalOperation> { (0..n).map(|_| test_operation()).collect() };
+
+        // Single-entry paths against a full ring: nothing placed.
+        let dir = tempdir().unwrap();
+        let wal = wedged_wal(dir.path(), 2, BOUND_MS);
+        wal.append_batch(ops(2)).unwrap();
+        let t = timeout_of(wal.append_async(test_operation()).unwrap_err());
+        check(&t, WalDrainer::BackgroundFlusher, 1, 0);
+        let t = timeout_of(wal.append_with_handle(test_operation()).unwrap_err());
+        check(&t, WalDrainer::CallingThread, 1, 0);
+
+        // Batch paths: one slot is taken, so a 2-entry batch places 1.
+        let dir = tempdir().unwrap();
+        let wal = wedged_wal(dir.path(), 2, BOUND_MS);
+        wal.append_async(test_operation()).unwrap();
+        let t = timeout_of(wal.append_batch(ops(2)).unwrap_err());
+        check(&t, WalDrainer::BackgroundFlusher, 2, 1);
+
+        for drainer in [WalDrainer::BlockedFlusher, WalDrainer::CallingThread] {
+            let dir = tempdir().unwrap();
+            let wal = wedged_wal(dir.path(), 2, BOUND_MS);
+            wal.append_async(test_operation()).unwrap();
+            let result = match drainer {
+                WalDrainer::CallingThread => wal.append_batch_with_handles(ops(2)).map(|_| ()),
+                _ => wal.append_batch_drained_by(ops(2), drainer).map(|_| ()),
+            };
+            check(&timeout_of(result.unwrap_err()), drainer, 2, 1);
+        }
+
+        // A free background flusher can drain during the append, so a batch
+        // larger than the ring waits for it.
+        let dir = tempdir().unwrap();
+        let wal = wedged_wal(dir.path(), 2, BOUND_MS);
+        let t = timeout_of(wal.append_batch(ops(3)).unwrap_err());
+        check(&t, WalDrainer::BackgroundFlusher, 3, 2);
+    }
+
+    /// Issue #3800: a batch larger than the ring, with a drainer that cannot
+    /// drain during the append, fails at once. It waits for nothing, places
+    /// nothing, and takes no LSN.
+    #[test]
+    fn unfittable_batch_fails_fast_without_residue() {
+        use crate::core::error::WalDrainer;
+        use std::time::{Duration, Instant};
+
+        // A 60 s bound: a wait for it would hit the watchdog.
+        let dir = tempdir().unwrap();
+        let wal = wedged_wal(dir.path(), 2, 60_000);
+        let ops = || -> Vec<WalOperation> { (0..3).map(|_| test_operation()).collect() };
+
+        let started = Instant::now();
+        let results = [
+            wal.append_batch_drained_by(ops(), WalDrainer::BlockedFlusher)
+                .map(|_| ()),
+            wal.append_batch_drained_by(ops(), WalDrainer::CallingThread)
+                .map(|_| ()),
+            wal.append_batch_with_handles(ops()).map(|_| ()),
+        ];
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "no wait for the bound"
+        );
+        for result in results {
+            match result {
+                Err(Error::Storage(StorageError::CapacityExceeded {
+                    resource,
+                    current,
+                    limit,
+                })) => {
+                    assert_eq!((current, limit), (3, 2));
+                    assert!(resource.contains("can never fit"), "{resource}");
+                }
+                other => panic!("expected CapacityExceeded, got: {other:?}"),
+            }
+        }
+        assert_eq!(
+            wal.current_lsn(),
+            LSN::initial(),
+            "a refused batch takes no LSN"
+        );
+        assert_eq!(wal.drain_all().len(), 0, "a refused batch places nothing");
+    }
+
+    /// A closed buffer is not backpressure: it keeps the historical
+    /// `WalError` text (Issue #3800 leaves it unchanged).
+    #[test]
+    fn closed_buffer_stays_wal_error() {
+        let dir = tempdir().unwrap();
+        let wal = wedged_wal(dir.path(), 2, 50);
+        for _ in 0..2 {
+            wal.append_async(test_operation()).unwrap();
+        }
+        wal.stripe(0).unwrap().close();
+        match wal.append_async(test_operation()).unwrap_err() {
+            Error::Storage(StorageError::WalError { reason }) => {
+                assert_eq!(reason, "WAL buffer closed");
+            }
+            other => panic!("expected WalError, got: {other:?}"),
+        }
+    }
+
     /// A batch larger than the whole ring can hold must fail diagnosably
     /// instead of self-deadlocking: in Synchronous mode the calling thread is
     /// the only drainer, and it does not drain until after the batch returns.
@@ -1493,8 +1644,8 @@ mod tests {
         let message =
             outcome.expect("a 6-op batch cannot fit in a 2-slot ring buffer, yet it succeeded");
         assert!(
-            message.contains("ring buffer full"),
-            "the error must name what filled up, got: {message}"
+            message.contains("can never fit") && message.contains("stripe_capacity"),
+            "the error must say the batch can never fit and how to fix it, got: {message}"
         );
     }
 
@@ -1722,14 +1873,15 @@ mod tests {
         let worker = Arc::clone(&system);
         // Detached behind a watchdog: the property is "does this ever answer?".
         thread::spawn(move || {
-            let ops: Vec<WalOperation> = (0..6).map(|_| test_operation()).collect();
-            let _ = tx.send(
-                worker
-                    .append_batch_async(ops)
-                    .err()
-                    .map(|e| e.to_string())
-                    .unwrap_or_default(),
-            );
+            // The first batch fills the 2-slot ring. Synchronous mode drains
+            // only in `commit()`, so the second batch finds the ring full.
+            let ops = || -> Vec<WalOperation> { (0..2).map(|_| test_operation()).collect() };
+            let first = worker.append_batch_async(ops());
+            let second = worker.append_batch_async(ops());
+            let _ = tx.send(match (first, second) {
+                (Ok(_), Err(e)) => e.to_string(),
+                _ => String::new(),
+            });
         });
 
         let message = rx
@@ -1737,7 +1889,7 @@ mod tests {
             .expect("append_batch_async never returned on a full, undrained ring");
         assert!(
             !message.is_empty(),
-            "a 6-op batch cannot fit a 2-slot ring that nothing drains, yet it succeeded"
+            "the second batch found a full ring that nothing drains, yet it succeeded"
         );
         assert!(
             message.contains("no consumer is draining the buffer"),
