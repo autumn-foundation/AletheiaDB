@@ -110,6 +110,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **On-disk format:** new WAL op tag 14 (`AbortTx`), no WAL version bump. Do
   not downgrade after a WAL holds the record: an older binary reads a final
   record as a torn tail and replays the aborted band.
+- The temporal vector index survives a reopen (Issue #3888, ADR-0063).
+  - `enable_temporal_vector_index` builds the snapshots from historical
+    storage. Thus as-of vector search also covers data that was written
+    before the call. If no vector index exists, the call fills one from
+    current nodes. If the call fails, it removes the indexes that it created.
+  - With index persistence, the database writes the config to
+    `{data_dir}/indexes/temporal_vector_indexes.dat`. A reopen enables the
+    index again and rebuilds it. The database moves a bad file aside.
+  - A second call with a config equal to the active one now does nothing (it
+    was an error). A different config is still an error.
+  - Each temporal vector index now adds its own pre-anchor hook. Before, each
+    enable replaced the hooks of the other indexes.
+  - New API: `AletheiaDB::temporal_vector_snapshot_count` and
+    `AletheiaDB::create_temporal_vector_snapshot`.
+
+- Realistic default caps.
+  - `max_versions_per_entity` (historical) 1,000 -> 1,000,000. The old cap
+    made the 1,001st write to one entity fail with `CapacityExceeded`.
+  - The temporal index cap is now 4× the historical cap (it was a fixed
+    1,000,000). It counts structural versions, which the historical cap does
+    not, so the historical cap now always applies first, also when it is
+    configured above the default.
+  - `TemporalVectorConfig::max_snapshots` 100 -> 10,000
+    (`DEFAULT_MAX_SNAPSHOTS`), and the `RetentionPolicy` default
+    `KeepN(100)` -> `KeepAll`. About one snapshot in 10 is a full index copy;
+    set a lower value for large indexes that need short history.
 
 - Adjacency compaction could tear a concurrent read (Issue #3810). It retired
   the delta entries **before** publishing the CSR that absorbed them, so a

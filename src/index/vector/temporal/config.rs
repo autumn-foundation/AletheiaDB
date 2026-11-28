@@ -41,10 +41,12 @@ pub const MAX_ACCUMULATED_CHANGES: usize = 100_000;
 
 /// Retention policy for snapshot cleanup.
 ///
-/// Determines which snapshots to keep and which to prune.
-#[derive(Debug, Clone, PartialEq)]
+/// Determines which snapshots to keep and which to prune. The default is
+/// [`KeepAll`](Self::KeepAll); `max_snapshots` still applies.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum RetentionPolicy {
     /// Keep all snapshots (no automatic pruning).
+    #[default]
     KeepAll,
 
     /// Keep only the most recent N snapshots.
@@ -54,11 +56,13 @@ pub enum RetentionPolicy {
     KeepDuration(Duration),
 }
 
-impl Default for RetentionPolicy {
-    fn default() -> Self {
-        RetentionPolicy::KeepN(100)
-    }
-}
+/// Default for [`TemporalVectorConfig::max_snapshots`].
+///
+/// This sets how far back an as-of vector search can go. About one snapshot
+/// in `full_snapshot_interval` (default 10) is a full copy of the index, so
+/// memory can grow to about `max_snapshots / 10` copies. Lower it for large
+/// indexes that do not need long history.
+pub const DEFAULT_MAX_SNAPSHOTS: usize = 10_000;
 
 /// Configuration for temporal vector index with snapshot management.
 ///
@@ -69,13 +73,19 @@ pub struct TemporalVectorConfig {
     /// Snapshot creation strategy
     pub snapshot_strategy: SnapshotStrategy,
 
-    /// Snapshot retention policy (default: KeepN(100))
+    /// Snapshot retention policy (default: KeepAll)
     pub retention_policy: RetentionPolicy,
 
-    /// Maximum number of snapshots to retain (default: 100)
+    /// Maximum number of snapshots to retain (default: [`DEFAULT_MAX_SNAPSHOTS`])
     ///
     /// When this limit is exceeded, the oldest snapshots are removed.
     /// This prevents unbounded storage growth.
+    ///
+    /// This limit also sets how far back an as-of search can go. A search
+    /// before the oldest snapshot gives no hits. For long history, set a
+    /// larger value. The rebuild from history (Issue #3888) also makes
+    /// snapshots for only the newest `max_snapshots` commits that change a
+    /// vector.
     pub max_snapshots: usize,
 
     /// Interval for creating full snapshots (default: 10)
@@ -112,14 +122,14 @@ impl TemporalVectorConfig {
     ///
     /// Defaults:
     /// - Strategy: TransactionInterval(10) - mirrors anchor+delta pattern
-    /// - Retention: KeepN(100)
-    /// - Max snapshots: 100
+    /// - Retention: KeepAll
+    /// - Max snapshots: [`DEFAULT_MAX_SNAPSHOTS`]
     /// - Full snapshot interval: 10
     pub fn default_with_hnsw(hnsw_config: HnswConfig) -> Self {
         TemporalVectorConfig {
             snapshot_strategy: SnapshotStrategy::TransactionInterval(10),
-            retention_policy: RetentionPolicy::KeepN(100),
-            max_snapshots: 100,
+            retention_policy: RetentionPolicy::KeepAll,
+            max_snapshots: DEFAULT_MAX_SNAPSHOTS,
             full_snapshot_interval: 10,
             hnsw_config: Some(hnsw_config),
         }
@@ -132,15 +142,15 @@ impl TemporalVectorConfig {
     ///
     /// Defaults:
     /// - Strategy: TransactionInterval(10) - mirrors anchor+delta pattern
-    /// - Retention: KeepN(100)
-    /// - Max snapshots: 100
+    /// - Retention: KeepAll
+    /// - Max snapshots: [`DEFAULT_MAX_SNAPSHOTS`]
     /// - Full snapshot interval: 10
     /// - hnsw_config: None (use existing)
     pub fn default_temporal_only() -> Self {
         TemporalVectorConfig {
             snapshot_strategy: SnapshotStrategy::TransactionInterval(10),
-            retention_policy: RetentionPolicy::KeepN(100),
-            max_snapshots: 100,
+            retention_policy: RetentionPolicy::KeepAll,
+            max_snapshots: DEFAULT_MAX_SNAPSHOTS,
             full_snapshot_interval: 10,
             hnsw_config: None,
         }
@@ -150,8 +160,8 @@ impl TemporalVectorConfig {
     pub fn with_time_interval(hnsw_config: HnswConfig, interval_secs: u64) -> Self {
         TemporalVectorConfig {
             snapshot_strategy: SnapshotStrategy::TimeInterval(interval_secs),
-            retention_policy: RetentionPolicy::KeepN(100),
-            max_snapshots: 100,
+            retention_policy: RetentionPolicy::KeepAll,
+            max_snapshots: DEFAULT_MAX_SNAPSHOTS,
             full_snapshot_interval: 10,
             hnsw_config: Some(hnsw_config),
         }
@@ -161,8 +171,8 @@ impl TemporalVectorConfig {
     pub fn with_change_threshold(hnsw_config: HnswConfig, threshold: f64) -> Self {
         TemporalVectorConfig {
             snapshot_strategy: SnapshotStrategy::ChangeThreshold(threshold),
-            retention_policy: RetentionPolicy::KeepN(100),
-            max_snapshots: 100,
+            retention_policy: RetentionPolicy::KeepAll,
+            max_snapshots: DEFAULT_MAX_SNAPSHOTS,
             full_snapshot_interval: 10,
             hnsw_config: Some(hnsw_config),
         }
@@ -297,8 +307,8 @@ mod tests {
             config.snapshot_strategy,
             SnapshotStrategy::TransactionInterval(10)
         );
-        assert_eq!(config.retention_policy, RetentionPolicy::KeepN(100));
-        assert_eq!(config.max_snapshots, 100);
+        assert_eq!(config.retention_policy, RetentionPolicy::KeepAll);
+        assert_eq!(config.max_snapshots, DEFAULT_MAX_SNAPSHOTS);
         assert_eq!(config.full_snapshot_interval, 10);
         assert!(config.hnsw_config.is_none());
     }

@@ -94,6 +94,8 @@ use crate::index::vector::hnsw::HnswIndex;
 use crate::index::vector::{DistanceMetric, TemporalSearchResults, VectorIndex};
 
 // Submodules
+/// Build snapshots from history (Issue #3888).
+pub(crate) mod backfill;
 /// Configuration types for temporal vector indexing.
 pub mod config;
 /// Observers for reacting to storage events.
@@ -103,7 +105,10 @@ pub(crate) mod snapshot;
 pub mod stats;
 
 // Re-exports
-pub use config::{DriftMetric, RetentionPolicy, SnapshotStrategy, TemporalVectorConfig};
+pub(crate) use backfill::VectorChange;
+pub use config::{
+    DEFAULT_MAX_SNAPSHOTS, DriftMetric, RetentionPolicy, SnapshotStrategy, TemporalVectorConfig,
+};
 pub use observer::VectorIndexObserver;
 pub use stats::{MemoryStats, SnapshotInfo};
 
@@ -1640,7 +1645,11 @@ mod tests {
         let hnsw_config = HnswConfig::new(384, DistanceMetric::Cosine);
         let config = TemporalVectorConfig::default_with_hnsw(hnsw_config.clone());
 
-        assert_eq!(config.max_snapshots, 100);
+        assert_eq!(config.max_snapshots, config::DEFAULT_MAX_SNAPSHOTS);
+        assert_eq!(config.max_snapshots, 10_000);
+        let temporal_only = TemporalVectorConfig::default_temporal_only();
+        assert_eq!(temporal_only.max_snapshots, 10_000);
+        assert_eq!(temporal_only.retention_policy, RetentionPolicy::KeepAll);
         assert!(matches!(
             config.snapshot_strategy,
             SnapshotStrategy::TransactionInterval(10)
@@ -1818,7 +1827,7 @@ mod tests {
     #[test]
     fn test_retention_policy_default() {
         let default_policy = RetentionPolicy::default();
-        assert_eq!(default_policy, RetentionPolicy::KeepN(100));
+        assert_eq!(default_policy, RetentionPolicy::KeepAll);
     }
 
     #[test]
@@ -1826,7 +1835,7 @@ mod tests {
         let hnsw_config = HnswConfig::new(384, DistanceMetric::Cosine);
         let config = TemporalVectorConfig::default_with_hnsw(hnsw_config);
 
-        assert_eq!(config.retention_policy, RetentionPolicy::KeepN(100));
+        assert_eq!(config.retention_policy, RetentionPolicy::KeepAll);
     }
 
     #[test]
