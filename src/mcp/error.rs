@@ -233,6 +233,7 @@ impl McpError {
             .or_else(|| tenant_quota_details(e))
             .or_else(|| namespace_details(e))
             .or_else(|| capacity_exceeded_details(e))
+            .or_else(|| wal_backpressure_details(e))
             .or_else(|| read_only_replica_details(e));
         // A string-interner capacity exhaustion (configurable interner cap) gets
         // an actionable message naming the knob and the restart requirement, so a
@@ -375,6 +376,18 @@ fn principal_quota_details(e: &Error) -> Option<serde_json::Value> {
     }
 }
 
+/// Structured `details` for a WAL backpressure timeout (Issue #3800):
+/// `{stripe, waited_ms, bound_ms, batch_len, entries_placed, ring_capacity,
+/// drainer}`. The HTTP surface uses the same builder. Returns `None` for every
+/// other error.
+fn wal_backpressure_details(e: &Error) -> Option<serde_json::Value> {
+    if let Error::Storage(StorageError::WalBackpressureTimeout(t)) = e {
+        Some(t.structured_details())
+    } else {
+        None
+    }
+}
+
 /// Structured `details` for a read-only-replica write rejection (Issue
 /// #3355): `{node_role: "replica", reason: "read_only_replica"}`. Shared by
 /// the MCP and HTTP surfaces so both render byte-identical metadata under
@@ -506,6 +519,15 @@ fn classify_storage_error(e: &StorageError) -> (McpErrorCode, bool) {
         // fairness limit: another of this principal's subscriptions may drop, so
         // retrying with backoff can succeed → RESOURCE_EXHAUSTED, retriable.
         StorageError::PrincipalQuotaExceeded { .. } => (McpErrorCode::ResourceExhausted, true),
+        // A ring-buffer-full timeout is backpressure (Issue #3800). It is
+        // retry-safe: the timed-out entry is not in the WAL, and a framed
+        // prefix has no CommitTx, so recovery discards it. With a flusher that
+        // is down, a retry cannot succeed: that is an internal failure. (A
+        // batch that can never fit is CapacityExceeded, not this variant.)
+        StorageError::WalBackpressureTimeout(t) if t.is_transient() => {
+            (McpErrorCode::Unavailable, true)
+        }
+        StorageError::WalBackpressureTimeout(_) => (McpErrorCode::Internal, false),
         StorageError::InconsistentState { .. }
         | StorageError::WalError { .. }
         | StorageError::CheckpointError { .. }
@@ -689,32 +711,11 @@ mod tests {
 
     #[test]
     fn test_wal_error_classification_is_non_retriable_internal() {
-        // Issue #3798 AC11: the group-commit lock-acquisition failures (both the
-        // suspected-deadlock timeout and the re-entrancy refusal) reuse
-        // StorageError::WalError rather than adding a new StorageError variant,
-        // so this classification IS their MCP contract.
-        //
-        // Why non-retriable, honestly stated. It is NOT one argument but two,
-        // and they are not equally strong:
-        //
-        //   * On the commit path, an ACQUISITION timeout leaves durability
-        //     UNKNOWN when no durable #3799 abort record exists (always so at
-        //     `wait_for_flush`). A blind retry can then apply the transaction
-        //     twice. Escalation is correct.
-        //   * The bounded APPEND timeout (ring buffer full, #3798) is by
-        //     contrast retry-SAFE: a mid-batch failure leaves a WAL prefix with
-        //     no CommitTx marker, which recovery discards (#3413 framing), so
-        //     the transaction never applied. On the merits it deserves
-        //     UNAVAILABLE/retriable.
-        //
-        // It is classified non-retriable anyway because WalError is a blanket
-        // arm covering both, and StorageError is not #[non_exhaustive], so
-        // splitting it is a breaking change rather than a local edit. The
-        // conservative mapping is deliberate — over-escalating a retriable
-        // backpressure error costs a page; under-escalating a
-        // durability-unknown one risks duplicate data. The dedicated retriable
-        // variant is tracked as Issue #3800; until then any reclassification of
-        // WalError has to break this test rather than silently flip the advice.
+        // Issue #3798 AC11: the group-commit lock-acquisition failures stay on
+        // `StorageError::WalError`. On the commit path that failure can leave
+        // durability UNKNOWN, and a blind retry can apply the transaction
+        // twice. So `WalError` stays INTERNAL and not retriable. The
+        // ring-buffer-full timeout has its own variant (Issue #3800).
         let e: Error = crate::core::error::StorageError::WalError {
             reason: "Group commit lock acquisition timed out after 120000ms at \
                      group_commit_state site register_transaction (possible deadlock); \
@@ -725,6 +726,86 @@ mod tests {
         let json = McpError::from_db_error(&e).to_json();
         assert_eq!(json["code"], "INTERNAL");
         assert_eq!(json["retriable"], false);
+    }
+
+    fn wal_backpressure_error(
+        drainer: crate::core::error::WalDrainer,
+        flusher_healthy: bool,
+    ) -> Error {
+        crate::core::error::StorageError::WalBackpressureTimeout(
+            crate::core::error::WalBackpressureTimeout {
+                stripe: 7,
+                waited_ms: 30_000,
+                bound_ms: 30_000,
+                batch_len: 3,
+                entries_placed: 2,
+                ring_capacity: 4,
+                drainer,
+                flusher_healthy,
+            },
+        )
+        .into()
+    }
+
+    #[test]
+    fn wal_backpressure_timeout_is_unavailable_retriable_with_details() {
+        // Issue #3800: a ring-buffer-full timeout is transient backpressure.
+        // It is retry-safe: the torn prefix has no CommitTx, so recovery
+        // discards it.
+        use crate::core::error::WalDrainer;
+        for drainer in [
+            WalDrainer::BackgroundFlusher,
+            WalDrainer::BlockedFlusher,
+            WalDrainer::CallingThread,
+        ] {
+            let json = McpError::from_db_error(&wal_backpressure_error(drainer, true)).to_json();
+            assert_eq!(json["code"], "UNAVAILABLE", "{drainer:?}");
+            assert_eq!(json["retriable"], true, "{drainer:?}");
+            assert_eq!(json["details"]["drainer"], drainer.as_str());
+        }
+        let e = wal_backpressure_error(WalDrainer::BackgroundFlusher, true);
+        let json = McpError::from_db_error(&e).to_json();
+        assert_eq!(json["details"]["stripe"], 7);
+        assert_eq!(json["details"]["waited_ms"], 30_000);
+        assert_eq!(json["details"]["bound_ms"], 30_000);
+        assert_eq!(json["details"]["batch_len"], 3);
+        assert_eq!(json["details"]["entries_placed"], 2);
+        assert_eq!(json["details"]["ring_capacity"], 4);
+        assert_eq!(json["details"]["flusher_healthy"], true);
+        assert!(
+            json["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("ring buffer full")),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn wal_backpressure_timeout_with_unhealthy_flusher_is_internal() {
+        // A flusher that is down does not drain the ring: a retry cannot
+        // succeed.
+        let e = wal_backpressure_error(crate::core::error::WalDrainer::BackgroundFlusher, false);
+        let json = McpError::from_db_error(&e).to_json();
+        assert_eq!(json["code"], "INTERNAL");
+        assert_eq!(json["retriable"], false);
+        assert_eq!(json["details"]["flusher_healthy"], false);
+    }
+
+    #[test]
+    fn wal_batch_that_cannot_fit_is_failed_precondition() {
+        // Issue #3800: a batch larger than a ring that nothing drains during
+        // the append fails at once as CapacityExceeded. A retry cannot help.
+        let e: Error = crate::core::error::StorageError::CapacityExceeded {
+            resource: "WAL batch entries per stripe ring buffer".to_string(),
+            current: 5,
+            limit: 4,
+        }
+        .into();
+        let json = McpError::from_db_error(&e).to_json();
+        assert_eq!(json["code"], "FAILED_PRECONDITION");
+        assert_eq!(json["retriable"], false);
+        assert_eq!(json["details"]["current"], 5);
+        assert_eq!(json["details"]["limit"], 4);
     }
 
     #[test]
