@@ -56,6 +56,8 @@ use super::concurrent::{
 };
 use super::flush_coordinator::{FlushCoordinator, FlushCoordinatorConfig, FlushStats};
 use super::group_commit::{DEFAULT_ACQUIRE_TIMEOUT_MS, GroupCommitConfig, GroupCommitCoordinator};
+use super::monotonic_micros;
+use super::writer_lock::WriterSite;
 use super::{LSN, WalOperation};
 use crate::core::error::{Error, Result, StorageError};
 use crate::storage::wal::DurabilityMode;
@@ -118,12 +120,13 @@ pub struct ConcurrentWalSystemConfig {
     /// [`DEFAULT_MAX_APPEND_BLOCK_MS`].
     pub max_append_block_ms: u64,
     /// Bound (milliseconds) on acquiring the group-commit coordinator's state
-    /// mutex (Issue #3798).
+    /// mutex (Issue #3798) and on a foreground wait for the segment writer
+    /// lock (Issue #3804).
     ///
     /// `0` means unbounded (legacy `Mutex::lock`). Plumbed through to
-    /// [`GroupCommitConfig::acquire_timeout_ms`]; only consulted by the
-    /// durability modes that build a coordinator (GroupCommit, AsyncBatched).
-    /// Default [`DEFAULT_ACQUIRE_TIMEOUT_MS`].
+    /// [`GroupCommitConfig::acquire_timeout_ms`] (GroupCommit, AsyncBatched
+    /// only) and to [`FlushCoordinatorConfig::writer_acquire_timeout_ms`]
+    /// (all modes). Default [`DEFAULT_ACQUIRE_TIMEOUT_MS`].
     pub acquire_timeout_ms: u64,
 }
 
@@ -302,23 +305,6 @@ fn heartbeat_staleness_threshold(flush_interval: Duration) -> Duration {
 /// logging.
 fn log_flush_error(message: &str) {
     super::log_wal_diagnostic(message);
-}
-
-/// Microseconds since a process-start baseline, on the MONOTONIC clock.
-/// Used to timestamp flusher heartbeats (Issue #3798).
-///
-/// Deliberately not the wallclock: heartbeat staleness is a duration measured
-/// across a window that an NTP step or a VM suspend/resume can move. A step
-/// forward would report a perfectly healthy flusher as dead; a step backward
-/// would make the elapsed time read as zero and mask a genuinely dead one --
-/// exactly the case the heartbeat exists to catch. `Instant` cannot go
-/// backwards, so neither can this.
-fn monotonic_micros() -> u64 {
-    static BASELINE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    BASELINE
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_micros() as u64
 }
 
 /// Helper struct to encapsulate background flush logic.
@@ -940,6 +926,7 @@ impl ConcurrentWalSystem {
             ),
             write_buffer_size: config.write_buffer_size,
             wal_keyring: Arc::clone(&wal_keyring),
+            writer_acquire_timeout_ms: config.acquire_timeout_ms,
         };
 
         // Who drains the handle-less append paths depends on the durability
@@ -1272,11 +1259,11 @@ impl ConcurrentWalSystem {
     pub fn append_sync(&self, operation: WalOperation) -> Result<LSN> {
         let (lsn, handle) = self.wal.append_with_handle(operation)?;
 
-        // Drain and flush immediately for sync mode
-        let entries = self.wal.drain_all();
-        if !entries.is_empty() {
-            self.coordinator.flush(entries, true)?;
-        }
+        // Drain and flush immediately for sync mode. The drain runs under the
+        // bounded segment writer lock, so a timeout drains nothing
+        // (Issue #3804).
+        self.coordinator
+            .flush_drained(WriterSite::AppendSync, true, || self.wal.drain_all())?;
 
         // Wait for durability, with a deadlock-detection timeout (Issue #3802).
         // If the flushing side dies, the unbounded wait would park forever;
@@ -1354,15 +1341,15 @@ impl ConcurrentWalSystem {
                 // For synchronous mode, append batch then flush all
                 let (lsns, handles) = self.wal.append_batch_with_handles(operations)?;
 
-                // Drain and flush immediately for sync mode
-                let entries = self.wal.drain_all();
-                if !entries.is_empty() {
-                    self.coordinator.flush(entries, true).map_err(|e| {
+                // Drain and flush immediately for sync mode, under the
+                // bounded writer lock (Issue #3804).
+                self.coordinator
+                    .flush_drained(WriterSite::AppendBatch, true, || self.wal.drain_all())
+                    .map_err(|e| {
                         Error::Storage(StorageError::WalError {
                             reason: format!("Failed to flush batch after drain: {}", e),
                         })
                     })?;
-                }
 
                 // Wait for all handles to ensure durability.
                 // Note: Since flush coordinator preserves LSN order, waiting for the last one
@@ -1391,14 +1378,17 @@ impl ConcurrentWalSystem {
     }
 
     /// Force a flush of all pending entries.
+    ///
+    /// Waits at most `acquire_timeout_ms` for the segment writer lock
+    /// (Issue #3804). On a timeout no entry is drained, so a later flush can
+    /// still write them. The durability status of the pending entries is then
+    /// UNKNOWN. An empty flush also waits for the lock, so it returns only
+    /// after any write and fsync that holds the lock. It does not wait for
+    /// entries the background flusher drained but has not yet written.
     pub fn flush(&self) -> Result<FlushStats> {
-        let entries = self.wal.drain_all();
-        if entries.is_empty() {
-            return Ok(FlushStats::default());
-        }
-
         let should_sync = !matches!(self.durability_mode, DurabilityMode::Async { .. });
-        self.coordinator.flush(entries, should_sync)
+        self.coordinator
+            .flush_drained(WriterSite::Flush, should_sync, || self.wal.drain_all())
     }
 
     /// Commit with the configured durability mode.
@@ -1465,11 +1455,10 @@ impl ConcurrentWalSystem {
     pub fn commit(&self) -> Result<Option<u64>> {
         match self.durability_mode {
             DurabilityMode::Synchronous => {
-                // Drain and flush immediately with fsync
-                let entries = self.wal.drain_all();
-                if !entries.is_empty() {
-                    self.coordinator.flush(entries, true)?;
-                }
+                // Drain and flush immediately with fsync, under the bounded
+                // writer lock (Issue #3804).
+                self.coordinator
+                    .flush_drained(WriterSite::Commit, true, || self.wal.drain_all())?;
                 Ok(None)
             }
             DurabilityMode::Async { .. } => {
@@ -1489,10 +1478,8 @@ impl ConcurrentWalSystem {
                     Ok(Some(epoch))
                 } else {
                     // Fallback to sync if no coordinator (shouldn't happen)
-                    let entries = self.wal.drain_all();
-                    if !entries.is_empty() {
-                        self.coordinator.flush(entries, true)?;
-                    }
+                    self.coordinator
+                        .flush_drained(WriterSite::Commit, true, || self.wal.drain_all())?;
                     Ok(None)
                 }
             }
@@ -1598,6 +1585,20 @@ impl ConcurrentWalSystem {
     /// of taking down the flush thread.
     pub fn flush_cycle_errors(&self) -> u64 {
         self.flush_cycle_errors.load(Ordering::Relaxed)
+    }
+
+    /// Foreground writer-lock acquisitions that timed out (Issue #3804).
+    ///
+    /// Non-zero means a holder kept the segment writer lock longer than
+    /// `acquire_timeout_ms`, for example in an fsync on a hung volume.
+    pub fn writer_acquire_timeouts(&self) -> u64 {
+        self.coordinator.writer_acquire_timeouts()
+    }
+
+    /// Test only: the flush coordinator, for the fsync stall hook.
+    #[cfg(test)]
+    pub(crate) fn coordinator_for_test(&self) -> &FlushCoordinator {
+        &self.coordinator
     }
 
     /// Override the heartbeat staleness threshold (micros; `0` = use the
@@ -1875,27 +1876,30 @@ impl ConcurrentWalSystem {
     ///
     /// # Quiesce / correctness
     ///
-    /// Appends land in the lock-free ring buffer BEFORE any flush. This method
-    /// first drains and flushes them (with fsync) into the old segment, so no
-    /// acknowledged entry is lost across the roll. The subsequent seal + keyring
-    /// flip + reopen all run under the coordinator `writer` mutex, which every
-    /// flush also holds while it reads the write cipher and writes the segment
-    /// header — so the (segment header generation, frame-encrypting generation)
-    /// pair is always consistent and a batch can never straddle two generations.
-    /// Any append racing the roll is simply picked up by whichever flush runs
-    /// next and written, consistently, to whatever segment is current at that
-    /// flush. `advance` runs while holding only the `writer` mutex, so it must
-    /// not acquire any lock ordered after `wal` (no cold flush inside it).
+    /// Appends land in the lock-free ring buffer BEFORE any flush. One bounded
+    /// acquisition of the segment writer lock covers the drain, the flush (with
+    /// fsync) into the old segment, the seal, `advance`, and the reopen
+    /// (Issue #3804). Every flush also holds this lock while it reads the write
+    /// cipher and writes the segment header — so the (segment header
+    /// generation, frame-encrypting generation) pair is always consistent and a
+    /// batch can never straddle two generations. Any append racing the roll is
+    /// picked up by the next flush and written to the segment that is current
+    /// then. `advance` runs while holding only the segment writer lock, so it
+    /// must not acquire any lock ordered after `wal` (no cold flush inside it).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the segment writer lock is not free within
+    /// `acquire_timeout_ms`. Then nothing is drained and `advance` does not run.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn seal_active_segment_for_rotation<F: FnOnce()>(&self, advance: F) -> Result<()> {
-        // 1. Drain + flush all pending entries into the current (old) segment,
-        //    with fsync, so nothing acknowledged is left only in the ring buffer.
-        let entries = self.wal.drain_all();
-        if !entries.is_empty() {
-            self.coordinator.flush(entries, true)?;
-        }
-        // 2. Seal old + flip keyring + open new, atomically under the writer mutex.
-        self.coordinator.seal_active_segment_and_reopen(advance)
+        // One bounded acquisition of the segment writer lock (Issue #3804):
+        // 1. drain + flush all pending entries into the old segment, with
+        //    fsync, so nothing acknowledged is left only in the ring buffer;
+        // 2. seal old + flip keyring + open new.
+        // On a timeout nothing is drained and `advance` does not run.
+        self.coordinator
+            .rotate_drained(|| self.wal.drain_all(), advance)
     }
 
     /// Read WAL entries from disk, starting from the specified LSN.
@@ -1956,6 +1960,14 @@ impl ConcurrentWalSystem {
         // Wait for flush thread to finish
         if let Some(handle) = self.flush_thread.take() {
             let _ = handle.join();
+        } else if matches!(self.durability_mode, DurabilityMode::Synchronous) {
+            // No flush thread: write what a timed-out caller left in the ring
+            // buffer (Issue #3804). The wait is bounded by `acquire_timeout_ms`.
+            if let Err(e) = self.flush() {
+                super::log_wal_diagnostic(&format!(
+                    "WAL shutdown could not flush buffered entries: {e}"
+                ));
+            }
         }
     }
 }
@@ -3764,6 +3776,197 @@ mod tests {
                  print macros panic on EPIPE)",
                 hits, needle
             );
+        }
+    }
+
+    // ── Issue #3804: foreground callers behind a stalled fsync ───────────
+
+    mod issue_3804 {
+        use super::*;
+        use crate::storage::wal::writer_lock::WriterPhase;
+        use std::sync::atomic::AtomicBool;
+        use std::time::Instant;
+
+        /// Upper limit for a call that must not hang.
+        const HANG: Duration = Duration::from_secs(10);
+
+        fn wal_with(
+            dir: &std::path::Path,
+            mode: DurabilityMode,
+            acquire_timeout_ms: u64,
+        ) -> Arc<ConcurrentWalSystem> {
+            let config = ConcurrentWalSystemConfig::new(dir)
+                .with_durability_mode(mode)
+                .with_acquire_timeout_ms(acquire_timeout_ms);
+            Arc::new(ConcurrentWalSystem::new(config).unwrap())
+        }
+
+        fn wait_for_fsync(wal: &ConcurrentWalSystem) {
+            let deadline = Instant::now() + HANG;
+            while wal.coordinator.writer_phase() != WriterPhase::Fsync {
+                assert!(Instant::now() < deadline, "holder never reached fsync");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// Start an `append_sync` that stops at the fsync point. The caller
+        /// must hold a `stall_fsync` guard.
+        fn stall_holder(wal: &Arc<ConcurrentWalSystem>) -> thread::JoinHandle<Result<LSN>> {
+            let holder = {
+                let w = Arc::clone(wal);
+                thread::spawn(move || w.append_sync(create_test_operation(1)))
+            };
+            wait_for_fsync(wal);
+            holder
+        }
+
+        /// Run `f` on a thread. Fail if it does not finish within [`HANG`].
+        fn finishes<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+            let (tx, rx) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                let _ = tx.send(f());
+            });
+            rx.recv_timeout(HANG)
+                .expect("foreground WAL call hung behind a stalled fsync")
+        }
+
+        fn assert_names(err: &Error, site: &str, holder: &str) {
+            let text = err.to_string();
+            for needle in [site, holder, "'fsync'", "drained no entries"] {
+                assert!(text.contains(needle), "missing {needle:?} in: {text}");
+            }
+        }
+
+        #[test]
+        fn foreground_calls_time_out_behind_stalled_fsync() {
+            let dir = tempdir().unwrap();
+            let wal = wal_with(dir.path(), DurabilityMode::Synchronous, 150);
+            let stall = wal.coordinator.stall_fsync();
+            let holder = stall_holder(&wal);
+            let h = "site 'append_sync'";
+
+            let w = Arc::clone(&wal);
+            let flush = finishes(move || {
+                w.append_async(create_test_operation(2))?;
+                w.flush()
+            });
+            assert_names(&flush.expect_err("flush must time out"), "'flush'", h);
+
+            let w = Arc::clone(&wal);
+            let append = finishes(move || w.append_sync(create_test_operation(3)));
+            assert_names(
+                &append.expect_err("append_sync must time out"),
+                "at site 'append_sync'",
+                h,
+            );
+
+            let w = Arc::clone(&wal);
+            let batch = finishes(move || w.append_batch(vec![create_test_operation(4)]));
+            assert_names(
+                &batch.expect_err("append_batch must time out"),
+                "'append_batch'",
+                h,
+            );
+
+            let w = Arc::clone(&wal);
+            let commit = finishes(move || w.commit());
+            assert_names(&commit.expect_err("commit must time out"), "'commit'", h);
+
+            let advanced = Arc::new(AtomicBool::new(false));
+            let (w, a) = (Arc::clone(&wal), Arc::clone(&advanced));
+            let rotate = finishes(move || {
+                w.seal_active_segment_for_rotation(move || a.store(true, Ordering::SeqCst))
+            });
+            assert_names(
+                &rotate.expect_err("rotation must time out"),
+                "'key_rotation'",
+                h,
+            );
+            assert!(
+                !advanced.load(Ordering::SeqCst),
+                "rotation must not advance"
+            );
+
+            assert_eq!(wal.writer_acquire_timeouts(), 5);
+
+            // Release the volume. The holder finishes, and the buffered
+            // entries of the timed-out calls are not lost.
+            drop(stall);
+            holder.join().unwrap().expect("held append completes");
+            wal.flush().expect("flush after release");
+            let on_disk = wal.read_from(LSN::initial()).unwrap().len();
+            assert_eq!(
+                on_disk, 4,
+                "holder + flush + append_sync + append_batch entries"
+            );
+        }
+
+        #[test]
+        fn group_commit_foreground_times_out_behind_background_fsync() {
+            // The headline case: the background flusher holds the lock in fsync.
+            let dir = tempdir().unwrap();
+            let wal = wal_with(dir.path(), DurabilityMode::group_commit_default(), 150);
+            let stall = wal.coordinator.stall_fsync();
+            wal.append_async(create_test_operation(1)).unwrap();
+            wal.commit().unwrap();
+            wait_for_fsync(&wal);
+
+            let h = "site 'background_flush'";
+            let w = Arc::clone(&wal);
+            let flush = finishes(move || {
+                w.append_async(create_test_operation(2))?;
+                w.flush()
+            });
+            assert_names(&flush.expect_err("flush must time out"), "'flush'", h);
+
+            let w = Arc::clone(&wal);
+            let rotate = finishes(move || w.seal_active_segment_for_rotation(|| {}));
+            assert_names(
+                &rotate.expect_err("rotation must time out"),
+                "'key_rotation'",
+                h,
+            );
+            assert_eq!(wal.writer_acquire_timeouts(), 2);
+
+            drop(stall);
+            let w = Arc::clone(&wal);
+            finishes(move || w.flush()).expect("flush after release");
+            assert_eq!(wal.read_from(LSN::initial()).unwrap().len(), 2);
+        }
+
+        #[test]
+        fn synchronous_shutdown_flushes_buffered_entries() {
+            // Synchronous mode has no flush thread. An entry that a timed-out
+            // call left in the ring buffer must still reach disk on shutdown.
+            let dir = tempdir().unwrap();
+            {
+                let wal = wal_with(dir.path(), DurabilityMode::Synchronous, 150);
+                wal.append_async(create_test_operation(1)).unwrap();
+            }
+            let wal = wal_with(dir.path(), DurabilityMode::Synchronous, 150);
+            assert_eq!(wal.read_from(LSN::initial()).unwrap().len(), 1);
+        }
+
+        #[test]
+        fn zero_timeout_keeps_legacy_unbounded_wait() {
+            let dir = tempdir().unwrap();
+            let wal = wal_with(dir.path(), DurabilityMode::Synchronous, 0);
+            let stall = wal.coordinator.stall_fsync();
+            let holder = stall_holder(&wal);
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            let w = Arc::clone(&wal);
+            let waiter = thread::spawn(move || {
+                let _ = tx.send(w.append_sync(create_test_operation(2)).is_ok());
+            });
+            // Still waiting well past any small bound.
+            assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+
+            drop(stall);
+            assert!(rx.recv_timeout(HANG).expect("waiter finishes"));
+            holder.join().unwrap().expect("held append completes");
+            waiter.join().unwrap();
+            assert_eq!(wal.writer_acquire_timeouts(), 0);
         }
     }
 }

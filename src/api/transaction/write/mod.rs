@@ -9,7 +9,7 @@
 //! Write transactions buffer all changes in memory until commit.
 //! On commit, changes are validated and applied atomically.
 //!
-//! # The commit clock amplifies WAL back-pressure (Issue #3804)
+//! # The commit clock amplifies WAL back-pressure
 //!
 //! `commit()` holds the commit-timestamp lock across the WAL append, so
 //! anything that makes the append slow does not merely slow *this*
@@ -20,7 +20,8 @@
 //! multiples of that bound, and the commit clock is held for all of it. The
 //! WAL narrates such a call once per elapsed stall window; it does not
 //! shorten it. Narrowing the commit-clock scope so a blocking append no longer
-//! holds it is the actual cure and is tracked as **Issue #3804**.
+//! holds it is the actual cure. It is an open follow-up with no issue yet.
+//! (Issue #3804 bounds the WAL segment writer lock, not the commit clock.)
 //!
 //! # Frames are appended and the epoch registered as one membership step
 //!

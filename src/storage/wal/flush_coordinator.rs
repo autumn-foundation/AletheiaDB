@@ -27,8 +27,18 @@
 //!
 //! # Thread Safety
 //!
-//! The coordinator is designed to be run from a single thread. Multiple
-//! threads should not call `flush()` concurrently.
+//! The segment `writer` lock serializes all segment I/O. It is held during
+//! fsync, so a hung volume can hold it for ever (Issue #3804):
+//!
+//! - The background flusher calls [`FlushCoordinator::flush`] with no bound.
+//! - Foreground callers use `flush_drained` and `rotate_drained`. They wait
+//!   at most `writer_acquire_timeout_ms` (from `acquire_timeout_ms`), then
+//!   fail with an error that names
+//!   the holder phase (`open`, `write`, `fsync`, `rotate`). They drain the
+//!   ring buffer only after they hold the lock, so a timeout drains nothing.
+//!
+//! Lock order: `writer`, then ring-buffer stripes (foreground drain), then
+//! `sync_handle`. No path holds a stripe lock and then takes `writer`.
 
 use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
@@ -40,7 +50,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::LSN;
+use super::group_commit::DEFAULT_ACQUIRE_TIMEOUT_MS;
 use super::ring_buffer::PendingEntry;
+use super::writer_lock::{WriterGuard, WriterLock, WriterPhase, WriterSite};
 
 use crate::core::error::{Error, Result, StorageError};
 
@@ -143,6 +155,9 @@ pub struct FlushCoordinatorConfig {
     /// cell inside the seal→reopen hand-off, so the (segment header, encrypting
     /// cipher) pair is always consistent.
     pub wal_keyring: Arc<ArcSwapOption<WalKeyring>>,
+    /// Bound (ms) on a foreground wait for the segment writer lock
+    /// (Issue #3804). `0` means no bound. The background flusher has no bound.
+    pub writer_acquire_timeout_ms: u64,
 }
 
 impl std::fmt::Debug for FlushCoordinatorConfig {
@@ -155,6 +170,7 @@ impl std::fmt::Debug for FlushCoordinatorConfig {
             .field("sync_on_flush", &self.sync_on_flush)
             .field("write_buffer_size", &self.write_buffer_size)
             .field("wal_keyring", &*self.wal_keyring.load())
+            .field("writer_acquire_timeout_ms", &self.writer_acquire_timeout_ms)
             .finish()
     }
 }
@@ -169,9 +185,27 @@ impl Default for FlushCoordinatorConfig {
             sync_on_flush: true,
             write_buffer_size: 64 * 1024, // 64 KB
             wal_keyring: Arc::new(ArcSwapOption::from(None)),
+            writer_acquire_timeout_ms: DEFAULT_ACQUIRE_TIMEOUT_MS,
         }
     }
 }
+
+/// Test only: an fsync stall. Drop releases it.
+#[cfg(test)]
+pub(crate) struct FsyncStall<'a>(&'a FlushCoordinator);
+
+#[cfg(test)]
+impl Drop for FsyncStall<'_> {
+    fn drop(&mut self) {
+        self.0.test_stall_fsync.store(false, Ordering::Release);
+    }
+}
+
+/// The active segment writer. `None` when no segment is open.
+type SegmentWriter = Option<BufWriter<File>>;
+
+/// Held writer lock for the active segment.
+type SegmentGuard<'a> = WriterGuard<'a, SegmentWriter>;
 
 impl FlushCoordinatorConfig {
     /// Create a new config with the specified WAL directory.
@@ -210,8 +244,9 @@ pub struct FlushStats {
 ///
 /// # Mutex Poisoning Recovery
 ///
-/// The coordinator uses `unwrap_or_else(|e| e.into_inner())` when acquiring
-/// mutex locks on `writer` and `sync_handle`. This pattern recovers from
+/// The `writer` lock is a `parking_lot` mutex and has no poisoning. The
+/// coordinator uses `unwrap_or_else(|e| e.into_inner())` when acquiring
+/// the `sync_handle` mutex. This pattern recovers from
 /// poisoned mutexes because:
 ///
 /// 1. **Single-threaded access**: The flush coordinator is accessed by only
@@ -236,8 +271,8 @@ pub struct FlushCoordinator {
     current_segment_id: AtomicU64,
     /// Current segment size.
     current_segment_size: AtomicU64,
-    /// Current segment writer.
-    writer: Mutex<Option<BufWriter<File>>>,
+    /// Current segment writer. Held during all segment I/O, fsync included.
+    writer: WriterLock<SegmentWriter>,
     /// Sync handle for fsync (separate from writer).
     sync_handle: Mutex<Option<File>>,
     /// Total entries flushed.
@@ -264,6 +299,10 @@ pub struct FlushCoordinator {
     /// feed's gap-withholding turns the residual all-sealed-truncated corner
     /// into an observable stall rather than silent skip.
     truncated_up_to_lsn: AtomicU64,
+    /// Test only: while set, the holder stops at the fsync point, as on a
+    /// hung volume.
+    #[cfg(test)]
+    test_stall_fsync: AtomicBool,
 }
 
 impl FlushCoordinator {
@@ -281,7 +320,7 @@ impl FlushCoordinator {
             config,
             current_segment_id: AtomicU64::new(0),
             current_segment_size: AtomicU64::new(0),
-            writer: Mutex::new(None),
+            writer: WriterLock::new(None),
             sync_handle: Mutex::new(None),
             total_entries_flushed: AtomicU64::new(0),
             total_bytes_written: AtomicU64::new(0),
@@ -290,6 +329,8 @@ impl FlushCoordinator {
             current_segment_max_lsn: AtomicU64::new(0),
             current_segment_entry_count: AtomicU64::new(0),
             truncated_up_to_lsn: AtomicU64::new(0),
+            #[cfg(test)]
+            test_stall_fsync: AtomicBool::new(false),
         };
 
         // Find the latest segment ID
@@ -488,10 +529,11 @@ impl FlushCoordinator {
     /// segment with a different (or unreadable/partial) header, the file is
     /// left untouched and the id rolls forward until a fresh or
     /// version-matching segment is found.
-    fn ensure_segment_open(&self, writer_guard: &mut Option<BufWriter<File>>) -> Result<()> {
+    fn ensure_segment_open(&self, writer_guard: &mut SegmentGuard<'_>) -> Result<()> {
         if writer_guard.is_some() {
             return Ok(());
         }
+        writer_guard.set_phase(WriterPhase::Open);
 
         // New segments use the string-label payload format (Issue #3506). For an
         // ENCRYPTED WAL they are additionally wrapped in the keyversioned (v16)
@@ -590,7 +632,7 @@ impl FlushCoordinator {
                 .store(current_len, Ordering::Relaxed);
         }
 
-        *writer_guard = Some(writer);
+        **writer_guard = Some(writer);
 
         let mut sync_guard = self.sync_handle.lock().unwrap_or_else(|e| e.into_inner());
         *sync_guard = Some(sync_file);
@@ -607,7 +649,7 @@ impl FlushCoordinator {
     /// This method is called while holding the `writer` lock from `flush()`.
     /// This ensures that segment rotation is atomic with respect to other
     /// flush operations.
-    fn maybe_rotate_segment(&self, writer_guard: &mut Option<BufWriter<File>>) -> Result<bool> {
+    fn maybe_rotate_segment(&self, writer_guard: &mut SegmentGuard<'_>) -> Result<bool> {
         let current_size = self.current_segment_size.load(Ordering::Relaxed);
         if current_size >= self.config.segment_size as u64 {
             self.seal_current(writer_guard)?;
@@ -629,13 +671,14 @@ impl FlushCoordinator {
     /// atomic with respect to concurrent flushes. On any I/O error the writer is
     /// already closed and counters reset, so the next flush opens a fresh
     /// segment rather than smearing LSN ranges.
-    fn seal_current(&self, writer_guard: &mut Option<BufWriter<File>>) -> Result<()> {
+    fn seal_current(&self, writer_guard: &mut SegmentGuard<'_>) -> Result<()> {
+        writer_guard.set_phase(WriterPhase::Rotate);
         let closing_segment_id = self.current_segment_id.load(Ordering::Relaxed);
 
         // 1. Flush current segment first.
         // If this fails, we return error and DO NOT reset state or close the writer.
         // This allows the next flush attempt to retry.
-        if let Some(writer) = writer_guard {
+        if let Some(writer) = writer_guard.as_mut() {
             writer.flush().map_err(|e| {
                 Error::Storage(StorageError::IoError(format!(
                     "Failed to flush WAL segment: {}",
@@ -650,7 +693,7 @@ impl FlushCoordinator {
         let entry_count = self.current_segment_entry_count.load(Ordering::Relaxed);
 
         // 3. Close writer (drops BufWriter) - effectively "committing" to rotation
-        *writer_guard = None;
+        **writer_guard = None;
 
         // 4. Reset size and LSN tracking for new segment immediately.
         // We do this BEFORE sync/metadata write. This ensures that even if those subsequent
@@ -665,6 +708,9 @@ impl FlushCoordinator {
         // 5. Sync before closing (using separate handle)
         // If this fails, we return error, but state is already reset and writer closed.
         if self.config.sync_on_flush {
+            writer_guard.set_phase(WriterPhase::Fsync);
+            #[cfg(test)]
+            self.test_stall_point();
             let sync_guard = self.sync_handle.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ref sync_file) = *sync_guard {
                 sync_file.sync_data().map_err(|e| {
@@ -674,6 +720,7 @@ impl FlushCoordinator {
                     )))
                 })?;
             }
+            writer_guard.set_phase(WriterPhase::Rotate);
         }
 
         // 6. Write segment metadata (ADR-0025) using captured state
@@ -693,11 +740,11 @@ impl FlushCoordinator {
     }
 
     /// Force-seal the active segment and reopen a fresh one, running `advance`
-    /// under the coordinator `writer` mutex BETWEEN the seal and the reopen
+    /// under the segment writer lock BETWEEN the seal and the reopen
     /// (Issue #3617 WAL key rotation).
     ///
     /// This is the WAL force-roll primitive. The whole seal → `advance` →
-    /// reopen sequence is one critical section holding the `writer` mutex, so it
+    /// reopen sequence is one critical section holding the segment writer lock, so it
     /// is serialized against every concurrent [`flush`](Self::flush) (which also
     /// reads the write cipher AND writes the segment header under the same lock).
     /// A rotation passes an `advance` closure that flips the WAL keyring to the
@@ -712,8 +759,33 @@ impl FlushCoordinator {
     /// (old-generation) segment. `advance` must NOT acquire any lock ordered
     /// after `wal` (e.g. it must not trigger a cold flush) — it only mutates the
     /// in-memory keyring.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the segment writer lock is not free within
+    /// `writer_acquire_timeout_ms` (Issue #3804). Then `advance` does not run.
     pub fn seal_active_segment_and_reopen<F: FnOnce()>(&self, advance: F) -> Result<()> {
-        let mut writer_guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        self.rotate_drained(Vec::new, advance)
+    }
+
+    /// Flush the entries that `drain` returns, then seal, `advance`, and
+    /// reopen, all in one bounded acquisition of the segment writer lock
+    /// (Issues #3617, #3804).
+    ///
+    /// `drain` runs only after the lock is held. If the lock times out,
+    /// `drain` does not run, so no entry leaves the ring buffer.
+    pub(crate) fn rotate_drained<D, F>(&self, drain: D, advance: F) -> Result<()>
+    where
+        D: FnOnce() -> Vec<PendingEntry>,
+        F: FnOnce(),
+    {
+        let start = Instant::now();
+        let mut writer_guard = self.lock_writer_bounded(WriterSite::KeyRotation)?;
+        let entries = drain();
+        if !entries.is_empty() {
+            let result = self.write_batch_locked(&mut writer_guard, &entries, true, start);
+            Self::complete_entries(entries, result)?;
+        }
         // Ensure there IS an active segment to seal (idempotent: a no-op reopen
         // if nothing has been written yet still advances the id so the roll
         // boundary is well-defined).
@@ -725,6 +797,56 @@ impl FlushCoordinator {
         // Open the fresh segment under the (possibly advanced) current generation.
         self.ensure_segment_open(&mut writer_guard)?;
         Ok(())
+    }
+
+    /// Take the segment writer lock for a foreground caller, with the
+    /// configured bound.
+    ///
+    /// On failure the error says that this call drained no entries.
+    fn lock_writer_bounded(&self, site: WriterSite) -> Result<SegmentGuard<'_>> {
+        self.writer
+            .lock_bounded(site, self.config.writer_acquire_timeout_ms)
+            .map_err(|e| {
+                let reason = format!(
+                    "{e} This call drained no entries. Entries that are still in the ring \
+                     buffer can become durable in a later flush. The durability status of \
+                     this call's entries is UNKNOWN."
+                );
+                super::log_wal_diagnostic(&reason);
+                Error::Storage(StorageError::WalError { reason })
+            })
+    }
+
+    /// Phase of the current segment writer lock holder (Issue #3804).
+    #[cfg(test)]
+    pub(crate) fn writer_phase(&self) -> WriterPhase {
+        self.writer.phase()
+    }
+
+    /// Foreground segment writer lock acquisitions that timed out (Issue #3804).
+    ///
+    /// Non-zero means a holder kept the lock longer than
+    /// `writer_acquire_timeout_ms`: a hung disk or a deadlock.
+    pub fn writer_acquire_timeouts(&self) -> u64 {
+        self.writer.acquire_timeouts()
+    }
+
+    /// Test only: stop holders at the fsync point until the guard drops.
+    ///
+    /// The guard releases the stall on drop, also when a test panics, so a
+    /// stalled thread cannot block a later `Drop` that joins it.
+    #[cfg(test)]
+    pub(crate) fn stall_fsync(&self) -> FsyncStall<'_> {
+        self.test_stall_fsync.store(true, Ordering::Release);
+        FsyncStall(self)
+    }
+
+    /// Test only: wait here while the fsync stall is set.
+    #[cfg(test)]
+    fn test_stall_point(&self) {
+        while self.test_stall_fsync.load(Ordering::Acquire) {
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// Clean up old segments beyond retention policy.
@@ -927,187 +1049,60 @@ impl FlushCoordinator {
         }
 
         let start = Instant::now();
-
-        // Inner function to perform I/O operations.
-        // This allows us to catch errors and notify pending entries before returning.
-        let do_flush = || -> Result<FlushStats> {
-            // Acquire lock once for the entire operation to ensure thread safety
-            let mut writer_guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-
-            // Ensure segment is open
-            self.ensure_segment_open(&mut writer_guard)?;
-
-            // Capture start size for rollback on sync failure (Phantom Commit Prevention)
-            let start_size = self.current_segment_size.load(Ordering::Relaxed);
-
-            let mut bytes_written = 0usize;
-
-            // Track LSN range for this batch (ADR-0025)
-            let mut batch_min_lsn = u64::MAX;
-            let mut batch_max_lsn = 0u64;
-
-            // Resolve the CURRENT WAL DEK cipher once, under the writer lock, so
-            // every entry in this batch is encrypted under the same generation as
-            // the segment header stamped by `ensure_segment_open` above (Issue
-            // #3617). A force-roll advances the keyring's current generation only
-            // while holding this same lock, so a batch can never be split across
-            // two generations.
-            let batch_cipher = self
-                .config
-                .wal_keyring
-                .load()
-                .as_ref()
-                .and_then(|k| k.current())
-                .map(|(cipher, _version)| cipher);
-
-            // Write all entries
-            {
-                let writer = writer_guard.as_mut().ok_or_else(|| {
-                    Error::Storage(StorageError::WalError {
-                        reason: "WAL writer not initialized".to_string(),
-                    })
-                })?;
-
-                for entry in &entries {
-                    // Track LSN range
-                    batch_min_lsn = batch_min_lsn.min(entry.lsn.0);
-                    batch_max_lsn = batch_max_lsn.max(entry.lsn.0);
-
-                    // When a cipher is present, encrypt the entry and prepend a
-                    // 4-byte LE length prefix so the reader knows how many bytes
-                    // each encrypted entry occupies. Without a cipher, write the
-                    // raw entry data directly (no allocation, zero overhead).
-                    let write_data: Cow<'_, [u8]> = if let Some(ref cipher) = batch_cipher {
-                        let encrypted = crate::encryption::wal_encryption::encrypt_wal_payload(
-                            &entry.data,
-                            cipher,
-                        )
-                        .map_err(|e| Error::Storage(StorageError::Encryption(e.to_string())))?;
-                        // Prepend 4-byte LE length of the encrypted block
-                        let len_bytes = (encrypted.len() as u32).to_le_bytes();
-                        let mut framed = Vec::with_capacity(4 + encrypted.len());
-                        framed.extend_from_slice(&len_bytes);
-                        framed.extend_from_slice(&encrypted);
-                        Cow::Owned(framed)
-                    } else {
-                        Cow::Borrowed(&entry.data)
-                    };
-
-                    writer.write_all(&write_data).map_err(|e| {
-                        Error::Storage(StorageError::IoError(format!(
-                            "Failed to write WAL entry: {}",
-                            e
-                        )))
-                    })?;
-                    bytes_written += write_data.len();
-                }
-
-                // Flush buffer to OS
-                writer.flush().map_err(|e| {
-                    Error::Storage(StorageError::IoError(format!(
-                        "Failed to flush WAL buffer: {}",
-                        e
-                    )))
-                })?;
+        // For the background flusher only: it waits with no bound, because it
+        // is the thread that does the I/O, and its heartbeat reports a stall
+        // (Issue #3798). Foreground callers use `flush_drained`.
+        let result = match self.writer.lock(WriterSite::BackgroundFlush) {
+            Ok(mut writer_guard) => {
+                self.write_batch_locked(&mut writer_guard, &entries, sync, start)
             }
-
-            // Update segment LSN tracking (ADR-0025)
-            // Use fetch_min/fetch_max for atomic updates
-            self.current_segment_min_lsn
-                .fetch_min(batch_min_lsn, Ordering::Relaxed);
-            self.current_segment_max_lsn
-                .fetch_max(batch_max_lsn, Ordering::Relaxed);
-            self.current_segment_entry_count
-                .fetch_add(entries.len() as u64, Ordering::Relaxed);
-
-            // Sync to disk if requested
-            if sync && self.config.sync_on_flush {
-                let sync_guard = self.sync_handle.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(ref sync_file) = *sync_guard
-                    && let Err(e) = sync_file.sync_data()
-                {
-                    // 🛡️ CRITICAL: If sync fails, we MUST truncate the file back to start_size.
-                    // Otherwise, the data we just wrote to the OS cache remains in the file
-                    // but we return an error to the client. If the system restarts, this "failed"
-                    // transaction would be replayed (Phantom Commit).
-                    //
-                    // We use the writer_guard to access the underlying file since it is still locked.
-                    if let Some(writer) = writer_guard.as_mut() {
-                        // writer.flush() was already called above, so data is in the file (OS cache).
-                        // We get the mutable reference to the inner File to truncate it.
-                        let file = writer.get_mut();
-
-                        // Attempt truncation. If this fails, we are in a very bad state (likely disk failure),
-                        // but we must try to rollback the phantom data.
-                        if let Err(trunc_err) = file.set_len(start_size) {
-                            // We can't do much if truncation fails, but we log it critically.
-                            super::log_wal_diagnostic(&format!(
-                                "CRITICAL: Failed to truncate WAL segment after sync failure. \
-                                 Data consistency may be compromised. Error: {}",
-                                trunc_err
-                            ));
-                        } else {
-                            // Truncation succeeded. We successfully prevented a phantom commit.
-                            // The file size is now restored to start_size.
-
-                            // 🛡️ CRITICAL: We must also reset the file cursor (seek) back to start_size.
-                            // set_len() truncates the file but leaves the cursor at the end of the failed write.
-                            // If we don't seek, the next write will start after the hole, creating a sparse file.
-                            if let Err(seek_err) = file.seek(SeekFrom::Start(start_size)) {
-                                super::log_wal_diagnostic(&format!(
-                                    "CRITICAL: Failed to seek WAL segment after sync failure. \
-                                     Data consistency may be compromised. Error: {}",
-                                    seek_err
-                                ));
-                            }
-
-                            // Reset in-memory size to match file state (defensive, though flush updates it later)
-                            self.current_segment_size
-                                .store(start_size, Ordering::Relaxed);
-                        }
-                    }
-
-                    return Err(Error::Storage(StorageError::IoError(format!(
-                        "Failed to sync WAL: {}",
-                        e
-                    ))));
-                }
-            }
-
-            // Update size
-            self.current_segment_size
-                .fetch_add(bytes_written as u64, Ordering::Relaxed);
-
-            // Check for rotation
-            let segment_rotated = self.maybe_rotate_segment(&mut writer_guard)?;
-
-            // Update metrics
-            self.total_entries_flushed
-                .fetch_add(entries.len() as u64, Ordering::Relaxed);
-            self.total_bytes_written
-                .fetch_add(bytes_written as u64, Ordering::Relaxed);
-            self.total_flushes.fetch_add(1, Ordering::Relaxed);
-
-            Ok(FlushStats {
-                entries_flushed: entries.len(),
-                bytes_written,
-                flush_duration: start.elapsed(),
-                segment_rotated,
-            })
+            Err(e) => Err(Error::Storage(StorageError::WalError { reason: e.0 })),
         };
+        Self::complete_entries(entries, result)
+    }
 
-        // Execute flush logic
-        match do_flush() {
+    /// Take the segment writer lock with a bound, then flush what `drain`
+    /// returns (Issue #3804).
+    ///
+    /// For foreground callers. `drain` runs only after the lock is held. If
+    /// the lock times out, `drain` does not run and no entry leaves the ring
+    /// buffer. An empty drain returns empty stats.
+    pub(crate) fn flush_drained<D>(
+        &self,
+        site: WriterSite,
+        sync: bool,
+        drain: D,
+    ) -> Result<FlushStats>
+    where
+        D: FnOnce() -> Vec<PendingEntry>,
+    {
+        let start = Instant::now();
+        let mut writer_guard = self.lock_writer_bounded(site)?;
+        let entries = drain();
+        if entries.is_empty() {
+            return Ok(FlushStats::default());
+        }
+        let result = self.write_batch_locked(&mut writer_guard, &entries, sync, start);
+        drop(writer_guard);
+        Self::complete_entries(entries, result)
+    }
+
+    /// Notify every entry of the flush result.
+    ///
+    /// An error goes to every entry. Without it, threads that wait on these
+    /// entries would hang forever.
+    fn complete_entries(
+        entries: Vec<PendingEntry>,
+        result: Result<FlushStats>,
+    ) -> Result<FlushStats> {
+        match result {
             Ok(stats) => {
-                // Notify success
                 for entry in entries {
                     entry.notify_completion();
                 }
                 Ok(stats)
             }
             Err(e) => {
-                // Notify error to prevent deadlocks (Sentry 🛡️)
-                // If we don't notify, threads waiting on these entries will hang forever.
                 let error_msg = e.to_string();
                 for entry in entries {
                     entry.notify_error(&error_msg);
@@ -1115,6 +1110,178 @@ impl FlushCoordinator {
                 Err(e)
             }
         }
+    }
+
+    /// Write `entries` to the active segment under a held segment writer lock.
+    fn write_batch_locked(
+        &self,
+        writer_guard: &mut SegmentGuard<'_>,
+        entries: &[PendingEntry],
+        sync: bool,
+        start: Instant,
+    ) -> Result<FlushStats> {
+        // Ensure segment is open
+        self.ensure_segment_open(writer_guard)?;
+
+        // Capture start size for rollback on sync failure (Phantom Commit Prevention)
+        let start_size = self.current_segment_size.load(Ordering::Relaxed);
+
+        let mut bytes_written = 0usize;
+
+        // Track LSN range for this batch (ADR-0025)
+        let mut batch_min_lsn = u64::MAX;
+        let mut batch_max_lsn = 0u64;
+
+        // Resolve the CURRENT WAL DEK cipher once, under the writer lock, so
+        // every entry in this batch is encrypted under the same generation as
+        // the segment header stamped by `ensure_segment_open` above (Issue
+        // #3617). A force-roll advances the keyring's current generation only
+        // while holding this same lock, so a batch can never be split across
+        // two generations.
+        let batch_cipher = self
+            .config
+            .wal_keyring
+            .load()
+            .as_ref()
+            .and_then(|k| k.current())
+            .map(|(cipher, _version)| cipher);
+
+        // Write all entries
+        writer_guard.set_phase(WriterPhase::Write);
+        {
+            let writer = writer_guard.as_mut().ok_or_else(|| {
+                Error::Storage(StorageError::WalError {
+                    reason: "WAL writer not initialized".to_string(),
+                })
+            })?;
+
+            for entry in entries {
+                // Track LSN range
+                batch_min_lsn = batch_min_lsn.min(entry.lsn.0);
+                batch_max_lsn = batch_max_lsn.max(entry.lsn.0);
+
+                // When a cipher is present, encrypt the entry and prepend a
+                // 4-byte LE length prefix so the reader knows how many bytes
+                // each encrypted entry occupies. Without a cipher, write the
+                // raw entry data directly (no allocation, zero overhead).
+                let write_data: Cow<'_, [u8]> = if let Some(ref cipher) = batch_cipher {
+                    let encrypted =
+                        crate::encryption::wal_encryption::encrypt_wal_payload(&entry.data, cipher)
+                            .map_err(|e| Error::Storage(StorageError::Encryption(e.to_string())))?;
+                    // Prepend 4-byte LE length of the encrypted block
+                    let len_bytes = (encrypted.len() as u32).to_le_bytes();
+                    let mut framed = Vec::with_capacity(4 + encrypted.len());
+                    framed.extend_from_slice(&len_bytes);
+                    framed.extend_from_slice(&encrypted);
+                    Cow::Owned(framed)
+                } else {
+                    Cow::Borrowed(&entry.data)
+                };
+
+                writer.write_all(&write_data).map_err(|e| {
+                    Error::Storage(StorageError::IoError(format!(
+                        "Failed to write WAL entry: {}",
+                        e
+                    )))
+                })?;
+                bytes_written += write_data.len();
+            }
+
+            // Flush buffer to OS
+            writer.flush().map_err(|e| {
+                Error::Storage(StorageError::IoError(format!(
+                    "Failed to flush WAL buffer: {}",
+                    e
+                )))
+            })?;
+        }
+
+        // Update segment LSN tracking (ADR-0025)
+        // Use fetch_min/fetch_max for atomic updates
+        self.current_segment_min_lsn
+            .fetch_min(batch_min_lsn, Ordering::Relaxed);
+        self.current_segment_max_lsn
+            .fetch_max(batch_max_lsn, Ordering::Relaxed);
+        self.current_segment_entry_count
+            .fetch_add(entries.len() as u64, Ordering::Relaxed);
+
+        // Sync to disk if requested
+        if sync && self.config.sync_on_flush {
+            writer_guard.set_phase(WriterPhase::Fsync);
+            #[cfg(test)]
+            self.test_stall_point();
+            let sync_guard = self.sync_handle.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref sync_file) = *sync_guard
+                && let Err(e) = sync_file.sync_data()
+            {
+                // 🛡️ CRITICAL: If sync fails, we MUST truncate the file back to start_size.
+                // Otherwise, the data we just wrote to the OS cache remains in the file
+                // but we return an error to the client. If the system restarts, this "failed"
+                // transaction would be replayed (Phantom Commit).
+                //
+                // We use the writer_guard to access the underlying file since it is still locked.
+                if let Some(writer) = writer_guard.as_mut() {
+                    // writer.flush() was already called above, so data is in the file (OS cache).
+                    // We get the mutable reference to the inner File to truncate it.
+                    let file = writer.get_mut();
+
+                    // Attempt truncation. If this fails, we are in a very bad state (likely disk failure),
+                    // but we must try to rollback the phantom data.
+                    if let Err(trunc_err) = file.set_len(start_size) {
+                        // We can't do much if truncation fails, but we log it critically.
+                        super::log_wal_diagnostic(&format!(
+                            "CRITICAL: Failed to truncate WAL segment after sync failure. \
+                             Data consistency may be compromised. Error: {}",
+                            trunc_err
+                        ));
+                    } else {
+                        // Truncation succeeded. We successfully prevented a phantom commit.
+                        // The file size is now restored to start_size.
+
+                        // 🛡️ CRITICAL: We must also reset the file cursor (seek) back to start_size.
+                        // set_len() truncates the file but leaves the cursor at the end of the failed write.
+                        // If we don't seek, the next write will start after the hole, creating a sparse file.
+                        if let Err(seek_err) = file.seek(SeekFrom::Start(start_size)) {
+                            super::log_wal_diagnostic(&format!(
+                                "CRITICAL: Failed to seek WAL segment after sync failure. \
+                                 Data consistency may be compromised. Error: {}",
+                                seek_err
+                            ));
+                        }
+
+                        // Reset in-memory size to match file state (defensive, though flush updates it later)
+                        self.current_segment_size
+                            .store(start_size, Ordering::Relaxed);
+                    }
+                }
+
+                return Err(Error::Storage(StorageError::IoError(format!(
+                    "Failed to sync WAL: {}",
+                    e
+                ))));
+            }
+        }
+
+        // Update size
+        self.current_segment_size
+            .fetch_add(bytes_written as u64, Ordering::Relaxed);
+
+        // Check for rotation
+        let segment_rotated = self.maybe_rotate_segment(writer_guard)?;
+
+        // Update metrics
+        self.total_entries_flushed
+            .fetch_add(entries.len() as u64, Ordering::Relaxed);
+        self.total_bytes_written
+            .fetch_add(bytes_written as u64, Ordering::Relaxed);
+        self.total_flushes.fetch_add(1, Ordering::Relaxed);
+
+        Ok(FlushStats {
+            entries_flushed: entries.len(),
+            bytes_written,
+            flush_duration: start.elapsed(),
+            segment_rotated,
+        })
     }
 
     /// Get total entries flushed.
@@ -2239,7 +2406,7 @@ mod tests {
 
         // 2. Open segment to get sync handle
         {
-            let mut writer_guard = coordinator.writer.lock().unwrap();
+            let mut writer_guard = coordinator.writer.lock(WriterSite::Flush).unwrap();
             coordinator.ensure_segment_open(&mut writer_guard).unwrap();
         }
 
@@ -2595,5 +2762,227 @@ mod tests {
                 hits, needle
             );
         }
+    }
+
+    // ── Issue #3804: bounded foreground writer lock ──────────────────────
+
+    /// Upper limit for a call that must not hang.
+    const HANG: Duration = Duration::from_secs(10);
+
+    /// Poll until the writer-lock holder is in `phase`.
+    fn wait_for_phase(coordinator: &FlushCoordinator, phase: WriterPhase) {
+        let deadline = Instant::now() + HANG;
+        while coordinator.writer_phase() != phase {
+            assert!(Instant::now() < deadline, "holder never reached {phase:?}");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// A coordinator with a short foreground bound.
+    fn short_bound_coordinator(dir: &Path) -> Arc<FlushCoordinator> {
+        let mut config = FlushCoordinatorConfig::new(dir);
+        config.writer_acquire_timeout_ms = 100;
+        Arc::new(FlushCoordinator::new(config).unwrap())
+    }
+
+    /// Start a background flush that stops at the fsync point. The caller
+    /// must hold a [`FlushCoordinator::stall_fsync`] guard.
+    fn stalled_holder(coordinator: &Arc<FlushCoordinator>) -> JoinHandle<Result<FlushStats>> {
+        let holder = {
+            let c = Arc::clone(coordinator);
+            thread::spawn(move || c.flush(vec![create_test_entry(1, b"held")], true))
+        };
+        wait_for_phase(coordinator, WriterPhase::Fsync);
+        holder
+    }
+
+    /// The `N` in "phase '<phase>' for N ms".
+    fn ms_in_phase(text: &str, phase: &str) -> u64 {
+        let marker = format!("phase '{phase}' for ");
+        let at = text.find(&marker).expect("phase marker") + marker.len();
+        text[at..]
+            .split(' ')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .expect("number of ms")
+    }
+
+    /// Run `f` on a thread. Fail if it does not finish within [`HANG`].
+    fn finishes<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(HANG)
+            .expect("foreground call hung behind a stalled fsync")
+    }
+
+    #[test]
+    fn test_flush_drained_times_out_behind_stalled_fsync() {
+        let dir = tempdir().unwrap();
+        let coordinator = short_bound_coordinator(dir.path());
+        let stall = coordinator.stall_fsync();
+        let holder = stalled_holder(&coordinator);
+
+        let drained = Arc::new(AtomicBool::new(false));
+        let result = {
+            let c = Arc::clone(&coordinator);
+            let d = Arc::clone(&drained);
+            finishes(move || {
+                c.flush_drained(WriterSite::Flush, true, || {
+                    d.store(true, Ordering::SeqCst);
+                    vec![create_test_entry(2, b"fg")]
+                })
+            })
+        };
+
+        let text = result.expect_err("must time out").to_string();
+        for needle in [
+            "'flush'",
+            "'background_flush'",
+            "'fsync'",
+            "drained no entries",
+            "UNKNOWN",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in: {text}");
+        }
+        assert!(
+            !drained.load(Ordering::SeqCst),
+            "a timed-out call must not drain"
+        );
+        assert_eq!(coordinator.writer_acquire_timeouts(), 1);
+        // The holder was in fsync before the waiter started.
+        assert!(ms_in_phase(&text, "fsync") >= 100, "{text}");
+
+        drop(stall);
+        holder.join().unwrap().expect("held flush completes");
+        assert_eq!(coordinator.writer_phase(), WriterPhase::Idle);
+
+        // The lock is free again: the foreground path works.
+        let stats = coordinator
+            .flush_drained(WriterSite::Flush, true, || {
+                vec![create_test_entry(2, b"fg")]
+            })
+            .unwrap();
+        assert_eq!(stats.entries_flushed, 1);
+    }
+
+    #[test]
+    fn test_rotate_drained_times_out_without_drain_or_advance() {
+        let dir = tempdir().unwrap();
+        let coordinator = short_bound_coordinator(dir.path());
+        let stall = coordinator.stall_fsync();
+        let holder = stalled_holder(&coordinator);
+        let segment_before = coordinator.current_segment_id();
+
+        let touched = Arc::new(AtomicU64::new(0));
+        let result = {
+            let c = Arc::clone(&coordinator);
+            let (t1, t2) = (Arc::clone(&touched), Arc::clone(&touched));
+            finishes(move || {
+                c.rotate_drained(
+                    move || {
+                        t1.fetch_add(1, Ordering::SeqCst);
+                        Vec::new()
+                    },
+                    move || {
+                        t2.fetch_add(10, Ordering::SeqCst);
+                    },
+                )
+            })
+        };
+
+        let text = result.expect_err("must time out").to_string();
+        assert!(text.contains("'key_rotation'"), "{text}");
+        assert!(text.contains("'fsync'"), "{text}");
+        assert_eq!(touched.load(Ordering::SeqCst), 0, "no drain, no advance");
+
+        drop(stall);
+        holder.join().unwrap().expect("held flush completes");
+        assert_eq!(coordinator.current_segment_id(), segment_before);
+    }
+
+    #[test]
+    fn test_rotation_holder_is_named_in_its_seal_fsync() {
+        // A rotation that stops in the seal fsync names 'key_rotation'.
+        let dir = tempdir().unwrap();
+        let coordinator = short_bound_coordinator(dir.path());
+        coordinator
+            .flush(vec![create_test_entry(1, b"a")], true)
+            .unwrap();
+        let stall = coordinator.stall_fsync();
+        let holder = {
+            let c = Arc::clone(&coordinator);
+            thread::spawn(move || c.seal_active_segment_and_reopen(|| {}))
+        };
+        wait_for_phase(&coordinator, WriterPhase::Fsync);
+
+        let c = Arc::clone(&coordinator);
+        let text = finishes(move || c.flush_drained(WriterSite::Flush, true, Vec::new))
+            .expect_err("must time out")
+            .to_string();
+        assert!(text.contains("site 'key_rotation'"), "{text}");
+        assert!(text.contains("'fsync'"), "{text}");
+
+        drop(stall);
+        holder.join().unwrap().expect("rotation completes");
+        assert_eq!(coordinator.writer_phase(), WriterPhase::Idle);
+    }
+
+    #[test]
+    fn test_reentry_from_rotation_closure_fails_without_deadlock() {
+        let dir = tempdir().unwrap();
+        let coordinator = short_bound_coordinator(dir.path());
+        let c = Arc::clone(&coordinator);
+        let (outer_ok, inner) = finishes(move || {
+            let mut inner = None;
+            let outer = c.rotate_drained(Vec::new, || {
+                inner = Some(
+                    c.flush_drained(WriterSite::Flush, true, Vec::new)
+                        .map(|_| ()),
+                );
+            });
+            (outer.is_ok(), inner)
+        });
+        assert!(outer_ok, "the rotation itself completes");
+        let text = inner
+            .expect("advance ran")
+            .expect_err("re-entry must fail")
+            .to_string();
+        assert!(text.contains("re-entrant"), "{text}");
+        assert_eq!(coordinator.writer_acquire_timeouts(), 0);
+    }
+
+    #[test]
+    fn test_flush_drained_empty_drain_is_noop() {
+        let dir = tempdir().unwrap();
+        let coordinator = FlushCoordinator::new(FlushCoordinatorConfig::new(dir.path())).unwrap();
+        let stats = coordinator
+            .flush_drained(WriterSite::Commit, true, Vec::new)
+            .unwrap();
+        assert_eq!(stats.entries_flushed, 0);
+        assert_eq!(coordinator.total_flushes(), 0);
+        assert_eq!(coordinator.writer_phase(), WriterPhase::Idle);
+    }
+
+    #[test]
+    fn test_writer_phase_is_idle_after_failed_sync() {
+        // An error path must not leave a stale phase behind.
+        let dir = tempdir().unwrap();
+        let coordinator = FlushCoordinator::new(FlushCoordinatorConfig::new(dir.path())).unwrap();
+        coordinator
+            .flush(vec![create_test_entry(1, b"a")], true)
+            .unwrap();
+        #[cfg(unix)]
+        {
+            let dev_null = File::open("/dev/null").expect("open /dev/null");
+            *coordinator.sync_handle.lock().unwrap() = Some(dev_null);
+            assert!(
+                coordinator
+                    .flush(vec![create_test_entry(2, b"b")], true)
+                    .is_err()
+            );
+        }
+        assert_eq!(coordinator.writer_phase(), WriterPhase::Idle);
     }
 }

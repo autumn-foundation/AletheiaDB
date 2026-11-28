@@ -383,6 +383,12 @@ pub struct ConstraintRegistry {
     /// side effect (the sidecar file + the in-memory map staying consistent),
     /// not shared data of its own.
     schema_ddl_lock: parking_lot::Mutex<()>,
+    /// Serializes uniqueness-constraint DDL (Issue #3804). Enable and disable
+    /// hold it across the WAL write and the registry update. Then a failed
+    /// call's compensating record always gets a lower LSN than the record of
+    /// a later call, so recovery cannot cancel a later success. Acquired
+    /// before `wal`, never while a WAL lock is held.
+    unique_ddl_lock: parking_lot::Mutex<()>,
 }
 
 impl ConstraintRegistry {
@@ -393,6 +399,7 @@ impl ConstraintRegistry {
             reservation_index: DashMap::new(),
             schema_constraints: DashMap::new(),
             schema_ddl_lock: parking_lot::Mutex::new(()),
+            unique_ddl_lock: parking_lot::Mutex::new(()),
         }
     }
 
@@ -404,6 +411,13 @@ impl ConstraintRegistry {
     #[must_use = "hold the guard across the whole DDL critical section"]
     pub fn lock_schema_ddl(&self) -> parking_lot::MutexGuard<'_, ()> {
         self.schema_ddl_lock.lock()
+    }
+
+    /// Acquire the uniqueness-constraint DDL lock (Issue #3804). See the
+    /// `unique_ddl_lock` field docs.
+    #[must_use = "hold the guard across the whole DDL critical section"]
+    pub(crate) fn lock_unique_ddl(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.unique_ddl_lock.lock()
     }
 
     /// Returns `true` if there is an active constraint for `(label, property)`.
