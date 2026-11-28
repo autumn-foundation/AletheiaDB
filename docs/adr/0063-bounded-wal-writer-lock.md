@@ -57,7 +57,9 @@ It also says that the call drained no entries.
 **Negative**
 
 - Each flush does a few atomic stores and clock reads to record the phase.
-  This is small next to the write and the fsync.
+  `benches/wal_flush_coordinator.rs` (no fsync): a 1-entry flush goes from
+  387 ns to 443 ns; a 64-entry flush shows no detectable change. A real
+  flush includes an fsync, which is milliseconds.
 - A timed-out call returns `Err`, but its entries can stay buffered and
   become durable later. The status is UNKNOWN, and the error says so. The
   unique-constraint enable and disable paths buffer a compensating record
