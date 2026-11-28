@@ -363,6 +363,29 @@ class TestGateShards(GateTestBase):
         self.assertEqual(r.returncode, EXIT_INFRA, r.stdout + r.stderr)
         self.assertIn("mutants-pr-shard-2", r.stderr)
 
+    def test_single_shard_flattened_download(self):
+        # download-artifact@v8 extracts straight into `path` when the pattern
+        # matches exactly one artifact, so a one-shard PR run has its outcome
+        # files at the shards-dir root, next to cargo-mutants' log/ and diff/
+        # subdirectories, instead of under pr-shards/mutants-pr-shard-0/.
+        shards = self.tmp / "pr-shards"
+        write_mutants_out(shards, caught=6, unviable=2)
+        (shards / "log").mkdir()
+        (shards / "log" / "baseline.log").write_text("ok\n")
+        (shards / "diff").mkdir()
+        r = self.run_shard_gate(shards, "--expected-shards", "1")
+        self.assertEqual(r.returncode, EXIT_PASS, r.stdout + r.stderr)
+        self.assertIn("| Caught | 6 |", r.stdout)
+
+    def test_flattened_download_counts_as_one_shard(self):
+        # The flattened layout is one artifact: it must not satisfy a run that
+        # expected more shards.
+        shards = self.tmp / "pr-shards"
+        write_mutants_out(shards, caught=6)
+        r = self.run_shard_gate(shards, "--expected-shards", "2")
+        self.assertEqual(r.returncode, EXIT_INFRA, r.stdout + r.stderr)
+        self.assertIn("expected 2", r.stderr)
+
     def test_requires_exactly_one_input(self):
         r = self.run_cmd("gate", "--config", str(self.config))
         self.assertEqual(r.returncode, EXIT_INFRA, r.stdout + r.stderr)
