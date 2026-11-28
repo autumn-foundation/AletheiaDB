@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: ['18', '20', '22']
+        node-version: ['20', '22', '24']
     steps:
       - uses: actions/checkout@v4
 
@@ -61,3 +61,30 @@ jobs:
 
       - name: Entry-point smoke (ESM + CJS import cleanly)
         run: npm run smoke
+
+  # The published package still supports Node >= 18 at runtime (no deps in
+  # dist/), but the dev toolchain (vitest 4, eslint 9) needs Node >= 20. Build
+  # on 20, then import the artifacts on 18 so the runtime claim stays tested.
+  node18-runtime-smoke:
+    name: Node 18 runtime smoke (dist only)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 20 (build toolchain)
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+
+      - name: Install + build
+        run: npm ci && npm run build
+
+      - name: Set up Node 18 (runtime under test)
+        uses: actions/setup-node@v7
+        with:
+          node-version: '18'
+
+      - name: Entry-point smoke on Node 18
+        run: node --version && npm run smoke

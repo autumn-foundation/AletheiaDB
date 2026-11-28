@@ -219,6 +219,39 @@ mod phase1_basic_sql {
     }
 
     #[test]
+    fn test_parse_select_with_order_by_no_direction_defaults_ascending() {
+        // sqlparser 0.63 moved ASC/DESC into `OrderByOptions::sort`; an
+        // ORDER BY with no direction must still sort ascending.
+        let query = parse_sql("SELECT * FROM nodes ORDER BY name").unwrap();
+        let sort_op = query
+            .ops
+            .iter()
+            .find(|op| matches!(op, QueryOp::Sort { .. }));
+        match sort_op {
+            Some(QueryOp::Sort { key, descending }) => {
+                assert!(matches!(key, SortKey::Property(p) if p == "name"));
+                assert!(!descending);
+            }
+            other => panic!("expected a Sort op, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_parse_select_with_order_by_using_operator_is_rejected() {
+        // PostgreSQL `ORDER BY x USING <op>` has no AletheiaDB equivalent: it
+        // must be a structured UnsupportedFeature, never silently ascending.
+        let result = parse_sql("SELECT * FROM nodes ORDER BY name USING <");
+        match result {
+            Err(crate::sql::SqlError::UnsupportedFeature(msg)) => {
+                assert!(msg.contains("USING"), "unexpected message: {msg}");
+            }
+            // A dialect that does not parse USING at all is also a refusal.
+            Err(crate::sql::SqlError::ParseError(_)) => {}
+            other => panic!("expected ORDER BY ... USING to be refused, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn test_parse_select_with_limit() {
         let query = parse_sql("SELECT * FROM nodes LIMIT 10").unwrap();
         let limit_op = query.ops.iter().find(|op| matches!(op, QueryOp::Limit(_)));
