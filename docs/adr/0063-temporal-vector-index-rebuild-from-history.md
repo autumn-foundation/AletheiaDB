@@ -1,4 +1,4 @@
-# ADR-0062: Rebuild the Temporal Vector Index from History
+# ADR-0063: Rebuild the Temporal Vector Index from History
 
 **Status:** Accepted
 **Date:** 2026-11-28

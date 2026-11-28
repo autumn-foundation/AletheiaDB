@@ -124,7 +124,7 @@ impl AletheiaDB {
     /// The index tracks vector changes over time with snapshots. This enables
     /// point-in-time (as-of) vector search and semantic drift tracking.
     ///
-    /// # History and reopen (Issue #3888, ADR-0062)
+    /// # History and reopen (Issue #3888, ADR-0063)
     ///
     /// - This call builds the snapshots from historical storage. Thus the
     ///   index also covers data that was written before this call.

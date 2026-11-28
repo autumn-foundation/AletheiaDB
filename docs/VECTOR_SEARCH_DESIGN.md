@@ -354,7 +354,7 @@ pub fn enable_temporal_vector_index(&self, property_name: &str, config: Temporal
 **Reopen and old data (Issue #3888):** The enable builds the snapshots from
 historical storage. With index persistence, a sidecar records the config, and
 a reopen enables the index again. See
-[ADR-0062](adr/0062-temporal-vector-index-rebuild-from-history.md).
+[ADR-0063](adr/0063-temporal-vector-index-rebuild-from-history.md).
 
 **Architecture: Dual-Path Design**
 

@@ -143,12 +143,12 @@ tower-http = { version = "0.6", optional = true, features = ["cors", "trace", "s
 # `sync` (Notify) + `time` (sleep/select) power the event-driven changefeed
 # long-poll wait (Issue #3673); harmless when tokio is pulled by another feature.
 tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "sync", "time"], optional = true }
+# embed_anything 0.7 builds on candle 0.11 (zip >= 9) and makes its S3 loader
+# an opt-in `aws` feature, so the legacy AWS TLS stack is no longer pulled in.
 embed_anything = { version = "0.7.1", optional = true }
-# Keep candle on the same minor version as embed_anything 0.7 (candle ^0.11).
-# candle 0.11 uses zip 9, which fixes the zip 1.x/7.x advisories.
-candle-core = { version = "=0.11.1", optional = true }
-candle-nn = { version = "=0.11.1", optional = true }
-candle-transformers = { version = "=0.11.1", optional = true }
+candle-core = { version = "0.11.1", optional = true }
+candle-nn = { version = "0.11.1", optional = true }
+candle-transformers = { version = "0.11.1", optional = true }
 
 # HTTP client for sharding RPC and optional integrations
 reqwest = { version = "0.12", features = ["json", "blocking", "rustls-tls"], default-features = false, optional = true }

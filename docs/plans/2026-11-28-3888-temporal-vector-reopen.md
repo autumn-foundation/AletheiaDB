@@ -55,7 +55,7 @@ The temporal vector index is in memory only. After a reopen:
 
 ## Decision
 
-Do B + C. See [ADR-0062](../adr/0062-temporal-vector-index-rebuild-from-history.md).
+Do B + C. See [ADR-0063](../adr/0063-temporal-vector-index-rebuild-from-history.md).
 
 ## Invariants (spec)
 

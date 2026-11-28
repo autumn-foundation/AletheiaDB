@@ -11533,9 +11533,9 @@ fn tool_definitions() -> Vec<Tool> {
                      an endpoint — forward references are rejected. If ANY operation fails \
                      (validation, unknown ref, constraint violation, detach refusal), NONE of \
                      the batch's writes take effect: atomicity holds for every acknowledged \
-                     outcome and all non-crash failures (narrow caveat: a process crash during \
-                     the commit flush can persist a prefix of a batch until WAL transaction \
-                     framing lands, issue #3413), and the error reports \
+                     outcome and all non-crash failures. Recovery replays a batch whole or not \
+                     at all; a WAL error that says 'durability status is UNKNOWN' can still \
+                     replay as a whole batch (issues #3413, #3799). The error reports \
                      `details.failed_op_index`. `delete_node` honors the safe-by-default DETACH \
                      contract against committed AND batch-created edges. On success the response \
                      returns per-operation results in input order (ids and version ids for \
@@ -12392,7 +12392,10 @@ impl ServerHandler for AletheiaMcpServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, RmcpErrorData> {
-        Ok(ListToolsResult::with_all_items(tool_definitions()))
+        Ok(ListToolsResult {
+            tools: tool_definitions(),
+            ..Default::default()
+        })
     }
 
     async fn call_tool(
@@ -12436,6 +12439,62 @@ mod server_unit_tests {
 
     fn make_server() -> AletheiaMcpServer {
         AletheiaMcpServer::new(Arc::new(AletheiaDB::new().expect("db init")))
+    }
+
+    /// Issue #3799 (rmcp 3 upgrade): `tools/list` over the real protocol
+    /// returns every advertised tool, not an empty default list.
+    #[tokio::test]
+    async fn list_tools_over_the_protocol_returns_every_tool() {
+        use rmcp::ServiceExt;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (client_io, server_io) = tokio::io::duplex(1 << 22);
+        let server = tokio::spawn(async move {
+            let running = make_server()
+                .serve(tokio::io::split(server_io))
+                .await
+                .expect("serve");
+            let _ = running.waiting().await;
+        });
+        let (client_read, mut client_write) = tokio::io::split(client_io);
+        let mut lines = BufReader::new(client_read).lines();
+        let mut send = async |frame: serde_json::Value| {
+            let mut line = frame.to_string();
+            line.push('\n');
+            client_write
+                .write_all(line.as_bytes())
+                .await
+                .expect("write");
+        };
+
+        send(serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"}
+            }
+        }))
+        .await;
+        send(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+        send(serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await;
+
+        let listed = loop {
+            let line = lines.next_line().await.expect("read").expect("response");
+            let frame: serde_json::Value = serde_json::from_str(&line).expect("json");
+            if frame["id"] == 2 {
+                break frame;
+            }
+        };
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(names.len(), super::tool_definitions().len(), "{listed}");
+        assert!(names.contains(&"get_node"), "{listed}");
+        server.abort();
     }
 
     /// Configurable interner cap (finding 1): a REAL `create_node` whose property
