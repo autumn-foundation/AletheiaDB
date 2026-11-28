@@ -363,6 +363,16 @@ class TestGateShards(GateTestBase):
         self.assertEqual(r.returncode, EXIT_INFRA, r.stdout + r.stderr)
         self.assertIn("mutants-pr-shard-2", r.stderr)
 
+    def test_single_flat_shard_is_found(self):
+        # download-artifact@v8 extracts a single matched artifact flat into
+        # the path, with no per-artifact subdirectory.
+        shards = self.tmp / "pr-shards"
+        write_mutants_out(shards, caught=8, missed=2)
+        (shards / "log").mkdir()
+        r = self.run_shard_gate(shards, "--expected-shards", "1")
+        self.assertEqual(r.returncode, EXIT_PASS, r.stdout + r.stderr)
+        self.assertIn("80.0", r.stdout)
+
     def test_requires_exactly_one_input(self):
         r = self.run_cmd("gate", "--config", str(self.config))
         self.assertEqual(r.returncode, EXIT_INFRA, r.stdout + r.stderr)

@@ -301,12 +301,17 @@ def find_shard_outputs(shards_dir: Path) -> tuple[dict[str, Path], list[str]]:
 
     Each immediate subdirectory of shards_dir is one downloaded artifact.
     Outcome files may sit at the artifact root or under a nested mutants.out/.
+    If outcome files sit directly in shards_dir, it is one flat shard.
     Returns (found, skipped) where skipped lists subdirectories that contain
     no outcome files at all (e.g. an empty artifact from a crashed job) —
     these must be surfaced to the caller, never silently dropped.
     """
     if not shards_dir.is_dir():
         raise InfraError(f"shards directory not found: {shards_dir}")
+    # download-artifact@v8 extracts a single matched artifact flat into the
+    # path, with no per-artifact subdirectory. Treat that as one shard.
+    if any((shards_dir / n).is_file() for n in OUTCOME_FILES):
+        return {shards_dir.name: shards_dir}, []
     found: dict[str, Path] = {}
     skipped: list[str] = []
     for sub in sorted(p for p in shards_dir.iterdir() if p.is_dir()):
