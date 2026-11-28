@@ -227,8 +227,9 @@ let similar = db.find_similar(node_id, 10)?;
   data. With index persistence, `{data_dir}/indexes/temporal_vector_indexes.dat`
   records the config, and a reopen rebuilds the index from history. If you
   enable the index again with the same config, nothing changes.
-  `max_snapshots` sets how far back an as-of search goes (Issue #3888,
-  ADR-0062).
+  `max_snapshots` (default 10,000, retention `KeepAll`) sets how far back an
+  as-of search goes. About one snapshot in 10 is a full index copy, so lower
+  it for large indexes that need short history (Issue #3888, ADR-0062).
 - Semantic drift tracking (detect knowledge changes)
 - Full bi-temporal versioning
 

@@ -208,7 +208,7 @@ detects and how the failures read.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `max_versions_per_entity` | usize | 1000 | Maximum versions to keep per entity |
+| `max_versions_per_entity` | usize | 1000000 | Maximum logical versions (writes) per entity. A write past the cap fails with `CapacityExceeded`; no old version is removed. The temporal index cap is 4× this value. |
 | `max_reconstruction_depth` | usize | 100 | Maximum anchor chain depth (max: 1000) |
 | `reconstruction_cache_size` | usize | 10000 | LFU cache size for reconstructed versions |
 | `max_schema_as_of_entities` | usize | 50000 | Per-kind (nodes/edges) cap on entities `AletheiaDB::schema_as_of` reconstructs in one call; truncation is disclosed via `GraphSchema::sampled` |

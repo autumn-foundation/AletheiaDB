@@ -16,7 +16,7 @@ The temporal vector index is in memory only. After a reopen:
 | A | Persist all HNSW snapshots to disk | New large file format. Must stay in step with WAL, encryption, rotation. |
 | B | Rebuild snapshots from history at enable | History does not change, so it is the correct source. Also covers data written before enable. |
 | C | Record the enabled config; enable again at open | Small. Alone it gives an empty index. |
-| D | Change `default_with_hnsw` to keep all snapshots | Unbounded memory for all users. |
+| D | Raise the `max_snapshots` default | Done in a follow-up: 100 -> 10,000, retention `KeepAll`. |
 | E | Rebuild in `rebuild_vector_index` | Wrong place: that call is for the current-state index. |
 
 ## Reverse brainstorming (how can the fix fail?)

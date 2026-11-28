@@ -48,8 +48,13 @@ pub(crate) use slices::UpdatePlan;
 pub use snapshot_policy::SnapshotPolicy;
 use snapshot_policy::SnapshotPolicyRegistry;
 
-/// Default maximum number of versions per entity (DoS protection)
-pub const DEFAULT_MAX_VERSIONS_PER_ENTITY: usize = 1_000;
+/// Default maximum number of logical versions (writes) per entity.
+///
+/// This is a DoS limit, not a retention limit: a write past the cap fails with
+/// `CapacityExceeded`, and no old version is removed. Thus the cap must be far
+/// above any real update rate. 1,000,000 writes to one entity is about one
+/// write per 30 seconds for a year.
+pub const DEFAULT_MAX_VERSIONS_PER_ENTITY: usize = 1_000_000;
 
 /// Default maximum age for versions in milliseconds (365 days)
 pub const DEFAULT_MAX_VERSION_AGE_MS: i64 = 365 * 24 * 60 * 60 * 1000;

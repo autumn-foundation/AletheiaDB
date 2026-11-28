@@ -87,6 +87,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New API: `AletheiaDB::temporal_vector_snapshot_count` and
     `AletheiaDB::create_temporal_vector_snapshot`.
 
+- Realistic default caps.
+  - `max_versions_per_entity` (historical) 1,000 -> 1,000,000. The old cap
+    made the 1,001st write to one entity fail with `CapacityExceeded`.
+  - The temporal index cap is now 4× the historical cap (it was a fixed
+    1,000,000). It counts structural versions, which the historical cap does
+    not, so the historical cap now always applies first, also when it is
+    configured above the default.
+  - `TemporalVectorConfig::max_snapshots` 100 -> 10,000
+    (`DEFAULT_MAX_SNAPSHOTS`), and the `RetentionPolicy` default
+    `KeepN(100)` -> `KeepAll`. About one snapshot in 10 is a full index copy;
+    set a lower value for large indexes that need short history.
+
 - Adjacency compaction could tear a concurrent read (Issue #3810). It retired
   the delta entries **before** publishing the CSR that absorbed them, so a
   reader landing in that window got an adjacency list missing those edges — an

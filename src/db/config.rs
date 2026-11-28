@@ -1077,6 +1077,13 @@ impl AletheiaDB {
                 )?)
             };
 
+            // The temporal index cap follows the historical cap, with room for
+            // structural versions, so the historical cap applies first.
+            let temporal_index_config =
+                crate::index::temporal::TemporalIndexConfig::for_logical_cap(
+                    config.historical.max_versions_per_entity,
+                );
+
             let mut db = AletheiaDB {
                 // Issue #3810: enroll this database's adjacency indexes in the
                 // shared background maintenance worker, so reads reach the
@@ -1088,7 +1095,7 @@ impl AletheiaDB {
                 historical: Arc::new(RwLock::new(HistoricalStorage::from_unified_config(
                     config.historical,
                 ))),
-                temporal_indexes: Arc::new(TemporalIndexes::new()),
+                temporal_indexes: Arc::new(TemporalIndexes::with_config(temporal_index_config)),
                 wal,
                 in_flight: Arc::new(crate::api::transaction::write::InFlightLsns::new()),
                 current_timestamp: Arc::new(CommitClock::new(time::now())),

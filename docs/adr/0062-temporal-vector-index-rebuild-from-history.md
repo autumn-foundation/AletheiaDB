@@ -61,12 +61,19 @@ every version, so the data to rebuild the index is on disk.
 - The sidecar is not in the `.albk` backup. A restore does not restore the
   config. (The current-state vector index configs are not in `.albk` either.)
 - A config with a custom metric is not persisted (a closure cannot be stored).
-- `TemporalVectorConfig` defaults are unchanged. `max_snapshots` still limits
-  how far back an as-of search can go. Use a larger value for long history.
+- `max_snapshots` limits how far back an as-of search can go. The default
+  went from 100 to 10,000 (`DEFAULT_MAX_SNAPSHOTS`), and the retention default
+  from `KeepN(100)` to `KeepAll`. About one snapshot in 10 is a full index
+  copy, so a large index with a short history need should set a lower value.
+- The historical `max_versions_per_entity` default went from 1,000 to
+  1,000,000. The old cap made the 1,001st write to an entity fail. The
+  temporal index cap is now 4× the historical cap, so the historical cap
+  always applies first, also for structural versions (ADR-0061).
 
 ## Rejected alternatives
 
 - **Persist HNSW snapshots.** This needs a large new file format. The format
   must agree with the WAL, encryption, and key rotation. We can add it later
   to make open faster.
-- **Keep all snapshots by default.** Memory use has no limit.
+- **No snapshot limit by default.** Memory use has no limit. A high limit
+  (10,000) keeps memory bounded and still covers long history.
