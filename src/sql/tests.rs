@@ -237,17 +237,35 @@ mod phase1_basic_sql {
     }
 
     #[test]
-    fn test_parse_select_with_order_by_using_operator_is_rejected() {
-        // PostgreSQL `ORDER BY x USING <op>` has no AletheiaDB equivalent: it
-        // must be a structured UnsupportedFeature, never silently ascending.
+    fn test_parse_select_with_order_by_using_operator_is_parse_error() {
+        // The GenericDialect that `parse_sql` uses does not accept
+        // PostgreSQL's `ORDER BY x USING <op>` at all.
         let result = parse_sql("SELECT * FROM nodes ORDER BY name USING <");
-        match result {
-            Err(crate::sql::SqlError::UnsupportedFeature(msg)) => {
+        assert!(
+            matches!(result, Err(SqlError::ParseError(_))),
+            "expected a parse error, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn test_convert_order_by_using_operator_is_unsupported() {
+        // sqlparser 0.63 represents `USING <op>` as `OrderBySort::Using`. An AST
+        // carrying it (e.g. from the PostgreSQL dialect) must be refused with a
+        // structured UnsupportedFeature, never silently sorted ascending.
+        use sqlparser::dialect::PostgreSqlDialect;
+        use sqlparser::parser::Parser;
+
+        let mut stmts = Parser::parse_sql(
+            &PostgreSqlDialect {},
+            "SELECT * FROM nodes ORDER BY name USING <",
+        )
+        .expect("PostgreSQL dialect parses ORDER BY ... USING");
+        let stmt = stmts.remove(0);
+        match SqlConverter::new().convert(&stmt) {
+            Err(SqlError::UnsupportedFeature(msg)) => {
                 assert!(msg.contains("USING"), "unexpected message: {msg}");
             }
-            // A dialect that does not parse USING at all is also a refusal.
-            Err(crate::sql::SqlError::ParseError(_)) => {}
-            other => panic!("expected ORDER BY ... USING to be refused, got {other:?}"),
+            other => panic!("expected UnsupportedFeature for USING, got {other:?}"),
         }
     }
 
