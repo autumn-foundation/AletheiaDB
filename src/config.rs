@@ -461,7 +461,7 @@ pub struct HistoricalConfig {
     pub migration_age_threshold: std::time::Duration,
 
     /// Maximum number of hot versions to keep per entity before triggering migration.
-    /// Default: 1000 (same as max_versions_per_entity)
+    /// Default: 1000
     pub max_hot_versions: usize,
 
     /// Safety cap (per entity kind: nodes, edges) on the number of
@@ -478,7 +478,7 @@ impl Default for HistoricalConfig {
     fn default() -> Self {
         let anchor_defaults = AnchorConfig::default();
         Self {
-            max_versions_per_entity: 1000,
+            max_versions_per_entity: crate::storage::historical::DEFAULT_MAX_VERSIONS_PER_ENTITY,
             max_reconstruction_depth: 100,
             reconstruction_cache_size: 10000,
             anchor_interval: anchor_defaults.anchor_interval,
@@ -1422,7 +1422,11 @@ mod tests {
     #[test]
     fn test_historical_config_defaults() {
         let config = HistoricalConfig::default();
-        assert_eq!(config.max_versions_per_entity, 1000);
+        assert_eq!(
+            config.max_versions_per_entity,
+            crate::storage::historical::DEFAULT_MAX_VERSIONS_PER_ENTITY
+        );
+        assert_eq!(config.max_versions_per_entity, 1_000_000);
         assert_eq!(config.max_reconstruction_depth, 100);
         assert_eq!(config.reconstruction_cache_size, 10000);
         assert_eq!(config.anchor_interval, 10);

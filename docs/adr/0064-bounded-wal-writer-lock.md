@@ -1,4 +1,4 @@
-# ADR-0063: Bounded WAL Writer Lock for Foreground Callers
+# ADR-0064: Bounded WAL Writer Lock for Foreground Callers
 
 **Status:** Accepted
 **Date:** 2026-11-28

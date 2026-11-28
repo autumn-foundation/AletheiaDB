@@ -83,7 +83,7 @@
 //!    draining, the stripes fill and that loop never ends.
 //!    **Fixed:** the append is now bounded by
 //!    `ConcurrentWalSystemConfig::max_append_block_ms` and fails with a
-//!    structured "ring buffer full / the flusher may be dead" `WalError`, and
+//!    typed `StorageError::WalBackpressureTimeout` (Issue #3800), and
 //!    the flusher publishes a heartbeat that
 //!    `ConcurrentWalSystem::is_healthy` consults.
 //! 2. **Every-committer amplification via the commit-path `current_timestamp`

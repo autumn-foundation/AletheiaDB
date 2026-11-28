@@ -51,15 +51,13 @@ use std::time::Duration;
 
 use arc_swap::ArcSwapOption;
 
-use super::concurrent::{
-    AppendDrainer, ConcurrentWal, ConcurrentWalConfig, DEFAULT_MAX_APPEND_BLOCK_MS,
-};
+use super::concurrent::{ConcurrentWal, ConcurrentWalConfig, DEFAULT_MAX_APPEND_BLOCK_MS};
 use super::flush_coordinator::{FlushCoordinator, FlushCoordinatorConfig, FlushStats};
 use super::group_commit::{DEFAULT_ACQUIRE_TIMEOUT_MS, GroupCommitConfig, GroupCommitCoordinator};
 use super::monotonic_micros;
 use super::writer_lock::WriterSite;
 use super::{LSN, WalOperation};
-use crate::core::error::{Error, Result, StorageError};
+use crate::core::error::{Error, Result, StorageError, WalDrainer};
 use crate::storage::wal::DurabilityMode;
 
 /// Outcome of [`ConcurrentWalSystem::append_abort_record`] (Issue #3799).
@@ -822,6 +820,10 @@ pub struct ConcurrentWalSystem {
     /// [`BackgroundFlusher`] (Issue #3798).
     #[allow(dead_code)] // Written by tests, read by the flusher under cfg(test).
     test_inject_cycle_error: Arc<AtomicBool>,
+    /// Test-only: make the next flush in `settle_append_timeout` fail
+    /// (Issue #3800).
+    #[cfg(test)]
+    test_fail_settle_flush: AtomicBool,
     /// Crash-torn-tail recovery policy applied by [`Self::read_from`]
     /// (Issue #3433).
     tolerate_torn_tail: bool,
@@ -938,8 +940,8 @@ impl ConcurrentWalSystem {
         // `true` by construction.
         let mut wal_inner = ConcurrentWal::new(wal_config)?;
         wal_inner.set_async_drainer(match config.durability_mode {
-            DurabilityMode::Synchronous => AppendDrainer::CallingThread,
-            _ => AppendDrainer::BackgroundFlusher,
+            DurabilityMode::Synchronous => WalDrainer::CallingThread,
+            _ => WalDrainer::BackgroundFlusher,
         });
         let wal = Arc::new(wal_inner);
         let coordinator = Arc::new(FlushCoordinator::new(coordinator_config)?);
@@ -1054,6 +1056,8 @@ impl ConcurrentWalSystem {
             flush_interval,
             health_staleness_override_micros: AtomicU64::new(0),
             test_inject_cycle_error,
+            #[cfg(test)]
+            test_fail_settle_flush: AtomicBool::new(false),
             tolerate_torn_tail: config.tolerate_torn_tail,
             wal_keyring,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1106,6 +1110,60 @@ impl ConcurrentWalSystem {
     }
     // ---- flush-thread path: end ----
 
+    /// Finish a WAL backpressure timeout (Issue #3800).
+    ///
+    /// 1. Record flusher health in the error. A flusher that is down does not
+    ///    drain the ring, so a retry cannot succeed. The commit path blocks
+    ///    the flusher itself, so a stale heartbeat proves nothing there: only
+    ///    flush errors count.
+    /// 2. In Synchronous mode no background thread drains the ring. A timed-out
+    ///    batch leaves its prefix in the ring, and that prefix blocks every
+    ///    later append. Drain and flush the ring, so a retry can succeed. A
+    ///    framed prefix has no `CommitTx`, so recovery discards it.
+    ///
+    /// If that flush fails, the drained entries can be lost. The result is
+    /// then a `WalError` with durability status UNKNOWN, not a retriable
+    /// timeout.
+    fn settle_append_timeout<T>(&self, result: Result<T>) -> Result<T> {
+        let Err(Error::Storage(StorageError::WalBackpressureTimeout(mut timeout))) = result else {
+            return result;
+        };
+        timeout.flusher_healthy = match timeout.drainer {
+            WalDrainer::BackgroundFlusher => self.is_healthy(),
+            WalDrainer::BlockedFlusher => self.consecutive_flush_errors() == 0,
+            _ => true,
+        };
+        if matches!(self.durability_mode, DurabilityMode::Synchronous) {
+            let entries = self.wal.drain_all();
+            if !entries.is_empty()
+                && let Err(e) = self.flush_after_timeout(entries)
+            {
+                return Err(Error::Storage(StorageError::WalError {
+                    reason: format!(
+                        "{timeout}. The flush of the ring after the timeout then failed: {e}. \
+                         Entries already in the ring can be lost. The durability status is \
+                         UNKNOWN."
+                    ),
+                }));
+            }
+        }
+        Err(Error::Storage(StorageError::WalBackpressureTimeout(
+            timeout,
+        )))
+    }
+
+    /// The flush step of [`Self::settle_append_timeout`]. Tests can make it
+    /// fail.
+    fn flush_after_timeout(&self, entries: Vec<super::ring_buffer::PendingEntry>) -> Result<()> {
+        #[cfg(test)]
+        if self.test_fail_settle_flush.swap(false, Ordering::Relaxed) {
+            return Err(Error::Storage(StorageError::IoError(
+                "injected flush failure".to_string(),
+            )));
+        }
+        self.coordinator.flush(entries, true).map(|_| ())
+    }
+
     /// Append an operation asynchronously (fire and forget).
     ///
     /// For `DurabilityMode::Synchronous`, this blocks until durable.
@@ -1123,7 +1181,7 @@ impl ConcurrentWalSystem {
     ///
     /// The entry is buffered and will be flushed by the background thread.
     pub fn append_async(&self, operation: WalOperation) -> Result<LSN> {
-        self.wal.append_async(operation)
+        self.settle_append_timeout(self.wal.append_async(operation))
     }
 
     /// Append a batch of operations to the buffer without flushing (returns immediately).
@@ -1136,7 +1194,7 @@ impl ConcurrentWalSystem {
     /// keeps the transaction commit path's behavior identical across Sync/Async/GroupCommit
     /// while routing multi-operation transactions through the efficient batch append.
     pub fn append_batch_async(&self, operations: Vec<WalOperation>) -> Result<Vec<LSN>> {
-        self.wal.append_batch(operations)
+        self.settle_append_timeout(self.wal.append_batch(operations))
     }
 
     /// Append a batch and register it for group commit as ONE atomic
@@ -1198,7 +1256,15 @@ impl ConcurrentWalSystem {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
         });
-        let lsns = self.wal.append_batch(operations)?;
+        // Issue #3800: while this append holds the membership lock, the
+        // flusher cannot drain.
+        let drainer = if self.group_commit.is_some() {
+            WalDrainer::BlockedFlusher
+        } else {
+            self.wal.async_drainer()
+        };
+        let lsns =
+            self.settle_append_timeout(self.wal.append_batch_drained_by(operations, drainer))?;
         Ok((lsns.first().copied(), self.commit()))
     }
 
@@ -1257,7 +1323,7 @@ impl ConcurrentWalSystem {
     ///
     /// This flushes immediately and waits for fsync.
     pub fn append_sync(&self, operation: WalOperation) -> Result<LSN> {
-        let (lsn, handle) = self.wal.append_with_handle(operation)?;
+        let (lsn, handle) = self.settle_append_timeout(self.wal.append_with_handle(operation))?;
 
         // Drain and flush immediately for sync mode. The drain runs under the
         // bounded segment writer lock, so a timeout drains nothing
@@ -1339,7 +1405,8 @@ impl ConcurrentWalSystem {
         match self.durability_mode {
             DurabilityMode::Synchronous => {
                 // For synchronous mode, append batch then flush all
-                let (lsns, handles) = self.wal.append_batch_with_handles(operations)?;
+                let (lsns, handles) =
+                    self.settle_append_timeout(self.wal.append_batch_with_handles(operations))?;
 
                 // Drain and flush immediately for sync mode, under the
                 // bounded writer lock (Issue #3804).
@@ -1372,7 +1439,7 @@ impl ConcurrentWalSystem {
             | DurabilityMode::GroupCommit { .. }
             | DurabilityMode::AsyncBatched { .. } => {
                 // For async modes, just batch append (background thread handles flush)
-                self.wal.append_batch(operations)
+                self.settle_append_timeout(self.wal.append_batch(operations))
             }
         }
     }
@@ -2871,6 +2938,193 @@ mod tests {
 
         assert_eq!(wal.total_appends(), 64);
         assert_eq!(wal.total_flushed(), 64);
+    }
+
+    // ── Issue #3800: WAL backpressure timeout ─────────────────────────────
+
+    /// A Synchronous-mode WAL with one 4-slot stripe and a 100 ms bound.
+    fn tiny_sync_wal(dir: &std::path::Path) -> ConcurrentWalSystem {
+        let mut config = ConcurrentWalSystemConfig::new(dir)
+            .with_durability_mode(DurabilityMode::Synchronous)
+            .with_num_stripes(1)
+            .with_max_append_block_ms(100);
+        config.stripe_capacity = 4;
+        ConcurrentWalSystem::new(config).unwrap()
+    }
+
+    fn ops(ids: std::ops::RangeInclusive<u64>) -> Vec<WalOperation> {
+        ids.map(create_test_operation).collect()
+    }
+
+    fn expect_timeout<T: std::fmt::Debug>(
+        result: Result<T>,
+    ) -> crate::core::error::WalBackpressureTimeout {
+        match result {
+            Err(Error::Storage(StorageError::WalBackpressureTimeout(t))) => t,
+            other => panic!("expected WalBackpressureTimeout, got: {other:?}"),
+        }
+    }
+
+    fn durable_lsns(wal: &ConcurrentWalSystem) -> Vec<u64> {
+        wal.read_from(LSN::initial())
+            .unwrap()
+            .iter()
+            .map(|e| e.lsn.0)
+            .collect()
+    }
+
+    /// The write-transaction append times out on a fitting batch: another
+    /// writer's 3 entries fill the ring first. In Synchronous mode nothing
+    /// else drains the ring. Before the fix, the prefix stayed there and each
+    /// later append also timed out. Now the timeout flushes the ring, so the
+    /// retry succeeds.
+    #[test]
+    fn sync_mode_timeout_is_transient_and_the_retry_succeeds() {
+        let dir = tempdir().unwrap();
+        let wal = tiny_sync_wal(dir.path());
+
+        wal.wal.append_batch(ops(1..=3)).unwrap();
+        let t = expect_timeout(wal.append_batch_async(ops(4..=5)));
+        assert_eq!(t.drainer, WalDrainer::CallingThread);
+        assert_eq!((t.batch_len, t.entries_placed), (2, 1));
+        assert!(t.is_transient(), "{t:?}");
+
+        // The other writer's entries and the placed prefix are durable.
+        assert_eq!(durable_lsns(&wal), vec![1, 2, 3, 4]);
+
+        wal.append_batch_async(ops(6..=7))
+            .expect("the retry must succeed");
+        wal.append(create_test_operation(8))
+            .expect("a later append must succeed");
+    }
+
+    /// If the flush after the timeout fails, drained entries can be lost. The
+    /// result must then say "durability UNKNOWN", not "retry".
+    #[test]
+    fn sync_mode_failed_flush_after_timeout_is_durability_unknown() {
+        let dir = tempdir().unwrap();
+        let wal = tiny_sync_wal(dir.path());
+
+        wal.wal.append_batch(ops(1..=3)).unwrap();
+        wal.test_fail_settle_flush.store(true, Ordering::Relaxed);
+        match wal.append_batch_async(ops(4..=5)) {
+            Err(Error::Storage(StorageError::WalError { reason })) => {
+                assert!(reason.contains("ring buffer full"), "{reason}");
+                assert!(reason.contains("injected flush failure"), "{reason}");
+                assert!(reason.contains("UNKNOWN"), "{reason}");
+            }
+            other => panic!("expected WalError, got: {other:?}"),
+        }
+    }
+
+    /// The handle-returning batch path: the flush after the timeout also
+    /// completes another writer's handle.
+    #[test]
+    fn sync_mode_timeout_flush_completes_other_writers_handles() {
+        let dir = tempdir().unwrap();
+        let wal = tiny_sync_wal(dir.path());
+
+        let (_, handle) = wal
+            .wal
+            .append_with_handle(create_test_operation(1))
+            .unwrap();
+        wal.wal.append_batch(ops(2..=3)).unwrap();
+        let t = expect_timeout(wal.append_batch(ops(4..=5)));
+        assert_eq!((t.batch_len, t.entries_placed), (2, 1));
+
+        handle
+            .wait_timeout(Duration::from_secs(5))
+            .expect("the other writer's entry was flushed");
+        wal.append(create_test_operation(6))
+            .expect("a later append must succeed");
+    }
+
+    /// The single-entry path (`append` in Synchronous mode).
+    #[test]
+    fn sync_mode_single_entry_timeout_does_not_block_later_appends() {
+        let dir = tempdir().unwrap();
+        let wal = tiny_sync_wal(dir.path());
+
+        wal.wal.append_batch(ops(1..=4)).unwrap();
+        let t = expect_timeout(wal.append(create_test_operation(5)));
+        assert_eq!((t.batch_len, t.entries_placed), (1, 0));
+        wal.append(create_test_operation(6))
+            .expect("a later append must succeed");
+    }
+
+    /// A batch larger than a caller-drained ring fails at once and leaves
+    /// nothing behind.
+    #[test]
+    fn sync_mode_unfittable_batch_fails_fast() {
+        let dir = tempdir().unwrap();
+        let wal = tiny_sync_wal(dir.path());
+
+        for result in [
+            wal.append_batch_async(ops(1..=6)).map(|_| ()),
+            wal.append_batch(ops(1..=6)).map(|_| ()),
+        ] {
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::Storage(StorageError::CapacityExceeded {
+                        current: 6,
+                        limit: 4,
+                        ..
+                    }))
+                ),
+                "{result:?}"
+            );
+        }
+        wal.append(create_test_operation(7))
+            .expect("a later append must succeed");
+        assert_eq!(
+            durable_lsns(&wal),
+            vec![1],
+            "the refused batches took no LSN"
+        );
+    }
+
+    /// GroupCommit: the commit path holds the membership lock across its
+    /// append, so the flusher cannot drain. A batch larger than the ring
+    /// fails at once. A fitting batch on a full ring times out as
+    /// `BlockedFlusher`, and the retry succeeds once the ring drains.
+    #[test]
+    fn group_commit_commit_path_reports_blocked_flusher() {
+        let dir = tempdir().unwrap();
+        let mut config = group_commit_config(dir.path(), 3_600_000)
+            .with_num_stripes(1)
+            .with_max_append_block_ms(100);
+        config.stripe_capacity = 4;
+        let wal = ConcurrentWalSystem::new(config).unwrap();
+
+        let started = std::time::Instant::now();
+        assert!(
+            matches!(
+                wal.append_frame_and_commit(ops(1..=5)),
+                Err(Error::Storage(StorageError::CapacityExceeded {
+                    current: 5,
+                    limit: 4,
+                    ..
+                }))
+            ),
+            "a 5-entry batch can never fit a 4-slot ring"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "no wait for the bound"
+        );
+
+        wal.wal.append_batch(ops(1..=3)).unwrap();
+        let t = expect_timeout(wal.append_frame_and_commit(ops(4..=5)));
+        assert_eq!(t.drainer, WalDrainer::BlockedFlusher);
+        assert_eq!((t.batch_len, t.entries_placed), (2, 1));
+        assert!(t.is_transient(), "{t:?}");
+
+        wal.flush().unwrap();
+        let (_, commit) = wal
+            .append_frame_and_commit(ops(6..=7))
+            .expect("the retry must succeed once the ring drains");
+        commit.expect("the commit step must succeed");
     }
 
     #[test]
