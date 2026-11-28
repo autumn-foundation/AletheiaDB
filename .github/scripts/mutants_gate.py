@@ -304,9 +304,20 @@ def find_shard_outputs(shards_dir: Path) -> tuple[dict[str, Path], list[str]]:
     Returns (found, skipped) where skipped lists subdirectories that contain
     no outcome files at all (e.g. an empty artifact from a crashed job) —
     these must be surfaced to the caller, never silently dropped.
+
+    Exception: when a download pattern matches exactly ONE artifact,
+    actions/download-artifact (v5+) extracts it straight into shards_dir with
+    no per-artifact subdirectory. Outcome files at shards_dir's own root (or
+    its mutants.out/) are therefore that single artifact. Its log/ and diff/
+    subdirectories are cargo-mutants output, not artifacts, so they must not
+    be scanned (they would be reported as empty shards). It counts as one
+    shard, so --expected-shards still catches a missing second shard.
     """
     if not shards_dir.is_dir():
         raise InfraError(f"shards directory not found: {shards_dir}")
+    for candidate in (shards_dir, shards_dir / "mutants.out"):
+        if candidate.is_dir() and any((candidate / n).is_file() for n in OUTCOME_FILES):
+            return {shards_dir.name: candidate}, []
     found: dict[str, Path] = {}
     skipped: list[str] = []
     for sub in sorted(p for p in shards_dir.iterdir() if p.is_dir()):

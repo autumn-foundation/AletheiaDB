@@ -363,6 +363,47 @@ class TestGateShards(GateTestBase):
         self.assertEqual(r.returncode, EXIT_INFRA, r.stdout + r.stderr)
         self.assertIn("mutants-pr-shard-2", r.stderr)
 
+    def make_flat_single_shard(self, **counts):
+        """Lay out pr-shards/ the way actions/download-artifact@v8 does when
+        the pattern matches exactly ONE artifact: its contents are extracted
+        straight into `path` with no per-artifact subdirectory. A real
+        mutants.out also carries log/ and diff/ subdirectories, which must not
+        be mistaken for (empty) shard artifacts."""
+        shards = self.tmp / "pr-shards"
+        write_mutants_out(shards, **counts)
+        (shards / "log").mkdir()
+        (shards / "log" / "src__fake.rs_line_1.log").write_text("build ok\n")
+        (shards / "diff").mkdir()
+        (shards / "outcomes.json").write_text("{}\n")
+        return shards
+
+    def test_single_shard_flat_layout_passes(self):
+        # Regression: a one-shard PR run failed the gate with "no shard
+        # artifacts with mutants output found" although its mutant was caught.
+        shards = self.make_flat_single_shard(caught=12, missed=2)
+        r = self.run_shard_gate(shards, "--expected-shards", "1")
+        self.assertEqual(r.returncode, EXIT_PASS, r.stdout + r.stderr)
+        self.assertIn("| Missed | 2 |", r.stdout)
+
+    def test_single_shard_flat_layout_still_gates_score(self):
+        shards = self.make_flat_single_shard(caught=3, missed=9)
+        r = self.run_shard_gate(shards, "--expected-shards", "1")
+        self.assertEqual(r.returncode, EXIT_GATE_FAIL, r.stdout + r.stderr)
+
+    def test_flat_layout_counts_as_one_shard_for_expected(self):
+        # A flat layout is ONE artifact: it must not satisfy a 2-shard run.
+        shards = self.make_flat_single_shard(caught=12, missed=2)
+        r = self.run_shard_gate(shards, "--expected-shards", "2")
+        self.assertEqual(r.returncode, EXIT_INFRA, r.stdout + r.stderr)
+        self.assertIn("expected 2", r.stderr)
+
+    def test_summarize_single_shard_flat_layout(self):
+        shards = self.make_flat_single_shard(caught=12, missed=2)
+        r = self.run_cmd("summarize", "--shards-dir", str(shards),
+                         "--config", str(self.config))
+        self.assertEqual(r.returncode, EXIT_PASS, r.stdout + r.stderr)
+        self.assertNotIn("log", r.stderr)
+
     def test_requires_exactly_one_input(self):
         r = self.run_cmd("gate", "--config", str(self.config))
         self.assertEqual(r.returncode, EXIT_INFRA, r.stdout + r.stderr)
