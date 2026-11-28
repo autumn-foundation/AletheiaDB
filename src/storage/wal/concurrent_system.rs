@@ -3096,6 +3096,12 @@ mod tests {
             .with_max_append_block_ms(100);
         config.stripe_capacity = 4;
         let wal = ConcurrentWalSystem::new(config).unwrap();
+        // The flusher runs one cycle at start. Wait for it, so it cannot
+        // drain the ring after the test fills it.
+        assert!(
+            poll_until(|| wal.flush_heartbeat() >= 1),
+            "the startup flush cycle never completed"
+        );
 
         let started = std::time::Instant::now();
         assert!(
