@@ -383,6 +383,29 @@ impl AletheiaHttpError {
             };
         }
 
+        // --- WAL backpressure timeout (Issue #3800). ---
+        // Mirrors the MCP classifier: transient backpressure is 503
+        // UNAVAILABLE (retriable); a batch that can never fit a caller-drained
+        // ring is 412 FAILED_PRECONDITION (not retriable). Same details.
+        if let E::Storage(crate::core::error::StorageError::WalBackpressureTimeout(t)) = e {
+            let (code, status, retriable) = if t.is_transient() {
+                ("UNAVAILABLE", StatusCode::SERVICE_UNAVAILABLE, true)
+            } else {
+                (
+                    "FAILED_PRECONDITION",
+                    StatusCode::PRECONDITION_FAILED,
+                    false,
+                )
+            };
+            return Self::Structured {
+                code,
+                status,
+                retriable,
+                message: e.to_string(),
+                details: Some(t.structured_details()),
+            };
+        }
+
         // --- Pre-v13 WAL tail refused on open (Issue #3746). ---
         // A 0.1.x data directory with an unreplayed pre-v13 WAL tail is refused
         // on open: it is a caller precondition failure (drain/checkpoint the WAL
@@ -910,6 +933,41 @@ mod tests {
         assert_eq!(body["error"]["details"]["dimension"], "nodes");
         assert_eq!(body["error"]["details"]["current"], 100);
         assert_eq!(body["error"]["details"]["limit"], 100);
+    }
+
+    /// Issue #3800: a WAL backpressure timeout renders the same code,
+    /// retriability, and details as the MCP surface.
+    #[tokio::test]
+    async fn wal_backpressure_timeout_matches_mcp_classification() {
+        use crate::core::error::{StorageError, WalBackpressureTimeout, WalDrainer};
+        let timeout = |drainer, batch_len| -> crate::core::error::Error {
+            StorageError::WalBackpressureTimeout(WalBackpressureTimeout {
+                stripe: 2,
+                waited_ms: 250,
+                bound_ms: 200,
+                batch_len,
+                entries_placed: 1,
+                ring_capacity: 4,
+                drainer,
+            })
+            .into()
+        };
+
+        let transient = timeout(WalDrainer::BackgroundFlusher, 3);
+        let (status, body) = body_json(AletheiaHttpError::from_db_error(&transient)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"]["code"], "UNAVAILABLE");
+        assert_eq!(body["error"]["retriable"], true);
+        assert_eq!(body["error"]["details"]["stripe"], 2);
+        assert_eq!(body["error"]["details"]["waited_ms"], 250);
+        assert_eq!(body["error"]["details"]["drainer"], "background_flusher");
+
+        let unfittable = timeout(WalDrainer::CallingThread, 5);
+        let (status, body) = body_json(AletheiaHttpError::from_db_error(&unfittable)).await;
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+        assert_eq!(body["error"]["code"], "FAILED_PRECONDITION");
+        assert_eq!(body["error"]["retriable"], false);
+        assert_eq!(body["error"]["details"]["batch_len"], 5);
     }
 
     /// Issue #3365: tenant lifecycle errors map to their HTTP statuses/codes.

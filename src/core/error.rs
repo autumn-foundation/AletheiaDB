@@ -5,6 +5,7 @@
 
 use crate::core::id::{EdgeId, NodeId, VersionId};
 use crate::core::temporal::Timestamp;
+use std::fmt;
 use std::io;
 use thiserror::Error;
 
@@ -374,8 +375,115 @@ impl From<&crate::storage::index_persistence::IndexPersistenceError> for Persist
     }
 }
 
+/// The thread that drains a WAL stripe ring buffer (Issue #3800).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum WalDrainer {
+    /// The background flush thread drains the ring (async and group-commit
+    /// modes). It can free slots at any time.
+    BackgroundFlusher,
+    /// The calling thread drains the ring (Synchronous mode). It drains only
+    /// after its append returns.
+    CallingThread,
+}
+
+impl WalDrainer {
+    /// Stable `snake_case` name, as used in error `details`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::BackgroundFlusher => "background_flusher",
+            Self::CallingThread => "calling_thread",
+        }
+    }
+}
+
+/// A WAL append stopped because a stripe ring buffer stayed full for the
+/// `max_append_block_ms` bound (Issue #3800).
+///
+/// The entry that timed out is not in the WAL. A batch can leave a prefix of
+/// `entries_placed` entries. A transaction batch is framed: its prefix has no
+/// `CommitTx`, so recovery discards it, and a retry is safe. A raw, unframed
+/// `append_batch` prefix is not discarded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WalBackpressureTimeout {
+    /// The stripe whose ring buffer stayed full.
+    pub stripe: usize,
+    /// How long the append waited without progress, in milliseconds.
+    pub waited_ms: u64,
+    /// The configured bound (`max_append_block_ms`), in milliseconds.
+    pub bound_ms: u64,
+    /// The number of entries in the append call.
+    pub batch_len: usize,
+    /// The number of entries placed before the timeout.
+    pub entries_placed: usize,
+    /// The number of slots in the stripe ring buffer.
+    pub ring_capacity: usize,
+    /// The thread that drains the ring.
+    pub drainer: WalDrainer,
+}
+
+impl WalBackpressureTimeout {
+    /// Returns `true` if a retry of the same call can succeed.
+    ///
+    /// A background flusher can free slots at any time. A calling-thread
+    /// drainer frees slots only after the append returns, so a batch larger
+    /// than the ring can never fit.
+    #[must_use]
+    pub const fn is_transient(&self) -> bool {
+        matches!(self.drainer, WalDrainer::BackgroundFlusher)
+            || self.batch_len <= self.ring_capacity
+    }
+
+    /// Machine-readable `details` for the MCP and HTTP error envelopes.
+    #[must_use]
+    pub fn structured_details(&self) -> serde_json::Value {
+        serde_json::json!({
+            "stripe": self.stripe,
+            "waited_ms": self.waited_ms,
+            "bound_ms": self.bound_ms,
+            "batch_len": self.batch_len,
+            "entries_placed": self.entries_placed,
+            "ring_capacity": self.ring_capacity,
+            "drainer": self.drainer.as_str(),
+        })
+    }
+}
+
+impl fmt::Display for WalBackpressureTimeout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "WAL append gave up after waiting {} ms: stripe {} ring buffer full and nothing \
+             drained it within the {} ms bound ({}/{} entries placed); ",
+            self.waited_ms, self.stripe, self.bound_ms, self.entries_placed, self.batch_len
+        )?;
+        match self.drainer {
+            WalDrainer::BackgroundFlusher => f.write_str(
+                "the background flusher may be dead or wedged (check \
+                 ConcurrentWalSystem::is_healthy)",
+            ),
+            WalDrainer::CallingThread if self.is_transient() => f.write_str(
+                "no consumer is draining the buffer (Synchronous mode drains on the calling \
+                 thread, only after the append returns)",
+            ),
+            WalDrainer::CallingThread => write!(
+                f,
+                "the batch has {} entries but the ring holds {}, and Synchronous mode drains \
+                 on the calling thread only after the append returns, so this batch can never \
+                 fit; split it or raise stripe_capacity",
+                self.batch_len, self.ring_capacity
+            ),
+        }
+    }
+}
+
 /// Errors related to storage operations.
+///
+/// Non-exhaustive: new variants can come in a minor release.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum StorageError {
     /// Node with the given ID was not found.
     #[error("Node not found: {0}")]
@@ -414,6 +522,12 @@ pub enum StorageError {
         /// The error reason
         reason: String,
     },
+    /// A WAL append stopped because a stripe ring buffer stayed full
+    /// (Issue #3800). Distinct from [`WalError`](Self::WalError): it is
+    /// retry-safe, and [`WalBackpressureTimeout::is_transient`] tells if a
+    /// retry can succeed.
+    #[error("{0}")]
+    WalBackpressureTimeout(WalBackpressureTimeout),
     /// A runtime WAL keyring install was attempted while one is already present
     /// (Issue #3616 PR3). Distinct from the generic [`WalError`](Self::WalError)
     /// so the enable engine can classify this **precondition** failure as
@@ -1277,6 +1391,67 @@ pub enum VectorError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── Issue #3800: WAL backpressure timeout ─────────────────────────────
+
+    fn backpressure(
+        drainer: WalDrainer,
+        batch_len: usize,
+        ring_capacity: usize,
+    ) -> WalBackpressureTimeout {
+        WalBackpressureTimeout {
+            stripe: 3,
+            waited_ms: 120,
+            bound_ms: 100,
+            batch_len,
+            entries_placed: batch_len.min(ring_capacity),
+            ring_capacity,
+            drainer,
+        }
+    }
+
+    #[test]
+    fn wal_backpressure_is_transient_truth_table() {
+        // A background flusher can free slots at any time.
+        assert!(backpressure(WalDrainer::BackgroundFlusher, 1, 4).is_transient());
+        assert!(backpressure(WalDrainer::BackgroundFlusher, 9, 4).is_transient());
+        // The calling thread drains only after the append returns.
+        assert!(backpressure(WalDrainer::CallingThread, 4, 4).is_transient());
+        assert!(!backpressure(WalDrainer::CallingThread, 5, 4).is_transient());
+    }
+
+    #[test]
+    fn wal_backpressure_display_names_stripe_wait_and_cause() {
+        let flusher = backpressure(WalDrainer::BackgroundFlusher, 1, 4).to_string();
+        assert!(flusher.contains("ring buffer full"), "{flusher}");
+        assert!(flusher.contains("stripe 3"), "{flusher}");
+        assert!(flusher.contains("120 ms"), "{flusher}");
+        assert!(flusher.contains("100 ms bound"), "{flusher}");
+        assert!(flusher.contains("is_healthy"), "{flusher}");
+
+        let caller = backpressure(WalDrainer::CallingThread, 1, 4).to_string();
+        assert!(caller.contains("no consumer"), "{caller}");
+
+        let unfittable = backpressure(WalDrainer::CallingThread, 5, 4).to_string();
+        assert!(unfittable.contains("can never fit"), "{unfittable}");
+        assert!(unfittable.contains("stripe_capacity"), "{unfittable}");
+    }
+
+    #[test]
+    fn wal_backpressure_structured_details_shape() {
+        let details = backpressure(WalDrainer::CallingThread, 5, 4).structured_details();
+        assert_eq!(details["stripe"], 3);
+        assert_eq!(details["waited_ms"], 120);
+        assert_eq!(details["bound_ms"], 100);
+        assert_eq!(details["batch_len"], 5);
+        assert_eq!(details["entries_placed"], 4);
+        assert_eq!(details["ring_capacity"], 4);
+        assert_eq!(details["drainer"], "calling_thread");
+        assert_eq!(
+            backpressure(WalDrainer::BackgroundFlusher, 1, 4).structured_details()["drainer"],
+            "background_flusher"
+        );
+    }
 
     #[test]
     fn test_storage_error_display() {

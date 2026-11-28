@@ -881,13 +881,14 @@ at all, which is a write-path scope change rather than a WAL one; it is tracked
 separately as **Issue #3804** (see also the commit-clock amplifier note in the
 `api::transaction::write` module header).
 
-The failure mode is a `StorageError::WalError` naming what filled up, how long
-the writer waited *in that stall*, which stripe, and where to look next:
+The failure mode is a `StorageError::WalBackpressureTimeout` (Issue #3800). Its
+text names what filled up, how long the writer waited *in that stall*, which
+stripe, how much of the call was placed, and where to look next:
 
 ```text
-WAL append gave up after waiting 30.0s: stripe 7 ring buffer full and nothing
-drained it within the 30000 ms bound; the background flusher may be dead or
-wedged (check ConcurrentWalSystem::is_healthy)
+WAL append gave up after waiting 30000 ms: stripe 7 ring buffer full and nothing
+drained it within the 30000 ms bound (0/1 entries placed); the background
+flusher may be dead or wedged (check ConcurrentWalSystem::is_healthy)
 ```
 
 An absurd configured value (`u64::MAX` ms) can make the deadline instant
@@ -902,11 +903,14 @@ so. (Blaming a flusher that mode never starts pointed operators at
 `is_healthy()`, which it reports as `true` by construction.)
 
 ```text
-WAL append gave up after waiting 30.0s: stripe 7 ring buffer full and nothing
-drained it within the 30000 ms bound; no consumer is draining the buffer
-(Synchronous mode drains on the calling thread, only after the append returns,
-so a batch larger than the total ring capacity can never fit)
+WAL append gave up after waiting 30000 ms: stripe 7 ring buffer full and nothing
+drained it within the 30000 ms bound (0/1 entries placed); no consumer is
+draining the buffer (Synchronous mode drains on the calling thread, only after
+the append returns)
 ```
+
+A batch larger than the ring can never fit a caller-drained ring. Its text says
+so and tells you to split the batch or raise `stripe_capacity`.
 
 A **closed** buffer still takes precedence over the deadline, even once the
 deadline has passed: "shut down" is a permanent, actionable answer, while
@@ -916,13 +920,36 @@ never surfaces as a spurious stall alarm. That path keeps its historical
 
 Setting `max_append_block_ms: 0` restores the legacy unbounded block.
 
-> **Retriability.** The append timeout is a `StorageError::WalError`, which the
-> MCP classifier maps to `INTERNAL` / `retriable: false`. A ring-buffer-full
-> timeout is in fact retry-*safe* (a mid-batch failure leaves a prefix with no
-> `CommitTx` marker, which recovery discards), but `WalError` is a blanket arm
-> shared with genuinely durability-unknown failures, so the conservative
-> non-retriable classification is deliberate. A dedicated retriable variant is
-> tracked as **Issue #3800**.
+> **Retriability (Issue #3800).** The timed-out entry is not in the WAL. A
+> transaction batch can leave a prefix, but the prefix has no `CommitTx`, so
+> recovery discards it. A retry is therefore safe.
+>
+> | Case | `is_transient()` | MCP / HTTP |
+> |------|------------------|------------|
+> | Background flusher drains the ring | `true` | `UNAVAILABLE` / 503, `retriable: true` |
+> | Calling thread drains, batch fits the ring | `true` | `UNAVAILABLE` / 503, `retriable: true` |
+> | Calling thread drains, batch larger than the ring | `false` | `FAILED_PRECONDITION` / 412, `retriable: false` |
+>
+> `details` carries `stripe`, `waited_ms`, `bound_ms`, `batch_len`,
+> `entries_placed`, `ring_capacity`, and `drainer`.
+>
+> Retry guidance:
+>
+> - On `retriable: true`, retry with backoff. Use `waited_ms` as the first
+>   backoff step. If retries keep failing, check `is_healthy()`.
+> - On `FAILED_PRECONDITION`, do not retry. Split the transaction, or raise
+>   `stripe_capacity` above `batch_len`.
+> - A raw `ConcurrentWalSystem::append_batch` is not framed. Its prefix of
+>   `entries_placed` entries stays in the WAL and replays. Do not retry the
+>   full batch: append only the rest.
+>
+> In `Synchronous` mode no background thread drains the ring. After a timeout,
+> `ConcurrentWalSystem` drains and flushes the ring itself, so the prefix does
+> not block later appends.
+>
+> The closed-buffer case stays `StorageError::WalError` ("WAL buffer closed").
+> Group-commit acquisition timeouts also stay `WalError` (`INTERNAL`, not
+> retriable): their durability status can be UNKNOWN.
 
 ### Flush-thread liveness
 
