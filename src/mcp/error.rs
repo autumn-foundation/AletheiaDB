@@ -521,13 +521,13 @@ fn classify_storage_error(e: &StorageError) -> (McpErrorCode, bool) {
         StorageError::PrincipalQuotaExceeded { .. } => (McpErrorCode::ResourceExhausted, true),
         // A ring-buffer-full timeout is backpressure (Issue #3800). It is
         // retry-safe: the timed-out entry is not in the WAL, and a framed
-        // prefix has no CommitTx, so recovery discards it. A batch that can
-        // never fit a caller-drained ring is not transient: the caller must
-        // split it.
+        // prefix has no CommitTx, so recovery discards it. With a flusher that
+        // is down, a retry cannot succeed: that is an internal failure. (A
+        // batch that can never fit is CapacityExceeded, not this variant.)
         StorageError::WalBackpressureTimeout(t) if t.is_transient() => {
             (McpErrorCode::Unavailable, true)
         }
-        StorageError::WalBackpressureTimeout(_) => (McpErrorCode::FailedPrecondition, false),
+        StorageError::WalBackpressureTimeout(_) => (McpErrorCode::Internal, false),
         StorageError::InconsistentState { .. }
         | StorageError::WalError { .. }
         | StorageError::CheckpointError { .. }
@@ -728,16 +728,20 @@ mod tests {
         assert_eq!(json["retriable"], false);
     }
 
-    fn wal_backpressure_error(drainer: crate::core::error::WalDrainer, batch_len: usize) -> Error {
+    fn wal_backpressure_error(
+        drainer: crate::core::error::WalDrainer,
+        flusher_healthy: bool,
+    ) -> Error {
         crate::core::error::StorageError::WalBackpressureTimeout(
             crate::core::error::WalBackpressureTimeout {
                 stripe: 7,
                 waited_ms: 30_000,
                 bound_ms: 30_000,
-                batch_len,
-                entries_placed: batch_len.min(4),
+                batch_len: 3,
+                entries_placed: 2,
                 ring_capacity: 4,
                 drainer,
+                flusher_healthy,
             },
         )
         .into()
@@ -748,17 +752,26 @@ mod tests {
         // Issue #3800: a ring-buffer-full timeout is transient backpressure.
         // It is retry-safe: the torn prefix has no CommitTx, so recovery
         // discards it.
-        let e = wal_backpressure_error(crate::core::error::WalDrainer::BackgroundFlusher, 3);
+        use crate::core::error::WalDrainer;
+        for drainer in [
+            WalDrainer::BackgroundFlusher,
+            WalDrainer::BlockedFlusher,
+            WalDrainer::CallingThread,
+        ] {
+            let json = McpError::from_db_error(&wal_backpressure_error(drainer, true)).to_json();
+            assert_eq!(json["code"], "UNAVAILABLE", "{drainer:?}");
+            assert_eq!(json["retriable"], true, "{drainer:?}");
+            assert_eq!(json["details"]["drainer"], drainer.as_str());
+        }
+        let e = wal_backpressure_error(WalDrainer::BackgroundFlusher, true);
         let json = McpError::from_db_error(&e).to_json();
-        assert_eq!(json["code"], "UNAVAILABLE");
-        assert_eq!(json["retriable"], true);
         assert_eq!(json["details"]["stripe"], 7);
         assert_eq!(json["details"]["waited_ms"], 30_000);
         assert_eq!(json["details"]["bound_ms"], 30_000);
         assert_eq!(json["details"]["batch_len"], 3);
-        assert_eq!(json["details"]["entries_placed"], 3);
+        assert_eq!(json["details"]["entries_placed"], 2);
         assert_eq!(json["details"]["ring_capacity"], 4);
-        assert_eq!(json["details"]["drainer"], "background_flusher");
+        assert_eq!(json["details"]["flusher_healthy"], true);
         assert!(
             json["message"]
                 .as_str()
@@ -768,26 +781,31 @@ mod tests {
     }
 
     #[test]
-    fn wal_backpressure_timeout_unfittable_batch_is_failed_precondition() {
-        // Issue #3800: a caller-drained ring drains only after the append
-        // returns. A batch larger than the ring can never fit, so a retry
-        // cannot help.
-        let e = wal_backpressure_error(crate::core::error::WalDrainer::CallingThread, 5);
+    fn wal_backpressure_timeout_with_unhealthy_flusher_is_internal() {
+        // A flusher that is down does not drain the ring: a retry cannot
+        // succeed.
+        let e = wal_backpressure_error(crate::core::error::WalDrainer::BackgroundFlusher, false);
         let json = McpError::from_db_error(&e).to_json();
-        assert_eq!(json["code"], "FAILED_PRECONDITION");
+        assert_eq!(json["code"], "INTERNAL");
         assert_eq!(json["retriable"], false);
-        assert_eq!(json["details"]["batch_len"], 5);
-        assert_eq!(json["details"]["drainer"], "calling_thread");
+        assert_eq!(json["details"]["flusher_healthy"], false);
     }
 
     #[test]
-    fn wal_backpressure_timeout_fittable_caller_drained_is_retriable() {
-        // A batch that fits a caller-drained ring timed out because other
-        // writers filled it. Those writers drain it, so a retry can succeed.
-        let e = wal_backpressure_error(crate::core::error::WalDrainer::CallingThread, 4);
+    fn wal_batch_that_cannot_fit_is_failed_precondition() {
+        // Issue #3800: a batch larger than a ring that nothing drains during
+        // the append fails at once as CapacityExceeded. A retry cannot help.
+        let e: Error = crate::core::error::StorageError::CapacityExceeded {
+            resource: "WAL batch entries per stripe ring buffer".to_string(),
+            current: 5,
+            limit: 4,
+        }
+        .into();
         let json = McpError::from_db_error(&e).to_json();
-        assert_eq!(json["code"], "UNAVAILABLE");
-        assert_eq!(json["retriable"], true);
+        assert_eq!(json["code"], "FAILED_PRECONDITION");
+        assert_eq!(json["retriable"], false);
+        assert_eq!(json["details"]["current"], 5);
+        assert_eq!(json["details"]["limit"], 4);
     }
 
     #[test]

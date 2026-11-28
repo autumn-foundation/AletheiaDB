@@ -888,8 +888,11 @@ stripe, how much of the call was placed, and where to look next:
 ```text
 WAL append gave up after waiting 30000 ms: stripe 7 ring buffer full and nothing
 drained it within the 30000 ms bound (0/1 entries placed); the background
-flusher may be dead or wedged (check ConcurrentWalSystem::is_healthy)
+flusher may be dead or wedged: ConcurrentWalSystem::is_healthy is false
 ```
+
+With a healthy flusher, the cause reads "the background flusher is slow or
+stalled". On the group-commit commit path it names the membership lock.
 
 An absurd configured value (`u64::MAX` ms) can make the deadline instant
 unrepresentable; that degrades to "unbounded" rather than panicking the writer.
@@ -909,8 +912,13 @@ draining the buffer (Synchronous mode drains on the calling thread, only after
 the append returns)
 ```
 
-A batch larger than the ring can never fit a caller-drained ring. Its text says
-so and tells you to split the batch or raise `stripe_capacity`.
+**A batch that can never fit fails at once (Issue #3800).** Some drainers
+cannot drain while the append waits: the calling thread in `Synchronous` mode,
+and the flusher on the group-commit commit path, which holds the membership
+lock across its append. For these, a batch larger than one stripe ring returns
+`StorageError::CapacityExceeded` before it takes an LSN. It does not wait for
+the bound. A transaction writes its ops plus 2 markers (`BeginTx`,
+`CommitTx`).
 
 A **closed** buffer still takes precedence over the deadline, even once the
 deadline has passed: "shut down" is a permanent, actionable answer, while
@@ -922,34 +930,42 @@ Setting `max_append_block_ms: 0` restores the legacy unbounded block.
 
 > **Retriability (Issue #3800).** The timed-out entry is not in the WAL. A
 > transaction batch can leave a prefix, but the prefix has no `CommitTx`, so
-> recovery discards it. A retry is therefore safe.
+> recovery discards it. A retry of a transaction is therefore safe.
 >
-> | Case | `is_transient()` | MCP / HTTP |
-> |------|------------------|------------|
-> | Background flusher drains the ring | `true` | `UNAVAILABLE` / 503, `retriable: true` |
-> | Calling thread drains, batch fits the ring | `true` | `UNAVAILABLE` / 503, `retriable: true` |
-> | Calling thread drains, batch larger than the ring | `false` | `FAILED_PRECONDITION` / 412, `retriable: false` |
+> | Case | Error | MCP / HTTP |
+> |------|-------|------------|
+> | Ring full, flusher healthy | `WalBackpressureTimeout`, `is_transient()` true | `UNAVAILABLE` / 503 + `Retry-After`, `retriable: true` |
+> | Ring full, `is_healthy()` false | `WalBackpressureTimeout`, `is_transient()` false | `INTERNAL` / 500, `retriable: false` |
+> | Batch can never fit (see above) | `CapacityExceeded` | `FAILED_PRECONDITION` / 412, `retriable: false` |
 >
 > `details` carries `stripe`, `waited_ms`, `bound_ms`, `batch_len`,
-> `entries_placed`, `ring_capacity`, and `drainer`.
+> `entries_placed`, `ring_capacity`, `drainer` (`background_flusher`,
+> `blocked_flusher`, or `calling_thread`), and `flusher_healthy`.
 >
 > Retry guidance:
 >
-> - On `retriable: true`, retry with backoff. Use `waited_ms` as the first
->   backoff step. If retries keep failing, check `is_healthy()`.
+> - On `retriable: true`, retry with backoff. Start with a short delay (for
+>   example 1 s) and increase it.
+> - If retries keep failing in an async mode, check `is_healthy()`.
 > - On `FAILED_PRECONDITION`, do not retry. Split the transaction, or raise
->   `stripe_capacity` above `batch_len`.
-> - A raw `ConcurrentWalSystem::append_batch` is not framed. Its prefix of
->   `entries_placed` entries stays in the WAL and replays. Do not retry the
->   full batch: append only the rest.
+>   `stripe_capacity` to `batch_len` or more.
+> - A raw append (`append_batch`, `append_batch_async`) is not framed. Its
+>   prefix of `entries_placed` entries stays in the WAL and replays. Do not
+>   retry the full batch: append only the rest.
 >
 > In `Synchronous` mode no background thread drains the ring. After a timeout,
 > `ConcurrentWalSystem` drains and flushes the ring itself, so the prefix does
-> not block later appends.
+> not block later appends. If that flush fails, the result is a `WalError`
+> with durability status UNKNOWN (`INTERNAL`, not retriable).
 >
 > The closed-buffer case stays `StorageError::WalError` ("WAL buffer closed").
 > Group-commit acquisition timeouts also stay `WalError` (`INTERNAL`, not
 > retriable): their durability status can be UNKNOWN.
+>
+> **Known limit.** A timed-out append leaves its unplaced LSNs unwritten. The
+> replication feed stops at the first missing LSN, so a replica does not
+> advance past it. See Issue #3897. On the group-commit commit path, a
+> fitting batch on a full ring waits the full bound: see Issue #3898.
 
 ### Flush-thread liveness
 

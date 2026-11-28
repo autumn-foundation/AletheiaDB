@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WalBackpressureTimeout(WalBackpressureTimeout)` (Issue #3800). An exhaustive
   `match` on `StorageError` outside this crate needs a `_` arm. The
   ring-buffer-full append timeout no longer returns `StorageError::WalError`:
-  code that matched its text must match the new variant. New public types:
+  code that matched its text must match the new variant. A batch that can
+  never fit now returns `StorageError::CapacityExceeded`. New public types:
   `core::error::WalBackpressureTimeout` and `core::error::WalDrainer` (both
   `#[non_exhaustive]`).
 - WAL config structs gained fields (Issue #3798), so exhaustive struct-literal
@@ -79,11 +80,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A WAL backpressure timeout in `Synchronous` mode no longer wedges the WAL
-  (Issue #3800). The timed-out batch left its prefix in the ring, and in that
-  mode nothing drained it, so every later append also timed out.
-  `ConcurrentWalSystem` now drains and flushes the ring after the timeout. The
-  prefix has no `CommitTx`, so recovery discards it.
+- A WAL backpressure timeout in `Synchronous` mode no longer blocks later WAL
+  appends (Issue #3800). The timed-out batch left its prefix in the ring, and
+  in that mode nothing drained it, so every later append also timed out.
+  `ConcurrentWalSystem` now drains and flushes the ring after the timeout. A
+  framed prefix has no `CommitTx`, so recovery discards it.
 - **SECURITY:** `cargo audit` is clean with no ignores (was 43 advisories plus
   4 ignores).
   - Bumped: rmcp 2.1 -> 3.12, embed_anything 0.6.7 -> 0.7.1,
@@ -144,19 +145,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (Issue #3798). When a stripe ring buffer stays full for
   `max_append_block_ms` (default 30s), the append returns a structured
   `StorageError::WalBackpressureTimeout` naming the stripe, the wait, the bound,
-  and the likely cause ("the background flusher may be dead or wedged") rather
+  and the likely cause (for example "the background flusher may be dead or wedged") rather
   than parking the writer forever. Buffer **closed** still takes precedence over
   the deadline and keeps its historical `"WAL buffer closed"` `WalError`
   wording. Set `max_append_block_ms: 0` to restore the unbounded legacy
   behavior.
 - **BEHAVIORAL:** the WAL backpressure timeout is now retriable when it is
-  transient (Issue #3800). MCP and HTTP map it to `UNAVAILABLE` (503),
-  `retriable: true`, with `details {stripe, waited_ms, bound_ms, batch_len,
-  entries_placed, ring_capacity, drainer}`. A batch larger than a
-  caller-drained (`Synchronous`) ring can never fit: it maps to
-  `FAILED_PRECONDITION` (412), `retriable: false`. Before, every timeout was
-  `INTERNAL` / `retriable: false`. Group-commit acquisition timeouts stay
-  `WalError` / `INTERNAL`. See `docs/WAL.md` for retry guidance.
+  transient (Issue #3800). MCP and HTTP map it to `UNAVAILABLE` (503, with
+  `Retry-After`), `retriable: true`, with `details {stripe, waited_ms,
+  bound_ms, batch_len, entries_placed, ring_capacity, drainer,
+  flusher_healthy}`. With an unhealthy flusher it is `INTERNAL`, not
+  retriable. Before, every timeout was `INTERNAL` / `retriable: false`.
+  Group-commit acquisition timeouts stay `WalError` / `INTERNAL`. See
+  `docs/WAL.md` for retry guidance.
+- **BEHAVIORAL:** a WAL batch that can never fit fails at once (Issue #3800).
+  When nothing drains the ring during the append (`Synchronous` mode, or the
+  group-commit commit path), a batch larger than one stripe ring returns
+  `StorageError::CapacityExceeded` (`FAILED_PRECONDITION`) before it takes an
+  LSN. Before, it waited the full bound under the commit clock, then failed.
 - **BEHAVIORAL:** the **synchronous and handle-based** append paths
   (`append_with_handle`, `append_batch_with_handles`) are bounded by the same
   `max_append_block_ms` (Issue #3798) — they were the remaining unbounded
