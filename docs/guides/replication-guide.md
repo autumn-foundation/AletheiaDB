@@ -272,6 +272,10 @@ applier's cadence: `poll_interval` (default 50ms), `batch_max_entries`
 replica persists its indexes (stamped with the replica's own applied-LSN
 coordinate) so a restart resumes without a full re-stream.
 
+If an index persist fails, the replica keeps its pending count. It logs the
+failure and shows it in `last_error`. It retries after `persist_every`
+(5 s if unset, 60 s at most, never less than `poll_interval`).
+
 ## Bootstrap & resume
 
 - **Initial bootstrap** (`AletheiaDB::bootstrap_replica`) fetches a
@@ -319,7 +323,7 @@ primary, or a replica on which replication was never started). Fields:
 | `primary_flushed_lsn` | The primary's last-known flushed LSN, when reported |
 | `entries_behind` | `primary_flushed_lsn - last_applied_lsn`, when both known |
 | `lag_ms` | Estimated replication lag in milliseconds, when derivable |
-| `last_error` | The most recent applier error message, if any |
+| `last_error` | The most recent applier error, or the last index-persist failure. A good fetch clears the applier error, not the persist error. A later successful persist clears the persist error. |
 
 The same data is folded into `AletheiaDB::stats()` under
 `DatabaseStats.replication: ReplicationStats { role, replica }` — `role` is
