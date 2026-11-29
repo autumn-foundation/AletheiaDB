@@ -619,9 +619,13 @@ fn enable_races_concurrent_writers_equals_scan() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     // A few CPU burners to widen scheduling windows (race is load-sensitive).
+    // Leave 2 cores free. With one burner per core, the WAL flusher can miss
+    // the 10 s group-commit deadlock bound (seen on 4-vCPU Windows CI).
+    let cores = thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get);
+    let burner_count = cores.saturating_sub(2).clamp(1, 4);
     let stop = Arc::new(AtomicBool::new(false));
     let mut burners = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..burner_count {
         let stop = Arc::clone(&stop);
         burners.push(thread::spawn(move || {
             let mut x = 0u64;
