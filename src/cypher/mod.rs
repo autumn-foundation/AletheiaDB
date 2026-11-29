@@ -71,5 +71,8 @@ pub use parser::CypherParser;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod where_pushdown_tests;
+
 #[cfg(all(test, feature = "cypher"))]
 mod compat;

@@ -199,6 +199,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Multi-variable Cypher `MATCH` is faster (Issue #3831). The matcher checks
+  each top-level `WHERE ... AND ...` conjunct when it binds the last variable
+  of that conjunct, and stops a failed branch immediately. It does not clone
+  the full node set for each query. Result rows and their order do not change.
+  A selective `WHERE` now keeps the intermediate bindings below the
+  `max_schema_as_of_entities` cap, so some queries that failed with the cap
+  error now succeed. On the `bolt_cypher_workload` example, instructions
+  decrease by 89% and allocations by 94%.
+- **BEHAVIORAL:** multi-variable Cypher `MATCH` now checks each `$param` in
+  its patterns and `WHERE` clause before the match (Issue #3831). An unbound
+  parameter always causes an `invalid_params` error. Before, the error came
+  only if a candidate reached the check, so some queries returned no rows. The
+  single-entity pipeline already used this rule.
 - **BEHAVIORAL:** WAL appends can now fail instead of blocking indefinitely
   (Issue #3798). When a stripe ring buffer stays full for
   `max_append_block_ms` (default 30s), the append returns a structured
