@@ -333,8 +333,9 @@ impl PersistenceParts {
 
 /// Resolves the replication auth token (Issue #3355, Slice C).
 ///
-/// When a replication address is set, the token must resolve now, before any
-/// storage is touched. There is no anonymous fallback.
+/// When a replication address is set, the token must resolve now, before the
+/// registries open and before the snapshot load or replay. There is no
+/// anonymous fallback.
 pub(super) fn resolve_replication_token(config: &ReplicationConfig) -> Result<Option<String>> {
     if config.listen_addr.is_none() && config.primary_addr.is_none() {
         return Ok(None);
