@@ -15,6 +15,7 @@ use crate::core::error::{
 use crate::core::lineage::LineageError;
 use crate::core::namespace::NamespaceError;
 use crate::core::tenant::TenantError;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::storage::backup::BackupError;
 
 /// A stable error code. The wire strings do not change. New codes can come
@@ -79,11 +80,14 @@ impl Error {
             Self::Namespace(e) => namespace(e),
             Self::Tenant(e) => tenant(e),
             // A PITR target outside the window is a caller fault.
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Backup(
                 BackupError::TargetOutsideWindow { .. }
                 | BackupError::WindowCrossesVocabularyChange { .. },
             ) => (ErrorCode::FailedPrecondition, false),
-            Self::Io(_) | Self::Backup(_) | Self::Other(_) => (ErrorCode::Internal, false),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Backup(_) => (ErrorCode::Internal, false),
+            Self::Io(_) | Self::Other(_) => (ErrorCode::Internal, false),
             // The feature is not in this build, or it is off.
             Self::NotImplemented { .. } | Self::FailedPrecondition(_) => {
                 (ErrorCode::FailedPrecondition, false)
