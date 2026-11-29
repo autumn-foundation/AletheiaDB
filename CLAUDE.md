@@ -367,6 +367,11 @@ let config = AletheiaDBConfig::builder()
     .build();
 ```
 
+During WAL replay, `open()` holds the worker (Issue #3850). After replay,
+`open()` compacts once on the calling thread and releases the hold. The worker
+does not compact a half-replayed index. The work of `open()` does not change
+with timing.
+
 `ALETHEIADB_ADJACENCY_MAINTENANCE=off` disables it for a whole process -- the
 opt-out for `AletheiaDB::new()`/`open()`, which take no config, and the switch a
 profiler flips to compare the two read paths in one binary.

@@ -1128,6 +1128,26 @@ impl CurrentStorage {
         self.indexes.adjacency_stats()
     }
 
+    /// Stop background compaction of both adjacency indexes until the returned
+    /// holds drop (Issue #3850).
+    pub(crate) fn hold_adjacency_maintenance(
+        &self,
+    ) -> [crate::index::adjacency_maintenance::MaintenanceHold; 2] {
+        self.indexes.hold_adjacency_maintenance()
+    }
+
+    /// Compact each adjacency index once if the background worker would
+    /// compact it now (Issue #3850).
+    pub(crate) fn settle_adjacency(&self, config: &AdjacencyMaintenanceConfig) {
+        self.indexes.settle_adjacency(config);
+    }
+
+    /// Background compactions per index as `(outgoing, incoming)` (Issue #3850).
+    #[cfg(test)]
+    pub(crate) fn background_compaction_counts(&self) -> (u64, u64) {
+        self.indexes.background_compaction_counts()
+    }
+
     /// Get the current number of delta edges (test-only).
     ///
     /// Delta edges are insertions not yet compacted into frozen CSR.

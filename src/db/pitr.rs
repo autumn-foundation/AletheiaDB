@@ -804,7 +804,11 @@ impl AletheiaDB {
         vector_indexes: &crate::db::vector_backup::VectorIndexConfigs,
     ) -> Result<AletheiaDB> {
         let config = crate::config::durable_config_for_data_dir(data_dir.to_path_buf());
+        let adjacency = config.adjacency.clone();
         let db = AletheiaDB::with_unified_config(config)?;
+        // Issue #3850: hold background adjacency compaction during the band
+        // replay, as `open()` does for its own replay.
+        let replay_hold = db.current.hold_adjacency_maintenance();
 
         crate::storage::recovery::apply_constraint_declarations(
             constraint_slice,
@@ -835,6 +839,8 @@ impl AletheiaDB {
             }
             db.version_id_gen.ensure_at_least(next_version_id);
         }
+        db.current.settle_adjacency(&adjacency);
+        drop(replay_hold);
 
         // Rebuild the reservation index for declared constraints from the
         // restored current-state nodes.

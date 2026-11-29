@@ -1413,6 +1413,35 @@ impl CurrentIndexes {
         self.incoming.compact();
     }
 
+    /// Stop background compaction of both adjacency indexes until the returned
+    /// holds drop (Issue #3850). Explicit compaction is not affected.
+    pub(crate) fn hold_adjacency_maintenance(&self) -> [adjacency_maintenance::MaintenanceHold; 2] {
+        [
+            adjacency_maintenance::MaintenanceHold::new(&self.outgoing),
+            adjacency_maintenance::MaintenanceHold::new(&self.incoming),
+        ]
+    }
+
+    /// Compact each adjacency index once if the background worker would
+    /// compact it now (Issue #3850). Recovery calls this at its end.
+    pub(crate) fn settle_adjacency(&self, config: &AdjacencyMaintenanceConfig) {
+        #[cfg(test)]
+        adjacency_maintenance::test_hooks::record_settle_held(
+            self.outgoing.is_maintenance_held() && self.incoming.is_maintenance_held(),
+        );
+        adjacency_maintenance::settle(&self.outgoing, config);
+        adjacency_maintenance::settle(&self.incoming, config);
+    }
+
+    /// Background compactions per index as `(outgoing, incoming)` (Issue #3850).
+    #[cfg(test)]
+    pub(crate) fn background_compaction_counts(&self) -> (u64, u64) {
+        (
+            self.outgoing.background_compaction_count(),
+            self.incoming.background_compaction_count(),
+        )
+    }
+
     /// Iterate over all nodes.
     ///
     /// Returns an iterator over DashMap guard references to avoid cloning.

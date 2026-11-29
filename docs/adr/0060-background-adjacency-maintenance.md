@@ -176,6 +176,33 @@ Default-on rather than opt-in: the documented performance characteristics of
 this subsystem are unreachable otherwise, and an opt-in flag nobody sets leaves
 the product exactly where Issue #3810 found it.
 
+### 8. Recovery holds the worker, then settles (Issue #3850)
+
+`open()` replays the WAL into the adjacency indexes. Before this change, the
+worker could compact a half-replayed index each time replay paused for one
+tick (50 ms). Replay then added more edges, so that work was lost. The number
+of these compactions depended on timing: profiles of `open()` showed two
+clusters about 2.6% to 3.9% apart.
+
+- `with_unified_config` takes a `MaintenanceHold` on both indexes before it
+  loads indexes and replays the WAL. The worker does not sample a held index.
+  Holds nest. A hold ends when it is dropped, also on an error return.
+- At the end of replay, `open()` calls `settle`: one compaction on the calling
+  thread, with the worker's rules for a quiet index. It compacts if work is
+  pending, maintenance is on, and the amortization floor is met or
+  `should_compact()` is true. Then the hold ends.
+- PITR restore (`finish_pitr_replay`) and `CheckpointManager` recovery use the
+  same hold and settle.
+- Explicit `compact_adjacency()` is not affected by a hold.
+
+Costs:
+- `open()` does the tail compaction itself. The worker did the same work about
+  two ticks later, so total work does not increase.
+- During replay, `should_compact()` does not limit the delta. The delta holds
+  the full replayed tail until `settle`, so peak memory grows with the tail.
+  Before, the worker could compact at random points in replay, which cost a
+  full rebuild each time.
+
 ## Consequences
 
 ### Positive
@@ -277,7 +304,7 @@ to "compact on every insert". Rejected in favor of the quiescence trigger.
 ## Adjacent defects fixed here
 
 Enabling compaction made three latent bugs reachable; all three are fixed in the
-same change, with regression tests:
+same change, with regression tests. Item 4 came later (Issue #3850):
 
 1. **Torn reads** (above): the publish/retire order.
 2. **Non-idempotent recovery.** `AdjacencyIndex::build` does not de-duplicate,
@@ -294,6 +321,14 @@ same change, with regression tests:
    reconstruction derives each direction from its own CSR. Relatedly, a CSR
    entry whose edge is missing from the persisted edge list is now dropped on
    import instead of being materialized as a phantom edge to node 0.
+
+4. **Late wakeup on register (Issue #3850).** `register()` woke the worker
+   only when it had no registrations. A long sleep set by one database (for
+   example a 60 s tick) then delayed a new short-tick database by up to that
+   sleep. The worker now records when its sleep ends. If that is after the new
+   index's first poll, `register()` moves the deadline to the first poll. The
+   worker then waits until the new deadline and starts no early pass, so other
+   indexes are not sampled before one tick.
 
 ## References
 

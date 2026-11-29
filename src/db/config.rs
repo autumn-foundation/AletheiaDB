@@ -1182,6 +1182,12 @@ impl AletheiaDB {
                 _tempdir: None,
             };
 
+            // Issue #3850: stop background adjacency compaction until replay
+            // ends. If not, the worker can compact a half-replayed index when
+            // replay pauses for one tick. That work is lost, and its amount
+            // changes with timing. An early return drops the hold.
+            let recovery_hold = db.current.hold_adjacency_maintenance();
+
             // Issue #488: resume an interrupted index key rotation BEFORE
             // loading indexes, so the index directory is a single, uniform key
             // generation by the time it is read back (a crash mid-rotation left
@@ -1463,6 +1469,12 @@ impl AletheiaDB {
                 }
                 db.version_id_gen.ensure_at_least(next_version_id);
             }
+
+            // Issue #3850: replay is done. Compact once on this thread (the
+            // worker's rules for a quiet index), then release the hold. No other
+            // lock is held here.
+            db.current.settle_adjacency(&config.adjacency);
+            drop(recovery_hold);
 
             // Issue #3617 PR2 (resume-path double-crash data-loss fix): PHASE 2 of
             // a startup-resumed WAL key rotation. `resume_pending_rotation` above
