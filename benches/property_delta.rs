@@ -287,8 +287,9 @@ fn bench_sequential_delta_application_in_place(c: &mut Criterion) {
                         for delta in &deltas {
                             delta.apply_in_place(&mut current);
                         }
-                        // Return the maps, so Criterion drops them outside the timed part.
-                        (current, base)
+                        // Drop the maps in the timed part, as the `apply` bench does.
+                        black_box(current);
+                        black_box(base);
                     },
                     criterion::BatchSize::SmallInput,
                 );

@@ -348,10 +348,17 @@ impl PropertyMap {
     /// called only for a copy, to reserve space in the copy.
     pub(crate) fn edit(&mut self, new_keys: impl FnOnce(&Self) -> usize) -> PropertyMapEdit<'_> {
         if Arc::get_mut(&mut self.inner).is_none() {
-            let extra = new_keys(self);
-            // A table clone copies slot for slot. It does not rehash.
-            let mut map = (*self.inner).clone();
-            map.reserve(extra);
+            let needed = self.inner.len().saturating_add(new_keys(self));
+            let map = if needed <= self.inner.capacity() {
+                // A table clone copies slot for slot. It does not rehash.
+                (*self.inner).clone()
+            } else {
+                // The clone is too small. Make one table of the full size.
+                let mut map =
+                    HashMap::with_capacity_and_hasher(needed, BuildHasherDefault::default());
+                map.extend(self.inner.iter().map(|(k, v)| (*k, v.clone())));
+                map
+            };
             self.inner = Arc::new(map);
         }
         PropertyMapEdit {
@@ -815,6 +822,23 @@ mod tests {
         assert!(copy.get("b").is_none());
         assert_eq!(copy.get("c").and_then(PropertyValue::as_bool), Some(true));
         assert_eq!(original.serialized_size(), real_size(&original));
+        assert_eq!(copy.serialized_size(), real_size(&copy));
+    }
+
+    #[test]
+    fn edit_shared_map_grows_in_one_table() {
+        let original = PropertyMapBuilder::new().insert("a", 1).build();
+        let mut copy = original.clone();
+        {
+            let mut edit = copy.edit(|_| 64);
+            for i in 0..64 {
+                let key = GLOBAL_INTERNER.intern(format!("grow_3883_{i}")).unwrap();
+                edit.insert(key, PropertyValue::Int(i));
+            }
+        }
+        assert!(copy.inner.capacity() >= 65);
+        assert_eq!(copy.len(), 65);
+        assert_eq!(original.len(), 1);
         assert_eq!(copy.serialized_size(), real_size(&copy));
     }
 
