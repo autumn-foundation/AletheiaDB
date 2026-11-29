@@ -105,6 +105,8 @@ pub mod rotation;
 /// Graph schema discovery (labels, edge types, property keys).
 pub mod schema;
 
+#[cfg(all(test, not(miri), not(target_arch = "wasm32")))]
+mod recovery_adjacency_tests;
 pub mod schema_constraint;
 /// Unified vector similarity query builder.
 pub mod similarity_query;

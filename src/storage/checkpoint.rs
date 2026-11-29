@@ -50,6 +50,7 @@ use crate::core::graph::{Edge, Node};
 use crate::core::id::{EdgeId, NodeId, VersionId};
 use crate::core::interning::InternedString;
 use crate::core::version::VersionData;
+use crate::index::adjacency_maintenance::AdjacencyMaintenanceConfig;
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 use crate::storage::index_persistence::{
@@ -1170,6 +1171,8 @@ impl CheckpointManager {
         // Capture initial version ID before replay
         let initial_version_id = current.get_version_id_generator_current();
 
+        // Issue #3850: hold background adjacency compaction during replay.
+        let replay_hold = current.hold_adjacency_maintenance();
         let (final_lsn, max_node_id, max_edge_id, next_version_id) =
             crate::storage::recovery::replay_wal_into_storage(
                 wal,
@@ -1178,6 +1181,8 @@ impl CheckpointManager {
                 start_lsn,
                 initial_version_id,
             )?;
+        current.settle_adjacency(&AdjacencyMaintenanceConfig::default());
+        drop(replay_hold);
 
         // Update ID generators to account for replayed entities
         if let Some(max_node_id) = max_node_id {

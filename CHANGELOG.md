@@ -80,6 +80,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `AletheiaDB::open()` no longer lets the background adjacency worker compact
+  a half-replayed index (Issue #3850). Recovery holds the worker during WAL
+  replay. Then it compacts once on the thread that calls `open()` and releases
+  the hold. PITR restore and `CheckpointManager` recovery do the same. The
+  work of `open()` no longer changes with timing. On `bolt_recovery_workload`,
+  the callgrind spread went from up to 3.9% to below 0.2%. Reads can use the
+  frozen fast path when `open()` returns. `open()` now includes the tail
+  compaction that the worker did later.
+- `adjacency_maintenance::register` now moves the worker's sleep deadline
+  earlier if the deadline is after the new index's first poll (Issue #3850).
+  Before, a long-tick database delayed a short-tick one by up to its sleep (at
+  most 60 s).
 - A WAL backpressure timeout in `Synchronous` mode no longer blocks later WAL
   appends (Issue #3800). The timed-out batch left its prefix in the ring, and
   in that mode nothing drained it, so every later append also timed out.
