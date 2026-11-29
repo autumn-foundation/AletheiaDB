@@ -20,10 +20,10 @@ use std::sync::Arc;
 
 use aletheiadb::auth::{AuthMode, AuthStore, Role};
 use aletheiadb::http::{
-    AppState, AuthState, ServerConfig, build_test_router, build_test_router_with_auth,
+    AppState, AuthState, ServerConfig, build_test_client, build_test_client_with_auth,
 };
 use aletheiadb::{AletheiaDB, NodeRole, PropertyMapBuilder};
-use autumn_web::test::{TestApp, TestClient};
+use autumn_web::test::TestClient;
 use serde_json::{Value, json};
 
 fn client_with_db(db: Arc<AletheiaDB>) -> TestClient {
@@ -33,8 +33,7 @@ fn client_with_db(db: Arc<AletheiaDB>) -> TestClient {
     let config = ServerConfig::builder()
         .auth_mode(AuthMode::Anonymous)
         .build();
-    let router = build_test_router(state, &config).expect("build router");
-    TestApp::from_router(router)
+    build_test_client(state, &config).expect("build router")
 }
 
 /// A `Required`-auth client over `db`, plus the backing store so a test can
@@ -44,8 +43,10 @@ fn client_with_auth(db: Arc<AletheiaDB>) -> (TestClient, Arc<AuthStore>) {
     let store = Arc::new(AuthStore::new());
     let auth = AuthState::new(store.clone(), AuthMode::Required);
     let config = ServerConfig::default();
-    let router = build_test_router_with_auth(state, auth, &config).expect("build router");
-    (TestApp::from_router(router), store)
+    (
+        build_test_client_with_auth(state, auth, &config).expect("build router"),
+        store,
+    )
 }
 
 fn mint(store: &AuthStore, name: &str, role: Role) -> String {

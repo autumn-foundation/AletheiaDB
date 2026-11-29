@@ -42,6 +42,7 @@ use std::sync::Arc;
 use aletheiadb::AletheiaDB;
 use aletheiadb::auth::{AuthMode, AuthStore, Role, SecretString, auth_mode_from_env};
 pub use aletheiadb::daemon_lock::DaemonLock;
+use aletheiadb::http::harden_autumn_config;
 use autumn_web::config::{AutumnConfig, ConfigError, ConfigLoader, TomlEnvConfigLoader};
 use autumn_web::openapi::OpenApiConfig;
 
@@ -229,18 +230,26 @@ fn trimmed_secret_env(name: &str) -> Option<SecretString> {
 /// autumn [`ConfigLoader`] that runs the default five-layer load and then pins
 /// the settings the daemon owns.
 ///
-/// Three overrides, each for a reason:
+/// The daemon uses `#[tokio::main]`, not `#[autumn_web::main]`, so autumn
+/// resolves the **`dev`** profile unless `AUTUMN_ENV` is set. The overrides,
+/// each for a reason:
 ///
 /// 1. **host/port** come from `ALETHEIADB_*`, so operators configure the daemon
 ///    with AletheiaDB's own variables rather than autumn's `AUTUMN_SERVER__*`.
 ///    Doing it here (instead of `std::env::set_var`) means the production
 ///    daemon needs no `unsafe` env mutation at startup.
-/// 2. **`actuator.sensitive = false`** in every profile: autumn mounts actuator
-///    routes *outside* AletheiaDB's auth extractor, and its `dev` profile would
-///    otherwise expose `/actuator/env`, `/actuator/configprops`, and an
-///    unauthenticated `PUT /actuator/loggers/{name}`. Same hardening the legacy
-///    server applies.
-/// 3. **upload cap**, the only non-overridden knob for the app-wide body limit.
+/// 2. **upload cap**, the only non-overridden knob for the app-wide body limit.
+/// 3. **no wildcard CORS origin**: the `dev` profile sets
+///    `cors.allowed_origins = ["*"]`. With anonymous auth on loopback (the
+///    local-development setup), that lets any web page the user visits read
+///    and write their database. A `*` entry is dropped; explicit origins an
+///    operator set with `AUTUMN_CORS__ALLOWED_ORIGINS` are kept.
+/// 4. **[`harden_autumn_config`]**, shared with the legacy server: the
+///    sensitive actuator group and `/actuator/prometheus` off (both bypass
+///    AletheiaDB auth; the daemon serves its own Metrics-class `/metrics`),
+///    the dev request inspector's recording off, CSRF off, a shutdown budget
+///    of at least [`MIN_SHUTDOWN_TIMEOUT_SECS`](aletheiadb::http::MIN_SHUTDOWN_TIMEOUT_SECS)
+///    (the `dev` profile's is 1s), and slow-client connection limits.
 #[derive(Debug, Clone)]
 struct DaemonConfigLoader {
     host: String,
@@ -251,11 +260,22 @@ struct DaemonConfigLoader {
 impl ConfigLoader for DaemonConfigLoader {
     async fn load(&self) -> Result<AutumnConfig, ConfigError> {
         let mut config = TomlEnvConfigLoader::new().load().await?;
-        config.server.host = self.host.clone();
-        config.server.port = self.port;
-        config.actuator.sensitive = false;
-        config.security.upload.max_request_size_bytes = self.max_request_body_bytes;
+        self.apply(&mut config);
         Ok(config)
+    }
+}
+
+impl DaemonConfigLoader {
+    /// Apply the daemon's overrides to a loaded autumn config.
+    fn apply(&self, config: &mut AutumnConfig) {
+        config.server.host.clone_from(&self.host);
+        config.server.port = self.port;
+        config.security.upload.max_request_size_bytes = self.max_request_body_bytes;
+        config
+            .cors
+            .allowed_origins
+            .retain(|origin| origin.trim() != "*");
+        harden_autumn_config(config);
     }
 }
 
@@ -433,7 +453,8 @@ pub async fn run_server(config: DaemonConfig) -> Result<(), String> {
         .with_config_loader(loader)
         .routes(all_routes())
         .openapi(OpenApiConfig::new("AletheiaDB", env!("CARGO_PKG_VERSION")))
-        .mount_mcp("/mcp");
+        .mount_mcp("/mcp")
+        .mcp_instructions(aletheiadb::mcp::SERVER_INSTRUCTIONS);
 
     // The identical security stack the parity-tested proving ground mounts.
     let app = security::apply_security(app, &security_config);
@@ -442,21 +463,21 @@ pub async fn run_server(config: DaemonConfig) -> Result<(), String> {
         app_state.insert_extension(server_state.clone());
         security::init_state(app_state, &init_config);
     })
-    .on_shutdown(move || {
-        let db = Arc::clone(&db);
-        async move {
-            if !persist_on_shutdown {
-                return;
-            }
-            match tokio::task::spawn_blocking(move || db.persist_indexes()).await {
-                Ok(Ok(())) => eprintln!("Shutdown: indexes persisted."),
-                Ok(Err(e)) => eprintln!("Shutdown: persist_indexes failed: {e}"),
-                Err(e) => eprintln!("Shutdown: persist_indexes task panicked: {e}"),
-            }
-        }
-    })
     .run()
     .await;
+
+    // Flush index state after `run()` returns: the listener is closed and every
+    // request has drained, and the data-directory lock (`_lock`) is still held.
+    // Not an autumn `on_shutdown` hook: since autumn 0.11 hooks only get what is
+    // left of `shutdown_timeout_secs` after the drain, and an overrunning hook
+    // is dropped mid-flush.
+    if persist_on_shutdown {
+        match tokio::task::spawn_blocking(move || db.persist_indexes()).await {
+            Ok(Ok(())) => eprintln!("Shutdown: indexes persisted."),
+            Ok(Err(e)) => eprintln!("Shutdown: persist_indexes failed: {e}"),
+            Err(e) => eprintln!("Shutdown: persist_indexes task panicked: {e}"),
+        }
+    }
 
     Ok(())
 }
@@ -464,6 +485,74 @@ pub async fn run_server(config: DaemonConfig) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `dev`-profile values autumn resolves for the daemon (it runs under
+    /// `#[tokio::main]`, so `dev` unless `AUTUMN_ENV` is set).
+    fn dev_profile_like() -> AutumnConfig {
+        let mut config = AutumnConfig::default();
+        config.server.host = "127.0.0.1".to_owned();
+        config.server.shutdown_timeout_secs = 1;
+        config.actuator.sensitive = true;
+        config.actuator.prometheus = true;
+        config.dev.inspector_capacity = 100;
+        config.cors.allowed_origins = vec!["*".to_owned()];
+        config
+    }
+
+    fn loader() -> DaemonConfigLoader {
+        DaemonConfigLoader {
+            host: "0.0.0.0".to_owned(),
+            port: 4321,
+            max_request_body_bytes: 8192,
+        }
+    }
+
+    #[test]
+    fn loader_pins_bind_address_and_body_cap() {
+        let mut config = dev_profile_like();
+        loader().apply(&mut config);
+        assert_eq!(config.server.host, "0.0.0.0");
+        assert_eq!(config.server.port, 4321);
+        assert_eq!(config.security.upload.max_request_size_bytes, 8192);
+    }
+
+    #[test]
+    fn loader_drops_the_dev_profile_wildcard_cors_origin() {
+        let mut config = dev_profile_like();
+        loader().apply(&mut config);
+        assert!(
+            config.cors.allowed_origins.is_empty(),
+            "a wildcard origin lets any web page drive an anonymous loopback daemon"
+        );
+    }
+
+    #[test]
+    fn loader_keeps_explicit_operator_cors_origins() {
+        let mut config = dev_profile_like();
+        config.cors.allowed_origins = vec!["https://app.example".to_owned(), " * ".to_owned()];
+        loader().apply(&mut config);
+        assert_eq!(
+            config.cors.allowed_origins,
+            vec!["https://app.example".to_owned()]
+        );
+    }
+
+    #[test]
+    fn loader_applies_the_shared_framework_hardening() {
+        let mut config = dev_profile_like();
+        loader().apply(&mut config);
+        assert!(!config.actuator.sensitive);
+        assert!(
+            !config.actuator.prometheus,
+            "/actuator/prometheus bypasses RBAC"
+        );
+        assert_eq!(config.dev.inspector_capacity, 0);
+        assert_eq!(
+            config.server.shutdown_timeout_secs,
+            aletheiadb::http::MIN_SHUTDOWN_TIMEOUT_SECS
+        );
+        assert_eq!(config.server.http.max_connections, Some(10_000));
+    }
 
     #[test]
     fn base_url_advertises_loopback_for_an_unspecified_bind_address() {

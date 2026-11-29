@@ -13,9 +13,8 @@ use std::sync::Arc;
 
 use aletheiadb::auth::AuthMode;
 use aletheiadb::core::PropertyMapBuilder;
-use aletheiadb::http::{AppState, ServerConfig, build_test_router};
+use aletheiadb::http::{AppState, ServerConfig, build_test_client};
 use aletheiadb::{AletheiaDB, AletheiaDBConfig, NodeId};
-use autumn_web::test::TestApp;
 use serde_json::{Value, json};
 
 /// Build the unified config the production server would use for this
@@ -47,8 +46,7 @@ async fn node_survives_database_restart_with_same_data_dir() {
         let config = ServerConfig::builder()
             .auth_mode(AuthMode::Anonymous)
             .build();
-        let router = build_test_router(state, &config).expect("build router");
-        let client = TestApp::from_router(router);
+        let client = build_test_client(state, &config).expect("build router");
 
         let resp = client
             .post("/query")
@@ -96,8 +94,7 @@ async fn node_survives_database_restart_with_same_data_dir() {
     let config = ServerConfig::builder()
         .auth_mode(AuthMode::Anonymous)
         .build();
-    let router = build_test_router(state, &config).expect("build router");
-    let client = TestApp::from_router(router);
+    let client = build_test_client(state, &config).expect("build router");
 
     let resp = client
         .post("/query")

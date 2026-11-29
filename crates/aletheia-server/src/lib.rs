@@ -1,10 +1,13 @@
-//! Production autumn-web 0.5.0 server for AletheiaDB (Issue #3524, PR1 skeleton).
+//! Production autumn-web server for AletheiaDB (Issue #3524), on autumn-web
+//! **0.11.0**.
 //!
 //! This crate is the crate-boundary-staged (§5.0 of the migration design) home
-//! for AletheiaDB's unified HTTP + MCP + OpenAPI surface on autumn-web **0.5**.
-//! It depends on autumn-web 0.5 **unrenamed** (so the 0.5 proc-macros'
-//! hard-coded `::autumn_web` paths resolve) plus a path-dep on `aletheiadb`,
-//! keeping the main crate's 0.4 surface and gates entirely untouched.
+//! for AletheiaDB's unified HTTP + MCP + OpenAPI surface. It was split out when
+//! the main crate was still on autumn 0.4 and this one moved to 0.5: autumn's
+//! proc-macros hard-code `::autumn_web`, so one crate cannot use two versions.
+//! It depends on autumn-web **unrenamed** plus a path-dep on `aletheiadb`. Both
+//! crates now link the same autumn-web 0.11.0, which lets them share framework
+//! code such as [`aletheiadb::http::harden_autumn_config`].
 //!
 //! # PR1 scope
 //!
@@ -23,7 +26,7 @@
 //!   methods so output is byte-identical to the legacy MCP surface.
 //!
 //! Behavior is pinned by the parity suite in `tests/`, which asserts
-//! byte-equality against the legacy 0.4 HTTP router and the legacy MCP server.
+//! byte-equality against the legacy HTTP router and the legacy MCP server.
 
 #![warn(missing_docs)]
 

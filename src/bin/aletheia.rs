@@ -38,7 +38,8 @@ mod native_cli {
     const DEFAULT_LOG_FILE: &str = ".aletheia/daemon.log";
     const DEFAULT_HOST: &str = "127.0.0.1";
     const DEFAULT_PORT: u16 = 1963;
-    /// The legacy HTTP-only server (autumn-web 0.4): `/status`, `POST /query`,
+    /// The legacy HTTP-only server (the root crate's `http-server` feature):
+    /// `/status`, `POST /query`,
     /// `/admin/keys*`. No MCP endpoint.
     const LEGACY_SERVER_BIN_NAME: &str = "aletheia-server";
     /// The unified daemon (Issue #2905): REST + MCP-over-HTTP (`/mcp`) +

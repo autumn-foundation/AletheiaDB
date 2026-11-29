@@ -14,9 +14,9 @@ use std::sync::Arc;
 use aletheiadb::AletheiaDB;
 use aletheiadb::auth::{AuthMode, AuthStore, Role};
 use aletheiadb::http::{
-    AppState, AuthState, ServerConfig, build_test_router_with_auth, validate_auth_startup,
+    AppState, AuthState, ServerConfig, build_test_client_with_auth, validate_auth_startup,
 };
-use autumn_web::test::{TestApp, TestClient};
+use autumn_web::test::TestClient;
 use serde_json::{Value, json};
 
 // ---------------------------------------------------------------------------
@@ -31,8 +31,11 @@ fn client_with_auth(mode: AuthMode) -> (TestClient, Arc<AuthStore>, Arc<Aletheia
     let store = Arc::new(AuthStore::new());
     let auth = AuthState::new(store.clone(), mode);
     let config = ServerConfig::default();
-    let router = build_test_router_with_auth(state, auth, &config).expect("build router");
-    (TestApp::from_router(router), store, db)
+    (
+        build_test_client_with_auth(state, auth, &config).expect("build router"),
+        store,
+        db,
+    )
 }
 
 fn required_client() -> (TestClient, Arc<AuthStore>, Arc<AletheiaDB>) {

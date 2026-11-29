@@ -216,11 +216,23 @@ These expose service liveness, framework version/profile, and request
 metrics — no database contents and no credentials. The framework's
 **sensitive** actuator group (`/actuator/env` — a full config dump —
 `/actuator/configprops`, an unauthenticated `PUT
-/actuator/loggers/{name}`, `/actuator/tasks`, `/actuator/jobs`,
-`/actuator/prometheus`), which autumn's dev profile would otherwise
-enable, is **force-disabled by AletheiaDB in every profile** (the
-server pins `actuator.sensitive = false` through its config loader; an
-`autumn.toml` cannot re-enable it). The server prints the exact list of
+/actuator/loggers/{name}`, `/actuator/tasks`, `/actuator/jobs`), which
+autumn's dev profile would otherwise enable, is **force-disabled by
+AletheiaDB in every profile**. So is `/actuator/prometheus`, which
+autumn (since 0.6) serves by default under its own
+`actuator.prometheus` switch, independent of `sensitive`. The daemon
+serves its own Metrics-role `/metrics` instead. Both servers apply these
+pins through their config loaders via
+`aletheiadb::http::harden_autumn_config`, after every other config
+layer, so an `autumn.toml` or `AUTUMN_*` variable cannot re-enable them.
+The same function turns off recording in autumn's dev-profile request
+inspector (`/_autumn/inspect`, which would otherwise log the method, path,
+and status of every request), disables CSRF (both surfaces are
+bearer-token JSON APIs), raises the shutdown drain budget to at least 35s,
+and fills in slow-client connection limits that an operator has not set.
+The daemon also drops the dev profile's wildcard CORS origin (`*`): with
+anonymous auth on loopback, that would let any web page you visit read
+and write the database. The server prints the exact list of
 unauthenticated framework routes at startup.
 
 **Recommendation**: if these paths must not be publicly reachable,

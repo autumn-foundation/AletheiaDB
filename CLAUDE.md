@@ -1183,7 +1183,15 @@ to block). The HTTP surface adds `POST /changes/await` (the tool projection) and
 a **route-only** `GET /changes/stream` Server-Sent Events stream (read-class,
 NOT an MCP tool — like `GET /metrics`): one `data:` frame per committed change,
 a terminal `event: lagged` frame carrying the resume token on overflow. Filter
-via `?node_labels=…&edge_types=…&change_types=…` (comma-separated).
+via `?node_labels=…&edge_types=…&change_types=…` (comma-separated). On daemon
+shutdown (autumn's `ShutdownToken`) both end at once, so they never hold the
+graceful drain open: the stream sends a terminal `event: shutdown` frame
+(`{"reason":"server_shutting_down"}`), and `/changes/await` (and the MCP
+projection) returns a retriable `UNAVAILABLE` with
+`details.reason: "server_shutting_down"`. Resume from the last cursor via
+`list_changes`. `/changes/await` carries `timeout = "off"`, so autumn's `prod`
+request deadline (30s) does not cut the HTTP long-poll short (the `/mcp`
+projection still inherits it; Issue #3916).
 ### Named Snapshots — Reproducible Reads (Issue #3370)
 
 Pins a human-readable name to a bi-temporal coordinate

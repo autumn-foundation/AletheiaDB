@@ -32,17 +32,18 @@ exclude = [
 
 # Workspace root (added for the autumn-web 0.5.0 migration spike, Issue #3524).
 # `aletheia-autumn-spike` is an isolated member crate that depends on
-# autumn-web 0.5 UNRENAMED (so its proc-macros' hard-coded `::autumn_web`
+# autumn-web UNRENAMED (so its proc-macros' hard-coded `::autumn_web`
 # paths resolve) — see docs/spikes/autumn-web-migration-spike.md for why an
-# isolated crate is required. `default-members = ["."]` keeps bare
+# isolated crate was required while the root crate was on a different autumn
+# version. Every member is now on autumn-web 0.11.0. `default-members = ["."]` keeps bare
 # `cargo build/test/clippy` scoped to the root `aletheiadb` package only, so
 # the existing CI gates are entirely unaffected; the spike gets its own gates
 # (`cargo … -p aletheia-autumn-spike`, `just spike-check`).
 [workspace]
-# `aletheia-server` is the production autumn-web 0.5 server crate (Issue #3524,
-# PR1 skeleton) — an isolated member for the same reason as the spike: autumn
-# 0.5's proc-macros hard-code `::autumn_web`, so the 0.5 surface must live in a
-# crate whose extern prelude binds `autumn_web` to 0.5. It requires an explicit
+# `aletheia-server` is the production autumn-web server crate (Issue #3524) — an
+# isolated member for the same historical reason as the spike: autumn's
+# proc-macros hard-code `::autumn_web`, so each autumn version needed a crate
+# whose extern prelude binds `autumn_web` to it. It requires an explicit
 # `-p aletheia-server`; bare cargo stays root-scoped via `default-members`.
 # `aletheia-bench-ldbc` is the LDBC-style benchmark suite (Issue #3373): an
 # isolated member depending only on the root `aletheiadb` public surface. It
@@ -132,9 +133,10 @@ base64 = { version = "0.22", optional = true }
 # HTTP server support (optional) — built on autumn-web (Axum-based).
 # default-features disabled: autumn's defaults pull in Postgres+Diesel, Maud, htmx,
 # Tailwind, Moka cache — most irrelevant to a JSON API on top of an embedded DB.
-# `maud` is kept because autumn-web 0.2.0 has a bug where `error_pages` imports
-# maud unconditionally; see ADR 0055 for details.
-autumn-web = { version = "0.4", optional = true, default-features = false, features = ["maud"] }
+# The `maud` workaround for autumn 0.2's unconditional `error_pages` import (ADR
+# 0055) is no longer needed on 0.11. The workspace crates `aletheia-server` and
+# the spike are on the same 0.11.0, so the tree links a single autumn-web.
+autumn-web = { version = "0.11.0", optional = true, default-features = false }
 axum = { version = "0.8", optional = true }
 tower = { version = "0.5", optional = true }
 tower-http = { version = "0.6", optional = true, features = ["cors", "trace", "set-header"] }

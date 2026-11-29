@@ -34,11 +34,12 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use aletheiadb::http::AletheiaHttpError;
-use aletheiadb::mcp::AwaitChangesRequest;
+use aletheiadb::mcp::{AwaitChangesRequest, McpError, McpErrorCode};
 use aletheiadb::{
     ChangeFilter, ChangeRecord, ChangeType, Error, Namespace, NamespaceScope, RecvError,
     StorageError, time,
 };
+use autumn_web::extract::ShutdownToken;
 use autumn_web::prelude::{Json, Query, get, post};
 use autumn_web::sse::{Event, Sse, keep_alive};
 use serde::Deserialize;
@@ -55,6 +56,22 @@ use crate::state::ServerState;
 /// disconnect-reap bound — it merely wakes the loop periodically alongside the
 /// SSE keep-alive; a disconnect is reaped in well under one interval.
 const STREAM_POLL_INTERVAL: Duration = Duration::from_secs(15);
+
+/// The `details.reason` a long-poll answers with when the server stops.
+const SHUTDOWN_REASON: &str = "server_shutting_down";
+
+/// The `await_changes` answer when the server begins shutting down mid-wait:
+/// a retriable `UNAVAILABLE` error (#3234 envelope). The caller retries
+/// against the restarted server, resuming from its last `resume_token`.
+fn shutting_down_json() -> Value {
+    let error = McpError::new(
+        McpErrorCode::Unavailable,
+        "the server is shutting down; retry against the restarted server, \
+         resuming from your last resume_token",
+    )
+    .details(json!({ "reason": SHUTDOWN_REASON }));
+    json!({ "error": error.to_json() })
+}
 
 /// Parse an MCP tool method's JSON string result into a [`Value`] for the HTTP
 /// response (a non-JSON result degrades to a JSON string).
@@ -218,6 +235,12 @@ fn map_subscribe_err(e: Error) -> AletheiaHttpError {
 /// lagged subscription emits a terminal `event: lagged` frame with the resume
 /// token, after which the caller resumes losslessly via `list_changes`.
 ///
+/// On server shutdown (autumn's [`ShutdownToken`]) the stream sends a terminal
+/// `event: shutdown` frame (`{"reason":"server_shutting_down"}`) and ends, so
+/// it does not hold the graceful drain open until autumn's drain deadline
+/// (which exits the process before the index flush). The client reconnects and
+/// resumes via `list_changes` from the last cursor it received.
+///
 /// # Errors
 ///
 /// Returns 400 `INVALID_ARGUMENT` for an unknown `change_types` token and 503
@@ -227,6 +250,7 @@ fn map_subscribe_err(e: Error) -> AletheiaHttpError {
 pub async fn changes_stream(
     auth: Authorized<ReadClass>,
     state: ServerState,
+    shutdown: ShutdownToken,
     Query(q): Query<ChangesStreamQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, AletheiaHttpError> {
     let filter = build_filter(&q)?;
@@ -259,6 +283,16 @@ pub async fn changes_stream(
                 // last cursor it actually received via `list_changes` +
                 // `resume_token`, so nothing is silently lost.
                 _ = tx.closed() => return,
+                // Server shutdown: say so, then end the stream (dropping `sub`).
+                () = shutdown.cancelled() => {
+                    if let Ok(event) = Event::default()
+                        .event("shutdown")
+                        .json_data(json!({ "reason": SHUTDOWN_REASON }))
+                    {
+                        let _ = tx.send(Ok(event)).await;
+                    }
+                    return;
+                }
                 res = sub.recv_async(STREAM_POLL_INTERVAL) => match res {
                     // Keepalive tick with nothing buffered: loop (the SSE
                     // keep-alive covers the wire).
@@ -323,7 +357,13 @@ pub async fn await_changes_impl(
 
 /// `POST /changes/await` — long-poll for the next committed changes. [`ReadClass`].
 /// HTTP + MCP tool (the streaming counterpart is the route-only `/changes/stream`).
-#[post("/changes/await")]
+///
+/// `timeout = "off"`: the handler deliberately blocks before producing a
+/// response head (up to `timeout_ms`, capped at 60s), so autumn's global
+/// request deadline (30s in the `prod` profile) must not cut it short. The
+/// wait is still bounded by `timeout_ms` and ends early on server shutdown
+/// with a retriable `UNAVAILABLE` (see [`shutting_down_json`]).
+#[post("/changes/await", timeout = "off")]
 #[api_doc(
     description = "Long-poll for the next committed changes matching an optional filter (blocking up to timeout_ms)",
     mcp
@@ -331,10 +371,17 @@ pub async fn await_changes_impl(
 pub async fn await_changes(
     auth: Authorized<ReadClass>,
     state: ServerState,
+    shutdown: ShutdownToken,
     Json(req): Json<AwaitChangesRequest>,
 ) -> Json<Value> {
     let principal_id = auth.principal().id.clone();
-    await_changes_impl(state, req, principal_id).await
+    tokio::select! {
+        // Shutdown wins a tie: dropping the wait drops its `Subscription`,
+        // releasing the per-principal slot.
+        biased;
+        () = shutdown.cancelled() => Json(shutting_down_json()),
+        out = await_changes_impl(state, req, principal_id) => out,
+    }
 }
 
 #[cfg(test)]

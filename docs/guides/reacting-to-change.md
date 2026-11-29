@@ -314,6 +314,24 @@ and expiry, because the decrement lives only in the `Subscription` drop → `der
 The bare embedded `AletheiaDB::subscribe_changes` path carries no principal and is unaffected —
 omitting the principal reproduces the pre-#3678 behavior exactly.
 
+**Server shutdown ends every changefeed request at once.** When the `aletheia-server`
+daemon begins a graceful shutdown (SIGTERM, `aletheia daemon stop`), autumn-web's
+`ShutdownToken` fires and:
+
+- `GET /changes/stream` sends one terminal frame, `event: shutdown` with
+  `data: {"reason":"server_shutting_down"}`, then ends the stream;
+- `POST /changes/await` (and the `await_changes` tool over the daemon's `/mcp`) returns
+  the #3234 envelope `{"error":{"code":"UNAVAILABLE","retriable":true,
+  "details":{"reason":"server_shutting_down"}}}` instead of waiting out `timeout_ms`.
+
+Both release their per-principal slot. Reconnect after the restart and resume losslessly
+with `list_changes` from the last cursor you received. This matters because since
+autumn-web 0.11 a request still open when the drain deadline passes makes the server
+exit non-zero before it flushes its indexes, and an idle stream would otherwise stay
+open indefinitely. `POST /changes/await` is also exempt from autumn's global request
+deadline (`timeout = "off"`; 30s in the `prod` profile), so a long `timeout_ms` is
+honored over HTTP.
+
 **Operator note — reconnect churn transiently inflates the effective quota.** A slot is released
 via the `Subscription` drop hook, but an SSE client that disconnects is only reaped when its
 worker next notices the closed channel — within one `STREAM_POLL_INTERVAL` (≤15s) for an idle
