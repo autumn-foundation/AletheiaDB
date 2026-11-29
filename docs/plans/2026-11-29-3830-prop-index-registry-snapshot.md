@@ -5,11 +5,11 @@
 `CurrentIndexes::insert_node` and `remove_node` walk `prop_index_enabled`, a
 `DashMap<(label, key), ()>`, on each call when one or more property indexes
 are enabled. `dashmap::Iter` allocates one `Arc` for each shard it enters,
-also for empty shards. With 16 shards, each create costs 16 allocations
+also when a shard is empty. With 16 shards, each create costs 16 allocations
 (80,000 blocks for 5,000 creates). The walk also visits all enabled pairs,
 not only the pairs for the label of the node.
 
-The fast path `is_empty()` is not free: it takes a read lock on each shard.
+`is_empty()` has a cost: it takes a read lock on each shard.
 
 The issue tried `with_shard_amount(2)`. It removed 70,000 of 80,000 blocks,
 but it kept 2 allocations for each call and the scan of all pairs.
@@ -38,20 +38,20 @@ Selected: option 2. `arc-swap` is already a dependency.
 | Look up only the new label | A label change keeps a stale bucket | Look up old and new labels |
 | Look up the label twice on a same-label update | Double work | One lookup when the labels are equal |
 | `load_full` on the hot path | Shared refcount contention | `load` (debt slot, no refcount write) |
-| Hold the guard for a long time | Debt slots run out | Guard lives only for the reindex |
+| Hold the guard for a long time | Debt slots run out | Guard lives only for one `insert_node` or `remove_node` call |
 
 ## Six thinking hats
 
 - **White (facts):** 80,000 blocks = 5,000 creates x 16 shards.
   `DashMap::is_empty` locks each shard. Enable and disable run under
   `snapshot_lock.write()`.
-- **Red (feeling):** a global scan on each create is the wrong shape. Fix the
-  shape, not the shard count.
+- **Red (feeling):** a global scan on each create is the wrong design. Change
+  the design, not the shard count.
 - **Black (risks):** release order of the publish, label-change logic, and
   the order of `property_index_pairs` (now sorted, before unspecified; no
   caller depends on the order).
-- **Yellow (benefits):** zero allocations for each create, update, and
-  delete. Work is O(keys of the label), not O(all pairs). The no-index path
+- **Yellow (benefits):** zero registry allocations for each create, update,
+  and delete. Work is O(keys of the label), not O(all pairs). The no-index path
   is one atomic load, not 16 lock operations.
 - **Green (alternatives):** option 4 if `arc-swap` must go.
 - **Blue (process):** RED allocation test -> GREEN registry -> REFACTOR ->
@@ -75,3 +75,27 @@ allocation test checks R4. R3 keeps the existing publish-last order.
   with an enabled index allocate no more than with no index.
 - Unit property test: random enable, disable, create, update, relabel, and
   remove; the index must equal a scan and the registry must hold R1 and R2.
+
+## Review changes
+
+- `ValueKey::Str` holds an `Arc<str>`, not a `Box<str>`. `value_key` does not
+  allocate now, so a remove adds zero allocations.
+- `is_indexable` uses an exhaustive match.
+- New tests: a create with indexes on other labels, parallel enables, and an
+  empty-registry check (R2).
+- Not done: an `AtomicBool` in front of the `ArcSwap` load (saves about 5 to
+  15 ns, adds a second sync primitive). Not done: the per-write
+  `Namespace(String)` allocation in `intern_namespace` (separate issue).
+
+## Results
+
+`examples/bolt_workload.rs`, 5,000 nodes, 40,000 edges, 4,000 read
+iterations, `ALETHEIADB_ADJACENCY_MAINTENANCE=off`, valgrind 3.22:
+
+| Counter | Before | After | Delta |
+|---------|-------:|------:|------:|
+| dhat blocks | 1,779,682 | 1,699,684 | -79,998 (-4.49%) |
+| dhat bytes | 274,303,334 | 272,399,322 | -1,904,012 (-0.69%) |
+| callgrind Ir | 1,605,911,502 | 1,588,722,818 | -17,188,684 (-1.07%) |
+
+`sink=4092000` is the same before and after.

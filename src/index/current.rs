@@ -393,8 +393,8 @@ impl CurrentIndexes {
         // `insert_node` produces the identical id for the same namespace.
         let ns_id = intern_namespace(&node.namespace());
         // Maintain the secondary property (equality) index. Only pay the cost
-        // when at least one (label, property) is enabled; otherwise this is a
-        // single `is_empty` check on the create/update hot path. On an in-place
+        // when at least one (label, property) is enabled; otherwise this is one
+        // atomic load and one `is_empty` check (Issue #3830). On an in-place
         // update the prior node is still present in `self.nodes`, so we capture
         // its LABEL and properties before overwriting: a create sees no prior
         // node (pure add), a same-label update diffs old vs new to de-index the
@@ -456,7 +456,8 @@ impl CurrentIndexes {
     /// values compare equal, skip adding under the new label (false negative).
     /// A same-label update moves a value bucket only if the value changed.
     /// The check does not allocate. `registry` is the snapshot that the caller
-    /// loaded; only the keys for the old and new labels are read (Issue #3830).
+    /// loaded. The function reads only the keys for the old and new labels
+    /// (Issue #3830).
     fn reindex_node_property(
         &self,
         registry: &PropIndexRegistry,
@@ -953,7 +954,7 @@ impl CurrentIndexes {
             // Drop the node from every enabled property-index value bucket. This
             // single choke point covers plain delete, cascade delete, and
             // retraction (they all land on `remove_node`).
-            // Only the keys for the node label are read (Issue #3830).
+            // Read only the keys for the node label (Issue #3830).
             let registry = self.prop_index_enabled.load();
             for key in registry.keys(node.label) {
                 if let Some(vk) = node.properties.get_by_interned_key(key).and_then(value_key) {
@@ -1061,8 +1062,8 @@ impl CurrentIndexes {
     /// The enabled flag is published **last** (after the backfill completes), so
     /// a lock-free reader — which takes no lock — never observes the index as
     /// "enabled" while it is only half-populated: it keeps scanning until the
-    /// flag flips. The `ArcSwap` store that publishes the new registry
-    /// happens-after all bucket writes.
+    /// flag flips. The `rcu` call publishes the new registry after all bucket
+    /// writes.
     pub fn enable_property_index(&self, label: InternedString, prop_key: InternedString) -> bool {
         if self.prop_index_enabled.load().contains(label, prop_key) {
             return false;
@@ -1087,8 +1088,9 @@ impl CurrentIndexes {
                 self.prop_index_add((label, prop_key, vk), node.id);
             }
         }
-        // Publish the flag last (see the release-ordering note above). `rcu`
-        // retries on a conflict, so a second writer cannot lose this update.
+        // Publish the registry last (see the release-ordering note above).
+        // `rcu` tries again on a conflict, so a second writer cannot lose this
+        // update.
         let prev = self.prop_index_enabled.rcu(|cur| {
             cur.with(label, prop_key)
                 .map_or_else(|| Arc::clone(cur), Arc::new)
@@ -3127,7 +3129,8 @@ mod property_index_registry_tests {
         Remove(u64),
     }
 
-    /// Value code: 0 = no property, 1 = float (not indexable), else a string.
+    /// Value code: 0 = no property, 1 = float (not indexable), 2 = int, 3 to 5 =
+    /// a string.
     fn value(code: u8) -> Option<PropertyValue> {
         match code {
             0 => None,
@@ -3165,6 +3168,9 @@ mod property_index_registry_tests {
             .into_iter()
             .collect();
         prop_assert_eq!(&pairs, &expected);
+        let registry = indexes.prop_index_enabled.load();
+        prop_assert_eq!(registry.is_empty(), enabled.is_empty());
+        prop_assert!(registry.by_label.values().all(|keys| !keys.is_empty()));
 
         // The index equals a scan, and a disabled pair has no buckets.
         for (l, label) in LABELS.iter().enumerate() {
@@ -3196,6 +3202,36 @@ mod property_index_registry_tests {
             }
         }
         Ok(())
+    }
+
+    /// Parallel enables of different pairs must not lose an update. A plain
+    /// `store` in place of `rcu` can fail this test.
+    #[test]
+    fn parallel_enables_keep_every_pair() {
+        const THREADS: usize = 8;
+        for _ in 0..20 {
+            let indexes = Arc::new(CurrentIndexes::with_maintenance_config(
+                AdjacencyMaintenanceConfig::disabled(),
+            ));
+            let barrier = Arc::new(std::sync::Barrier::new(THREADS));
+            let handles: Vec<_> = (0..THREADS)
+                .map(|t| {
+                    let indexes = Arc::clone(&indexes);
+                    let barrier = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        indexes.enable_property_index(
+                            intern(LABELS[t % LABELS.len()]),
+                            intern(&format!("par_k{t}")),
+                        )
+                    })
+                })
+                .collect();
+            for h in handles {
+                assert!(h.join().expect("thread"), "enable returned false");
+            }
+            assert_eq!(indexes.property_index_pairs().len(), THREADS);
+        }
     }
 
     proptest! {

@@ -1,14 +1,13 @@
 //! Regression test for Issue #3830.
 //!
 //! `insert_node` and `remove_node` must not allocate to find the enabled
-//! property indexes. The old registry was a `DashMap`; its iterator allocated
-//! one `Arc` for each shard (16 on a 4-vCPU box) on each call.
+//! property indexes. The old registry was a `DashMap`. Its iterator allocated
+//! one `Arc` for each shard on each call. A 4-CPU computer has 16 shards.
 //!
 //! A counting global allocator (this test binary only) counts allocations on
-//! the test thread while a flag is set. The test compares a store with an
-//! enabled index against a store with no index. An update that does not
-//! change the value must add zero allocations. A remove may add only the
-//! value key that finds the bucket.
+//! the test thread while a flag is set. Each test compares a store with
+//! enabled indexes against a store with no index. The index maintenance must
+//! add zero allocations.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -27,10 +26,11 @@ thread_local! {
 struct CountingAllocator;
 
 // SAFETY: each call goes to the system allocator unchanged. The thread-local
-// counters are `Cell<Copy>` values. They do not allocate, so the allocator
-// is not entered again while it counts.
+// counters are `Cell<Copy>` values. They do not allocate. Thus the counter
+// does not call the allocator again.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller obeys the `GlobalAlloc` contract for `layout`.
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() && MEASURING.try_with(Cell::get).unwrap_or(false) {
             ALLOCS.with(|a| a.set(a.get() + 1));
@@ -39,6 +39,8 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller obeys the `GlobalAlloc` contract for `ptr` and
+        // `layout`.
         unsafe { System.dealloc(ptr, layout) };
     }
 }
@@ -124,27 +126,53 @@ fn in_place_update_with_an_index_adds_no_allocations() {
     assert_eq!(
         with_index,
         base,
-        "index upkeep allocated {} times for {NODES} updates",
+        "index maintenance allocated {} times for {NODES} updates",
         with_index.saturating_sub(base)
     );
 }
 
-/// A remove builds one `ValueKey` for each indexed key of the node, to find
-/// its bucket. A string value key is one `Box<str>`. No other allocation is
-/// permitted.
 #[test]
-fn remove_with_an_index_allocates_only_the_value_key() {
+fn remove_with_an_index_adds_no_allocations() {
     let _ = count_allocs(|| {});
     let plain = store(false);
     let indexed = store(true);
 
     let base = remove_allocs(&plain);
     let with_index = remove_allocs(&indexed);
-    let value_keys = usize::try_from(NODES).expect("small");
     assert_eq!(
         with_index,
-        base + value_keys,
-        "index upkeep allocated {} times for {NODES} removes",
+        base,
+        "index maintenance allocated {} times for {NODES} removes",
+        with_index.saturating_sub(base)
+    );
+}
+
+/// A create reads only the keys for its own label. Indexes on other labels
+/// must add no allocations.
+#[test]
+fn create_with_indexes_on_other_labels_adds_no_allocations() {
+    let _ = count_allocs(|| {});
+    let create_allocs = |indexes: &CurrentIndexes| {
+        let nodes: Vec<Node> = (1..=NODES).map(person).collect();
+        count_allocs(|| {
+            for node in nodes {
+                indexes.insert_node(node);
+            }
+        })
+    };
+
+    let plain = CurrentIndexes::new();
+    let other = CurrentIndexes::new();
+    for label in ["Company", "City", "Product"] {
+        assert!(other.enable_property_index(intern(label), intern("category")));
+    }
+
+    let base = create_allocs(&plain);
+    let with_index = create_allocs(&other);
+    assert_eq!(
+        with_index,
+        base,
+        "index maintenance allocated {} times for {NODES} creates",
         with_index.saturating_sub(base)
     );
 }
