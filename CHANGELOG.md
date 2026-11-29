@@ -29,6 +29,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add `core::error_code::ErrorCode`, `Error::classify`, `Error::code` and
+  `Error::is_retriable` (Issue #3899). They hold the #3234 code table. The MCP
+  server, the HTTP query path, and the Python SDK use it.
+- `PropertyDelta::apply_in_place` applies a delta to a `PropertyMap` in place
+  (Issue #3883). The result is the same as `apply`. A shared map is copied one
+  time. Cache-miss property reconstruction now borrows hot versions and does not
+  deep-clone them. It applies the delta chain to one map. `cache_miss_reconstruction`
+  bench: 5.19µs -> 0.60µs (10 properties) and 35.1µs -> 1.34µs (100 properties).
+  `PropertyDelta::apply` uses the same code and is up to 55% faster.
+  The `property_delta`, `adjacency_index`, `sql_timestamp_parsing`, and
+  `wal_batch_append` benches now have `[[bench]]` entries and run.
 - Background adjacency maintenance (Issue #3810, ADR-0060). A single
   **process-wide** worker thread compacts every database's adjacency indexes
   once writes go quiet, so adjacency reads finally reach the ADR-0026
@@ -92,6 +103,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   earlier if the deadline is after the new index's first poll (Issue #3850).
   Before, a long-tick database delayed a short-tick one by up to its sleep (at
   most 60 s).
+- HTTP `/query` AQL errors keep their #3234 code and `retriable` flag (Issue
+  #3899). This applies to `execute_query`, `bulk_execute_query`, and
+  `find_node`. Before, most db errors became `500 INTERNAL`. For example, a
+  vector query with no vector index now returns `412 FAILED_PRECONDITION`. An
+  engine row or memory limit returns `413 RESOURCE_EXHAUSTED`, and the engine
+  wall-clock limit returns `429` with `Retry-After`. Both have
+  `details.dimension`.
+- Python SDK errors have a `code` and a `retriable` attribute (Issue #3899).
+  Before, a caller could not tell a transient error from a permanent error.
 - A WAL backpressure timeout in `Synchronous` mode no longer blocks later WAL
   appends (Issue #3800). The timed-out batch left its prefix in the ring, and
   in that mode nothing drained it, so every later append also timed out.

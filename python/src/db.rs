@@ -1,6 +1,6 @@
 //! `AletheiaDB` Python wrapper.
 
-use crate::errors::{map_error, map_storage_error, ConfigErrorPy};
+use crate::errors::{config_error, map_error, map_storage_error};
 use crate::types::{
     parse_timestamp, property_map_to_py_dict, py_dict_to_property_map, PyEdge, PyNode,
 };
@@ -66,7 +66,7 @@ impl PyAletheiaDB {
     fn open(config_path: &str) -> PyResult<Self> {
         use aletheiadb::AletheiaDBConfig;
         let config = AletheiaDBConfig::from_toml_file(config_path)
-            .map_err(|e| ConfigErrorPy::new_err(format!("Config error: {}", e)))?;
+            .map_err(|e| config_error(format!("Config error: {}", e)))?;
         let db = RustDB::with_unified_config(config).map_err(map_error)?;
         Ok(Self {
             inner: Arc::new(db),

@@ -128,6 +128,9 @@ pub mod transaction;
 pub mod trust;
 /// Vector index operations.
 pub mod vector;
+/// Vector index configs in the `.albk` backup (Issue #3890).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod vector_backup;
 /// Vector index builder pattern.
 pub mod vector_builder;
 /// Durable workflow-execution journal — schema convention + exactly-once step

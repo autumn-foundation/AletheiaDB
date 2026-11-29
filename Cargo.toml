@@ -1005,6 +1005,27 @@ name = "query_resource_limits"
 harness = false
 path = "benches/query_resource_limits.rs"
 
+# Register these benches. Without an entry, they run under libtest and fail (Issue #3883).
+[[bench]]
+name = "property_delta"
+harness = false
+path = "benches/property_delta.rs"
+
+[[bench]]
+name = "adjacency_index"
+harness = false
+path = "benches/adjacency_index.rs"
+
+[[bench]]
+name = "sql_timestamp_parsing"
+harness = false
+path = "benches/sql_timestamp_parsing.rs"
+
+[[bench]]
+name = "wal_batch_append"
+harness = false
+path = "benches/wal_batch_append.rs"
+
 # Vendored copies that fix RustSec advisories upstream has not fixed yet. Both
 # are reached only through the optional `embeddings` feature (embed_anything ->
 # processors-rs). See each vendor/*/Cargo.toml header for the change.

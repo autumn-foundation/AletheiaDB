@@ -289,6 +289,20 @@ fn should_update_manifest(any_index_persisted: bool, fenced: bool) -> bool {
     any_index_persisted && !fenced
 }
 
+/// Log a failed shutdown persist. Return the message. Return `None` on success.
+///
+/// A failure here means the next start replays the WAL instead of loading
+/// the index files.
+fn report_shutdown_persist(result: crate::core::error::Result<()>) -> Option<String> {
+    let e = result.err()?;
+    let message = format!(
+        "Background persistence: final persist at shutdown failed: {e}. \
+         The next start must replay the WAL. This is slower."
+    );
+    crate::storage::wal::log_wal_diagnostic(&message);
+    Some(message)
+}
+
 /// Spawn a background thread for automatic index persistence.
 ///
 /// This thread periodically checks persistence policies and triggers index saves when:
@@ -436,14 +450,14 @@ pub(crate) fn spawn_background_persistence_thread(
                 crate::storage::wal::log_wal_diagnostic(&e.to_string());
                 return;
             }
-            let _ = persist_all_indexes(
+            report_shutdown_persist(persist_all_indexes(
                 &current,
                 &historical,
                 &temporal_indexes,
                 &wal,
                 &manager,
                 &tracker,
-            );
+            ));
         }));
 
         // Set stopped flag and log regardless of normal exit or panic
@@ -466,6 +480,20 @@ pub(crate) fn spawn_background_persistence_thread(
 
 #[cfg(test)]
 mod tests {
+    /// Issue #3886: a failed shutdown persist must be reported.
+    #[test]
+    fn shutdown_persist_failure_is_reported() {
+        assert!(super::report_shutdown_persist(Ok(())).is_none());
+        let err = crate::core::error::Error::Storage(
+            crate::core::error::StorageError::PersistenceError("disk full".to_string()),
+        );
+        let msg = super::report_shutdown_persist(Err(err)).expect("must report");
+        assert!(
+            msg.contains("shutdown") && msg.contains("disk full"),
+            "got: {msg}"
+        );
+    }
+
     /// Issue #3799: the manifest is written only after a persist, and never
     /// under the divergence fence.
     #[test]
