@@ -2334,7 +2334,7 @@ mod tests {
     }
 
     /// Guards the LOAD-BEARING tx-time close in the UpdateEdge replay arm
-    /// (recovery.rs ~498, Issue #3407/#3492). Two UpdateEdge ops on the SAME
+    /// (`Replayer::update_edge`, Issue #3407/#3492). Two UpdateEdge ops on the SAME
     /// edge in ONE framed transaction share a single `commit_timestamp` T, so
     /// the successor's tx-start EQUALS the intermediate version's tx-start and
     /// `close_previous_version_intervals`' STRICT `>` guard SKIPS the close.
@@ -2444,7 +2444,7 @@ mod tests {
     }
 
     /// Guards the LOAD-BEARING tx-time close in the DeleteEdge replay arm
-    /// (recovery.rs ~669, Issue #3407/#3492). An UpdateEdge then a DeleteEdge
+    /// (`Replayer::delete_edge`, Issue #3407/#3492). An UpdateEdge then a DeleteEdge
     /// of the SAME edge in ONE framed transaction share `commit_timestamp` T;
     /// the helper's STRICT `>` guard skips closing the superseded pre-delete
     /// (update) version's transaction time (`T > T` is false). The explicit
@@ -2546,7 +2546,7 @@ mod tests {
     }
 
     /// Guards the LOAD-BEARING tx-time close in the CreateNode (recreate-
-    /// after-tombstone) replay arm (recovery.rs ~298, Issue #3407/#3492).
+    /// after-tombstone) replay method (`Replayer::create_node`, Issue #3407/#3492).
     /// Within ONE framed transaction, create → delete → re-create the SAME
     /// node id: the delete tombstone and the re-creation share
     /// `commit_timestamp` T, so `close_previous_version_intervals`' STRICT `>`
@@ -2645,7 +2645,7 @@ mod tests {
     }
 
     /// Guards the LOAD-BEARING tx-time close in the CreateEdge (recreate-
-    /// after-tombstone) replay arm (recovery.rs ~374, Issue #3407/#3492) — the
+    /// after-tombstone) replay method (`Replayer::create_edge`, Issue #3407/#3492) — the
     /// edge analogue of the CreateNode-recreate guard above. Within ONE framed
     /// transaction, create → delete → re-create the SAME edge id sharing
     /// `commit_timestamp` T; the helper's STRICT `>` guard skips closing the

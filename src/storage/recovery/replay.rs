@@ -6,6 +6,13 @@
 //! Each method is idempotent per store (Issues #3419, #3428). Background
 //! persistence can snapshot current and historical storage at different LSNs,
 //! so each store gets an effect only if it does not hold that effect yet.
+//!
+//! Each method closes the old head's transaction time explicitly before it
+//! adds a version. Do not remove these closes (Issue #3407). The add helpers
+//! close the head only when the new tx start is strictly later. Two operations
+//! on one entity in one framed transaction share one commit timestamp, so the
+//! helper skips the close and leaves the old head open. The live write path
+//! always closes it.
 
 use super::{
     bump_next_version_id, live_structural_edge_head, live_structural_node_head,
@@ -170,8 +177,8 @@ impl<'a> Replayer<'a> {
                 }
                 Ok(())
             }
-            // Checkpoint markers are information only. `resolve_transaction_frames`
-            // removes the framing markers (Issue #3413), so they do not get here.
+            // A checkpoint marker is information only. Framing markers do not
+            // get here: `resolve_transaction_frames` removes them (Issue #3413).
             WalOperation::Checkpoint { .. }
             | WalOperation::BeginTx { .. }
             | WalOperation::CommitTx { .. }
@@ -223,8 +230,8 @@ impl<'a> Replayer<'a> {
         }
 
         if live.is_none() {
-            // Close the old head explicitly (Issue #3407). The add below skips
-            // that close when both share one framed timestamp (strict `>`).
+            // A tombstone or retraction head: this entry re-creates the id.
+            // Keep the explicit close (Issue #3407, see module doc).
             if let Some(prev) = head {
                 self.historical
                     .close_node_version_transaction_time(prev, ts)?;
@@ -290,7 +297,7 @@ impl<'a> Replayer<'a> {
         }
 
         if live.is_none() {
-            // Explicit close: see `create_node` (Issue #3407).
+            // Keep the explicit close (Issue #3407, see module doc).
             if let Some(prev) = head {
                 self.historical
                     .close_edge_version_transaction_time(prev, ts)?;
@@ -429,7 +436,7 @@ impl<'a> Replayer<'a> {
 
         if let Some((label, properties)) = payload {
             // Close the head and every other recorded slice, like the live
-            // `apply_node_delete` (explicit close: Issue #3407).
+            // `apply_node_delete`. Keep this close (Issue #3407).
             if head.is_some() {
                 self.historical.close_all_node_slices(node_id, ts)?;
             }
@@ -465,6 +472,7 @@ impl<'a> Replayer<'a> {
         let payload = edge_close_payload(self.historical, current_edge.as_ref(), head, live)?;
 
         if let Some((label, source, target, properties)) = payload {
+            // Like the live `apply_edge_delete`. Keep this close (Issue #3407).
             if head.is_some() {
                 self.historical.close_all_edge_slices(edge_id, ts)?;
             }
@@ -491,7 +499,7 @@ impl<'a> Replayer<'a> {
     /// Replays a valid-time retraction of a node (Issue #3230).
     ///
     /// 1. Close the head's transaction time. Its valid interval does not
-    ///    change (append-only). The close is explicit (Issue #3407).
+    ///    change (append-only). Keep this explicit close (Issue #3407).
     /// 2. Add a version with the same content, valid from the head's start to
     ///    the logged `valid_to`.
     /// 3. Remove the node from current storage.
@@ -551,6 +559,7 @@ impl<'a> Replayer<'a> {
             let valid_from = head
                 .and_then(|vid| self.historical.get_edge_version(vid))
                 .map_or(ts, |v| v.temporal.valid_time().start());
+            // Keep this close (Issue #3407, see module doc).
             if let Some(head) = head {
                 self.historical
                     .close_edge_version_transaction_time(head, ts)?;
