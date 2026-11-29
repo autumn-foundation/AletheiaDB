@@ -1615,6 +1615,8 @@ mod tests {
                     .store(slot_pos, Ordering::Relaxed);
 
                 // Clear entries
+                // SAFETY: `&mut self` gives exclusive access. No producer or
+                // consumer can touch the slot during the reset.
                 unsafe {
                     *self.slots[slot_idx].entry.get() = None;
                 }
