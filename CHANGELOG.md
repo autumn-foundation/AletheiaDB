@@ -174,7 +174,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A selective `WHERE` now keeps the intermediate bindings below the
   `max_schema_as_of_entities` cap, so some queries that failed with the cap
   error now succeed. On the `bolt_cypher_workload` example, instructions
-  decrease by 87%.
+  decrease by 89% and allocations by 94%.
 - **BEHAVIORAL:** multi-variable Cypher `MATCH` now checks each `$param` in
   its patterns and `WHERE` clause before the match (Issue #3831). An unbound
   parameter always causes an `invalid_params` error. Before, the error came
