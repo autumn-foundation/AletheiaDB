@@ -3119,6 +3119,54 @@ mod tests {
         Ok(())
     }
 
+    /// The locked fallback obeys `max_snapshots`, as the optimistic path does.
+    #[test]
+    fn locked_fallback_trims_to_max_snapshots() -> Result<()> {
+        let config = TemporalVectorConfig {
+            snapshot_strategy: SnapshotStrategy::TransactionInterval(1),
+            retention_policy: RetentionPolicy::KeepAll,
+            max_snapshots: 2,
+            full_snapshot_interval: 10,
+            hnsw_config: Some(HnswConfig::new(4, DistanceMetric::Cosine)),
+        };
+        let index = TemporalVectorIndex::new_at(config, 1000.into())?;
+        index.add(NodeId::new(1).unwrap(), &[1.0, 0.0, 0.0, 0.0], 1000.into())?;
+        for t in [1100, 1200, 1300, 1400] {
+            index.create_snapshot_internal_with_retries(t.into(), MAX_SNAPSHOT_RETRIES)?;
+        }
+
+        assert_eq!(index.snapshot_count(), 2);
+        let data = index.snapshot_data.read();
+        assert!(data.snapshots.contains_key(&Timestamp::from(1400)));
+        assert!(data.snapshots.contains_key(&Timestamp::from(1300)));
+        assert!(!data.snapshots.contains_key(&Timestamp::from(1100)));
+        Ok(())
+    }
+
+    /// Without an HNSW config the locked fallback returns an error and
+    /// inserts nothing. `new_at` refuses such a config, so the test clears it.
+    #[test]
+    fn locked_fallback_without_hnsw_config_is_an_error() -> Result<()> {
+        let config = TemporalVectorConfig {
+            snapshot_strategy: SnapshotStrategy::TransactionInterval(1),
+            retention_policy: RetentionPolicy::KeepAll,
+            max_snapshots: 10,
+            full_snapshot_interval: 10,
+            hnsw_config: Some(HnswConfig::new(4, DistanceMetric::Cosine)),
+        };
+        let mut index = TemporalVectorIndex::new_at(config, 1000.into())?;
+        index.config.hnsw_config = None;
+        let before = index.snapshot_count();
+
+        let err = index
+            .create_snapshot_internal_with_retries(1100.into(), MAX_SNAPSHOT_RETRIES)
+            .expect_err("missing HNSW config must fail");
+
+        assert!(err.to_string().contains("HNSW configuration missing"));
+        assert_eq!(index.snapshot_count(), before);
+        Ok(())
+    }
+
     #[test]
     fn test_snapshot_retry_limit() -> Result<()> {
         // Test that snapshot creation respects MAX_SNAPSHOT_RETRIES
