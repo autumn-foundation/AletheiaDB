@@ -332,7 +332,9 @@ pub struct HnswIndex {
 // - usearch C++ uses per-node locks for graph modifications
 // - Rust crate: https://crates.io/crates/usearch (version pinned in Cargo.toml)
 // SAFETY: See the rationale above. Every field is `Send + Sync` except the
-// usearch handle. The code uses that handle only behind `inner: RwLock`.
+// usearch `Index`. The code reaches it only through `inner: RwLock`, and
+// writes use the write guard. Many threads can read the `Index` at once.
+// This is sound because usearch search is thread-safe.
 unsafe impl Send for HnswIndex {}
 // SAFETY: same as `Send` above.
 unsafe impl Sync for HnswIndex {}

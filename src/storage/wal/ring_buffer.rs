@@ -1058,6 +1058,7 @@ impl WalRingBuffer {
                         //
                         // 4. The Acquire in the CAS establishes happens-before with
                         //    the producer's Release store of the entry data.
+                        // SAFETY: See the argument above. The CAS gives us exclusive access.
                         let entry = unsafe { (*slot.entry.get()).take() };
 
                         // Mark slot as available for writing again
@@ -1583,11 +1584,8 @@ mod tests {
         /// set up specific wraparound scenarios by directly manipulating the
         /// internal write/read positions and slot sequences.
         ///
-        /// # Safety
-        ///
-        /// This method should only be called on a buffer that is not being
-        /// concurrently accessed. It uses `Ordering::Relaxed` and clears all
-        /// slot entries.
+        /// Needs `&mut self`, so no other thread can access the buffer. It uses
+        /// `Ordering::Relaxed` and clears all slot entries.
         pub fn set_state_for_wraparound_test(&mut self, write_pos: u64, read_pos: u64) {
             // Set positions
             self.write_pos.store(write_pos, Ordering::Relaxed);

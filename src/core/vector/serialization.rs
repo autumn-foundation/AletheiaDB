@@ -114,6 +114,7 @@ pub fn try_serialize_vector_into(v: &[f32], buffer: &mut Vec<u8>) -> Result<()> 
         //    overflow is not possible on 64-bit or 32-bit systems.
         // 4. Alignment is not an issue - we're copying to a Vec<u8>
         //
+        // SAFETY: See the argument above. We only read, and `size_of_val` is the exact byte length.
         let byte_slice = unsafe {
             std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v))
         };
