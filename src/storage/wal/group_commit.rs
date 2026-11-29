@@ -484,52 +484,6 @@ impl DerefMut for StateGuard<'_> {
     }
 }
 
-/// The group-commit epochs that hold one transaction's WAL frame
-/// (Issue #3898).
-///
-/// Usually one epoch. If the append waited for a full ring, the flusher can
-/// drain a prefix of the frame into an earlier epoch, so the frame spans
-/// `first..=last`. The frame is durable only if all epochs in the span
-/// succeeded. Wait with [`GroupCommitCoordinator::wait_for_epochs`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CommitEpochs {
-    first: u64,
-    last: u64,
-}
-
-impl CommitEpochs {
-    /// A frame in one epoch.
-    #[must_use]
-    pub const fn single(epoch: u64) -> Self {
-        Self {
-            first: epoch,
-            last: epoch,
-        }
-    }
-
-    /// A frame in the epochs `first..=last`. If `first > last`, the span
-    /// starts at `last`.
-    #[must_use]
-    pub const fn spanning(first: u64, last: u64) -> Self {
-        Self {
-            first: if first < last { first } else { last },
-            last,
-        }
-    }
-
-    /// The first epoch that holds part of the frame.
-    #[must_use]
-    pub const fn first(self) -> u64 {
-        self.first
-    }
-
-    /// The epoch the transaction registered into. It holds the commit marker.
-    #[must_use]
-    pub const fn last(self) -> u64 {
-        self.last
-    }
-}
-
 /// Coordinates group commit batching and waiting.
 ///
 /// The coordinator uses an epoch-based system where:
@@ -1199,23 +1153,6 @@ impl GroupCommitCoordinator {
     /// coordinator.wait_for_flush(epoch).unwrap();
     /// ```
     pub fn wait_for_flush(&self, epoch: u64) -> Result<(), Error> {
-        self.wait_for_epochs(CommitEpochs::single(epoch))
-    }
-
-    /// Wait until every epoch in `epochs` is flushed (Issue #3898).
-    ///
-    /// The frontier moves only over contiguous epochs, so the wait for
-    /// `epochs.last()` also waits for all earlier epochs. Then a failure of
-    /// any epoch in the span fails the wait. A frame with a lost prefix is
-    /// thus never acknowledged.
-    ///
-    /// # Errors
-    ///
-    /// The same errors as [`Self::wait_for_flush`]. A failure of any epoch in
-    /// the span is an error. If `epochs.first()` left the error history, the
-    /// status is unknown, and that is an error too.
-    pub fn wait_for_epochs(&self, epochs: CommitEpochs) -> Result<(), Error> {
-        let epoch = epochs.last;
         let mut state = self.lock_state(LockSite::WaitForFlush)?;
 
         // Deadlock detection timeout (NOT a performance SLA)
@@ -1273,7 +1210,7 @@ impl GroupCommitCoordinator {
 
         // Check for flush errors specifically for this epoch
         for (failed_epoch, error_msg) in &state.recent_errors {
-            if (epochs.first..=epochs.last).contains(failed_epoch) {
+            if *failed_epoch == epoch {
                 return Err(Error::Storage(StorageError::WalError {
                     reason: format!("Group commit flush failed: {}", error_msg),
                 }));
@@ -1289,11 +1226,11 @@ impl GroupCommitCoordinator {
         // is valid. If epoch 1 succeeded and epoch 2 failed, recent_errors = [(2, ...)].
         // epoch 1 < 2, but it shouldn't fail unless 1 < oldest_error_epoch.
 
-        if epochs.first < state.oldest_error_epoch {
+        if epoch < state.oldest_error_epoch {
             return Err(Error::Storage(StorageError::WalError {
                 reason: format!(
                     "Group commit status unknown: epoch {} evicted from error history (history starts at {})",
-                    epochs.first, state.oldest_error_epoch
+                    epoch, state.oldest_error_epoch
                 ),
             }));
         }
@@ -1369,7 +1306,9 @@ impl GroupCommitCoordinator {
                     // Track the newest evicted epoch to know what we've lost
                     // We set oldest_error_epoch to evicted_epoch + 1 because if
                     // evicted_epoch is gone, any check for it (or older) is invalid.
-                    state.oldest_error_epoch = evicted_epoch + 1;
+                    // Deferred finishes can store errors out of epoch order,
+                    // so never lower the threshold (Issue #3898 review).
+                    state.oldest_error_epoch = state.oldest_error_epoch.max(evicted_epoch + 1);
                 }
             }
         }
@@ -1647,6 +1586,31 @@ mod tests {
         (release_tx, holder)
     }
 
+    /// Errors can arrive out of epoch order (deferred finishes). An eviction
+    /// must not lower the "status unknown" threshold, or a failed epoch reads
+    /// as a success (Issue #3898 review).
+    #[test]
+    fn test_out_of_order_error_eviction_never_hides_a_failure() {
+        let gc = GroupCommitCoordinator::with_config(GroupCommitConfig {
+            recent_errors_capacity: 1,
+            ..GroupCommitConfig::default()
+        });
+        for _ in 0..5 {
+            gc.start_flush().unwrap();
+        }
+        // Epochs 1..=5 are open. Finish them out of order.
+        gc.finish_flush(5, Err(Error::other("five"))).unwrap();
+        gc.finish_flush(3, Err(Error::other("three"))).unwrap(); // evicts 5
+        gc.finish_flush(4, Err(Error::other("four"))).unwrap(); // evicts 3
+        gc.finish_flush(1, Ok(())).unwrap();
+        gc.finish_flush(2, Ok(())).unwrap();
+
+        let err = gc
+            .wait_for_flush(5)
+            .expect_err("epoch 5 failed; its record was evicted");
+        assert!(err.to_string().contains("status unknown"), "{err}");
+    }
+
     // ==================== Issue #3798: lock-acquisition hardening ====================
     //
     // These specs describe the coordinator AFTER #3798. Most of them fail
@@ -1671,53 +1635,6 @@ mod tests {
     /// asserts the `Err` contract even in a CI job that exports
     /// `ALETHEIADB_WAL_REENTRANCY_PANIC=1`. The panic half has its own test
     /// (`test_reentrancy_escalates_to_panic_when_enabled`).
-    /// Issue #3898: a frame split across epochs `[x, y]` fails if any epoch
-    /// in the span failed, also when `y` succeeded.
-    #[test]
-    fn test_wait_for_epochs_reports_a_failure_in_an_earlier_epoch() {
-        let gc = GroupCommitCoordinator::new(10, 100);
-        let (x, _) = gc.register_transaction().unwrap();
-        assert_eq!(gc.start_flush().unwrap(), x);
-        gc.finish_flush(x, Err(Error::other("disk lost the prefix")))
-            .unwrap();
-        let (y, _) = gc.register_transaction().unwrap();
-        assert_eq!(gc.start_flush().unwrap(), y);
-        gc.finish_flush(y, Ok(())).unwrap();
-
-        gc.wait_for_flush(y).expect("epoch y alone succeeded");
-        gc.wait_for_epochs(CommitEpochs::single(y))
-            .expect("a single-epoch span is the same as wait_for_flush");
-        let err = gc
-            .wait_for_epochs(CommitEpochs::spanning(x, y))
-            .expect_err("the span includes the failed epoch x");
-        assert!(err.to_string().contains("disk lost the prefix"), "{err}");
-    }
-
-    /// Issue #3898: if the first epoch of a span left the error history, its
-    /// status is unknown, so the wait fails.
-    #[test]
-    fn test_wait_for_epochs_fails_when_the_first_epoch_left_the_error_history() {
-        let gc = GroupCommitCoordinator::with_config(GroupCommitConfig {
-            recent_errors_capacity: 1,
-            ..GroupCommitConfig::default()
-        });
-        let (x, _) = gc.register_transaction().unwrap();
-        gc.start_flush().unwrap();
-        gc.finish_flush(x, Err(Error::other("first"))).unwrap();
-        let (y, _) = gc.register_transaction().unwrap();
-        gc.start_flush().unwrap();
-        gc.finish_flush(y, Ok(())).unwrap();
-        // A later failure pushes the failure of x out of the history.
-        let (z, _) = gc.register_transaction().unwrap();
-        gc.start_flush().unwrap();
-        gc.finish_flush(z, Err(Error::other("later"))).unwrap();
-
-        let err = gc
-            .wait_for_epochs(CommitEpochs::spanning(x, y))
-            .expect_err("epoch x left the history");
-        assert!(err.to_string().contains("status unknown"), "{err}");
-    }
-
     #[test]
     fn test_reentrant_acquisition_returns_structured_error() {
         let coord = Arc::new(GroupCommitCoordinator::with_defaults());

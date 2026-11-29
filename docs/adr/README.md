@@ -77,7 +77,7 @@ What other options were evaluated?
 | [ADR-0062](0062-commit-path-abort-record.md) | Commit-Path Abort Record | 2026-11-28 | wal, recovery, durability |
 | [ADR-0063](0063-temporal-vector-index-rebuild-from-history.md) | Rebuild the Temporal Vector Index from History | 2026-11-28 | vector, temporal, durability |
 | [ADR-0064](0064-bounded-wal-writer-lock.md) | Bounded WAL Writer Lock for Foreground Callers | 2026-11-28 | wal, concurrency, diagnosability |
-| [ADR-0065](0065-release-membership-on-full-ring.md) | Release the Membership Lock While a Commit Waits for a Full Ring | 2026-11-29 | wal, concurrency, durability |
+| [ADR-0065](0065-release-membership-on-full-ring.md) | Wait for WAL Ring Room Without the Membership Lock | 2026-11-29 | wal, concurrency, durability |
 
 ### Proposed
 

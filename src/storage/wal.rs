@@ -121,7 +121,7 @@ pub mod serialization;
 
 // Re-export key types
 pub use durability::{DurabilityMode, WriteOptions};
-pub use group_commit::{CommitEpochs, GroupCommitCoordinator};
+pub use group_commit::GroupCommitCoordinator;
 
 // Re-export types from entry
 pub use entry::{LSN, WalEntry, WalOperation};

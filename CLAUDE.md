@@ -86,10 +86,10 @@ ring-buffer stripes (foreground callers drain while they hold it) and before
 `sync_handle`. Foreground waits for `writer` are bounded by
 `acquire_timeout_ms` (Issue #3804, ADR-0064).
 
-A group-commit commit holds `commit_membership` across append and register.
-On a full ring it releases the lock while it waits, so the flusher can drain,
-and then waits for every epoch that holds part of its frame (Issue #3898,
-ADR-0065).
+A group-commit commit holds `commit_membership` while it places its frame and
+registers. If the ring has no room for the whole frame, the commit releases
+the lock, wakes the flusher, and waits for room. It places no entry without the
+lock, so a frame is never split across epochs (Issue #3898, ADR-0065).
 
 If code must acquire both adjacency indexes, acquire `outgoing` before `incoming`. Neither adjacency index may call back into `historical`, `wal`, or `current_timestamp` while held.
 

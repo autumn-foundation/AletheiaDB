@@ -30,9 +30,9 @@
 //! #3805), so a GroupCommit flush cycle can no longer drain this transaction's
 //! frames into an epoch it never registers into. The full statement of the
 //! (now closed) race, and why the flush coordinator's LSN watermark cannot be
-//! used to detect it, lives on `ConcurrentWalSystem::commit`. On a full ring
-//! the step releases the lock while it waits, and the commit then waits for
-//! every epoch that holds part of the frame (Issue #3898).
+//! used to detect it, lives on `ConcurrentWalSystem::commit`. On a full ring,
+//! the step waits for room without the lock, so the flusher can drain
+//! (Issue #3898).
 //!
 //! # A failure after the append (Issue #3799)
 //!
@@ -1046,10 +1046,10 @@ impl WriteTransaction {
         // are already published, and other transactions can have read them
         // and committed on top of them. Dropping this frame at recovery would
         // then break those transactions. The outcome stays UNKNOWN.
-        if let Some(epochs) = wait_epoch
+        if let Some(epoch) = wait_epoch
             && let Some(gc) = self.wal.group_commit_coordinator()
             && self.durability_mode.waits_for_durability()
-            && let Err(error) = gc.wait_for_epochs(epochs)
+            && let Err(error) = gc.wait_for_flush(epoch)
         {
             return Err(disclose_published_failure(error));
         }

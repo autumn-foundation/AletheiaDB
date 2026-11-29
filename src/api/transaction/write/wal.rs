@@ -29,7 +29,7 @@ use super::WriteTransaction;
 use crate::core::error::Error;
 use crate::core::id::VersionId;
 use crate::core::temporal::Timestamp;
-use crate::storage::wal::{CommitEpochs, LSN, WalOperation};
+use crate::storage::wal::{LSN, WalOperation};
 
 /// A failure of [`log_operations_to_wal`], split by where it happened
 /// (Issue #3799).
@@ -99,9 +99,8 @@ impl From<Error> for LogFailure {
 ///   `BeginTx` marker's LSN) — for a non-empty transaction, or `None` for an
 ///   empty transaction (no ops appended). The base LSN is registered as the
 ///   commit's in-flight watermark by the caller (lost-write persist race fix).
-/// - `wait_epoch` — the group-commit epochs to wait on (`None` for modes
-///   without epoch tracking). The frame can span more than one epoch
-///   (Issue #3898). For an empty transaction this is still the
+/// - `wait_epoch` — the group-commit epoch to wait on (`None` for modes
+///   without epoch tracking). For an empty transaction this is still the
 ///   result of `commit()` (the durability mode's commit step runs even with
 ///   no frame).
 ///
@@ -122,7 +121,7 @@ pub(crate) fn log_operations_to_wal(
     tx: &WriteTransaction,
     commit_timestamp: Timestamp,
     closing_version_ids: &[VersionId],
-) -> Result<(Option<LSN>, Option<CommitEpochs>), LogFailure> {
+) -> Result<(Option<LSN>, Option<u64>), LogFailure> {
     // Collect all buffered writes into a single batch and append them under one atomic
     // LSN allocation via the WAL `append_batch` path (Issue #219). This is strictly more
     // efficient than the previous per-operation `append_async` loop for multi-operation
@@ -137,7 +136,7 @@ pub(crate) fn log_operations_to_wal(
         // in-flight watermark to register. The durability mode's commit step
         // still runs (e.g. Synchronous drains+flushes, GroupCommit registers
         // the empty commit) — no membership lock needed, nothing was appended.
-        let wait_epoch = tx.wal.commit()?.map(CommitEpochs::single);
+        let wait_epoch = tx.wal.commit()?;
         return Ok((None, wait_epoch));
     }
 
@@ -183,9 +182,6 @@ pub(crate) fn log_operations_to_wal(
     // membership step (the membership lock is held across both inside
     // `append_batch_and_commit`), so the background flusher cannot drain this
     // frame into an earlier epoch's batch before this transaction registers.
-    // On a full ring the lock is released while the append waits; the
-    // returned epochs then start at the first epoch that can hold part of the
-    // frame (Issue #3898).
     //
     // Issue #3799: keep the base LSN when the commit step fails, so the caller
     // can write an abort record for this frame.

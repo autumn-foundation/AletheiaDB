@@ -3,15 +3,14 @@
 //! The database has one 4-slot stripe and a 30 s append bound. A transaction
 //! of N ops writes N + 2 WAL entries (`BeginTx`, ops, `CommitTx`).
 //!
-//! Synchronous mode drains on the calling thread, only after the append:
+//! The tests prove three things, in Synchronous and in GroupCommit mode:
 //! 1. A transaction that can never fit fails at once with `CapacityExceeded`.
 //!    It does not wait for the 30 s bound.
 //! 2. The failure does not block the WAL: a later transaction commits.
 //! 3. A full WAL replay keeps only the later transaction.
 //!
-//! GroupCommit mode: a commit that finds a full ring lets the flusher drain
-//! it (Issue #3898). Transactions larger than the ring commit, a burst of
-//! commits on one thread does not stall, and a full replay keeps them all.
+//! In GroupCommit mode, commits on several threads find the ring full of
+//! the entries of other commits. No commit waits for the bound (Issue #3898).
 //!
 //! The transient timeout and its retry are tested at the WAL level
 //! (`storage::wal::concurrent_system` tests).
@@ -122,12 +121,33 @@ fn synchronous_unfittable_transaction_fails_fast_then_wal_recovers() {
     with_watchdog(move || unfittable_then_fitting(data_dir, DurabilityMode::Synchronous));
 }
 
-/// GroupCommit (Issue #3898): before the fix, each commit below waited for
-/// the 30 s bound, because it held the membership lock that the flusher needs
-/// to drain the full ring.
+/// GroupCommit: the flusher cannot drain while a frame is placed, so a frame
+/// larger than the ring can never fit. Without the fail-fast check, this
+/// transaction waits 30 s and blocks every other commit.
 #[test]
-fn group_commit_full_ring_commits_do_not_stall() {
-    const BURST: usize = 50;
+fn group_commit_unfittable_transaction_fails_fast_then_wal_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let data_dir = dir.path().join("db");
+    with_watchdog(move || {
+        unfittable_then_fitting(
+            data_dir,
+            DurabilityMode::GroupCommit {
+                max_delay_ms: 10,
+                max_batch_size: 200,
+            },
+        );
+    });
+    drop(dir);
+}
+
+/// GroupCommit: commits on several threads find the ring full of the
+/// entries of other commits. No commit may wait for the 30 s bound
+/// (Issue #3898). A full replay keeps every commit.
+#[test]
+fn group_commit_concurrent_commits_on_a_full_ring_do_not_stall() {
+    const THREADS: usize = 4;
+    const PER_THREAD: usize = 25;
+    const EXPECTED: usize = 2 * THREADS * PER_THREAD;
     let dir = tempfile::tempdir().unwrap();
     let data_dir = dir.path().join("db");
     let mode = DurabilityMode::GroupCommit {
@@ -137,13 +157,17 @@ fn group_commit_full_ring_commits_do_not_stall() {
     with_watchdog(move || {
         {
             let db = AletheiaDB::with_unified_config(tiny_config(&data_dir, mode)).unwrap();
-            // 3 ops -> 5 entries > 4 slots.
-            create_nodes(&db, 3, "big").expect("a transaction larger than the ring commits");
             // 2 ops -> 4 entries: each commit fills the ring.
-            for _ in 0..BURST {
-                create_nodes(&db, 2, "burst").expect("a burst commit must not stall");
-            }
-            assert_eq!(db.get_nodes_by_label(LABEL).len(), 3 + 2 * BURST);
+            std::thread::scope(|s| {
+                for _ in 0..THREADS {
+                    s.spawn(|| {
+                        for _ in 0..PER_THREAD {
+                            create_nodes(&db, 2, "burst").expect("a commit must not stall");
+                        }
+                    });
+                }
+            });
+            assert_eq!(db.get_nodes_by_label(LABEL).len(), EXPECTED);
         }
 
         // Force a full WAL replay: remove the index snapshot.
@@ -151,7 +175,7 @@ fn group_commit_full_ring_commits_do_not_stall() {
         let db = AletheiaDB::with_unified_config(tiny_config(&data_dir, mode)).unwrap();
         assert_eq!(
             db.get_nodes_by_label(LABEL).len(),
-            3 + 2 * BURST,
+            EXPECTED,
             "replay must keep every committed transaction"
         );
     });

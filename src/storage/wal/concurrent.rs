@@ -190,17 +190,6 @@ pub enum ShutdownOutcome {
     },
 }
 
-/// Called when a batch append finds its stripe ring full (Issue #3898).
-///
-/// The group-commit commit path holds the membership lock across its append.
-/// The flusher needs that lock to drain. This hook lets the commit release
-/// the lock before it waits, so the flusher can make room.
-pub(crate) trait RingFullHook {
-    /// Called once per batch, before the first wait. Returns the drainer
-    /// for the rest of the append.
-    fn on_ring_full(&mut self) -> WalDrainer;
-}
-
 /// Concurrent Write-Ahead Log with striped architecture.
 ///
 /// Provides high-throughput, low-latency WAL operations by distributing
@@ -300,6 +289,11 @@ impl ConcurrentWal {
     /// with the mode would only make the diagnostic lie differently.
     pub(crate) fn set_async_drainer(&mut self, drainer: WalDrainer) {
         self.async_drainer = drainer;
+    }
+
+    /// Who drains the stripes for the handle-less append paths.
+    pub(crate) fn async_drainer(&self) -> WalDrainer {
+        self.async_drainer
     }
 
     /// Test-only: stall windows opened by the most recent `append_batch`.
@@ -454,8 +448,64 @@ impl ConcurrentWal {
     /// than capping total call time. A configured `max_append_block_ms` of `0`
     /// yields the unbounded (legacy) deadline.
     #[inline]
-    fn append_deadline(&self) -> AppendDeadline {
+    pub(crate) fn append_deadline(&self) -> AppendDeadline {
         AppendDeadline::from_millis(self.config.max_append_block_ms)
+    }
+
+    /// Returns `true` if the stripe ring of the calling thread has
+    /// `batch_len` free slots (Issue #3898).
+    ///
+    /// The count is exact only while no drain runs. The group-commit commit
+    /// path reads it under the membership lock, which every flusher drain
+    /// holds. A wrong count does not cause wrong data: the append then waits.
+    pub(crate) fn has_room_for(&self, batch_len: usize) -> bool {
+        let stripe = self.get_stripe();
+        stripe.capacity().saturating_sub(stripe.pending_count()) >= batch_len
+    }
+
+    /// Wait until [`Self::has_room_for`] is `true` (Issue #3898).
+    ///
+    /// The caller must not block the drainer during this wait. `deadline`
+    /// comes from [`Self::append_deadline`], and the caller can share it
+    /// across retries. A timeout places nothing, so a retry is safe.
+    ///
+    /// # Errors
+    ///
+    /// - [`StorageError::CapacityExceeded`] if the batch is larger than the
+    ///   ring.
+    /// - [`StorageError::WalBackpressureTimeout`] with drainer
+    ///   [`WalDrainer::BackgroundFlusher`] and no entries placed, if the
+    ///   bound elapses.
+    /// - A `WalError` if the ring is closed.
+    pub(crate) fn wait_for_room(
+        &self,
+        batch_len: usize,
+        deadline: &mut AppendDeadline,
+    ) -> Result<()> {
+        self.check_batch_fits(batch_len, WalDrainer::BlockedFlusher)?;
+        let stripe = self.get_stripe();
+        let mut nap = std::time::Duration::from_micros(10);
+        while !self.has_room_for(batch_len) {
+            if stripe.is_closed() {
+                return Err(Error::Storage(StorageError::WalError {
+                    reason: "WAL buffer closed".to_string(),
+                }));
+            }
+            if let Some(limit) = deadline.limit()
+                && std::time::Instant::now() >= limit
+            {
+                return Err(self.backpressure_timeout(
+                    stripe,
+                    deadline.waited(),
+                    WalDrainer::BackgroundFlusher,
+                    batch_len,
+                    0,
+                ));
+            }
+            std::thread::sleep(nap);
+            nap = (nap * 2).min(std::time::Duration::from_millis(1));
+        }
+        Ok(())
     }
 
     /// Refuse a batch that can never fit its stripe ring (Issue #3800).
@@ -499,20 +549,34 @@ impl ConcurrentWal {
             AppendBlockedKind::Closed => Error::Storage(StorageError::WalError {
                 reason: "WAL buffer closed".to_string(),
             }),
-            AppendBlockedKind::TimedOut { waited } => Error::Storage(
-                StorageError::WalBackpressureTimeout(WalBackpressureTimeout {
-                    stripe: stripe.id(),
-                    waited_ms: u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
-                    bound_ms: self.config.max_append_block_ms,
-                    batch_len,
-                    entries_placed,
-                    ring_capacity: stripe.capacity(),
-                    drainer,
-                    // `ConcurrentWalSystem` sets this from `is_healthy()`.
-                    flusher_healthy: true,
-                }),
-            ),
+            AppendBlockedKind::TimedOut { waited } => {
+                self.backpressure_timeout(stripe, waited, drainer, batch_len, entries_placed)
+            }
         }
+    }
+
+    /// The typed [`StorageError::WalBackpressureTimeout`] (Issue #3800).
+    fn backpressure_timeout(
+        &self,
+        stripe: &WalStripe,
+        waited: std::time::Duration,
+        drainer: WalDrainer,
+        batch_len: usize,
+        entries_placed: usize,
+    ) -> Error {
+        Error::Storage(StorageError::WalBackpressureTimeout(
+            WalBackpressureTimeout {
+                stripe: stripe.id(),
+                waited_ms: u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+                bound_ms: self.config.max_append_block_ms,
+                batch_len,
+                entries_placed,
+                ring_capacity: stripe.capacity(),
+                drainer,
+                // `ConcurrentWalSystem` sets this from `is_healthy()`.
+                flusher_healthy: true,
+            },
+        ))
     }
 
     /// Append an operation (async mode - returns immediately after buffering).
@@ -659,34 +723,14 @@ impl ConcurrentWal {
     }
 
     /// [`append_batch`](Self::append_batch) with an explicit drainer
-    /// (Issue #3800). A drainer that cannot drain during the append refuses
-    /// a batch larger than the ring.
+    /// (Issue #3800).
+    ///
+    /// The group-commit commit path holds the membership lock across its
+    /// append, so it passes [`WalDrainer::BlockedFlusher`].
     pub(crate) fn append_batch_drained_by(
         &self,
         operations: Vec<WalOperation>,
         drainer: WalDrainer,
-    ) -> Result<Vec<LSN>> {
-        self.append_batch_inner(operations, drainer, None)
-    }
-
-    /// [`append_batch`](Self::append_batch) that calls `hook` when the ring
-    /// is full (Issue #3898).
-    ///
-    /// The hook must let the background flusher drain. So the batch can be
-    /// larger than the ring.
-    pub(crate) fn append_batch_with_ring_full_hook(
-        &self,
-        operations: Vec<WalOperation>,
-        hook: &mut dyn RingFullHook,
-    ) -> Result<Vec<LSN>> {
-        self.append_batch_inner(operations, WalDrainer::BackgroundFlusher, Some(hook))
-    }
-
-    fn append_batch_inner(
-        &self,
-        operations: Vec<WalOperation>,
-        mut drainer: WalDrainer,
-        mut hook: Option<&mut dyn RingFullHook>,
     ) -> Result<Vec<LSN>> {
         self.check_not_shutting_down()?;
         let _guard = ActiveBatchGuard::new(&self.active_batches);
@@ -762,23 +806,7 @@ impl ConcurrentWal {
             lsns.push(lsn);
             let stripe = self.get_stripe();
 
-            let appended = match hook.take() {
-                // Try once without a wait. Call the hook before the first wait.
-                Some(h) => match stripe.append_async(lsn, data) {
-                    Ok(()) => {
-                        hook = Some(h);
-                        Ok(())
-                    }
-                    Err(entry) => {
-                        if !stripe.is_closed() {
-                            drainer = h.on_ring_full();
-                        }
-                        stripe.append_entry_blocking_until(entry, &mut deadline)
-                    }
-                },
-                None => stripe.append_blocking_until(lsn, data, &mut deadline),
-            };
-            match appended {
+            match stripe.append_blocking_until(lsn, data, &mut deadline) {
                 Ok(()) => {
                     self.total_appends.fetch_add(1, Ordering::Relaxed);
                     // Only an entry that actually waited reaches the clock:

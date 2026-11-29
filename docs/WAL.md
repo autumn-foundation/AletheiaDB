@@ -894,8 +894,8 @@ flusher may be dead or wedged: ConcurrentWalSystem::is_healthy is false
 ```
 
 With a healthy flusher, the cause reads "the background flusher is slow or
-stalled". On the group-commit commit path it names the membership lock only
-if the commit could not release that lock (see below).
+stalled". On the group-commit commit path it can name the membership lock
+(see below).
 
 An absurd configured value (`u64::MAX` ms) can make the deadline instant
 unrepresentable; that degrades to "unbounded" rather than panicking the writer.
@@ -915,28 +915,29 @@ draining the buffer (Synchronous mode drains on the calling thread, only after
 the append returns)
 ```
 
-**A batch that can never fit fails at once (Issue #3800).** The calling
-thread in `Synchronous` mode cannot drain while its append waits. There, a
-batch larger than one stripe ring returns `StorageError::CapacityExceeded`
-before it takes an LSN. It does not wait for the bound. A transaction writes
-its ops plus 2 markers (`BeginTx`, `CommitTx`).
+**A batch that can never fit fails at once (Issue #3800).** Some drainers
+cannot drain while the append waits: the calling thread in `Synchronous` mode,
+and the flusher on the group-commit commit path, which holds the membership
+lock while it places the frame. For these, a batch larger than one stripe ring
+returns `StorageError::CapacityExceeded` before it takes an LSN. It does not
+wait for the bound. A transaction writes its ops plus 2 markers (`BeginTx`,
+`CommitTx`).
 
-**A group-commit commit on a full ring does not block the flusher (Issue
-#3898).** The commit holds the membership lock across its append and its
-registration (Issue #3805). The flusher needs the same lock to drain. When the
-ring is full, the commit:
+**A group-commit commit waits for room without the lock (Issue #3898).** The
+commit holds the membership lock while it places its frame and registers
+(Issue #3805). The flusher needs the same lock to drain. So the commit:
 
-1. Reads the current epoch `E` while it holds the lock.
-2. Releases the lock and wakes the flusher.
-3. Waits for slots. The flusher drains, so the wait ends after one cycle.
-4. Takes the lock again and registers into epoch `L`.
+1. Takes the lock and checks that the ring has room for the whole frame.
+2. If not, releases the lock, wakes the flusher, and waits for room.
+3. Takes the lock again and checks again.
+4. Places the whole frame and registers, under the lock.
 
-The flusher can put a prefix of the frame into an epoch from `E` to `L - 1`.
-So the commit waits for all epochs `E..=L` (`CommitEpochs`,
-`GroupCommitCoordinator::wait_for_epochs`). A failure of any of them fails
-the commit, so a frame with a lost prefix is never acknowledged. A batch
-larger than the ring now commits too. If step 1 fails, the commit keeps the
-lock, and the append can time out with drainer `blocked_flusher`.
+The flusher thus never drains part of a frame. The frame stays in one epoch,
+and recovery always sees it whole. The wait for room is bounded by
+`max_append_block_ms`. A timeout there places nothing, has drainer
+`background_flusher`, and is retriable when the flusher is healthy. A raw
+append can fill the ring between step 3 and step 4. Then the commit waits
+under the lock, and a timeout has drainer `blocked_flusher`.
 
 A **closed** buffer still takes precedence over the deadline, even once the
 deadline has passed: "shut down" is a permanent, actionable answer, while
@@ -954,7 +955,7 @@ Setting `max_append_block_ms: 0` restores the legacy unbounded block.
 > |------|-------|------------|
 > | Ring full, flusher healthy | `WalBackpressureTimeout`, `is_transient()` true | `UNAVAILABLE` / 503 + `Retry-After`, `retriable: true` |
 > | Ring full, `is_healthy()` false | `WalBackpressureTimeout`, `is_transient()` false | `INTERNAL` / 500, `retriable: false` |
-> | Batch can never fit (`Synchronous`, see above) | `CapacityExceeded` | `FAILED_PRECONDITION` / 412, `retriable: false` |
+> | Batch can never fit (see above) | `CapacityExceeded` | `FAILED_PRECONDITION` / 412, `retriable: false` |
 >
 > `details` carries `stripe`, `waited_ms`, `bound_ms`, `batch_len`,
 > `entries_placed`, `ring_capacity`, `drainer` (`background_flusher`,
