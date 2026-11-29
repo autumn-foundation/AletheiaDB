@@ -601,7 +601,8 @@ impl MultiEval<'_> {
     /// node scan is computed once and reused across all outer bindings (FIX #6).
     ///
     /// Scans current state by borrow and clones only the matches (Issue #3831).
-    /// The result is sorted by id, for a deterministic candidate order.
+    /// The result is sorted by id, for a deterministic candidate order. Ids are
+    /// unique, so an unstable sort gives the same order.
     fn scan_node_candidates(&self, patt: &CypherNodePattern) -> Result<Vec<Node>, CypherError> {
         let mut out = Vec::new();
         for node in self.db.current.iter_nodes() {
@@ -609,7 +610,7 @@ impl MultiEval<'_> {
                 out.push(Node::clone(&node));
             }
         }
-        out.sort_by_key(|n| n.id);
+        out.sort_unstable_by_key(|n| n.id);
         Ok(out)
     }
 
