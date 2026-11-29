@@ -97,10 +97,10 @@ Timestamps accept `datetime`, ISO-8601 strings, integer microseconds since the U
 
 ## Errors
 
-All SDK errors are subclasses of `AletheiaDBError`. Each error has two attributes:
+Database errors are subclasses of `AletheiaDBError`. A bad Python argument raises `TypeError` or `ValueError`. Each `AletheiaDBError` has two attributes:
 
-- `code`: a stable code, for example `"NOT_FOUND"` or `"UNAVAILABLE"`. The MCP and HTTP servers use the same codes.
-- `retriable`: `True` only if a retry of the same call can succeed. Use backoff before you retry.
+- `code`: a stable error code. The values are `NOT_FOUND`, `INVALID_ARGUMENT`, `CONSTRAINT_VIOLATION`, `FAILED_PRECONDITION`, `CONFLICT`, `UNAVAILABLE`, `RESOURCE_EXHAUSTED` and `INTERNAL`. A later release can add codes. The MCP and HTTP servers use the same codes.
+- `retriable`: `True` only if a retry of the same call can succeed. Retry only these errors, and use backoff.
 
 ```python
 import time
@@ -111,7 +111,7 @@ for attempt in range(5):
         db.create_node("Person", {"name": "Alice"})
         break
     except AletheiaDBError as e:
-        if not e.retriable:
+        if not e.retriable or attempt == 4:
             raise
         time.sleep(0.1 * 2**attempt)
 ```

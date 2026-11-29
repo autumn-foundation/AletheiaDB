@@ -1,10 +1,11 @@
 //! Stable error codes for all surfaces (Issue #3234, Issue #3899).
 //!
-//! This is the one table that maps an [`Error`] to a code and a retriable
-//! flag. The MCP server, the HTTP server, and the Python SDK use it. Do not
-//! copy it into a surface.
+//! This table maps an [`Error`] to a code and a retriable flag. The MCP
+//! server, the HTTP query path, and the Python SDK use it. The HTTP
+//! `from_db_error` arms add `details`, and their codes must agree with this
+//! table. Do not make a new copy of the table.
 //!
-//! `retriable` is `true` only for transient errors. A retry of the same call
+//! `retriable` is `true` only for temporary errors. A retry of the same call
 //! can then succeed. Caller faults and internal faults are not retriable.
 
 use std::fmt;
@@ -18,8 +19,8 @@ use crate::core::tenant::TenantError;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::storage::backup::BackupError;
 
-/// A stable error code. The wire strings do not change. New codes can come
-/// in a later release.
+/// A stable error code. The wire strings do not change. A later release can
+/// add codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ErrorCode {
@@ -33,7 +34,7 @@ pub enum ErrorCode {
     FailedPrecondition,
     /// A concurrency conflict.
     Conflict,
-    /// A transient condition, for example a timeout or backpressure.
+    /// A temporary condition, for example a timeout or backpressure.
     Unavailable,
     /// A quota or a resource limit stopped the request.
     ResourceExhausted,
@@ -79,7 +80,8 @@ impl Error {
             Self::Lineage(e) => lineage(e),
             Self::Namespace(e) => namespace(e),
             Self::Tenant(e) => tenant(e),
-            // A PITR target outside the window is a caller fault.
+            // A PITR target outside the window is a caller fault. A window
+            // that crosses a vocabulary change is also a caller fault.
             #[cfg(not(target_arch = "wasm32"))]
             Self::Backup(
                 BackupError::TargetOutsideWindow { .. }
@@ -193,7 +195,7 @@ const fn temporal(e: &TemporalError) -> (ErrorCode, bool) {
             (ErrorCode::InvalidArgument, false)
         }
         TemporalError::VersionAlreadyClosed { .. } => (ErrorCode::FailedPrecondition, false),
-        // A clock hiccup heals at a later tick.
+        // A clock error stops at a later tick. A retry can succeed.
         TemporalError::NonMonotonicTransactionTime { .. }
         | TemporalError::LogicalCounterOverflow { .. } => (ErrorCode::Unavailable, true),
         // `TemporalParadox` means the system clock is before the epoch. That
@@ -206,7 +208,8 @@ const fn temporal(e: &TemporalError) -> (ErrorCode, bool) {
 }
 
 /// Only a write that a declared constraint rejects is `CONSTRAINT_VIOLATION`.
-/// A failed enable is a state problem.
+/// A failed enable is a state problem. A bad key type in the enable request
+/// is `INVALID_ARGUMENT`.
 const fn constraint(e: &ConstraintError) -> (ErrorCode, bool) {
     match e {
         ConstraintError::UniqueViolation { .. }
@@ -241,8 +244,8 @@ const fn transaction(e: &TransactionError) -> (ErrorCode, bool) {
         TransactionError::SerializationFailure { .. }
         | TransactionError::WriteConflict { .. }
         | TransactionError::Aborted { .. } => (ErrorCode::Conflict, true),
-        // A retry of the same call cannot succeed: a lost CAS (Issue #3577),
-        // a low fence, or a read-only replica (Issue #3355).
+        // A retry of the same call cannot succeed. Examples: a lost CAS
+        // (Issue #3577), a low fence, a read-only replica (Issue #3355).
         TransactionError::InvalidState { .. }
         | TransactionError::AlreadyCommitted { .. }
         | TransactionError::ValidationFailed { .. }

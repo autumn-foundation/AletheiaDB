@@ -40,6 +40,10 @@ pub fn map_storage_error(err: StorageError) -> PyErr {
 }
 
 /// A `ConfigError` for a config file that is not valid.
+///
+/// The core table maps a config error to `INTERNAL`, because the conversion
+/// makes it `Error::Other`. A bad config file is a caller fault. This path
+/// sets `INVALID_ARGUMENT`.
 pub fn config_error(msg: String) -> PyErr {
     with_class(
         ConfigErrorPy::new_err(msg),
@@ -60,10 +64,19 @@ fn with_class(err: PyErr, code: ErrorCode, retriable: bool) -> PyErr {
 }
 
 pub fn register(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
-    // Class defaults, for an exception that the SDK did not classify.
+    // Class defaults, for an exception that was not raised through
+    // `map_error` (for example, one that a caller makes in a test).
     let base = py.get_type::<AletheiaDBError>();
     base.setattr("code", ErrorCode::Internal.as_str())?;
     base.setattr("retriable", false)?;
+    for (class, code) in [
+        (py.get_type::<NodeNotFound>(), ErrorCode::NotFound),
+        (py.get_type::<EdgeNotFound>(), ErrorCode::NotFound),
+        (py.get_type::<InvalidId>(), ErrorCode::InvalidArgument),
+        (py.get_type::<ConfigErrorPy>(), ErrorCode::InvalidArgument),
+    ] {
+        class.setattr("code", code.as_str())?;
+    }
 
     module.add("AletheiaDBError", base)?;
     module.add("NodeNotFound", py.get_type::<NodeNotFound>())?;

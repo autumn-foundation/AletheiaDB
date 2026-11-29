@@ -54,8 +54,19 @@ def test_config_error_is_invalid_argument(tmp_path):
     assert exc.value.retriable is False
 
 
-def test_base_class_defaults():
+def test_class_defaults():
     assert AletheiaDBError.code == "INTERNAL"
     assert AletheiaDBError.retriable is False
-    err = AletheiaDBError("raised by hand")
-    assert err.retriable is False
+    assert NodeNotFound("made by hand").code == "NOT_FOUND"
+    assert InvalidId("made by hand").code == "INVALID_ARGUMENT"
+    assert AletheiaDBError("made by hand").retriable is False
+
+
+def test_instance_code_overrides_class_default():
+    db = AletheiaDB()
+    nid = db.create_node("Doc", {"n": 1})
+    with pytest.raises(QueryError) as exc:
+        execute_aql(db, f"FIND SIMILAR TO ({nid}) LIMIT 5")
+    # The value comes from the shared table, not from the class.
+    assert QueryError.code == "INTERNAL"
+    assert exc.value.code == "FAILED_PRECONDITION"

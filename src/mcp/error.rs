@@ -25,8 +25,9 @@
 //! - `details` carries optional structured metadata (e.g. the DETACH-delete
 //!   refusal's `connected_edges`, a unique violation's `existing_node_id`).
 //!
-//! The code table is [`Error::classify`] in `src/core/error_code.rs`. The
-//! HTTP server and the Python SDK use the same table (Issue #3899).
+//! For a database error, the code table is [`Error::classify`] in
+//! `src/core/error_code.rs`. The HTTP query path and the Python SDK use the
+//! same table (Issue #3899).
 
 use crate::core::error::{Error, StorageError, TransactionError};
 use crate::core::error_code::ErrorCode;
@@ -248,8 +249,8 @@ impl McpError {
 
 /// Map an internal error to `(code, retriable)`.
 ///
-/// The table is in [`Error::classify`]. The MCP, HTTP, and Python surfaces
-/// share it (Issue #3899).
+/// The table is in [`Error::classify`]. The HTTP query path and the Python SDK
+/// use it too (Issue #3899).
 fn classify_db_error(e: &Error) -> (McpErrorCode, bool) {
     let (code, retriable) = e.classify();
     (code.into(), retriable)

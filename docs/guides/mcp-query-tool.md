@@ -727,9 +727,9 @@ object of this shape (Issue #3234):
 }
 ```
 
-The same `code` and `retriable` values come from one table,
-`Error::classify` in `src/core/error_code.rs`. The HTTP `/query` AQL path and
-the Python SDK (`e.code`, `e.retriable`) use it too (Issue #3899).
+For a database error, `code` and `retriable` come from one table,
+`Error::classify` in `src/core/error_code.rs`. The HTTP `/query` path and the
+Python SDK (`e.code`, `e.retriable`) use it too (Issue #3899).
 
 - **`code`** is drawn from a small, stable enum (below). Branch on `code`,
   never on `message` — the free text may be reworded; the codes never change

@@ -120,8 +120,13 @@ def execute_aql(db: AletheiaDB, query: str) -> list[dict[str, Any]]: ...
 
 # Exceptions
 class AletheiaDBError(Exception):
-    """Base SDK error. ``code`` is the #3234 code, for example ``"NOT_FOUND"``.
-    ``retriable`` is ``True`` only if a retry of the same call can succeed."""
+    """Base error for database errors.
+
+    ``code`` is a stable error code: ``"NOT_FOUND"``, ``"INVALID_ARGUMENT"``,
+    ``"CONSTRAINT_VIOLATION"``, ``"FAILED_PRECONDITION"``, ``"CONFLICT"``,
+    ``"UNAVAILABLE"``, ``"RESOURCE_EXHAUSTED"`` or ``"INTERNAL"``. A later
+    release can add codes. ``retriable`` is ``True`` only if a retry of the
+    same call can succeed."""
 
     code: str
     retriable: bool

@@ -452,9 +452,9 @@ async fn handle_find_node(
             .execute(&db)
             .map_err(|e| AletheiaHttpError::from_query_error(&e))?;
 
-        // NOTE: explicit `row_result?` rather than `.flatten()` so errors
-        // mid-scan propagate instead of being silently dropped and producing a
-        // partial `success: true` response. Issue #3899: keep their code.
+        // NOTE: Use `row_result?`, not `.flatten()`. `.flatten()` drops a
+        // mid-scan error, and the response is then a partial `success: true`.
+        // Issue #3899: the error keeps its code.
         let mut nodes = Vec::new();
         for row_result in results {
             let row = row_result.map_err(|e| AletheiaHttpError::from_query_error(&e))?;

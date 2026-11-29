@@ -298,8 +298,8 @@ impl AletheiaHttpError {
             };
         }
 
-        // --- Transaction conflicts / preconditions (mirrors the MCP
-        // classifier in src/mcp/error.rs::classify_transaction_error). ---
+        // --- Transaction conflicts / preconditions. The codes must agree with
+        // `Error::classify` (src/core/error_code.rs). ---
         if let E::Transaction(te) = e {
             return match te {
                 // Concurrency conflicts a fresh attempt can win.
@@ -423,8 +423,8 @@ impl AletheiaHttpError {
         }
 
         // --- Tenant lifecycle / quota errors (Issue #3365). ---
-        // Mirrors the MCP `classify_tenant_error` mapping so both surfaces render
-        // a byte-shape-identical envelope: a malformed id is 400 INVALID_ARGUMENT,
+        // The codes must agree with `Error::classify` (src/core/error_code.rs),
+        // so both surfaces render a byte-shape-identical envelope: a malformed id is 400 INVALID_ARGUMENT,
         // an unknown tenant is 404 NOT_FOUND, a duplicate create is 409 CONFLICT,
         // and a quota breach is 429 RESOURCE_EXHAUSTED (non-retriable — a capacity
         // limit heals only by freeing data or raising the quota).
@@ -477,38 +477,44 @@ impl AletheiaHttpError {
         Self::BadRequest(e.to_string())
     }
 
-    /// Classify an error from the AQL path (`execute_query`, Issue #3899).
+    /// Classify an error from the query engine (Issue #3899).
     ///
-    /// This uses [`Self::from_db_error`] first. Its `400` fallback is correct
-    /// for bad write input, but not for query errors. Thus this function
-    /// replaces that fallback with the shared code from
+    /// The AQL handlers and `find_node` use this function. It calls
+    /// [`Self::from_db_error`] first. That function returns `400` for all
+    /// other errors. A `400` is correct for bad write input. It is not correct
+    /// for a query error. This function replaces that `400` with the code from
     /// [`Error::classify`](crate::core::error::Error::classify).
     #[must_use]
     pub(crate) fn from_query_error(e: &crate::core::error::Error) -> Self {
         use crate::core::error_code::ErrorCode;
 
-        match Self::from_db_error(e) {
-            Self::BadRequest(message) => {
-                let (code, retriable) = e.classify();
-                match code {
-                    ErrorCode::InvalidArgument
-                        if matches!(e, crate::core::error::Error::Query(_)) =>
-                    {
-                        Self::QueryParse(message)
-                    }
-                    ErrorCode::InvalidArgument => Self::BadRequest(message),
-                    ErrorCode::NotFound => Self::NotFound(message),
-                    ErrorCode::Internal => Self::Internal(message),
-                    code => Self::Structured {
-                        code: code.as_str(),
-                        status: structured_status(code),
-                        retriable,
-                        message,
-                        details: None,
-                    },
-                }
+        let message = match Self::from_db_error(e) {
+            Self::BadRequest(message) => message,
+            mapped => return mapped,
+        };
+        let (code, retriable) = e.classify();
+        let details = query_error_details(e);
+        match code {
+            _ if details.is_some() => Self::Structured {
+                code: code.as_str(),
+                status: query_error_status(e, code),
+                retriable,
+                message,
+                details,
+            },
+            ErrorCode::InvalidArgument if matches!(e, crate::core::error::Error::Query(_)) => {
+                Self::QueryParse(message)
             }
-            mapped => mapped,
+            ErrorCode::InvalidArgument => Self::BadRequest(message),
+            ErrorCode::NotFound => Self::NotFound(message),
+            ErrorCode::Internal => Self::Internal(message),
+            code => Self::Structured {
+                code: code.as_str(),
+                status: query_error_status(e, code),
+                retriable,
+                message,
+                details: None,
+            },
         }
     }
 
@@ -689,10 +695,11 @@ impl AletheiaHttpError {
             &self,
             Self::InFlightCapacityExceeded { .. } | Self::PrincipalQuotaExceeded { .. }
         ) || matches!(
-            // A transient 503: clock skew or WAL backpressure (Issue #3800).
+            // A transient 503: clock skew or WAL backpressure (Issue #3800),
+            // or a retriable engine limit (Issue #3899).
             &self,
             Self::Structured {
-                code: "UNAVAILABLE",
+                code: "UNAVAILABLE" | "RESOURCE_EXHAUSTED",
                 retriable: true,
                 ..
             }
@@ -706,17 +713,57 @@ impl AletheiaHttpError {
     }
 }
 
-/// The HTTP status for a code that has no dedicated variant.
-const fn structured_status(code: crate::core::error_code::ErrorCode) -> StatusCode {
+/// The HTTP status for a query-engine error that has no dedicated variant.
+///
+/// An engine resource limit uses the same statuses as the HTTP limits: `429`
+/// for the wall-clock limit, `413` for a size limit.
+fn query_error_status(
+    e: &crate::core::error::Error,
+    code: crate::core::error_code::ErrorCode,
+) -> StatusCode {
+    use crate::core::error::{Error, QueryError};
     use crate::core::error_code::ErrorCode;
     match code {
+        ErrorCode::ResourceExhausted => match e {
+            Error::Query(QueryError::ResourceExhausted { dimension, .. })
+                if *dimension != LimitDimension::WallClockTimeout.as_str() =>
+            {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
+            _ => StatusCode::TOO_MANY_REQUESTS,
+        },
         ErrorCode::NotFound => StatusCode::NOT_FOUND,
         ErrorCode::InvalidArgument => StatusCode::BAD_REQUEST,
         ErrorCode::ConstraintViolation | ErrorCode::Conflict => StatusCode::CONFLICT,
         ErrorCode::FailedPrecondition => StatusCode::PRECONDITION_FAILED,
         ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::ResourceExhausted => StatusCode::TOO_MANY_REQUESTS,
         ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+/// The `details` that MCP also sends for a query-engine error. The shape is the
+/// same as on MCP.
+fn query_error_details(e: &crate::core::error::Error) -> Option<Value> {
+    use crate::core::error::{Error, QueryError};
+    use crate::core::namespace::NamespaceError;
+    match e {
+        Error::Query(QueryError::ResourceExhausted {
+            dimension,
+            limit,
+            consumed,
+            ..
+        }) => Some(json!({
+            "dimension": dimension,
+            "limit": limit,
+            "consumed": consumed,
+        })),
+        Error::Namespace(NamespaceError::NotFound { namespace }) => {
+            Some(json!({ "namespace": namespace }))
+        }
+        Error::Namespace(NamespaceError::InvalidName { name, reason }) => {
+            Some(json!({ "namespace": name, "reason": reason }))
+        }
+        _ => None,
     }
 }
 
@@ -1386,8 +1433,10 @@ mod tests {
     #[tokio::test]
     async fn query_errors_match_mcp_classification() {
         use crate::core::error::{
-            Error, QueryError, StorageError, WalBackpressureTimeout, WalDrainer,
+            ConstraintError, Error, QueryError, StorageError, TransactionError,
+            WalBackpressureTimeout, WalDrainer,
         };
+        use crate::core::tenant::{QuotaDimension, TenantError};
         use crate::mcp::McpError;
 
         let samples: Vec<Error> = vec![
@@ -1420,8 +1469,60 @@ mod tests {
                 retriable: false,
             }
             .into(),
+            QueryError::ResourceExhausted {
+                dimension: "wall_clock_timeout",
+                limit: 10,
+                consumed: 11,
+                retriable: true,
+            }
+            .into(),
             crate::core::namespace::NamespaceError::NotFound {
                 namespace: "ghost".into(),
+            }
+            .into(),
+            crate::core::namespace::NamespaceError::InvalidName {
+                name: String::new(),
+                reason: "namespace must not be empty".into(),
+            }
+            .into(),
+            // The hand-coded arms of `from_db_error` must agree with the table.
+            TransactionError::WriteConflict {
+                entity_id: "node-1".into(),
+                reason: "concurrent write".into(),
+            }
+            .into(),
+            TransactionError::ClockSkew {
+                wallclock: 1,
+                previous: 2,
+                drift_us: -1,
+                max_allowed: 0,
+            }
+            .into(),
+            TransactionError::ReadOnlyReplica.into(),
+            ConstraintError::UniqueViolation {
+                label: "Person".into(),
+                property: "email".into(),
+                value: "a@b".into(),
+                existing_node_id: crate::core::NodeId::new(1).unwrap(),
+            }
+            .into(),
+            StorageError::CapacityExceeded {
+                resource: "string interner".into(),
+                current: 10,
+                limit: 10,
+            }
+            .into(),
+            StorageError::PrincipalQuotaExceeded {
+                principal: "agent".into(),
+                current: 2,
+                limit: 2,
+            }
+            .into(),
+            TenantError::QuotaExceeded {
+                tenant: "acme".into(),
+                dimension: QuotaDimension::Nodes,
+                current: 5,
+                limit: 5,
             }
             .into(),
             Error::other("boom"),
@@ -1435,6 +1536,9 @@ mod tests {
                 mcp["retriable"], http["error"]["retriable"],
                 "retriable for {e}"
             );
+            if matches!(e, Error::Namespace(_)) {
+                assert_eq!(mcp["details"], http["error"]["details"], "details for {e}");
+            }
         }
     }
 
@@ -1457,5 +1561,53 @@ mod tests {
 
         let (status, _) = body_json(AletheiaHttpError::from_query_error(&Error::other("x"))).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+
+        let no_index: Error = QueryError::IndexNotFound {
+            index_type: "vector".into(),
+            property_name: "embedding".into(),
+            hint: None,
+        }
+        .into();
+        let (status, body) = body_json(AletheiaHttpError::from_query_error(&no_index)).await;
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+        assert_eq!(body["error"]["code"], "FAILED_PRECONDITION");
+    }
+
+    /// Issue #3899: an engine limit uses the HTTP limit statuses and has details.
+    #[tokio::test]
+    async fn engine_resource_limits_follow_the_http_limit_contract() {
+        use crate::core::error::{Error, QueryError};
+        let limit = |dimension: &'static str, retriable| -> Error {
+            QueryError::ResourceExhausted {
+                dimension,
+                limit: 10,
+                consumed: 11,
+                retriable,
+            }
+            .into()
+        };
+
+        let resp =
+            AletheiaHttpError::from_query_error(&limit("wall_clock_timeout", true)).into_response();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(resp.headers().contains_key(axum::http::header::RETRY_AFTER));
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], "RESOURCE_EXHAUSTED");
+        assert_eq!(body["error"]["retriable"], true);
+        assert_eq!(body["error"]["details"]["dimension"], "wall_clock_timeout");
+
+        for dimension in ["result_rows", "memory_bytes"] {
+            let resp =
+                AletheiaHttpError::from_query_error(&limit(dimension, false)).into_response();
+            assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE, "{dimension}");
+            assert!(!resp.headers().contains_key(axum::http::header::RETRY_AFTER));
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"]["retriable"], false);
+            assert_eq!(body["error"]["details"]["dimension"], dimension);
+            assert_eq!(body["error"]["details"]["limit"], 10);
+            assert_eq!(body["error"]["details"]["consumed"], 11);
+        }
     }
 }
