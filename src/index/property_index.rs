@@ -100,6 +100,33 @@ pub fn value_key(value: &PropertyValue) -> Option<ValueKey> {
     }
 }
 
+/// Return `true` if `a` and `b` give the same [`value_key`]. A missing or
+/// non-indexable value gives `None`.
+///
+/// This does not allocate. Use it to skip index upkeep when an update does not
+/// change the value (Issue #3830).
+#[inline]
+#[must_use]
+pub(crate) fn same_value_key(a: Option<&PropertyValue>, b: Option<&PropertyValue>) -> bool {
+    match (a, b) {
+        (Some(PropertyValue::Bool(x)), Some(PropertyValue::Bool(y))) => x == y,
+        (Some(PropertyValue::Int(x)), Some(PropertyValue::Int(y))) => x == y,
+        (Some(PropertyValue::String(x)), Some(PropertyValue::String(y))) => {
+            std::sync::Arc::ptr_eq(x, y) || x == y
+        }
+        (a, b) => !a.is_some_and(is_indexable) && !b.is_some_and(is_indexable),
+    }
+}
+
+/// Return `true` if [`value_key`] gives `Some` for `value`.
+#[inline]
+fn is_indexable(value: &PropertyValue) -> bool {
+    matches!(
+        value,
+        PropertyValue::Bool(_) | PropertyValue::Int(_) | PropertyValue::String(_)
+    )
+}
+
 /// Public descriptor of one enabled property index, returned by
 /// [`AletheiaDB::list_property_indexes`](crate::db::AletheiaDB::list_property_indexes).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,4 +135,38 @@ pub struct PropertyIndexInfo {
     pub label: String,
     /// The property key the index covers.
     pub property: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn any_value() -> impl Strategy<Value = Option<PropertyValue>> {
+        prop_oneof![
+            Just(None),
+            Just(Some(PropertyValue::Null)),
+            any::<bool>().prop_map(|b| Some(PropertyValue::Bool(b))),
+            (0i64..3).prop_map(|i| Some(PropertyValue::Int(i))),
+            prop_oneof![Just(0.0f64), Just(-0.0), Just(f64::NAN), Just(1.0)]
+                .prop_map(|f| Some(PropertyValue::Float(f))),
+            "[ab]{0,2}".prop_map(|s| Some(PropertyValue::from(s.as_str()))),
+            Just(Some(PropertyValue::Bytes(std::sync::Arc::from(&b"a"[..])))),
+        ]
+    }
+
+    proptest! {
+        /// `same_value_key` agrees with a compare of `value_key` results.
+        #[test]
+        fn same_value_key_matches_value_key(a in any_value(), b in any_value()) {
+            let want = a.as_ref().and_then(value_key) == b.as_ref().and_then(value_key);
+            prop_assert_eq!(same_value_key(a.as_ref(), b.as_ref()), want);
+        }
+    }
+
+    #[test]
+    fn same_value_key_is_true_for_one_shared_string() {
+        let v = PropertyValue::from("x");
+        assert!(same_value_key(Some(&v), Some(&v.clone())));
+    }
 }
