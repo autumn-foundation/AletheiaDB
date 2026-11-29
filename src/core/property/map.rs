@@ -22,18 +22,20 @@ pub struct PropertyMap {
     ///
     /// This field must strictly equal the result of `serialized_size()` if calculated
     /// from scratch. It is calculated at creation time and maintained incrementally
-    /// by `PropertyMapBuilder` to allow O(1) access for WAL reservation.
+    /// by `PropertyMapBuilder` and `PropertyMapEdit` to allow O(1) access for WAL
+    /// reservation.
     ///
     /// # Copy-on-Write Safety
     ///
-    /// `PropertyMap` implements copy-on-write semantics. This struct is immutable once
-    /// created. Any modification (via `PropertyMapBuilder`) creates a *new* instance
-    /// with a new `cached_size`.
+    /// `PropertyMap` implements copy-on-write semantics. The public API cannot
+    /// change a map. `PropertyMapBuilder` creates a *new* instance with a new
+    /// `cached_size`.
     ///
     /// While `inner` is wrapped in an `Arc` for cheap cloning, `cached_size` is
     /// copied by value. This is safe because the underlying `HashMap` is never
-    /// mutated in place through shared references. The only way to "modify" a map
-    /// is to create a new one, which calculates its own fresh `cached_size`.
+    /// mutated in place through shared references. The crate-private
+    /// [`edit`](PropertyMap::edit) copies a shared `inner` first. Then it
+    /// updates `cached_size` with each edit.
     pub(crate) cached_size: usize,
 }
 
@@ -339,6 +341,26 @@ impl PropertyMap {
         ))
     }
 
+    /// Start an in-place edit (Issue #3883).
+    ///
+    /// If the inner map is shared, this copies it one time. Other handles do
+    /// not see the edits. `new_keys` gives the number of keys to add. It is
+    /// called only for a copy, to reserve space in the copy.
+    pub(crate) fn edit(&mut self, new_keys: impl FnOnce(&Self) -> usize) -> PropertyMapEdit<'_> {
+        if Arc::get_mut(&mut self.inner).is_none() {
+            let extra = new_keys(self);
+            // A table clone copies slot for slot. It does not rehash.
+            let mut map = (*self.inner).clone();
+            map.reserve(extra);
+            self.inner = Arc::new(map);
+        }
+        PropertyMapEdit {
+            // The map is unique now, so `make_mut` does not copy it.
+            map: Arc::make_mut(&mut self.inner),
+            size: &mut self.cached_size,
+        }
+    }
+
     /// Estimate the heap memory usage of this property map in bytes.
     ///
     /// This provides a rough estimate of heap allocations, useful for memory
@@ -437,6 +459,26 @@ impl Default for PropertyMap {
     }
 }
 
+/// Value size used when `serialized_size()` fails (recursion limit).
+///
+/// The size can be wrong in this case. This is safe because `serialize()`
+/// checks the limits again. The large 10 MB value prevents abuse.
+const RECURSION_PENALTY_SIZE: usize = 10 * 1024 * 1024;
+
+/// Serialized size of an entry key: length prefix (4) plus the string bytes.
+#[inline]
+fn entry_key_size(key: PropertyKey) -> usize {
+    4 + GLOBAL_INTERNER
+        .resolve_with(key, |s| s.len())
+        .unwrap_or(256)
+}
+
+/// Serialized size of an entry value.
+#[inline]
+fn entry_value_size(value: &PropertyValue) -> usize {
+    value.serialized_size().unwrap_or(RECURSION_PENALTY_SIZE)
+}
+
 impl FromIterator<(PropertyKey, PropertyValue)> for PropertyMap {
     fn from_iter<I: IntoIterator<Item = (PropertyKey, PropertyValue)>>(iter: I) -> Self {
         let iter = iter.into_iter();
@@ -445,17 +487,8 @@ impl FromIterator<(PropertyKey, PropertyValue)> for PropertyMap {
         let mut size: usize = 4; // Count field
 
         for (key, value) in iter {
-            // Need key size for serialization
-            let key_len = GLOBAL_INTERNER
-                .resolve_with(key, |s| s.len())
-                .unwrap_or(256);
-            let key_size = 4 + key_len;
-            // Use penalty size if recursion limit exceeded to prevent panic.
-            // Incorrect size here is safe because serialize() re-checks limits.
-            // 10MB penalty discourages abuse.
-            const RECURSION_PENALTY_SIZE: usize = 10 * 1024 * 1024;
-
-            let val_size = value.serialized_size().unwrap_or(RECURSION_PENALTY_SIZE);
+            let key_size = entry_key_size(key);
+            let val_size = entry_value_size(&value);
 
             size = size.saturating_add(key_size).saturating_add(val_size);
 
@@ -464,13 +497,57 @@ impl FromIterator<(PropertyKey, PropertyValue)> for PropertyMap {
                 // Key size is the same since it's the same key ID
                 size = size
                     .saturating_sub(key_size)
-                    .saturating_sub(old_val.serialized_size().unwrap_or(RECURSION_PENALTY_SIZE));
+                    .saturating_sub(entry_value_size(&old_val));
             }
         }
 
         PropertyMap {
             inner: Arc::new(map),
             cached_size: size,
+        }
+    }
+}
+
+/// An in-place edit of one [`PropertyMap`] (Issue #3883).
+///
+/// Each edit updates the map's `cached_size` with the same rule as
+/// `FromIterator`. Get one from [`PropertyMap::edit`].
+pub(crate) struct PropertyMapEdit<'a> {
+    map: &'a mut HashMap<PropertyKey, PropertyValue, BuildHasherDefault<IdentityHasher>>,
+    size: &'a mut usize,
+}
+
+impl PropertyMapEdit<'_> {
+    /// Get a value by key.
+    #[inline]
+    pub(crate) fn get(&self, key: &PropertyKey) -> Option<&PropertyValue> {
+        self.map.get(key)
+    }
+
+    /// Insert an entry. Replace the value if the key is present.
+    #[inline]
+    pub(crate) fn insert(&mut self, key: PropertyKey, value: PropertyValue) {
+        let val_size = entry_value_size(&value);
+        *self.size = match self.map.insert(key, value) {
+            Some(old) => self
+                .size
+                .saturating_sub(entry_value_size(&old))
+                .saturating_add(val_size),
+            None => self
+                .size
+                .saturating_add(entry_key_size(key))
+                .saturating_add(val_size),
+        };
+    }
+
+    /// Remove an entry. Do nothing if the key is not present.
+    #[inline]
+    pub(crate) fn remove(&mut self, key: &PropertyKey) {
+        if let Some(old) = self.map.remove(key) {
+            *self.size = self
+                .size
+                .saturating_sub(entry_key_size(*key))
+                .saturating_sub(entry_value_size(&old));
         }
     }
 }
@@ -692,6 +769,66 @@ macro_rules! properties {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn real_size(map: &PropertyMap) -> usize {
+        map.serialize().expect("serialize").len()
+    }
+
+    #[test]
+    fn edit_unique_map_does_not_copy() {
+        let mut map = PropertyMapBuilder::new().insert("a", 1).build();
+        let before = Arc::as_ptr(&map.inner);
+        let mut called = false;
+        {
+            let mut edit = map.edit(|_| {
+                called = true;
+                0
+            });
+            edit.insert(GLOBAL_INTERNER.intern("b").unwrap(), PropertyValue::Int(2));
+        }
+        assert!(!called, "new_keys is for a copy only");
+        assert_eq!(Arc::as_ptr(&map.inner), before);
+        assert_eq!(map.serialized_size(), real_size(&map));
+    }
+
+    #[test]
+    fn edit_shared_map_copies_and_keeps_other_handle() {
+        let original = PropertyMapBuilder::new()
+            .insert("a", 1)
+            .insert("b", "x")
+            .build();
+        let mut copy = original.clone();
+        {
+            let mut edit = copy.edit(|_| 1);
+            edit.insert(GLOBAL_INTERNER.intern("a").unwrap(), PropertyValue::Int(9));
+            edit.insert(
+                GLOBAL_INTERNER.intern("c").unwrap(),
+                PropertyValue::Bool(true),
+            );
+            edit.remove(&GLOBAL_INTERNER.intern("b").unwrap());
+        }
+        assert!(!Arc::ptr_eq(&original.inner, &copy.inner));
+        assert_eq!(original.get("a").and_then(PropertyValue::as_int), Some(1));
+        assert_eq!(original.get("b").and_then(PropertyValue::as_str), Some("x"));
+        assert!(original.get("c").is_none());
+        assert_eq!(copy.get("a").and_then(PropertyValue::as_int), Some(9));
+        assert!(copy.get("b").is_none());
+        assert_eq!(copy.get("c").and_then(PropertyValue::as_bool), Some(true));
+        assert_eq!(original.serialized_size(), real_size(&original));
+        assert_eq!(copy.serialized_size(), real_size(&copy));
+    }
+
+    #[test]
+    fn edit_size_tracks_replace_and_remove_of_absent_key() {
+        let mut map = PropertyMapBuilder::new().insert("k", "short").build();
+        {
+            let mut edit = map.edit(|_| 0);
+            let k = GLOBAL_INTERNER.intern("k").unwrap();
+            edit.insert(k, PropertyValue::string("a much longer value"));
+            edit.remove(&GLOBAL_INTERNER.intern("absent_3883").unwrap());
+        }
+        assert_eq!(map.serialized_size(), real_size(&map));
+    }
 
     #[test]
     fn serialize_round_trip_idempotent_multi_key() {
