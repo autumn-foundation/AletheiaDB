@@ -660,41 +660,131 @@ fn bench_group_commit_register_transaction(c: &mut Criterion) {
         });
     });
 
-    // Contended: 8 threads hammering the same mutex. Thread spawn and the
-    // rendezvous are outside the timed region; only the loops are measured.
-    const CONTENDED_THREADS: usize = 8;
-    group.bench_function(
-        BenchmarkId::new("register_transaction_contended", CONTENDED_THREADS),
-        |b| {
-            b.iter_custom(|iters| {
-                let coordinator = Arc::new(GroupCommitCoordinator::with_defaults());
-                // Rounded up so every thread runs the same count; at the
-                // iteration counts Criterion picks, the overshoot versus
-                // `iters` is negligible.
-                let per_thread = iters.div_ceil(CONTENDED_THREADS as u64).max(1);
-                let barrier = Arc::new(Barrier::new(CONTENDED_THREADS + 1));
+    // Contended: N threads on the same mutex. 64 threads is the Issue #3803
+    // fairness case. Thread spawn and the rendezvous are not timed.
+    for threads in [8usize, 64] {
+        group.bench_function(
+            BenchmarkId::new("register_transaction_contended", threads),
+            |b| {
+                b.iter_custom(|iters| {
+                    let coordinator = Arc::new(GroupCommitCoordinator::with_defaults());
+                    // Rounded up so every thread runs the same count.
+                    let per_thread = iters.div_ceil(threads as u64).max(1);
+                    let barrier = Arc::new(Barrier::new(threads + 1));
 
-                let mut handles = Vec::with_capacity(CONTENDED_THREADS);
-                for _ in 0..CONTENDED_THREADS {
-                    let coordinator = Arc::clone(&coordinator);
-                    let barrier = Arc::clone(&barrier);
-                    handles.push(thread::spawn(move || {
-                        barrier.wait();
-                        for _ in 0..per_thread {
-                            black_box(coordinator.register_transaction().unwrap());
+                    let mut handles = Vec::with_capacity(threads);
+                    for _ in 0..threads {
+                        let coordinator = Arc::clone(&coordinator);
+                        let barrier = Arc::clone(&barrier);
+                        handles.push(thread::spawn(move || {
+                            barrier.wait();
+                            for _ in 0..per_thread {
+                                black_box(coordinator.register_transaction().unwrap());
+                            }
+                        }));
+                    }
+
+                    barrier.wait();
+                    let start = Instant::now();
+                    for handle in handles {
+                        handle.join().unwrap();
+                    }
+                    start.elapsed()
+                });
+            },
+        );
+    }
+
+    group.finish();
+}
+
+/// Nearest-rank percentile of a sorted, non-empty slice. `permille` is the
+/// percentile times 10 (for example, 999 is p99.9). The math is integer only.
+fn nearest_rank(sorted: &[u64], permille: usize) -> u64 {
+    let rank = (sorted.len() * permille).div_ceil(1000);
+    sorted[rank.clamp(1, sorted.len()) - 1]
+}
+
+/// Benchmark the tail latency of one contended acquisition (Issue #3803).
+///
+/// The Criterion mean does not show an unfair lock. This bench also records
+/// each `register_transaction` call and prints p50/p99/p99.9/max to stderr.
+/// The percentiles come from the last Criterion sample only, so the memory
+/// stays bounded. Each sample includes one `Instant::now()` read, so the p50
+/// is a little high. Each thread does 1µs of work outside the lock after each
+/// call, so one thread cannot take the lock many times in sequence. The
+/// Criterion time includes that work, so it is not a lock throughput. When
+/// there are more threads than cores, the p99 and max also include scheduler
+/// delays. The output gives the core count.
+fn bench_group_commit_lock_tail(c: &mut Criterion) {
+    const PER_THREAD: usize = 2_000;
+    const THINK: Duration = Duration::from_micros(1);
+
+    let cores = thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get);
+    let mut group = c.benchmark_group("group_commit_lock_acquisition");
+    group.sample_size(10);
+    group.warm_up_time(Duration::from_millis(500));
+    group.measurement_time(Duration::from_secs(2));
+
+    for threads in [8usize, 64] {
+        // Per-thread latencies of the last Criterion sample.
+        let mut samples: Vec<Vec<u64>> = Vec::new();
+        group.bench_function(
+            BenchmarkId::new("register_transaction_tail", threads),
+            |b| {
+                b.iter_custom(|iters| {
+                    samples.clear();
+                    let mut total = Duration::ZERO;
+                    for _ in 0..iters {
+                        let coordinator = Arc::new(GroupCommitCoordinator::with_defaults());
+                        let barrier = Arc::new(Barrier::new(threads + 1));
+                        let mut handles = Vec::with_capacity(threads);
+                        for _ in 0..threads {
+                            let coordinator = Arc::clone(&coordinator);
+                            let barrier = Arc::clone(&barrier);
+                            handles.push(thread::spawn(move || {
+                                let mut latencies = Vec::with_capacity(PER_THREAD);
+                                barrier.wait();
+                                for _ in 0..PER_THREAD {
+                                    let start = Instant::now();
+                                    black_box(coordinator.register_transaction().unwrap());
+                                    latencies.push(start.elapsed().as_nanos() as u64);
+                                    let think = Instant::now();
+                                    while think.elapsed() < THINK {
+                                        std::hint::spin_loop();
+                                    }
+                                }
+                                latencies
+                            }));
                         }
-                    }));
-                }
 
-                barrier.wait();
-                let start = Instant::now();
-                for handle in handles {
-                    handle.join().unwrap();
-                }
-                start.elapsed()
-            });
-        },
-    );
+                        barrier.wait();
+                        let start = Instant::now();
+                        // Move each Vec; do not copy it in the timed region.
+                        let run: Vec<Vec<u64>> =
+                            handles.into_iter().map(|h| h.join().unwrap()).collect();
+                        total += start.elapsed();
+                        samples.extend(run);
+                    }
+                    total
+                });
+            },
+        );
+
+        let mut all: Vec<u64> = samples.into_iter().flatten().collect();
+        if !all.is_empty() {
+            all.sort_unstable();
+            eprintln!(
+                "group_commit_lock_acquisition/register_transaction_tail/{threads}: \
+                 cores={cores} n={} p50={}ns p99={}ns p99.9={}ns max={}ns",
+                all.len(),
+                nearest_rank(&all, 500),
+                nearest_rank(&all, 990),
+                nearest_rank(&all, 999),
+                all[all.len() - 1],
+            );
+        }
+    }
 
     group.finish();
 }
@@ -929,6 +1019,7 @@ criterion_group!(
     bench_per_transaction_override,
     bench_mixed_workload,
     bench_group_commit_register_transaction,
+    bench_group_commit_lock_tail,
     bench_group_commit_finish_flush_wakeup,
     bench_wal_append,
     bench_wal_throughput,
