@@ -70,7 +70,7 @@ clap = "4.6"
 clap_complete = "4.6"
 bytemuck = { version = "1.25.0", features = ["extern_crate_alloc", "derive"] }
 dashmap = "6.2"
-crc32fast = "1.4"
+crc32fast = "1.5"
 parking_lot = "0.12"
 # 128-bit atomics: lock-free via cmpxchg16b (x86-64) / casp (aarch64).
 # Backs the commit clock's allocation frontier (src/core/commit_clock.rs).
@@ -106,7 +106,7 @@ serde = { version = "1.0", features = ["derive"], optional = true }
 toml = { version = "1.1", optional = true }
 
 # Optional Tracy profiling support
-tracy-client = { version = "0.18", optional = true, default-features = false }
+tracy-client = { version = "0.19", optional = true, default-features = false }
 
 # Observability contract (optional via feature flags)
 tracing = { version = "0.1", optional = true }
@@ -118,10 +118,10 @@ metrics = { version = "0.24", optional = true }
 # introduced. `tracing-opentelemetry` bridges the crate's existing `tracing`
 # spans (ADR 0056) into OpenTelemetry; `tracing-subscriber` provides the
 # registry the OTel layer installs into.
-opentelemetry = { version = "0.32", optional = true }
-opentelemetry_sdk = { version = "0.32", optional = true, features = ["rt-tokio"] }
-opentelemetry-otlp = { version = "0.32", optional = true, default-features = false, features = ["trace", "http-proto", "reqwest-client"] }
-tracing-opentelemetry = { version = "0.33", optional = true }
+opentelemetry = { version = "0.33", optional = true }
+opentelemetry_sdk = { version = "0.33", optional = true, features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.33", optional = true, default-features = false, features = ["trace", "http-proto", "reqwest-client"] }
+tracing-opentelemetry = { version = "0.34", optional = true }
 tracing-subscriber = { version = "0.3", optional = true, features = ["registry", "env-filter", "fmt", "std"] }
 
 # MCP server support (optional)
@@ -155,7 +155,7 @@ reqwest = { version = "0.12", features = ["json", "blocking", "rustls-tls"], def
 serde_json = { version = "1.0", optional = false }
 
 # SQL parser for SQL:2011 temporal syntax support (optional)
-sqlparser = { version = "0.62", optional = true }
+sqlparser = { version = "0.63", optional = true }
 
 # CSV parsing for the bulk graph importer (optional, Issue #3211)
 csv = { version = "1.3", optional = true }

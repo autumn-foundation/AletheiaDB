@@ -219,6 +219,57 @@ mod phase1_basic_sql {
     }
 
     #[test]
+    fn test_parse_select_with_order_by_no_direction_defaults_ascending() {
+        // sqlparser 0.63 moved ASC/DESC into `OrderByOptions::sort`; an
+        // ORDER BY with no direction must still sort ascending.
+        let query = parse_sql("SELECT * FROM nodes ORDER BY name").unwrap();
+        let sort_op = query
+            .ops
+            .iter()
+            .find(|op| matches!(op, QueryOp::Sort { .. }));
+        match sort_op {
+            Some(QueryOp::Sort { key, descending }) => {
+                assert!(matches!(key, SortKey::Property(p) if p == "name"));
+                assert!(!descending);
+            }
+            other => panic!("expected a Sort op, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_parse_select_with_order_by_using_operator_is_parse_error() {
+        // The GenericDialect that `parse_sql` uses does not accept
+        // PostgreSQL's `ORDER BY x USING <op>` at all.
+        let result = parse_sql("SELECT * FROM nodes ORDER BY name USING <");
+        assert!(
+            matches!(result, Err(SqlError::ParseError(_))),
+            "expected a parse error, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn test_convert_order_by_using_operator_is_unsupported() {
+        // sqlparser 0.63 represents `USING <op>` as `OrderBySort::Using`. An AST
+        // carrying it (e.g. from the PostgreSQL dialect) must be refused with a
+        // structured UnsupportedFeature, never silently sorted ascending.
+        use sqlparser::dialect::PostgreSqlDialect;
+        use sqlparser::parser::Parser;
+
+        let mut stmts = Parser::parse_sql(
+            &PostgreSqlDialect {},
+            "SELECT * FROM nodes ORDER BY name USING <",
+        )
+        .expect("PostgreSQL dialect parses ORDER BY ... USING");
+        let stmt = stmts.remove(0);
+        match SqlConverter::new().convert(&stmt) {
+            Err(SqlError::UnsupportedFeature(msg)) => {
+                assert!(msg.contains("USING"), "unexpected message: {msg}");
+            }
+            other => panic!("expected UnsupportedFeature for USING, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn test_parse_select_with_limit() {
         let query = parse_sql("SELECT * FROM nodes LIMIT 10").unwrap();
         let limit_op = query.ops.iter().find(|op| matches!(op, QueryOp::Limit(_)));

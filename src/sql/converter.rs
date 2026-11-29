@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use sqlparser::ast::{
-    BinaryOperator, Expr, LimitClause, OrderByExpr, OrderByKind, Query as SqlQuery, SelectItem,
-    SetExpr, Statement, TableFactor, TableWithJoins, Value, ValueWithSpan,
+    BinaryOperator, Expr, LimitClause, OrderByExpr, OrderByKind, OrderBySort, Query as SqlQuery,
+    SelectItem, SetExpr, Statement, TableFactor, TableWithJoins, Value, ValueWithSpan,
 };
 
 use crate::index::vector::DistanceMetric;
@@ -340,7 +340,15 @@ impl SqlConverter {
             }
         };
 
-        let descending = order_by.options.asc.map(|asc| !asc).unwrap_or(false);
+        let descending = match &order_by.options.sort {
+            None | Some(OrderBySort::Asc) => false,
+            Some(OrderBySort::Desc) => true,
+            Some(OrderBySort::Using(_)) => {
+                return Err(SqlError::UnsupportedFeature(
+                    "ORDER BY ... USING <operator> is not supported. Use ASC or DESC".to_string(),
+                ));
+            }
+        };
 
         ops.push(QueryOp::Sort { key, descending });
 

@@ -62,7 +62,7 @@ tower = { version = "0.5", features = ["limit"] }
 base64 = "0.22"
 sha2 = "0.11"
 subtle = "2.6"
-rand = "0.8"
+rand = "0.9"
 zeroize = "1"
 # Changefeed SSE stream (Issue #3375): `ReceiverStream` adapts the mpsc channel a
 # `spawn_blocking` recv loop feeds into the `Sse<impl Stream>` response body.
