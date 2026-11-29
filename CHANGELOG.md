@@ -112,6 +112,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Security audit: RUSTSEC-2026-0620 (`curve25519-dalek` AVX-512 backend gives
+  wrong scalar multiplication results for attacker-chosen points). It arrives
+  through `ed25519-dalek` 2, from our `audit-export` feature and from
+  autumn-web 0.11. autumn holds that dependency at 2, so `curve25519-dalek` 5.1
+  (the upstream fix) is out of reach. `vendor/curve25519-dalek` is 4.1.3 with
+  its `build.rs` no longer emitting `cfg(nightly)`, the only switch for that
+  backend. Stable builds were never affected; nightly builds, including
+  cargo-fuzz, now use AVX2 or serial, as stable does. It is applied through
+  `[patch.crates-io]` in the root and `fuzz/` manifests.
+- `fuzz/Cargo.lock` had 6 known vulnerabilities (zstd-safe, zstd-sys,
+  crossbeam-epoch, ctutils, cxx, memmap2, rustix, anyhow). They are fixed by
+  semver-compatible updates, so `cargo audit` is clean for both lockfiles.
+
 - The legacy HTTP server (`run_server`) again rejects an oversized body with
   413. On autumn-web 0.11 the framework mounts its own `DefaultBodyLimit`
   (32 MiB) inside our layers, so our `.layer(DefaultBodyLimit)` no longer
