@@ -1612,7 +1612,7 @@ impl ConcurrentWalSystem {
         self.coordinator.get_max_flushed_lsn()
     }
 
-    /// Whether no write can fill any LSN in `[start, end)` (Issue #3897).
+    /// Whether recorded holes cover each LSN in `[start, end)` (Issue #3897).
     /// See [`ConcurrentWal::lsn_gap_is_settled`].
     pub(crate) fn lsn_gap_is_settled(&self, start: LSN, end: LSN) -> bool {
         self.wal.lsn_gap_is_settled(start, end)
@@ -1621,6 +1621,12 @@ impl ConcurrentWalSystem {
     /// Remove recorded LSN holes that end at or below `lsn` (Issue #3897).
     pub(crate) fn forget_lsn_holes_below(&self, lsn: LSN) {
         self.wal.forget_lsn_holes_below(lsn);
+    }
+
+    /// Seal the LSN hole ledger at the current allocator seed (Issue #3897).
+    /// See [`ConcurrentWal::seal_lsn_holes`].
+    pub(crate) fn seal_lsn_holes(&self) {
+        self.wal.seal_lsn_holes();
     }
 
     /// Get total entries flushed to disk.

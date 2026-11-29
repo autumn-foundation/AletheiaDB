@@ -98,6 +98,9 @@ other AletheiaDB lock). A thread must not take an adjacency *shard* guard (a
 `compaction_lock` on the same thread: compaction's retire pass needs the same
 shard.
 
+The WAL's LSN hole ledger (`lsn_holes.rs`, Issue #3897) has two leaf mutexes,
+`persist` before `state`. Code that holds them takes no other lock.
+
 ## Testing Requirements
 
 **See [TESTING.md](TESTING.md) for detailed testing instructions.**
@@ -1272,12 +1275,12 @@ is disarmed on a primary (a predictable branch, no lock) and re-disarmed once
 only, no atomic RMW) so replica reader fan-out still scales. Bulk scans and
 iterators are deliberately NOT gated (`DashMap` iteration was never a
 point-in-time snapshot even on a primary) — use the bi-temporal reads for a true
-snapshot. A
-failed WAL append leaves LSNs that no write fills. The primary records them
-in an in-memory hole ledger (`src/storage/wal/lsn_holes.rs`; LSNs below the
-startup allocator seed count too), and the feed skips only these *settled*
-gaps, sent as `FetchOutcome::Entries::skipped` and checked by the replica, so
-a hole no longer stops a replica (Issue #3897, ADR-0065). RPO
+snapshot.
+A failed WAL append leaves LSNs that no write fills. The WAL records these
+holes in `{wal_dir}/lsn_holes.json` (`src/storage/wal/lsn_holes.rs`). The
+feed skips only recorded holes and declares them in
+`FetchOutcome::Entries::skipped` (TCP protocol v2). The replica checks each
+skip (Issue #3897, ADR-0065). RPO
 under primary loss equals replication lag at failure, surfaced via
 `replication_progress()`/`database_stats`. Manual failover only — no
 automatic election or fencing (split-brain risk if an old primary is not

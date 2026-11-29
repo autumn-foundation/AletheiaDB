@@ -265,11 +265,12 @@ impl ConcurrentWal {
         let stripes: Vec<WalStripe> = (0..num_stripes)
             .map(|id| WalStripe::with_capacity(id, config.stripe_capacity))
             .collect();
+        let lsn_holes = LsnHoleLedger::open(&config.wal_dir);
 
         Ok(Self {
             config,
             lsn_allocator: LsnAllocator::new(),
-            lsn_holes: LsnHoleLedger::new(),
+            lsn_holes,
             stripes,
             num_stripes,
             stripe_mask,
@@ -529,9 +530,10 @@ impl ConcurrentWal {
         self.check_not_shutting_down()?;
         let _guard = ActiveBatchGuard::new(&self.active_batches);
 
-        let lsn = self.lsn_allocator.allocate();
+        let capacity = checked_entry_capacity(&operation)?;
+        let lsn = self.allocate_lsns(1);
         let mut reservation = LsnReservation::new(&self.lsn_holes, lsn, 1);
-        let data = self.serialize_entry(lsn, &operation)?;
+        let data = self.serialize_entry(lsn, &operation, capacity)?;
         let stripe = self.get_stripe();
 
         match stripe.append_blocking_until(lsn, data, &mut self.append_deadline()) {
@@ -557,9 +559,10 @@ impl ConcurrentWal {
         self.check_not_shutting_down()?;
         let _guard = ActiveBatchGuard::new(&self.active_batches);
 
-        let lsn = self.lsn_allocator.allocate();
+        let capacity = checked_entry_capacity(&operation)?;
+        let lsn = self.allocate_lsns(1);
         let mut reservation = LsnReservation::new(&self.lsn_holes, lsn, 1);
-        let data = self.serialize_entry(lsn, &operation)?;
+        let data = self.serialize_entry(lsn, &operation, capacity)?;
         let stripe = self.get_stripe();
 
         match stripe.append_sync(lsn, data) {
@@ -596,9 +599,10 @@ impl ConcurrentWal {
         self.check_not_shutting_down()?;
         let _guard = ActiveBatchGuard::new(&self.active_batches);
 
-        let lsn = self.lsn_allocator.allocate();
+        let capacity = checked_entry_capacity(&operation)?;
+        let lsn = self.allocate_lsns(1);
         let mut reservation = LsnReservation::new(&self.lsn_holes, lsn, 1);
-        let data = self.serialize_entry(lsn, &operation)?;
+        let data = self.serialize_entry(lsn, &operation, capacity)?;
         let stripe = self.get_stripe();
 
         match stripe.append_sync_blocking_until(lsn, data, &mut self.append_deadline()) {
@@ -688,10 +692,17 @@ impl ConcurrentWal {
         // Defensive check: ensure count > 0 to prevent panic in allocate_batch
         debug_assert!(count > 0, "count should be > 0 after empty check");
 
+        // Size check before LSN allocation: an oversized entry takes no LSN,
+        // so it leaves no hole (Issue #3897).
+        let capacities = operations
+            .iter()
+            .map(checked_entry_capacity)
+            .collect::<Result<Vec<_>>>()?;
+
         // Allocate all LSNs in a single atomic operation
-        let (first_lsn, _last_lsn) = self.lsn_allocator.allocate_batch(count);
+        let first_lsn = self.allocate_lsns(count);
         // Issue #3897: on any failure from here, the LSNs not placed become a
-        // settled hole, so the replication feed can step over them.
+        // recorded hole, so the replication feed can step over them.
         let mut reservation = LsnReservation::new(&self.lsn_holes, first_lsn, count);
 
         // Phase 1 (fallible): serialize EVERY entry up front. Only once all
@@ -709,9 +720,9 @@ impl ConcurrentWal {
         // records the range as a settled hole (Issue #3897): recovery ignores
         // it, and the replication feed steps over it.
         let mut serialized: Vec<(LSN, Vec<u8>)> = Vec::with_capacity(count as usize);
-        for (idx, operation) in operations.into_iter().enumerate() {
+        for (idx, (operation, capacity)) in operations.iter().zip(capacities).enumerate() {
             let lsn = LSN(first_lsn.0 + idx as u64);
-            let data = self.serialize_entry(lsn, &operation)?;
+            let data = self.serialize_entry(lsn, operation, capacity)?;
             serialized.push((lsn, data));
         }
 
@@ -822,10 +833,17 @@ impl ConcurrentWal {
         // Defensive check: ensure count > 0 to prevent panic in allocate_batch
         debug_assert!(count > 0, "count should be > 0 after empty check");
 
+        // Size check before LSN allocation: an oversized entry takes no LSN,
+        // so it leaves no hole (Issue #3897).
+        let capacities = operations
+            .iter()
+            .map(checked_entry_capacity)
+            .collect::<Result<Vec<_>>>()?;
+
         // Allocate all LSNs in a single atomic operation
-        let (first_lsn, _last_lsn) = self.lsn_allocator.allocate_batch(count);
+        let first_lsn = self.allocate_lsns(count);
         // Issue #3897: on any failure from here, the LSNs not placed become a
-        // settled hole, so the replication feed can step over them.
+        // recorded hole, so the replication feed can step over them.
         let mut reservation = LsnReservation::new(&self.lsn_holes, first_lsn, count);
 
         // Phase 1 (fallible): serialize EVERY entry up front, exactly as in
@@ -835,9 +853,9 @@ impl ConcurrentWal {
         // The reserved-but-unwritten LSN range becomes a settled hole (see
         // `append_batch`).
         let mut serialized: Vec<(LSN, Vec<u8>)> = Vec::with_capacity(count as usize);
-        for (idx, operation) in operations.into_iter().enumerate() {
+        for (idx, (operation, capacity)) in operations.iter().zip(capacities).enumerate() {
             let lsn = LSN(first_lsn.0 + idx as u64);
-            let data = self.serialize_entry(lsn, &operation)?;
+            let data = self.serialize_entry(lsn, operation, capacity)?;
             serialized.push((lsn, data));
         }
 
@@ -893,18 +911,12 @@ impl ConcurrentWal {
     ///
     /// This implementation avoids `WalOperation::clone()` and eliminates the
     /// need for a temporary buffer copy, reducing both CPU and memory overhead.
-    fn serialize_entry(&self, lsn: LSN, operation: &WalOperation) -> Result<Vec<u8>> {
-        let estimated_capacity = super::estimate_entry_capacity(operation);
-
-        // Security Check: Enforce maximum entry size to prevent DoS
-        if estimated_capacity > super::entry::MAX_WAL_ENTRY_SIZE {
-            return Err(Error::Storage(StorageError::CapacityExceeded {
-                resource: "WAL entry size".to_string(),
-                current: estimated_capacity,
-                limit: super::entry::MAX_WAL_ENTRY_SIZE,
-            }));
-        }
-
+    fn serialize_entry(
+        &self,
+        lsn: LSN,
+        operation: &WalOperation,
+        estimated_capacity: usize,
+    ) -> Result<Vec<u8>> {
         let mut buffer = Vec::with_capacity(estimated_capacity);
 
         // Generate timestamp
@@ -1029,15 +1041,36 @@ impl ConcurrentWal {
     /// Set the next LSN (for recovery).
     pub fn set_next_lsn(&self, lsn: LSN) {
         self.lsn_allocator.set_next(lsn);
-        // Issue #3897: this process allocates no LSN below the seed.
-        self.lsn_holes.raise_floor(lsn.0);
     }
 
-    /// Whether no write can fill any LSN in `[start, end)` (Issue #3897).
+    /// Allocate `count` consecutive LSNs and return the first.
     ///
-    /// True for LSNs that this process did not allocate, and for LSNs that a
-    /// failed append reserved and did not place. The replication feed skips
-    /// only such gaps.
+    /// Seals the hole ledger first (Issue #3897): restored holes at or above
+    /// the seed become free LSNs again. After the first call this is one
+    /// atomic load.
+    #[inline]
+    fn allocate_lsns(&self, count: u64) -> LSN {
+        self.seal_lsn_holes();
+        if count == 1 {
+            self.lsn_allocator.allocate()
+        } else {
+            self.lsn_allocator.allocate_batch(count).0
+        }
+    }
+
+    /// Seal the hole ledger at the current allocator seed (Issue #3897).
+    ///
+    /// Call after recovery seeds the allocator, so the feed can use holes
+    /// from before a restart before the first new write. Each allocation
+    /// also calls it. Only the first call has an effect.
+    pub(crate) fn seal_lsn_holes(&self) {
+        self.lsn_holes.seal(|| self.lsn_allocator.current().0);
+    }
+
+    /// Whether recorded holes cover each LSN in `[start, end)` (Issue #3897).
+    ///
+    /// A hole is an LSN that a failed append reserved and did not place. No
+    /// write fills it. The replication feed skips only such gaps.
     pub(crate) fn lsn_gap_is_settled(&self, start: LSN, end: LSN) -> bool {
         self.lsn_holes.is_settled(start.0, end.0)
     }
@@ -1084,6 +1117,21 @@ impl ConcurrentWal {
             total_pending,
         }
     }
+}
+
+/// The serialized size estimate of `operation`, or `CapacityExceeded` when
+/// it is over [`super::entry::MAX_WAL_ENTRY_SIZE`]. Security check: it limits
+/// entry size to prevent DoS.
+fn checked_entry_capacity(operation: &WalOperation) -> Result<usize> {
+    let estimated = super::estimate_entry_capacity(operation);
+    if estimated > super::entry::MAX_WAL_ENTRY_SIZE {
+        return Err(Error::Storage(StorageError::CapacityExceeded {
+            resource: "WAL entry size".to_string(),
+            current: estimated,
+            limit: super::entry::MAX_WAL_ENTRY_SIZE,
+        }));
+    }
+    Ok(estimated)
 }
 
 #[cfg(test)]
@@ -2083,10 +2131,8 @@ mod sentry_tests {
             matches!(err, Error::Storage(StorageError::WalBackpressureTimeout(_))),
             "{err:?}"
         );
-        assert!(
-            !wal.lsn_gap_is_settled(LSN(1), LSN(3)),
-            "1 and 2 are placed"
-        );
+        assert!(!wal.lsn_gap_is_settled(LSN(1), LSN(2)), "LSN 1 is placed");
+        assert!(!wal.lsn_gap_is_settled(LSN(2), LSN(3)), "LSN 2 is placed");
         assert!(wal.lsn_gap_is_settled(LSN(3), LSN(5)));
         assert!(!wal.lsn_gap_is_settled(LSN(3), LSN(6)), "LSN 5 is free");
     }
@@ -2118,10 +2164,26 @@ mod sentry_tests {
         assert!(wal.lsn_gap_is_settled(LSN(3), LSN(5)));
     }
 
-    /// A serialization failure takes LSNs and places none: the whole band is
-    /// a hole.
+    /// A failure after allocation with nothing placed makes the whole band a
+    /// hole.
     #[test]
-    fn serialize_failure_band_is_a_settled_hole() {
+    fn timed_out_batch_with_nothing_placed_is_a_whole_hole() {
+        let dir = tempdir().unwrap();
+        let wal = wedged_wal(dir.path(), 2, 50);
+        wal.append_batch(vec![test_operation(), test_operation()])
+            .unwrap(); // LSNs 1, 2 fill the ring
+        assert!(
+            wal.append_batch(vec![test_operation(), test_operation()])
+                .is_err()
+        ); // LSNs 3, 4
+        assert!(wal.lsn_gap_is_settled(LSN(3), LSN(5)));
+        assert!(!wal.lsn_gap_is_settled(LSN(2), LSN(3)));
+    }
+
+    /// An oversized entry fails its size check before allocation: it takes no
+    /// LSN and leaves no hole, on each append path.
+    #[test]
+    fn oversized_entry_takes_no_lsn() {
         let dir = tempdir().unwrap();
         let config = ConcurrentWalConfig::new(dir.path()).with_segment_size(MAX_WAL_ENTRY_SIZE * 2);
         let wal = ConcurrentWal::new(config).unwrap();
@@ -2129,14 +2191,16 @@ mod sentry_tests {
         assert!(
             wal.append_batch(vec![test_operation(), oversized_operation()])
                 .is_err()
-        ); // LSNs 2, 3
-        assert!(wal.append_async(oversized_operation()).is_err()); // LSN 4
+        );
+        assert!(wal.append_async(oversized_operation()).is_err());
+        assert!(wal.append_with_handle(oversized_operation()).is_err());
+        assert!(wal.append_sync(oversized_operation()).is_err());
         assert!(
             wal.append_batch_with_handles(vec![oversized_operation()])
                 .is_err()
-        ); // LSN 5
-        assert!(wal.lsn_gap_is_settled(LSN(2), LSN(6)));
-        assert!(!wal.lsn_gap_is_settled(LSN(1), LSN(2)));
+        );
+        assert_eq!(wal.current_lsn(), LSN(2), "no LSN was taken");
+        assert!(!wal.lsn_gap_is_settled(LSN(2), LSN(3)));
     }
 
     /// A refused batch (fail-fast, before allocation) leaves no hole, and a
@@ -2150,20 +2214,38 @@ mod sentry_tests {
             wal.append_batch_with_handles(vec![test_operation(); 3])
                 .is_err()
         ); // refused, no LSN
-        assert!(!wal.lsn_gap_is_settled(LSN(1), LSN(3)));
+        assert!(!wal.lsn_gap_is_settled(LSN(1), LSN(2)));
+        assert!(!wal.lsn_gap_is_settled(LSN(2), LSN(3)));
         assert_eq!(wal.current_lsn(), LSN(2));
     }
 
-    /// The seeded start LSN is the floor: lower LSNs are settled.
+    /// A seeded start LSN settles nothing: after a promotion or a truncation,
+    /// the LSNs below it are history that this WAL does not hold.
     #[test]
-    fn set_next_lsn_settles_lower_lsns() {
+    fn set_next_lsn_settles_no_lower_lsn() {
         let dir = tempdir().unwrap();
         let wal = wedged_wal(dir.path(), 2, 50);
         wal.set_next_lsn(LSN(100));
-        assert!(wal.lsn_gap_is_settled(LSN(10), LSN(100)));
-        assert!(!wal.lsn_gap_is_settled(LSN(10), LSN(101)));
-        wal.forget_lsn_holes_below(LSN(50));
-        assert!(wal.lsn_gap_is_settled(LSN(10), LSN(100)), "the floor stays");
+        wal.append_async(test_operation()).unwrap(); // LSN 100
+        assert!(!wal.lsn_gap_is_settled(LSN(10), LSN(100)));
+    }
+
+    /// Holes persist in the WAL directory. A restart trusts those below the
+    /// new seed.
+    #[test]
+    fn holes_survive_a_wal_restart() {
+        let dir = tempdir().unwrap();
+        {
+            let wal = wedged_wal(dir.path(), 2, 50);
+            wal.append_batch(vec![test_operation(), test_operation()])
+                .unwrap(); // LSNs 1, 2
+            assert!(wal.append_async(test_operation()).is_err()); // LSN 3
+        }
+        let wal = wedged_wal(dir.path(), 2, 50);
+        wal.set_next_lsn(LSN(10));
+        wal.seal_lsn_holes();
+        assert!(wal.lsn_gap_is_settled(LSN(3), LSN(4)));
+        assert!(!wal.lsn_gap_is_settled(LSN(4), LSN(10)));
     }
 
     /// 🎯 Target: Thread-local stripe affinity caching.

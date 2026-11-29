@@ -1757,6 +1757,11 @@ impl AletheiaDB {
             #[cfg(feature = "semantic-temporal")]
             db.reseed_drift_registry_after_quarantine();
 
+            // Issue #3897: the allocator is seeded now. Trust the recorded
+            // LSN holes from before this start that are below the seed, so the
+            // feed can skip them before the first new write.
+            db.wal.seal_lsn_holes();
+
             // Asynchronous replication transport wiring (Issue #3355, Slice
             // C). Both may be configured simultaneously (a serving replica);
             // role/write-rejection (Slice A) is independent of this wiring.

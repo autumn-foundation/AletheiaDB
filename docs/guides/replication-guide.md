@@ -139,10 +139,13 @@ This is the part to internalize before relying on a replica for anything:
   printed by the harness but not asserted.
 
 - **An LSN hole does not stop a replica** (Issue #3897). A failed append
-  (a backpressure timeout or a serialization failure) leaves LSNs that no
-  write will fill. The feed skips such a *settled* gap and sends it in
-  `FetchOutcome::Entries::skipped`. It never skips a gap that a write can
-  still fill. See [ADR-0065](../adr/0065-replication-feed-skips-settled-lsn-holes.md).
+  (for example a backpressure timeout) leaves LSNs that no write will fill.
+  The primary records these holes, also on disk. The feed skips only a
+  recorded hole and sends it in `FetchOutcome::Entries::skipped`. It never
+  skips another gap. See
+  [ADR-0065](../adr/0065-replication-feed-skips-recorded-lsn-holes.md).
+  Upgrade replicas before the primary: a replica before protocol version 2
+  stops at a hole, as before.
 - **A paused/disconnected replica simply stops advancing** — it does not
   serve stale-but-moving data incorrectly, it serves a **frozen**,
   internally consistent snapshot at its last applied position until the
@@ -398,10 +401,10 @@ before failing over (see the [Promotion Runbook](promotion-runbook.md)).
   lookups and adjacency reads. Bulk scans and the borrowing iterator accessors
   are not gated — they were never point-in-time snapshots on a primary either.
   Use the bi-temporal reads when you need one.
-- **LSN hole ledger is in memory and bounded.** The primary keeps at most
-  4096 recorded holes. If it removes one, a replica behind it waits there
-  until the primary restarts (a diagnostic is logged once). Entries that a
-  failed WAL flush drops are not recorded as holes either.
+- **The LSN hole ledger is bounded.** The primary keeps at most 4096
+  recorded holes. If it removes one, a replica behind it waits there (a
+  diagnostic is logged once). A crash right after a failed append can lose
+  that hole. Entries that a failed WAL flush drops are not recorded.
 - **Server connection cap.** A `ReplicationServer` serves at most
   `MAX_CONCURRENT_CONNECTIONS` (16) connections concurrently; connections
   beyond that are refused immediately with no response. Frame payloads are

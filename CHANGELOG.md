@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `FetchOutcome::Entries` has a new field, `skipped: Vec<LsnRange>`
   (Issue #3897). Code that builds this variant must set it (`Vec::new()` for a
-  dense batch). New public type: `LsnRange`.
+  dense batch). Code that destructures it without `..` must change too. New
+  public type: `LsnRange`. The TCP replication `PROTOCOL_VERSION` is now 2.
 - `StorageError` is now `#[non_exhaustive]` and has a new variant,
   `WalBackpressureTimeout(WalBackpressureTimeout)` (Issue #3800). An exhaustive
   `match` on `StorageError` outside this crate needs a `_` arm. The
@@ -84,10 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A replica no longer stops for good at an LSN hole that a failed WAL append
-  leaves (Issue #3897). The primary records the LSNs that a timed-out or
-  failed append did not write. The feed skips only these settled gaps and
-  sends them to the replica, which checks each one. Holes from before a
-  primary restart are skipped too. See ADR-0065.
+  leaves (Issue #3897). The WAL records the LSNs that a failed append did not
+  write, in `{wal_dir}/lsn_holes.json`. The feed skips only these holes and
+  sends them to the replica, which checks each one. An oversized WAL entry
+  now fails before LSN allocation and takes no LSN. See ADR-0065.
 
 - A WAL backpressure timeout in `Synchronous` mode no longer blocks later WAL
   appends (Issue #3800). The timed-out batch left its prefix in the ring, and

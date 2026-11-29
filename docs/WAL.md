@@ -965,8 +965,9 @@ Setting `max_append_block_ms: 0` restores the legacy unbounded block.
 > retriable): their durability status can be UNKNOWN.
 >
 > **LSN holes.** A timed-out append leaves its unplaced LSNs unwritten. The
-> WAL records them as settled holes, and the replication feed skips them
-> (Issue #3897, ADR-0065).
+> WAL records them as holes in `{wal_dir}/lsn_holes.json`, and the
+> replication feed skips them (Issue #3897, ADR-0065). An oversized entry
+> fails before LSN allocation, so it leaves no hole.
 >
 > **Known limit.** On the group-commit commit path, a fitting batch on a full
 > ring waits the full bound: see Issue #3898.

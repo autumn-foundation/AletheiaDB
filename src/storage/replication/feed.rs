@@ -152,10 +152,10 @@ pub(crate) fn fetch_entries_from_wal(
     // striped ring buffers flush independently, so later LSNs can be on disk
     // while earlier ones (even of the same commit frame) are still buffered
     // in another stripe. Shipping past such a gap would let a replica
-    // silently skip committed transactions. So stop at the first gap that a
-    // write can still fill: it heals on a later poll. A settled gap (a failed
-    // append, or an LSN from before this process) never heals: skip it and
-    // tell the replica (Issue #3897).
+    // silently skip committed transactions, or history that this WAL does
+    // not hold (after a promotion or a truncation). So stop at the first gap
+    // that is not a recorded hole. A recorded hole (a failed append) never
+    // heals: skip it and tell the replica (Issue #3897).
     let skipped = settle_gaps(&mut entries, start.0, max_entries, |a, b| {
         wal.lsn_gap_is_settled(LSN(a), LSN(b))
     });
