@@ -112,10 +112,20 @@ fn remove_allocs(indexes: &CurrentIndexes) -> usize {
     })
 }
 
+/// Do a create, an update, and a remove on a scratch store outside the count.
+/// This moves one-time allocations (thread-locals, lazy statics, interners)
+/// out of the first measured store. Nextest runs each test in its own
+/// process, so each test must call this.
+fn warm_up() {
+    let _ = count_allocs(|| {});
+    let scratch = store(true);
+    let _ = update_allocs(&scratch);
+    let _ = remove_allocs(&scratch);
+}
+
 #[test]
 fn in_place_update_with_an_index_adds_no_allocations() {
-    // Warm up the thread-locals and lazy statics outside the count.
-    let _ = count_allocs(|| {});
+    warm_up();
     let plain = store(false);
     let indexed = store(true);
     let _ = update_allocs(&plain);
@@ -133,7 +143,7 @@ fn in_place_update_with_an_index_adds_no_allocations() {
 
 #[test]
 fn remove_with_an_index_adds_no_allocations() {
-    let _ = count_allocs(|| {});
+    warm_up();
     let plain = store(false);
     let indexed = store(true);
 
@@ -151,7 +161,7 @@ fn remove_with_an_index_adds_no_allocations() {
 /// must add no allocations.
 #[test]
 fn create_with_indexes_on_other_labels_adds_no_allocations() {
-    let _ = count_allocs(|| {});
+    warm_up();
     let create_allocs = |indexes: &CurrentIndexes| {
         let nodes: Vec<Node> = (1..=NODES).map(person).collect();
         count_allocs(|| {
