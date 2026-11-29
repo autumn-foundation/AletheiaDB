@@ -215,8 +215,8 @@ pub fn deserialize_vector(bytes: &[u8]) -> Result<(Arc<[f32]>, usize)> {
         // 5. Any bit pattern is valid for f32 (including NaN, infinity).
         let mut values = Vec::with_capacity(dimension);
         if dimension > 0 {
-            // SAFETY: see the argument above. Lengths are checked and every
-            // bit pattern is valid for the element type.
+            // SAFETY: see the argument above. The code checks the lengths.
+            // Every bit pattern is valid for the element type.
             unsafe {
                 let src_ptr = data_slice.as_ptr();
                 // The destination pointer is correctly aligned for f32.
@@ -385,8 +385,8 @@ pub fn deserialize_sparse_vector(bytes: &[u8]) -> Result<(Arc<SparseVec>, usize)
         // 5. u32 has no invalid bit patterns, so any byte sequence is valid.
         let mut indices = Vec::with_capacity(nnz);
         if nnz > 0 {
-            // SAFETY: see the argument above. Lengths are checked and every
-            // bit pattern is valid for the element type.
+            // SAFETY: see the argument above. The code checks the lengths.
+            // Every bit pattern is valid for the element type.
             unsafe {
                 let src_ptr = indices_slice.as_ptr();
                 let dst_ptr = indices.as_mut_ptr() as *mut u8;
@@ -422,8 +422,8 @@ pub fn deserialize_sparse_vector(bytes: &[u8]) -> Result<(Arc<SparseVec>, usize)
         // 4. f32 has no invalid bit patterns (NaNs are allowed).
         let mut values = Vec::with_capacity(nnz);
         if nnz > 0 {
-            // SAFETY: see the argument above. Lengths are checked and every
-            // bit pattern is valid for the element type.
+            // SAFETY: see the argument above. The code checks the lengths.
+            // Every bit pattern is valid for the element type.
             unsafe {
                 let src_ptr = values_slice.as_ptr();
                 let dst_ptr = values.as_mut_ptr() as *mut u8;

@@ -1,8 +1,10 @@
 //! Guard: every production `unsafe` site must carry a `SAFETY` label (Issue #3884).
 //!
-//! A site passes if `SAFETY` appears within 6 lines above it, or a `Safety`
-//! word appears in the contiguous comment/attribute block directly above it.
-//! Test code (`*_tests.rs`, inline `#[cfg(test)] mod x {`) is skipped.
+//! A site passes in one of two cases. Case 1: `SAFETY` appears within 6 lines
+//! above it. Case 2: the word "safety" appears in the comment or attribute
+//! block directly above it (this accepts a `/// # Safety` doc section).
+//! The guard skips test code: `*_tests.rs` files and inline
+//! `#[cfg(test)] mod x {` blocks.
 
 use std::fs;
 use std::path::{Path, PathBuf};
