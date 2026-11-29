@@ -33,6 +33,15 @@
 //!   configured `max_schema_as_of_entities` limit (see FIX #6) so a pathological
 //!   Cartesian product (`MATCH (a),(b),(c)`) cannot exhaust memory; exceeding
 //!   the cap is a structured [`CypherError`], never an OOM.
+//! * **WHERE pushdown (Issue #3831).** The matcher checks each top-level `AND`
+//!   conjunct when it binds the last variable of that conjunct. If the check
+//!   fails, the matcher stops that branch immediately. This keeps the bindings
+//!   below the cap when the `WHERE` is selective. The matcher uses pushdown only
+//!   if no conjunct can cause an error. If a conjunct can cause an error, the
+//!   matcher applies the full predicate after the match. The result rows and
+//!   their order do not change.
+//! * **Parameters.** An unbound `$param` in a pattern or in `WHERE` always
+//!   causes an error, before the match starts.
 //!
 //! # House rule
 //!
@@ -236,96 +245,15 @@ pub fn evaluate(
         }
     }
 
-    // ---- Materialize the current-state node set once (sorted by id for
-    // deterministic candidate enumeration and stable output order).
-    let mut nodes: Vec<Node> = db.current.all_nodes().collect();
-    nodes.sort_by_key(|n| n.id);
-    let mut node_by_id: HashMap<NodeId, usize, IdHashBuilder> =
-        HashMap::with_capacity_and_hasher(nodes.len(), IdHashBuilder::default());
-    for (idx, node) in nodes.iter().enumerate() {
-        node_by_id.insert(node.id, idx);
-    }
-
-    // Cap on the materialized intermediate binding count (FIX #6): reuse the
-    // configurable `max_schema_as_of_entities` limit so a pathological
-    // Cartesian product cannot exhaust memory. Read once, up front.
-    let binding_cap = db.historical.read().max_schema_as_of_entities();
-
-    let eval = MultiEval {
-        db,
-        params,
-        nodes,
-        node_by_id,
-    };
-
-    // ---- Per-pattern candidate memoization (FIX #6): a pattern's first-node
-    // candidate set (the unbound label/property scan) is base-independent, so
-    // compute it once per pattern and reuse it across every outer binding
-    // instead of re-scanning all nodes per base binding.
-    let mut first_memos: Vec<Vec<Node>> = Vec::with_capacity(pattern.len());
-    for p in pattern {
-        let memo = match p.elements.first() {
-            Some(CypherPatternElement::Node(first)) => eval.scan_node_candidates(first)?,
-            _ => Vec::new(),
-        };
-        first_memos.push(memo);
-    }
-
-    // ---- WHERE pushdown (first pattern only): prune first-node candidates by
-    // top-level AND conjuncts that reference only the first node's variable, so
-    // doomed candidates are never expanded. The full WHERE still runs below,
-    // so this only drops rows the final filter would drop anyway.
-    if let (Some(predicate), Some(memo), Some(CypherPatternElement::Node(first))) = (
-        where_clause.as_ref(),
-        first_memos.first_mut(),
-        pattern.first().and_then(|p| p.elements.first()),
-    ) && let Some(var) = &first.variable
-    {
-        let mut conjuncts = Vec::new();
-        collect_first_node_conjuncts(predicate, var, &mut conjuncts);
-        if !conjuncts.is_empty() {
-            memo.retain(|node| {
-                let binding: Binding = vec![(var.clone(), EntityResult::Node(node.clone()))];
-                // Prune only on a definite non-True; an error keeps the
-                // candidate so the final filter reports it exactly as before.
-                conjuncts.iter().all(|c| {
-                    !matches!(eval.eval_predicate(c, &binding), Ok(Tri::False | Tri::Null))
-                })
-            });
-        }
-    }
-
-    // ---- Nested-loop binding matcher: extend the binding set by each pattern.
-    // Each branch threads its `used_edges` set forward for relationship
-    // uniqueness across the whole clause (FIX #1).
-    let mut env: Vec<PartialBinding> = vec![PartialBinding::default()];
-    for (p, first_memo) in pattern.iter().zip(first_memos.iter()) {
-        let mut next: Vec<PartialBinding> = Vec::new();
-        for base in &env {
-            eval.match_pattern_extends(p, base, first_memo, &mut next)?;
-            if next.len() > binding_cap {
-                return Err(CypherError::UnsupportedFeature(format!(
-                    "multi-pattern result exceeds {binding_cap} intermediate \
-                     bindings; add a more selective WHERE filter or labels to \
-                     narrow the Cartesian product (configurable via \
-                     max_schema_as_of_entities)"
-                )));
-            }
-        }
-        env = next;
-    }
-
-    // ---- WHERE filter (cross-variable predicates resolve from the binding).
-    // Three-valued (FIX #2): a row survives iff its predicate is `Tri::True`.
-    if let Some(predicate) = where_clause {
-        let mut filtered = Vec::with_capacity(env.len());
-        for binding in env {
-            if eval.eval_predicate(predicate, &binding.vars)? == Tri::True {
-                filtered.push(binding);
-            }
-        }
-        env = filtered;
-    }
+    // ---- Match the patterns and apply the WHERE clause (Issue #3831).
+    let eval = MultiEval::new(db, params, pattern, where_clause.as_ref())?;
+    let env = eval.match_env(pattern, |cap| {
+        format!(
+            "multi-pattern result exceeds {cap} intermediate bindings; add a more \
+             selective WHERE filter or labels to narrow the Cartesian product \
+             (configurable via max_schema_as_of_entities)"
+        )
+    })?;
 
     // ---- Projection: each surviving binding becomes a QueryRow.
     let entity_order = return_star_var_order(pattern);
@@ -377,89 +305,16 @@ pub(crate) fn match_bindings(
     where_clause: Option<&CypherExpr>,
     params: &HashMap<String, CypherParameterValue>,
 ) -> Result<Vec<Binding>, CypherError> {
-    // Materialize the current-state node set once (sorted by id for a
-    // deterministic candidate enumeration and stable output order), mirroring
-    // `evaluate`.
-    let mut nodes: Vec<Node> = db.current.all_nodes().collect();
-    nodes.sort_by_key(|n| n.id);
-    let mut node_by_id: HashMap<NodeId, usize, IdHashBuilder> =
-        HashMap::with_capacity_and_hasher(nodes.len(), IdHashBuilder::default());
-    for (idx, node) in nodes.iter().enumerate() {
-        node_by_id.insert(node.id, idx);
-    }
-
-    let binding_cap = db.historical.read().max_schema_as_of_entities();
-
-    let eval = MultiEval {
-        db,
-        params,
-        nodes,
-        node_by_id,
-    };
-
-    // Per-pattern first-node candidate memoization (base-independent scan).
-    let mut first_memos: Vec<Vec<Node>> = Vec::with_capacity(pattern.len());
-    for p in pattern {
-        let memo = match p.elements.first() {
-            Some(CypherPatternElement::Node(first)) => eval.scan_node_candidates(first)?,
-            _ => Vec::new(),
-        };
-        first_memos.push(memo);
-    }
-
-    // Nested-loop binding matcher: extend the binding set by each pattern.
-    let mut env: Vec<PartialBinding> = vec![PartialBinding::default()];
-    for (p, first_memo) in pattern.iter().zip(first_memos.iter()) {
-        let mut next: Vec<PartialBinding> = Vec::new();
-        for base in &env {
-            eval.match_pattern_extends(p, base, first_memo, &mut next)?;
-            if next.len() > binding_cap {
-                return Err(CypherError::UnsupportedFeature(format!(
-                    "write reading pattern exceeds {binding_cap} intermediate bindings; add a \
-                     more selective WHERE filter or labels to narrow the match (configurable via \
-                     max_schema_as_of_entities)"
-                )));
-            }
-        }
-        env = next;
-    }
-
-    // WHERE filter (three-valued: keep a row iff its predicate is `Tri::True`).
-    if let Some(predicate) = where_clause {
-        let mut filtered = Vec::with_capacity(env.len());
-        for binding in env {
-            if eval.eval_predicate(predicate, &binding.vars)? == Tri::True {
-                filtered.push(binding);
-            }
-        }
-        env = filtered;
-    }
+    let eval = MultiEval::new(db, params, pattern, where_clause)?;
+    let env = eval.match_env(pattern, |cap| {
+        format!(
+            "write reading pattern exceeds {cap} intermediate bindings; add a more \
+             selective WHERE filter or labels to narrow the match (configurable via \
+             max_schema_as_of_entities)"
+        )
+    })?;
 
     Ok(env.into_iter().map(|b| b.vars).collect())
-}
-
-/// Collect top-level AND conjuncts that are a plain `var.prop <op> literal`
-/// (or reversed) comparison on `var`, safe to evaluate against a lone-node
-/// binding.
-fn collect_first_node_conjuncts<'e>(
-    expr: &'e CypherExpr,
-    var: &str,
-    out: &mut Vec<&'e CypherExpr>,
-) {
-    match expr {
-        CypherExpr::And(a, b) => {
-            collect_first_node_conjuncts(a, var, out);
-            collect_first_node_conjuncts(b, var, out);
-        }
-        CypherExpr::Comparison { left, right, .. } => {
-            let is_prop = |e: &CypherExpr| matches!(e, CypherExpr::Property { variable, .. } if variable == var);
-            let is_value = |e: &CypherExpr| matches!(e, CypherExpr::Value(_));
-            if (is_prop(left) && is_value(right)) || (is_value(left) && is_prop(right)) {
-                out.push(expr);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// Convert a Cypher literal (resolving a `$param`) into a [`PropertyValue`]
@@ -492,18 +347,180 @@ pub(crate) fn cypher_value_to_property(
 }
 
 /// Shared evaluation context: the database handle, bound parameters, and the
-/// materialized node snapshot.
+/// `WHERE` plan.
 struct MultiEval<'a> {
     db: &'a AletheiaDB,
     params: &'a HashMap<String, CypherParameterValue>,
-    nodes: Vec<Node>,
-    node_by_id: HashMap<NodeId, usize, IdHashBuilder>,
+    filter: WhereFilter<'a>,
+}
+
+impl<'a> MultiEval<'a> {
+    /// Check the parameters, then plan the `WHERE` clause.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CypherError::ParameterError`] if a pattern or the `WHERE`
+    /// clause refers to an unbound `$param`. The check does not use the data,
+    /// so the error does not depend on which branches the matcher prunes. The
+    /// single-entity pipeline also resolves its parameters before it reads data.
+    fn new(
+        db: &'a AletheiaDB,
+        params: &'a HashMap<String, CypherParameterValue>,
+        pattern: &'a [CypherPattern],
+        where_clause: Option<&'a CypherExpr>,
+    ) -> Result<Self, CypherError> {
+        check_params(pattern, where_clause, params)?;
+        Ok(Self {
+            db,
+            params,
+            filter: plan_where(where_clause, pattern, params),
+        })
+    }
 }
 
 impl MultiEval<'_> {
-    /// Borrow a materialized node by id, if present in the snapshot.
-    fn node_ref(&self, id: NodeId) -> Option<&Node> {
-        self.node_by_id.get(&id).map(|&idx| &self.nodes[idx])
+    /// Match each pattern, apply the `WHERE` clause, and return the bindings.
+    ///
+    /// `cap_message` gives the error text when the binding count is more than
+    /// the `max_schema_as_of_entities` cap (FIX #6). The matcher removes the
+    /// branches that fail a pushed conjunct before it checks the cap.
+    fn match_env(
+        &self,
+        pattern: &[CypherPattern],
+        cap_message: impl Fn(usize) -> String,
+    ) -> Result<Vec<PartialBinding>, CypherError> {
+        if let WhereFilter::Push(push) = &self.filter {
+            for conjunct in &push.constant {
+                if self.eval_predicate(conjunct, &Vec::new())? != Tri::True {
+                    return Ok(Vec::new());
+                }
+            }
+        }
+
+        let binding_cap = self.db.historical.read().max_schema_as_of_entities();
+
+        // First-node candidates (FIX #6). The scan does not use the base binding,
+        // so do it one time for each pattern. Do not scan when an earlier
+        // pattern binds the first variable: each base binding has it.
+        let mut bound_vars: HashSet<&str> = HashSet::new();
+        let mut first_memos: Vec<Vec<Node>> = Vec::with_capacity(pattern.len());
+        for p in pattern {
+            let memo = match p.elements.first() {
+                Some(CypherPatternElement::Node(first))
+                    if !first
+                        .variable
+                        .as_deref()
+                        .is_some_and(|v| bound_vars.contains(v)) =>
+                {
+                    let mut memo = self.scan_node_candidates(first)?;
+                    if let Some(var) = &first.variable {
+                        self.retain_passing(&mut memo, var)?;
+                    }
+                    memo
+                }
+                _ => Vec::new(),
+            };
+            first_memos.push(memo);
+            bound_vars.extend(declared_vars(std::slice::from_ref(p)));
+        }
+
+        // Nested-loop matcher. Each branch keeps its own `used_edges` set, so
+        // each relationship occurs only one time in the clause (FIX #1).
+        let mut env: Vec<PartialBinding> = vec![PartialBinding::default()];
+        for (p, first_memo) in pattern.iter().zip(first_memos.iter()) {
+            let mut next: Vec<PartialBinding> = Vec::new();
+            for base in &env {
+                self.match_pattern_extends(p, base, first_memo, &mut next)?;
+                if next.len() > binding_cap {
+                    return Err(CypherError::UnsupportedFeature(cap_message(binding_cap)));
+                }
+            }
+            env = next;
+        }
+
+        // Post-filter (three-valued, FIX #2): keep a row only if it is `Tri::True`.
+        if let WhereFilter::Post(predicate) = &self.filter {
+            let mut filtered = Vec::with_capacity(env.len());
+            for binding in env {
+                if self.eval_predicate(predicate, &binding.vars)? == Tri::True {
+                    filtered.push(binding);
+                }
+            }
+            env = filtered;
+        }
+        Ok(env)
+    }
+
+    /// Whether `vars` passes each pushed conjunct that `new_vars` completes.
+    ///
+    /// A conjunct is complete when all its variables have a binding. Call this
+    /// one time for each step, with the variables that the step binds. Then the
+    /// matcher checks each conjunct one time on each branch.
+    ///
+    /// `memo_var` is the first variable of a pattern when the node comes from
+    /// its pre-filtered memo. The check then skips the conjuncts that read only
+    /// that variable, because [`Self::retain_passing`] checked them.
+    fn passes(
+        &self,
+        vars: &Binding,
+        new_vars: &[&str],
+        memo_var: Option<&str>,
+    ) -> Result<bool, CypherError> {
+        let WhereFilter::Push(push) = &self.filter else {
+            return Ok(true);
+        };
+        for (conjunct, reads) in &push.bound {
+            if memo_var.is_some_and(|m| reads.as_slice() == [m]) {
+                continue;
+            }
+            if reads.iter().any(|r| new_vars.contains(r))
+                && reads.iter().all(|r| lookup(vars, r).is_some())
+                && self.eval_predicate(conjunct, vars)? != Tri::True
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Keep only the memo nodes that pass each pushed conjunct that reads only
+    /// `var`.
+    ///
+    /// These conjuncts do not use the base binding, so the matcher checks them
+    /// one time for each pattern, not one time for each base binding.
+    fn retain_passing(&self, memo: &mut Vec<Node>, var: &str) -> Result<(), CypherError> {
+        let WhereFilter::Push(push) = &self.filter else {
+            return Ok(());
+        };
+        let own: Vec<&CypherExpr> = push
+            .bound
+            .iter()
+            .filter(|(_, reads)| reads.as_slice() == [var])
+            .map(|(conjunct, _)| *conjunct)
+            .collect();
+        if own.is_empty() {
+            return Ok(());
+        }
+        let mut probe: Binding = vec![(var.to_string(), EntityResult::Null)];
+        let mut kept = Vec::with_capacity(memo.len());
+        for node in memo.drain(..) {
+            probe[0].1 = EntityResult::Node(node);
+            let mut pass = true;
+            for conjunct in &own {
+                if self.eval_predicate(conjunct, &probe)? != Tri::True {
+                    pass = false;
+                    break;
+                }
+            }
+            if pass
+                && let EntityResult::Node(node) =
+                    std::mem::replace(&mut probe[0].1, EntityResult::Null)
+            {
+                kept.push(node);
+            }
+        }
+        *memo = kept;
+        Ok(())
     }
 
     /// Extend `base` by every assignment that satisfies `pattern`, appending
@@ -553,6 +570,9 @@ impl MultiEval<'_> {
                 && lookup(&vars, var).is_none()
             {
                 vars.push((var.clone(), EntityResult::Node(node.clone())));
+                if !self.passes(&vars, &[var.as_str()], Some(var.as_str()))? {
+                    continue;
+                }
             }
             let binding = PartialBinding {
                 vars,
@@ -596,41 +616,66 @@ impl MultiEval<'_> {
             if binding.used_edges.contains(&edge.id) {
                 continue;
             }
-            let Some(far_node) = self.node_ref(far_id).cloned() else {
-                // Orphaned edge whose endpoint is missing from current state.
-                continue;
-            };
-            if !self.node_element_matches(&far_node, next_patt)? {
-                continue;
-            }
-            let mut vars = binding.vars.clone();
-            let mut used_edges = binding.used_edges.clone();
-            used_edges.insert(edge.id);
-            // Unify the far-node variable (a repeated variable must resolve to
-            // the same node id).
-            if let Some(nv) = &next_patt.variable {
-                match lookup(&vars, nv) {
-                    Some(existing) => {
-                        if existing.node_id() != Some(far_node.id) {
-                            continue;
-                        }
+            // The variables this step binds, for the pushed WHERE check.
+            let mut new_vars: [&str; 2] = [""; 2];
+            let mut new_count = 0;
+            let edge_id = edge.id;
+            // A repeated far-node variable must resolve to the same node id.
+            // Check the pattern on the bound copy, so that both checks see the
+            // same node version.
+            let bound_far = next_patt
+                .variable
+                .as_deref()
+                .and_then(|nv| lookup(&binding.vars, nv));
+            let mut vars = match bound_far {
+                Some(existing) => {
+                    let EntityResult::Node(bound) = existing else {
+                        continue;
+                    };
+                    if bound.id != far_id || !self.node_element_matches(bound, next_patt)? {
+                        continue;
                     }
-                    None => vars.push((nv.clone(), EntityResult::Node(far_node.clone()))),
+                    binding.vars.clone()
                 }
-            }
+                None => {
+                    let Ok(far_node) = self.db.current.get_node(far_id) else {
+                        // Orphaned edge whose endpoint is missing from current state.
+                        continue;
+                    };
+                    if !self.node_element_matches(&far_node, next_patt)? {
+                        continue;
+                    }
+                    let mut vars = binding.vars.clone();
+                    if let Some(nv) = &next_patt.variable {
+                        vars.push((nv.clone(), EntityResult::Node(far_node)));
+                        new_vars[new_count] = nv;
+                        new_count += 1;
+                    }
+                    vars
+                }
+            };
             // Bind (and unify) the relationship variable.
             if let Some(rv) = &rel.variable {
                 match lookup(&vars, rv) {
                     Some(existing) => {
-                        if entity_edge_id(existing) != Some(edge.id) {
+                        if entity_edge_id(existing) != Some(edge_id) {
                             continue;
                         }
                     }
-                    None => vars.push((rv.clone(), EntityResult::Edge(edge.clone()))),
+                    None => {
+                        vars.push((rv.clone(), EntityResult::Edge(edge)));
+                        new_vars[new_count] = rv;
+                        new_count += 1;
+                    }
                 }
             }
+            if !self.passes(&vars, &new_vars[..new_count], None)? {
+                continue;
+            }
+            let mut used_edges = binding.used_edges.clone();
+            used_edges.insert(edge_id);
             let next = PartialBinding { vars, used_edges };
-            self.extend_from(elements, idx + 2, next, far_node.id, out)?;
+            self.extend_from(elements, idx + 2, next, far_id, out)?;
         }
         Ok(())
     }
@@ -639,13 +684,19 @@ impl MultiEval<'_> {
     ///
     /// Base-independent (it does not consult any binding), so a pattern's first
     /// node scan is computed once and reused across all outer bindings (FIX #6).
+    ///
+    /// Reads current state by reference and clones only the matches (Issue
+    /// #3831). Sorts the result by id, for a deterministic candidate order. Ids
+    /// are unique, so an unstable sort gives the same order as a stable sort.
+    /// Do not call into the database in this loop: the loop holds shard locks.
     fn scan_node_candidates(&self, patt: &CypherNodePattern) -> Result<Vec<Node>, CypherError> {
         let mut out = Vec::new();
-        for node in &self.nodes {
-            if self.node_element_matches(node, patt)? {
-                out.push(node.clone());
+        for node in self.db.current.iter_nodes() {
+            if self.node_element_matches(&node, patt)? {
+                out.push(Node::clone(&node));
             }
         }
+        out.sort_unstable_by_key(|n| n.id);
         Ok(out)
     }
 
@@ -680,6 +731,8 @@ impl MultiEval<'_> {
             CypherDirection::Incoming | CypherDirection::Both
         );
         let mut result = Vec::new();
+        // Only `Both` can see an edge two times (a self-loop).
+        let dedup = want_out && want_in;
         let mut seen: HashSet<u64, IdHashBuilder> = HashSet::default();
 
         if want_out {
@@ -687,7 +740,7 @@ impl MultiEval<'_> {
                 let Ok(edge) = self.db.get_edge(edge_id) else {
                     continue;
                 };
-                if !self.edge_matches(&edge, rel)? || !seen.insert(edge.id.as_u64()) {
+                if !self.edge_matches(&edge, rel)? || (dedup && !seen.insert(edge.id.as_u64())) {
                     continue;
                 }
                 let far = edge.target;
@@ -699,7 +752,7 @@ impl MultiEval<'_> {
                 let Ok(edge) = self.db.get_edge(edge_id) else {
                     continue;
                 };
-                if !self.edge_matches(&edge, rel)? || !seen.insert(edge.id.as_u64()) {
+                if !self.edge_matches(&edge, rel)? || (dedup && !seen.insert(edge.id.as_u64())) {
                     continue;
                 }
                 let far = edge.source;
@@ -1033,6 +1086,236 @@ impl MultiEval<'_> {
         keyed.sort_by(|a, b| compare_order_keys(&a.0, &b.0, ret));
         rows.extend(keyed.into_iter().map(|(_, row)| row));
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// WHERE pushdown (Issue #3831)
+// ---------------------------------------------------------------------------
+
+/// How the matcher applies the `WHERE` clause.
+enum WhereFilter<'q> {
+    /// No `WHERE` clause.
+    None,
+    /// Check the full predicate after the match.
+    Post(&'q CypherExpr),
+    /// Check each conjunct while the matcher binds.
+    Push(Pushdown<'q>),
+}
+
+/// The top-level `AND` conjuncts of a `WHERE` clause, ready for pushdown.
+///
+/// The matcher checks each conjunct one time, when it binds the last variable
+/// of that conjunct. A row stays only if all conjuncts are [`Tri::True`]. This
+/// gives the same result as the full predicate, because Kleene `AND` is `True`
+/// only if each operand is `True`.
+#[derive(Default)]
+struct Pushdown<'q> {
+    /// Conjuncts that read no variable. The matcher checks them one time,
+    /// before the match.
+    constant: Vec<&'q CypherExpr>,
+    /// Conjuncts that read variables, each with the variables that it reads.
+    bound: Vec<(&'q CypherExpr, Vec<&'q str>)>,
+}
+
+/// Plan how to apply `predicate`.
+///
+/// The plan uses pushdown only if no conjunct can return an error (see
+/// [`predicate_is_infallible`]). Then an early check cannot cause a new error,
+/// and a removed row cannot hide an error. If a conjunct can return an error,
+/// the matcher applies the full predicate after the match.
+fn plan_where<'q>(
+    predicate: Option<&'q CypherExpr>,
+    pattern: &'q [CypherPattern],
+    params: &HashMap<String, CypherParameterValue>,
+) -> WhereFilter<'q> {
+    let Some(predicate) = predicate else {
+        return WhereFilter::None;
+    };
+    let declared = declared_vars(pattern);
+    let mut conjuncts = Vec::new();
+    split_conjuncts(predicate, &mut conjuncts);
+    let mut push = Pushdown::default();
+    for conjunct in conjuncts {
+        if !predicate_is_infallible(conjunct, &declared, params) {
+            return WhereFilter::Post(predicate);
+        }
+        let mut reads = Vec::new();
+        collect_read_vars(conjunct, &mut reads);
+        reads.sort_unstable();
+        reads.dedup();
+        if reads.is_empty() {
+            push.constant.push(conjunct);
+        } else {
+            push.bound.push((conjunct, reads));
+        }
+    }
+    WhereFilter::Push(push)
+}
+
+/// Return an error if a pattern or `where_clause` refers to an unbound `$param`.
+fn check_params(
+    pattern: &[CypherPattern],
+    where_clause: Option<&CypherExpr>,
+    params: &HashMap<String, CypherParameterValue>,
+) -> Result<(), CypherError> {
+    let mut names: Vec<&str> = Vec::new();
+    for p in pattern {
+        for element in &p.elements {
+            let props = match element {
+                CypherPatternElement::Node(n) => &n.properties,
+                CypherPatternElement::Relationship(r) => &r.properties,
+            };
+            for (_, value) in props {
+                if let CypherValue::Parameter(name) = value {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    if let Some(expr) = where_clause {
+        collect_param_names(expr, &mut names);
+    }
+    match names.into_iter().find(|name| !params.contains_key(*name)) {
+        Some(name) => Err(CypherError::ParameterError(format!(
+            "unbound parameter: ${name}"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Collect the `$param` names that `expr` refers to.
+fn collect_param_names<'q>(expr: &'q CypherExpr, out: &mut Vec<&'q str>) {
+    match expr {
+        CypherExpr::Value(CypherValue::Parameter(name)) => out.push(name),
+        CypherExpr::FunctionCall { args, .. } | CypherExpr::List(args) => {
+            for arg in args {
+                collect_param_names(arg, out);
+            }
+        }
+        CypherExpr::Comparison { left, right, .. }
+        | CypherExpr::And(left, right)
+        | CypherExpr::Or(left, right) => {
+            collect_param_names(left, out);
+            collect_param_names(right, out);
+        }
+        CypherExpr::Not(inner)
+        | CypherExpr::IsNull(inner)
+        | CypherExpr::IsNotNull(inner)
+        | CypherExpr::Grouped(inner) => collect_param_names(inner, out),
+        CypherExpr::In { expr, values } => {
+            collect_param_names(expr, out);
+            for v in values {
+                collect_param_names(v, out);
+            }
+        }
+        CypherExpr::Contains { expr, .. }
+        | CypherExpr::StartsWith { expr, .. }
+        | CypherExpr::EndsWith { expr, .. } => collect_param_names(expr, out),
+        CypherExpr::Value(_)
+        | CypherExpr::Variable(_)
+        | CypherExpr::Property { .. }
+        | CypherExpr::Star => {}
+    }
+}
+
+/// Split `expr` into its top-level `AND` operands.
+///
+/// The split also goes into parentheses that hold an `AND`.
+fn split_conjuncts<'q>(expr: &'q CypherExpr, out: &mut Vec<&'q CypherExpr>) {
+    match expr {
+        CypherExpr::And(a, b) => {
+            split_conjuncts(a, out);
+            split_conjuncts(b, out);
+        }
+        CypherExpr::Grouped(inner) if matches!(**inner, CypherExpr::And(..)) => {
+            split_conjuncts(inner, out);
+        }
+        other => out.push(other),
+    }
+}
+
+/// The node and relationship variables that the patterns declare.
+fn declared_vars(pattern: &[CypherPattern]) -> HashSet<&str> {
+    let mut vars = HashSet::new();
+    for p in pattern {
+        for element in &p.elements {
+            let var = match element {
+                CypherPatternElement::Node(n) => n.variable.as_deref(),
+                CypherPatternElement::Relationship(r) => r.variable.as_deref(),
+            };
+            vars.extend(var);
+        }
+    }
+    vars
+}
+
+/// Whether [`MultiEval::eval_predicate`] can never return an error for `expr`.
+///
+/// This check does not use the data. It accepts only shapes whose operands are
+/// literals, bound parameters, or properties of declared variables.
+fn predicate_is_infallible(
+    expr: &CypherExpr,
+    declared: &HashSet<&str>,
+    params: &HashMap<String, CypherParameterValue>,
+) -> bool {
+    let pred = |e: &CypherExpr| predicate_is_infallible(e, declared, params);
+    let value = |e: &CypherExpr| value_is_infallible(e, declared, params);
+    match expr {
+        CypherExpr::Comparison { left, right, .. } => value(left) && value(right),
+        CypherExpr::And(a, b) | CypherExpr::Or(a, b) => pred(a) && pred(b),
+        CypherExpr::Not(inner) | CypherExpr::Grouped(inner) => pred(inner),
+        CypherExpr::IsNull(inner) | CypherExpr::IsNotNull(inner) => value(inner),
+        CypherExpr::In { expr, values } => value(expr) && values.iter().all(value),
+        CypherExpr::Contains { expr, .. }
+        | CypherExpr::StartsWith { expr, .. }
+        | CypherExpr::EndsWith { expr, .. } => value(expr),
+        CypherExpr::Value(CypherValue::Bool(_)) => true,
+        _ => false,
+    }
+}
+
+/// Whether [`MultiEval::eval_value`] can never return an error for `expr`.
+fn value_is_infallible(
+    expr: &CypherExpr,
+    declared: &HashSet<&str>,
+    params: &HashMap<String, CypherParameterValue>,
+) -> bool {
+    match expr {
+        CypherExpr::Value(CypherValue::Parameter(name)) => params.contains_key(name),
+        CypherExpr::Value(_) => true,
+        CypherExpr::Property { variable, .. } => declared.contains(variable.as_str()),
+        CypherExpr::Grouped(inner) => value_is_infallible(inner, declared, params),
+        _ => false,
+    }
+}
+
+/// Collect the variables that an infallible predicate reads.
+fn collect_read_vars<'q>(expr: &'q CypherExpr, out: &mut Vec<&'q str>) {
+    match expr {
+        CypherExpr::Property { variable, .. } => out.push(variable.as_str()),
+        CypherExpr::Comparison { left, right, .. } => {
+            collect_read_vars(left, out);
+            collect_read_vars(right, out);
+        }
+        CypherExpr::And(a, b) | CypherExpr::Or(a, b) => {
+            collect_read_vars(a, out);
+            collect_read_vars(b, out);
+        }
+        CypherExpr::Not(inner)
+        | CypherExpr::Grouped(inner)
+        | CypherExpr::IsNull(inner)
+        | CypherExpr::IsNotNull(inner) => collect_read_vars(inner, out),
+        CypherExpr::In { expr, values } => {
+            collect_read_vars(expr, out);
+            for v in values {
+                collect_read_vars(v, out);
+            }
+        }
+        CypherExpr::Contains { expr, .. }
+        | CypherExpr::StartsWith { expr, .. }
+        | CypherExpr::EndsWith { expr, .. } => collect_read_vars(expr, out),
+        _ => {}
     }
 }
 
@@ -1381,5 +1664,170 @@ impl ResultIterator for VecResultIterator {
     fn size_hint(&self) -> (usize, Option<usize>) {
         let n = self.rows.len();
         (n, Some(n))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [Tri; 3] = [Tri::True, Tri::False, Tri::Null];
+
+    fn prop(var: &str) -> CypherExpr {
+        CypherExpr::Property {
+            variable: var.to_string(),
+            property: "v".to_string(),
+        }
+    }
+
+    fn eq(var: &str, n: i64) -> CypherExpr {
+        CypherExpr::Comparison {
+            left: Box::new(prop(var)),
+            op: CypherCompOp::Eq,
+            right: Box::new(CypherExpr::Value(CypherValue::Int(n))),
+        }
+    }
+
+    fn and(a: CypherExpr, b: CypherExpr) -> CypherExpr {
+        CypherExpr::And(Box::new(a), Box::new(b))
+    }
+
+    /// Pushdown needs this rule: Kleene `AND` is `True` only if each operand is
+    /// `True`. This test checks all 3^4 inputs of a 4-way `AND`, in both fold
+    /// orders.
+    #[test]
+    fn kleene_and_is_true_iff_all_true() {
+        for a in ALL {
+            for b in ALL {
+                for c in ALL {
+                    for d in ALL {
+                        let all_true = [a, b, c, d].iter().all(|t| *t == Tri::True);
+                        let left = a.and(b).and(c).and(d);
+                        let right = a.and(b.and(c.and(d)));
+                        assert_eq!(left == Tri::True, all_true);
+                        assert_eq!(right == Tri::True, all_true);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Parse a `MATCH` statement into its patterns and `WHERE` clause.
+    fn parse_match(query: &str) -> (Vec<CypherPattern>, Option<CypherExpr>) {
+        match super::super::parser::CypherParser::parse(query) {
+            Ok(CypherStatement::Match {
+                pattern,
+                where_clause,
+                ..
+            }) => (pattern, where_clause),
+            other => panic!("not a MATCH statement: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn split_conjuncts_flattens_and_through_parentheses() {
+        let (a1, b2, c3) = (eq("a", 1), eq("b", 2), eq("c", 3));
+        let expr = and(
+            CypherExpr::Grouped(Box::new(and(a1.clone(), b2.clone()))),
+            c3.clone(),
+        );
+        let mut out = Vec::new();
+        split_conjuncts(&expr, &mut out);
+        assert_eq!(out, vec![&a1, &b2, &c3]);
+    }
+
+    #[test]
+    fn split_conjuncts_keeps_or_and_not_whole() {
+        let or = CypherExpr::Or(Box::new(eq("a", 1)), Box::new(eq("b", 2)));
+        let not = CypherExpr::Not(Box::new(and(eq("a", 1), eq("b", 2))));
+        for expr in [or, not] {
+            let mut out = Vec::new();
+            split_conjuncts(&expr, &mut out);
+            assert_eq!(out, vec![&expr]);
+        }
+    }
+
+    /// The differential proptest uses `AND a.t` to get the post-filter. This
+    /// test makes sure that a bare property still disables pushdown.
+    #[test]
+    fn bare_property_conjunct_disables_pushdown() {
+        let (pattern, predicate) = parse_match("MATCH (a)-[r]->(b) WHERE a.v = 1 AND a.t RETURN a");
+        let params = HashMap::new();
+        let plan = plan_where(predicate.as_ref(), &pattern, &params);
+        assert!(matches!(plan, WhereFilter::Post(_)));
+
+        let (pattern, predicate) =
+            parse_match("MATCH (a)-[r]->(b) WHERE a.v = 1 AND r.w > 2 RETURN a");
+        match plan_where(predicate.as_ref(), &pattern, &params) {
+            WhereFilter::Push(push) => {
+                assert!(push.constant.is_empty());
+                assert_eq!(push.bound.len(), 2);
+            }
+            _ => panic!("expected pushdown"),
+        }
+    }
+
+    #[test]
+    fn check_params_finds_unbound_pattern_and_where_params() {
+        let mut params = HashMap::new();
+        params.insert("p".to_string(), CypherParameterValue::Int(1));
+        for query in [
+            "MATCH (a {k: $q}), (b) RETURN a",
+            "MATCH (a)-[r {w: $q}]->(b) RETURN a",
+            "MATCH (a), (b) WHERE a.v IN [1, $q] RETURN a",
+        ] {
+            let (pattern, predicate) = parse_match(query);
+            let result = check_params(&pattern, predicate.as_ref(), &params);
+            assert!(
+                matches!(result, Err(CypherError::ParameterError(ref m)) if m.contains("$q")),
+                "{query}: {result:?}"
+            );
+        }
+        let (pattern, predicate) = parse_match("MATCH (a {k: $p}) WHERE a.v = $p RETURN a");
+        assert!(check_params(&pattern, predicate.as_ref(), &params).is_ok());
+    }
+
+    #[test]
+    fn infallible_check_accepts_safe_shapes_only() {
+        let declared: HashSet<&str> = ["a", "b"].into_iter().collect();
+        let mut params = HashMap::new();
+        params.insert("p".to_string(), CypherParameterValue::Int(1));
+        let ok = |e: &CypherExpr| predicate_is_infallible(e, &declared, &params);
+
+        assert!(ok(&eq("a", 1)));
+        assert!(ok(&CypherExpr::IsNull(Box::new(prop("b")))));
+        assert!(ok(&CypherExpr::Value(CypherValue::Bool(true))));
+        assert!(ok(&CypherExpr::Comparison {
+            left: Box::new(prop("a")),
+            op: CypherCompOp::Lt,
+            right: Box::new(CypherExpr::Value(CypherValue::Parameter("p".into()))),
+        }));
+
+        // Undeclared variable, unbound parameter, bare property, bare variable.
+        assert!(!ok(&eq("z", 1)));
+        assert!(!ok(&CypherExpr::Comparison {
+            left: Box::new(prop("a")),
+            op: CypherCompOp::Eq,
+            right: Box::new(CypherExpr::Value(CypherValue::Parameter("q".into()))),
+        }));
+        assert!(!ok(&prop("a")));
+        assert!(!ok(&CypherExpr::Variable("a".into())));
+        // An unsafe leaf inside OR, and an unbound parameter inside IN.
+        assert!(!ok(&CypherExpr::Or(
+            Box::new(eq("a", 1)),
+            Box::new(CypherExpr::Variable("b".into())),
+        )));
+        assert!(!ok(&CypherExpr::In {
+            expr: Box::new(prop("a")),
+            values: vec![CypherExpr::Value(CypherValue::Parameter("q".into()))],
+        }));
+    }
+
+    #[test]
+    fn collect_read_vars_lists_each_variable() {
+        let expr = and(eq("a", 1), CypherExpr::Not(Box::new(eq("b", 2))));
+        let mut out = Vec::new();
+        collect_read_vars(&expr, &mut out);
+        assert_eq!(out, vec!["a", "b"]);
     }
 }
