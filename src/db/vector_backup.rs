@@ -503,9 +503,12 @@ mod tests {
 
     #[test]
     fn persist_now_is_a_no_op_without_persistence() {
-        let config = crate::config::AletheiaDBConfig::builder().build();
-        let db = AletheiaDB::with_unified_config(config).unwrap();
+        // `new()` uses a private temporary WAL and no index persistence. The
+        // default config uses a shared WAL path, which parallel tests lock.
+        let db = AletheiaDB::new().unwrap();
         assert!(db.persistence_manager.is_none());
+        db.enable_vector_index("e", HnswConfig::new(2, DistanceMetric::Cosine))
+            .unwrap();
         db.persist_vector_indexes_now().unwrap();
     }
 }
