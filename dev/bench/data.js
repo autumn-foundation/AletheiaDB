@@ -1,5 +1,5 @@
 {
-  "lastUpdate": 1795940047522,
+  "lastUpdate": 1795942169864,
   "repoUrl": "https://github.com/autumn-foundation/AletheiaDB",
   "entries": {
     "AletheiaDB Benchmarks": [
@@ -16,43 +16,43 @@
             "username": "web-flow"
           },
           "distinct": true,
-          "id": "3d6dfe31ac46677ae6aa192ebe140f1088593e0f",
-          "message": "fix(wal): bound foreground waits for the segment writer lock (#3804) (#3900)\n\nCloses #3804.\n\n## Problem\n\n`FlushCoordinator` holds its segment writer lock during all segment I/O,\nfsync included. Foreground callers (`ConcurrentWalSystem::flush`,\n`append_sync`, Synchronous `append_batch`/`commit`, key rotation) took\nit with an untimed `lock()`. On a hung volume they waited with no limit\nat zero CPU.\n\n## Fix\n\n- **`WriterLock`** (`src/storage/wal/writer_lock.rs`, `parking_lot`):\nrecords the holder site, thread token, phase (`locked`, `open`, `write`,\n`fsync`, `rotate`), and phase start time. An RAII guard resets them.\nRe-entry on the holder thread returns an error, not a deadlock.\n- **Bounded foreground acquisition**: `try_lock`, then `try_lock_until`.\nBound = existing `acquire_timeout_ms` (default 120 s, `0` = no bound).\nThis is deadlock detection, not an SLA.\n- **Forensic error** names the blocked site, the wait, the holder site\nand thread, the holder phase, and the time in that phase.\n- **Lock before drain**: `flush_drained` / `rotate_drained` drain the\nring buffer only after they hold the lock, so a timeout drains nothing.\nKey rotation does flush, seal, advance, and reopen in one acquisition.\n- **The background flusher stays unbounded.** Its #3798 heartbeat\nreports a stall.\n- **Counter**: `writer_acquire_timeouts()`.\n- **ADR-0064** (renumbered after trunk took ADR-0063).\n\n### Follow-on fixes from review\n\nA timed-out call returns `Err`, but its entries can still become durable\nlater.\n- `enable_unique_constraint` / `disable_unique_constraint` treated `Err`\nas \"not persisted\". After a failed flush they now buffer a\n**compensating record** (`Drop` after `Declare`, and the reverse). A\nper-database **DDL lock** makes sure a compensating record cannot cancel\na concurrent success.\n- Synchronous mode has no flush thread, so `shutdown()` now does **one\nbounded final flush**.\n- Error text says the durability status is UNKNOWN.\n- Stale \"#3804 = narrow the commit clock\" citations are corrected. That\nwork has no issue yet.\n\n## Process\n\n- Plan with brainstorming, reverse brainstorming, and six hats:\n`docs/plans/2026-11-28-3804-wal-writer-lock-bound.md`.\n- TDD: RED (8 failing tests, hang-detected), then GREEN, then REFACTOR.\n- Review: 4 parallel reviewers (concurrency, durability, tests,\ndocs/STE), then a round-2 reviewer on the fixes. All findings were\nfixed, except the pre-existing items below.\n\n## Tests\n\n- `writer_lock`: fast path, timeout text for every phase, budget `0`,\n`u64::MAX` budget, re-entry, reset after a panic, proptest for I1/I2.\n- `flush_coordinator`: stalled-fsync timeout with no drain and an\nelapsed-time check, rotation without drain/advance, rotation holder\nnamed, re-entry through the rotation closure.\n- `concurrent_system`: all 5 foreground sites in Synchronous mode,\nGroupCommit with the background flusher as holder, no entry lost after\nrelease, `0` = legacy wait, Synchronous shutdown flush.\n- `db::ops`: a failed enable/disable does not replay the wrong state; a\nretry after a failure survives recovery; a clean shutdown with no\nexplicit flush.\n- After the trunk merge: `cargo clippy --all-targets --features\n\"config-toml,mcp-server,sharding-rpc,simulation\" -D warnings` clean;\n`cargo test --lib` 4779 passed; WAL/recovery/constraint integration\ntests passed.\n\n## Bench\n\n`benches/wal_flush_coordinator.rs` (no fsync): a 1-entry flush goes from\n387 ns to 443 ns (phase clock reads). A 64-entry flush shows no\ndetectable change. A real flush includes an fsync, which is\nmilliseconds.\n\n## Out of scope (pre-existing, found in review)\n\n- Synchronous mode: if thread B drains thread A's handle-less frame and\nB's fsync fails, A's `commit()` can drain nothing and return `Ok`. The\nwindow is now smaller (A waits for the lock), but the gap is still\nthere.\n- GroupCommit: foreground drains run outside `commit_membership`, and a\nforeground `flush()` can return `Ok` while the background flusher holds\ndrained but unwritten entries.\n- Moving fsync out of the critical section (ADR-0064, alternatives).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nhttps://claude.ai/code/session_01MxDNjpQnCouRo66GFAsQYd\n\n---------\n\nCo-authored-by: Claude <noreply@anthropic.com>",
-          "timestamp": "2026-11-29T01:49:06-06:00",
-          "tree_id": "4ade5f188c0943deaffa28c77a9c76341619e4cd",
-          "url": "https://github.com/autumn-foundation/AletheiaDB/commit/3d6dfe31ac46677ae6aa192ebe140f1088593e0f"
+          "id": "607083186cddbae10f81e42886dd00bf0b45c385",
+          "message": "⚡ Bolt: push first-node WHERE conjuncts into Cypher multi-pattern scan (instructions -88.9%, allocs -91.3%) (#3881)\n\n## 🎯 Workload\n`examples/bolt_cypher_workload.rs`: 2,000 Person nodes, 12,000 KNOWS\nedges, 500 × `MATCH (n:Person)-[:KNOWS]->(f:Person) WHERE n.age = {age}\nRETURN f.name, f.age ORDER BY f.age DESC LIMIT 10` through\n`execute_cypher`.\n\n## 📈 Profile (callgrind, baseline 29.48G Ir)\n- `multi_pattern::evaluate`: 96.8% inclusive\n- `extend_from`: 58.4% inclusive\n- drop of `PartialBinding`: 18.4%\n- `eval_predicate` (final WHERE): 15.6%\n- libc malloc/free: ~40% self\n\nThe target accounts for well over 5% of the profile.\n\n## 💡 Hypothesis\n`WHERE` runs only after every first-node candidate has been fully\nexpanded. Every Person (2,000) expands 6 edges into 12,000 cloned\nbindings, and ~1/80 survive. Pruning first-node candidates by top-level\nAND conjuncts that reference only the first node's variable avoids\nexpanding doomed candidates.\n\n## 🔧 Change\nIn `evaluate`, filter `first_memos[0]` with conjuncts of the form\n`var.prop <op> literal` on the first node's variable. The full WHERE\nstill runs afterwards, so only rows it would drop anyway are pruned.\nOnly a definite `False`/`Null` prunes. An evaluation error keeps the\ncandidate, so error behavior is unchanged.\n\n## 📊 Measurement (same machine, same session)\n| Counter | Before | After | Delta |\n|---|---|---|---|\n| callgrind Ir | 29,483,076,099 | 3,284,613,548 | **-88.9%** |\n| dhat blocks | 37,811,419 | 3,271,422 | **-91.3%** |\n| dhat bytes | 7,323,830,751 | 797,317,243 | -89.1% |\n\nOutput unchanged (`sink=5000`). `cargo clippy --all-targets --features\ncypher -- -D warnings` clean; `cargo test --lib --features cypher\ncypher`: 538 passed, 0 failed. Full `cargo test --all-features` was not\nrun because the sandbox disk filled during test builds.\n\n## 🔬 Reproduce\n```\ncargo build --profile bench --features cypher --example bolt_cypher_workload\nBOLT_QUERY_ITERS=500 valgrind --tool=callgrind target/release/examples/bolt_cypher_workload\nBOLT_QUERY_ITERS=500 valgrind --tool=dhat target/release/examples/bolt_cypher_workload\n```\nThe baseline is committed separately (52704f2); check it out to\nreproduce the before numbers.\n\n---\n_Generated by [Claude\nCode](https://claude.ai/code/session_014SDXs21rthDb3vJKYoiAJv)_\n\n---------\n\nCo-authored-by: Claude <noreply@anthropic.com>",
+          "timestamp": "2026-11-29T02:36:03-06:00",
+          "tree_id": "5b8e263ea334bd64de2861f8e726e0a592ae3efc",
+          "url": "https://github.com/autumn-foundation/AletheiaDB/commit/607083186cddbae10f81e42886dd00bf0b45c385"
         },
-        "date": 1795940047521,
+        "date": 1795942169863,
         "tool": "customSmallerIsBetter",
         "benches": [
           {
             "name": "target_3_hop/traverse_three_hops",
-            "value": 159.32191628030844,
+            "value": 162.60854547907005,
             "unit": "ns"
           },
           {
             "name": "target_single_hop/traverse_one_hop",
-            "value": 18.08461438237156,
+            "value": 17.20148117561049,
             "unit": "ns"
           },
           {
             "name": "target_time_travel/at_anchor",
-            "value": 213.88357071938532,
+            "value": 210.71497046395757,
             "unit": "ns"
           },
           {
             "name": "target_time_travel/with_5_deltas",
-            "value": 166.96751558637087,
+            "value": 163.49243025810492,
             "unit": "ns"
           },
           {
             "name": "target_time_travel/worst_case_9_deltas",
-            "value": 213.35572257298293,
+            "value": 209.4982313787815,
             "unit": "ns"
           },
           {
             "name": "target_batch_insertion/insert_1000_edges",
-            "value": 356442.7750681744,
+            "value": 351252.2569667305,
             "unit": "ns"
           }
         ]
