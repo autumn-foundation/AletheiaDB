@@ -140,24 +140,36 @@ node properties.
 Each restore path (`restore`, `restore_to_data_dir`, PITR, replica bootstrap,
 `restore_tenant`) enables each index again after the data is complete:
 
-- A vector index is filled from the current nodes. A vector that the index
-  does not accept (for example, a wrong dimension) is skipped.
+- The restore fills a vector index from the current nodes. It skips a vector
+  that the index does not accept (a wrong dimension, NaN, or infinity).
 - A temporal vector index is rebuilt from history (see ADR-0063). PITR does
   this after the WAL replay, so the index includes the replayed writes.
 - `restore_to_data_dir` writes the index files before it returns. A reopen
-  enables the indexes again.
+  enables the indexes again. If a step after the file copy fails,
+  `restore_to_data_dir` removes `data_dir/indexes`, so you can try again.
 
 Limits:
 
-- A config with a custom metric is not recorded: a closure cannot be stored.
-  The backup gives a warning.
-- A memory-mapped config is restored as an in-memory index. Its file path is
-  for the source host.
-- If an index cannot be enabled, the restore gives a warning and continues.
-  The data is complete. Enable the index again with `rebuild_vector_index` or
-  `enable_temporal_vector_index`.
-- A restore takes longer for each index, because it rebuilds the index.
+- The backup does not record a config with a custom metric, because it
+  cannot store a closure. It also does not record a temporal index on that
+  property. It logs a warning.
+- The restore makes a memory-mapped config an in-memory index. The file path
+  is on the source host.
+- The restore reserves at most `max(1024, node count)` slots for each index.
+  The index grows when necessary.
+- A vector index property name must be one path part of 1 to 255 bytes, with
+  no `/`, `\`, or NUL. The restore refuses other names from an archive.
+- If the restore cannot enable an index, it logs a warning and continues. The
+  data is complete. Enable the index again with `rebuild_vector_index` or
+  `enable_temporal_vector_index`. If the index files cannot be written,
+  `restore_to_data_dir` fails.
+- Each index makes the restore slower, because the restore rebuilds it.
+- After a reopen, a current-state index uses the default quantization and
+  capacity. The index files (`meta.idx`) do not store them. This is also
+  true for a reopen with no restore.
 - A v1–v7 archive has no configs. It restores with no vector index.
+- A build that reads only format 7 refuses a format 8 archive. Upgrade the
+  replicas before the primary.
 
 ## Error Types
 

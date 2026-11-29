@@ -166,6 +166,8 @@ fn restore_to_data_dir_keeps_indexes_after_reopen() {
         // before the drop does not lose them.
         let meta = data_dir.join("indexes/indexes/vector/title_vec/meta.idx");
         assert!(meta.exists(), "{} is missing", meta.display());
+        let sidecar = data_dir.join("indexes/temporal_vector_indexes.dat");
+        assert!(sidecar.exists(), "{} is missing", sidecar.display());
         assert_indexes(&restored, &f);
     }
     let reopened = AletheiaDB::open(&data_dir).unwrap();
@@ -296,4 +298,116 @@ fn durable_restore_tenant_keeps_indexes() {
         .restore_tenant("acme", &albk, TenantQuota::unlimited())
         .unwrap();
     assert_indexes(tenant.db(), &f);
+}
+
+#[test]
+#[serial]
+fn bootstrap_replica_enables_indexes_and_applies_new_writes() {
+    use aletheiadb::{InProcessSource, ReplicationOptions};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let primary_dir = TempDir::new().unwrap();
+    let primary = Arc::new(
+        AletheiaDB::with_unified_config(wal_only_config(&primary_dir.path().join("wal"))).unwrap(),
+    );
+    let f = populate(&primary);
+
+    let replica_dir = TempDir::new().unwrap();
+    let opts = ReplicationOptions {
+        poll_interval: Duration::from_millis(15),
+        batch_max_entries: 500,
+        persist_every: Some(Duration::from_millis(100)),
+        persist_every_entries: 5,
+    };
+    let source = Box::new(InProcessSource::new(Arc::clone(&primary)));
+    let replica = AletheiaDB::bootstrap_replica(source, replica_dir.path(), opts).unwrap();
+    assert_indexes(&replica, &f);
+
+    // A write after the bootstrap reaches the replica index.
+    let late = primary
+        .create_node(
+            "Doc",
+            PropertyMapBuilder::new()
+                .insert_vector("embedding", &[0.7, 0.3])
+                .build(),
+        )
+        .unwrap();
+    let start = Instant::now();
+    while !ids_now(&replica, "embedding", &[1.0, 0.0]).contains(&late) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "late write missing"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// An ephemeral tenant restore uses `AletheiaDB::restore`.
+#[test]
+#[serial]
+fn ephemeral_restore_tenant_keeps_indexes() {
+    use aletheiadb::core::tenant::TenantQuota;
+    use aletheiadb::tenant::TenantManager;
+
+    let dir = TempDir::new().unwrap();
+    let albk = dir.path().join("src.albk");
+    let f = {
+        let db = AletheiaDB::new().unwrap();
+        let f = populate(&db);
+        db.backup(&albk).unwrap();
+        f
+    };
+    let mgr = TenantManager::new_ephemeral();
+    let tenant = mgr
+        .restore_tenant("acme", &albk, TenantQuota::unlimited())
+        .unwrap();
+    assert_indexes(tenant.db(), &f);
+}
+
+/// A database with no vector index restores with no vector index.
+#[test]
+#[serial]
+fn empty_database_round_trip_has_no_vector_index() {
+    let dir = TempDir::new().unwrap();
+    let albk = dir.path().join("src.albk");
+    {
+        let db = AletheiaDB::new().unwrap();
+        db.create_node("Doc", PropertyMapBuilder::new().insert("x", 1i64).build())
+            .unwrap();
+        db.backup(&albk).unwrap();
+    }
+    let check = |db: &AletheiaDB| {
+        assert!(db.list_vector_indexes().is_empty());
+        assert!(db.list_temporal_vector_indexes().is_empty());
+        assert_eq!(db.node_count(), 1);
+    };
+    check(&AletheiaDB::restore(&albk).unwrap());
+    let data_dir = dir.path().join("restored");
+    check(&AletheiaDB::restore_to_data_dir(&albk, &data_dir).unwrap());
+    check(&AletheiaDB::open(&data_dir).unwrap());
+}
+
+/// A temporal index on a property whose current-state index has a custom
+/// metric is not recorded. The restore must not make a different index.
+#[test]
+#[serial]
+fn temporal_index_over_custom_metric_is_skipped() {
+    let dir = TempDir::new().unwrap();
+    let albk = dir.path().join("src.albk");
+    {
+        let db = AletheiaDB::new().unwrap();
+        let mut custom = HnswConfig::new(2, DistanceMetric::Euclidean);
+        custom.custom_metric = Some(CustomMetric {
+            name: "zero".to_string(),
+            distance_fn: std::sync::Arc::new(|_, _| 0.0),
+        });
+        db.enable_vector_index("embedding", custom).unwrap();
+        db.enable_temporal_vector_index("embedding", temporal())
+            .unwrap();
+        db.backup(&albk).unwrap();
+    }
+    let restored = AletheiaDB::restore(&albk).unwrap();
+    assert!(!restored.is_vector_index_enabled_for("embedding"));
+    assert!(restored.list_temporal_vector_indexes().is_empty());
 }

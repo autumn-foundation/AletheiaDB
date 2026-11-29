@@ -190,7 +190,7 @@ AletheiaDB provides four persistence layers for different needs:
 
 **4. Backup / Restore (`*.albk`)**
 - Portable single-file artifact capturing complete bi-temporal state (hot + cold tiers)
-- Records the vector and temporal vector index configs; a restore enables
+- Records the vector and temporal vector index configs. A restore enables
   each index again (Issue #3890)
 - Atomic write (temp → rename); consistent point-in-time snapshot at WAL LSN
 - `AletheiaDB::backup(path)` / `::restore(path)` / `::restore_to_data_dir(path, dir)`
