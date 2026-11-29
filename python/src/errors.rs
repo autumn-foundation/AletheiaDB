@@ -1,6 +1,11 @@
 //! Map AletheiaDB Rust errors to Python exceptions.
+//!
+//! Each exception has a `code` (the #3234 string, for example `"NOT_FOUND"`)
+//! and a `retriable` flag (Issue #3899). The values come from the shared
+//! table in `aletheiadb::core::error_code`.
 
 use aletheiadb::core::error::{Error, StorageError};
+use aletheiadb::core::error_code::ErrorCode;
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
@@ -15,8 +20,9 @@ create_exception!(_native, QueryErrorPy, AletheiaDBError);
 create_exception!(_native, ConfigErrorPy, AletheiaDBError);
 
 pub fn map_error(err: Error) -> PyErr {
+    let (code, retriable) = err.classify();
     let msg = err.to_string();
-    match err {
+    let py_err = match err {
         Error::Storage(StorageError::NodeNotFound(_)) => NodeNotFound::new_err(msg),
         Error::Storage(StorageError::EdgeNotFound(_)) => EdgeNotFound::new_err(msg),
         Error::Storage(StorageError::InvalidId { .. }) => InvalidId::new_err(msg),
@@ -25,15 +31,41 @@ pub fn map_error(err: Error) -> PyErr {
         Error::Temporal(_) => TemporalErrorPy::new_err(msg),
         Error::Query(_) => QueryErrorPy::new_err(msg),
         _ => AletheiaDBError::new_err(msg),
-    }
+    };
+    with_class(py_err, code, retriable)
 }
 
 pub fn map_storage_error(err: StorageError) -> PyErr {
     map_error(Error::Storage(err))
 }
 
+/// A `ConfigError` for a config file that is not valid.
+pub fn config_error(msg: String) -> PyErr {
+    with_class(
+        ConfigErrorPy::new_err(msg),
+        ErrorCode::InvalidArgument,
+        false,
+    )
+}
+
+/// Set `code` and `retriable` on the exception instance.
+fn with_class(err: PyErr, code: ErrorCode, retriable: bool) -> PyErr {
+    Python::attach(|py| {
+        let value = err.value(py);
+        // A failed setattr leaves the class defaults. That is safe.
+        let _ = value.setattr("code", code.as_str());
+        let _ = value.setattr("retriable", retriable);
+    });
+    err
+}
+
 pub fn register(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add("AletheiaDBError", py.get_type::<AletheiaDBError>())?;
+    // Class defaults, for an exception that the SDK did not classify.
+    let base = py.get_type::<AletheiaDBError>();
+    base.setattr("code", ErrorCode::Internal.as_str())?;
+    base.setattr("retriable", false)?;
+
+    module.add("AletheiaDBError", base)?;
     module.add("NodeNotFound", py.get_type::<NodeNotFound>())?;
     module.add("EdgeNotFound", py.get_type::<EdgeNotFound>())?;
     module.add("InvalidId", py.get_type::<InvalidId>())?;

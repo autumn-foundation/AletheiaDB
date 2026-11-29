@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `core::error_code::ErrorCode` and `Error::classify` / `code` /
+  `is_retriable` (Issue #3899). This is the one #3234 code table. The MCP
+  server, the HTTP AQL path, and the Python SDK use it.
 - Background adjacency maintenance (Issue #3810, ADR-0060). A single
   **process-wide** worker thread compacts every database's adjacency indexes
   once writes go quiet, so adjacency reads finally reach the ADR-0026
@@ -80,6 +83,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- HTTP `/query` AQL errors keep their #3234 code and `retriable` flag (Issue
+  #3899). This applies to `execute_query`, `bulk_execute_query`, and
+  `find_node`. Before, a db error became `500 INTERNAL`. For example, a vector
+  query with no vector index now returns `412 FAILED_PRECONDITION`. An engine
+  row limit returns `RESOURCE_EXHAUSTED`.
+- Python SDK errors have a `code` and a `retriable` attribute (Issue #3899).
+  Before, a caller could not tell a transient error from a permanent error.
 - A WAL backpressure timeout in `Synchronous` mode no longer blocks later WAL
   appends (Issue #3800). The timed-out batch left its prefix in the ring, and
   in that mode nothing drained it, so every later append also timed out.

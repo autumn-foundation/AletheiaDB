@@ -95,6 +95,27 @@ for row in rows:
 
 Timestamps accept `datetime`, ISO-8601 strings, integer microseconds since the Unix epoch, or `None` (which means *now*).
 
+## Errors
+
+All SDK errors are subclasses of `AletheiaDBError`. Each error has two attributes:
+
+- `code`: a stable code, for example `"NOT_FOUND"` or `"UNAVAILABLE"`. The MCP and HTTP servers use the same codes.
+- `retriable`: `True` only if a retry of the same call can succeed. Use backoff before you retry.
+
+```python
+import time
+from aletheiadb import AletheiaDBError
+
+for attempt in range(5):
+    try:
+        db.create_node("Person", {"name": "Alice"})
+        break
+    except AletheiaDBError as e:
+        if not e.retriable:
+            raise
+        time.sleep(0.1 * 2**attempt)
+```
+
 ## License
 
 MIT OR Apache-2.0

@@ -450,14 +450,14 @@ async fn handle_find_node(
         let results = builder
             .limit(scan_limit)
             .execute(&db)
-            .map_err(|e| AletheiaHttpError::Internal(e.to_string()))?;
+            .map_err(|e| AletheiaHttpError::from_query_error(&e))?;
 
-        // NOTE: explicit `row_result?` rather than `.flatten()` so storage
-        // errors mid-scan propagate as 500 instead of being silently dropped
-        // and producing a partial `success: true` response.
+        // NOTE: explicit `row_result?` rather than `.flatten()` so errors
+        // mid-scan propagate instead of being silently dropped and producing a
+        // partial `success: true` response. Issue #3899: keep their code.
         let mut nodes = Vec::new();
         for row_result in results {
-            let row = row_result.map_err(|e| AletheiaHttpError::Internal(e.to_string()))?;
+            let row = row_result.map_err(|e| AletheiaHttpError::from_query_error(&e))?;
             if let crate::query::executor::EntityResult::Node(node) = row.entity {
                 // Issue #3348: per-page provenance filter. The scan over-fetches
                 // (see `scan_limit` above) so the page can be refilled to
@@ -577,19 +577,20 @@ async fn handle_execute_query(
             let params =
                 json_to_parameter_map(&params_json).map_err(AletheiaHttpError::BadRequest)?;
             parse_query_with_params(&query, params)
-                .map_err(|e| AletheiaHttpError::QueryParse(e.to_string()))?
+                .map_err(|e| AletheiaHttpError::from_query_error(&e))?
         } else {
-            parse_query(&query).map_err(|e| classify_query_error(e.to_string()))?
+            parse_query(&query).map_err(|e| AletheiaHttpError::from_query_error(&e))?
         };
 
+        // Issue #3899: keep the #3234 code and retriable flag of a db error.
         let results = db
             .execute_query(parsed_query)
-            .map_err(|e| classify_query_error(e.to_string()))?;
+            .map_err(|e| AletheiaHttpError::from_query_error(&e))?;
 
         let rows = results
             .take(MAX_EXEC_RESULTS)
             .map(|row_result| {
-                let row = row_result.map_err(|e| AletheiaHttpError::Internal(e.to_string()))?;
+                let row = row_result.map_err(|e| AletheiaHttpError::from_query_error(&e))?;
                 query_row_to_json(row).map_err(AletheiaHttpError::Internal)
             })
             .collect::<Result<Vec<_>, AletheiaHttpError>>()?;
@@ -786,17 +787,18 @@ async fn handle_bulk_execute_query(
                 let params =
                     json_to_parameter_map(&params_json).map_err(AletheiaHttpError::BadRequest)?;
                 parse_query_with_params(&query_item.query, params)
-                    .map_err(|e| AletheiaHttpError::QueryParse(e.to_string()))?
+                    .map_err(|e| AletheiaHttpError::from_query_error(&e))?
             } else {
-                parse_query(&query_item.query).map_err(|e| classify_query_error(e.to_string()))?
+                parse_query(&query_item.query)
+                    .map_err(|e| AletheiaHttpError::from_query_error(&e))?
             };
 
             let rows = db
                 .execute_query(parsed_query)
-                .map_err(|e| classify_query_error(e.to_string()))?
+                .map_err(|e| AletheiaHttpError::from_query_error(&e))?
                 .take(MAX_EXEC_RESULTS)
                 .map(|row_result| {
-                    let row = row_result.map_err(|e| AletheiaHttpError::Internal(e.to_string()))?;
+                    let row = row_result.map_err(|e| AletheiaHttpError::from_query_error(&e))?;
                     query_row_to_json(row).map_err(AletheiaHttpError::Internal)
                 })
                 .collect::<Result<Vec<_>, AletheiaHttpError>>()?;
@@ -819,16 +821,6 @@ async fn handle_bulk_execute_query(
         Ok(Value::Array(all_results))
     })
     .await
-}
-
-/// Heuristic: parser errors → 400, everything else → 500.
-fn classify_query_error(msg: String) -> AletheiaHttpError {
-    let lowered = msg.to_lowercase();
-    if lowered.contains("syntax") || lowered.contains("parse") {
-        AletheiaHttpError::QueryParse(msg)
-    } else {
-        AletheiaHttpError::Internal(msg)
-    }
 }
 
 /// Classify a `/query` operation into the [`AccessClass`] it requires.
@@ -1859,21 +1851,5 @@ mod tests {
 
         // A generous cap does not trip.
         assert!(bytes.len() < 4096);
-    }
-
-    #[test]
-    fn classify_query_error_routes_parse_errors_to_bad_request() {
-        assert!(matches!(
-            classify_query_error("Syntax error at line 1".into()),
-            AletheiaHttpError::QueryParse(_)
-        ));
-        assert!(matches!(
-            classify_query_error("Parse error".into()),
-            AletheiaHttpError::QueryParse(_)
-        ));
-        assert!(matches!(
-            classify_query_error("Storage failure".into()),
-            AletheiaHttpError::Internal(_)
-        ));
     }
 }

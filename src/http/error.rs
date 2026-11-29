@@ -477,6 +477,41 @@ impl AletheiaHttpError {
         Self::BadRequest(e.to_string())
     }
 
+    /// Classify an error from the AQL path (`execute_query`, Issue #3899).
+    ///
+    /// This uses [`Self::from_db_error`] first. Its `400` fallback is correct
+    /// for bad write input, but not for query errors. Thus this function
+    /// replaces that fallback with the shared code from
+    /// [`Error::classify`](crate::core::error::Error::classify).
+    #[must_use]
+    pub(crate) fn from_query_error(e: &crate::core::error::Error) -> Self {
+        use crate::core::error_code::ErrorCode;
+
+        match Self::from_db_error(e) {
+            Self::BadRequest(message) => {
+                let (code, retriable) = e.classify();
+                match code {
+                    ErrorCode::InvalidArgument
+                        if matches!(e, crate::core::error::Error::Query(_)) =>
+                    {
+                        Self::QueryParse(message)
+                    }
+                    ErrorCode::InvalidArgument => Self::BadRequest(message),
+                    ErrorCode::NotFound => Self::NotFound(message),
+                    ErrorCode::Internal => Self::Internal(message),
+                    code => Self::Structured {
+                        code: code.as_str(),
+                        status: structured_status(code),
+                        retriable,
+                        message,
+                        details: None,
+                    },
+                }
+            }
+            mapped => mapped,
+        }
+    }
+
     fn status(&self) -> StatusCode {
         match self {
             Self::BadRequest(_) | Self::QueryParse(_) => StatusCode::BAD_REQUEST,
@@ -668,6 +703,20 @@ impl AletheiaHttpError {
             );
         }
         response
+    }
+}
+
+/// The HTTP status for a code that has no dedicated variant.
+const fn structured_status(code: crate::core::error_code::ErrorCode) -> StatusCode {
+    use crate::core::error_code::ErrorCode;
+    match code {
+        ErrorCode::NotFound => StatusCode::NOT_FOUND,
+        ErrorCode::InvalidArgument => StatusCode::BAD_REQUEST,
+        ErrorCode::ConstraintViolation | ErrorCode::Conflict => StatusCode::CONFLICT,
+        ErrorCode::FailedPrecondition => StatusCode::PRECONDITION_FAILED,
+        ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::ResourceExhausted => StatusCode::TOO_MANY_REQUESTS,
+        ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
@@ -1330,5 +1379,83 @@ mod tests {
         assert_eq!(body["error"]["message"], "authentication required");
         assert_eq!(body["error"]["retriable"], false);
         assert!(body["error"].get("details").is_none());
+    }
+
+    /// Issue #3899: AQL errors keep the MCP code and retriable flag.
+    #[cfg(feature = "mcp-server")]
+    #[tokio::test]
+    async fn query_errors_match_mcp_classification() {
+        use crate::core::error::{
+            Error, QueryError, StorageError, WalBackpressureTimeout, WalDrainer,
+        };
+        use crate::mcp::McpError;
+
+        let samples: Vec<Error> = vec![
+            StorageError::WalBackpressureTimeout(WalBackpressureTimeout {
+                stripe: 0,
+                waited_ms: 250,
+                bound_ms: 200,
+                batch_len: 1,
+                entries_placed: 0,
+                ring_capacity: 4,
+                drainer: WalDrainer::BackgroundFlusher,
+                flusher_healthy: true,
+            })
+            .into(),
+            QueryError::SyntaxError {
+                message: "bad".into(),
+            }
+            .into(),
+            QueryError::IndexNotFound {
+                index_type: "vector".into(),
+                property_name: "embedding".into(),
+                hint: None,
+            }
+            .into(),
+            QueryError::Timeout { duration_ms: 5 }.into(),
+            QueryError::ResourceExhausted {
+                dimension: "result_rows",
+                limit: 1,
+                consumed: 2,
+                retriable: false,
+            }
+            .into(),
+            crate::core::namespace::NamespaceError::NotFound {
+                namespace: "ghost".into(),
+            }
+            .into(),
+            Error::other("boom"),
+        ];
+
+        for e in &samples {
+            let mcp = McpError::from_db_error(e).to_json();
+            let (_status, http) = body_json(AletheiaHttpError::from_query_error(e)).await;
+            assert_eq!(mcp["code"], http["error"]["code"], "code for {e}");
+            assert_eq!(
+                mcp["retriable"], http["error"]["retriable"],
+                "retriable for {e}"
+            );
+        }
+    }
+
+    /// Issue #3899: the status follows the code on the AQL path.
+    #[tokio::test]
+    async fn query_error_statuses_follow_the_code() {
+        use crate::core::error::{Error, QueryError};
+
+        let syntax: Error = QueryError::SyntaxError {
+            message: "bad".into(),
+        }
+        .into();
+        let (status, _) = body_json(AletheiaHttpError::from_query_error(&syntax)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let timeout: Error = QueryError::Timeout { duration_ms: 5 }.into();
+        let resp = AletheiaHttpError::from_query_error(&timeout).into_response();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(resp.headers().contains_key(axum::http::header::RETRY_AFTER));
+
+        let (status, _) = body_json(AletheiaHttpError::from_query_error(&Error::other("x"))).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

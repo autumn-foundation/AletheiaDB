@@ -513,6 +513,9 @@ Recovery loop: `retriable: true` -> retry with backoff; `INVALID_ARGUMENT` /
 `message` + `details` and re-issue; otherwise escalate. Codes may be added
 over time but never change meaning; treat unknown codes as non-retriable. See
 [docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md#structured-error-codes-and-the-retriable-contract).
+The code table is `Error::classify` in `src/core/error_code.rs` (Issue #3899).
+MCP, the HTTP AQL path (`execute_query`, `bulk_execute_query`, `find_node`),
+and the Python SDK (`e.code`, `e.retriable`) use it. Do not copy the table.
 **The HTTP surface now shares this exact nested envelope (breaking change):**
 `AletheiaHttpError` emits `{"error":{"code","message","retriable","details"?}}`
 (with `trace_id`, when present, a **top-level** sibling of `error`) — the legacy
