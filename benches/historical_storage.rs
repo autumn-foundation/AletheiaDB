@@ -9,7 +9,7 @@ use aletheiadb::core::id::{NodeId, VersionId};
 use aletheiadb::core::interning::GLOBAL_INTERNER;
 use aletheiadb::core::property::PropertyMapBuilder;
 use aletheiadb::core::temporal::time;
-use aletheiadb::storage::historical::HistoricalStorage;
+use aletheiadb::storage::historical::{HistoricalStorage, RetentionPolicy};
 use aletheiadb::storage::version::AnchorConfig;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
@@ -378,6 +378,77 @@ fn bench_interleaved_multi_entity_updates(c: &mut Criterion) {
     group.finish();
 }
 
+/// Benchmark: cache-miss property reconstruction (Issue #3883).
+///
+/// Builds one node with a full delta chain. The property cache has
+/// capacity 0, so each read is a full reconstruction. It measures the time
+/// to walk the chain and apply the deltas.
+fn bench_cache_miss_reconstruction(c: &mut Criterion) {
+    let mut group = c.benchmark_group("cache_miss_reconstruction");
+
+    for num_props in [10usize, 100] {
+        let config = AnchorConfig {
+            anchor_interval: 10,
+            max_delta_chain: 100,
+        };
+        let mut storage = HistoricalStorage::with_config_retention_and_cache_size(
+            config,
+            RetentionPolicy::default(),
+            0,
+        );
+        let node_id = NodeId::new(1).unwrap();
+        let label = GLOBAL_INTERNER.intern("TestLabel").unwrap();
+        let mut values: Vec<i64> = (0..num_props as i64).collect();
+        let mut last = VersionId::new(1).unwrap();
+
+        // One anchor plus 9 deltas. Each delta changes 3 properties.
+        for v in 0..10u64 {
+            if v > 0 {
+                for j in 0..3 {
+                    let p = (3 * v as usize + j) % num_props;
+                    values[p] += 1000;
+                }
+            }
+            let mut builder = PropertyMapBuilder::new();
+            for (p, value) in values.iter().enumerate() {
+                builder = builder.insert(&format!("prop_{p}"), *value);
+            }
+            last = VersionId::new(v + 1).unwrap();
+            storage
+                .add_node_version(
+                    node_id,
+                    last,
+                    (1000 + (v as i64) * 100).into(),
+                    time::now(),
+                    label,
+                    builder.build(),
+                    false,
+                )
+                .unwrap();
+        }
+
+        // Make sure that each read is a full reconstruction.
+        let before = storage.cache_metrics().full_reconstructions;
+        for _ in 0..3 {
+            storage.reconstruct_node_properties(last).unwrap();
+        }
+        assert_eq!(
+            storage.cache_metrics().full_reconstructions - before,
+            3,
+            "each read must miss the cache"
+        );
+
+        group.bench_with_input(
+            BenchmarkId::new("props", num_props),
+            &last,
+            |b, &version_id| {
+                b.iter(|| black_box(storage.reconstruct_node_properties(version_id)).unwrap());
+            },
+        );
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_add_node_version_with_varying_anchor_intervals,
@@ -385,6 +456,7 @@ criterion_group!(
     bench_bulk_insert_multiple_entities,
     bench_stats_with_varying_version_counts,
     bench_delta_creation_with_caching,
-    bench_interleaved_multi_entity_updates
+    bench_interleaved_multi_entity_updates,
+    bench_cache_miss_reconstruction
 );
 criterion_main!(benches);

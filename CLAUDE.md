@@ -86,6 +86,11 @@ ring-buffer stripes (foreground callers drain while they hold it) and before
 `sync_handle`. Foreground waits for `writer` are bounded by
 `acquire_timeout_ms` (Issue #3804, ADR-0064).
 
+A group-commit commit holds `commit_membership` while it places its frame and
+registers. If the ring has no room for the whole frame, the commit releases
+the lock, wakes the flusher, and waits for room. It places no entry without the
+lock, so a frame is never split across epochs (Issue #3898, ADR-0065).
+
 If code must acquire both adjacency indexes, acquire `outgoing` before `incoming`. Neither adjacency index may call back into `historical`, `wal`, or `current_timestamp` while held.
 
 Two primitives sit **below** the adjacency indexes in this order (Issue #3810):
@@ -1280,7 +1285,7 @@ A failed WAL append leaves LSNs that no write fills. The WAL records these
 holes in `{wal_dir}/lsn_holes.json` (`src/storage/wal/lsn_holes.rs`). The
 feed skips only recorded holes and declares them in
 `FetchOutcome::Entries::skipped` (TCP protocol v2). The replica checks each
-skip (Issue #3897, ADR-0065). RPO
+skip (Issue #3897, ADR-0066). RPO
 under primary loss equals replication lag at failure, surfaced via
 `replication_progress()`/`database_stats`. Manual failover only — no
 automatic election or fencing (split-brain risk if an old primary is not

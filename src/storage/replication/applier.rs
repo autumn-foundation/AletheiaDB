@@ -81,6 +81,9 @@ pub(crate) struct ReplicaProgress {
     /// `i64::MIN` sentinel means "not yet observed".
     last_primary_wallclock_micros: AtomicI64,
     last_error: Mutex<Option<String>>,
+    /// Last index-persist failure. Stored apart from `last_error`.
+    /// A good fetch clears `last_error` every poll and would hide it.
+    last_persist_error: Mutex<Option<String>>,
 }
 
 impl ReplicaProgress {
@@ -92,6 +95,7 @@ impl ReplicaProgress {
             last_applied_wallclock_micros: AtomicI64::new(i64::MIN),
             last_primary_wallclock_micros: AtomicI64::new(i64::MIN),
             last_error: Mutex::new(None),
+            last_persist_error: Mutex::new(None),
         }
     }
 
@@ -132,7 +136,12 @@ impl ReplicaProgress {
             _ => Some(0),
         };
 
-        let last_error = self.last_error.lock().ok().and_then(|g| g.clone());
+        let last_error = self
+            .last_error
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .or_else(|| self.last_persist_error.lock().ok().and_then(|g| g.clone()));
 
         ReplicaProgressStats {
             state: state_str(state).to_string(),
@@ -205,6 +214,78 @@ impl Drop for ReplicaApplierHandle {
     }
 }
 
+/// Retry delay after a failed persist when `persist_every` is unset.
+const PERSIST_RETRY_FALLBACK: Duration = Duration::from_secs(5);
+/// Longest retry delay after a failed persist.
+const PERSIST_RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// When the next periodic index persist is due.
+struct PersistSchedule {
+    since_entries: u64,
+    last_at: Instant,
+    /// After a failure: no new attempt before this time.
+    retry_not_before: Option<Instant>,
+}
+
+impl PersistSchedule {
+    fn new(now: Instant) -> Self {
+        Self {
+            since_entries: 0,
+            last_at: now,
+            retry_not_before: None,
+        }
+    }
+
+    fn is_due(&self, opts: &ReplicationOptions, now: Instant) -> bool {
+        if self.since_entries == 0 || self.retry_not_before.is_some_and(|t| now < t) {
+            return false;
+        }
+        let by_count =
+            opts.persist_every_entries > 0 && self.since_entries >= opts.persist_every_entries;
+        let by_time = opts
+            .persist_every
+            .is_some_and(|d| now.saturating_duration_since(self.last_at) >= d);
+        by_count || by_time
+    }
+
+    /// Apply the result of a persist attempt at `applied_lsn`.
+    ///
+    /// On success, reset the schedule and clear the error. On failure, keep
+    /// the counts, wait, log the error, and store it in `progress`.
+    fn settle(
+        &mut self,
+        result: crate::core::error::Result<()>,
+        applied_lsn: u64,
+        opts: &ReplicationOptions,
+        progress: &ReplicaProgress,
+        now: Instant,
+    ) {
+        match result {
+            Ok(()) => {
+                self.since_entries = 0;
+                self.last_at = now;
+                self.retry_not_before = None;
+                if let Ok(mut g) = progress.last_persist_error.lock() {
+                    *g = None;
+                }
+            }
+            Err(e) => {
+                let message = format!("index persist failed at LSN {applied_lsn}: {e}; will retry");
+                crate::storage::wal::log_wal_diagnostic(&format!("Replica: {message}"));
+                if let Ok(mut g) = progress.last_persist_error.lock() {
+                    *g = Some(message);
+                }
+                let delay = opts
+                    .persist_every
+                    .unwrap_or(PERSIST_RETRY_FALLBACK)
+                    .min(PERSIST_RETRY_MAX)
+                    .max(opts.poll_interval);
+                self.retry_not_before = Some(now + delay);
+            }
+        }
+    }
+}
+
 fn run_applier_loop(
     handles: &ReplicaStorageHandles,
     source: &mut dyn ReplicationSource,
@@ -212,8 +293,7 @@ fn run_applier_loop(
     progress: &Arc<ReplicaProgress>,
     shutdown: &Arc<AtomicBool>,
 ) {
-    let mut since_persist_entries: u64 = 0;
-    let mut last_persist_at = Instant::now();
+    let mut persist = PersistSchedule::new(Instant::now());
     // Fetched-but-not-yet-applied entries, accumulated ACROSS polls: see
     // `apply_replica_batch`'s doc comment for why a transport that returns
     // small batches per call requires this (otherwise a multi-op
@@ -269,8 +349,9 @@ fn run_applier_loop(
                             progress
                                 .last_applied_wallclock_micros
                                 .store(applied.wallclock_micros, Ordering::Release);
-                            since_persist_entries =
-                                since_persist_entries.saturating_add(applied.entries_applied);
+                            persist.since_entries = persist
+                                .since_entries
+                                .saturating_add(applied.entries_applied);
                         }
                         Ok(None) => {
                             // No complete frame yet even across everything
@@ -307,26 +388,18 @@ fn run_applier_loop(
         // WAL LSN space, which the applier never appends to) so a restarted
         // replica resumes from here instead of re-streaming from scratch.
         if let Some((manager, tracker)) = handles.persistence.as_ref()
-            && since_persist_entries > 0
+            && persist.is_due(opts, Instant::now())
         {
-            let due_by_count = opts.persist_every_entries > 0
-                && since_persist_entries >= opts.persist_every_entries;
-            let due_by_time = opts
-                .persist_every
-                .is_some_and(|d| last_persist_at.elapsed() >= d);
-            if due_by_count || due_by_time {
-                let applied_lsn = progress.last_applied_lsn();
-                let _ = crate::storage::index_persistence::operations::persist_all_indexes_at_lsn(
-                    &handles.current,
-                    &handles.historical,
-                    &handles.temporal_indexes,
-                    manager,
-                    tracker,
-                    applied_lsn,
-                );
-                since_persist_entries = 0;
-                last_persist_at = Instant::now();
-            }
+            let applied_lsn = progress.last_applied_lsn();
+            let result = crate::storage::index_persistence::operations::persist_all_indexes_at_lsn(
+                &handles.current,
+                &handles.historical,
+                &handles.temporal_indexes,
+                manager,
+                tracker,
+                applied_lsn,
+            );
+            persist.settle(result, applied_lsn, opts, progress, Instant::now());
         }
 
         park_for(shutdown, opts.poll_interval);
@@ -392,8 +465,141 @@ fn park_for(shutdown: &AtomicBool, dur: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::error::{Error, StorageError};
     use crate::core::hlc::HybridTimestamp;
     use crate::storage::wal::{LSN, WalOperation};
+
+    fn opts() -> ReplicationOptions {
+        ReplicationOptions {
+            poll_interval: Duration::from_millis(50),
+            persist_every: Some(Duration::from_secs(5)),
+            persist_every_entries: 10,
+            ..ReplicationOptions::default()
+        }
+    }
+
+    fn disk_full() -> Error {
+        Error::Storage(StorageError::PersistenceError("disk full".to_string()))
+    }
+
+    #[test]
+    fn failed_persist_keeps_counts_and_backs_off() {
+        let (opts, progress, t0) = (opts(), ReplicaProgress::new(1), Instant::now());
+        let mut s = PersistSchedule::new(t0);
+        s.since_entries = 12;
+        assert!(s.is_due(&opts, t0));
+
+        s.settle(Err(disk_full()), 12, &opts, &progress, t0);
+
+        assert_eq!(s.since_entries, 12, "pending count must survive a failure");
+        assert!(!s.is_due(&opts, t0), "must back off after a failure");
+        assert!(
+            s.is_due(&opts, t0 + Duration::from_secs(6)),
+            "must retry after the back-off"
+        );
+    }
+
+    #[test]
+    fn failed_persist_is_visible_and_survives_fetch_clear() {
+        let (opts, progress, t0) = (opts(), ReplicaProgress::new(1), Instant::now());
+        let mut s = PersistSchedule::new(t0);
+        s.since_entries = 12;
+
+        s.settle(Err(disk_full()), 42, &opts, &progress, t0);
+        progress.clear_error(); // a good fetch does this every poll
+
+        let err = progress.snapshot().last_error.expect("error must show");
+        assert!(
+            err.contains("disk full") && err.contains("42"),
+            "got: {err}"
+        );
+    }
+
+    #[test]
+    fn retry_delay_uses_fallback_cap_and_poll_floor() {
+        let (progress, t0) = (ReplicaProgress::new(1), Instant::now());
+        let mut s = PersistSchedule::new(t0);
+
+        let none = ReplicationOptions {
+            persist_every: None,
+            ..opts()
+        };
+        s.settle(Err(disk_full()), 1, &none, &progress, t0);
+        assert_eq!(s.retry_not_before, Some(t0 + PERSIST_RETRY_FALLBACK));
+
+        let long = ReplicationOptions {
+            persist_every: Some(Duration::from_secs(3600)),
+            ..opts()
+        };
+        s.settle(Err(disk_full()), 1, &long, &progress, t0);
+        assert_eq!(s.retry_not_before, Some(t0 + PERSIST_RETRY_MAX));
+
+        let slow_poll = ReplicationOptions {
+            persist_every: Some(Duration::from_millis(10)),
+            poll_interval: Duration::from_millis(200),
+            ..opts()
+        };
+        s.settle(Err(disk_full()), 1, &slow_poll, &progress, t0);
+        assert_eq!(s.retry_not_before, Some(t0 + Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn is_due_boundaries() {
+        let (opts, t0) = (opts(), Instant::now());
+        let mut s = PersistSchedule::new(t0);
+        assert!(!s.is_due(&opts, t0 + Duration::from_secs(60)), "no entries");
+
+        s.since_entries = 1;
+        assert!(!s.is_due(&opts, t0 + Duration::from_millis(4999)));
+        assert!(s.is_due(&opts, t0 + Duration::from_secs(5)));
+
+        s.retry_not_before = Some(t0 + Duration::from_secs(10));
+        assert!(!s.is_due(&opts, t0 + Duration::from_millis(9999)));
+        assert!(s.is_due(&opts, t0 + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn zero_entry_threshold_disables_count_trigger() {
+        let (t0, mut s) = (Instant::now(), PersistSchedule::new(Instant::now()));
+        let o = ReplicationOptions {
+            persist_every: None,
+            persist_every_entries: 0,
+            ..opts()
+        };
+        s.since_entries = u64::MAX;
+        assert!(!s.is_due(&o, t0 + Duration::from_secs(3600)));
+    }
+
+    #[test]
+    fn repeated_failure_moves_retry_forward_and_fetch_error_wins() {
+        let (opts, progress, t0) = (opts(), ReplicaProgress::new(1), Instant::now());
+        let mut s = PersistSchedule::new(t0);
+        s.since_entries = 12;
+        s.settle(Err(disk_full()), 12, &opts, &progress, t0);
+        let t1 = t0 + Duration::from_secs(6);
+        s.settle(Err(disk_full()), 12, &opts, &progress, t1);
+        assert_eq!(s.retry_not_before, Some(t1 + Duration::from_secs(5)));
+
+        progress.set_error("fetch failed: down".to_string());
+        let err = progress.snapshot().last_error.expect("error must show");
+        assert!(err.contains("fetch failed"), "got: {err}");
+    }
+
+    #[test]
+    fn successful_persist_resets_schedule_and_clears_error() {
+        let (opts, progress, t0) = (opts(), ReplicaProgress::new(1), Instant::now());
+        let mut s = PersistSchedule::new(t0);
+        s.since_entries = 12;
+        s.settle(Err(disk_full()), 12, &opts, &progress, t0);
+
+        let t1 = t0 + Duration::from_secs(6);
+        s.settle(Ok(()), 12, &opts, &progress, t1);
+
+        assert_eq!(s.since_entries, 0);
+        assert_eq!(s.last_at, t1);
+        assert!(s.retry_not_before.is_none());
+        assert!(progress.snapshot().last_error.is_none());
+    }
 
     fn entry(lsn: u64) -> WalEntry {
         WalEntry {

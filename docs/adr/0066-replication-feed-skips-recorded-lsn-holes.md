@@ -1,4 +1,4 @@
-# ADR-0065: Replication Feed Skips Recorded LSN Holes
+# ADR-0066: Replication Feed Skips Recorded LSN Holes
 
 **Status:** Accepted
 **Date:** 2026-11-29

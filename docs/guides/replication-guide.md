@@ -143,7 +143,7 @@ This is the part to internalize before relying on a replica for anything:
   The primary records these holes, also on disk. The feed skips only a
   recorded hole and sends it in `FetchOutcome::Entries::skipped`. It never
   skips another gap. See
-  [ADR-0065](../adr/0065-replication-feed-skips-recorded-lsn-holes.md).
+  [ADR-0066](../adr/0066-replication-feed-skips-recorded-lsn-holes.md).
   Upgrade replicas before the primary: a replica before protocol version 2
   stops at a hole, as before.
 - **A paused/disconnected replica simply stops advancing** — it does not
@@ -280,6 +280,10 @@ applier's cadence: `poll_interval` (default 50ms), `batch_max_entries`
 replica persists its indexes (stamped with the replica's own applied-LSN
 coordinate) so a restart resumes without a full re-stream.
 
+If an index persist fails, the replica keeps its pending count. It logs the
+failure and shows it in `last_error`. It retries after `persist_every`
+(5 s if unset, 60 s at most, never less than `poll_interval`).
+
 ## Bootstrap & resume
 
 - **Initial bootstrap** (`AletheiaDB::bootstrap_replica`) fetches a
@@ -327,7 +331,7 @@ primary, or a replica on which replication was never started). Fields:
 | `primary_flushed_lsn` | The primary's last-known flushed LSN, when reported |
 | `entries_behind` | `primary_flushed_lsn - last_applied_lsn`, when both known |
 | `lag_ms` | Estimated replication lag in milliseconds, when derivable |
-| `last_error` | The most recent applier error message, if any |
+| `last_error` | The most recent applier error, or the last index-persist failure. A good fetch clears the applier error, not the persist error. A later successful persist clears the persist error. |
 
 The same data is folded into `AletheiaDB::stats()` under
 `DatabaseStats.replication: ReplicationStats { role, replica }` — `role` is

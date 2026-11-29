@@ -30,7 +30,9 @@
 //! #3805), so a GroupCommit flush cycle can no longer drain this transaction's
 //! frames into an epoch it never registers into. The full statement of the
 //! (now closed) race, and why the flush coordinator's LSN watermark cannot be
-//! used to detect it, lives on `ConcurrentWalSystem::commit`.
+//! used to detect it, lives on `ConcurrentWalSystem::commit`. On a full ring,
+//! the step waits for room without the lock, so the flusher can drain
+//! (Issue #3898).
 //!
 //! # A failure after the append (Issue #3799)
 //!
