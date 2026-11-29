@@ -26,8 +26,9 @@ wait.
    (`ConcurrentWal::wait_for_room`). Then go to step 1.
 3. Under the lock, place the whole frame and register.
 
-One deadline (`max_append_block_ms`) covers all retries. A timeout places
-nothing.
+One deadline (`max_append_block_ms`) covers all retries. It measures time
+without progress: more free slots restart it. The commit wakes the flusher
+before each nap. A timeout places nothing.
 
 The room count is read under the lock. Every flusher drain holds the lock, so
 no drain runs during the read. A raw (non-transactional) append can still take

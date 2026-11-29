@@ -465,9 +465,11 @@ impl ConcurrentWal {
 
     /// Wait until [`Self::has_room_for`] is `true` (Issue #3898).
     ///
-    /// The caller must not block the drainer during this wait. `deadline`
-    /// comes from [`Self::append_deadline`], and the caller can share it
-    /// across retries. A timeout places nothing, so a retry is safe.
+    /// The caller must not block the drainer during this wait. `wake` runs
+    /// before each nap, to wake the drainer. `deadline` comes from
+    /// [`Self::append_deadline`], and the caller can share it across retries.
+    /// The bound measures time without progress: more free slots restart it.
+    /// A timeout places nothing, so a retry is safe.
     ///
     /// # Errors
     ///
@@ -481,11 +483,19 @@ impl ConcurrentWal {
         &self,
         batch_len: usize,
         deadline: &mut AppendDeadline,
+        wake: &dyn Fn(),
     ) -> Result<()> {
         self.check_batch_fits(batch_len, WalDrainer::BlockedFlusher)?;
         let stripe = self.get_stripe();
+        let free = || stripe.capacity().saturating_sub(stripe.pending_count());
+        let mut last_free = free();
         let mut nap = std::time::Duration::from_micros(10);
         while !self.has_room_for(batch_len) {
+            let now_free = free();
+            if now_free > last_free {
+                deadline.note_progress();
+            }
+            last_free = now_free;
             if stripe.is_closed() {
                 return Err(Error::Storage(StorageError::WalError {
                     reason: "WAL buffer closed".to_string(),
@@ -502,6 +512,7 @@ impl ConcurrentWal {
                     0,
                 ));
             }
+            wake();
             std::thread::sleep(nap);
             nap = (nap * 2).min(std::time::Duration::from_millis(1));
         }
@@ -1619,6 +1630,72 @@ mod tests {
         let wal = wedged_wal(dir.path(), 2, BOUND_MS);
         let t = timeout_of(wal.append_batch(ops(3)).unwrap_err());
         check(&t, WalDrainer::BackgroundFlusher, 3, 2);
+    }
+
+    /// Issue #3898: `wait_for_room` refuses a batch larger than the ring,
+    /// stops on a closed ring, wakes the drainer before each nap, and returns
+    /// once a drain frees room.
+    #[test]
+    fn wait_for_room_contract() {
+        use std::sync::atomic::AtomicUsize;
+        let ops = |n: usize| -> Vec<WalOperation> { (0..n).map(|_| test_operation()).collect() };
+        let no_wake = || {};
+
+        let dir = tempdir().unwrap();
+        let wal = wedged_wal(dir.path(), 2, 5_000);
+        let mut deadline = wal.append_deadline();
+        assert!(matches!(
+            wal.wait_for_room(3, &mut deadline, &no_wake),
+            Err(Error::Storage(StorageError::CapacityExceeded {
+                current: 3,
+                limit: 2,
+                ..
+            }))
+        ));
+
+        // Full ring: a drainer frees it after some wake-ups.
+        wal.append_batch(ops(2)).unwrap();
+        let wakes = AtomicUsize::new(0);
+        let wake = || {
+            if wakes.fetch_add(1, Ordering::Relaxed) == 3 {
+                drop(wal.drain_all());
+            }
+        };
+        let mut deadline = wal.append_deadline();
+        wal.wait_for_room(2, &mut deadline, &wake)
+            .expect("the drain frees room");
+        assert!(wakes.load(Ordering::Relaxed) >= 4);
+
+        // Progress restarts the bound: each round frees one more slot, and
+        // the whole wait outlives the 30 ms bound.
+        let dir = tempdir().unwrap();
+        let slow = wedged_wal(dir.path(), 4, 30);
+        slow.append_batch(ops(4)).unwrap();
+        let started = std::time::Instant::now();
+        let last = std::cell::Cell::new(started);
+        let round = std::cell::Cell::new(0usize);
+        let wake = || {
+            if last.get().elapsed() >= std::time::Duration::from_millis(20) {
+                last.set(std::time::Instant::now());
+                round.set(round.get() + 1);
+                drop(slow.drain_all());
+                // Free slots after this round: 1, 2, 3, then 4.
+                if round.get() < 4 {
+                    slow.append_batch(ops(4 - round.get())).unwrap();
+                }
+            }
+        };
+        let mut deadline = slow.append_deadline();
+        slow.wait_for_room(4, &mut deadline, &wake)
+            .expect("each round is progress, so the bound restarts");
+        assert!(started.elapsed() > std::time::Duration::from_millis(30));
+
+        // Closed ring: stop at once.
+        wal.append_batch(ops(2)).unwrap();
+        wal.stripe(0).unwrap().close();
+        let mut deadline = wal.append_deadline();
+        let err = wal.wait_for_room(1, &mut deadline, &no_wake).unwrap_err();
+        assert!(err.to_string().contains("WAL buffer closed"), "{err}");
     }
 
     /// Issue #3800: a batch larger than the ring, with a drainer that cannot

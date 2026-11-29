@@ -1297,8 +1297,8 @@ impl ConcurrentWalSystem {
                 return Ok(guard);
             }
             drop(guard);
-            self.flush_notifier.notify();
-            self.wal.wait_for_room(batch_len, &mut deadline)?;
+            self.wal
+                .wait_for_room(batch_len, &mut deadline, &|| self.flush_notifier.notify())?;
         }
     }
 
@@ -3240,7 +3240,14 @@ mod tests {
             .as_ref()
             .expect("GroupCommit has a flusher");
         assert!(poll_until(|| real_flusher.is_finished()));
+        // Clear the wake-up flag, so a test can see the next wake-up.
+        *system.flush_notifier.lock.lock().unwrap() = false;
         system
+    }
+
+    /// `true` once something woke the (stopped) flusher.
+    fn flusher_was_woken(system: &ConcurrentWalSystem) -> bool {
+        *system.flush_notifier.lock.lock().unwrap()
     }
 
     /// Issue #3898 keeps #3805 closed: a commit that waits for room places
@@ -3264,10 +3271,16 @@ mod tests {
         thread::scope(|s| {
             let committer = s.spawn(|| system.append_frame_and_commit(ops(4..=6)));
 
-            // The commit releases the lock and waits. It places nothing.
+            // The commit releases the lock, wakes the flusher, and waits. It
+            // places nothing.
             assert!(
-                poll_until(|| membership.try_lock().is_ok() && !committer.is_finished()),
-                "the waiting commit did not release the membership lock"
+                poll_until(|| flusher_was_woken(&system)),
+                "the waiting commit did not wake the flusher"
+            );
+            assert!(!committer.is_finished());
+            assert!(
+                membership.try_lock().is_ok(),
+                "the waiting commit must not hold the membership lock"
             );
             thread::sleep(Duration::from_millis(50));
             assert_eq!(

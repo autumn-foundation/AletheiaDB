@@ -934,7 +934,8 @@ commit holds the membership lock while it places its frame and registers
 
 The flusher thus never drains part of a frame. The frame stays in one epoch,
 and recovery always sees it whole. The wait for room is bounded by
-`max_append_block_ms`. A timeout there places nothing, has drainer
+`max_append_block_ms`, measured as time without progress (more free slots
+restart it). A timeout there places nothing, has drainer
 `background_flusher`, and is retriable when the flusher is healthy. A raw
 append can fill the ring between step 3 and step 4. Then the commit waits
 under the lock, and a timeout has drainer `blocked_flusher`.
