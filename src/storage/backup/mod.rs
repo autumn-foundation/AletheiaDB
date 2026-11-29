@@ -66,10 +66,15 @@ pub const BACKUP_MAGIC: [u8; 4] = *b"ALBK";
 ///   encrypted under the MEK); the field is empty when crypto-shred is unused
 ///   or the `audit-export` feature is off.
 ///
+/// - **7 -> 8** (Issue #3890): the payload gained `vector_indexes` (the
+///   vector and temporal vector index configs). A restore enables each index
+///   again.
+///
 /// Older artifacts are still restorable -- see [`BackupPayloadV1`],
 /// [`BackupPayloadV2`], [`BackupPayloadV3`], [`BackupPayloadV4`],
-/// [`BackupPayloadV5`], [`BackupPayloadV6`] and `read_artifact`.
-pub const BACKUP_FORMAT_VERSION: u16 = 7;
+/// [`BackupPayloadV5`], [`BackupPayloadV6`], [`BackupPayloadV7`] and
+/// `read_artifact`.
+pub const BACKUP_FORMAT_VERSION: u16 = 8;
 
 /// Maximum allowed decompressed payload size (5 GiB).
 ///
@@ -228,6 +233,9 @@ pub(crate) struct BackupPayload {
     /// feature-independent — the crypto-shred types live behind
     /// `#[cfg(feature = "audit-export")]` but this struct is always compiled.
     pub keyring_sidecar: Vec<u8>,
+    /// Vector and temporal vector index configs (Issue #3890). A restore
+    /// enables each index again and fills it from the restored data.
+    pub vector_indexes: crate::db::vector_backup::VectorIndexConfigs,
 }
 
 /// Pre-provenance (Issue #3224) `BackupPayload` shape, i.e. `BACKUP_FORMAT_VERSION == 1`.
@@ -272,6 +280,7 @@ impl From<BackupPayloadV1> for BackupPayload {
             schema_constraints: Vec::new(),
             unique_constraints: Vec::new(),
             keyring_sidecar: Vec::new(),
+            vector_indexes: Default::default(),
         }
     }
 }
@@ -325,6 +334,7 @@ impl From<BackupPayloadV2> for BackupPayload {
             schema_constraints: Vec::new(),
             unique_constraints: Vec::new(),
             keyring_sidecar: Vec::new(),
+            vector_indexes: Default::default(),
         }
     }
 }
@@ -380,6 +390,7 @@ impl From<BackupPayloadV3> for BackupPayload {
             schema_constraints: Vec::new(),
             unique_constraints: Vec::new(),
             keyring_sidecar: Vec::new(),
+            vector_indexes: Default::default(),
         }
     }
 }
@@ -428,6 +439,7 @@ impl From<BackupPayloadV4> for BackupPayload {
             schema_constraints: Vec::new(),
             unique_constraints: Vec::new(),
             keyring_sidecar: Vec::new(),
+            vector_indexes: Default::default(),
         }
     }
 }
@@ -478,6 +490,7 @@ impl From<BackupPayloadV5> for BackupPayload {
             schema_constraints: v5.schema_constraints,
             unique_constraints: Vec::new(),
             keyring_sidecar: Vec::new(),
+            vector_indexes: Default::default(),
         }
     }
 }
@@ -532,6 +545,61 @@ impl From<BackupPayloadV6> for BackupPayload {
             schema_constraints: v6.schema_constraints,
             unique_constraints: v6.unique_constraints,
             keyring_sidecar: Vec::new(),
+            vector_indexes: Default::default(),
+        }
+    }
+}
+
+/// Pre-vector-config (Issue #3890) `BackupPayload` shape, i.e.
+/// `BACKUP_FORMAT_VERSION == 7`.
+///
+/// Identical to [`BackupPayload`] but without `vector_indexes`. Kept only so
+/// `read_artifact` can restore version-7 artifacts. They restore with no
+/// vector index.
+#[derive(Debug, Clone, Encode, Decode)]
+pub(crate) struct BackupPayloadV7 {
+    /// Unix timestamp (microseconds) when the backup was created.
+    pub created_at_micros: i64,
+    /// WAL LSN at which the consistent snapshot was taken.
+    pub source_lsn: u64,
+    /// Number of current nodes.
+    pub current_node_count: u64,
+    /// Number of current edges.
+    pub current_edge_count: u64,
+    /// Number of node versions (hot + cold).
+    pub node_version_count: u64,
+    /// Number of edge versions (hot + cold).
+    pub edge_version_count: u64,
+    /// String interner state.
+    pub interner: StringInternerData,
+    /// Current graph state (nodes and edges).
+    pub graph: GraphIndexData,
+    /// Complete temporal version history.
+    pub temporal: TemporalIndexData,
+    /// Declared property-type / required-key schema constraints (Issue #3378).
+    pub schema_constraints: Vec<crate::core::constraint::SchemaConstraintDescriptor>,
+    /// Declared uniqueness constraints (Issue #3218).
+    pub unique_constraints: Vec<crate::core::constraint::UniqueConstraintDescriptor>,
+    /// Crypto-shred keyring sidecar bytes (Issue #3665).
+    pub keyring_sidecar: Vec<u8>,
+}
+
+impl From<BackupPayloadV7> for BackupPayload {
+    fn from(v7: BackupPayloadV7) -> Self {
+        BackupPayload {
+            created_at_micros: v7.created_at_micros,
+            source_lsn: v7.source_lsn,
+            current_node_count: v7.current_node_count,
+            current_edge_count: v7.current_edge_count,
+            node_version_count: v7.node_version_count,
+            edge_version_count: v7.edge_version_count,
+            interner: v7.interner,
+            graph: v7.graph,
+            temporal: v7.temporal,
+            schema_constraints: v7.schema_constraints,
+            unique_constraints: v7.unique_constraints,
+            keyring_sidecar: v7.keyring_sidecar,
+            vector_indexes: Default::default(),
         }
     }
 }
@@ -829,6 +897,12 @@ pub(crate) fn read_artifact(path: &Path) -> Result<BackupPayload, BackupError> {
             })?;
             Ok(legacy.into())
         }
+        7 => {
+            let legacy: BackupPayloadV7 = bitcode::decode(&decoded_bytes).map_err(|e| {
+                BackupError::Serialization(format!("bitcode deserialization failed: {e}"))
+            })?;
+            Ok(legacy.into())
+        }
         v if v == BACKUP_FORMAT_VERSION => {
             let payload: BackupPayload = bitcode::decode(&decoded_bytes).map_err(|e| {
                 BackupError::Serialization(format!("bitcode deserialization failed: {e}"))
@@ -979,6 +1053,7 @@ pub(crate) fn build_payload(
     schema_constraints: Vec<crate::core::constraint::SchemaConstraintDescriptor>,
     unique_constraints: Vec<crate::core::constraint::UniqueConstraintDescriptor>,
     keyring_sidecar: Vec<u8>,
+    vector_indexes: crate::db::vector_backup::VectorIndexConfigs,
 ) -> Result<BackupPayload, BackupError> {
     let current_node_count = current_snapshot.node_count() as u64;
     let current_edge_count = current_snapshot.edge_count() as u64;
@@ -1004,6 +1079,7 @@ pub(crate) fn build_payload(
         schema_constraints,
         unique_constraints,
         keyring_sidecar,
+        vector_indexes,
     })
 }
 
@@ -1204,6 +1280,7 @@ mod tests {
             schema_constraints: vec![],
             unique_constraints: vec![],
             keyring_sidecar: vec![],
+            vector_indexes: Default::default(),
         }
     }
 
@@ -1771,6 +1848,86 @@ mod tests {
             restored.keyring_sidecar.is_empty(),
             "v6 artifact must restore with an empty keyring sidecar"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Version-7 (pre-vector-config, Issue #3890) backup compatibility
+    // -----------------------------------------------------------------------
+
+    /// Encode a version-7 artifact the way a pre-#3890 AletheiaDB did.
+    fn encode_artifact_v7(payload: &BackupPayloadV7) -> Vec<u8> {
+        let encoded = bitcode::encode(payload);
+        let compressed = zstd::encode_all(encoded.as_slice(), 3).unwrap();
+        let mut out = Vec::with_capacity(6 + compressed.len());
+        out.extend_from_slice(&BACKUP_MAGIC);
+        out.extend_from_slice(&7u16.to_le_bytes());
+        out.extend_from_slice(&compressed);
+        out
+    }
+
+    /// A v7 artifact restores with no vector config. Its other fields stay.
+    #[test]
+    fn read_artifact_accepts_legacy_v7_format() {
+        use crate::core::constraint::UniqueConstraintDescriptor;
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("legacy_v7.albk");
+        let empty = empty_payload();
+        let payload = BackupPayloadV7 {
+            created_at_micros: 78,
+            source_lsn: 18,
+            current_node_count: 0,
+            current_edge_count: 0,
+            node_version_count: 0,
+            edge_version_count: 0,
+            interner: empty.interner,
+            graph: empty.graph,
+            temporal: empty.temporal,
+            schema_constraints: vec![],
+            unique_constraints: vec![UniqueConstraintDescriptor {
+                label: "Person".to_string(),
+                property: "email".to_string(),
+            }],
+            keyring_sidecar: vec![1, 2, 3],
+        };
+        std::fs::write(&path, encode_artifact_v7(&payload)).unwrap();
+
+        let restored = read_artifact(&path).unwrap();
+        assert_eq!(restored.source_lsn, 18);
+        assert_eq!(restored.created_at_micros, 78);
+        assert_eq!(restored.unique_constraints.len(), 1);
+        assert_eq!(restored.keyring_sidecar, vec![1, 2, 3]);
+        assert!(restored.vector_indexes.is_empty());
+    }
+
+    /// The vector configs survive the v8 encode and decode.
+    #[test]
+    fn vector_index_configs_round_trip_through_artifact() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("vectors.albk");
+        let db = crate::AletheiaDB::new().unwrap();
+        db.enable_vector_index(
+            "embedding",
+            crate::index::vector::HnswConfig::new(
+                3,
+                crate::index::vector::DistanceMetric::DotProduct,
+            )
+            .with_m(20),
+        )
+        .unwrap();
+        db.enable_temporal_vector_index(
+            "embedding",
+            crate::index::vector::temporal::TemporalVectorConfig::default(),
+        )
+        .unwrap();
+        let mut payload = empty_payload();
+        payload.vector_indexes = db.export_vector_index_configs();
+        assert_eq!(payload.vector_indexes.current.len(), 1);
+        assert_eq!(payload.vector_indexes.temporal.len(), 1);
+
+        write_artifact(&payload, &path).unwrap();
+        let restored = read_artifact(&path).unwrap();
+        assert_eq!(restored.vector_indexes, payload.vector_indexes);
     }
 
     /// A version-2 header whose payload does not decode as the frozen

@@ -83,6 +83,56 @@ pub struct CurrentStorage {
     apply_gate: ApplyGate,
 }
 
+/// Maximum length of a vector-indexed property name, in bytes.
+const MAX_VECTOR_PROPERTY_NAME_BYTES: usize = 255;
+
+/// Make sure that a vector-indexed property name is safe as one directory
+/// name. Index persistence writes the index to `vector/{name}/`.
+///
+/// # Errors
+///
+/// Returns an error if the name is empty, too long, or is not exactly one
+/// normal path part (for example `..`, `a/b`, `/abs`, or a NUL byte).
+fn validate_vector_property_name(name: &str) -> Result<()> {
+    use std::path::{Component, Path};
+
+    let one_part = {
+        let mut parts = Path::new(name).components();
+        matches!(parts.next(), Some(Component::Normal(p)) if p == name) && parts.next().is_none()
+    };
+    let ok = !name.is_empty()
+        && name.len() <= MAX_VECTOR_PROPERTY_NAME_BYTES
+        && !name.contains(['/', '\\', '\0'])
+        && one_part;
+    if ok {
+        return Ok(());
+    }
+    Err(crate::core::error::Error::Vector(
+        crate::core::error::VectorError::InvalidVector {
+            reason: format!(
+                "vector index property name {name:?} is not valid: it must be one \
+                 path part of 1 to {MAX_VECTOR_PROPERTY_NAME_BYTES} bytes, with no \
+                 '/', '\\', or NUL"
+            ),
+        },
+    ))
+}
+
+/// True if the index refused the vector itself, not for a different cause.
+fn is_rejected_vector(error: &crate::core::error::Error) -> bool {
+    use crate::core::error::{Error, VectorError};
+    matches!(
+        error,
+        Error::Vector(
+            VectorError::DimensionMismatch { .. }
+                | VectorError::DimensionTooLarge { .. }
+                | VectorError::ContainsNaN { .. }
+                | VectorError::ContainsInfinity { .. }
+                | VectorError::InvalidVector { .. }
+        )
+    )
+}
+
 impl CurrentStorage {
     /// Create a new empty current storage.
     ///
@@ -261,6 +311,8 @@ impl CurrentStorage {
     /// ```
     #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
     pub fn enable_vector_index(&self, property_name: &str, config: HnswConfig) -> Result<()> {
+        validate_vector_property_name(property_name)?;
+
         // Check property limit before attempting to add
         if self.vector_indexes.len() >= DEFAULT_MAX_VECTOR_PROPERTIES {
             return Err(crate::core::error::Error::Vector(
@@ -400,6 +452,37 @@ impl CurrentStorage {
     /// node's vector fails (e.g. dimension mismatch with `config`).
     #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
     pub fn rebuild_vector_index(&self, property_name: &str, config: HnswConfig) -> Result<usize> {
+        self.fill_vector_index(property_name, config, false)
+            .map(|(indexed, _)| indexed)
+    }
+
+    /// Same as [`rebuild_vector_index`](Self::rebuild_vector_index), but this
+    /// function skips a vector that the index does not accept (a wrong
+    /// dimension, NaN, or infinity). Such a vector can exist only if it was
+    /// written before the index was enabled.
+    ///
+    /// Returns `(indexed, skipped)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if it cannot create the index, or if the index fails
+    /// for a different cause.
+    pub(crate) fn rebuild_vector_index_skip_bad(
+        &self,
+        property_name: &str,
+        config: HnswConfig,
+    ) -> Result<(usize, usize)> {
+        self.fill_vector_index(property_name, config, true)
+    }
+
+    /// Enable the index if it is missing, then index each current vector.
+    /// `skip_bad` skips a vector that the index does not accept.
+    fn fill_vector_index(
+        &self,
+        property_name: &str,
+        config: HnswConfig,
+        skip_bad: bool,
+    ) -> Result<(usize, usize)> {
         // Ensure an index is registered for the property, creating one from
         // `config` if absent. A concurrent enable between the check and the
         // call is benign: the index exists afterwards either way, and the
@@ -432,17 +515,21 @@ impl CurrentStorage {
         // concurrently are indexed by the normal write path; `add` updates
         // an existing entry in place, so double-indexing is harmless.
         let mut indexed = 0usize;
+        let mut skipped = 0usize;
         for node in self.all_nodes() {
             if let Some(vector) = node
                 .properties
                 .get(property_name)
                 .and_then(|v| v.as_vector())
             {
-                index.add(node.id, vector)?;
-                indexed += 1;
+                match index.add(node.id, vector) {
+                    Ok(()) => indexed += 1,
+                    Err(e) if skip_bad && is_rejected_vector(&e) => skipped += 1,
+                    Err(e) => return Err(e),
+                }
             }
         }
-        Ok(indexed)
+        Ok((indexed, skipped))
     }
 
     /// Get a reference to the HNSW index and its config for a specific property.

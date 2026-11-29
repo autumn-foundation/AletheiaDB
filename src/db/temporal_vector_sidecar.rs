@@ -75,8 +75,9 @@ enum PersistedRetention {
     KeepDuration { secs: u64, nanos: u32 },
 }
 
+/// A stored HNSW config. The `.albk` backup also uses it (Issue #3890).
 #[derive(Debug, Clone, PartialEq, Encode, Decode)]
-struct PersistedHnsw {
+pub(crate) struct PersistedHnsw {
     dimensions: u64,
     metric: u8,
     m: u64,
@@ -99,10 +100,7 @@ impl PersistedEntry {
     /// Make an entry from a resolved config. Returns `None` if the config
     /// cannot be stored (no HNSW config, or a custom metric).
     pub(crate) fn new(property: &str, config: &TemporalVectorConfig) -> Option<Self> {
-        let hnsw = config.hnsw_config.as_ref()?;
-        if hnsw.custom_metric.is_some() {
-            return None;
-        }
+        let hnsw = PersistedHnsw::new(config.hnsw_config.as_ref()?)?;
         let strategy = match config.snapshot_strategy {
             SnapshotStrategy::TransactionInterval(n) => {
                 PersistedStrategy::TransactionInterval(n as u64)
@@ -127,10 +125,6 @@ impl PersistedEntry {
                 nanos: d.subsec_nanos(),
             },
         };
-        let mmap_path = match &hnsw.storage {
-            StorageMode::InMemory => None,
-            StorageMode::MemoryMapped { path } => Some(path.to_string_lossy().into_owned()),
-        };
         Some(Self {
             property: property.to_string(),
             config: PersistedConfig {
@@ -138,16 +132,7 @@ impl PersistedEntry {
                 retention,
                 max_snapshots: config.max_snapshots as u64,
                 full_snapshot_interval: config.full_snapshot_interval as u64,
-                hnsw: PersistedHnsw {
-                    dimensions: hnsw.dimensions as u64,
-                    metric: hnsw.metric.to_u8(),
-                    m: hnsw.m as u64,
-                    ef_construction: hnsw.ef_construction as u64,
-                    ef_search: hnsw.ef_search as u64,
-                    capacity: hnsw.capacity as u64,
-                    quantization: hnsw.quantization.to_u8(),
-                    mmap_path,
-                },
+                hnsw,
             },
         })
     }
@@ -193,29 +178,60 @@ impl PersistedEntry {
                 RetentionPolicy::KeepDuration(Duration::new(secs, nanos))
             }
         };
-        let h = &c.hnsw;
-        let hnsw = HnswConfig {
-            dimensions: to_usize(h.dimensions)?,
-            metric: DistanceMetric::from_u8(h.metric)?,
-            m: to_usize(h.m)?,
-            ef_construction: to_usize(h.ef_construction)?,
-            ef_search: to_usize(h.ef_search)?,
-            capacity: to_usize(h.capacity)?,
-            quantization: Quantization::from_u8(h.quantization)?,
-            storage: match &h.mmap_path {
+        Ok(TemporalVectorConfig {
+            snapshot_strategy,
+            retention_policy,
+            max_snapshots: to_usize(c.max_snapshots)?,
+            full_snapshot_interval: to_usize(c.full_snapshot_interval)?,
+            hnsw_config: Some(c.hnsw.to_config()?),
+        })
+    }
+}
+
+impl PersistedHnsw {
+    /// Make a stored config. Returns `None` for a custom metric: a closure
+    /// cannot be stored.
+    pub(crate) fn new(hnsw: &HnswConfig) -> Option<Self> {
+        if hnsw.custom_metric.is_some() {
+            return None;
+        }
+        let mmap_path = match &hnsw.storage {
+            StorageMode::InMemory => None,
+            StorageMode::MemoryMapped { path } => Some(path.to_string_lossy().into_owned()),
+        };
+        Some(Self {
+            dimensions: hnsw.dimensions as u64,
+            metric: hnsw.metric.to_u8(),
+            m: hnsw.m as u64,
+            ef_construction: hnsw.ef_construction as u64,
+            ef_search: hnsw.ef_search as u64,
+            capacity: hnsw.capacity as u64,
+            quantization: hnsw.quantization.to_u8(),
+            mmap_path,
+        })
+    }
+
+    /// Convert this stored config back to a config.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a stored value is not valid.
+    pub(crate) fn to_config(&self) -> Result<HnswConfig> {
+        Ok(HnswConfig {
+            dimensions: to_usize(self.dimensions)?,
+            metric: DistanceMetric::from_u8(self.metric)?,
+            m: to_usize(self.m)?,
+            ef_construction: to_usize(self.ef_construction)?,
+            ef_search: to_usize(self.ef_search)?,
+            capacity: to_usize(self.capacity)?,
+            quantization: Quantization::from_u8(self.quantization)?,
+            storage: match &self.mmap_path {
                 None => StorageMode::InMemory,
                 Some(path) => StorageMode::MemoryMapped {
                     path: PathBuf::from(path),
                 },
             },
             custom_metric: None,
-        };
-        Ok(TemporalVectorConfig {
-            snapshot_strategy,
-            retention_policy,
-            max_snapshots: to_usize(c.max_snapshots)?,
-            full_snapshot_interval: to_usize(c.full_snapshot_interval)?,
-            hnsw_config: Some(hnsw),
         })
     }
 }
