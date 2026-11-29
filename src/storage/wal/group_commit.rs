@@ -1306,7 +1306,9 @@ impl GroupCommitCoordinator {
                     // Track the newest evicted epoch to know what we've lost
                     // We set oldest_error_epoch to evicted_epoch + 1 because if
                     // evicted_epoch is gone, any check for it (or older) is invalid.
-                    state.oldest_error_epoch = evicted_epoch + 1;
+                    // Deferred finishes can store errors out of epoch order,
+                    // so never lower the threshold (Issue #3898 review).
+                    state.oldest_error_epoch = state.oldest_error_epoch.max(evicted_epoch + 1);
                 }
             }
         }
@@ -1582,6 +1584,31 @@ mod tests {
             .recv_timeout(WATCHDOG)
             .expect("holder thread never reported holding the guard");
         (release_tx, holder)
+    }
+
+    /// Errors can arrive out of epoch order (deferred finishes). An eviction
+    /// must not lower the "status unknown" threshold, or a failed epoch reads
+    /// as a success (Issue #3898 review).
+    #[test]
+    fn test_out_of_order_error_eviction_never_hides_a_failure() {
+        let gc = GroupCommitCoordinator::with_config(GroupCommitConfig {
+            recent_errors_capacity: 1,
+            ..GroupCommitConfig::default()
+        });
+        for _ in 0..5 {
+            gc.start_flush().unwrap();
+        }
+        // Epochs 1..=5 are open. Finish them out of order.
+        gc.finish_flush(5, Err(Error::other("five"))).unwrap();
+        gc.finish_flush(3, Err(Error::other("three"))).unwrap(); // evicts 5
+        gc.finish_flush(4, Err(Error::other("four"))).unwrap(); // evicts 3
+        gc.finish_flush(1, Ok(())).unwrap();
+        gc.finish_flush(2, Ok(())).unwrap();
+
+        let err = gc
+            .wait_for_flush(5)
+            .expect_err("epoch 5 failed; its record was evicted");
+        assert!(err.to_string().contains("status unknown"), "{err}");
     }
 
     // ==================== Issue #3798: lock-acquisition hardening ====================

@@ -894,7 +894,8 @@ flusher may be dead or wedged: ConcurrentWalSystem::is_healthy is false
 ```
 
 With a healthy flusher, the cause reads "the background flusher is slow or
-stalled". On the group-commit commit path it names the membership lock.
+stalled". On the group-commit commit path it can name the membership lock
+(see below).
 
 An absurd configured value (`u64::MAX` ms) can make the deadline instant
 unrepresentable; that degrades to "unbounded" rather than panicking the writer.
@@ -917,10 +918,27 @@ the append returns)
 **A batch that can never fit fails at once (Issue #3800).** Some drainers
 cannot drain while the append waits: the calling thread in `Synchronous` mode,
 and the flusher on the group-commit commit path, which holds the membership
-lock across its append. For these, a batch larger than one stripe ring returns
-`StorageError::CapacityExceeded` before it takes an LSN. It does not wait for
-the bound. A transaction writes its ops plus 2 markers (`BeginTx`,
+lock while it places the frame. For these, a batch larger than one stripe ring
+returns `StorageError::CapacityExceeded` before it takes an LSN. It does not
+wait for the bound. A transaction writes its ops plus 2 markers (`BeginTx`,
 `CommitTx`).
+
+**A group-commit commit waits for room without the lock (Issue #3898).** The
+commit holds the membership lock while it places its frame and registers
+(Issue #3805). The flusher needs the same lock to drain. So the commit:
+
+1. Takes the lock and checks that the ring has room for the whole frame.
+2. If not, releases the lock, wakes the flusher, and waits for room.
+3. Takes the lock again and checks again.
+4. Places the whole frame and registers, under the lock.
+
+The flusher thus never drains part of a frame. The frame stays in one epoch,
+and recovery always sees it whole. The wait for room is bounded by
+`max_append_block_ms`, measured as time without progress (more free slots
+restart it). A timeout there places nothing, has drainer
+`background_flusher`, and is retriable when the flusher is healthy. A raw
+append can fill the ring between step 3 and step 4. Then the commit waits
+under the lock, and a timeout has drainer `blocked_flusher`.
 
 A **closed** buffer still takes precedence over the deadline, even once the
 deadline has passed: "shut down" is a permanent, actionable answer, while

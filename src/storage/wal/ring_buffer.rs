@@ -272,7 +272,7 @@ impl AppendDeadline {
     /// absurd-but-accepted configured value (`u64::MAX` ms); a misconfigured
     /// number must degrade to "unbounded", never crash a writer.
     #[inline]
-    fn limit(&mut self) -> Option<std::time::Instant> {
+    pub(crate) fn limit(&mut self) -> Option<std::time::Instant> {
         let bound = self.bound?;
         let armed = match self.armed {
             Some(at) => at,
@@ -294,7 +294,7 @@ impl AppendDeadline {
     /// Zero for a call that never waited (and therefore never armed). After a
     /// [`Self::note_progress`], this measures the CURRENT stall, not the whole
     /// call -- which is exactly what the timeout message should report.
-    fn waited(&self) -> std::time::Duration {
+    pub(crate) fn waited(&self) -> std::time::Duration {
         self.armed
             .map(|armed| armed.elapsed())
             .unwrap_or(std::time::Duration::ZERO)
