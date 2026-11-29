@@ -32,7 +32,14 @@ fn fn_name(line: &str) -> Option<&str> {
     let code = code_part(line).trim_start();
     let at = code.find("fn ")?;
     let head = &code[..at];
-    let allowed = ["pub", "pub(crate)", "pub(super)", "const", "async", "unsafe"];
+    let allowed = [
+        "pub",
+        "pub(crate)",
+        "pub(super)",
+        "const",
+        "async",
+        "unsafe",
+    ];
     if !head.split_whitespace().all(|w| allowed.contains(&w)) {
         return None;
     }
