@@ -47,17 +47,20 @@
 //! # Lock discipline
 //!
 //! Like `ns_nodes`, the backing maps are a **leaf** in the lock-acquisition order:
-//! lock-free `DashMap`s mutated only inside `insert_node` / `remove_node`, never
-//! calling back into `historical`, `wal`, or `current_timestamp`. The registry
-//! (`prop_index_enabled`) comes before the buckets (`prop_index`).
+//! sharded `DashMap`s mutated only inside `insert_node` / `remove_node`, never
+//! calling back into `historical`, `wal`, or `current_timestamp`. In the lock
+//! order, the registry (`prop_index_enabled`) comes before the buckets
+//! (`prop_index`).
 //!
 //! # Allocation-free hot paths (Issue #3821)
 //!
-//! `DashMap::iter()` allocates one guard for each shard. Thus the hot paths do
-//! not iterate. The registry is keyed by label, so a write does one lookup for
-//! each label it touches. Each bucket is a plain `HashSet` under the outer shard
-//! lock, so a read allocates only its result `Vec`. With no index enabled, a
-//! write does one atomic load.
+//! `DashMap::iter()` allocates one guard for each shard. For this reason, the
+//! hot paths do not iterate a `DashMap`. The registry is keyed by label, so a
+//! write does one lookup for each label it touches. Each bucket is a plain
+//! `HashSet` under the outer shard lock. An `Int` or `Bool` read allocates only
+//! its result `Vec`. A `String` read also allocates its key. With no index
+//! enabled, a write does one atomic load. A remove takes the outer shard write lock, so
+//! removes from buckets in one shard occur one at a time.
 //!
 //! The index's write-write correctness relies on an **external per-node
 //! serialization invariant** it does not itself enforce: `insert_node` reads a

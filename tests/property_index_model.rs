@@ -7,7 +7,9 @@
 //!
 //! The model covers two labels with two keys each, so one label can have more
 //! than one enabled key. It also covers label changes through `replace_node`.
-//! An update is a PATCH and a replace is a full overwrite.
+//! An update is a PATCH and a replace is a full overwrite. Values are `Int`,
+//! `String`, `Bool`, and `Float`. `Float` is not indexable, so a change to
+//! `Float` must remove the node from its old bucket.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -18,19 +20,31 @@ use proptest::prelude::*;
 
 const LABELS: [&str; 2] = ["Alpha", "Beta"];
 const KEYS: [&str; 2] = ["k0", "k1"];
-const VALUES: i64 = 3;
+/// Value codes. See [`value`].
+const VALUES: u8 = 6;
+
+/// Map a value code to a property value. Codes 0-1 are `Int`, 2-3 are
+/// `String`, 4 is `Bool`, and 5 is `Float`.
+fn value(code: u8) -> PropertyValue {
+    match code {
+        0 | 1 => PropertyValue::Int(i64::from(code)),
+        2 | 3 => PropertyValue::from(format!("s{code}")),
+        4 => PropertyValue::Bool(true),
+        _ => PropertyValue::Float(0.5),
+    }
+}
 
 #[derive(Clone, Debug)]
 enum Op {
-    Create(usize, [Option<i64>; 2]),
-    Update(usize, [Option<i64>; 2]),
-    Replace(usize, usize, [Option<i64>; 2]),
+    Create(usize, [Option<u8>; 2]),
+    Update(usize, [Option<u8>; 2]),
+    Replace(usize, usize, [Option<u8>; 2]),
     Delete(usize),
     Enable(usize, usize),
     Drop(usize, usize),
 }
 
-fn values() -> impl Strategy<Value = [Option<i64>; 2]> {
+fn values() -> impl Strategy<Value = [Option<u8>; 2]> {
     [
         proptest::option::of(0..VALUES),
         proptest::option::of(0..VALUES),
@@ -49,11 +63,11 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-fn props(v: [Option<i64>; 2]) -> aletheiadb::PropertyMap {
+fn props(v: [Option<u8>; 2]) -> aletheiadb::PropertyMap {
     let mut b = PropertyMapBuilder::new();
     for (key, value) in KEYS.iter().zip(v) {
-        if let Some(value) = value {
-            b = b.insert(*key, value);
+        if let Some(code) = value {
+            b = b.insert(key, self::value(code));
         }
     }
     b.build()
@@ -62,7 +76,7 @@ fn props(v: [Option<i64>; 2]) -> aletheiadb::PropertyMap {
 /// The model: each live node has a label and two optional values.
 #[derive(Default)]
 struct Model {
-    nodes: HashMap<NodeId, (usize, [Option<i64>; 2])>,
+    nodes: HashMap<NodeId, (usize, [Option<u8>; 2])>,
     order: Vec<NodeId>,
     enabled: BTreeSet<(usize, usize)>,
 }
@@ -72,7 +86,7 @@ impl Model {
         (!self.order.is_empty()).then(|| self.order[n % self.order.len()])
     }
 
-    fn expected(&self, label: usize, key: usize, value: i64) -> Vec<u64> {
+    fn expected(&self, label: usize, key: usize, value: u8) -> Vec<u64> {
         let mut ids: Vec<u64> = self
             .nodes
             .iter()
@@ -139,17 +153,17 @@ fn check(db: &AletheiaDB, model: &Model) {
                 model.enabled.contains(&(l, k)),
                 "has_property_index({label}, {key})"
             );
-            for value in 0..VALUES {
+            for code in 0..VALUES {
                 let mut got: Vec<u64> = db
-                    .find_nodes_by_property(label, key, &PropertyValue::Int(value))
+                    .find_nodes_by_property(label, key, &value(code))
                     .into_iter()
                     .map(NodeId::as_u64)
                     .collect();
                 got.sort_unstable();
                 assert_eq!(
                     got,
-                    model.expected(l, k, value),
-                    "find_nodes_by_property({label}, {key}, {value})"
+                    model.expected(l, k, code),
+                    "find_nodes_by_property({label}, {key}, {code})"
                 );
             }
         }

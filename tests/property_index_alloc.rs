@@ -4,19 +4,24 @@
 //! changes with the CPU count. These tests make sure that the property-index
 //! hot paths do not iterate a `DashMap` or a `DashSet`:
 //!
-//! - An indexed lookup allocates only its result `Vec`.
-//! - A write to a label without an index allocates the same as a write with
-//!   no index at all.
+//! - An `Int` lookup allocates only its result `Vec`. A `String` lookup also
+//!   allocates its key.
+//! - A write that does not move a bucket entry allocates the same as a write
+//!   with no index at all.
 //!
 //! The counting allocator is local to this test binary. It counts only on the
-//! thread that arms it, so background threads do not change the result.
+//! thread that arms it, so background threads do not change the result. The
+//! tests run one at a time, so a lock that another test holds cannot make a
+//! measured thread park and allocate.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use aletheiadb::PropertyMapBuilder;
 use aletheiadb::core::id::NodeId;
 use aletheiadb::core::property::PropertyValue;
+use aletheiadb::core::temporal::time;
 use aletheiadb::storage::current::CurrentStorage;
 
 thread_local! {
@@ -28,7 +33,7 @@ struct CountingAllocator;
 
 // SAFETY: Each call goes to the system allocator without change. The
 // bookkeeping uses `Cell<Copy>` thread-locals with const initializers, which
-// do not allocate. Thus the allocator cannot call itself again.
+// do not allocate. For this reason, the allocator cannot call itself again.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let ptr = unsafe { System.alloc(layout) };
@@ -46,6 +51,16 @@ unsafe impl GlobalAlloc for CountingAllocator {
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator;
 
+/// Make the tests run one at a time.
+fn serial() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The minimum `DashMap` shard count. A per-shard scan adds at least this
+/// number of allocations.
+const MIN_SHARDS: usize = 4;
+
 /// Count the heap allocations that `f` makes on this thread.
 fn count_allocs<R>(f: impl FnOnce() -> R) -> (usize, R) {
     COUNT.with(|c| c.set(0));
@@ -55,7 +70,8 @@ fn count_allocs<R>(f: impl FnOnce() -> R) -> (usize, R) {
     (COUNT.with(Cell::get), out)
 }
 
-/// A store with `n` `Person` nodes. The `category` value is `i % 4`.
+/// A store with `n` `Person` nodes. Node `i` has `category = i % 4` and
+/// `tag = "t{i % 4}"`.
 fn person_store(n: i64) -> CurrentStorage {
     let store = CurrentStorage::new();
     for i in 0..n {
@@ -74,6 +90,7 @@ fn person_store(n: i64) -> CurrentStorage {
 
 #[test]
 fn indexed_int_lookup_allocates_only_the_result_vec() {
+    let _serial = serial();
     let store = person_store(200);
     store
         .enable_property_index("Person", "category")
@@ -91,6 +108,7 @@ fn indexed_int_lookup_allocates_only_the_result_vec() {
 
 #[test]
 fn indexed_string_lookup_allocates_key_and_result_only() {
+    let _serial = serial();
     let store = person_store(200);
     store
         .enable_property_index("Person", "tag")
@@ -107,6 +125,7 @@ fn indexed_string_lookup_allocates_key_and_result_only() {
 
 #[test]
 fn indexed_lookup_miss_does_not_allocate() {
+    let _serial = serial();
     let store = person_store(200);
     store
         .enable_property_index("Person", "category")
@@ -138,6 +157,7 @@ fn other_create_allocs(store: &CurrentStorage, n: usize) -> (Vec<usize>, Vec<Nod
 
 #[test]
 fn write_to_unindexed_label_costs_the_same_as_no_index() {
+    let _serial = serial();
     // Two identical stores. Only `indexed` has an index, on a different label.
     let plain = person_store(50);
     let indexed = person_store(50);
@@ -154,6 +174,10 @@ fn write_to_unindexed_label_costs_the_same_as_no_index() {
         indexed_creates, plain_creates,
         "an index on another label must not add allocations to a create"
     );
+    // Equality cannot see a scan that both stores do. Most creates do not
+    // resize a map, so the smallest count must be below the shard count.
+    let min = plain_creates.iter().copied().min().unwrap_or(0);
+    assert!(min < MIN_SHARDS, "a create scans shards: {min} allocations");
 
     let plain_deletes: Vec<usize> = plain_ids
         .iter()
@@ -166,5 +190,45 @@ fn write_to_unindexed_label_costs_the_same_as_no_index() {
     assert_eq!(
         indexed_deletes, plain_deletes,
         "an index on another label must not add allocations to a delete"
+    );
+}
+
+#[test]
+fn update_and_delete_on_indexed_label_cost_the_same_as_no_index() {
+    let _serial = serial();
+    // Two identical stores. Only `indexed` has an index on `Person.category`.
+    let plain = person_store(64);
+    let indexed = person_store(64);
+    indexed
+        .enable_property_index("Person", "category")
+        .expect("enable");
+    let ids: Vec<NodeId> = (0..64).map(NodeId::new).map(|id| id.expect("id")).collect();
+
+    // A same-value update moves no bucket entry, so it adds no allocation.
+    let updates = |store: &CurrentStorage| -> Vec<usize> {
+        ids.iter()
+            .map(|&id| {
+                let node = store.get_node(id).expect("get_node");
+                count_allocs(|| store.update_node_direct(node, time::now())).0
+            })
+            .collect()
+    };
+    assert_eq!(
+        updates(&indexed),
+        updates(&plain),
+        "a same-value update must not add allocations"
+    );
+
+    // A delete that leaves its bucket not empty adds no allocation.
+    let deletes = |store: &CurrentStorage| -> Vec<usize> {
+        ids.iter()
+            .take(32)
+            .map(|&id| count_allocs(|| store.delete_node(id).map(drop)).0)
+            .collect()
+    };
+    assert_eq!(
+        deletes(&indexed),
+        deletes(&plain),
+        "a delete on an indexed label must not add allocations"
     );
 }

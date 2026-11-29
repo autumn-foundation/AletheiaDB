@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Every new field defaults to the pre-#3798 behavior for a healthy system, so
   this is a compile-time break only — see Added/Changed below for what the
   fields do.
+- `CurrentIndexes::find_nodes_by_property_indexed` takes its `ValueKey` by
+  value, not by reference (Issue #3821). Remove the `&` at the call site.
 
 ### Added
 
@@ -167,6 +169,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Property index hot paths no longer allocate one guard for each `DashMap`
+  shard (Issue #3821). A write does one registry lookup for each label. With
+  no index enabled, a write does one atomic load. An indexed lookup allocates
+  only its result `Vec`.
 - **BEHAVIORAL:** WAL appends can now fail instead of blocking indefinitely
   (Issue #3798). When a stripe ring buffer stays full for
   `max_append_block_ms` (default 30s), the append returns a structured

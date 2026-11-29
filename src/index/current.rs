@@ -16,7 +16,6 @@ use crate::index::incremental_adjacency::{
     AdjacencyLayerStats, CompactionScheduler, IncrementalAdjacencyIndex,
 };
 use crate::index::property_index::{ValueKey, value_key};
-use dashmap::mapref::entry::Entry;
 use dashmap::{DashMap, DashSet};
 use std::collections::HashSet;
 use std::hash::BuildHasherDefault;
@@ -156,8 +155,9 @@ pub struct CurrentIndexes {
     /// Number of `(label, key)` pairs in `prop_index_enabled`.
     ///
     /// When it is zero, `insert_node` / `remove_node` skip all property-index
-    /// work with one atomic load. Changed only by enable / disable, which hold
-    /// `snapshot_lock.write()` and thus exclude all writers.
+    /// work with one atomic load. Only `enable_property_index` and
+    /// `disable_property_index` change it. Their `CurrentStorage` callers hold
+    /// `snapshot_lock.write()`, which stops all writers.
     prop_index_count: AtomicUsize,
     /// Secondary equality index: `(label_id, prop_key_id, ValueKey)` → the set of
     /// node ids currently holding that value.
@@ -339,7 +339,7 @@ impl CurrentIndexes {
         let ns_id = intern_namespace(&node.namespace());
         // Maintain the secondary property (equality) index. Only pay the cost
         // when at least one (label, property) is enabled; otherwise this is a
-        // single `is_empty` check on the create/update hot path. On an in-place
+        // single atomic load on the create/update hot path. On an in-place
         // update the prior node is still present in `self.nodes`, so we capture
         // its LABEL and properties before overwriting: a create sees no prior
         // node (pure add), a same-label update diffs old vs new to de-index the
@@ -386,12 +386,12 @@ impl CurrentIndexes {
     /// label-changing replace. Called from [`insert_node`](Self::insert_node); a
     /// pure create passes `old = None`.
     ///
-    /// A same-label update moves a bucket only for a key whose value changed.
-    /// For a create or a label change (for example `replace_node`, Issue
-    /// #3549), the node leaves every bucket of its old label and enters the
-    /// buckets of its new label. Otherwise a stale entry stays under the old
-    /// label (false positive), or an equal value is not added under the new
-    /// label (false negative).
+    /// A same-label update moves a bucket entry only for a key whose value
+    /// changed. For a create, the node enters the buckets of its label. For a
+    /// label change (for example `replace_node`, Issue #3549), the node leaves
+    /// each bucket of its old label. Then it enters the buckets of its new
+    /// label. This prevents a stale entry (false positive) and a missing entry
+    /// (false negative).
     ///
     /// Each label costs one registry lookup. There is no registry scan.
     fn reindex_node_property(
@@ -435,7 +435,8 @@ impl CurrentIndexes {
         }
     }
 
-    /// Remove `id` from each enabled bucket of `label` that holds its value.
+    /// Remove `id` from the bucket of each enabled key of `label`. Use the
+    /// values in `props`.
     fn prop_index_unindex_node(&self, id: NodeId, label: InternedString, props: &PropertyMap) {
         let Some(keys) = self.prop_index_enabled.get(&label) else {
             return;
@@ -454,14 +455,15 @@ impl CurrentIndexes {
 
     /// Remove `id` from a property-index value bucket. Removes the bucket if it
     /// becomes empty. One shard write guard covers both steps, so a concurrent
-    /// insert cannot lose its id to the reclaim.
+    /// insert cannot lose its id when the empty bucket is removed.
+    ///
+    /// Do not use `entry()` here: it reserves a slot, which can rehash a full
+    /// shard on a delete.
     fn prop_index_remove(&self, key: (InternedString, InternedString, ValueKey), id: NodeId) {
-        if let Entry::Occupied(mut bucket) = self.prop_index.entry(key) {
-            bucket.get_mut().remove(&id);
-            if bucket.get().is_empty() {
-                bucket.remove();
-            }
-        }
+        self.prop_index.remove_if_mut(&key, |_, set| {
+            set.remove(&id);
+            set.is_empty()
+        });
     }
 
     /// Exclusive upper bound on the node id space: `max(id ever inserted) + 1`.
@@ -1039,17 +1041,16 @@ impl CurrentIndexes {
     /// Disable the equality index for `(label, prop_key)` and purge its buckets.
     /// Returns `false` if no index was enabled for the pair.
     pub fn disable_property_index(&self, label: InternedString, prop_key: InternedString) -> bool {
-        let Entry::Occupied(mut keys) = self.prop_index_enabled.entry(label) else {
+        let mut removed = false;
+        self.prop_index_enabled.remove_if_mut(&label, |_, keys| {
+            if let Some(pos) = keys.iter().position(|k| *k == prop_key) {
+                keys.swap_remove(pos);
+                removed = true;
+            }
+            keys.is_empty()
+        });
+        if !removed {
             return false;
-        };
-        let Some(pos) = keys.get().iter().position(|k| *k == prop_key) else {
-            return false;
-        };
-        keys.get_mut().swap_remove(pos);
-        if keys.get().is_empty() {
-            keys.remove();
-        } else {
-            drop(keys);
         }
         self.prop_index_count.fetch_sub(1, Ordering::Release);
         self.prop_index
@@ -1066,27 +1067,23 @@ impl CurrentIndexes {
     }
 
     /// The `(label_id, prop_key_id)` pairs with an enabled equality index.
-    /// Not a hot path: it iterates the whole registry.
+    /// Do not call this on a hot path. It iterates the whole registry.
     pub fn property_index_pairs(&self) -> Vec<(InternedString, InternedString)> {
-        self.prop_index_enabled
-            .iter()
-            .flat_map(|e| {
-                let label = *e.key();
-                e.value()
-                    .iter()
-                    .map(move |&key| (label, key))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+        let mut pairs = Vec::with_capacity(self.prop_index_count.load(Ordering::Acquire));
+        for e in self.prop_index_enabled.iter() {
+            let label = *e.key();
+            pairs.extend(e.value().iter().map(|&key| (label, key)));
+        }
+        pairs
     }
 
     /// Probe the equality index for the node ids currently holding `value` under
-    /// `(label, prop_key)`. Order is unspecified (`HashSet` iteration); callers
-    /// that need determinism sort. Caller must have checked
+    /// `(label, prop_key)`. The caller must first check
     /// [`has_property_index`](Self::has_property_index).
     ///
-    /// Takes `value` by value so that a `String` key is not cloned. Allocates
-    /// only the result `Vec`, at its exact size (Issue #3821).
+    /// The order is not specified. A caller that needs a stable order must
+    /// sort the result. This function takes `value` by value, so it does not
+    /// clone a `String` key. It allocates only the result `Vec` (Issue #3821).
     pub fn find_nodes_by_property_indexed(
         &self,
         label: InternedString,
@@ -3058,7 +3055,7 @@ mod property_index_registry_tests {
     use super::*;
     use crate::core::interning::GLOBAL_INTERNER;
 
-    /// The label-keyed registry and its pair count stay in step (Issue #3821).
+    /// The label-keyed registry and its pair count agree (Issue #3821).
     #[test]
     fn registry_tracks_keys_per_label() {
         let indexes = CurrentIndexes::new();
@@ -3088,7 +3085,7 @@ mod property_index_registry_tests {
         assert!(!indexes.disable_property_index(other, k2), "never enabled");
         assert_eq!(count(&indexes), 2);
 
-        // Disable the last key: the label entry goes away.
+        // Disable the last key: the label entry is removed.
         assert!(indexes.disable_property_index(label, k2));
         assert!(!indexes.prop_index_enabled.contains_key(&label));
         assert!(indexes.disable_property_index(other, k1));
