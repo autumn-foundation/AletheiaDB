@@ -920,6 +920,8 @@ pub(super) fn detect_delete_orphan_write_skew(tx: &WriteTransaction) -> Result<(
     }
 
     let snapshot_ts = tx.snapshot.snapshot_timestamp;
+    // One buffer for all deleted nodes (Issue #3808).
+    let mut edge_ids: Vec<EdgeId> = Vec::new();
 
     for write in tx.buffer.operations() {
         let node_id = match write {
@@ -930,12 +932,13 @@ pub(super) fn detect_delete_orphan_write_skew(tx: &WriteTransaction) -> Result<(
 
         // Distinct committed connected edges (a self-loop appears in both
         // directions but is one edge -- mirrors Issue #3416 Pt2/Pt3 counting).
-        let mut edge_ids = tx.current.get_outgoing_edges(node_id);
-        edge_ids.extend(tx.current.get_incoming_edges(node_id));
+        edge_ids.clear();
+        tx.current.get_outgoing_edges_into(node_id, &mut edge_ids);
+        tx.current.get_incoming_edges_into(node_id, &mut edge_ids);
         edge_ids.sort_unstable();
         edge_ids.dedup();
 
-        for edge_id in edge_ids {
+        for &edge_id in &edge_ids {
             if closed_edges.contains(&edge_id) {
                 continue; // this tx closes the edge too -- no orphan
             }

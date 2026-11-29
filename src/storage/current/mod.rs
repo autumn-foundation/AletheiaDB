@@ -1089,6 +1089,8 @@ impl CurrentStorage {
     ///
     /// This is the critical "hot path" operation that must be fast.
     /// Uses frozen view (~8-14ns) when available, falls back to merged guard (~16-17ns).
+    /// Allocates one `Vec` when the node has edges. To reuse a buffer, use
+    /// [`Self::get_outgoing_edges_into`].
     #[inline]
     pub fn get_outgoing_edges(&self, source: NodeId) -> Vec<EdgeId> {
         self.apply_gate.read(|| {
@@ -1110,9 +1112,38 @@ impl CurrentStorage {
         })
     }
 
+    /// Append the outgoing edges of `source` to `out`. Return the number
+    /// appended (Issue #3808).
+    ///
+    /// Same edges, in the same order, as [`Self::get_outgoing_edges`].
+    /// Existing entries in `out` stay. The call does not allocate when the
+    /// spare capacity of `out` is at least the node degree. Deleted edges that
+    /// are not yet compacted count too. Unlike
+    /// [`Self::get_outgoing_edges_iter`], the call keeps no shard guard after
+    /// it returns. On a replica, it runs in the apply gate.
+    #[inline]
+    pub fn get_outgoing_edges_into(&self, source: NodeId, out: &mut Vec<EdgeId>) -> usize {
+        self.apply_gate.read_append(out, |out| {
+            // HOT PATH: frozen view, direct slice access, no delta/tombstones.
+            if let Some(frozen) = self.indexes.frozen_outgoing_view() {
+                out.extend(
+                    frozen
+                        .get_adjacency(source)
+                        .iter()
+                        .map(|entry| entry.edge_id),
+                );
+                return;
+            }
+            // SLOW PATH: merged guard when delta/tombstones exist.
+            self.indexes.get_outgoing(source).append_edge_ids(out);
+        })
+    }
+
     /// Get all incoming edges to a node.
     ///
     /// Uses frozen view (~8-14ns) when available, falls back to merged guard (~16-17ns).
+    /// Allocates one `Vec` when the node has edges. To reuse a buffer, use
+    /// [`Self::get_incoming_edges_into`].
     #[inline]
     pub fn get_incoming_edges(&self, target: NodeId) -> Vec<EdgeId> {
         self.apply_gate.read(|| {
@@ -1134,7 +1165,29 @@ impl CurrentStorage {
         })
     }
 
+    /// Append the incoming edges of `target` to `out`. Return the number
+    /// appended (Issue #3808).
+    ///
+    /// The incoming counterpart of [`Self::get_outgoing_edges_into`].
+    #[inline]
+    pub fn get_incoming_edges_into(&self, target: NodeId, out: &mut Vec<EdgeId>) -> usize {
+        self.apply_gate.read_append(out, |out| {
+            if let Some(frozen) = self.indexes.frozen_incoming_view() {
+                out.extend(
+                    frozen
+                        .get_adjacency(target)
+                        .iter()
+                        .map(|entry| entry.edge_id),
+                );
+                return;
+            }
+            self.indexes.get_incoming(target).append_edge_ids(out);
+        })
+    }
+
     /// Get outgoing edges with a specific label.
+    ///
+    /// To reuse a buffer, use [`Self::get_outgoing_edges_with_label_into`].
     #[inline]
     pub fn get_outgoing_edges_with_label(&self, source: NodeId, label: &str) -> Vec<EdgeId> {
         let label_id = match GLOBAL_INTERNER.get_id(label) {
@@ -1156,7 +1209,32 @@ impl CurrentStorage {
         })
     }
 
+    /// Append the outgoing edges of `source` with `label` to `out`. Return
+    /// the number appended (Issue #3808).
+    ///
+    /// An unknown label appends nothing. Otherwise as
+    /// [`Self::get_outgoing_edges_into`]. It reserves space for all edges of the
+    /// node, not only the edges with `label`.
+    #[inline]
+    pub fn get_outgoing_edges_with_label_into(
+        &self,
+        source: NodeId,
+        label: &str,
+        out: &mut Vec<EdgeId>,
+    ) -> usize {
+        let Some(label_id) = GLOBAL_INTERNER.get_id(label) else {
+            return 0;
+        };
+        self.apply_gate.read_append(out, |out| {
+            self.indexes
+                .get_outgoing(source)
+                .append_edge_ids_with_label(label_id, out);
+        })
+    }
+
     /// Get incoming edges with a specific label.
+    ///
+    /// To reuse a buffer, use [`Self::get_incoming_edges_with_label_into`].
     #[inline]
     pub fn get_incoming_edges_with_label(&self, target: NodeId, label: &str) -> Vec<EdgeId> {
         let label_id = match GLOBAL_INTERNER.get_id(label) {
@@ -1175,6 +1253,27 @@ impl CurrentStorage {
                     .map(|entry| entry.edge_id),
             );
             result
+        })
+    }
+
+    /// Append the incoming edges of `target` with `label` to `out`. Return
+    /// the number appended (Issue #3808).
+    ///
+    /// The incoming counterpart of [`Self::get_outgoing_edges_with_label_into`].
+    #[inline]
+    pub fn get_incoming_edges_with_label_into(
+        &self,
+        target: NodeId,
+        label: &str,
+        out: &mut Vec<EdgeId>,
+    ) -> usize {
+        let Some(label_id) = GLOBAL_INTERNER.get_id(label) else {
+            return 0;
+        };
+        self.apply_gate.read_append(out, |out| {
+            self.indexes
+                .get_incoming(target)
+                .append_edge_ids_with_label(label_id, out);
         })
     }
 

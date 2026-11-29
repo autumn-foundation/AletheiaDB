@@ -364,6 +364,16 @@ profiler flips to compare the two read paths in one binary.
 
 **See [docs/adr/0060-background-adjacency-maintenance.md](docs/adr/0060-background-adjacency-maintenance.md).**
 
+**Buffer-reuse reads (Issue #3808).** `get_outgoing_edges` / `get_incoming_edges`
+(and `_with_label`) allocate one `Vec` on each call, on the frozen path and on
+the merged path. In a loop, use the `_into` form with one buffer:
+`get_outgoing_edges_into(node, &mut buf)`. It appends (call `buf.clear()`
+first) and returns the count appended. It does not allocate when `buf` has
+capacity. Unlike `_iter`, it keeps no shard guard. On a replica, it runs in the
+apply gate. The gate can retry a read: `ApplyGate::read_append` truncates the
+buffer before each attempt. See
+[docs/adr/0065-buffer-reuse-adjacency-reads.md](docs/adr/0065-buffer-reuse-adjacency-reads.md).
+
 ### MCP Server (Claude Integration)
 
 Model Context Protocol server enabling LLMs to interact with AletheiaDB.
