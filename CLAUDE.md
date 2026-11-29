@@ -190,6 +190,8 @@ AletheiaDB provides four persistence layers for different needs:
 
 **4. Backup / Restore (`*.albk`)**
 - Portable single-file artifact capturing complete bi-temporal state (hot + cold tiers)
+- Records the vector and temporal vector index configs; a restore enables
+  each index again (Issue #3890)
 - Atomic write (temp → rename); consistent point-in-time snapshot at WAL LSN
 - `AletheiaDB::backup(path)` / `::restore(path)` / `::restore_to_data_dir(path, dir)`
 - CLI: `aletheia backup <path>` / `aletheia restore <path>`
@@ -235,6 +237,8 @@ let similar = db.find_similar(node_id, 10)?;
   `max_snapshots` (default 10,000, retention `KeepAll`) sets how far back an
   as-of search goes. About one snapshot in 10 is a full index copy, so lower
   it for large indexes that need short history (Issue #3888, ADR-0063).
+  The `.albk` backup records the configs, so a restore enables the indexes
+  again (Issue #3890).
 - Semantic drift tracking (detect knowledge changes)
 - Full bi-temporal versioning
 
@@ -1119,8 +1123,7 @@ gains `declared_constraints` per label/type (declared vs merely observed keys).
 **Durability:** a bitcode+CRC sidecar `{data_dir}/schema_constraints.dat` (atomic
 temp→fsync→rename, tolerant/quarantining load) — ephemeral `new()` is in-memory
 only — and folded into the `.albk` backup payload (round-trips through
-restore). **Residue:** #3218 uniqueness constraints are WAL-persisted but NOT in
-`.albk`; these schema constraints ARE.
+restore). #3218 uniqueness constraints are in `.albk` too (format 6).
 
 **v1 scope:** Rust API + a minimal MCP error-classification hunk only. MCP/CLI
 declaration tools and AQL/Cypher DDL (#560) are follow-ups.

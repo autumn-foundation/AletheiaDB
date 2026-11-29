@@ -400,6 +400,35 @@ impl CurrentStorage {
     /// node's vector fails (e.g. dimension mismatch with `config`).
     #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
     pub fn rebuild_vector_index(&self, property_name: &str, config: HnswConfig) -> Result<usize> {
+        self.fill_vector_index(property_name, config, false)
+            .map(|(indexed, _)| indexed)
+    }
+
+    /// Same as [`rebuild_vector_index`](Self::rebuild_vector_index), but a
+    /// vector that the index does not accept (for example, a wrong
+    /// dimension) is skipped. The live write path did not index it either.
+    ///
+    /// Returns `(indexed, skipped)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the index cannot be created.
+    pub(crate) fn rebuild_vector_index_skip_bad(
+        &self,
+        property_name: &str,
+        config: HnswConfig,
+    ) -> Result<(usize, usize)> {
+        self.fill_vector_index(property_name, config, true)
+    }
+
+    /// Enable the index if it is missing, then index each current vector.
+    /// `skip_bad` skips a vector that the index does not accept.
+    fn fill_vector_index(
+        &self,
+        property_name: &str,
+        config: HnswConfig,
+        skip_bad: bool,
+    ) -> Result<(usize, usize)> {
         // Ensure an index is registered for the property, creating one from
         // `config` if absent. A concurrent enable between the check and the
         // call is benign: the index exists afterwards either way, and the
@@ -432,17 +461,21 @@ impl CurrentStorage {
         // concurrently are indexed by the normal write path; `add` updates
         // an existing entry in place, so double-indexing is harmless.
         let mut indexed = 0usize;
+        let mut skipped = 0usize;
         for node in self.all_nodes() {
             if let Some(vector) = node
                 .properties
                 .get(property_name)
                 .and_then(|v| v.as_vector())
             {
-                index.add(node.id, vector)?;
-                indexed += 1;
+                match index.add(node.id, vector) {
+                    Ok(()) => indexed += 1,
+                    Err(_) if skip_bad => skipped += 1,
+                    Err(e) => return Err(e),
+                }
             }
         }
-        Ok(indexed)
+        Ok((indexed, skipped))
     }
 
     /// Get a reference to the HNSW index and its config for a specific property.

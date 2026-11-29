@@ -17,7 +17,8 @@ impl AletheiaDB {
     ///
     /// The artifact is a single self-contained file containing the complete
     /// bi-temporal state: all current nodes/edges, all version history (including
-    /// cold-tier versions), and the string interner table.
+    /// cold-tier versions), and the string interner table. It also records
+    /// the vector and temporal vector index configs (Issue #3890).
     ///
     /// The file is written atomically (temp → rename) so an interrupted backup
     /// never leaves a partial artifact at `path`.
@@ -134,6 +135,9 @@ impl AletheiaDB {
         #[cfg(not(feature = "audit-export"))]
         let keyring_sidecar = Vec::new();
 
+        // Vector and temporal vector index configs (Issue #3890).
+        let vector_indexes = self.export_vector_index_configs();
+
         let payload = build_payload(
             current_snapshot,
             historical_snapshot,
@@ -144,6 +148,7 @@ impl AletheiaDB {
             schema_constraints,
             unique_constraints,
             keyring_sidecar,
+            vector_indexes,
         )
         .map_err(Error::Backup)?;
 
@@ -167,7 +172,9 @@ impl AletheiaDB {
     /// Restore a backup artifact into a fresh **ephemeral** (in-memory) database.
     ///
     /// The restored database behaves exactly like one created with `AletheiaDB::new()`.
-    /// All bi-temporal history is reconstructed from the artifact.
+    /// All bi-temporal history is reconstructed from the artifact. Each
+    /// recorded vector index is enabled again and filled from the data
+    /// (Issue #3890).
     ///
     /// # Errors
     ///
@@ -210,6 +217,9 @@ impl AletheiaDB {
         // index from the restored nodes and writes a durable WAL record.
         reapply_unique_constraints(&db, &payload.unique_constraints)?;
 
+        // Enable the vector indexes again (Issue #3890).
+        db.restore_vector_index_configs(&payload.vector_indexes);
+
         // Keep the temp dir alive for the lifetime of the ephemeral DB.
         db._tempdir = Some(tmp);
         Ok(db)
@@ -225,6 +235,8 @@ impl AletheiaDB {
     /// [`AletheiaDB::open`]`(data_dir)` /
     /// [`AletheiaDB::open_from_env`] or the equivalent
     /// `AletheiaDB::with_unified_config(durable_config_for_data_dir(data_dir))`.
+    /// Each recorded vector index is enabled again, and its files are written
+    /// before this call returns (Issue #3890).
     ///
     /// The restored index artifacts are materialised at the same on-disk depth
     /// that [`crate::config::durable_config_for_data_dir`] reads them from: the
@@ -275,6 +287,13 @@ impl AletheiaDB {
         // record, the constraint is durable in the restored database and is
         // recovered by normal WAL replay on a later reopen.
         reapply_unique_constraints(&db, &payload.unique_constraints)?;
+
+        // Enable the vector indexes again (Issue #3890). Write them to disk
+        // now, so that a reopen finds them.
+        if !payload.vector_indexes.is_empty() {
+            db.restore_vector_index_configs(&payload.vector_indexes);
+            db.persist_vector_indexes_now()?;
+        }
         Ok(db)
     }
 }
@@ -534,6 +553,7 @@ mod hardening_tests {
             schema_constraints: vec![],
             unique_constraints: vec![],
             keyring_sidecar: vec![],
+            vector_indexes: Default::default(),
         }
     }
 
