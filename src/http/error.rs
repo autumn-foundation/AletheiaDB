@@ -486,35 +486,17 @@ impl AletheiaHttpError {
     /// [`Error::classify`](crate::core::error::Error::classify).
     #[must_use]
     pub(crate) fn from_query_error(e: &crate::core::error::Error) -> Self {
-        use crate::core::error_code::ErrorCode;
-
         let message = match Self::from_db_error(e) {
             Self::BadRequest(message) => message,
             mapped => return mapped,
         };
         let (code, retriable) = e.classify();
-        let details = query_error_details(e);
-        match code {
-            _ if details.is_some() => Self::Structured {
-                code: code.as_str(),
-                status: query_error_status(e, code),
-                retriable,
-                message,
-                details,
-            },
-            ErrorCode::InvalidArgument if matches!(e, crate::core::error::Error::Query(_)) => {
-                Self::QueryParse(message)
-            }
-            ErrorCode::InvalidArgument => Self::BadRequest(message),
-            ErrorCode::NotFound => Self::NotFound(message),
-            ErrorCode::Internal => Self::Internal(message),
-            code => Self::Structured {
-                code: code.as_str(),
-                status: query_error_status(e, code),
-                retriable,
-                message,
-                details: None,
-            },
+        Self::Structured {
+            code: code.as_str(),
+            status: query_error_status(e, code),
+            retriable,
+            message,
+            details: query_error_details(e),
         }
     }
 
