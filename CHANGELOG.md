@@ -32,6 +32,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `core::error_code::ErrorCode`, `Error::classify`, `Error::code` and
   `Error::is_retriable` (Issue #3899). They hold the #3234 code table. The MCP
   server, the HTTP query path, and the Python SDK use it.
+- `PropertyDelta::apply_in_place` applies a delta to a `PropertyMap` in place
+  (Issue #3883). The result is the same as `apply`. A shared map is copied one
+  time. Cache-miss property reconstruction now borrows hot versions and does not
+  deep-clone them. It applies the delta chain to one map. `cache_miss_reconstruction`
+  bench: 5.19µs -> 0.60µs (10 properties) and 35.1µs -> 1.34µs (100 properties).
+  `PropertyDelta::apply` uses the same code and is up to 55% faster.
+  The `property_delta`, `adjacency_index`, `sql_timestamp_parsing`, and
+  `wal_batch_append` benches now have `[[bench]]` entries and run.
 - Background adjacency maintenance (Issue #3810, ADR-0060). A single
   **process-wide** worker thread compacts every database's adjacency indexes
   once writes go quiet, so adjacency reads finally reach the ADR-0026

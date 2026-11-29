@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 71190850731c6cda0a92c75d4a3d8239d67b11f418930c24034c2536ce35d384 # shrinks to base = {}, deltas = [PropertyDelta { changed: {}, vector_deltas: {InternedString("pt3883_k4"): Full([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])}, removed: {} }, PropertyDelta { changed: {}, vector_deltas: {InternedString("pt3883_k4"): Sparse { dimension: 8, changes: [(0, 0.0)] }}, removed: {InternedString("pt3883_k4")} }]
+cc 2a247f6775be6c4679d865671c86127b213edfad44c4f00a6a090a8b24f71198 # shrinks to base = {"pt3883_k4": Vector([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])}, delta = PropertyDelta { changed: {}, vector_deltas: {InternedString("pt3883_k4"): Sparse { dimension: 8, changes: [(0, 0.0)] }}, removed: {InternedString("pt3883_k4")} }
