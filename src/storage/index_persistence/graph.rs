@@ -637,6 +637,10 @@ fn load_graph_index_mmap_plaintext(path: &Path) -> Result<GraphIndexData> {
         });
     }
 
+    // SAFETY: The code checks the size cap above. The code writes index files
+    // with an atomic rename. It never edits them in place. If another process
+    // truncates the file while it is mapped, a read can cause SIGBUS. We
+    // accept that risk.
     let mmap = unsafe { Mmap::map(&file)? };
 
     // Check minimum size (must have at least 4 bytes for CRC)
