@@ -105,7 +105,7 @@ use crate::storage::wal::entry::WalEntry;
 use crate::storage::wal::segment_reader::{WAL_VERSION_STRING_LABELS, parse_entry_at};
 use crate::storage::wal::serialization::serialize_operation_into;
 
-use super::feed::{FetchOutcome, ReplicationFeed, fetch_entries_from_wal};
+use super::feed::{FetchOutcome, LsnRange, ReplicationFeed, fetch_entries_from_wal};
 use super::source::ReplicationSource;
 
 /// Wire-format WAL entry version. Fixed (not negotiated) because this wire
@@ -232,22 +232,49 @@ struct EntriesHeaderMsg {
     primary_flushed_lsn: u64,
     primary_wallclock_micros: i64,
     count: u32,
+    /// Settled gaps (Issue #3897), as `"skipped": [[start, end], ...]`.
+    skipped: Vec<LsnRange>,
 }
 
 impl ControlMsg for EntriesHeaderMsg {
     fn to_value(&self) -> Value {
-        json!({
+        let mut v = json!({
             "primary_flushed_lsn": self.primary_flushed_lsn,
             "primary_wallclock_micros": self.primary_wallclock_micros,
             "count": self.count,
-        })
+        });
+        // A dense batch sends no key, so a peer without Issue #3897 sees the
+        // same header as before.
+        if !self.skipped.is_empty() {
+            v["skipped"] = self
+                .skipped
+                .iter()
+                .map(|r| json!([r.start, r.end]))
+                .collect();
+        }
+        v
     }
 
     fn from_value(v: &Value) -> Option<Self> {
+        let skipped = match v.get("skipped") {
+            None => Vec::new(),
+            Some(list) => list
+                .as_array()?
+                .iter()
+                .map(|pair| match pair.as_array()?.as_slice() {
+                    [start, end] => Some(LsnRange {
+                        start: start.as_u64()?,
+                        end: end.as_u64()?,
+                    }),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?,
+        };
         Some(Self {
             primary_flushed_lsn: v.get("primary_flushed_lsn")?.as_u64()?,
             primary_wallclock_micros: v.get("primary_wallclock_micros")?.as_i64()?,
             count: u32::try_from(v.get("count")?.as_u64()?).ok()?,
+            skipped,
         })
     }
 }
@@ -378,9 +405,10 @@ fn read_u32_at(buf: &[u8], offset: usize) -> Result<u32> {
 /// when the whole batch doesn't fit. Erroring closed the connection with no
 /// structured response, and since neither side ever shrank the batch, an
 /// embedding-heavy batch at the default 500 entries would reconnect-loop at
-/// the same `from_lsn` forever (Issue #3355 review). Truncating to a dense
+/// the same `from_lsn` forever (Issue #3355 review). Truncating to a
 /// prefix is always safe: the client's applier accumulates partial frames
-/// across polls and re-requests from the first unsent LSN. `MAX_FRAME_SIZE`
+/// across polls and re-requests from the first unsent LSN. A skip after the
+/// last packed entry is dropped too (Issue #3897). `MAX_FRAME_SIZE`
 /// exceeds the WAL's own per-entry cap plus framing overhead, so any legal
 /// single entry fits and progress is guaranteed (a batch whose FIRST entry
 /// somehow exceeds it still errors -- that entry could never be shipped).
@@ -388,21 +416,24 @@ fn encode_entries_payload(
     primary_flushed_lsn: u64,
     primary_wallclock_micros: i64,
     entries: &[WalEntry],
+    skipped: &[LsnRange],
 ) -> Result<Vec<u8>> {
     // The header JSON's length varies only with the digit counts of its
     // fields; 256 bytes is comfortably above its maximum, and reserving it
     // up front lets entries be packed against a fixed budget before the
     // real header (with the final count) is known.
-    const HEADER_BUDGET: usize = 256;
+    // Each skipped range adds at most `[u64,u64],` (44 bytes) to it.
+    let header_budget = 256 + 48 * skipped.len();
 
     let mut packed = Vec::new();
     let mut entry_buf = Vec::new();
     let mut packed_count: u32 = 0;
+    let mut last_packed_lsn: Option<u64> = None;
     for entry in entries {
         entry_buf.clear();
         serialize_operation_into(entry.lsn, entry.timestamp, &entry.operation, &mut entry_buf)
             .map_err(|e| protocol_error(format!("failed to serialize WAL entry for wire: {e}")))?;
-        let would_be = packed.len() + 4 + entry_buf.len() + HEADER_BUDGET;
+        let would_be = packed.len() + 4 + entry_buf.len() + header_budget;
         if would_be > MAX_FRAME_SIZE as usize {
             if packed_count == 0 {
                 return Err(protocol_error(
@@ -414,12 +445,21 @@ fn encode_entries_payload(
         packed.extend_from_slice(&(entry_buf.len() as u32).to_le_bytes());
         packed.extend_from_slice(&entry_buf);
         packed_count += 1;
+        last_packed_lsn = Some(entry.lsn.0);
     }
+
+    // A skip must end at a packed entry (Issue #3897).
+    let skipped = skipped
+        .iter()
+        .filter(|r| last_packed_lsn.is_some_and(|last| r.end <= last))
+        .copied()
+        .collect();
 
     let header = EntriesHeaderMsg {
         primary_flushed_lsn,
         primary_wallclock_micros,
         count: packed_count,
+        skipped,
     };
     let json = to_json(&header)?;
     let mut out = Vec::with_capacity(4 + json.len() + packed.len());
@@ -770,10 +810,16 @@ fn serve_fetch_entries(stream: &mut TcpStream, backend: &FeedBackend, payload: &
     match backend.fetch_entries(req.from_lsn, max_entries) {
         Ok(FetchOutcome::Entries {
             entries,
+            skipped,
             primary_flushed_lsn,
             primary_wallclock_micros,
         }) => {
-            match encode_entries_payload(primary_flushed_lsn, primary_wallclock_micros, &entries) {
+            match encode_entries_payload(
+                primary_flushed_lsn,
+                primary_wallclock_micros,
+                &entries,
+                &skipped,
+            ) {
                 Ok(payload) => write_frame(stream, MSG_ENTRIES, &payload).is_ok(),
                 Err(_) => false,
             }
@@ -971,6 +1017,7 @@ impl ReplicationSource for TcpSource {
                     let (header, entries) = decode_entries_payload(&payload)?;
                     Ok(FetchOutcome::Entries {
                         entries,
+                        skipped: header.skipped,
                         primary_flushed_lsn: header.primary_flushed_lsn,
                         primary_wallclock_micros: header.primary_wallclock_micros,
                     })
@@ -1085,7 +1132,7 @@ mod tests {
             big_entry(2, 28 * 1024 * 1024),
             big_entry(3, 28 * 1024 * 1024),
         ];
-        let payload = encode_entries_payload(3, 0, &entries).expect("must not error");
+        let payload = encode_entries_payload(3, 0, &entries, &[]).expect("must not error");
         assert!(payload.len() <= MAX_FRAME_SIZE as usize);
 
         let (header, decoded) = decode_entries_payload(&payload).expect("decode");
@@ -1106,7 +1153,7 @@ mod tests {
     #[test]
     fn small_batch_roundtrips_completely() {
         let entries = vec![small_entry(7), small_entry(8), small_entry(9)];
-        let payload = encode_entries_payload(9, 123, &entries).expect("encode");
+        let payload = encode_entries_payload(9, 123, &entries, &[]).expect("encode");
         let (header, decoded) = decode_entries_payload(&payload).expect("decode");
         assert_eq!(header.count, 3);
         assert_eq!(header.primary_flushed_lsn, 9);
@@ -1121,10 +1168,73 @@ mod tests {
     fn single_near_max_entry_ships() {
         // ~63.9 MiB payload: within the WAL's own 64 MiB entry cap.
         let entries = vec![big_entry(1, 63 * 1024 * 1024 + 900 * 1024)];
-        let payload = encode_entries_payload(1, 0, &entries).expect("must fit");
+        let payload = encode_entries_payload(1, 0, &entries, &[]).expect("must fit");
         assert!(payload.len() <= MAX_FRAME_SIZE as usize);
         let (header, decoded) = decode_entries_payload(&payload).expect("decode");
         assert_eq!(header.count, 1);
         assert_eq!(decoded.len(), 1);
+    }
+
+    /// Issue #3897: skipped LSN ranges cross the wire.
+    #[test]
+    fn skipped_ranges_roundtrip() {
+        let entries = vec![small_entry(7), small_entry(9), small_entry(12)];
+        let skipped = [
+            LsnRange { start: 8, end: 9 },
+            LsnRange { start: 10, end: 12 },
+        ];
+        let payload = encode_entries_payload(12, 0, &entries, &skipped).expect("encode");
+        let (header, decoded) = decode_entries_payload(&payload).expect("decode");
+        assert_eq!(header.skipped, skipped.to_vec());
+        assert_eq!(decoded.len(), 3);
+    }
+
+    /// When the frame cap truncates the batch, no skip stays after the last
+    /// packed entry.
+    #[test]
+    fn truncated_batch_drops_trailing_skips() {
+        let entries = vec![
+            big_entry(1, 28 * 1024 * 1024),
+            big_entry(2, 28 * 1024 * 1024),
+            big_entry(4, 28 * 1024 * 1024),
+        ];
+        let skipped = [LsnRange { start: 3, end: 4 }];
+        let payload = encode_entries_payload(4, 0, &entries, &skipped).expect("encode");
+        let (header, decoded) = decode_entries_payload(&payload).expect("decode");
+        assert_eq!(decoded.len(), 2, "the third entry does not fit");
+        assert!(header.skipped.is_empty(), "{:?}", header.skipped);
+    }
+
+    /// A header from a peer without Issue #3897 has no `skipped` key.
+    #[test]
+    fn header_without_skipped_decodes_as_dense() {
+        let v = json!({"primary_flushed_lsn": 3, "primary_wallclock_micros": 0, "count": 0});
+        let header = EntriesHeaderMsg::from_value(&v).expect("decode");
+        assert!(header.skipped.is_empty());
+        // A dense batch sends no `skipped` key, so an old peer sees no change.
+        let dense = EntriesHeaderMsg {
+            skipped: Vec::new(),
+            ..header
+        };
+        assert!(dense.to_value().get("skipped").is_none());
+    }
+
+    /// A malformed `skipped` value is a protocol error, not a dense batch.
+    #[test]
+    fn malformed_skipped_is_rejected() {
+        for bad in [
+            json!("x"),
+            json!([[1]]),
+            json!([[1, "2"]]),
+            json!([[-1, 2]]),
+        ] {
+            let v = json!({
+                "primary_flushed_lsn": 3,
+                "primary_wallclock_micros": 0,
+                "count": 0,
+                "skipped": bad,
+            });
+            assert!(EntriesHeaderMsg::from_value(&v).is_none(), "{v}");
+        }
     }
 }

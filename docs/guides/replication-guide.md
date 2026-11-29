@@ -138,6 +138,11 @@ This is the part to internalize before relying on a replica for anything:
   on the replica (a documented performance follow-up in the applier); it is
   printed by the harness but not asserted.
 
+- **An LSN hole does not stop a replica** (Issue #3897). A failed append
+  (a backpressure timeout or a serialization failure) leaves LSNs that no
+  write will fill. The feed skips such a *settled* gap and sends it in
+  `FetchOutcome::Entries::skipped`. It never skips a gap that a write can
+  still fill. See [ADR-0065](../adr/0065-replication-feed-skips-settled-lsn-holes.md).
 - **A paused/disconnected replica simply stops advancing** — it does not
   serve stale-but-moving data incorrectly, it serves a **frozen**,
   internally consistent snapshot at its last applied position until the
@@ -393,6 +398,10 @@ before failing over (see the [Promotion Runbook](promotion-runbook.md)).
   lookups and adjacency reads. Bulk scans and the borrowing iterator accessors
   are not gated — they were never point-in-time snapshots on a primary either.
   Use the bi-temporal reads when you need one.
+- **LSN hole ledger is in memory and bounded.** The primary keeps at most
+  4096 recorded holes. If it removes one, a replica behind it waits there
+  until the primary restarts (a diagnostic is logged once). Entries that a
+  failed WAL flush drops are not recorded as holes either.
 - **Server connection cap.** A `ReplicationServer` serves at most
   `MAX_CONCURRENT_CONNECTIONS` (16) connections concurrently; connections
   beyond that are refused immediately with no response. Frame payloads are

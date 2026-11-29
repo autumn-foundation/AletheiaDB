@@ -20,6 +20,17 @@ use crate::storage::backup::BackupSummary;
 use crate::storage::wal::concurrent_system::ConcurrentWalSystem;
 use crate::storage::wal::{LSN, WalEntry};
 
+/// A half-open LSN range `[start, end)` that holds no entry and that no write
+/// will fill (Issue #3897). The feed sends it so that a replica can step over
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LsnRange {
+    /// First LSN of the range.
+    pub start: u64,
+    /// First LSN after the range.
+    pub end: u64,
+}
+
 /// Result of a single [`ReplicationFeed::fetch_entries`] call.
 #[derive(Debug, Clone)]
 pub enum FetchOutcome {
@@ -31,6 +42,10 @@ pub enum FetchOutcome {
         /// the requested `max_entries`. May legitimately be empty (the
         /// primary is caught up, or the WAL directory has no segments yet).
         entries: Vec<WalEntry>,
+        /// Settled gaps in `entries`, in LSN order (Issue #3897). Each range
+        /// ends at the LSN of an entry in `entries`. Empty when the batch is
+        /// dense.
+        skipped: Vec<LsnRange>,
         /// The primary's best-known max LSN actually written to disk at the
         /// time of this fetch (see
         /// [`crate::storage::wal::concurrent_system::ConcurrentWalSystem::max_flushed_lsn`]).
@@ -120,13 +135,14 @@ pub(crate) fn fetch_entries_from_wal(
     // `min_available_lsn.0 == 1` means retention hasn't removed anything
     // (the very first segment is still present), so a caller starting
     // from LSN 1 (a fresh replica) is never spuriously told to resync.
-    if let Some(min_lsn) = wal.min_available_lsn()
-        && from_lsn < min_lsn.0
-        && min_lsn.0 > 1
-    {
-        return Ok(FetchOutcome::ResyncRequired {
-            min_available_lsn: min_lsn.0,
-        });
+    if let Some(min_lsn) = wal.min_available_lsn() {
+        if from_lsn < min_lsn.0 && min_lsn.0 > 1 {
+            return Ok(FetchOutcome::ResyncRequired {
+                min_available_lsn: min_lsn.0,
+            });
+        }
+        // No replica can use a hole below the retained WAL (Issue #3897).
+        wal.forget_lsn_holes_below(min_lsn);
     }
 
     let start = LSN(from_lsn.max(1));
@@ -135,17 +151,14 @@ pub(crate) fn fetch_entries_from_wal(
     // The durable stream is not guaranteed dense at the read frontier: the
     // striped ring buffers flush independently, so later LSNs can be on disk
     // while earlier ones (even of the same commit frame) are still buffered
-    // in another stripe, and serialize failures leave permanent allocator
-    // holes (`concurrent.rs`). Shipping past a gap would let a replica
-    // silently skip committed transactions -- or tear a frame whose
-    // `BeginTx` sits inside the gap. Withhold everything at/after the first
-    // discontinuity: a transient gap heals on a later poll once the missing
-    // stripe flushes; a permanent hole surfaces as growing, observable lag
-    // (`entries_behind`) instead of silent data loss.
-    truncate_at_first_gap(&mut entries, start.0);
-    if entries.len() > max_entries {
-        entries.truncate(max_entries);
-    }
+    // in another stripe. Shipping past such a gap would let a replica
+    // silently skip committed transactions. So stop at the first gap that a
+    // write can still fill: it heals on a later poll. A settled gap (a failed
+    // append, or an LSN from before this process) never heals: skip it and
+    // tell the replica (Issue #3897).
+    let skipped = settle_gaps(&mut entries, start.0, max_entries, |a, b| {
+        wal.lsn_gap_is_settled(LSN(a), LSN(b))
+    });
 
     // Re-check retention AFTER the read: `truncate_to_lsn` racing between
     // the check above and `read_from` could have removed `from_lsn`'s
@@ -165,27 +178,47 @@ pub(crate) fn fetch_entries_from_wal(
 
     Ok(FetchOutcome::Entries {
         entries,
+        skipped,
         primary_flushed_lsn,
         primary_wallclock_micros,
     })
 }
 
-/// Keep only the longest dense prefix of `entries` starting exactly at
-/// `from_lsn` (entries are already LSN-sorted by `read_from`). An empty
-/// result means the entry at `from_lsn` is not durable yet -- the caller
-/// reports "no new entries" and the replica retries, rather than being
-/// handed a batch with a silent hole.
-fn truncate_at_first_gap(entries: &mut Vec<crate::storage::wal::WalEntry>, from_lsn: u64) {
+/// Keep the longest prefix of `entries` (LSN-sorted) that starts at
+/// `from_lsn` and has only settled gaps, capped at `max_entries`. Return the
+/// skipped gaps. Each gap ends at a kept entry, so the replica never steps
+/// past the last entry it receives.
+///
+/// An empty result means the entry at `from_lsn` is not durable yet: the
+/// replica asks again later.
+fn settle_gaps(
+    entries: &mut Vec<WalEntry>,
+    from_lsn: u64,
+    max_entries: usize,
+    is_settled: impl Fn(u64, u64) -> bool,
+) -> Vec<LsnRange> {
+    let mut skipped = Vec::new();
     let mut expected = from_lsn;
     let mut keep = 0usize;
     for entry in entries.iter() {
-        if entry.lsn.0 != expected {
+        if keep == max_entries {
             break;
         }
+        let lsn = entry.lsn.0;
+        if lsn != expected {
+            if lsn < expected || !is_settled(expected, lsn) {
+                break;
+            }
+            skipped.push(LsnRange {
+                start: expected,
+                end: lsn,
+            });
+        }
         keep += 1;
-        expected = expected.wrapping_add(1);
+        expected = lsn.wrapping_add(1);
     }
     entries.truncate(keep);
+    skipped
 }
 
 #[cfg(test)]
@@ -209,13 +242,20 @@ mod tests {
         entries.iter().map(|e| e.lsn.0).collect()
     }
 
+    fn never(_: u64, _: u64) -> bool {
+        false
+    }
+
+    fn range(start: u64, end: u64) -> LsnRange {
+        LsnRange { start, end }
+    }
+
     /// Review finding #1 (Issue #3355): a batch must never ship past an LSN
-    /// discontinuity -- later-durable stripes and permanent allocator holes
-    /// would otherwise let a replica silently skip committed transactions.
+    /// gap that a write can still fill.
     #[test]
     fn dense_batch_is_untouched() {
         let mut e = vec![entry(5), entry(6), entry(7)];
-        truncate_at_first_gap(&mut e, 5);
+        assert!(settle_gaps(&mut e, 5, 10, never).is_empty());
         assert_eq!(lsns(&e), vec![5, 6, 7]);
     }
 
@@ -224,7 +264,7 @@ mod tests {
         // Requested LSN 5 but the first durable entry is 8 (5-7 still in an
         // unflushed stripe): withhold the whole batch.
         let mut e = vec![entry(8), entry(9)];
-        truncate_at_first_gap(&mut e, 5);
+        assert!(settle_gaps(&mut e, 5, 10, never).is_empty());
         assert!(e.is_empty());
     }
 
@@ -232,14 +272,107 @@ mod tests {
     fn mid_gap_truncates_at_discontinuity() {
         // 5,6 durable; 7 missing; 8,9 durable: only the dense prefix ships.
         let mut e = vec![entry(5), entry(6), entry(8), entry(9)];
-        truncate_at_first_gap(&mut e, 5);
+        assert!(settle_gaps(&mut e, 5, 10, never).is_empty());
         assert_eq!(lsns(&e), vec![5, 6]);
     }
 
     #[test]
     fn empty_batch_is_fine() {
         let mut e: Vec<WalEntry> = Vec::new();
-        truncate_at_first_gap(&mut e, 1);
+        assert!(settle_gaps(&mut e, 1, 10, |_, _| true).is_empty());
         assert!(e.is_empty());
+    }
+
+    /// Issue #3897: a settled gap is skipped and reported.
+    #[test]
+    fn settled_mid_gap_is_skipped() {
+        let mut e = vec![entry(5), entry(6), entry(8), entry(9)];
+        let skipped = settle_gaps(&mut e, 5, 10, |a, b| (a, b) == (7, 8));
+        assert_eq!(skipped, vec![range(7, 8)]);
+        assert_eq!(lsns(&e), vec![5, 6, 8, 9]);
+    }
+
+    #[test]
+    fn settled_head_gap_is_skipped() {
+        let mut e = vec![entry(8), entry(9)];
+        let skipped = settle_gaps(&mut e, 5, 10, |a, b| (a, b) == (5, 8));
+        assert_eq!(skipped, vec![range(5, 8)]);
+        assert_eq!(lsns(&e), vec![8, 9]);
+    }
+
+    /// The feed stops at the first gap that is not settled, even after it
+    /// skipped a settled one.
+    #[test]
+    fn unsettled_gap_after_a_settled_gap_stops_the_batch() {
+        let mut e = vec![entry(5), entry(7), entry(8), entry(10)];
+        let skipped = settle_gaps(&mut e, 5, 10, |a, b| (a, b) == (6, 7));
+        assert_eq!(skipped, vec![range(6, 7)]);
+        assert_eq!(lsns(&e), vec![5, 7, 8]);
+    }
+
+    /// The `max_entries` cap never leaves a skip with no entry after it.
+    #[test]
+    fn cap_drops_skips_after_the_last_kept_entry() {
+        let settled = |a: u64, b: u64| (a, b) == (7, 8);
+        let mut e = vec![entry(5), entry(6), entry(8), entry(9)];
+        assert!(settle_gaps(&mut e, 5, 2, settled).is_empty());
+        assert_eq!(lsns(&e), vec![5, 6]);
+
+        let mut e = vec![entry(5), entry(6), entry(8), entry(9)];
+        assert_eq!(settle_gaps(&mut e, 5, 3, settled), vec![range(7, 8)]);
+        assert_eq!(lsns(&e), vec![5, 6, 8]);
+
+        let mut e = vec![entry(8)];
+        assert!(settle_gaps(&mut e, 5, 0, |_, _| true).is_empty());
+        assert!(e.is_empty());
+    }
+
+    /// A duplicate or lower LSN is never "skipped" backwards.
+    #[test]
+    fn out_of_order_entry_stops_the_batch() {
+        let mut e = vec![entry(5), entry(5), entry(6)];
+        assert!(settle_gaps(&mut e, 5, 10, |_, _| true).is_empty());
+        assert_eq!(lsns(&e), vec![5]);
+    }
+
+    mod model {
+        use super::*;
+        use crate::storage::replication::applier::batch_continuity_error;
+        use proptest::prelude::*;
+        use std::collections::BTreeSet;
+
+        proptest! {
+            /// The feed's batch always passes the replica's check, keeps an
+            /// input prefix, and skips only settled LSNs.
+            #[test]
+            fn feed_batch_is_accepted_and_skips_only_settled_lsns(
+                on_disk in prop::collection::btree_set(1u64..80, 0..40),
+                settled in prop::collection::btree_set(1u64..80, 0..40),
+                from_lsn in 1u64..40,
+                max_entries in 0usize..50,
+            ) {
+                let input: Vec<WalEntry> =
+                    on_disk.range(from_lsn..).map(|&l| entry(l)).collect();
+                let mut kept = input.clone();
+                let is_settled =
+                    |a: u64, b: u64| (a..b).all(|l| settled.contains(&l));
+                let skipped = settle_gaps(&mut kept, from_lsn, max_entries, is_settled);
+
+                prop_assert!(kept.len() <= max_entries);
+                prop_assert_eq!(lsns(&kept), lsns(&input[..kept.len()]));
+                prop_assert_eq!(batch_continuity_error(&kept, &skipped, from_lsn), None);
+                let skipped_lsns: BTreeSet<u64> =
+                    skipped.iter().flat_map(|r| r.start..r.end).collect();
+                prop_assert!(skipped_lsns.iter().all(|l| settled.contains(l)));
+                // The batch is maximal: the next input entry is cut only by
+                // the cap or by a gap that is not settled.
+                if let Some(next) = input.get(kept.len()) {
+                    let expected = kept.last().map_or(from_lsn, |e| e.lsn.0 + 1);
+                    prop_assert!(
+                        kept.len() == max_entries || !is_settled(expected, next.lsn.0)
+                    );
+                }
+            }
+        }
     }
 }

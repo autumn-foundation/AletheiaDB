@@ -964,10 +964,12 @@ Setting `max_append_block_ms: 0` restores the legacy unbounded block.
 > Group-commit acquisition timeouts also stay `WalError` (`INTERNAL`, not
 > retriable): their durability status can be UNKNOWN.
 >
-> **Known limit.** A timed-out append leaves its unplaced LSNs unwritten. The
-> replication feed stops at the first missing LSN, so a replica does not
-> advance past it. See Issue #3897. On the group-commit commit path, a
-> fitting batch on a full ring waits the full bound: see Issue #3898.
+> **LSN holes.** A timed-out append leaves its unplaced LSNs unwritten. The
+> WAL records them as settled holes, and the replication feed skips them
+> (Issue #3897, ADR-0065).
+>
+> **Known limit.** On the group-commit commit path, a fitting batch on a full
+> ring waits the full bound: see Issue #3898.
 
 ### Flush-thread liveness
 

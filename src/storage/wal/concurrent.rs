@@ -71,6 +71,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::lsn_allocator::LsnAllocator;
+use super::lsn_holes::{LsnHoleLedger, LsnReservation};
 use super::ring_buffer::{
     AppendBlocked, AppendBlockedKind, AppendDeadline, CompletionHandle, PendingEntry,
 };
@@ -199,6 +200,8 @@ pub struct ConcurrentWal {
     config: ConcurrentWalConfig,
     /// Global LSN allocator.
     lsn_allocator: LsnAllocator,
+    /// LSNs that no write will fill (Issue #3897).
+    lsn_holes: LsnHoleLedger,
     /// Striped append buffers.
     stripes: Vec<WalStripe>,
     /// Number of stripes (cached for fast modulo).
@@ -266,6 +269,7 @@ impl ConcurrentWal {
         Ok(Self {
             config,
             lsn_allocator: LsnAllocator::new(),
+            lsn_holes: LsnHoleLedger::new(),
             stripes,
             num_stripes,
             stripe_mask,
@@ -526,11 +530,13 @@ impl ConcurrentWal {
         let _guard = ActiveBatchGuard::new(&self.active_batches);
 
         let lsn = self.lsn_allocator.allocate();
+        let mut reservation = LsnReservation::new(&self.lsn_holes, lsn, 1);
         let data = self.serialize_entry(lsn, &operation)?;
         let stripe = self.get_stripe();
 
         match stripe.append_blocking_until(lsn, data, &mut self.append_deadline()) {
             Ok(()) => {
+                reservation.placed();
                 self.total_appends.fetch_add(1, Ordering::Relaxed);
                 Ok(lsn)
             }
@@ -552,11 +558,13 @@ impl ConcurrentWal {
         let _guard = ActiveBatchGuard::new(&self.active_batches);
 
         let lsn = self.lsn_allocator.allocate();
+        let mut reservation = LsnReservation::new(&self.lsn_holes, lsn, 1);
         let data = self.serialize_entry(lsn, &operation)?;
         let stripe = self.get_stripe();
 
         match stripe.append_sync(lsn, data) {
             Ok(handle) => {
+                reservation.placed();
                 self.total_appends.fetch_add(1, Ordering::Relaxed);
                 // Wait for flush, with a deadlock-detection timeout (Issue #3802).
                 // Aligned with the group-commit acquire timeout stance (120s):
@@ -589,11 +597,13 @@ impl ConcurrentWal {
         let _guard = ActiveBatchGuard::new(&self.active_batches);
 
         let lsn = self.lsn_allocator.allocate();
+        let mut reservation = LsnReservation::new(&self.lsn_holes, lsn, 1);
         let data = self.serialize_entry(lsn, &operation)?;
         let stripe = self.get_stripe();
 
         match stripe.append_sync_blocking_until(lsn, data, &mut self.append_deadline()) {
             Ok(handle) => {
+                reservation.placed();
                 self.total_appends.fetch_add(1, Ordering::Relaxed);
                 Ok((lsn, handle))
             }
@@ -680,6 +690,9 @@ impl ConcurrentWal {
 
         // Allocate all LSNs in a single atomic operation
         let (first_lsn, _last_lsn) = self.lsn_allocator.allocate_batch(count);
+        // Issue #3897: on any failure from here, the LSNs not placed become a
+        // settled hole, so the replication feed can step over them.
+        let mut reservation = LsnReservation::new(&self.lsn_holes, first_lsn, count);
 
         // Phase 1 (fallible): serialize EVERY entry up front. Only once all
         // entries have serialized successfully do we begin appending. If any
@@ -690,12 +703,11 @@ impl ConcurrentWal {
         // (Issue #3414). (A phase-2 append failure is a distinct, narrower case
         // scoped out below.)
         //
-        // The reserved LSN range is consumed but unwritten on failure, which
-        // is benign: recovery seeds the allocator from the max *written* LSN,
-        // and the single-op `append_async` path already produces the identical
-        // hole on a serialize failure. Rolling back the shared atomic
-        // allocator would be unsound under concurrent batches, so we reserve
-        // up front and simply bail without appending.
+        // The reserved LSN range stays unwritten on failure. Rolling back the
+        // shared atomic allocator would be unsound under concurrent batches,
+        // so we reserve up front and bail without appending. `reservation`
+        // records the range as a settled hole (Issue #3897): recovery ignores
+        // it, and the replication feed steps over it.
         let mut serialized: Vec<(LSN, Vec<u8>)> = Vec::with_capacity(count as usize);
         for (idx, operation) in operations.into_iter().enumerate() {
             let lsn = LSN(first_lsn.0 + idx as u64);
@@ -738,6 +750,7 @@ impl ConcurrentWal {
 
             match stripe.append_blocking_until(lsn, data, &mut deadline) {
                 Ok(()) => {
+                    reservation.placed();
                     self.total_appends.fetch_add(1, Ordering::Relaxed);
                     // Only an entry that actually waited reaches the clock:
                     // `armed_at` is `Some` exactly while a stall window is
@@ -811,13 +824,16 @@ impl ConcurrentWal {
 
         // Allocate all LSNs in a single atomic operation
         let (first_lsn, _last_lsn) = self.lsn_allocator.allocate_batch(count);
+        // Issue #3897: on any failure from here, the LSNs not placed become a
+        // settled hole, so the replication feed can step over them.
+        let mut reservation = LsnReservation::new(&self.lsn_holes, first_lsn, count);
 
         // Phase 1 (fallible): serialize EVERY entry up front, exactly as in
         // `append_batch`. A SERIALIZATION failure (e.g. an oversized entry)
         // returns the error WITHOUT appending anything, so it leaves ZERO WAL
         // residue -- nothing is written, flushed, or replayed (Issue #3414).
-        // The reserved-but-unwritten LSN range is benign (see `append_batch`
-        // for the rationale).
+        // The reserved-but-unwritten LSN range becomes a settled hole (see
+        // `append_batch`).
         let mut serialized: Vec<(LSN, Vec<u8>)> = Vec::with_capacity(count as usize);
         for (idx, operation) in operations.into_iter().enumerate() {
             let lsn = LSN(first_lsn.0 + idx as u64);
@@ -848,6 +864,7 @@ impl ConcurrentWal {
 
             match stripe.append_sync_blocking_until(lsn, data, &mut deadline) {
                 Ok(handle) => {
+                    reservation.placed();
                     self.total_appends.fetch_add(1, Ordering::Relaxed);
                     handles.push(handle);
                     deadline.note_progress();
@@ -1012,6 +1029,22 @@ impl ConcurrentWal {
     /// Set the next LSN (for recovery).
     pub fn set_next_lsn(&self, lsn: LSN) {
         self.lsn_allocator.set_next(lsn);
+        // Issue #3897: this process allocates no LSN below the seed.
+        self.lsn_holes.raise_floor(lsn.0);
+    }
+
+    /// Whether no write can fill any LSN in `[start, end)` (Issue #3897).
+    ///
+    /// True for LSNs that this process did not allocate, and for LSNs that a
+    /// failed append reserved and did not place. The replication feed skips
+    /// only such gaps.
+    pub(crate) fn lsn_gap_is_settled(&self, start: LSN, end: LSN) -> bool {
+        self.lsn_holes.is_settled(start.0, end.0)
+    }
+
+    /// Remove recorded holes that end at or below `lsn` (Issue #3897).
+    pub(crate) fn forget_lsn_holes_below(&self, lsn: LSN) {
+        self.lsn_holes.forget_below(lsn.0);
     }
 
     /// Get the WAL directory.
@@ -2020,6 +2053,117 @@ mod sentry_tests {
             }
             _ => panic!("Expected CapacityExceeded error, got {:?}", result),
         }
+    }
+
+    // ── Issue #3897: a failed append leaves a settled LSN hole ─────────────
+
+    fn oversized_operation() -> WalOperation {
+        let properties = PropertyMapBuilder::new()
+            .insert("k", "x".repeat(MAX_WAL_ENTRY_SIZE))
+            .build();
+        WalOperation::CreateNode {
+            node_id: NodeId::new(1).unwrap(),
+            label: GLOBAL_INTERNER.intern("Test").unwrap(),
+            properties,
+            valid_from: time::now(),
+            provenance: None,
+        }
+    }
+
+    /// A timed-out batch: the placed prefix is not a hole, the tail is.
+    #[test]
+    fn timed_out_batch_tail_is_a_settled_hole() {
+        let dir = tempdir().unwrap();
+        let wal = wedged_wal(dir.path(), 2, 50);
+        wal.append_async(test_operation()).unwrap(); // LSN 1
+        let err = wal
+            .append_batch(vec![test_operation(), test_operation(), test_operation()])
+            .unwrap_err(); // LSNs 2..=4; 2 is placed
+        assert!(
+            matches!(err, Error::Storage(StorageError::WalBackpressureTimeout(_))),
+            "{err:?}"
+        );
+        assert!(
+            !wal.lsn_gap_is_settled(LSN(1), LSN(3)),
+            "1 and 2 are placed"
+        );
+        assert!(wal.lsn_gap_is_settled(LSN(3), LSN(5)));
+        assert!(!wal.lsn_gap_is_settled(LSN(3), LSN(6)), "LSN 5 is free");
+    }
+
+    /// The handle-returning batch path records its tail too.
+    #[test]
+    fn timed_out_handle_batch_tail_is_a_settled_hole() {
+        let dir = tempdir().unwrap();
+        let wal = wedged_wal(dir.path(), 2, 50);
+        wal.append_async(test_operation()).unwrap(); // LSN 1
+        assert!(
+            wal.append_batch_with_handles(vec![test_operation(), test_operation()])
+                .is_err()
+        ); // LSN 2 placed, 3 not
+        assert!(!wal.lsn_gap_is_settled(LSN(2), LSN(3)));
+        assert!(wal.lsn_gap_is_settled(LSN(3), LSN(4)));
+    }
+
+    /// Single-entry timeouts: `append_async` and `append_with_handle`.
+    #[test]
+    fn timed_out_single_appends_are_settled_holes() {
+        let dir = tempdir().unwrap();
+        let wal = wedged_wal(dir.path(), 2, 50);
+        wal.append_batch(vec![test_operation(), test_operation()])
+            .unwrap(); // LSNs 1, 2 fill the ring
+        assert!(wal.append_async(test_operation()).is_err()); // LSN 3
+        assert!(wal.append_with_handle(test_operation()).is_err()); // LSN 4
+        assert!(!wal.lsn_gap_is_settled(LSN(2), LSN(3)));
+        assert!(wal.lsn_gap_is_settled(LSN(3), LSN(5)));
+    }
+
+    /// A serialization failure takes LSNs and places none: the whole band is
+    /// a hole.
+    #[test]
+    fn serialize_failure_band_is_a_settled_hole() {
+        let dir = tempdir().unwrap();
+        let config = ConcurrentWalConfig::new(dir.path()).with_segment_size(MAX_WAL_ENTRY_SIZE * 2);
+        let wal = ConcurrentWal::new(config).unwrap();
+        wal.append_async(test_operation()).unwrap(); // LSN 1
+        assert!(
+            wal.append_batch(vec![test_operation(), oversized_operation()])
+                .is_err()
+        ); // LSNs 2, 3
+        assert!(wal.append_async(oversized_operation()).is_err()); // LSN 4
+        assert!(
+            wal.append_batch_with_handles(vec![oversized_operation()])
+                .is_err()
+        ); // LSN 5
+        assert!(wal.lsn_gap_is_settled(LSN(2), LSN(6)));
+        assert!(!wal.lsn_gap_is_settled(LSN(1), LSN(2)));
+    }
+
+    /// A refused batch (fail-fast, before allocation) leaves no hole, and a
+    /// successful append leaves none.
+    #[test]
+    fn successful_and_refused_appends_leave_no_hole() {
+        let dir = tempdir().unwrap();
+        let wal = wedged_wal(dir.path(), 2, 50);
+        wal.append_batch(vec![test_operation()]).unwrap(); // LSN 1
+        assert!(
+            wal.append_batch_with_handles(vec![test_operation(); 3])
+                .is_err()
+        ); // refused, no LSN
+        assert!(!wal.lsn_gap_is_settled(LSN(1), LSN(3)));
+        assert_eq!(wal.current_lsn(), LSN(2));
+    }
+
+    /// The seeded start LSN is the floor: lower LSNs are settled.
+    #[test]
+    fn set_next_lsn_settles_lower_lsns() {
+        let dir = tempdir().unwrap();
+        let wal = wedged_wal(dir.path(), 2, 50);
+        wal.set_next_lsn(LSN(100));
+        assert!(wal.lsn_gap_is_settled(LSN(10), LSN(100)));
+        assert!(!wal.lsn_gap_is_settled(LSN(10), LSN(101)));
+        wal.forget_lsn_holes_below(LSN(50));
+        assert!(wal.lsn_gap_is_settled(LSN(10), LSN(100)), "the floor stays");
     }
 
     /// 🎯 Target: Thread-local stripe affinity caching.
