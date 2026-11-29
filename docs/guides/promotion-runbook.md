@@ -59,7 +59,7 @@ Look at:
 | `last_applied_lsn` | The replica's last fully-applied primary LSN |
 | `entries_behind` | How many entries behind the primary's last-known flushed LSN this replica was, as of its last successful fetch |
 | `lag_ms` | Estimated replication lag in milliseconds |
-| `last_error` | The most recent applier error, if any |
+| `last_error` | The most recent applier error, or the last index-persist failure |
 
 **`entries_behind`/`lag_ms` at the moment connectivity to the old primary was
 lost is your data-loss window (RPO).** Any primary write committed after that

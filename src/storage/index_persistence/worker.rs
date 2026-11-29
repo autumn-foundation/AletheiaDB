@@ -289,7 +289,7 @@ fn should_update_manifest(any_index_persisted: bool, fenced: bool) -> bool {
     any_index_persisted && !fenced
 }
 
-/// Log a failed shutdown persist. Return the message, or `None` on success.
+/// Log a failed shutdown persist. Return the message. Return `None` on success.
 ///
 /// A failure here means the next start replays the WAL instead of loading
 /// the index files.
@@ -297,7 +297,7 @@ fn report_shutdown_persist(result: crate::core::error::Result<()>) -> Option<Str
     let e = result.err()?;
     let message = format!(
         "Background persistence: final persist at shutdown failed: {e}. \
-         The next start will replay the WAL (slower)."
+         The next start must replay the WAL. This is slower."
     );
     crate::storage::wal::log_wal_diagnostic(&message);
     Some(message)

@@ -81,8 +81,8 @@ pub(crate) struct ReplicaProgress {
     /// `i64::MIN` sentinel means "not yet observed".
     last_primary_wallclock_micros: AtomicI64,
     last_error: Mutex<Option<String>>,
-    /// Last index-persist failure. Kept apart from `last_error`: a good
-    /// fetch clears that one every poll, which would hide this one.
+    /// Last index-persist failure. Stored apart from `last_error`.
+    /// A good fetch clears `last_error` every poll and would hide it.
     last_persist_error: Mutex<Option<String>>,
 }
 
@@ -216,6 +216,8 @@ impl Drop for ReplicaApplierHandle {
 
 /// Retry delay after a failed persist when `persist_every` is unset.
 const PERSIST_RETRY_FALLBACK: Duration = Duration::from_secs(5);
+/// Longest retry delay after a failed persist.
+const PERSIST_RETRY_MAX: Duration = Duration::from_secs(60);
 
 /// When the next periodic index persist is due.
 struct PersistSchedule {
@@ -248,8 +250,8 @@ impl PersistSchedule {
 
     /// Apply the result of a persist attempt at `applied_lsn`.
     ///
-    /// On success, reset the schedule. On failure, keep the counts, back off,
-    /// log, and publish the error in `progress`.
+    /// On success, reset the schedule and clear the error. On failure, keep
+    /// the counts, wait, log the error, and store it in `progress`.
     fn settle(
         &mut self,
         result: crate::core::error::Result<()>,
@@ -276,6 +278,7 @@ impl PersistSchedule {
                 let delay = opts
                     .persist_every
                     .unwrap_or(PERSIST_RETRY_FALLBACK)
+                    .min(PERSIST_RETRY_MAX)
                     .max(opts.poll_interval);
                 self.retry_not_before = Some(now + delay);
             }
@@ -481,6 +484,76 @@ mod tests {
             err.contains("disk full") && err.contains("42"),
             "got: {err}"
         );
+    }
+
+    #[test]
+    fn retry_delay_uses_fallback_cap_and_poll_floor() {
+        let (progress, t0) = (ReplicaProgress::new(1), Instant::now());
+        let mut s = PersistSchedule::new(t0);
+
+        let none = ReplicationOptions {
+            persist_every: None,
+            ..opts()
+        };
+        s.settle(Err(disk_full()), 1, &none, &progress, t0);
+        assert_eq!(s.retry_not_before, Some(t0 + PERSIST_RETRY_FALLBACK));
+
+        let long = ReplicationOptions {
+            persist_every: Some(Duration::from_secs(3600)),
+            ..opts()
+        };
+        s.settle(Err(disk_full()), 1, &long, &progress, t0);
+        assert_eq!(s.retry_not_before, Some(t0 + PERSIST_RETRY_MAX));
+
+        let slow_poll = ReplicationOptions {
+            persist_every: Some(Duration::from_millis(10)),
+            poll_interval: Duration::from_millis(200),
+            ..opts()
+        };
+        s.settle(Err(disk_full()), 1, &slow_poll, &progress, t0);
+        assert_eq!(s.retry_not_before, Some(t0 + Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn is_due_boundaries() {
+        let (opts, t0) = (opts(), Instant::now());
+        let mut s = PersistSchedule::new(t0);
+        assert!(!s.is_due(&opts, t0 + Duration::from_secs(60)), "no entries");
+
+        s.since_entries = 1;
+        assert!(!s.is_due(&opts, t0 + Duration::from_millis(4999)));
+        assert!(s.is_due(&opts, t0 + Duration::from_secs(5)));
+
+        s.retry_not_before = Some(t0 + Duration::from_secs(10));
+        assert!(!s.is_due(&opts, t0 + Duration::from_millis(9999)));
+        assert!(s.is_due(&opts, t0 + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn zero_entry_threshold_disables_count_trigger() {
+        let (t0, mut s) = (Instant::now(), PersistSchedule::new(Instant::now()));
+        let o = ReplicationOptions {
+            persist_every: None,
+            persist_every_entries: 0,
+            ..opts()
+        };
+        s.since_entries = u64::MAX;
+        assert!(!s.is_due(&o, t0 + Duration::from_secs(3600)));
+    }
+
+    #[test]
+    fn repeated_failure_moves_retry_forward_and_fetch_error_wins() {
+        let (opts, progress, t0) = (opts(), ReplicaProgress::new(1), Instant::now());
+        let mut s = PersistSchedule::new(t0);
+        s.since_entries = 12;
+        s.settle(Err(disk_full()), 12, &opts, &progress, t0);
+        let t1 = t0 + Duration::from_secs(6);
+        s.settle(Err(disk_full()), 12, &opts, &progress, t1);
+        assert_eq!(s.retry_not_before, Some(t1 + Duration::from_secs(5)));
+
+        progress.set_error("fetch failed: down".to_string());
+        let err = progress.snapshot().last_error.expect("error must show");
+        assert!(err.contains("fetch failed"), "got: {err}");
     }
 
     #[test]
