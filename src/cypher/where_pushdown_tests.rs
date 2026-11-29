@@ -50,8 +50,8 @@ fn run(db: &AletheiaDB, query: &str) -> Vec<QueryRow> {
 fn is_cap_error(result: &crate::core::error::Result<Vec<QueryRow>>) -> bool {
     matches!(
         result,
-        Err(Error::Query(QueryError::UnsupportedFeature { message }))
-            if message.contains("intermediate")
+        Err(Error::Query(QueryError::UnsupportedFeature { feature }))
+            if feature.contains("intermediate")
     )
 }
 
