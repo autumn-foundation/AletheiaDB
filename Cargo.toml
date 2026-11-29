@@ -502,6 +502,15 @@ debug = true
 # Optimize tests a bit for faster execution
 opt-level = 1
 
+# autumn-web 0.11 is a large framework, and every binary that links the
+# `http-server` feature carries its debug info. With full debug info each test
+# binary grows by about 300 MB (it was about 80 MB on autumn-web 0.4). That ran
+# CI's mutation shards out of disk. Line tables keep file:line backtraces
+# through autumn frames and drop the rest. `dev` package overrides apply to
+# `test` too.
+[profile.dev.package.autumn-web]
+debug = "line-tables-only"
+
 [profile.release]
 # Maximum optimization for production
 opt-level = 3

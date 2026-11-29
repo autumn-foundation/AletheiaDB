@@ -265,6 +265,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Build size: autumn-web 0.11 made each `http-server` test binary about 300 MB
+  larger with full debug info (about 80 MB on 0.4), which ran the mutation
+  shards out of runner disk. `[profile.dev.package.autumn-web]` now uses
+  line-table debug info, and the mutation workflow builds with
+  `CARGO_PROFILE_{TEST,DEV}_DEBUG=line-tables-only` and no incremental cache.
+  A representative test binary went from 698 MB to 280 MB (467 MB on trunk).
+
 - The legacy HTTP server's `HardenedConfigLoader` now sets host, port, CORS,
   CSRF, and the body cap directly on autumn's config. `run_server` no longer
   sets `AUTUMN_*` environment variables, and the `unsafe { set_var }` block is

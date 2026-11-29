@@ -27,6 +27,14 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Every mutant rebuilds and links each test binary. With the `http-server`
+  # feature on autumn-web 0.11, full debug info makes each test binary about
+  # 700 MB, and the shards ran out of runner disk on the unmutated baseline
+  # build. Line tables still give file:line backtraces. Incremental caches
+  # are never reused across jobs here, so they are disk spent for nothing.
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_INCREMENTAL: "0"
   # Include http-server: without it, src/http is not compiled, so each mutant
   # there "survives" with no test to catch it (Issue #3899).
   MUTANTS_FEATURES: "config-toml,mcp-server,sharding-rpc,sql,cypher,http-server"

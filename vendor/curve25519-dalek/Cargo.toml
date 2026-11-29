@@ -161,3 +161,9 @@ default-features = false
 
 [target."cfg(target_arch = \"x86_64\")".dependencies.cpufeatures]
 version = "0.2.6"
+
+# AletheiaDB: a path dependency is not lint-capped like a registry one, so its
+# rustc warnings show in every build. 4.1.3 only needs `allow_unused_unsafe` on
+# rustc <= 1.64 (see build.rs) and warns on newer compilers.
+[lints.rust]
+unused_unsafe = "allow"
