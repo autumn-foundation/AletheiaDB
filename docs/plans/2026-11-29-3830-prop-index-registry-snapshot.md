@@ -90,12 +90,16 @@ allocation test checks R4. R3 keeps the existing publish-last order.
 ## Results
 
 `examples/bolt_workload.rs`, 5,000 nodes, 40,000 edges, 4,000 read
-iterations, `ALETHEIADB_ADJACENCY_MAINTENANCE=off`, valgrind 3.22:
+iterations, `ALETHEIADB_ADJACENCY_MAINTENANCE=off`, valgrind 3.22. The
+callgrind count is for the main thread only (`--separate-threads=yes`),
+because the count for background threads changes with machine load.
 
 | Counter | Before | After | Delta |
 |---------|-------:|------:|------:|
-| dhat blocks | 1,779,682 | 1,699,684 | -79,998 (-4.49%) |
-| dhat bytes | 274,303,334 | 272,399,322 | -1,904,012 (-0.69%) |
-| callgrind Ir | 1,605,911,502 | 1,588,722,818 | -17,188,684 (-1.07%) |
+| dhat blocks | 1,779,682 | 1,686,684 | -92,998 (-5.23%) |
+| dhat bytes | 274,303,334 | 272,331,862 | -1,971,472 (-0.72%) |
+| callgrind Ir, main thread | 1,410,248,526 | 1,389,912,591 | -20,335,935 (-1.44%) |
 
-`sink=4092000` is the same before and after.
+The registry change removes 80,000 blocks (5,000 creates x 16 shards). The
+`Arc<str>` value key removes the other 13,000. `sink=4092000` is the same
+before and after.
