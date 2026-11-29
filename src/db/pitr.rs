@@ -771,6 +771,9 @@ impl AletheiaDB {
         // open path fully finalizes the base (id generators, temporal index,
         // extent, HLC seed) from the snapshot at `source_lsn`.
         materialize_to_dir(&payload, &index_root).map_err(Error::Backup)?;
+        // Issue #3890: keep the vector index configs. Apply them after the
+        // replay, so that the indexes include the replayed writes.
+        let vector_indexes = payload.vector_indexes.clone();
         drop(payload);
 
         // Everything past this point mutates the (now committed) base manifest.
@@ -779,7 +782,8 @@ impl AletheiaDB {
         // blocking a clean retry. Wrap the replay + persistence so any error
         // removes the target `indexes/` before returning, matching #3217's
         // "a failed restore leaves a clean target" posture (Issue #3374, F4).
-        let outcome = Self::finish_pitr_replay(data_dir, filtered, &constraint_slice);
+        let outcome =
+            Self::finish_pitr_replay(data_dir, filtered, &constraint_slice, &vector_indexes);
         match outcome {
             Ok(db) => Ok(db),
             Err(e) => {
@@ -797,9 +801,14 @@ impl AletheiaDB {
         data_dir: &Path,
         filtered: FilteredBands,
         constraint_slice: &[WalEntry],
+        vector_indexes: &crate::db::vector_backup::VectorIndexConfigs,
     ) -> Result<AletheiaDB> {
         let config = crate::config::durable_config_for_data_dir(data_dir.to_path_buf());
+        let adjacency = config.adjacency.clone();
         let db = AletheiaDB::with_unified_config(config)?;
+        // Issue #3850: hold background adjacency compaction during the band
+        // replay, as `open()` does for its own replay.
+        let replay_hold = db.current.hold_adjacency_maintenance();
 
         crate::storage::recovery::apply_constraint_declarations(
             constraint_slice,
@@ -830,6 +839,8 @@ impl AletheiaDB {
             }
             db.version_id_gen.ensure_at_least(next_version_id);
         }
+        db.current.settle_adjacency(&adjacency);
+        drop(replay_hold);
 
         // Rebuild the reservation index for declared constraints from the
         // restored current-state nodes.
@@ -868,6 +879,10 @@ impl AletheiaDB {
             }
         }
         db.wal.flush()?;
+
+        // Enable the vector indexes again (Issue #3890), now that the replay
+        // is complete. The persist below writes them to disk.
+        db.restore_vector_index_configs(vector_indexes);
 
         if let (Some(manager), Some(tracker)) = (&db.persistence_manager, &db.persistence_tracker) {
             crate::storage::index_persistence::operations::persist_all_indexes(

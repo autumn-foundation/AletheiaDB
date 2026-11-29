@@ -242,6 +242,63 @@ fn bench_sequential_delta_application(c: &mut Criterion) {
     group.finish();
 }
 
+/// Benchmark: Sequential delta application with `apply_in_place` (Issue #3883).
+///
+/// Same chain as `sequential_delta_application`. One map gets all deltas.
+/// Only the first delta copies the base map.
+fn bench_sequential_delta_application_in_place(c: &mut Criterion) {
+    let mut group = c.benchmark_group("sequential_delta_application_in_place");
+
+    for num_deltas in [1, 3, 5, 9] {
+        group.bench_with_input(
+            BenchmarkId::from_parameter(num_deltas),
+            &num_deltas,
+            |b, &deltas| {
+                b.iter_batched(
+                    || {
+                        let mut base_builder = PropertyMapBuilder::new();
+                        for i in 0..100 {
+                            let key = format!("prop_{}", i);
+                            base_builder = base_builder.insert(&key, i as i64);
+                        }
+                        let base = base_builder.build();
+
+                        let mut delta_chain = Vec::new();
+                        for delta_idx in 0..deltas {
+                            let mut delta = PropertyDelta::new();
+                            for i in 0..5 {
+                                let prop_idx = (delta_idx * 5 + i) % 100;
+                                let key = GLOBAL_INTERNER
+                                    .intern(format!("prop_{}", prop_idx))
+                                    .unwrap();
+                                delta
+                                    .changed
+                                    .insert(key, PropertyValue::Int((delta_idx * 1000 + i) as i64));
+                            }
+                            delta_chain.push(delta);
+                        }
+
+                        // Keep a second handle, so the first delta must copy
+                        // the map (same as a shared anchor map).
+                        let shared = base.clone();
+                        (base, shared, delta_chain)
+                    },
+                    |(base, mut current, deltas)| {
+                        for delta in &deltas {
+                            delta.apply_in_place(&mut current);
+                        }
+                        // Drop the maps in the timed part, as the `apply` bench does.
+                        black_box(current);
+                        black_box(base);
+                    },
+                    criterion::BatchSize::SmallInput,
+                );
+            },
+        );
+    }
+    group.finish();
+}
+
 /// Benchmark: PropertyKey cloning cost (should be O(1) with InternedString)
 ///
 /// This verifies that PropertyKey cloning is cheap (just copying an ID),
@@ -307,6 +364,7 @@ criterion_group!(
     bench_property_delta_from_diff_with_vectors,
     bench_property_delta_apply,
     bench_sequential_delta_application,
+    bench_sequential_delta_application_in_place,
     bench_property_key_clone,
     bench_property_value_clone,
 );

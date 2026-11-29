@@ -119,7 +119,18 @@ def find_similar_by_vector(
 def execute_aql(db: AletheiaDB, query: str) -> list[dict[str, Any]]: ...
 
 # Exceptions
-class AletheiaDBError(Exception): ...
+class AletheiaDBError(Exception):
+    """Base error for database errors.
+
+    ``code`` is a stable error code: ``"NOT_FOUND"``, ``"INVALID_ARGUMENT"``,
+    ``"CONSTRAINT_VIOLATION"``, ``"FAILED_PRECONDITION"``, ``"CONFLICT"``,
+    ``"UNAVAILABLE"``, ``"RESOURCE_EXHAUSTED"`` or ``"INTERNAL"``. A later
+    release can add codes. ``retriable`` is ``True`` only if a retry of the
+    same call can succeed."""
+
+    code: str
+    retriable: bool
+
 class NodeNotFound(AletheiaDBError): ...
 class EdgeNotFound(AletheiaDBError): ...
 class InvalidId(AletheiaDBError): ...

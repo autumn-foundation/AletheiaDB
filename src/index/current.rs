@@ -15,12 +15,13 @@ use crate::index::adjacency_maintenance::{self, AdjacencyMaintenanceConfig};
 use crate::index::incremental_adjacency::{
     AdjacencyLayerStats, CompactionScheduler, IncrementalAdjacencyIndex,
 };
-use crate::index::property_index::{ValueKey, value_key};
+use crate::index::property_index::{ValueKey, same_value_key, value_key};
+use arc_swap::ArcSwap;
 use dashmap::{DashMap, DashSet};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasherDefault;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
 
 /// One direction's exported CSR arrays: `(node_ids, offsets, edge_ids)`.
@@ -50,6 +51,75 @@ impl AdjacencyIndexStats {
     #[inline]
     pub fn is_fully_compacted(&self) -> bool {
         self.outgoing.is_compacted() && self.incoming.is_compacted()
+    }
+}
+
+/// The enabled property-index pairs, grouped by label (Issue #3830).
+///
+/// The registry is copy-on-write in an [`ArcSwap`]. A reader does one atomic
+/// load, with no lock and no allocation, and then reads only the keys for its
+/// label. A writer (enable or disable) publishes a new copy.
+///
+/// Invariants: a pair is in the registry only if it is enabled (R1). The keys
+/// for a label are sorted and unique, and no label has an empty key list (R2).
+#[derive(Debug, Default, Clone)]
+struct PropIndexRegistry {
+    by_label: HashMap<InternedString, Box<[InternedString]>, IdHashBuilder>,
+}
+
+impl PropIndexRegistry {
+    /// The enabled keys for `label`. Empty if the label has none.
+    #[inline]
+    fn keys(&self, label: InternedString) -> &[InternedString] {
+        self.by_label.get(&label).map_or(&[], |keys| keys)
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.by_label.is_empty()
+    }
+
+    fn contains(&self, label: InternedString, key: InternedString) -> bool {
+        self.keys(label).binary_search(&key).is_ok()
+    }
+
+    /// A copy with `(label, key)` added, or `None` if it is already there.
+    fn with(&self, label: InternedString, key: InternedString) -> Option<Self> {
+        let keys = self.keys(label);
+        let at = keys.binary_search(&key).err()?;
+        let mut new_keys = Vec::with_capacity(keys.len() + 1);
+        new_keys.extend_from_slice(&keys[..at]);
+        new_keys.push(key);
+        new_keys.extend_from_slice(&keys[at..]);
+        let mut next = self.clone();
+        next.by_label.insert(label, new_keys.into_boxed_slice());
+        Some(next)
+    }
+
+    /// A copy with `(label, key)` removed, or `None` if it is not there.
+    fn without(&self, label: InternedString, key: InternedString) -> Option<Self> {
+        let keys = self.keys(label);
+        let at = keys.binary_search(&key).ok()?;
+        let mut next = self.clone();
+        if keys.len() == 1 {
+            next.by_label.remove(&label);
+        } else {
+            let mut new_keys = keys.to_vec();
+            new_keys.remove(at);
+            next.by_label.insert(label, new_keys.into_boxed_slice());
+        }
+        Some(next)
+    }
+
+    /// All pairs, sorted by `(label, key)` interned id.
+    fn pairs(&self) -> Vec<(InternedString, InternedString)> {
+        let mut pairs: Vec<_> = self
+            .by_label
+            .iter()
+            .flat_map(|(&label, keys)| keys.iter().map(move |&key| (label, key)))
+            .collect();
+        pairs.sort_unstable();
+        pairs
     }
 }
 
@@ -146,19 +216,10 @@ pub struct CurrentIndexes {
     /// Secondary namespace → member-edge membership index (Issue #3349, PR2).
     /// The edge counterpart of [`ns_nodes`](Self::ns_nodes); see its docs.
     ns_edges: DashMap<NamespaceId, DashSet<EdgeId, IdHashBuilder>, IdHashBuilder>,
-    /// Opt-in registry of enabled equality indexes: label → property keys.
-    ///
-    /// Keyed by label so that a write looks up only its own label: one shard
-    /// and no allocation. Do not iterate this map on a hot path:
-    /// `DashMap::iter()` allocates one guard for each shard (Issue #3821).
-    prop_index_enabled: DashMap<InternedString, Vec<InternedString>, IdHashBuilder>,
-    /// Number of `(label, key)` pairs in `prop_index_enabled`.
-    ///
-    /// When it is zero, `insert_node` / `remove_node` skip all property-index
-    /// work with one atomic load. Only `enable_property_index` and
-    /// `disable_property_index` change it. Their `CurrentStorage` callers hold
-    /// `snapshot_lock.write()`, which stops all writers.
-    prop_index_count: AtomicUsize,
+    /// The `(label_id, prop_key_id)` pairs with an enabled equality index.
+    /// Empty by default. `insert_node` and `remove_node` read it with one
+    /// atomic load and no allocation (Issue #3830). See [`PropIndexRegistry`].
+    prop_index_enabled: ArcSwap<PropIndexRegistry>,
     /// Secondary equality index: `(label_id, prop_key_id, ValueKey)` → the set of
     /// node ids currently holding that value.
     ///
@@ -174,13 +235,13 @@ pub struct CurrentIndexes {
     ///
     /// A **leaf** in the lock-acquisition order (like `ns_nodes`), mutated only
     /// inside `insert_node`/`remove_node`, never calling back into `historical`,
-    /// `wal`, or `current_timestamp`. A writer can hold a `prop_index_enabled`
-    /// shard guard while it takes a `prop_index` shard guard. Never take them
-    /// in the opposite order.
+    /// `wal`, or `current_timestamp`.
     ///
     /// Each bucket is a plain `HashSet`: the outer shard lock guards it, so it
     /// needs no lock of its own. A read iterates it without allocation, which
-    /// a `DashSet` cannot do (Issue #3821). The set is identity-hashed.
+    /// a `DashSet` cannot do (Issue #3821). A remove takes the outer shard
+    /// write lock, so removes from buckets in one shard occur one at a time.
+    /// The set is identity-hashed.
     prop_index: DashMap<(InternedString, InternedString, ValueKey), HashSet<NodeId, IdHashBuilder>>,
 }
 
@@ -218,8 +279,7 @@ impl CurrentIndexes {
             max_node_id: AtomicU64::new(0),
             ns_nodes: DashMap::with_hasher(BuildHasherDefault::default()),
             ns_edges: DashMap::with_hasher(BuildHasherDefault::default()),
-            prop_index_enabled: DashMap::with_hasher(BuildHasherDefault::default()),
-            prop_index_count: AtomicUsize::new(0),
+            prop_index_enabled: ArcSwap::from_pointee(PropIndexRegistry::default()),
             prop_index: DashMap::new(),
         }
     }
@@ -256,8 +316,7 @@ impl CurrentIndexes {
             max_node_id: AtomicU64::new(0),
             ns_nodes: DashMap::with_hasher(BuildHasherDefault::default()),
             ns_edges: DashMap::with_hasher(BuildHasherDefault::default()),
-            prop_index_enabled: DashMap::with_hasher(BuildHasherDefault::default()),
-            prop_index_count: AtomicUsize::new(0),
+            prop_index_enabled: ArcSwap::from_pointee(PropIndexRegistry::default()),
             prop_index: DashMap::new(),
         }
     }
@@ -338,8 +397,8 @@ impl CurrentIndexes {
         // `insert_node` produces the identical id for the same namespace.
         let ns_id = intern_namespace(&node.namespace());
         // Maintain the secondary property (equality) index. Only pay the cost
-        // when at least one (label, property) is enabled; otherwise this is a
-        // single atomic load on the create/update hot path. On an in-place
+        // when at least one (label, property) is enabled; otherwise this is one
+        // atomic load and one `is_empty` check (Issue #3830). On an in-place
         // update the prior node is still present in `self.nodes`, so we capture
         // its LABEL and properties before overwriting: a create sees no prior
         // node (pure add), a same-label update diffs old vs new to de-index the
@@ -358,7 +417,8 @@ impl CurrentIndexes {
         // just told it about. The window is a couple of instructions wide, and
         // it went unnoticed because group commit could only apply ~93 writes a
         // second; once commits actually batch it reproduces in seconds.
-        let reindex = if self.prop_index_count.load(Ordering::Acquire) == 0 {
+        let registry = self.prop_index_enabled.load();
+        let reindex = if registry.is_empty() {
             None
         } else {
             let old = self.nodes.get(&node_id).map(|e| {
@@ -374,9 +434,15 @@ impl CurrentIndexes {
         self.nodes.insert(node.id, node);
 
         if let Some((old, new_label, new_props)) = reindex {
-            let old = old.as_ref().map(|(label, props)| (*label, props));
-            self.reindex_node_property(node_id, old, new_label, &new_props);
+            let (old_label, old_props) = match &old {
+                Some((label, props)) => (Some(*label), Some(props)),
+                None => (None, None),
+            };
+            self.reindex_node_property(
+                &registry, node_id, old_label, old_props, new_label, &new_props,
+            );
         }
+        drop(registry);
 
         self.node_headers.insert(header.id, header);
         self.ns_nodes.entry(ns_id).or_default().insert(node_id);
@@ -384,71 +450,62 @@ impl CurrentIndexes {
 
     /// Reconcile a node's property-index membership across a create, update, or
     /// label-changing replace. Called from [`insert_node`](Self::insert_node); a
-    /// pure create passes `old = None`.
+    /// pure create passes `old_label = None` / `old_props = None`.
     ///
-    /// A same-label update moves a bucket entry only for a key whose value
-    /// changed. For a create, the node enters the buckets of its label. For a
-    /// label change (for example `replace_node`, Issue #3549), the node leaves
-    /// each bucket of its old label. Then it enters the buckets of its new
-    /// label. This prevents a stale entry (false positive) and a missing entry
-    /// (false negative).
-    ///
-    /// Each label costs one registry lookup. There is no registry scan.
+    /// Old and new labels are handled **independently** so a label change
+    /// (`old_label != new_label`, e.g. `replace_node`) both de-indexes the
+    /// node's old value under the *old* label and indexes its new value under
+    /// the *new* label — otherwise a lone new-label filter would leave a stale
+    /// entry under the old label (false positive) and, because the old and new
+    /// values compare equal, skip adding under the new label (false negative).
+    /// A same-label update moves a value bucket only if the value changed.
+    /// The check does not allocate. `registry` is the snapshot that the caller
+    /// loaded. The function reads only the keys for the old and new labels
+    /// (Issue #3830).
     fn reindex_node_property(
         &self,
+        registry: &PropIndexRegistry,
         id: NodeId,
-        old: Option<(InternedString, &PropertyMap)>,
+        old_label: Option<InternedString>,
+        old_props: Option<&PropertyMap>,
         new_label: InternedString,
         new_props: &PropertyMap,
     ) {
-        match old {
-            Some((old_label, old_props)) if old_label == new_label => {
-                let Some(keys) = self.prop_index_enabled.get(&new_label) else {
-                    return;
-                };
-                for &key in keys.iter() {
-                    let old_vk = old_props.get_by_interned_key(&key).and_then(value_key);
-                    let new_vk = new_props.get_by_interned_key(&key).and_then(value_key);
-                    if old_vk == new_vk {
-                        continue;
-                    }
-                    if let Some(ov) = old_vk {
-                        self.prop_index_remove((new_label, key, ov), id);
-                    }
-                    if let Some(nv) = new_vk {
-                        self.prop_index_add((new_label, key, nv), id);
-                    }
+        if old_label == Some(new_label) {
+            // Same-label create or update.
+            for key in registry.keys(new_label) {
+                let old_v = old_props.and_then(|p| p.get_by_interned_key(key));
+                let new_v = new_props.get_by_interned_key(key);
+                if same_value_key(old_v, new_v) {
+                    continue;
+                }
+                if let Some(ov) = old_v.and_then(value_key) {
+                    self.prop_index_remove((new_label, *key, ov), id);
+                }
+                if let Some(nv) = new_v.and_then(value_key) {
+                    self.prop_index_add((new_label, *key, nv), id);
                 }
             }
-            old => {
-                if let Some((old_label, old_props)) = old {
-                    self.prop_index_unindex_node(id, old_label, old_props);
-                }
-                if let Some(keys) = self.prop_index_enabled.get(&new_label) {
-                    for &key in keys.iter() {
-                        if let Some(nv) = new_props.get_by_interned_key(&key).and_then(value_key) {
-                            self.prop_index_add((new_label, key, nv), id);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Remove `id` from the bucket of each enabled key of `label`. Use the
-    /// values in `props`.
-    fn prop_index_unindex_node(&self, id: NodeId, label: InternedString, props: &PropertyMap) {
-        let Some(keys) = self.prop_index_enabled.get(&label) else {
             return;
-        };
-        for &key in keys.iter() {
-            if let Some(vk) = props.get_by_interned_key(&key).and_then(value_key) {
-                self.prop_index_remove((label, key, vk), id);
+        }
+        // Label changed away from `old`: drop the node's old values.
+        if let (Some(old), Some(props)) = (old_label, old_props) {
+            for key in registry.keys(old) {
+                if let Some(ov) = props.get_by_interned_key(key).and_then(value_key) {
+                    self.prop_index_remove((old, *key, ov), id);
+                }
+            }
+        }
+        // Label changed to `new_label`, or a fresh create: add the new values.
+        for key in registry.keys(new_label) {
+            if let Some(nv) = new_props.get_by_interned_key(key).and_then(value_key) {
+                self.prop_index_add((new_label, *key, nv), id);
             }
         }
     }
 
-    /// Add `id` to a property-index value bucket. Creates the bucket if needed.
+    /// Add `id` to a property-index value bucket.
+    #[inline]
     fn prop_index_add(&self, key: (InternedString, InternedString, ValueKey), id: NodeId) {
         self.prop_index.entry(key).or_default().insert(id);
     }
@@ -456,10 +513,9 @@ impl CurrentIndexes {
     /// Remove `id` from a property-index value bucket. Removes the bucket if it
     /// becomes empty. One shard write guard covers both steps, so a concurrent
     /// insert cannot lose its id when the empty bucket is removed.
-    ///
-    /// Do not use `entry()` here: it reserves a slot, which can rehash a full
-    /// shard on a delete.
     fn prop_index_remove(&self, key: (InternedString, InternedString, ValueKey), id: NodeId) {
+        // Do not use `entry()` here: it reserves a slot, which can rehash a
+        // full shard on a delete (Issue #3821).
         self.prop_index.remove_if_mut(&key, |_, set| {
             set.remove(&id);
             set.is_empty()
@@ -897,8 +953,12 @@ impl CurrentIndexes {
             // Drop the node from every enabled property-index value bucket. This
             // single choke point covers plain delete, cascade delete, and
             // retraction (they all land on `remove_node`).
-            if self.prop_index_count.load(Ordering::Acquire) != 0 {
-                self.prop_index_unindex_node(id, node.label, &node.properties);
+            // Read only the keys for the node label (Issue #3830).
+            let registry = self.prop_index_enabled.load();
+            for key in registry.keys(node.label) {
+                if let Some(vk) = node.properties.get_by_interned_key(key).and_then(value_key) {
+                    self.prop_index_remove((node.label, *key, vk), id);
+                }
             }
             node
         })
@@ -1001,10 +1061,10 @@ impl CurrentIndexes {
     /// The enabled flag is published **last** (after the backfill completes), so
     /// a lock-free reader — which takes no lock — never observes the index as
     /// "enabled" while it is only half-populated: it keeps scanning until the
-    /// flag flips, and the flag's release on the `prop_index_enabled` shard
-    /// happens-after all bucket writes.
+    /// flag flips. The `rcu` call publishes the new registry after all bucket
+    /// writes.
     pub fn enable_property_index(&self, label: InternedString, prop_key: InternedString) -> bool {
-        if self.has_property_index(label, prop_key) {
+        if self.prop_index_enabled.load().contains(label, prop_key) {
             return false;
         }
         // Defensively clear any stale buckets a prior disable may have left for
@@ -1027,32 +1087,26 @@ impl CurrentIndexes {
                 self.prop_index_add((label, prop_key, vk), node.id);
             }
         }
-        // Publish the flag last (see the release-ordering note above). Enable
-        // calls are serialized by the caller's write lock, so the
-        // check-then-insert cannot race another enable.
-        self.prop_index_enabled
-            .entry(label)
-            .or_default()
-            .push(prop_key);
-        self.prop_index_count.fetch_add(1, Ordering::Release);
-        true
+        // Publish the registry last (see the release-ordering note above).
+        // `rcu` tries again on a conflict, so a second writer cannot lose this
+        // update.
+        let prev = self.prop_index_enabled.rcu(|cur| {
+            cur.with(label, prop_key)
+                .map_or_else(|| Arc::clone(cur), Arc::new)
+        });
+        !prev.contains(label, prop_key)
     }
 
     /// Disable the equality index for `(label, prop_key)` and purge its buckets.
     /// Returns `false` if no index was enabled for the pair.
     pub fn disable_property_index(&self, label: InternedString, prop_key: InternedString) -> bool {
-        let mut removed = false;
-        self.prop_index_enabled.remove_if_mut(&label, |_, keys| {
-            if let Some(pos) = keys.iter().position(|k| *k == prop_key) {
-                keys.swap_remove(pos);
-                removed = true;
-            }
-            keys.is_empty()
+        let prev = self.prop_index_enabled.rcu(|cur| {
+            cur.without(label, prop_key)
+                .map_or_else(|| Arc::clone(cur), Arc::new)
         });
-        if !removed {
+        if !prev.contains(label, prop_key) {
             return false;
         }
-        self.prop_index_count.fetch_sub(1, Ordering::Release);
         self.prop_index
             .retain(|k, _| !(k.0 == label && k.1 == prop_key));
         true
@@ -1061,37 +1115,30 @@ impl CurrentIndexes {
     /// Whether an equality index is enabled for `(label, prop_key)`.
     #[inline]
     pub fn has_property_index(&self, label: InternedString, prop_key: InternedString) -> bool {
-        self.prop_index_enabled
-            .get(&label)
-            .is_some_and(|keys| keys.contains(&prop_key))
+        self.prop_index_enabled.load().contains(label, prop_key)
     }
 
-    /// The `(label_id, prop_key_id)` pairs with an enabled equality index.
-    /// Do not call this on a hot path. It iterates the whole registry.
+    /// The `(label_id, prop_key_id)` pairs with an enabled equality index,
+    /// sorted by interned id.
     pub fn property_index_pairs(&self) -> Vec<(InternedString, InternedString)> {
-        let mut pairs = Vec::with_capacity(self.prop_index_count.load(Ordering::Acquire));
-        for e in self.prop_index_enabled.iter() {
-            let label = *e.key();
-            pairs.extend(e.value().iter().map(|&key| (label, key)));
-        }
-        pairs
+        self.prop_index_enabled.load().pairs()
     }
 
     /// Probe the equality index for the node ids currently holding `value` under
-    /// `(label, prop_key)`. The caller must first check
+    /// `(label, prop_key)`. Order is unspecified (`DashSet` iteration); callers
+    /// that need determinism sort. Caller must have checked
     /// [`has_property_index`](Self::has_property_index).
-    ///
-    /// The order is not specified. A caller that needs a stable order must
-    /// sort the result. This function takes `value` by value, so it does not
-    /// clone a `String` key. It allocates only the result `Vec` (Issue #3821).
     pub fn find_nodes_by_property_indexed(
         &self,
         label: InternedString,
         prop_key: InternedString,
-        value: ValueKey,
+        value: &ValueKey,
     ) -> Vec<NodeId> {
         self.prop_index
-            .get(&(label, prop_key, value))
+            .get(&(label, prop_key, value.clone()))
+            // A `HashSet` gives an exact size hint, so `collect` allocates the
+            // result once. A `DashSet` walk allocates once for each shard
+            // (Issue #3821).
             .map(|set| set.iter().copied().collect())
             .unwrap_or_default()
     }
@@ -1356,6 +1403,35 @@ impl CurrentIndexes {
     pub fn compact_adjacency(&self) {
         self.outgoing.compact();
         self.incoming.compact();
+    }
+
+    /// Stop background compaction of both adjacency indexes until the returned
+    /// holds drop (Issue #3850). Explicit compaction is not affected.
+    pub(crate) fn hold_adjacency_maintenance(&self) -> [adjacency_maintenance::MaintenanceHold; 2] {
+        [
+            adjacency_maintenance::MaintenanceHold::new(&self.outgoing),
+            adjacency_maintenance::MaintenanceHold::new(&self.incoming),
+        ]
+    }
+
+    /// Compact each adjacency index once if the background worker would
+    /// compact it now (Issue #3850). Recovery calls this at its end.
+    pub(crate) fn settle_adjacency(&self, config: &AdjacencyMaintenanceConfig) {
+        #[cfg(test)]
+        adjacency_maintenance::test_hooks::record_settle_held(
+            self.outgoing.is_maintenance_held() && self.incoming.is_maintenance_held(),
+        );
+        adjacency_maintenance::settle(&self.outgoing, config);
+        adjacency_maintenance::settle(&self.incoming, config);
+    }
+
+    /// Background compactions per index as `(outgoing, incoming)` (Issue #3850).
+    #[cfg(test)]
+    pub(crate) fn background_compaction_counts(&self) -> (u64, u64) {
+        (
+            self.outgoing.background_compaction_count(),
+            self.incoming.background_compaction_count(),
+        )
     }
 
     /// Iterate over all nodes.
@@ -3018,7 +3094,7 @@ mod property_index_publish_order_tests {
                     )
                     .expect("string values are indexable");
                     while !stop.load(AtomicOrdering::Relaxed) {
-                        for id in indexes.find_nodes_by_property_indexed(label, key, vk.clone()) {
+                        for id in indexes.find_nodes_by_property_indexed(label, key, &vk) {
                             probes.fetch_add(1, AtomicOrdering::Relaxed);
                             if indexes.get_node(id).is_none() {
                                 dangling.fetch_add(1, AtomicOrdering::Relaxed);
@@ -3050,46 +3126,181 @@ mod property_index_publish_order_tests {
     }
 }
 
+/// Issue #3830: the property-index registry and the index stay correct under
+/// random enable, disable, create, update, relabel, and remove operations.
 #[cfg(test)]
 mod property_index_registry_tests {
     use super::*;
+    use crate::core::id::VersionId;
     use crate::core::interning::GLOBAL_INTERNER;
+    use crate::core::property::{PropertyMapBuilder, PropertyValue};
+    use proptest::prelude::*;
+    use std::collections::{BTreeMap, BTreeSet};
 
-    /// The label-keyed registry and its pair count agree (Issue #3821).
+    const LABELS: [&str; 3] = ["RegA", "RegB", "RegC"];
+    const KEYS: [&str; 2] = ["reg_k1", "reg_k2"];
+    const IDS: u64 = 6;
+
+    #[derive(Debug, Clone)]
+    enum Op {
+        Enable(usize, usize),
+        Disable(usize, usize),
+        /// Create, update, or relabel: node id, label, value for each key.
+        Put(u64, usize, [u8; 2]),
+        Remove(u64),
+    }
+
+    /// Value code: 0 = no property, 1 = float (not indexable), 2 = int, 3 to 5 =
+    /// a string.
+    fn value(code: u8) -> Option<PropertyValue> {
+        match code {
+            0 => None,
+            1 => Some(PropertyValue::Float(1.5)),
+            2 => Some(PropertyValue::Int(7)),
+            n => Some(PropertyValue::from(format!("v{}", n % 3).as_str())),
+        }
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            (0..LABELS.len(), 0..KEYS.len()).prop_map(|(l, k)| Op::Enable(l, k)),
+            (0..LABELS.len(), 0..KEYS.len()).prop_map(|(l, k)| Op::Disable(l, k)),
+            (1..=IDS, 0..LABELS.len(), [0u8..6, 0u8..6]).prop_map(|(id, l, v)| Op::Put(id, l, v)),
+            (1..=IDS).prop_map(Op::Remove),
+        ]
+    }
+
+    fn intern(s: &str) -> InternedString {
+        GLOBAL_INTERNER.intern(s).expect("intern")
+    }
+
+    /// Check the index and the registry against the model.
+    fn check(
+        indexes: &CurrentIndexes,
+        enabled: &BTreeSet<(usize, usize)>,
+        nodes: &BTreeMap<u64, (usize, [u8; 2])>,
+    ) -> Result<(), TestCaseError> {
+        // R1 and R2: the registry holds each enabled pair once, sorted.
+        let pairs = indexes.property_index_pairs();
+        let expected: Vec<_> = enabled
+            .iter()
+            .map(|&(l, k)| (intern(LABELS[l]), intern(KEYS[k])))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        prop_assert_eq!(&pairs, &expected);
+        let registry = indexes.prop_index_enabled.load();
+        prop_assert_eq!(registry.is_empty(), enabled.is_empty());
+        prop_assert!(registry.by_label.values().all(|keys| !keys.is_empty()));
+
+        // The index equals a scan, and a disabled pair has no buckets.
+        for (l, label) in LABELS.iter().enumerate() {
+            for (k, key) in KEYS.iter().enumerate() {
+                let on = enabled.contains(&(l, k));
+                prop_assert_eq!(indexes.has_property_index(intern(label), intern(key)), on);
+                for code in 2..6u8 {
+                    let Some(vk) = value(code).as_ref().and_then(value_key) else {
+                        continue;
+                    };
+                    let mut got =
+                        indexes.find_nodes_by_property_indexed(intern(label), intern(key), &vk);
+                    got.sort_unstable();
+                    let want: Vec<NodeId> = if on {
+                        nodes
+                            .iter()
+                            .filter(|(_, (nl, vals))| {
+                                *nl == l
+                                    && value(vals[k]).as_ref().and_then(value_key)
+                                        == Some(vk.clone())
+                            })
+                            .map(|(&id, _)| NodeId::new(id).expect("id"))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    prop_assert_eq!(got, want, "pair ({}, {}) value {:?}", label, key, vk);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Parallel enables of different pairs must not lose an update. A plain
+    /// `store` in place of `rcu` can fail this test.
     #[test]
-    fn registry_tracks_keys_per_label() {
-        let indexes = CurrentIndexes::new();
-        let label = GLOBAL_INTERNER.intern("RegLabel").unwrap();
-        let other = GLOBAL_INTERNER.intern("RegOther").unwrap();
-        let k1 = GLOBAL_INTERNER.intern("reg_k1").unwrap();
-        let k2 = GLOBAL_INTERNER.intern("reg_k2").unwrap();
-        let count = |ix: &CurrentIndexes| ix.prop_index_count.load(Ordering::Acquire);
+    fn parallel_enables_keep_every_pair() {
+        const THREADS: usize = 8;
+        for _ in 0..20 {
+            let indexes = Arc::new(CurrentIndexes::with_maintenance_config(
+                AdjacencyMaintenanceConfig::disabled(),
+            ));
+            let barrier = Arc::new(std::sync::Barrier::new(THREADS));
+            let handles: Vec<_> = (0..THREADS)
+                .map(|t| {
+                    let indexes = Arc::clone(&indexes);
+                    let barrier = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        indexes.enable_property_index(
+                            intern(LABELS[t % LABELS.len()]),
+                            intern(&format!("par_k{t}")),
+                        )
+                    })
+                })
+                .collect();
+            for h in handles {
+                assert!(h.join().expect("thread"), "enable returned false");
+            }
+            assert_eq!(indexes.property_index_pairs().len(), THREADS);
+        }
+    }
 
-        assert!(indexes.enable_property_index(label, k1));
-        assert!(indexes.enable_property_index(label, k2));
-        assert!(!indexes.enable_property_index(label, k1), "double enable");
-        assert!(indexes.enable_property_index(other, k1));
-        assert_eq!(count(&indexes), 3);
-
-        let mut pairs = indexes.property_index_pairs();
-        pairs.sort_unstable();
-        let mut want = vec![(label, k1), (label, k2), (other, k1)];
-        want.sort_unstable();
-        assert_eq!(pairs, want);
-
-        // Disable one key: the other key of the same label stays.
-        assert!(indexes.disable_property_index(label, k1));
-        assert!(!indexes.has_property_index(label, k1));
-        assert!(indexes.has_property_index(label, k2));
-        assert!(!indexes.disable_property_index(label, k1), "double disable");
-        assert!(!indexes.disable_property_index(other, k2), "never enabled");
-        assert_eq!(count(&indexes), 2);
-
-        // Disable the last key: the label entry is removed.
-        assert!(indexes.disable_property_index(label, k2));
-        assert!(!indexes.prop_index_enabled.contains_key(&label));
-        assert!(indexes.disable_property_index(other, k1));
-        assert_eq!(count(&indexes), 0);
-        assert!(indexes.property_index_pairs().is_empty());
+    proptest! {
+        #[test]
+        fn registry_and_index_match_a_scan(ops in prop::collection::vec(op(), 1..60)) {
+            let indexes = CurrentIndexes::with_maintenance_config(
+                AdjacencyMaintenanceConfig::disabled(),
+            );
+            let mut enabled = BTreeSet::new();
+            let mut nodes = BTreeMap::new();
+            for op in ops {
+                match op {
+                    Op::Enable(l, k) => {
+                        let fresh = enabled.insert((l, k));
+                        prop_assert_eq!(
+                            indexes.enable_property_index(intern(LABELS[l]), intern(KEYS[k])),
+                            fresh
+                        );
+                    }
+                    Op::Disable(l, k) => {
+                        let was = enabled.remove(&(l, k));
+                        prop_assert_eq!(
+                            indexes.disable_property_index(intern(LABELS[l]), intern(KEYS[k])),
+                            was
+                        );
+                    }
+                    Op::Put(id, l, vals) => {
+                        let mut props = PropertyMapBuilder::new();
+                        for (k, key) in KEYS.iter().enumerate() {
+                            if let Some(v) = value(vals[k]) {
+                                props = props.insert(key, v);
+                            }
+                        }
+                        indexes.insert_node(Node::new(
+                            NodeId::new(id).expect("id"),
+                            intern(LABELS[l]),
+                            props.build(),
+                            VersionId::new(1).expect("version"),
+                        ));
+                        nodes.insert(id, (l, vals));
+                    }
+                    Op::Remove(id) => {
+                        let removed = indexes.remove_node(NodeId::new(id).expect("id"));
+                        prop_assert_eq!(removed.is_some(), nodes.remove(&id).is_some());
+                    }
+                }
+                check(&indexes, &enabled, &nodes)?;
+            }
+        }
     }
 }

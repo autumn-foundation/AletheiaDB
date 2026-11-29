@@ -4,8 +4,7 @@
 //! changes with the CPU count. These tests make sure that the property-index
 //! hot paths do not iterate a `DashMap` or a `DashSet`:
 //!
-//! - An `Int` lookup allocates only its result `Vec`. A `String` lookup also
-//!   allocates its key.
+//! - An indexed lookup allocates only its result `Vec`.
 //! - A write that does not move a bucket entry allocates the same as a write
 //!   with no index at all.
 //!
@@ -107,7 +106,7 @@ fn indexed_int_lookup_allocates_only_the_result_vec() {
 }
 
 #[test]
-fn indexed_string_lookup_allocates_key_and_result_only() {
+fn indexed_string_lookup_allocates_only_the_result_vec() {
     let _serial = serial();
     let store = person_store(200);
     store
@@ -119,8 +118,8 @@ fn indexed_string_lookup_allocates_key_and_result_only() {
     let (allocs, hits) = count_allocs(|| store.find_nodes_by_property("Person", "tag", &value));
 
     assert_eq!(hits.len(), 50);
-    // One `Box<str>` for the lookup key and one result `Vec`. No key clone.
-    assert_eq!(allocs, 2, "a string lookup must not clone its key");
+    // `ValueKey::Str` holds an `Arc<str>`, so the key does not allocate.
+    assert_eq!(allocs, 1, "a string lookup must allocate only its result");
 }
 
 #[test]

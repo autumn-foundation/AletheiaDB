@@ -58,8 +58,8 @@ every version, so the data to rebuild the index is on disk.
 - Rebuilt snapshots use commit timestamps. Live snapshots from
   `on_transaction` use the wall clock. If the commit clock is ahead of the
   wall clock, a later live snapshot can sort before a rebuilt one.
-- The sidecar is not in the `.albk` backup. A restore does not restore the
-  config. (The current-state vector index configs are not in `.albk` either.)
+- The `.albk` backup records the configs (format 8, Issue #3890). A restore
+  enables each index again and rebuilds it from history.
 - A config with a custom metric is not persisted (a closure cannot be stored).
 - `max_snapshots` limits how far back an as-of search can go. The default
   went from 100 to 10,000 (`DEFAULT_MAX_SNAPSHOTS`), and the retention default

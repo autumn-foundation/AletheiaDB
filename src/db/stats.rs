@@ -162,7 +162,7 @@ pub struct ReplicaProgressStats {
     pub entries_behind: Option<u64>,
     /// Estimated replication lag in milliseconds, when derivable.
     pub lag_ms: Option<u64>,
-    /// The most recent applier error message, if any.
+    /// The most recent applier error, or the last index-persist failure.
     pub last_error: Option<String>,
 }
 

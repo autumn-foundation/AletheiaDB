@@ -477,97 +477,91 @@ impl PropertyDelta {
 
     /// Apply this delta to a property map, producing a new map.
     ///
-    /// # Performance (Issue #214)
-    ///
-    /// This is optimized for the hot path (time-travel queries with anchor_interval=10
-    /// apply up to 9 deltas sequentially). The implementation:
-    ///
-    /// 1. Pre-calculates capacity to avoid HashMap resizing
-    /// 2. Directly constructs the result HashMap without builder overhead
-    /// 3. Uses Arc::clone() for unchanged properties (O(1) refcount increment)
-    /// 4. Only clones modified properties (also O(1) due to Arc)
-    ///
-    /// This avoids the wasteful pattern of `base.clone().builder()` which would:
-    /// - Clone the Arc (cheap)
-    /// - Try to unwrap it (fails due to refcount > 1)
-    /// - Fall back to cloning the entire HashMap structure
+    /// This is [`apply_in_place`](Self::apply_in_place) on a copy of `base`.
+    /// An empty delta returns `base` with no map copy (`Arc` clone).
+    /// Copying an entry is O(1). Large values are in an `Arc`.
     ///
     /// # Failure Modes (Fail-Open)
     ///
     /// When applying a sparse vector delta (`VectorDelta::Sparse`):
     /// - If the base property exists and is a vector of matching dimension, the delta is applied.
     /// - If the base property is **missing** or has the **wrong type**, the sparse delta is **silently ignored**.
+    ///   The `changed` / `removed` entry for that key, if any, then applies.
     ///
     /// This "fail-open" behavior is intentional for query/view construction to provide
     /// best-effort results even if the base state is inconsistent (e.g., during development
     /// or partial data recovery). It prevents the entire view from failing due to a single
     /// corrupted property history.
     pub fn apply(&self, base: &PropertyMap) -> PropertyMap {
-        // Fast path: if delta is empty, return the base map (Arc clone).
-        // This is a O(1) operation that avoids allocation and copying.
+        let mut result = base.clone();
+        self.apply_in_place(&mut result);
+        result
+    }
+
+    /// Apply this delta to `props` in place (Issue #3883).
+    ///
+    /// [`apply`](Self::apply) uses this function. For the fail-open rule of
+    /// sparse vector deltas, see `apply`. If `props` shares its map with other
+    /// handles, this copies the map one time. Other handles do not see the
+    /// change. Use this to apply a chain of deltas to one map.
+    ///
+    /// # Order of operations
+    ///
+    /// A sparse vector delta must read the value from the input map. Thus the
+    /// `removed` and `changed` steps skip keys that have a vector delta. The
+    /// vector step then processes these keys.
+    pub fn apply_in_place(&self, props: &mut PropertyMap) {
         if self.is_empty() {
-            return base.clone();
+            return;
         }
+        // Called only if `props` is shared. Counts keys that are not in the map.
+        let new_keys = |map: &PropertyMap| {
+            self.changed
+                .keys()
+                .chain(self.vector_deltas.keys())
+                .filter(|key| !map.contains_interned_key(key))
+                .count()
+        };
+        let mut edit = props.edit(new_keys);
 
-        // Calculate capacity for the new map to avoid reallocation
-        // Properties from base (minus removed) plus potentially new properties from changes
-        let estimated_capacity = base
-            .len()
-            .saturating_sub(self.removed.len())
-            .max(self.changed.len() + self.vector_deltas.len());
+        let has_vectors = !self.vector_deltas.is_empty();
+        let deferred = |key: &PropertyKey| has_vectors && self.vector_deltas.contains_key(key);
 
-        // Use standard HashMap for construction, PropertyMap::from_iter will handle internal structure
-        // PropertyMap uses the same id hasher internally too
-        let mut result: FastHashMap<PropertyKey, PropertyValue> =
-            FastHashMap::with_capacity_and_hasher(
-                estimated_capacity,
-                BuildHasherDefault::<IdentityHasher>::default(),
-            );
-
-        // Copy base properties except removed ones and ones about to be
-        // unconditionally overwritten below (single lookup per property).
-        // Skipping a `changed` key here avoids inserting a value the
-        // `changed` loop immediately replaces -- previously every changed
-        // key paid for an Arc clone plus two `HashMap` inserts (and a drop
-        // of the discarded first value) instead of one. `vector_deltas`
-        // entries are NOT skipped here: `VectorDelta::Sparse` is fail-open
-        // (its loop below leaves the base value in place when the base
-        // property is missing or not a vector), so this map's base value
-        // must stay available as that fallback.
-        for (key, value) in base.iter() {
-            if !self.removed.contains(key) && !self.changed.contains_key(key) {
-                // Arc clone - O(1) refcount increment, shares underlying data
-                result.insert(*key, value.clone());
+        for key in &self.removed {
+            if !deferred(key) {
+                edit.remove(key);
             }
         }
-
-        // Apply regular changes (overwrites existing entries for modified properties)
         for (key, value) in &self.changed {
-            // Arc clone - O(1) refcount increment
-            result.insert(*key, value.clone());
+            if !deferred(key) {
+                edit.insert(*key, value.clone());
+            }
         }
-
-        // Apply vector deltas (overwrites existing entries)
         for (key, vec_delta) in &self.vector_deltas {
             match vec_delta {
-                // Full replacement does not depend on base type/presence.
                 VectorDelta::Full(vec) => {
-                    result.insert(*key, PropertyValue::Vector(vec.clone()));
+                    edit.insert(*key, PropertyValue::Vector(vec.clone()));
                 }
-                // Sparse delta requires vector base value.
                 VectorDelta::Sparse { .. } => {
-                    if let Some(base_value) = base.get_by_interned_key(key)
-                        && let Some(base_vec) = base_value.as_vector()
-                    {
-                        let new_vec = vec_delta.apply(base_vec);
-                        result.insert(*key, new_vec.into());
+                    // The steps above skip this key, so the map holds the base value.
+                    let applied = edit
+                        .get(key)
+                        .and_then(PropertyValue::as_vector)
+                        .map(|base| vec_delta.apply(base));
+                    match applied {
+                        Some(new_vec) => edit.insert(*key, new_vec.into()),
+                        // Fail-open: do the skipped `changed` or `removed` step.
+                        None => {
+                            if let Some(value) = self.changed.get(key) {
+                                edit.insert(*key, value.clone());
+                            } else if self.removed.contains(key) {
+                                edit.remove(key);
+                            }
+                        }
                     }
                 }
             }
         }
-
-        // Convert HashMap to PropertyMap using FromIterator
-        result.into_iter().collect()
     }
 
     /// Returns true if this delta has no changes.

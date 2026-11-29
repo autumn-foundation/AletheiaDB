@@ -1476,14 +1476,20 @@ impl HistoricalStorage {
     /// then falls back to tiered storage for cold data access.
     ///
     /// Returns `Err(VersionNotFound)` if the version doesn't exist in any tier.
+    ///
+    /// This borrows a hot version and does not clone it (Issue #3883).
     #[inline]
-    fn get_node_version_any_tier(&self, version_id: VersionId) -> Result<Arc<NodeVersion>> {
+    fn get_node_version_any_tier(
+        &self,
+        version_id: VersionId,
+    ) -> Result<VersionRef<'_, NodeVersion>> {
         if let Some(v) = self.node_versions.get(&version_id) {
             // Fast path: version in hot storage
-            Ok(Arc::new(v.clone()))
+            Ok(VersionRef::Hot(v))
         } else {
             // Slow path: check cold storage via tiered layer
             self.get_node_version_tiered(version_id)?
+                .map(VersionRef::Cold)
                 .ok_or(StorageError::VersionNotFound(version_id).into())
         }
     }
@@ -1494,14 +1500,20 @@ impl HistoricalStorage {
     /// then falls back to tiered storage for cold data access.
     ///
     /// Returns `Err(VersionNotFound)` if the version doesn't exist in any tier.
+    ///
+    /// This borrows a hot version and does not clone it (Issue #3883).
     #[inline]
-    fn get_edge_version_any_tier(&self, version_id: VersionId) -> Result<Arc<EdgeVersion>> {
+    fn get_edge_version_any_tier(
+        &self,
+        version_id: VersionId,
+    ) -> Result<VersionRef<'_, EdgeVersion>> {
         if let Some(v) = self.edge_versions.get(&version_id) {
             // Fast path: version in hot storage
-            Ok(Arc::new(v.clone()))
+            Ok(VersionRef::Hot(v))
         } else {
             // Slow path: check cold storage via tiered layer
             self.get_edge_version_tiered(version_id)?
+                .map(VersionRef::Cold)
                 .ok_or(StorageError::VersionNotFound(version_id).into())
         }
     }
@@ -1526,14 +1538,11 @@ impl HistoricalStorage {
     /// * `Err(TemporalError::MissingAnchor)` - An ancestor in the chain was removed
     /// * `Err(TemporalError::CorruptedVersionChain)` - Invalid chain structure
     fn reconstruct_node_properties_iterative(&self, version_id: VersionId) -> Result<PropertyMap> {
-        // Collect versions backwards from target to anchor. Each fetched
-        // `Arc<NodeVersion>` is cached here (not just its id) so the
-        // forward-apply pass below reuses it directly instead of re-fetching
-        // -- and re-cloning the full NodeVersion, PropertyDelta hashmaps
-        // included, out of hot storage -- every version in the chain a
-        // second time.
+        // Collect versions backwards from target to anchor. Keep each fetched
+        // version so the forward pass does not fetch it again. The walk
+        // borrows hot versions and does not clone them (Issue #3883).
         // Pre-allocate with anchor_interval capacity to avoid reallocations
-        let mut versions: Vec<Arc<NodeVersion>> =
+        let mut versions: Vec<VersionRef<'_, NodeVersion>> =
             Vec::with_capacity(self.config.anchor_interval as usize);
         let mut current_id = version_id;
         let mut chain_length = 0;
@@ -1617,12 +1626,13 @@ impl HistoricalStorage {
             }
         };
 
-        // Apply deltas in forward order (reverse of collection order)
-        // Skip the last element (anchor) since we already have its properties
+        // Apply deltas in forward order (reverse of collection order).
+        // Skip the last element (the anchor). Its properties are the start value.
+        // Edit one map in place. Only the first edit copies the anchor map.
         for version in versions.iter().rev().skip(1) {
             match &version.data {
                 VersionData::Delta { delta } => {
-                    properties = delta.apply(&properties);
+                    delta.apply_in_place(&mut properties);
                 }
                 VersionData::Anchor { .. } => {
                     // This should never happen - only the last element should be an anchor
@@ -1643,12 +1653,10 @@ impl HistoricalStorage {
     /// Mirrors the node reconstruction algorithm for consistency. See
     /// `reconstruct_node_properties_iterative` for algorithm details.
     fn reconstruct_edge_properties_iterative(&self, version_id: VersionId) -> Result<PropertyMap> {
-        // Collect versions backwards from target to anchor, caching each
-        // fetched `Arc<EdgeVersion>` so the forward-apply pass below reuses
-        // it instead of re-fetching (and re-cloning) every version in the
-        // chain a second time. See `reconstruct_node_properties_iterative`.
+        // Collect versions backwards from target to anchor. The walk borrows
+        // hot versions. See `reconstruct_node_properties_iterative`.
         // Pre-allocate with anchor_interval capacity to avoid reallocations
-        let mut versions: Vec<Arc<EdgeVersion>> =
+        let mut versions: Vec<VersionRef<'_, EdgeVersion>> =
             Vec::with_capacity(self.config.anchor_interval as usize);
         let mut current_id = version_id;
         let mut chain_length = 0;
@@ -1730,12 +1738,13 @@ impl HistoricalStorage {
             }
         };
 
-        // Apply deltas in forward order (reverse of collection order)
-        // Skip the last element (anchor) since we already have its properties
+        // Apply deltas in forward order (reverse of collection order).
+        // Skip the last element (the anchor). Its properties are the start value.
+        // Edit one map in place. Only the first edit copies the anchor map.
         for version in versions.iter().rev().skip(1) {
             match &version.data {
                 VersionData::Delta { delta } => {
-                    properties = delta.apply(&properties);
+                    delta.apply_in_place(&mut properties);
                 }
                 VersionData::Anchor { .. } => {
                     // This should never happen - only the last element should be an anchor
@@ -4408,6 +4417,29 @@ impl HistoricalStorage {
 impl Default for HistoricalStorage {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// A version from the hot map (borrowed) or from the tiered layer (shared).
+///
+/// Reconstruction reads each version one time. A borrowed hot version needs
+/// no deep clone and no `Arc` allocation per chain step (Issue #3883).
+enum VersionRef<'a, T> {
+    /// Borrowed from `node_versions` / `edge_versions`.
+    Hot(&'a T),
+    /// Loaded from the warm cache or the cold tier.
+    Cold(Arc<T>),
+}
+
+impl<T> std::ops::Deref for VersionRef<'_, T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        match self {
+            VersionRef::Hot(v) => v,
+            VersionRef::Cold(v) => v,
+        }
     }
 }
 

@@ -48,6 +48,28 @@
 //! (default 32, `setup` only — a lone sequential caller pays GroupCommit's
 //! full ~10ms batch-window latency per write; concurrent callers fill each
 //! batch instead, see `make_nodes_parallel`'s doc comment).
+//!
+//! # Repeatability (Issue #3850)
+//!
+//! Before Issue #3850, `recover` Ir counts had two clusters 2.6% to 3.9%
+//! apart. The cause was the background adjacency worker. It compacted the
+//! half-replayed indexes zero, one or two times, as timing allowed. This
+//! occurred more often on a loaded host. `open()` now holds the worker during
+//! replay and compacts once on the calling thread. Thus this work is the same
+//! in each run.
+//!
+//! Noise that stays (about 0.2%, more with a large rayon pool):
+//! - rayon pool spin and work-steal cost in the parallel CSR sort.
+//! - random `SipHash` keys in `RandomState` maps (for example the string
+//!   interner).
+//!
+//! To compare two builds:
+//! 1. Restore the fixture before each run.
+//! 2. Do 5 or more runs per side.
+//! 3. Compare medians. Treat a delta below 0.5% as noise.
+//!
+//! Counts from before Issue #3850 are not comparable, because `recover` now
+//! includes the tail compaction.
 
 use aletheiadb::prelude::*;
 use std::path::PathBuf;
