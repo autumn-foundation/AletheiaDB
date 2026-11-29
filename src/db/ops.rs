@@ -2,7 +2,7 @@
 //!
 //! Contains convenience methods for the most common graph operations.
 use crate::api::transaction::WriteOps;
-use crate::core::error::{Result, ResultExt};
+use crate::core::error::{Error, Result, ResultExt, StorageError};
 use crate::core::graph::{Edge, Node};
 use crate::core::id::{EdgeId, NodeId, VersionId};
 use crate::core::interning::GLOBAL_INTERNER;
@@ -1581,6 +1581,10 @@ impl AletheiaDB {
         let label_id = GLOBAL_INTERNER.intern(label).record_error_metric()?;
         let prop_id = GLOBAL_INTERNER.intern(property).record_error_metric()?;
 
+        // One DDL call at a time, so a compensating record cannot cancel a
+        // concurrent success (Issue #3804).
+        let _ddl = self.constraint_registry.lock_unique_ddl();
+
         // Pre-flight: scan current nodes for the label and reject if duplicates exist.
         let nodes = self.current.get_nodes_by_label(label);
         crate::core::constraint::ConstraintRegistry::check_no_duplicates(
@@ -1595,13 +1599,16 @@ impl AletheiaDB {
         // Persist the declaration to the WAL BEFORE activating it in memory.
         // If the flush fails, we return an error without touching the in-memory
         // registry, so the constraint is never partially active.
-        self.wal
-            .append(WalOperation::DeclareUniqueConstraint {
+        self.persist_constraint_record(
+            WalOperation::DeclareUniqueConstraint {
                 label: label_id,
                 property: prop_id,
-            })
-            .record_error_metric()?;
-        self.wal.flush().record_error_metric()?;
+            },
+            WalOperation::DropUniqueConstraint {
+                label: label_id,
+                property: prop_id,
+            },
+        )?;
 
         // Record the declaration in the in-memory registry only after it is durable.
         self.constraint_registry.declare(label_id, prop_id);
@@ -1622,20 +1629,56 @@ impl AletheiaDB {
             None => return Ok(()),
         };
 
+        // One DDL call at a time (Issue #3804), as in `enable_unique_constraint`.
+        let _ddl = self.constraint_registry.lock_unique_ddl();
+
         // Persist the drop to the WAL BEFORE removing it from memory.
         // If the flush fails, we return an error without touching the in-memory
         // registry, so the constraint is never silently lost.
-        self.wal
-            .append(WalOperation::DropUniqueConstraint {
+        self.persist_constraint_record(
+            WalOperation::DropUniqueConstraint {
                 label: label_id,
                 property: prop_id,
-            })
-            .record_error_metric()?;
-        self.wal.flush().record_error_metric()?;
+            },
+            WalOperation::DeclareUniqueConstraint {
+                label: label_id,
+                property: prop_id,
+            },
+        )?;
 
         self.constraint_registry.undeclare(label_id, prop_id);
 
         Ok(())
+    }
+
+    /// Append `record` to the WAL and flush it. On failure, buffer `undo`.
+    ///
+    /// A failed append or flush can leave `record` in the ring buffer, and a
+    /// later flush can make it durable (Issue #3804). `undo` gets a higher
+    /// LSN, so recovery cancels `record` when both reach disk. Replay of both
+    /// records is idempotent. A later flush or the WAL shutdown writes `undo`.
+    /// If a crash occurs before `undo` is durable, the state after recovery is
+    /// UNKNOWN, and the error says so. The caller must hold the unique DDL
+    /// lock.
+    fn persist_constraint_record(&self, record: WalOperation, undo: WalOperation) -> Result<()> {
+        let result = self.wal.append(record).and_then(|_| self.wal.flush());
+        let Err(err) = result.record_error_metric() else {
+            return Ok(());
+        };
+        let undo_note = match self.wal.append_async(undo) {
+            Ok(_) => {
+                "A compensating record is buffered after it, so recovery cancels it when \
+                      both records reach disk."
+            }
+            Err(_) => "The compensating record could not be buffered.",
+        };
+        Err(Error::Storage(StorageError::WalError {
+            reason: format!(
+                "the constraint record was not confirmed durable: {err}. The record can still \
+                 reach disk. {undo_note} The durability status is UNKNOWN until a later flush \
+                 succeeds."
+            ),
+        }))
     }
 
     /// List all active uniqueness constraints as `(label, property)` string pairs.
@@ -3679,6 +3722,147 @@ mod tests {
             let small = small_db.find_nodes_at_time("Person", now2, now2).unwrap();
             assert!(!small.sampled);
             assert_eq!(ids(&small), vec![id]);
+        }
+    }
+
+    /// Issue #3804: a constraint record whose flush times out can still reach
+    /// disk later. Recovery must then match what the caller was told.
+    mod issue_3804_constraint_records {
+        use crate::config::WalConfigBuilder;
+        use crate::storage::wal::DurabilityMode;
+        use crate::storage::wal::writer_lock::WriterPhase;
+        use crate::{AletheiaDB, AletheiaDBConfig, PropertyMapBuilder};
+        use std::path::Path;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        fn config(wal_dir: &Path) -> AletheiaDBConfig {
+            AletheiaDBConfig::builder()
+                .wal(
+                    WalConfigBuilder::new()
+                        .wal_dir(wal_dir.to_path_buf())
+                        .durability_mode(DurabilityMode::Synchronous)
+                        .acquire_timeout_ms(150)
+                        .build(),
+                )
+                .persistence(crate::storage::index_persistence::PersistenceConfig {
+                    enabled: false,
+                    ..Default::default()
+                })
+                .build()
+        }
+
+        /// Run `op` while a commit is stopped at the fsync point. Then
+        /// release the volume, flush, and return the result of `op`.
+        fn behind_stalled_fsync<R>(db: &Arc<AletheiaDB>, op: impl FnOnce() -> R) -> R {
+            let coordinator = db.wal.coordinator_for_test();
+            let stall = coordinator.stall_fsync();
+            let holder = {
+                let db = Arc::clone(db);
+                std::thread::spawn(move || {
+                    db.create_node("Held", PropertyMapBuilder::new().build())
+                })
+            };
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while coordinator.writer_phase() != WriterPhase::Fsync {
+                assert!(Instant::now() < deadline, "holder never reached fsync");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let result = op();
+            drop(stall);
+            holder.join().unwrap().expect("held commit completes");
+            db.wal.flush().expect("flush after release");
+            result
+        }
+
+        #[test]
+        fn failed_enable_does_not_replay_as_enabled() {
+            let dir = tempfile::tempdir().unwrap();
+            let wal_dir = dir.path().join("wal");
+            {
+                let db = Arc::new(AletheiaDB::with_unified_config(config(&wal_dir)).unwrap());
+                let err =
+                    behind_stalled_fsync(&db, || db.enable_unique_constraint("Person", "email"))
+                        .expect_err("enable must fail behind a hung fsync");
+                assert!(err.to_string().contains("UNKNOWN"), "{err}");
+                assert!(db.list_unique_constraints().is_empty());
+            }
+            let db = AletheiaDB::with_unified_config(config(&wal_dir)).unwrap();
+            assert!(
+                db.list_unique_constraints().is_empty(),
+                "recovery must not enable a constraint the caller was told failed"
+            );
+        }
+
+        #[test]
+        fn retry_after_failed_enable_survives_recovery() {
+            // The compensating record of the failed call must not cancel a
+            // later successful call.
+            let dir = tempfile::tempdir().unwrap();
+            let wal_dir = dir.path().join("wal");
+            let expected = vec![("Person".to_string(), "email".to_string())];
+            {
+                let db = Arc::new(AletheiaDB::with_unified_config(config(&wal_dir)).unwrap());
+                assert!(
+                    behind_stalled_fsync(&db, || db.enable_unique_constraint("Person", "email"))
+                        .is_err()
+                );
+                db.enable_unique_constraint("Person", "email").unwrap();
+                assert_eq!(db.list_unique_constraints(), expected);
+            }
+            let db = AletheiaDB::with_unified_config(config(&wal_dir)).unwrap();
+            assert_eq!(db.list_unique_constraints(), expected);
+        }
+
+        #[test]
+        fn failed_enable_without_explicit_flush_does_not_replay_as_enabled() {
+            // Clean shutdown, no later write: the compensating record still
+            // reaches disk.
+            let dir = tempfile::tempdir().unwrap();
+            let wal_dir = dir.path().join("wal");
+            {
+                let db = Arc::new(AletheiaDB::with_unified_config(config(&wal_dir)).unwrap());
+                let coordinator = db.wal.coordinator_for_test();
+                let stall = coordinator.stall_fsync();
+                let holder = {
+                    let db = Arc::clone(&db);
+                    std::thread::spawn(move || {
+                        db.create_node("Held", PropertyMapBuilder::new().build())
+                    })
+                };
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while coordinator.writer_phase() != WriterPhase::Fsync {
+                    assert!(Instant::now() < deadline, "holder never reached fsync");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(db.enable_unique_constraint("Person", "email").is_err());
+                drop(stall);
+                holder.join().unwrap().expect("held commit completes");
+            }
+            let db = AletheiaDB::with_unified_config(config(&wal_dir)).unwrap();
+            assert!(db.list_unique_constraints().is_empty());
+        }
+
+        #[test]
+        fn failed_disable_does_not_replay_as_disabled() {
+            let dir = tempfile::tempdir().unwrap();
+            let wal_dir = dir.path().join("wal");
+            let expected = vec![("Person".to_string(), "email".to_string())];
+            {
+                let db = Arc::new(AletheiaDB::with_unified_config(config(&wal_dir)).unwrap());
+                db.enable_unique_constraint("Person", "email").unwrap();
+                let err =
+                    behind_stalled_fsync(&db, || db.disable_unique_constraint("Person", "email"))
+                        .expect_err("disable must fail behind a hung fsync");
+                assert!(err.to_string().contains("UNKNOWN"), "{err}");
+                assert_eq!(db.list_unique_constraints(), expected);
+            }
+            let db = AletheiaDB::with_unified_config(config(&wal_dir)).unwrap();
+            assert_eq!(
+                db.list_unique_constraints(),
+                expected,
+                "recovery must keep a constraint the caller was told is still enabled"
+            );
         }
     }
 }

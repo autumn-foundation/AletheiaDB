@@ -868,6 +868,12 @@ harness = false
 path = "benches/wal_serialization.rs"
 required-features = []
 
+[[bench]]
+name = "wal_flush_coordinator"
+harness = false
+path = "benches/wal_flush_coordinator.rs"
+required-features = []
+
 # Hybrid queries - Phase 4 graph+vector operations
 [[bench]]
 name = "hybrid_query"

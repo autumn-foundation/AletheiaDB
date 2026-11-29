@@ -81,6 +81,11 @@ When code needs more than one AletheiaDB write-path synchronization primitive, a
 
 Current implementation notes: `wal` is a `ConcurrentWalSystem`, `temporal_indexes` uses internal DashMap sharding, and `node_id_gen`, `edge_id_gen`, and `version_id_gen` are atomic `IdGenerator`s rather than Mutexes. The order still defines the contract for future changes: never acquire an earlier primitive while holding a later one.
 
+Inside `wal`, the flush coordinator's segment `writer` lock comes before the
+ring-buffer stripes (foreground callers drain while they hold it) and before
+`sync_handle`. Foreground waits for `writer` are bounded by
+`acquire_timeout_ms` (Issue #3804, ADR-0064).
+
 If code must acquire both adjacency indexes, acquire `outgoing` before `incoming`. Neither adjacency index may call back into `historical`, `wal`, or `current_timestamp` while held.
 
 Two primitives sit **below** the adjacency indexes in this order (Issue #3810):

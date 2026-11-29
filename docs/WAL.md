@@ -774,7 +774,7 @@ pub enum DurabilityMode {
 | `segments_to_retain` | 10-20 | Enough for recovery + debugging |
 | `durability_mode` | `GroupCommit` | Best balance of ACID + performance |
 | `max_append_block_ms` | 30_000 | Long enough that healthy backpressure never trips it |
-| `acquire_timeout_ms` | 120_000 | Strictly above the flush-wait timeout, so a stuck flusher is reported first |
+| `acquire_timeout_ms` | 120_000 | Strictly above the flush-wait timeout, so a stuck flusher is reported first. Also bounds the foreground wait for the segment writer lock (Issue #3804) |
 
 ## Stall Diagnosability (Issue #3798)
 
@@ -816,7 +816,8 @@ Both TOML keys are `#[serde(default)]`, so omitting them keeps the defaults and
 existing config files load unchanged. `acquire_timeout_ms` reaches the
 coordinator through `GroupCommitCoordinator::with_config`, so it applies to the
 `GroupCommit` and `AsyncBatched` modes — the ones that actually run a
-coordinator.
+coordinator. It also bounds the foreground wait for the segment writer lock
+in every mode (see [Bounded segment writer lock](#bounded-segment-writer-lock-issue-3804)).
 
 ### Bounded blocking append
 
@@ -877,9 +878,10 @@ whose only drainer is the calling thread — "alive but slow" is not a state tha
 path can be in.
 
 The systemic cure is to stop holding the commit clock across a blocking append
-at all, which is a write-path scope change rather than a WAL one; it is tracked
-separately as **Issue #3804** (see also the commit-clock amplifier note in the
-`api::transaction::write` module header).
+at all, which is a write-path scope change rather than a WAL one. It is an
+open follow-up with no issue yet (see also the commit-clock amplifier note in
+the `api::transaction::write` module header). Issue #3804 is a different fix:
+it bounds the segment writer lock.
 
 The failure mode is a `StorageError::WalBackpressureTimeout` (Issue #3800). Its
 text names what filled up, how long the writer waited *in that stall*, which
@@ -1120,6 +1122,55 @@ For the full call-site audit behind this hardening — including why re-entrant
 acquisition was *impossible* in the audited source, and which two mechanisms
 the audit confirmed instead — see the module documentation on
 `src/storage/wal/group_commit.rs`.
+
+### Bounded segment writer lock (Issue #3804)
+
+The flush coordinator holds its segment `writer` lock during all segment
+I/O, fsync included. On a hung volume the holder can stay in fsync for ever.
+
+Foreground callers wait at most `acquire_timeout_ms` (default 120_000, `0` =
+no bound) for this lock:
+
+- `ConcurrentWalSystem::flush`
+- `append_sync`, and Synchronous `append_batch` and `commit`
+- WAL key rotation (`seal_active_segment_for_rotation`)
+
+The background flusher has no bound. Its heartbeat reports a stall.
+
+A foreground caller takes the lock **before** it drains the ring buffer. A
+timeout drains nothing, so buffered entries stay and a later flush can make
+them durable. Key rotation does flush, seal, advance, and reopen in one
+acquisition.
+
+The error is `StorageError::WalError`:
+
+| Field | Meaning |
+|-------|---------|
+| site | Blocked caller (`flush`, `append_sync`, `append_batch`, `commit`, `key_rotation`) |
+| waited / `acquire_timeout_ms` | Time spent, against the bound |
+| holder site, thread token | Who holds the lock (`background_flush` or a foreground site) |
+| phase, time in phase | `locked`, `open`, `write`, `fsync`, or `rotate`, and for how long |
+
+Example `reason` text:
+
+```text
+timed out acquiring the WAL segment writer lock at site 'flush' after 120000 ms
+(acquire_timeout_ms = 120000): possible hung disk or deadlock. Holder: site
+'background_flush', thread token 7, phase 'fsync' for 121534 ms. This call
+drained no entries. Entries that are still in the ring buffer can become
+durable in a later flush. The durability status of this call's entries is
+UNKNOWN.
+```
+
+A timed-out call returns `Err`, but its entries can still become durable. The
+unique-constraint enable and disable paths therefore buffer a compensating
+record after a failed flush. Recovery cancels the original record when both
+reach disk. In Synchronous mode, `shutdown()` does one bounded final flush, so
+buffered entries are not lost on a clean shutdown.
+
+`ConcurrentWalSystem::writer_acquire_timeouts()` counts these timeouts. A
+second acquisition on the holder thread returns an error, not a deadlock.
+See [ADR-0064](adr/0064-bounded-wal-writer-lock.md).
 
 ## Component Details
 

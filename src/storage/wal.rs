@@ -113,6 +113,7 @@ pub mod lsn_allocator;
 pub mod ring_buffer;
 pub mod segment_reader;
 pub mod stripe;
+pub(crate) mod writer_lock;
 
 // New modules for data structures and serialization
 pub mod entry;
@@ -127,6 +128,24 @@ pub use entry::{LSN, WalEntry, WalOperation};
 
 // Re-export serialization helpers (needed by concurrent.rs via super::)
 pub(crate) use serialization::estimate_entry_capacity;
+
+/// Microseconds since a process-start baseline, on the MONOTONIC clock.
+/// Used to timestamp flusher heartbeats (Issue #3798) and writer-lock phases
+/// (Issue #3804).
+///
+/// Deliberately not the wallclock: heartbeat staleness is a duration measured
+/// across a window that an NTP step or a VM suspend/resume can move. A step
+/// forward would report a perfectly healthy flusher as dead; a step backward
+/// would make the elapsed time read as zero and mask a genuinely dead one --
+/// exactly the case the heartbeat exists to catch. `Instant` cannot go
+/// backwards, so neither can this.
+pub(crate) fn monotonic_micros() -> u64 {
+    static BASELINE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BASELINE
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_micros() as u64
+}
 
 /// Report a WAL diagnostic without ever panicking (Issue #3798).
 ///

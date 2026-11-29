@@ -94,7 +94,7 @@
 //!    documented at the site. When a step before the apply is published fails,
 //!    the commit path now writes an `AbortTx` record (Issue #3799). It writes
 //!    the record after it releases the commit clock. Shortening the hold itself is
-//!    Issue #3804. Out of scope here.
+//!    an open follow-up with no issue yet. Out of scope here.
 //!
 //! ## Lock-leaf contract
 //!
@@ -273,7 +273,7 @@ thread_local! {
 /// Pure infrastructure: it has no effect on locking behavior on its own, and
 /// is the value the re-entrancy check compares against
 /// [`GroupCommitCoordinator::owner`].
-fn current_thread_token() -> u64 {
+pub(super) fn current_thread_token() -> u64 {
     THREAD_TOKEN.with(|token| *token)
 }
 

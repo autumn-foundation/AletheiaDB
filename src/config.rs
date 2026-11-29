@@ -142,14 +142,15 @@ pub struct WalConfig {
     pub max_append_block_ms: u64,
 
     /// Bound (milliseconds) on acquiring the group-commit coordinator's state
-    /// mutex (Issue #3798).
+    /// mutex (Issue #3798) and, in every durability mode, on a foreground
+    /// wait for the WAL segment writer lock (Issue #3804).
     ///
     /// Deadlock DETECTION, not a performance SLA: the default is deliberately
     /// larger than the coordinator's own flush-wait timeout, so a stuck
     /// *flusher* is always reported first and this bound only fires for a
-    /// genuinely stuck *mutex*. Only meaningful for the GroupCommit /
-    /// AsyncBatched durability modes, which are the ones that run a
-    /// coordinator.
+    /// genuinely stuck *mutex* or a hung fsync. The writer-lock bound applies
+    /// to `flush`, `append_sync`, Synchronous `append_batch` and `commit`, and
+    /// WAL key rotation. The background flusher has no bound.
     ///
     /// `0` restores the legacy unbounded `Mutex::lock`.
     /// Default: 120_000 (2 min)

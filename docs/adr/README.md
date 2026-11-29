@@ -76,6 +76,7 @@ What other options were evaluated?
 | [ADR-0061](0061-append-only-valid-time-supersession.md) | Append-Only Valid-Time Supersession on Update | 2026-10-01 | temporal, storage, core |
 | [ADR-0062](0062-commit-path-abort-record.md) | Commit-Path Abort Record | 2026-11-28 | wal, recovery, durability |
 | [ADR-0063](0063-temporal-vector-index-rebuild-from-history.md) | Rebuild the Temporal Vector Index from History | 2026-11-28 | vector, temporal, durability |
+| [ADR-0064](0064-bounded-wal-writer-lock.md) | Bounded WAL Writer Lock for Foreground Callers | 2026-11-28 | wal, concurrency, diagnosability |
 
 ### Proposed
 
