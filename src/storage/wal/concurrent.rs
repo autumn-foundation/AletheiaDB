@@ -190,6 +190,17 @@ pub enum ShutdownOutcome {
     },
 }
 
+/// Called when a batch append finds its stripe ring full (Issue #3898).
+///
+/// The group-commit commit path holds the membership lock across its append.
+/// The flusher needs that lock to drain. This hook lets the commit release
+/// the lock before it waits, so the flusher can make room.
+pub(crate) trait RingFullHook {
+    /// Called once per batch, before the first wait. Returns the drainer
+    /// for the rest of the append.
+    fn on_ring_full(&mut self) -> WalDrainer;
+}
+
 /// Concurrent Write-Ahead Log with striped architecture.
 ///
 /// Provides high-throughput, low-latency WAL operations by distributing
@@ -289,11 +300,6 @@ impl ConcurrentWal {
     /// with the mode would only make the diagnostic lie differently.
     pub(crate) fn set_async_drainer(&mut self, drainer: WalDrainer) {
         self.async_drainer = drainer;
-    }
-
-    /// Who drains the stripes for the handle-less append paths.
-    pub(crate) fn async_drainer(&self) -> WalDrainer {
-        self.async_drainer
     }
 
     /// Test-only: stall windows opened by the most recent `append_batch`.
@@ -653,14 +659,34 @@ impl ConcurrentWal {
     }
 
     /// [`append_batch`](Self::append_batch) with an explicit drainer
-    /// (Issue #3800).
-    ///
-    /// The group-commit commit path holds the membership lock across its
-    /// append, so it passes [`WalDrainer::BlockedFlusher`].
+    /// (Issue #3800). A drainer that cannot drain during the append refuses
+    /// a batch larger than the ring.
     pub(crate) fn append_batch_drained_by(
         &self,
         operations: Vec<WalOperation>,
         drainer: WalDrainer,
+    ) -> Result<Vec<LSN>> {
+        self.append_batch_inner(operations, drainer, None)
+    }
+
+    /// [`append_batch`](Self::append_batch) that calls `hook` when the ring
+    /// is full (Issue #3898).
+    ///
+    /// The hook must let the background flusher drain. So the batch can be
+    /// larger than the ring.
+    pub(crate) fn append_batch_with_ring_full_hook(
+        &self,
+        operations: Vec<WalOperation>,
+        hook: &mut dyn RingFullHook,
+    ) -> Result<Vec<LSN>> {
+        self.append_batch_inner(operations, WalDrainer::BackgroundFlusher, Some(hook))
+    }
+
+    fn append_batch_inner(
+        &self,
+        operations: Vec<WalOperation>,
+        mut drainer: WalDrainer,
+        mut hook: Option<&mut dyn RingFullHook>,
     ) -> Result<Vec<LSN>> {
         self.check_not_shutting_down()?;
         let _guard = ActiveBatchGuard::new(&self.active_batches);
@@ -736,7 +762,23 @@ impl ConcurrentWal {
             lsns.push(lsn);
             let stripe = self.get_stripe();
 
-            match stripe.append_blocking_until(lsn, data, &mut deadline) {
+            let appended = match hook.take() {
+                // Try once without a wait. Call the hook before the first wait.
+                Some(h) => match stripe.append_async(lsn, data) {
+                    Ok(()) => {
+                        hook = Some(h);
+                        Ok(())
+                    }
+                    Err(entry) => {
+                        if !stripe.is_closed() {
+                            drainer = h.on_ring_full();
+                        }
+                        stripe.append_entry_blocking_until(entry, &mut deadline)
+                    }
+                },
+                None => stripe.append_blocking_until(lsn, data, &mut deadline),
+            };
+            match appended {
                 Ok(()) => {
                     self.total_appends.fetch_add(1, Ordering::Relaxed);
                     // Only an entry that actually waited reaches the clock:

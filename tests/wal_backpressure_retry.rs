@@ -1,13 +1,17 @@
-//! End-to-end tests for WAL backpressure (Issue #3800).
+//! End-to-end tests for WAL backpressure (Issues #3800, #3898).
 //!
 //! The database has one 4-slot stripe and a 30 s append bound. A transaction
 //! of N ops writes N + 2 WAL entries (`BeginTx`, ops, `CommitTx`).
 //!
-//! The tests prove three things, in Synchronous and in GroupCommit mode:
+//! Synchronous mode drains on the calling thread, only after the append:
 //! 1. A transaction that can never fit fails at once with `CapacityExceeded`.
 //!    It does not wait for the 30 s bound.
 //! 2. The failure does not block the WAL: a later transaction commits.
 //! 3. A full WAL replay keeps only the later transaction.
+//!
+//! GroupCommit mode: a commit that finds a full ring lets the flusher drain
+//! it (Issue #3898). Transactions larger than the ring commit, a burst of
+//! commits on one thread does not stall, and a full replay keeps them all.
 //!
 //! The transient timeout and its retry are tested at the WAL level
 //! (`storage::wal::concurrent_system` tests).
@@ -118,20 +122,37 @@ fn synchronous_unfittable_transaction_fails_fast_then_wal_recovers() {
     with_watchdog(move || unfittable_then_fitting(data_dir, DurabilityMode::Synchronous));
 }
 
-/// GroupCommit: the commit path holds the membership lock across its append,
-/// so the flusher cannot drain during it. Without the fail-fast check, this
-/// transaction waits 30 s and blocks every other commit.
+/// GroupCommit (Issue #3898): before the fix, each commit below waited for
+/// the 30 s bound, because it held the membership lock that the flusher needs
+/// to drain the full ring.
 #[test]
-fn group_commit_unfittable_transaction_fails_fast_then_wal_recovers() {
+fn group_commit_full_ring_commits_do_not_stall() {
+    const BURST: usize = 50;
     let dir = tempfile::tempdir().unwrap();
     let data_dir = dir.path().join("db");
+    let mode = DurabilityMode::GroupCommit {
+        max_delay_ms: 10,
+        max_batch_size: 200,
+    };
     with_watchdog(move || {
-        unfittable_then_fitting(
-            data_dir,
-            DurabilityMode::GroupCommit {
-                max_delay_ms: 10,
-                max_batch_size: 200,
-            },
+        {
+            let db = AletheiaDB::with_unified_config(tiny_config(&data_dir, mode)).unwrap();
+            // 3 ops -> 5 entries > 4 slots.
+            create_nodes(&db, 3, "big").expect("a transaction larger than the ring commits");
+            // 2 ops -> 4 entries: each commit fills the ring.
+            for _ in 0..BURST {
+                create_nodes(&db, 2, "burst").expect("a burst commit must not stall");
+            }
+            assert_eq!(db.get_nodes_by_label(LABEL).len(), 3 + 2 * BURST);
+        }
+
+        // Force a full WAL replay: remove the index snapshot.
+        std::fs::remove_dir_all(data_dir.join("indexes")).expect("index snapshot dir must exist");
+        let db = AletheiaDB::with_unified_config(tiny_config(&data_dir, mode)).unwrap();
+        assert_eq!(
+            db.get_nodes_by_label(LABEL).len(),
+            3 + 2 * BURST,
+            "replay must keep every committed transaction"
         );
     });
     drop(dir);

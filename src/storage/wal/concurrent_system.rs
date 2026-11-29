@@ -45,15 +45,19 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use arc_swap::ArcSwapOption;
 
-use super::concurrent::{ConcurrentWal, ConcurrentWalConfig, DEFAULT_MAX_APPEND_BLOCK_MS};
+use super::concurrent::{
+    ConcurrentWal, ConcurrentWalConfig, DEFAULT_MAX_APPEND_BLOCK_MS, RingFullHook,
+};
 use super::flush_coordinator::{FlushCoordinator, FlushCoordinatorConfig, FlushStats};
-use super::group_commit::{DEFAULT_ACQUIRE_TIMEOUT_MS, GroupCommitConfig, GroupCommitCoordinator};
+use super::group_commit::{
+    CommitEpochs, DEFAULT_ACQUIRE_TIMEOUT_MS, GroupCommitConfig, GroupCommitCoordinator,
+};
 use super::monotonic_micros;
 use super::writer_lock::WriterSite;
 use super::{LSN, WalOperation};
@@ -876,7 +880,59 @@ pub struct ConcurrentWalSystem {
     /// ordered after `wal`. The critical sections are microseconds (a ring
     /// drain and an epoch increment), so holding it does not serialize
     /// commits behind fsync.
+    ///
+    /// A commit that finds a full ring releases the lock while it waits, so
+    /// the flusher can drain (Issue #3898). See [`MembershipGate`].
     commit_membership: Arc<Mutex<()>>,
+}
+
+/// Take the membership lock. A poisoned lock guards no data, so use it.
+fn lock_membership(membership: &Mutex<()>) -> MutexGuard<'_, ()> {
+    membership.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The membership lock of one group-commit commit (Issues #3805, #3898).
+///
+/// The commit holds the lock across its append and its registration. If the
+/// ring is full, the gate releases the lock and wakes the flusher, so the
+/// flusher can drain. Then the flusher can drain a prefix of the frame into
+/// an earlier epoch. The gate records the current epoch before it releases
+/// the lock, so the commit waits for all epochs from that one.
+struct MembershipGate<'a> {
+    membership: &'a Mutex<()>,
+    guard: Option<MutexGuard<'a, ()>>,
+    gc: &'a GroupCommitCoordinator,
+    flush_notifier: &'a FlushNotifier,
+    /// The current epoch when the gate released the lock. `None` if the
+    /// lock was not released.
+    first_epoch: Option<u64>,
+}
+
+impl MembershipGate<'_> {
+    /// Take the lock again before registration.
+    fn reacquire(&mut self) {
+        if self.guard.is_none() {
+            self.guard = Some(lock_membership(self.membership));
+        }
+    }
+}
+
+impl RingFullHook for MembershipGate<'_> {
+    fn on_ring_full(&mut self) -> WalDrainer {
+        if self.guard.is_none() {
+            return WalDrainer::BackgroundFlusher;
+        }
+        // Read the epoch while the lock is held, so no drain can come first.
+        // If the read fails, keep the lock: the append can then time out, but
+        // the commit cannot be attributed to the wrong epoch.
+        let Ok(epoch) = self.gc.current_epoch() else {
+            return WalDrainer::BlockedFlusher;
+        };
+        self.first_epoch = Some(epoch);
+        self.guard = None;
+        self.flush_notifier.notify();
+        WalDrainer::BackgroundFlusher
+    }
 }
 
 impl ConcurrentWalSystem {
@@ -1217,25 +1273,21 @@ impl ConcurrentWalSystem {
     /// This is the method the write-transaction path must use. Calling
     /// `append_batch_async` and `commit()` separately re-opens the race.
     ///
+    /// If the ring is full, the lock is released while the append waits, so
+    /// the flusher can drain (Issue #3898). The flusher can then put a prefix
+    /// of the frame into an earlier epoch. The returned [`CommitEpochs`]
+    /// starts at that epoch, so a failure of it reaches this commit.
+    ///
     /// # Returns
     ///
-    /// `(base_lsn, wait_epoch)`: the lowest LSN allocated for the batch
-    /// (`None` for an empty batch), and the group-commit epoch to wait on
-    /// (`None` for modes without epoch tracking).
+    /// `(base_lsn, wait_epochs)`: the lowest LSN allocated for the batch
+    /// (`None` for an empty batch), and the group-commit epochs to wait on
+    /// with [`GroupCommitCoordinator::wait_for_epochs`] (`None` for modes
+    /// without epoch tracking).
     pub fn append_batch_and_commit(
         &self,
         operations: Vec<WalOperation>,
-    ) -> Result<(Option<LSN>, Option<u64>)> {
-        // The membership lock is only needed when a group-commit coordinator
-        // is present (GroupCommit/AsyncBatched modes): it serializes the
-        // append→register pair against the flusher's drain→epoch-open pair.
-        //
-        // In Synchronous mode `commit()` performs the fsync inline — holding
-        // the lock across that I/O would serialize all commits on disk
-        // latency, defeating the purpose of a short membership critical
-        // section. In Async mode there is no registration at all. And when
-        // there is no coordinator there is no epoch to be misattributed to, so
-        // the lock buys nothing.
+    ) -> Result<(Option<LSN>, Option<CommitEpochs>)> {
         let (base_lsn, commit) = self.append_frame_and_commit(operations)?;
         Ok((base_lsn, commit?))
     }
@@ -1249,23 +1301,34 @@ impl ConcurrentWalSystem {
     pub(crate) fn append_frame_and_commit(
         &self,
         operations: Vec<WalOperation>,
-    ) -> Result<(Option<LSN>, Result<Option<u64>>)> {
+    ) -> Result<(Option<LSN>, Result<Option<CommitEpochs>>)> {
         // See `append_batch_and_commit` for when the membership lock is needed.
-        let _membership = self.group_commit.as_ref().map(|_| {
-            self.commit_membership
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-        });
-        // Issue #3800: while this append holds the membership lock, the
-        // flusher cannot drain.
-        let drainer = if self.group_commit.is_some() {
-            WalDrainer::BlockedFlusher
-        } else {
-            self.wal.async_drainer()
+        let Some(gc) = self.group_commit.as_deref() else {
+            let lsns = self.settle_append_timeout(self.wal.append_batch(operations))?;
+            let commit = self.commit().map(|epoch| epoch.map(CommitEpochs::single));
+            return Ok((lsns.first().copied(), commit));
         };
-        let lsns =
-            self.settle_append_timeout(self.wal.append_batch_drained_by(operations, drainer))?;
-        Ok((lsns.first().copied(), self.commit()))
+        let mut gate = MembershipGate {
+            membership: &self.commit_membership,
+            guard: Some(lock_membership(&self.commit_membership)),
+            gc,
+            flush_notifier: &self.flush_notifier,
+            first_epoch: None,
+        };
+        let lsns = self.settle_append_timeout(
+            self.wal
+                .append_batch_with_ring_full_hook(operations, &mut gate),
+        )?;
+        // Register under the lock (Issue #3805).
+        gate.reacquire();
+        let first_epoch = gate.first_epoch;
+        let commit = self.commit().map(|epoch| {
+            epoch.map(|last| match first_epoch {
+                Some(first) => CommitEpochs::spanning(first, last),
+                None => CommitEpochs::single(last),
+            })
+        });
+        Ok((lsns.first().copied(), commit))
     }
 
     /// Append an abort record for the band at `begin_lsn` and try to make it
@@ -1288,8 +1351,8 @@ impl ConcurrentWalSystem {
             };
         }
         let record = vec![WalOperation::AbortTx { tx_id, begin_lsn }];
-        let epoch = match self.append_frame_and_commit(record) {
-            Ok((_, Ok(epoch))) => epoch,
+        let epochs = match self.append_frame_and_commit(record) {
+            Ok((_, Ok(epochs))) => epochs,
             Ok((_, Err(e))) => {
                 return AbortRecordOutcome::NotConfirmed(format!(
                     "the abort record was appended, but its commit step failed: {e}"
@@ -1307,8 +1370,8 @@ impl ConcurrentWalSystem {
                 self.durability_mode
             ));
         }
-        match (epoch, self.group_commit.as_ref()) {
-            (Some(epoch), Some(gc)) => match gc.wait_for_flush(epoch) {
+        match (epochs, self.group_commit.as_ref()) {
+            (Some(epochs), Some(gc)) => match gc.wait_for_epochs(epochs) {
                 Ok(()) => AbortRecordOutcome::Durable,
                 Err(e) => AbortRecordOutcome::NotConfirmed(format!(
                     "the wait for the abort record failed: {e}"
@@ -2120,10 +2183,11 @@ mod tests {
             .append_batch_and_commit(vec![create_test_operation(1), create_test_operation(2)])
             .unwrap();
         assert_eq!(base, Some(first));
-        let epoch = epoch.expect("GroupCommit returns an epoch");
+        let epochs = epoch.expect("GroupCommit returns an epoch");
+        assert_eq!(epochs.first(), epochs.last(), "no wait, so one epoch");
         wal.group_commit_coordinator()
             .unwrap()
-            .wait_for_flush(epoch)
+            .wait_for_epochs(epochs)
             .unwrap();
         assert_eq!(wal.read_from(LSN::initial()).unwrap().len(), 2);
     }
@@ -3084,53 +3148,165 @@ mod tests {
         );
     }
 
-    /// GroupCommit: the commit path holds the membership lock across its
-    /// append, so the flusher cannot drain. A batch larger than the ring
-    /// fails at once. A fitting batch on a full ring times out as
-    /// `BlockedFlusher`, and the retry succeeds once the ring drains.
-    #[test]
-    fn group_commit_commit_path_reports_blocked_flusher() {
-        let dir = tempdir().unwrap();
-        let mut config = group_commit_config(dir.path(), 3_600_000)
-            .with_num_stripes(1)
-            .with_max_append_block_ms(100);
+    /// A GroupCommit WAL with one 4-slot stripe, the default 30 s bound, and
+    /// a flusher that sleeps for 1 h. Only a wake-up makes it drain.
+    fn tiny_group_commit_wal(dir: &std::path::Path) -> Arc<ConcurrentWalSystem> {
+        let mut config = ConcurrentWalSystemConfig::new(dir)
+            .with_durability_mode(DurabilityMode::GroupCommit {
+                max_batch_size: 1,
+                max_delay_ms: 5,
+            })
+            .with_flush_interval_ms(3_600_000)
+            .with_num_stripes(1);
         config.stripe_capacity = 4;
-        let wal = ConcurrentWalSystem::new(config).unwrap();
-        // The flusher runs one cycle at start. Wait for it, so it cannot
-        // drain the ring after the test fills it.
+        let wal = Arc::new(ConcurrentWalSystem::new(config).unwrap());
+        // Wait for the startup cycle, so the flusher sleeps before the test
+        // fills the ring.
         assert!(
             poll_until(|| wal.flush_heartbeat() >= 1),
             "the startup flush cycle never completed"
         );
+        wal
+    }
 
-        let started = std::time::Instant::now();
+    /// Run `append_frame_and_commit` on its own thread. Panic if it does not
+    /// return within [`LIVENESS_WATCHDOG`], which is much less than the 30 s
+    /// bound.
+    fn commit_with_watchdog(
+        wal: &Arc<ConcurrentWalSystem>,
+        operations: Vec<WalOperation>,
+    ) -> Result<(Option<LSN>, Result<Option<CommitEpochs>>)> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wal = Arc::clone(wal);
+        thread::spawn(move || {
+            let _ = tx.send(wal.append_frame_and_commit(operations));
+        });
+        rx.recv_timeout(LIVENESS_WATCHDOG).expect(
+            "the commit stalled on the full ring: it held the membership lock, so the \
+             flusher could not drain (Issue #3898)",
+        )
+    }
+
+    /// Issue #3898: a commit that finds a full ring lets the flusher drain
+    /// it. The commit completes. It does not wait for the bound.
+    #[test]
+    fn group_commit_commit_on_full_ring_completes_once_the_flusher_drains() {
+        let dir = tempdir().unwrap();
+        let wal = tiny_group_commit_wal(dir.path());
+
+        // Fill the only stripe.
+        wal.wal.append_batch(ops(1..=4)).unwrap();
+        let (base, commit) = commit_with_watchdog(&wal, ops(5..=6))
+            .expect("the append must succeed once the flusher drains");
+        assert_eq!(base, Some(LSN(5)));
+        let epochs = commit
+            .expect("the commit step must succeed")
+            .expect("GroupCommit has epochs");
         assert!(
-            matches!(
-                wal.append_frame_and_commit(ops(1..=5)),
-                Err(Error::Storage(StorageError::CapacityExceeded {
-                    current: 5,
-                    limit: 4,
-                    ..
-                }))
-            ),
-            "a 5-entry batch can never fit a 4-slot ring"
+            epochs.first() < epochs.last(),
+            "the flusher opened an epoch while the commit waited: {epochs:?}"
         );
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "no wait for the bound"
-        );
+        coordinator_of(&wal)
+            .wait_for_epochs(epochs)
+            .expect("the frame is durable");
+        assert_eq!(durable_lsns(&wal), (1..=6).collect::<Vec<_>>());
+    }
 
-        wal.wal.append_batch(ops(1..=3)).unwrap();
-        let t = expect_timeout(wal.append_frame_and_commit(ops(4..=5)));
-        assert_eq!(t.drainer, WalDrainer::BlockedFlusher);
-        assert_eq!((t.batch_len, t.entries_placed), (2, 1));
-        assert!(t.is_transient(), "{t:?}");
+    /// Issue #3898: a batch larger than the ring also commits. The flusher
+    /// drains the ring while the append waits.
+    #[test]
+    fn group_commit_commit_larger_than_the_ring_completes() {
+        let dir = tempdir().unwrap();
+        let wal = tiny_group_commit_wal(dir.path());
 
-        wal.flush().unwrap();
-        let (_, commit) = wal
-            .append_frame_and_commit(ops(6..=7))
-            .expect("the retry must succeed once the ring drains");
-        commit.expect("the commit step must succeed");
+        let (_, commit) = commit_with_watchdog(&wal, ops(1..=9))
+            .expect("a 9-entry batch must fit a 4-slot ring as the flusher drains it");
+        let epochs = commit
+            .expect("the commit step must succeed")
+            .expect("GroupCommit has epochs");
+        coordinator_of(&wal)
+            .wait_for_epochs(epochs)
+            .expect("the frame is durable");
+        assert_eq!(durable_lsns(&wal), (1..=9).collect::<Vec<_>>());
+    }
+
+    /// Issue #3898 keeps #3805 closed: the flusher can drain a prefix of a
+    /// waiting commit into an earlier epoch. If that epoch fails, the commit
+    /// must not be acknowledged, even when its last epoch succeeds.
+    ///
+    /// Deterministic: the real flusher is stopped, and this thread drives
+    /// the only flush cycles.
+    #[test]
+    fn group_commit_split_frame_reports_a_failure_of_its_earlier_epoch() {
+        let dir = tempdir().unwrap();
+        let mut config = group_commit_config(dir.path(), 3_600_000)
+            .with_num_stripes(1)
+            .with_max_append_block_ms(10_000);
+        config.stripe_capacity = 4;
+        let system = ConcurrentWalSystem::new(config).unwrap();
+        assert!(poll_until(|| system.flush_heartbeat() >= 1));
+        // Stop the real flusher. This thread is the only drainer now.
+        system.shutdown_signal.store(true, Ordering::SeqCst);
+        system.flush_notifier.notify();
+        let real_flusher = system
+            .flush_thread
+            .as_ref()
+            .expect("GroupCommit has a flusher");
+        assert!(poll_until(|| real_flusher.is_finished()));
+
+        let gc = coordinator_of(&system);
+        let flusher = test_flusher(&system, &gc);
+        let membership = membership_lock_of(&system);
+        let stripe = system.wal.stripe(0).expect("one stripe");
+
+        // 3 of 4 slots used: the commit places 1 entry, then waits.
+        system.wal.append_batch(ops(1..=3)).unwrap();
+
+        thread::scope(|s| {
+            let committer = s.spawn(|| system.append_frame_and_commit(ops(4..=6)));
+
+            // The commit placed its first entry and then released the lock.
+            assert!(
+                poll_until(|| stripe.pending_count() == 4 && membership.try_lock().is_ok()),
+                "the waiting commit did not release the membership lock"
+            );
+            // Epoch X takes the prefix of the frame, and its flush fails.
+            let (entries, opened) = flusher.drain_and_open_epoch();
+            assert_eq!(entries.len(), 4, "3 raw entries + the frame prefix");
+            let x = opened
+                .expect("entries were drained")
+                .expect("the epoch opened")
+                .expect("GroupCommit has epochs");
+            flusher.finish_flush_epoch(x, Err(Error::other("disk lost the prefix")));
+
+            let (_, commit) = committer
+                .join()
+                .expect("committer thread")
+                .expect("the append completes once the ring drains");
+            let epochs = commit
+                .expect("the commit registers")
+                .expect("GroupCommit has epochs");
+            assert_eq!(
+                epochs.first(),
+                x,
+                "the span starts at the epoch of the prefix"
+            );
+            assert!(
+                epochs.last() > x,
+                "the rest of the frame is in a later epoch"
+            );
+
+            // The later epoch succeeds.
+            let (_, opened) = flusher.drain_and_open_epoch();
+            let last = opened.unwrap().unwrap().unwrap();
+            flusher.finish_flush_epoch(last, Ok(()));
+            assert_eq!(last, epochs.last());
+
+            let err = gc
+                .wait_for_epochs(epochs)
+                .expect_err("a frame with a lost prefix must not be acknowledged");
+            assert!(err.to_string().contains("disk lost the prefix"), "{err}");
+        });
     }
 
     #[test]

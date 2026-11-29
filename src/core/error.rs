@@ -383,8 +383,10 @@ pub enum WalDrainer {
     /// free slots while the append waits.
     BackgroundFlusher,
     /// The background flush thread drains the ring, but not during this
-    /// append: a group-commit commit holds the membership lock across its
-    /// append, and the flusher needs that lock to drain (Issue #3805).
+    /// append: a group-commit commit holds the membership lock, and the
+    /// flusher needs that lock to drain (Issue #3805). A commit releases the
+    /// lock when the ring is full (Issue #3898). It keeps the lock only if it
+    /// cannot read the current epoch.
     BlockedFlusher,
     /// The calling thread drains the ring (Synchronous mode). It drains only
     /// after its append returns.

@@ -239,7 +239,7 @@ impl WalStripe {
 
     /// Append a pre-constructed entry, bounded by the caller's deadline
     /// (Issue #3798). An unbounded deadline waits forever, exactly as before.
-    fn append_entry_blocking_until(
+    pub(crate) fn append_entry_blocking_until(
         &self,
         entry: PendingEntry,
         deadline: &mut AppendDeadline,
