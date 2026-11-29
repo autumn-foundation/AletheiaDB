@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add `core::error_code::ErrorCode`, `Error::classify`, `Error::code` and
+  `Error::is_retriable` (Issue #3899). They hold the #3234 code table. The MCP
+  server, the HTTP query path, and the Python SDK use it.
 - `PropertyDelta::apply_in_place` applies a delta to a `PropertyMap` in place
   (Issue #3883). The result is the same as `apply`. A shared map is copied one
   time. Cache-miss property reconstruction now borrows hot versions and does not
@@ -88,6 +91,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- HTTP `/query` AQL errors keep their #3234 code and `retriable` flag (Issue
+  #3899). This applies to `execute_query`, `bulk_execute_query`, and
+  `find_node`. Before, most db errors became `500 INTERNAL`. For example, a
+  vector query with no vector index now returns `412 FAILED_PRECONDITION`. An
+  engine row or memory limit returns `413 RESOURCE_EXHAUSTED`, and the engine
+  wall-clock limit returns `429` with `Retry-After`. Both have
+  `details.dimension`.
+- Python SDK errors have a `code` and a `retriable` attribute (Issue #3899).
+  Before, a caller could not tell a transient error from a permanent error.
 - A WAL backpressure timeout in `Synchronous` mode no longer blocks later WAL
   appends (Issue #3800). The timed-out batch left its prefix in the ring, and
   in that mode nothing drained it, so every later append also timed out.
