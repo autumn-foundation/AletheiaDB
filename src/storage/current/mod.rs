@@ -524,12 +524,6 @@ impl CurrentStorage {
 
         let mut indexed_any = false;
 
-        // `DashMap::iter` heap-allocates a shard guard per shard even when the
-        // map is empty; the common case is no vector index configured.
-        if self.vector_indexes.is_empty() {
-            return Ok(false);
-        }
-
         // Index in all multi-property indexes
         for entry in self.vector_indexes.iter() {
             let prop_name = entry.key();
@@ -2687,7 +2681,7 @@ impl CurrentStorage {
         if let Some(vk) = covered_value {
             return self
                 .indexes
-                .find_nodes_by_property_indexed(label_id, key_id, &vk);
+                .find_nodes_by_property_indexed(label_id, key_id, vk);
         }
         self.indexes
             .iter_nodes()
