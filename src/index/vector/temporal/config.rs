@@ -7,7 +7,8 @@ use crate::core::error::{Result, VectorError};
 use crate::index::vector::hnsw::HnswConfig;
 use std::time::Duration;
 
-/// Maximum number of retries when creating a snapshot due to races (default: 3)
+/// Maximum number of optimistic retries when creating a snapshot due to races
+/// (default: 3). After them, one full snapshot is built under the state lock.
 pub const MAX_SNAPSHOT_RETRIES: usize = 3;
 
 /// Safety limit for delta chain traversal.

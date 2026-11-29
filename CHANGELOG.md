@@ -93,6 +93,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Temporal vector snapshot creation no longer fails under contention. It
+  built optimistically and returned "Exceeded maximum snapshot creation
+  retries" after 3 lost races, so `on_transaction_at` could fail
+  (`test_concurrent_snapshot_creation` was intermittent on CI). When the
+  retries are spent, it now builds one full snapshot under the state lock.
 - A WAL backpressure timeout in `Synchronous` mode no longer blocks later WAL
   appends (Issue #3800). The timed-out batch left its prefix in the ring, and
   in that mode nothing drained it, so every later append also timed out.
