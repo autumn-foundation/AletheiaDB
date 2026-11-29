@@ -346,18 +346,18 @@ sequenceDiagram
 ### Startup Phases
 
 `AletheiaDB::with_unified_config` calls one function for each phase, in a
-fixed order (Issue #3885). The phases are in `src/db/config/startup.rs`. Do not
+fixed order (Issue #3885). The diagram shows the main phases. The phases are in `src/db/config/startup.rs`. Do not
 change the order: a phase uses state from the phases before it.
 
 ```mermaid
 flowchart TD
     CAP["Interner cap"] --> ENC["Encryption authority + resume ciphers"]
     ENC --> WAL["Open WAL, read once, seed LSN"]
-    WAL --> BUILD["Persistence parts, registries, assemble"]
-    BUILD --> RESUME["Resume key work (rotation, enable, disable)"]
-    RESUME --> RESTORE["Load snapshot + replay tail, or replay full WAL"]
+    WAL --> BUILD["Persistence parts, replication token, registries, assemble"]
+    BUILD --> RESUME["Hold adjacency worker, resume key work"]
+    RESUME --> RESTORE["Load snapshot + replay tail, or replay full WAL, then settle"]
     RESTORE --> WORKER["Finish WAL rotation, start persistence worker"]
-    WORKER --> COLD["Cold tier + cold resume"]
+    WORKER --> COLD["Temporal index wiring, cold tier, subject keyring"]
     COLD --> LATE["Clock seed, provenance chain, sidecars, replication"]
 ```
 

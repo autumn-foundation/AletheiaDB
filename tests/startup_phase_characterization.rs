@@ -51,12 +51,14 @@ fn wal_only_reopen_replays_and_advances_ids() {
     };
     let db = AletheiaDB::with_unified_config(config(dir.path(), false, false)).unwrap();
     assert_eq!(db.node_count(), 2);
+    assert_eq!(db.edge_count(), 1);
     let c = db.create_node("Person", person("Carol")).unwrap();
     assert!(c.as_u64() > first.as_u64());
 }
 
-/// Persistence on and `load_on_startup` on: open loads the snapshot and
-/// replays the WAL tail written after it.
+/// Persistence on and `load_on_startup` on: open restores the snapshot and
+/// the writes after it. The background worker can also persist Bob, so this
+/// test checks the result, not which path restored Bob.
 #[test]
 fn persistence_reopen_replays_tail_after_snapshot() {
     let dir = tempdir().unwrap();
@@ -68,4 +70,20 @@ fn persistence_reopen_replays_tail_after_snapshot() {
     }
     let db = AletheiaDB::with_unified_config(config(dir.path(), true, true)).unwrap();
     assert_eq!(db.node_count(), 2);
+}
+
+/// A replication address with no token makes open fail. There is no
+/// anonymous fallback.
+#[test]
+fn replication_without_token_fails_fast() {
+    let dir = tempdir().unwrap();
+    let mut cfg = config(dir.path(), true, true);
+    cfg.replication = aletheiadb::config::ReplicationConfigBuilder::new()
+        .listen_addr("127.0.0.1:0")
+        .build();
+    let err = AletheiaDB::with_unified_config(cfg).unwrap_err();
+    assert!(
+        err.to_string().contains("replication config error"),
+        "unexpected error: {err}"
+    );
 }

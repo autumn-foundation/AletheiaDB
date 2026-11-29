@@ -262,12 +262,8 @@ pub(crate) fn replay_entries_into_storage_with_constraints(
         replayer.apply(operation, commit_timestamp)?;
     }
 
-    Ok((
-        wal.current_lsn(),
-        replayer.max_node_id,
-        replayer.max_edge_id,
-        replayer.next_version_id,
-    ))
+    let (max_node_id, max_edge_id, next_version_id) = replayer.finish();
+    Ok((wal.current_lsn(), max_node_id, max_edge_id, next_version_id))
 }
 
 /// The `(begin_lsn, tx_id)` keys of every band that a framed

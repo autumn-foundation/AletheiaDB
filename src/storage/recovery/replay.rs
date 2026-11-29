@@ -7,8 +7,9 @@
 //! persistence can snapshot current and historical storage at different LSNs,
 //! so each store gets an effect only if it does not hold that effect yet.
 //!
-//! Each method closes the old head's transaction time explicitly before it
-//! adds a version. Do not remove these closes (Issue #3407). The add helpers
+//! Each create, delete, and retract method closes the old head's transaction
+//! time before it adds a version. `apply_*_update` does this for an update.
+//! Do not remove these closes (Issue #3407). The add helpers
 //! close the head only when the new tx start is strictly later. Two operations
 //! on one entity in one framed transaction share one commit timestamp, so the
 //! helper skips the close and leaves the old head open. The live write path
@@ -68,11 +69,11 @@ pub(super) struct Replayer<'a> {
     historical: &'a mut HistoricalStorage,
     constraints: Option<&'a ConstraintRegistry>,
     /// The next version id that replay synthesizes.
-    pub(super) next_version_id: u64,
+    next_version_id: u64,
     /// The largest node id seen.
-    pub(super) max_node_id: Option<u64>,
+    max_node_id: Option<u64>,
     /// The largest edge id seen.
-    pub(super) max_edge_id: Option<u64>,
+    max_edge_id: Option<u64>,
 }
 
 impl<'a> Replayer<'a> {
@@ -92,6 +93,12 @@ impl<'a> Replayer<'a> {
             max_node_id: None,
             max_edge_id: None,
         }
+    }
+
+    /// Ends the pass. Returns the largest node id, the largest edge id, and
+    /// the next version id to synthesize.
+    pub(super) fn finish(self) -> (Option<u64>, Option<u64>, u64) {
+        (self.max_node_id, self.max_edge_id, self.next_version_id)
     }
 
     /// Applies one operation at its commit timestamp `ts`.
@@ -323,7 +330,8 @@ impl<'a> Replayer<'a> {
     /// If history holds the logged version, the update is already applied. A
     /// second apply would make the version its own predecessor (Issue #3419).
     /// Else replay makes the same valid-time slices as the live path
-    /// (ADR-0061), with structural ids minted in step with the live path.
+    /// (ADR-0061). The WAL does not log structural ids. Replay mints them in
+    /// the same order as the live path.
     /// Current state is always written, so a lagging snapshot converges.
     fn update_node(
         &mut self,
@@ -497,6 +505,8 @@ impl<'a> Replayer<'a> {
     }
 
     /// Replays a valid-time retraction of a node (Issue #3230).
+    ///
+    /// Read the head's valid start before the close and the add.
     ///
     /// 1. Close the head's transaction time. Its valid interval does not
     ///    change (append-only). Keep this explicit close (Issue #3407).

@@ -13,6 +13,7 @@ const MAX_LINES: usize = 100;
 /// Named functions to check: `(file, fn name)`.
 const NAMED: &[(&str, &str)] = &[
     ("src/db/config.rs", "with_unified_config"),
+    ("src/db/config.rs", "open_unified"),
     (
         "src/storage/recovery.rs",
         "replay_entries_into_storage_with_constraints",
@@ -51,13 +52,16 @@ fn fn_name(line: &str) -> Option<&str> {
 }
 
 /// Returns the line count of the function that starts at `start`.
+///
+/// Limits: block comments, and braces in strings that are not balanced on
+/// their line, can give a wrong count. The checked files have neither.
 fn fn_length(lines: &[&str], start: usize) -> usize {
     let mut depth = 0i32;
     let mut opened = false;
     for (i, line) in lines.iter().enumerate().skip(start) {
         let code = code_part(line);
-        // A `;` before any `{` is a body-less declaration (trait item).
-        if !opened && code.contains(';') && !code.contains('{') {
+        // A line that ends in `;` before any `{` is a body-less declaration.
+        if !opened && code.trim_end().ends_with(';') && !code.contains('{') {
             return i - start + 1;
         }
         for c in code.chars() {
@@ -131,9 +135,11 @@ fn phase_module_functions_are_small() {
 
 #[test]
 fn length_counter_counts_a_known_function() {
-    let src = "fn a() {\n    let x = 1; // }\n    if x > 0 {\n    }\n}\nfn b();\n";
+    let src = "fn a() {\n    let x = 1; // }\n    if x > 0 {\n    }\n}\nfn b();\n\
+               fn c(\n    x: [u8; 4],\n) -> u8 {\n    x[0]\n}\n";
     let fns = functions(src);
-    assert_eq!(fns.len(), 2);
+    assert_eq!(fns.len(), 3);
     assert_eq!(fns[0], ("a".to_string(), 1, 5));
     assert_eq!(fns[1], ("b".to_string(), 6, 1));
+    assert_eq!(fns[2], ("c".to_string(), 7, 5));
 }

@@ -681,8 +681,9 @@ impl AletheiaDB {
         let mut db = startup::assemble(&config, wal, &persistence, &keys, registries, &data_root);
         let manager = persistence.manager.as_ref();
 
-        // Issue #3850: no background adjacency compaction during replay. An
-        // early return drops the hold.
+        // Hold the adjacency worker during replay. Else it can compact a
+        // half-replayed index (Issue #3850). Settle on this thread with no
+        // other lock held. An early return drops the hold.
         let recovery_hold = db.current.hold_adjacency_maintenance();
         #[cfg(not(target_arch = "wasm32"))]
         db.resume_key_work_before_load(&config, manager)?;

@@ -1,8 +1,8 @@
 //! Startup phases of [`AletheiaDB::with_unified_config`] (Issue #3885).
 //!
 //! Each function here is one phase. `with_unified_config` calls them in a
-//! fixed order. Do not change that order: a phase can use state that an
-//! earlier phase made, and the order sets which error an open reports first.
+//! fixed order. Do not change the order. A phase uses state from earlier
+//! phases. The order also sets which error open returns first.
 
 use super::{
     refuse_pre_v13_constraint_declarations, refuse_pre_v13_wal_tail, seed_lsn_allocator_from_max,
@@ -45,23 +45,23 @@ use std::time::Instant;
 pub(super) struct ResumeCiphers {
     /// Enable DEKs from a pending enable ledger (Issue #3616 PR3).
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) enable: Option<crate::db::rotation::EnableResumeCiphers>,
+    enable: Option<crate::db::rotation::EnableResumeCiphers>,
     /// Decrypt DEKs from a pending disable ledger (Issue #3616 PR4).
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) disable: Option<crate::db::rotation::DisableResumeCiphers>,
+    disable: Option<crate::db::rotation::DisableResumeCiphers>,
 }
 
 /// Encryption keys for the at-rest layers.
 pub(super) struct AtRestKeys {
     /// The encryption manager, when encryption is on.
-    pub(super) manager: Option<Arc<EncryptionManager>>,
+    manager: Option<Arc<EncryptionManager>>,
     /// The encryption config kept for key rotation (Issue #488). Never the key.
-    pub(super) stored_config: Option<EncryptionConfig>,
+    stored_config: Option<EncryptionConfig>,
     /// The WAL cipher, when encryption is on.
-    pub(super) wal_cipher: Option<Arc<dyn Cipher>>,
+    wal_cipher: Option<Arc<dyn Cipher>>,
     /// The key version read from disk (Issue #488), when encryption and
     /// persistence are on.
-    pub(super) provisioned_key_version: Option<u32>,
+    provisioned_key_version: Option<u32>,
 }
 
 /// Index persistence parts. Both are `Some` only when persistence is on.
@@ -69,7 +69,7 @@ pub(super) struct PersistenceParts {
     /// Reads and writes the index snapshot.
     pub(super) manager: Option<Arc<IndexPersistenceManager>>,
     /// Tracks what the last snapshot holds.
-    pub(super) tracker: Option<Arc<PersistenceTracker>>,
+    tracker: Option<Arc<PersistenceTracker>>,
 }
 
 /// Registries that load a durable sidecar at open.
@@ -106,7 +106,7 @@ pub(super) fn data_root(config: &AletheiaDBConfig) -> PathBuf {
 /// - corrupt, or enabled with no key source: error (fail closed, never a
 ///   plaintext fallback).
 ///
-/// A divergence from the config gives a loud warning that names both sources.
+/// If the state and the config differ, open logs a warning that names both.
 pub(super) fn apply_encryption_authority(config: &mut AletheiaDBConfig) -> Result<()> {
     use crate::db::encryption_state as state;
     if !config.persistence.enabled {
@@ -153,11 +153,12 @@ pub(super) fn apply_encryption_authority(config: &mut AletheiaDBConfig) -> Resul
 
 /// Resolves the ciphers for an interrupted enable or disable (Issue #3616).
 ///
-/// Disable first (PR4): a pending disable ledger forces `encryption.enabled`
-/// off, so every at-rest layer is built plaintext (the end state). The decrypt
-/// ciphers serve only the resume read passes. Then enable (PR3): with the
-/// authority not yet flipped, the index manager and cold store are built under
-/// the enable DEKs, so they can read the bytes the resume passes wrap.
+/// Resolve disable first (PR4). A pending disable ledger turns encryption
+/// off, so open builds each layer as plaintext. An encrypted layer would
+/// encrypt the unwrapped bytes again. The decrypt ciphers serve only the
+/// resume read passes. Then resolve enable (PR3). Open builds the index
+/// manager and cold store with the enable DEKs, so they can read the wrapped
+/// bytes.
 pub(super) fn resolve_resume_ciphers(config: &mut AletheiaDBConfig) -> Result<ResumeCiphers> {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -675,8 +676,10 @@ impl AletheiaDB {
     /// Phase 2 of a resumed WAL key rotation (Issue #3617 PR2).
     ///
     /// A synchronous `persist_indexes()` captures the replayed writes before
-    /// the old-generation segments are retired. Must run before the background
-    /// persistence worker starts. A no-op when no rotation is pending.
+    /// the old-generation segments are retired. Call this before the
+    /// persistence worker starts. Then the synchronous persist, not an async
+    /// checkpoint, closes the crash window. A no-op when no rotation is
+    /// pending.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn finish_resumed_wal_rotation(
         &self,
@@ -799,7 +802,8 @@ impl AletheiaDB {
         self.resume_pending_disable_cold()
     }
 
-    /// Finishes the subject-keyring re-wrap of a full MEK rotation (Slice 5).
+    /// Finishes the subject-keyring re-wrap of a full MEK rotation (crypto-shred,
+    /// Issue #3359).
     ///
     /// This is the last layer to settle, so it runs after the index, WAL, and
     /// cold resume passes. Without the crypto-shred (`audit-export`) feature,
@@ -859,6 +863,7 @@ impl AletheiaDB {
     }
 
     /// Loads the state that needs the full restored history and interner.
+    /// Call this after WAL replay, index load, and cold-tier wiring.
     ///
     /// 1. Schema constraints (Issue #3378): strings re-intern to the ids that
     ///    live writes use. A bad sidecar never stops startup.
