@@ -56,6 +56,9 @@ pub(crate) struct LsnHoleLedger {
     sealed: Once,
     overflow_logged: AtomicBool,
     persist_error_logged: AtomicBool,
+    /// Test only: make each sidecar write fail.
+    #[cfg(test)]
+    fail_persist: AtomicBool,
 }
 
 impl LsnHoleLedger {
@@ -68,6 +71,8 @@ impl LsnHoleLedger {
             sealed: Once::new(),
             overflow_logged: AtomicBool::new(false),
             persist_error_logged: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_persist: AtomicBool::new(false),
         }
     }
 
@@ -112,10 +117,36 @@ impl LsnHoleLedger {
                 }
                 changed
             };
-            if changed {
-                self.persist();
+            // A stale file could give a later process holes that this
+            // process now fills. If the rewrite fails, delete the file.
+            if changed
+                && !self.persist()
+                && let Some(path) = &self.path
+                && let Err(e) = std::fs::remove_file(path)
+            {
+                super::log_wal_diagnostic(&format!(
+                    "could not rewrite or remove the LSN hole file {}: {e}. Remove it by \
+                     hand before the next start (Issue #3897).",
+                    path.display()
+                ));
             }
         });
+    }
+
+    /// Remove all holes, also from the sidecar. Promotion calls this: holes
+    /// from an earlier life of this WAL are in an LSN space that another node
+    /// now holds.
+    pub(crate) fn clear(&self) {
+        let had_holes = {
+            let mut state = self.lock();
+            let had = !state.holes.is_empty() || !state.restored.is_empty();
+            state.holes.clear();
+            state.restored.clear();
+            had
+        };
+        if had_holes {
+            self.persist();
+        }
     }
 
     /// Record `[start, end)` as a hole and persist it. An empty range does
@@ -192,12 +223,17 @@ impl LsnHoleLedger {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Write the trusted holes to the sidecar. A failure is logged once. The
-    /// in-memory ledger stays correct; only a restart loses the holes.
-    fn persist(&self) {
+    /// Write the trusted holes to the sidecar. Return `false` on failure,
+    /// which is logged once. The in-memory ledger stays correct; only a
+    /// restart loses the holes.
+    fn persist(&self) -> bool {
         let Some(path) = &self.path else {
-            return;
+            return true;
         };
+        #[cfg(test)]
+        if self.fail_persist.load(Ordering::Relaxed) {
+            return false;
+        }
         let _write = self.persist.lock().unwrap_or_else(|e| e.into_inner());
         // Take the snapshot under the write lock, so the last write has the
         // latest state.
@@ -208,15 +244,17 @@ impl LsnHoleLedger {
             .map(|(&s, &e)| json!([s, e]))
             .collect();
         let doc = json!({ "version": FILE_VERSION, "holes": holes }).to_string();
-        if let Err(e) = crate::storage::index_persistence::atomic_write(path, doc.as_bytes())
-            && !self.persist_error_logged.swap(true, Ordering::Relaxed)
-        {
+        let Err(e) = crate::storage::index_persistence::atomic_write(path, doc.as_bytes()) else {
+            return true;
+        };
+        if !self.persist_error_logged.swap(true, Ordering::Relaxed) {
             super::log_wal_diagnostic(&format!(
                 "could not write the LSN hole file {}: {e}. After a restart, a replica can \
                  wait at a hole recorded now. Later failures are not logged (Issue #3897).",
                 path.display()
             ));
         }
+        false
     }
 }
 
@@ -463,6 +501,42 @@ mod tests {
         ledger.seal(|| 100);
         ledger.seal(|| 5);
         assert!(ledger.is_settled(10, 20));
+    }
+
+    /// If the seal cannot rewrite the sidecar, it deletes it: the next process
+    /// must not trust holes that this process can fill.
+    #[test]
+    fn seal_deletes_a_sidecar_it_cannot_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let ledger = LsnHoleLedger::open(dir.path());
+            ledger.seal(|| 1);
+            ledger.record(50, 60);
+        }
+        let ledger = LsnHoleLedger::open(dir.path());
+        ledger.fail_persist.store(true, Ordering::Relaxed);
+        ledger.seal(|| 55);
+        assert!(ledger.is_settled(50, 55), "memory stays correct");
+        assert!(
+            !dir.path().join(HOLES_FILE).exists(),
+            "the stale file is gone"
+        );
+    }
+
+    /// `clear` removes all holes, also from the sidecar.
+    #[test]
+    fn clear_removes_holes_from_memory_and_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let ledger = LsnHoleLedger::open(dir.path());
+            ledger.seal(|| 1);
+            ledger.record(10, 12);
+            ledger.clear();
+            assert!(!ledger.is_settled(10, 12));
+        }
+        let ledger = LsnHoleLedger::open(dir.path());
+        ledger.seal(|| 100);
+        assert!(!ledger.is_settled(10, 12));
     }
 
     /// A bad sidecar gives an empty ledger, never a wrong hole.

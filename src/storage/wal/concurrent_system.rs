@@ -1623,6 +1623,11 @@ impl ConcurrentWalSystem {
         self.wal.forget_lsn_holes_below(lsn);
     }
 
+    /// Remove all recorded LSN holes, also from disk (Issue #3897).
+    pub(crate) fn clear_lsn_holes(&self) {
+        self.wal.clear_lsn_holes();
+    }
+
     /// Seal the LSN hole ledger at the current allocator seed (Issue #3897).
     /// See [`ConcurrentWal::seal_lsn_holes`].
     pub(crate) fn seal_lsn_holes(&self) {

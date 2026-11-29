@@ -32,10 +32,12 @@ a limit.
    WAL directory (atomic write). At startup it reads them back. Before the
    first allocation, the seal removes each restored LSN at or above the
    allocator seed, also from the file: this process can allocate those LSNs
-   again. Until the seal, restored holes are not used.
+   again. Until the seal, restored holes are not used. If the seal cannot
+   rewrite the file, it deletes it.
 3. **No other gap is settled.** An LSN below the seed is not settled because
    of the seed alone. After a promotion or a truncation, it can be history
-   that this WAL does not hold.
+   that this WAL does not hold. Promotion also clears the ledger: holes from
+   an earlier life of the WAL are in the LSN space of the replicated history.
 4. **The feed skips only settled gaps,** and only when an entry follows the
    gap. A gap that is not settled stops the batch, as before.
 5. **Explicit skips.** `FetchOutcome::Entries` has a new field,
@@ -74,8 +76,10 @@ a limit.
 - Each append does one more atomic load (the seal check) and a counter
   update. On success there is no lock. The ledger mutex is taken on a failed
   append, when the feed meets a gap, and once per fetch to prune.
-- A failed append writes the sidecar (one fsync). This occurs only on the
-  failure path.
+- A failed append writes the sidecar (a file and a directory fsync). This
+  occurs only on the failure path, maybe while the commit path holds its
+  locks. A timed-out append has already waited for its bound, so the extra
+  fsync is small.
 - `FetchOutcome::Entries` has a new field. Code that builds or destructures
   it without `..` must change.
 - Residual: a crash between a failed append and its sidecar write loses that

@@ -308,6 +308,33 @@ fn promoted_replica_never_skips_history_it_does_not_hold() {
     }
 }
 
+/// Holes from an earlier life of a WAL are in the LSN space of the history
+/// that the node replicates later. Promotion clears them.
+#[test]
+fn promotion_clears_holes_from_an_earlier_life() {
+    let pdir = tempfile::tempdir().unwrap();
+    let rdir = tempfile::tempdir().unwrap();
+    let hole = {
+        let old_primary =
+            AletheiaDB::with_unified_config(tiny_primary_config(rdir.path())).unwrap();
+        commit_past_a_hole(&old_primary, "old")
+    };
+    let primary =
+        Arc::new(AletheiaDB::with_unified_config(tiny_primary_config(pdir.path())).unwrap());
+    create(&primary, "new").unwrap();
+
+    let replica = AletheiaDB::with_unified_config(tiny_primary_config(rdir.path())).unwrap();
+    assert!(replica.wal.lsn_gap_is_settled(LSN(hole), LSN(hole + 1)));
+    replica
+        .start_replication(
+            Box::new(InProcessSource::new(Arc::clone(&primary))),
+            fast_opts(),
+        )
+        .unwrap();
+    replica.promote_to_primary().expect("promote");
+    assert!(!replica.wal.lsn_gap_is_settled(LSN(hole), LSN(hole + 1)));
+}
+
 fn durable_config(dir: &Path) -> AletheiaDBConfig {
     AletheiaDBConfig::builder()
         .wal(

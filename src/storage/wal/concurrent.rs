@@ -1075,6 +1075,12 @@ impl ConcurrentWal {
         self.lsn_holes.is_settled(start.0, end.0)
     }
 
+    /// Remove all recorded holes, also from disk (Issue #3897). See
+    /// [`LsnHoleLedger::clear`].
+    pub(crate) fn clear_lsn_holes(&self) {
+        self.lsn_holes.clear();
+    }
+
     /// Remove recorded holes that end at or below `lsn` (Issue #3897).
     pub(crate) fn forget_lsn_holes_below(&self, lsn: LSN) {
         self.lsn_holes.forget_below(lsn.0);
