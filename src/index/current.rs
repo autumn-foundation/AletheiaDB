@@ -3191,38 +3191,41 @@ mod node_header_index_tests {
 
     #[test]
     fn test_label_index_relabel_never_hides_node_under_concurrency() {
+        use std::collections::HashSet;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
 
+        const N: u64 = 2_000;
         let idx = Arc::new(CurrentIndexes::new());
-        idx.insert_node(create_test_node(1, "LblRaceA"));
+        for i in 1..=N {
+            idx.insert_node(create_test_node(i, "LblRaceA"));
+        }
         let a = GLOBAL_INTERNER.intern("LblRaceA").unwrap();
         let b = GLOBAL_INTERNER.intern("LblRaceB").unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
         let writer = {
-            let (idx, stop) = (Arc::clone(&idx), Arc::clone(&stop));
+            let (idx, done) = (Arc::clone(&idx), Arc::clone(&done));
             std::thread::spawn(move || {
-                let mut i = 0u32;
-                while !stop.load(Ordering::Relaxed) {
-                    let l = if i.is_multiple_of(2) {
-                        "LblRaceB"
-                    } else {
-                        "LblRaceA"
-                    };
-                    idx.insert_node(create_test_node(1, l));
-                    i += 1;
+                for i in 1..=N {
+                    idx.insert_node(create_test_node(i, "LblRaceB"));
                 }
+                done.store(true, Ordering::Release);
             })
         };
-        for _ in 0..20_000 {
-            // Read the new set first: the writer adds there before it removes.
-            let n = idx.filter_nodes_by_label(b).count() + idx.filter_nodes_by_label(a).count();
-            assert!(n >= 1, "node missing from both label sets");
+        // The writer only moves nodes A to B, and adds to B before it removes
+        // from A. Read A first, then B. A node that left A is already in B.
+        loop {
+            let finished = done.load(Ordering::Acquire);
+            let mut seen: HashSet<NodeId> = idx.filter_nodes_by_label(a).collect();
+            seen.extend(idx.filter_nodes_by_label(b));
+            assert_eq!(seen.len() as u64, N, "a node is missing from both sets");
+            if finished {
+                break;
+            }
         }
-        stop.store(true, Ordering::Relaxed);
         writer.join().unwrap();
-        let total = idx.filter_nodes_by_label(a).count() + idx.filter_nodes_by_label(b).count();
-        assert_eq!(total, 1, "exactly one set holds the node when idle");
+        assert_eq!(idx.filter_nodes_by_label(a).count(), 0);
+        assert_eq!(idx.filter_nodes_by_label(b).count() as u64, N);
     }
 
     #[test]
