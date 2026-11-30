@@ -332,14 +332,14 @@ pub async fn changes_stream(
 /// Time kept free before the request deadline, so the reply can be sent.
 const DEADLINE_MARGIN_MS: u64 = 250;
 
-/// Default wait of `await_changes`, in milliseconds.
+/// Default wait of `await_changes` (ms). Keep equal to the MCP tool default.
 const DEFAULT_AWAIT_MS: u64 = 25_000;
 
 /// Cap the wait to the time left on the request deadline (Issue #3916).
 ///
-/// autumn cannot exempt one MCP tool from the `/mcp` deadline. Without a
-/// cap, a wait longer than the deadline gets a 503. `None` (no deadline)
-/// leaves the request unchanged.
+/// autumn cannot exempt one MCP tool from the `/mcp` deadline. A wait
+/// longer than the deadline gets a 503. If `remaining` is `None`, there is
+/// no deadline, and the function returns `requested` unchanged.
 fn cap_timeout_ms(requested: Option<u64>, remaining: Option<Duration>) -> Option<u64> {
     let Some(remaining) = remaining else {
         return requested;
