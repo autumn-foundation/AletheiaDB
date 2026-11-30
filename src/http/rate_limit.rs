@@ -138,9 +138,7 @@ impl NativeRateLimitLayer {
             limiter: RateLimitLayer::from_config(&limiter_config(requests_per_second, burst)),
         }
     }
-}
 
-impl NativeRateLimitLayer {
     /// Take one token from the bucket of a request, without running a handler.
     ///
     /// For code that runs before the app stack, such as the `/mcp` gate
@@ -442,5 +440,35 @@ mod tests {
         let p = parts("10.9.0.4:1");
         assert!(layer.check(&p, Some("carol")).await.is_none());
         assert!(clone.check(&p, Some("carol")).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn check_ignores_a_forged_principal_when_none_is_given() {
+        let layer = NativeRateLimitLayer::new(Arc::new(AuthStore::new()), 1, 1);
+        let mut p = parts("10.9.0.5:1");
+        p.extensions.insert(RateLimitPrincipal("alice".to_owned()));
+        // Keyed on the address, not on the forged principal.
+        assert!(layer.check(&p, None).await.is_none());
+        let clean = parts("10.9.0.6:1");
+        assert!(
+            layer.check(&clean, Some("alice")).await.is_none(),
+            "alice's own bucket is untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn check_ignores_credential_headers_without_a_principal() {
+        let layer = NativeRateLimitLayer::new(Arc::new(AuthStore::new()), 1, 1);
+        let mut req = axum::http::Request::builder()
+            .uri("/mcp")
+            .header("authorization", "Bearer anything")
+            .body(())
+            .expect("request");
+        let addr: std::net::SocketAddr = "10.9.0.7:1".parse().expect("peer");
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(addr));
+        let p = req.into_parts().0;
+        assert!(layer.check(&p, None).await.is_none());
+        assert!(layer.check(&p, None).await.is_some(), "the address bucket");
     }
 }

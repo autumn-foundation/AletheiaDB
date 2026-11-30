@@ -290,8 +290,8 @@ ALETHEIADB_RATE_LIMIT_RPS=20 ALETHEIADB_RATE_LIMIT_BURST=40 aletheia daemon star
 - **Coverage**: every HTTP route and every MCP request. A `tools/call` is
   charged once, to the principal. Other MCP methods (`initialize`,
   `tools/list`, `ping`) and requests the `/mcp` gate refuses (`403`, `400`,
-  `413`) are charged to the principal too, from the same bucket. A failed
-  `/mcp` login is charged to the peer address, so guessing keys is throttled.
+  `413`) use the same principal bucket. A failed `/mcp` login uses the
+  peer-address bucket.
 - **State**: an in-memory LRU of 10,000 buckets per process. Under heavy
   churn of distinct keyless addresses, the oldest buckets are evicted (and
   start full again). Enforce a global cap at the reverse proxy if you need one.

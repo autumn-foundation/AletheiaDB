@@ -104,8 +104,10 @@ flowchart TB
   `/mcp` it keys by IP and answers problem+json, and our only `/mcp` hook is
   inside it. It also shares a bucket with the envelope in ways a user-built
   limiter cannot join.
-- **A second limiter inside the `/mcp` gate.** Done in #3919 with a shared
-  clone instead (ADR-0070). A user-built
+- **A second limiter inside the `/mcp` gate.** Rejected. ADR-0070 uses a
+  shared clone instead. A user-built limiter ignores `RateLimitEnvelopeCounted`.
+  It would charge each `tools/call` twice, unless the gate sets
+  `RateLimitExempt`. A user-built
   limiter does not honor `RateLimitEnvelopeCounted`, so each `tools/call`
   would be charged twice unless the gate marks it `RateLimitExempt`. That
   needs its own review of the security-critical gate.

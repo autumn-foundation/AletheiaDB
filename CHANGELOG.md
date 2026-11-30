@@ -88,9 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `aletheia_server::daemon::DaemonConfig::with_rate_limit`.
 - Rate limiting at the `/mcp` gate (Issue #3919, ADR-0070). The gate charges
   the shared limiter for `initialize`, `tools/list`, `ping`, and other
-  non-tool methods, and for requests it refuses (`403`, `400`, `413`). It
-  charges a failed login to the peer address. A passing `tools/call` is not
-  charged at the gate, because the replay charges it. New API:
+  non-tool methods. It also charges refused requests (`403`, `400`, `413`).
+  It charges a failed login to the peer address. It does not charge a passing
+  `tools/call`, because the replay charges it. New API:
   `NativeRateLimitLayer::check`, `McpSecurityLayer::with_rate_limit`.
 - `aletheiadb::http::{FrameworkErrorLayer, EnvelopeExceptionFilter,
   classify_status}`: the shared framework-error rendering and its status

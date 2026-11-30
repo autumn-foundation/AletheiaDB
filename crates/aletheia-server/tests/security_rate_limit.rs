@@ -202,7 +202,7 @@ async fn made_up_tokens_share_the_ip_bucket() {
 /// MCP `tools/call` is replayed through the app stack with the caller's
 /// `Authorization` header, so it is charged once, to the principal, and shares
 /// that principal's bucket with its HTTP calls. A throttled call is an MCP tool
-/// error carrying the envelope; `tools/list` (no tool runs) is not limited.
+/// error carrying the envelope. `tools/list` is limited too (Issue #3919).
 #[tokio::test]
 async fn mcp_tool_calls_share_the_principals_bucket() {
     let r = limited();
@@ -352,6 +352,10 @@ async fn mcp_tool_call_is_not_charged_at_the_gate() {
     }
     let over = send(&r, "POST", "/mcp", peer, Some(KEY_A), Some(call)).await;
     assert_eq!(over.body["result"]["isError"], true, "{}", over.body);
+    let text = over.body["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(text.contains("RESOURCE_EXHAUSTED"), "{text}");
 }
 
 /// Refused `/mcp` requests cost the caller a token: a bad key is charged to
@@ -408,10 +412,28 @@ async fn mcp_refused_tool_calls_are_charged() {
     }
     let throttled = send(&r, "POST", "/mcp", peer, Some(KEY_METRICS), Some(denied)).await;
     assert_envelope_429(&throttled);
-    // An unroutable frame is charged the same way.
+}
+
+/// An unroutable frame is charged on its own: a fresh bucket admits the burst
+/// of `400`s, then throttles.
+#[tokio::test]
+async fn mcp_unroutable_frames_are_charged() {
+    let r = limited();
     let odd = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {} });
-    let reply = send(&r, "POST", "/mcp", peer, Some(KEY_METRICS), Some(odd)).await;
-    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    for _ in 0..BURST {
+        let reply = send(
+            &r,
+            "POST",
+            "/mcp",
+            "10.0.11.1:1",
+            Some(KEY_A),
+            Some(odd.clone()),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    }
+    let reply = send(&r, "POST", "/mcp", "10.0.11.1:1", Some(KEY_A), Some(odd)).await;
+    assert_envelope_429(&reply);
 }
 
 #[tokio::test]
