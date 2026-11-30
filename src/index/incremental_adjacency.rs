@@ -26,6 +26,7 @@ use smallvec::SmallVec;
 
 use crate::core::hasher::IdHashBuilder;
 use crate::core::id::{EdgeId, NodeId};
+use crate::core::interning::InternedString;
 use crate::index::adjacency::{AdjacencyEntry, AdjacencyIndex};
 
 /// Incremental CSR adjacency index with O(1) writes and fast reads.
@@ -1156,6 +1157,40 @@ impl<'a> MergedAdjacencyGuard<'a> {
         AdjacencyIter::Filtered(live_frozen.chain(live_delta))
     }
 
+    /// Append the edge ID of each live entry to `out`, in [`Self::iter`]
+    /// order. Return the number appended (Issue #3808).
+    ///
+    /// Reserves [`Self::capacity_hint`] first: one allocation at most, and
+    /// none when `out` has that spare capacity. The hint is an upper bound:
+    /// it counts tombstoned entries and publish-window duplicates.
+    #[inline]
+    pub(crate) fn append_edge_ids(&self, out: &mut Vec<EdgeId>) -> usize {
+        let start = out.len();
+        out.reserve(self.capacity_hint());
+        out.extend(self.iter().map(|entry| entry.edge_id));
+        out.len() - start
+    }
+
+    /// Append the edge ID of each live entry with `label` to `out`. Return
+    /// the number appended (Issue #3808).
+    ///
+    /// Reserves [`Self::capacity_hint`] first, as [`Self::append_edge_ids`].
+    #[inline]
+    pub(crate) fn append_edge_ids_with_label(
+        &self,
+        label: InternedString,
+        out: &mut Vec<EdgeId>,
+    ) -> usize {
+        let start = out.len();
+        out.reserve(self.capacity_hint());
+        out.extend(
+            self.iter()
+                .filter(|entry| entry.label == label)
+                .map(|entry| entry.edge_id),
+        );
+        out.len() - start
+    }
+
     /// Get the number of adjacency entries (frozen + delta, excluding tombstones).
     ///
     /// This counts all entries by iterating, which is O(n) where n is the degree.
@@ -1726,6 +1761,44 @@ mod tests {
         // again (which is why the flag must be set before the CSR is published).
         index.publish_window.store(false, Ordering::Release);
         assert_eq!(index.get_adjacency(node).iter().count(), 2);
+    }
+
+    /// `append_edge_ids` uses the de-duplicating reader. Inside a publish
+    /// window it appends an entry in both layers once (Issue #3808).
+    #[test]
+    fn append_edge_ids_de_duplicates_inside_a_publish_window() {
+        use crate::core::interning::InternedString;
+
+        let index = IncrementalAdjacencyIndex::new();
+        let node = NodeId::new(1).unwrap();
+        let knows = InternedString::from_raw(1);
+        let likes = InternedString::from_raw(2);
+        let entry = AdjacencyEntry::new(NodeId::new(2).unwrap(), EdgeId::new(1).unwrap(), knows);
+        let other = AdjacencyEntry::new(NodeId::new(3).unwrap(), EdgeId::new(2).unwrap(), likes);
+
+        index.insert(node, entry);
+        index.compact();
+        index.insert(node, entry);
+        index.insert(node, other);
+        index.publish_window.store(true, Ordering::Release);
+
+        let guard = index.get_adjacency(node);
+        let mut out = vec![EdgeId::new(99).unwrap()];
+        assert_eq!(guard.append_edge_ids(&mut out), 2);
+        assert_eq!(
+            out,
+            vec![
+                EdgeId::new(99).unwrap(),
+                EdgeId::new(1).unwrap(),
+                EdgeId::new(2).unwrap()
+            ]
+        );
+
+        out.clear();
+        assert_eq!(guard.append_edge_ids_with_label(knows, &mut out), 1);
+        assert_eq!(out, vec![EdgeId::new(1).unwrap()]);
+        drop(guard);
+        index.publish_window.store(false, Ordering::Release);
     }
 
     /// The publish-window flag must not survive a panic: a stuck flag would

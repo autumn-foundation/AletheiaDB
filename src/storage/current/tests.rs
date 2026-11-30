@@ -2271,6 +2271,57 @@ fn test_find_similar_in_range_uses_alphabetical_default() {
     );
 }
 
+/// On a replica, `_into` runs in the apply gate. A racing publish makes the
+/// gate retry. Each retry must start from the caller's prefix (Issue #3808).
+#[test]
+fn into_reads_under_an_armed_gate_keep_one_copy_while_a_publish_races() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let storage = Arc::new(CurrentStorage::with_adjacency_maintenance(
+        crate::index::adjacency_maintenance::AdjacencyMaintenanceConfig::disabled(),
+    ));
+    let props = || PropertyMapBuilder::new().build();
+    let hub = storage.create_node("Person", props()).unwrap();
+    for _ in 0..8 {
+        let leaf = storage.create_node("Person", props()).unwrap();
+        storage.create_edge(hub, leaf, "KNOWS", props()).unwrap();
+    }
+    let mut expected = storage.get_outgoing_edges(hub);
+    expected.sort_unstable();
+    storage.arm_apply_gate();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let publisher = {
+        let (storage, stop) = (Arc::clone(&storage), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let _publish = storage.apply_gate.begin_publish();
+                std::thread::yield_now();
+            }
+        })
+    };
+
+    let prefix = EdgeId::new(1_000_000).unwrap();
+    for _ in 0..2_000 {
+        let mut buf = vec![prefix];
+        let added = storage.get_outgoing_edges_into(hub, &mut buf);
+        assert_eq!(added, 8);
+        assert_eq!(buf[0], prefix, "the prefix must stay");
+        let mut tail = buf[1..].to_vec();
+        tail.sort_unstable();
+        assert_eq!(tail, expected, "a retry left a duplicate or lost an edge");
+
+        let mut buf = vec![prefix];
+        storage.get_outgoing_edges_with_label_into(hub, "KNOWS", &mut buf);
+        assert_eq!(buf.len(), 9);
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    publisher.join().unwrap();
+    storage.disarm_apply_gate();
+}
+
 /// Issue #3890: the lenient fill skips only a vector that the index refused.
 #[test]
 fn is_rejected_vector_matches_only_vector_errors() {

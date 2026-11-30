@@ -45,6 +45,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Buffer-reuse adjacency reads (Issue #3808, ADR-0068):
+  `get_outgoing_edges_into`, `get_incoming_edges_into`,
+  `get_outgoing_edges_with_label_into` and `get_incoming_edges_with_label_into`
+  on `AletheiaDB` and `CurrentStorage`. Each appends to a caller buffer and
+  returns the count appended. With a warm buffer the call does not allocate.
+  The `Vec` reads allocate one `Vec` on each call, also on the frozen path.
+  On `examples/bolt_workload.rs` (`BOLT_REUSE_BUFFER=1`), adjacency
+  allocations go from 292,000 to 3 (whole run -16.1%), and `main` uses 2.4%
+  fewer instructions. Unlike `_iter`, the call keeps no shard guard. On a
+  replica, it runs in the apply gate. The new `ApplyGate::read_append`
+  truncates the buffer before each retry, so a retried read does not add edges
+  two times. `count_connected_edges` and the delete write-skew check now use
+  one buffer for both directions.
 - `aletheiadb::http::harden_autumn_config` and `MIN_SHUTDOWN_TIMEOUT_SECS`:
   one list of autumn-web framework settings pinned for both HTTP servers.
   `aletheiadb::mcp::SERVER_INSTRUCTIONS`: the daemon's `/mcp` endpoint now
@@ -116,6 +129,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Temporal vector snapshot creation no longer fails under contention. It
+  built optimistically and returned "Exceeded maximum snapshot creation
+  retries" after 3 lost races, so `on_transaction_at` could fail
+  (`test_concurrent_snapshot_creation` was intermittent on CI). When the
+  retries are spent, it now builds one full snapshot under the state lock.
 - A replica no longer stops for good at an LSN hole that a failed WAL append
   leaves (Issue #3897). The WAL records the LSNs that a failed append did not
   write, in `{wal_dir}/lsn_holes.json`. The feed skips only these holes and
