@@ -198,6 +198,8 @@ AletheiaDB provides four persistence layers for different needs:
 
 **4. Backup / Restore (`*.albk`)**
 - Portable single-file artifact capturing complete bi-temporal state (hot + cold tiers)
+- Records the vector and temporal vector index configs. A restore enables
+  each index again (Issue #3890)
 - Atomic write (temp → rename); consistent point-in-time snapshot at WAL LSN
 - `AletheiaDB::backup(path)` / `::restore(path)` / `::restore_to_data_dir(path, dir)`
 - CLI: `aletheia backup <path>` / `aletheia restore <path>`
@@ -243,6 +245,8 @@ let similar = db.find_similar(node_id, 10)?;
   `max_snapshots` (default 10,000, retention `KeepAll`) sets how far back an
   as-of search goes. About one snapshot in 10 is a full index copy, so lower
   it for large indexes that need short history (Issue #3888, ADR-0063).
+  The `.albk` backup records the configs, so a restore enables the indexes
+  again (Issue #3890).
 - Semantic drift tracking (detect knowledge changes)
 - Full bi-temporal versioning
 
@@ -365,6 +369,11 @@ let config = AletheiaDBConfig::builder()
     .adjacency(AdjacencyMaintenanceConfig::disabled())
     .build();
 ```
+
+During WAL replay, `open()` holds the worker (Issue #3850). After replay,
+`open()` compacts once on the calling thread and releases the hold. The worker
+does not compact a half-replayed index. The work of `open()` does not change
+with timing.
 
 `ALETHEIADB_ADJACENCY_MAINTENANCE=off` disables it for a whole process -- the
 opt-out for `AletheiaDB::new()`/`open()`, which take no config, and the switch a
@@ -521,6 +530,11 @@ Recovery loop: `retriable: true` -> retry with backoff; `INVALID_ARGUMENT` /
 `message` + `details` and re-issue; otherwise escalate. Codes may be added
 over time but never change meaning; treat unknown codes as non-retriable. See
 [docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md#structured-error-codes-and-the-retriable-contract).
+For a database error, the code table is `Error::classify` in
+`src/core/error_code.rs` (Issue #3899). MCP, the HTTP query path
+(`execute_query`, `bulk_execute_query`, `find_node`), and the Python SDK
+(`e.code`, `e.retriable`) use it. The HTTP `from_db_error` arms add `details`;
+their codes must agree with the table. Do not make a new copy of the table.
 **The HTTP surface now shares this exact nested envelope (breaking change):**
 `AletheiaHttpError` emits `{"error":{"code","message","retriable","details"?}}`
 (with `trace_id`, when present, a **top-level** sibling of `error`) — the legacy
@@ -1127,8 +1141,7 @@ gains `declared_constraints` per label/type (declared vs merely observed keys).
 **Durability:** a bitcode+CRC sidecar `{data_dir}/schema_constraints.dat` (atomic
 temp→fsync→rename, tolerant/quarantining load) — ephemeral `new()` is in-memory
 only — and folded into the `.albk` backup payload (round-trips through
-restore). **Residue:** #3218 uniqueness constraints are WAL-persisted but NOT in
-`.albk`; these schema constraints ARE.
+restore). #3218 uniqueness constraints are in `.albk` too (format 6).
 
 **v1 scope:** Rust API + a minimal MCP error-classification hunk only. MCP/CLI
 declaration tools and AQL/Cypher DDL (#560) are follow-ups.
@@ -1173,7 +1186,15 @@ to block). The HTTP surface adds `POST /changes/await` (the tool projection) and
 a **route-only** `GET /changes/stream` Server-Sent Events stream (read-class,
 NOT an MCP tool — like `GET /metrics`): one `data:` frame per committed change,
 a terminal `event: lagged` frame carrying the resume token on overflow. Filter
-via `?node_labels=…&edge_types=…&change_types=…` (comma-separated).
+via `?node_labels=…&edge_types=…&change_types=…` (comma-separated). On daemon
+shutdown (autumn's `ShutdownToken`) both end at once, so they never hold the
+graceful drain open: the stream sends a terminal `event: shutdown` frame
+(`{"reason":"server_shutting_down"}`), and `/changes/await` (and the MCP
+projection) returns a retriable `UNAVAILABLE` with
+`details.reason: "server_shutting_down"`. Resume from the last cursor via
+`list_changes`. `/changes/await` carries `timeout = "off"`, so autumn's `prod`
+request deadline (30s) does not cut the HTTP long-poll short (the `/mcp`
+projection still inherits it; Issue #3916).
 ### Named Snapshots — Reproducible Reads (Issue #3370)
 
 Pins a human-readable name to a bi-temporal coordinate
@@ -1285,7 +1306,7 @@ A failed WAL append leaves LSNs that no write fills. The WAL records these
 holes in `{wal_dir}/lsn_holes.json` (`src/storage/wal/lsn_holes.rs`). The
 feed skips only recorded holes and declares them in
 `FetchOutcome::Entries::skipped` (TCP protocol v2). The replica checks each
-skip (Issue #3897, ADR-0066). RPO
+skip (Issue #3897, ADR-0067). RPO
 under primary loss equals replication lag at failure, surfaced via
 `replication_progress()`/`database_stats`. Manual failover only — no
 automatic election or fencing (split-brain risk if an old primary is not

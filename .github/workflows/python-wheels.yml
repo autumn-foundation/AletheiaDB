@@ -128,8 +128,12 @@ jobs:
         with:
           name: wheels-linux-x86_64
           path: python/dist
+      # Install the wheel that this run built, not the PyPI release. PyPI can
+      # have the same version and tags, and pip can then select it.
       - name: Install wheel
-        run: pip install --find-links dist aletheiadatabase pytest
+        run: |
+          pip install --no-index --find-links dist aletheiadatabase
+          pip install pytest
       - name: Run tests
         working-directory: python
         run: pytest tests/ -v

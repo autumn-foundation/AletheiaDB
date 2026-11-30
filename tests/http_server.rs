@@ -1,8 +1,8 @@
 //! Integration tests for the HTTP server (Issue #465).
 //!
 //! Exercises the HTTP surface against a fully-wired `axum::Router` built via
-//! `aletheiadb::http::build_test_router` and fired at through
-//! `autumn_web::test::TestApp::from_router`.
+//! `aletheiadb::http::build_test_client` (an autumn `TestClient` over the
+//! router `build_test_router` returns).
 //!
 //! Run with: `cargo test --test http_server --features http-server`
 
@@ -12,8 +12,7 @@ use std::sync::Arc;
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::auth::AuthMode;
-use aletheiadb::http::{AppState, ServerConfig, build_test_router};
-use autumn_web::test::TestApp;
+use aletheiadb::http::{AppState, ServerConfig, build_test_client};
 use axum::http::StatusCode;
 use serde_json::Value;
 
@@ -25,8 +24,7 @@ fn test_client() -> autumn_web::test::TestClient {
     let config = ServerConfig::builder()
         .auth_mode(AuthMode::Anonymous)
         .build();
-    let router = build_test_router(state, &config).expect("router builds");
-    TestApp::from_router(router)
+    build_test_client(state, &config).expect("router builds")
 }
 
 /// Health endpoint returns 200 + `{"status":"healthy"}`.
@@ -68,8 +66,7 @@ async fn cors_headers_present() {
         .auth_mode(AuthMode::Anonymous)
         .cors(aletheiadb::http::CorsConfig::permissive())
         .build();
-    let router = build_test_router(state, &config).unwrap();
-    let client = TestApp::from_router(router);
+    let client = build_test_client(state, &config).unwrap();
 
     let resp = client
         .get("/status")

@@ -30,6 +30,7 @@ pub mod changefeed_subscription;
 pub mod commit_clock;
 pub mod constraint;
 pub mod error;
+pub mod error_code;
 pub mod graph;
 pub mod hasher;
 pub mod hex;

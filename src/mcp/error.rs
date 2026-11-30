@@ -25,13 +25,12 @@
 //! - `details` carries optional structured metadata (e.g. the DETACH-delete
 //!   refusal's `connected_edges`, a unique violation's `existing_node_id`).
 //!
-//! The classification from AletheiaDB's internal [`Error`] taxonomy to MCP
-//! codes happens only at this boundary — the library's `thiserror` enums are
-//! unchanged.
+//! For a database error, the code table is [`Error::classify`] in
+//! `src/core/error_code.rs`. The HTTP query path and the Python SDK use the
+//! same table (Issue #3899).
 
-use crate::core::error::{
-    ConstraintError, Error, QueryError, StorageError, TemporalError, TransactionError, VectorError,
-};
+use crate::core::error::{Error, StorageError, TransactionError};
+use crate::core::error_code::ErrorCode;
 
 /// Stable, machine-readable error codes for the MCP surface.
 ///
@@ -250,87 +249,25 @@ impl McpError {
 
 /// Map an internal error to `(code, retriable)`.
 ///
-/// `retriable` is `true` **only** for transient classes: concurrency
-/// conflicts that a fresh attempt can win (serialization failures, write
-/// conflicts, aborted transactions) and self-healing conditions (timeouts,
-/// clock skew). Caller-fault classes (not-found, invalid-argument,
-/// constraint, failed-precondition) and persistent internal failures
-/// (corruption, poisoned locks, I/O) are never retriable.
+/// The table is in [`Error::classify`]. The HTTP query path and the Python SDK
+/// use it too (Issue #3899).
 fn classify_db_error(e: &Error) -> (McpErrorCode, bool) {
-    match e {
-        Error::Storage(se) => classify_storage_error(se),
-        Error::Temporal(te) => classify_temporal_error(te),
-        Error::Query(qe) => classify_query_error(qe),
-        Error::Transaction(te) => classify_transaction_error(te),
-        Error::Vector(ve) => classify_vector_error(ve),
-        Error::Constraint(ce) => classify_constraint_error(ce),
-        // A provenance bundle failing validation is a caller fault.
-        Error::Provenance(_) => (McpErrorCode::InvalidArgument, false),
-        Error::Lineage(le) => classify_lineage_error(le),
-        Error::Namespace(ne) => classify_namespace_error(ne),
-        Error::Tenant(te) => classify_tenant_error(te),
-        // A PITR (#3374) target outside the achievable window, or a window that
-        // crosses a post-backup vocabulary change, is a caller-fault precondition
-        // failure; each error's Display explains the remediation. All other
-        // backup errors remain Internal.
-        Error::Backup(
-            crate::storage::backup::BackupError::TargetOutsideWindow { .. }
-            | crate::storage::backup::BackupError::WindowCrossesVocabularyChange { .. },
-        ) => (McpErrorCode::FailedPrecondition, false),
-        Error::Io(_) | Error::Backup(_) => (McpErrorCode::Internal, false),
-        // The feature exists but this build/deployment doesn't provide it.
-        Error::NotImplemented { .. } => (McpErrorCode::FailedPrecondition, false),
-        // An opt-in feature is disabled (e.g. the provenance hash chain).
-        Error::FailedPrecondition(_) => (McpErrorCode::FailedPrecondition, false),
-        Error::Other(_) => (McpErrorCode::Internal, false),
-    }
+    let (code, retriable) = e.classify();
+    (code.into(), retriable)
 }
 
-/// Map a derivation-lineage error (Issue #3371). All lineage errors are
-/// caller faults and never retriable: a dangling source reference is
-/// `NOT_FOUND`, a self/cyclic declaration is `INVALID_ARGUMENT`, and
-/// re-declaring lineage for an already-recorded version is a
-/// `FAILED_PRECONDITION`.
-fn classify_lineage_error(e: &crate::core::lineage::LineageError) -> (McpErrorCode, bool) {
-    use crate::core::lineage::LineageError;
-    match e {
-        LineageError::SourceNotFound { .. } => (McpErrorCode::NotFound, false),
-        LineageError::SelfDerivation(_) | LineageError::CycleDetected { .. } => {
-            (McpErrorCode::InvalidArgument, false)
+impl From<ErrorCode> for McpErrorCode {
+    fn from(code: ErrorCode) -> Self {
+        match code {
+            ErrorCode::NotFound => Self::NotFound,
+            ErrorCode::InvalidArgument => Self::InvalidArgument,
+            ErrorCode::ConstraintViolation => Self::ConstraintViolation,
+            ErrorCode::FailedPrecondition => Self::FailedPrecondition,
+            ErrorCode::Conflict => Self::Conflict,
+            ErrorCode::Unavailable => Self::Unavailable,
+            ErrorCode::ResourceExhausted => Self::ResourceExhausted,
+            ErrorCode::Internal => Self::Internal,
         }
-        LineageError::AlreadyRecorded(_) => (McpErrorCode::FailedPrecondition, false),
-    }
-}
-
-/// Map a namespace error (Issue #3349). All are caller faults and never
-/// retriable: an invalid name or a forged engine-reserved property key is
-/// `INVALID_ARGUMENT`, an unknown namespace is `NOT_FOUND`, and a duplicate
-/// `create_namespace` is `CONFLICT`.
-fn classify_namespace_error(e: &crate::core::namespace::NamespaceError) -> (McpErrorCode, bool) {
-    use crate::core::namespace::NamespaceError;
-    match e {
-        NamespaceError::InvalidName { .. }
-        | NamespaceError::ReservedPropertyKey { .. }
-        | NamespaceError::Immutable
-        | NamespaceError::ScopeConflict => (McpErrorCode::InvalidArgument, false),
-        NamespaceError::NotFound { .. } => (McpErrorCode::NotFound, false),
-        NamespaceError::AlreadyExists { .. } => (McpErrorCode::Conflict, false),
-    }
-}
-
-/// Map a tenant error (Issue #3365). All are caller faults and never retriable:
-/// a malformed id is `INVALID_ARGUMENT`, an unknown tenant is `NOT_FOUND`, a
-/// duplicate create is `CONFLICT`, and a quota breach is `RESOURCE_EXHAUSTED`.
-/// A quota is a hard capacity limit — it heals only by freeing data or raising
-/// the quota, never by retrying the same call — so it is deliberately
-/// non-retriable (unlike the transient per-principal changefeed quota of #3678).
-fn classify_tenant_error(e: &crate::core::tenant::TenantError) -> (McpErrorCode, bool) {
-    use crate::core::tenant::TenantError;
-    match e {
-        TenantError::InvalidId { .. } => (McpErrorCode::InvalidArgument, false),
-        TenantError::NotFound { .. } => (McpErrorCode::NotFound, false),
-        TenantError::AlreadyExists { .. } => (McpErrorCode::Conflict, false),
-        TenantError::QuotaExceeded { .. } => (McpErrorCode::ResourceExhausted, false),
     }
 }
 
@@ -469,193 +406,6 @@ fn namespace_details(e: &Error) -> Option<serde_json::Value> {
     }
 }
 
-fn classify_storage_error(e: &StorageError) -> (McpErrorCode, bool) {
-    match e {
-        StorageError::NodeNotFound(_)
-        | StorageError::EdgeNotFound(_)
-        | StorageError::VersionNotFound(_)
-        | StorageError::PropertyNotFound(_) => (McpErrorCode::NotFound, false),
-        StorageError::InvalidId { .. } | StorageError::InvalidProperty { .. } => {
-            (McpErrorCode::InvalidArgument, false)
-        }
-        // A duplicate ID is a conflict, but retrying the identical request
-        // cannot succeed — override the code's default retriability.
-        StorageError::DuplicateId { .. } => (McpErrorCode::Conflict, false),
-        // Resource limits (DoS protection): the request is well-formed but
-        // the system refuses in its current state.
-        StorageError::CapacityExceeded { .. } => (McpErrorCode::FailedPrecondition, false),
-        // Enabling encryption on an already-encrypted WAL is a caller precondition
-        // failure, not an internal fault (Issue #3616 PR3) — and retrying cannot
-        // succeed, so it is non-retriable.
-        StorageError::WalKeyringAlreadyInstalled { .. } => {
-            (McpErrorCode::FailedPrecondition, false)
-        }
-        // Disabling encryption on an already-plaintext WAL is a caller precondition
-        // failure, not an internal fault (Issue #3616 PR4) — the mirror of the
-        // already-installed rejection above, and likewise non-retriable.
-        StorageError::WalKeyringNotInstalled { .. } => (McpErrorCode::FailedPrecondition, false),
-        // Enabling encryption on an already-encrypted index tier is a caller
-        // precondition failure, not an internal fault (Issue #3708) — the
-        // index-tier mirror of the WAL already-installed rejection, likewise
-        // non-retriable.
-        StorageError::IndexKeyringAlreadyInstalled { .. } => {
-            (McpErrorCode::FailedPrecondition, false)
-        }
-        // Enabling encryption on an already-encrypted cold tier is a caller
-        // precondition failure, not an internal fault (Issue #3708) — the
-        // cold-tier mirror of the WAL/index already-installed rejections,
-        // likewise non-retriable.
-        StorageError::ColdKeyringAlreadyInstalled { .. } => {
-            (McpErrorCode::FailedPrecondition, false)
-        }
-        // A pre-v13 (0.1.x) WAL tail refused on open (Issue #3746) is a caller
-        // precondition failure — the operator must drain/checkpoint the WAL on
-        // the old version before upgrading; retrying the same open cannot
-        // succeed, so it is non-retriable.
-        StorageError::PreV13WalTailRequiresMigration { .. } => {
-            (McpErrorCode::FailedPrecondition, false)
-        }
-        // A per-principal changefeed quota breach (Issue #3678) is a transient
-        // fairness limit: another of this principal's subscriptions may drop, so
-        // retrying with backoff can succeed → RESOURCE_EXHAUSTED, retriable.
-        StorageError::PrincipalQuotaExceeded { .. } => (McpErrorCode::ResourceExhausted, true),
-        // A ring-buffer-full timeout is backpressure (Issue #3800). It is
-        // retry-safe: the timed-out entry is not in the WAL, and a framed
-        // prefix has no CommitTx, so recovery discards it. With a flusher that
-        // is down, a retry cannot succeed: that is an internal failure. (A
-        // batch that can never fit is CapacityExceeded, not this variant.)
-        StorageError::WalBackpressureTimeout(t) if t.is_transient() => {
-            (McpErrorCode::Unavailable, true)
-        }
-        StorageError::WalBackpressureTimeout(_) => (McpErrorCode::Internal, false),
-        StorageError::InconsistentState { .. }
-        | StorageError::WalError { .. }
-        | StorageError::CheckpointError { .. }
-        | StorageError::IoError(_)
-        | StorageError::CorruptedData(_)
-        | StorageError::PersistenceErrorWithKind { .. }
-        | StorageError::PersistenceError(_)
-        | StorageError::LockPoisoned { .. }
-        | StorageError::Encryption(_)
-        | StorageError::KeyProvider(_) => (McpErrorCode::Internal, false),
-    }
-}
-
-fn classify_temporal_error(e: &TemporalError) -> (McpErrorCode, bool) {
-    match e {
-        TemporalError::NodeNotFoundAtTime { .. } | TemporalError::VersionNotFound(_) => {
-            (McpErrorCode::NotFound, false)
-        }
-        TemporalError::InvalidTimeRange { .. }
-        | TemporalError::InvalidTimestamp { .. }
-        | TemporalError::ValidTimeBeforeCreation { .. }
-        | TemporalError::ValidTimeTooFarInFuture { .. }
-        | TemporalError::ValidTimeBeforeEntityCreation { .. } => {
-            (McpErrorCode::InvalidArgument, false)
-        }
-        TemporalError::VersionAlreadyClosed { .. } => (McpErrorCode::FailedPrecondition, false),
-        // Clock-adjacent hiccups heal on their own; a fresh attempt at a
-        // later wallclock/logical tick can succeed.
-        TemporalError::NonMonotonicTransactionTime { .. }
-        | TemporalError::LogicalCounterOverflow { .. } => (McpErrorCode::Unavailable, true),
-        // Despite its caller-fault-sounding name, `TemporalParadox` is only
-        // raised when the system clock reads before the Unix epoch — a
-        // server-environment fault, not something the caller can repair.
-        TemporalError::TemporalParadox { .. }
-        | TemporalError::CorruptedVersionChain { .. }
-        | TemporalError::MissingAnchor { .. }
-        | TemporalError::MaxDepthExceeded { .. } => (McpErrorCode::Internal, false),
-    }
-}
-
-/// Classify a [`ConstraintError`] per variant.
-///
-/// Only a `UniqueViolation` is a true `CONSTRAINT_VIOLATION` (a declared
-/// constraint rejecting *this* write). `UnsupportedKeyType` is a caller
-/// fault in the enable request itself, and `DuplicateOnEnable` is a state
-/// problem — duplicates already exist in the graph, so the caller must fix
-/// the data (or drop the request) before the enable can succeed.
-fn classify_constraint_error(e: &ConstraintError) -> (McpErrorCode, bool) {
-    match e {
-        ConstraintError::UniqueViolation { .. } => (McpErrorCode::ConstraintViolation, false),
-        ConstraintError::UnsupportedKeyType { .. } => (McpErrorCode::InvalidArgument, false),
-        ConstraintError::DuplicateOnEnable { .. } => (McpErrorCode::FailedPrecondition, false),
-        // Schema constraints (Issue #3378). A type/required-key violation on a
-        // write is a declared constraint rejecting *this* write
-        // (CONSTRAINT_VIOLATION); non-conformance on enable is a state problem
-        // the caller must fix first (FAILED_PRECONDITION). All non-retriable.
-        ConstraintError::TypeViolation { .. } => (McpErrorCode::ConstraintViolation, false),
-        ConstraintError::MissingRequiredKey { .. } => (McpErrorCode::ConstraintViolation, false),
-        ConstraintError::NonConformingOnEnable { .. } => (McpErrorCode::FailedPrecondition, false),
-    }
-}
-
-fn classify_query_error(e: &QueryError) -> (McpErrorCode, bool) {
-    match e {
-        QueryError::SyntaxError { .. }
-        | QueryError::UnsupportedFeature { .. }
-        | QueryError::InvalidParameter { .. }
-        | QueryError::LimitExceeded { .. }
-        | QueryError::InvalidTraversal { .. }
-        | QueryError::TypeMismatch { .. } => (McpErrorCode::InvalidArgument, false),
-        QueryError::Timeout { .. } => (McpErrorCode::Unavailable, true),
-        QueryError::IndexNotFound { .. } => (McpErrorCode::FailedPrecondition, false),
-        QueryError::ExecutionError { .. } => (McpErrorCode::Internal, false),
-        // Engine-lane per-query resource limit (Issue #3368 engine lane,
-        // src/query/limits.rs). `retriable` is already dimension-correct
-        // (true only for the wall-clock timeout) so it is threaded straight
-        // through rather than re-derived.
-        QueryError::ResourceExhausted { retriable, .. } => {
-            (McpErrorCode::ResourceExhausted, *retriable)
-        }
-    }
-}
-
-fn classify_transaction_error(e: &TransactionError) -> (McpErrorCode, bool) {
-    match e {
-        TransactionError::SerializationFailure { .. }
-        | TransactionError::WriteConflict { .. }
-        | TransactionError::Aborted { .. } => (McpErrorCode::Conflict, true),
-        TransactionError::InvalidState { .. }
-        | TransactionError::AlreadyCommitted { .. }
-        | TransactionError::ValidationFailed { .. }
-        // A lost compare-and-set (Issue #3577) is a caller-fault precondition
-        // failure: retrying the same call with the same stale `expected` version
-        // can never succeed, so it is NON-retriable (unlike SerializationFailure).
-        // A fenced claim rejected for a too-low fence (DBOS Phase 3e) is the same
-        // caller-fault, non-retriable precondition class (recompute the fence).
-        | TransactionError::CasMismatch { .. }
-        | TransactionError::FenceTooLow { .. } => (McpErrorCode::FailedPrecondition, false),
-        TransactionError::ClockSkew { .. } => (McpErrorCode::Unavailable, true),
-        TransactionError::CommitFailed { .. }
-        | TransactionError::RollbackFailed { .. }
-        | TransactionError::LockPoisoned { .. } => (McpErrorCode::Internal, false),
-        // A write rejected because this node is a read-only replica (Issue
-        // #3355): retrying the identical call against this node can never
-        // succeed (the caller must redirect to the primary), so this is a
-        // non-retriable precondition failure like the CAS/fence classes
-        // above. The single MCP dispatch seam (`dispatch_tool`) classifies
-        // write/admin-class tools before a handler ever runs, so this arm is
-        // a defensive leak-through mapping rather than the primary
-        // enforcement point.
-        TransactionError::ReadOnlyReplica => (McpErrorCode::FailedPrecondition, false),
-    }
-}
-
-fn classify_vector_error(e: &VectorError) -> (McpErrorCode, bool) {
-    match e {
-        VectorError::NotFound { .. } => (McpErrorCode::NotFound, false),
-        VectorError::DimensionMismatch { .. }
-        | VectorError::ContainsNaN { .. }
-        | VectorError::ContainsInfinity { .. }
-        | VectorError::DimensionTooLarge { .. }
-        | VectorError::IndexOutOfBounds { .. }
-        | VectorError::InvalidVector { .. }
-        | VectorError::InvalidSparseVector { .. } => (McpErrorCode::InvalidArgument, false),
-        VectorError::IndexError(_) => (McpErrorCode::Internal, false),
-    }
-}
-
 /// Map a `query` tool error `kind` (Issue #3213) to `(code, retriable)`.
 ///
 /// The query tool keeps its own `kind` field verbatim (its published
@@ -683,7 +433,7 @@ pub(crate) fn query_kind_classification(kind: &str) -> (McpErrorCode, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::error::ConstraintError;
+    use crate::core::error::{ConstraintError, QueryError, TemporalError, VectorError};
     use crate::core::id::NodeId;
 
     #[test]
@@ -942,7 +692,7 @@ mod tests {
             reason: "unreplayed pre-v13 tail; see docs/guides/migration-0.1-to-0.2.md".into(),
         };
         assert_eq!(
-            classify_storage_error(&e),
+            classify_db_error(&Error::from(e)),
             (McpErrorCode::FailedPrecondition, false)
         );
     }
@@ -1171,7 +921,7 @@ mod tests {
             expected_type: "int",
             actual_type: "string",
         };
-        let (code, retriable) = classify_constraint_error(&type_violation);
+        let (code, retriable) = classify_db_error(&Error::from(type_violation));
         assert_eq!(code, McpErrorCode::ConstraintViolation);
         assert!(!retriable);
 
@@ -1180,7 +930,7 @@ mod tests {
             label: "KNOWS".into(),
             missing_keys: vec!["since".into()],
         };
-        let (code, retriable) = classify_constraint_error(&missing);
+        let (code, retriable) = classify_db_error(&Error::from(missing));
         assert_eq!(code, McpErrorCode::ConstraintViolation);
         assert!(!retriable);
 
@@ -1191,7 +941,7 @@ mod tests {
             total_non_conforming: 3,
             sample_ids: vec![1, 2, 3],
         };
-        let (code, retriable) = classify_constraint_error(&non_conforming);
+        let (code, retriable) = classify_db_error(&Error::from(non_conforming));
         assert_eq!(code, McpErrorCode::FailedPrecondition);
         assert!(!retriable);
     }
@@ -1206,7 +956,7 @@ mod tests {
             reason: "None -> Some transition only".to_string(),
         };
         assert_eq!(
-            classify_storage_error(&index_err),
+            classify_db_error(&Error::from(index_err)),
             (McpErrorCode::FailedPrecondition, false),
             "IndexKeyringAlreadyInstalled must be FAILED_PRECONDITION, non-retriable"
         );
@@ -1215,7 +965,7 @@ mod tests {
             reason: "None -> Some transition only".to_string(),
         };
         assert_eq!(
-            classify_storage_error(&cold_err),
+            classify_db_error(&Error::from(cold_err)),
             (McpErrorCode::FailedPrecondition, false),
             "ColdKeyringAlreadyInstalled must be FAILED_PRECONDITION, non-retriable"
         );

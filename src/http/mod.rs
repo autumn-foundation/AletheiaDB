@@ -54,6 +54,9 @@ pub use error::{AletheiaHttpError, ResourceLimitExceeded};
 // byte-equality check. Only the one fn is exposed (not the whole module).
 pub use converters::node_to_query_json;
 pub use handlers::{ApiResponse, QueryRequest, handle_query, health_check};
-pub use server::{build_test_router, build_test_router_with_auth, run_server};
+pub use server::{
+    MIN_SHUTDOWN_TIMEOUT_SECS, build_test_client, build_test_client_with_auth, build_test_router,
+    build_test_router_with_auth, harden_autumn_config, run_server,
+};
 pub use state::AppState;
 pub use trace::HttpTrace;

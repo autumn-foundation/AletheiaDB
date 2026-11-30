@@ -224,7 +224,11 @@ where
             return f32::MAX;
         }
 
+        // SAFETY: The code checks above that `a` and `b` are non-null and
+        // aligned for `f32`. usearch guarantees that each points to `dims`
+        // initialized `f32` values. These values stay valid for the whole call.
         let slice_a = unsafe { std::slice::from_raw_parts(a, dims) };
+        // SAFETY: same as `slice_a`.
         let slice_b = unsafe { std::slice::from_raw_parts(b, dims) };
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -327,7 +331,12 @@ pub struct HnswIndex {
 // - usearch thread safety docs: https://unum-cloud.github.io/usearch/cpp/index.html
 // - usearch C++ uses per-node locks for graph modifications
 // - Rust crate: https://crates.io/crates/usearch (version pinned in Cargo.toml)
+// SAFETY: See the rationale above. Every field is `Send + Sync` except the
+// usearch `Index`. The code reaches it only through `inner: RwLock`, and
+// writes use the write guard. Many threads can read the `Index` at once.
+// This is sound because usearch search is thread-safe.
 unsafe impl Send for HnswIndex {}
+// SAFETY: same as `Send` above.
 unsafe impl Sync for HnswIndex {}
 
 #[cfg(not(target_arch = "wasm32"))]

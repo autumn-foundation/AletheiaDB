@@ -220,6 +220,13 @@ can be produced. The suite pins the exact variant and a message substring.
   (`DEFAULT_MAX_TRAVERSAL_DEPTH`).
 - **`RETURN DISTINCT <scalar projection>`** deduplicates by entity id, not the
   projected value (property projection is not yet lowered into the row model).
+- **Multi-variable `MATCH`** (`MATCH (a),(b) RETURN a, b`, #549) uses its own
+  evaluator (`src/cypher/multi_pattern.rs`). It rejects `OPTIONAL MATCH`,
+  `WITH`, `AS OF`, aggregates, and variable-length relationships. The number
+  of intermediate bindings has a cap (`max_schema_as_of_entities`). The
+  evaluator applies each top-level `WHERE ... AND ...` conjunct during the
+  match, so a selective `WHERE` keeps the bindings below the cap (#3831). An
+  unbound `$param` always causes an error.
 
 > **Fixed (#3511):** `IS NULL` / `IS NOT NULL` on an *absent* property was
 > previously inverted vs openCypher (a missing property matched `IS NOT NULL`
@@ -235,14 +242,6 @@ No case in the suite asserts a wrong answer as correct.
 
 ## 4. Pending — tracked but not yet on trunk
 
-These are *not* part of the supported subset and are *not* yet guarded, so the
-suite deliberately contains **no** executing/rejecting case for them. They are
-documented here so the gap is explicit rather than silent.
-
-| Construct | Example | Current status | Tracking |
-|-----------|---------|----------------|----------|
-| Multi-variable, multi-pattern base `MATCH` | `MATCH (a),(b) RETURN a, b` | **Silently wrong on trunk**: converts to an incorrect positional pipeline with no guard. Do not use. | #549 (PR #3507) |
-| Plan inspection (`EXPLAIN` / `PROFILE`) | `EXPLAIN MATCH (n) RETURN n` | Not implemented | #562 (PR #3509) |
-
-When #549 lands, `MATCH (a),(b)` moves to either §1 (supported) or §2 (rejected)
-and gains suite cases; likewise `EXPLAIN`/`PROFILE` when #562 lands.
+None. Multi-variable `MATCH` (#549) and `EXPLAIN` / `PROFILE` (#562) are on
+trunk. §3 gives the multi-variable `MATCH` limits. The suite does not have
+cases for them yet.

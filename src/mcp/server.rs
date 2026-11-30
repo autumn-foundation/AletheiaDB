@@ -12375,16 +12375,22 @@ const BUDGET_TOOL_HINT: &str = " Optional token budget (Issue #3353): pass \
     returns INVALID_ARGUMENT stating the minimum viable budget. Omit for \
     unchanged (row-limit) behavior.";
 
+/// The MCP server instructions `initialize` returns. A client can put them in
+/// the model's system prompt.
+///
+/// Shared by every MCP surface: this stdio server and the `aletheia-server`
+/// daemon's `/mcp` endpoint (via autumn-web's `mcp_instructions`), so a
+/// client sees the same text on either transport.
+pub const SERVER_INSTRUCTIONS: &str = "AletheiaDB MCP Server - A bi-temporal graph database with vector search. \
+     Use the provided tools to query and manipulate graph data with full \
+     temporal versioning and vector similarity search capabilities.";
+
 impl ServerHandler for AletheiaMcpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_protocol_version(ProtocolVersion::LATEST)
             .with_server_info(Implementation::from_build_env())
-            .with_instructions(
-                "AletheiaDB MCP Server - A bi-temporal graph database with vector search. \
-                 Use the provided tools to query and manipulate graph data with full \
-                 temporal versioning and vector similarity search capabilities.",
-            )
+            .with_instructions(SERVER_INSTRUCTIONS)
     }
 
     async fn list_tools(
@@ -13566,29 +13572,33 @@ mod server_unit_tests {
         assert!(!super::is_resource_limited_read_tool("database_stats"));
     }
 
-    /// A pathological `traverse` under a 1 ms wall-clock timeout is terminated
+    /// A `traverse` under a 1 ms wall-clock timeout is terminated
     /// with a retriable RESOURCE_EXHAUSTED whose `details.dimension` is
     /// `wall_clock_timeout`, and the timeout counter is bumped exactly once.
     #[test]
     fn traverse_wall_clock_timeout_is_resource_exhausted() {
         let db = Arc::new(AletheiaDB::new().expect("db init"));
-        // Enough leaves that a single-hop traverse + serialization dwarfs 1 ms.
-        let root = seed_star(&db, 3_000);
-        let server = AletheiaMcpServer::new(db).with_query_limits(super::QueryLimitsConfig {
-            default_timeout_ms: 1,
-            ..super::QueryLimitsConfig::default()
-        });
+        let root = seed_star(&db, 10);
+        let server =
+            AletheiaMcpServer::new(Arc::clone(&db)).with_query_limits(super::QueryLimitsConfig {
+                default_timeout_ms: 1,
+                ..super::QueryLimitsConfig::default()
+            });
         assert_eq!(server.limit_termination_counts().wall_clock_timeout, 0);
 
+        // Hold the historical write lock, so the traverse worker blocks and
+        // the deadline always fires first. A fast host or a late timer wake
+        // cannot let the worker finish in time.
+        let historical = db.historical.write();
         let result = server.dispatch_tool(
             "traverse",
             serde_json::json!({
                 "start_node_id": root,
                 "edge_label": "LINK",
                 "depth": 1,
-                "limit": 10_000,
             }),
         );
+        drop(historical);
         assert_eq!(result.is_error, Some(true), "expected a timeout error");
         let val = parse(result);
         let err = &val["error"];

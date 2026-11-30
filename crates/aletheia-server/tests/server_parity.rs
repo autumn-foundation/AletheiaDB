@@ -4,7 +4,7 @@
 //! crate's autumn [`TestClient`] and asserts behavior against the **legacy**
 //! surfaces sharing the same `Arc<AletheiaDB>` + `Arc<AuthStore>` —
 //!
-//! - the four ported HTTP routes vs the legacy 0.4 router
+//! - the four ported HTTP routes vs the legacy router
 //!   ([`aletheiadb::http::build_test_router_with_auth`]), and
 //! - the three node-read tools vs the legacy MCP server
 //!   ([`aletheiadb::mcp::AletheiaMcpServer`]) —
@@ -66,7 +66,7 @@ fn strip_trace(mut v: Value) -> Value {
     v
 }
 
-// ── legacy 0.4 HTTP router drivers ─────────────────────────────────────────
+// ── legacy HTTP router drivers ─────────────────────────────────────────
 
 async fn legacy_router(db: Arc<AletheiaDB>, store: Arc<AuthStore>, mode: AuthMode) -> axum::Router {
     let app_state = aletheiadb::http::AppState::new(db);

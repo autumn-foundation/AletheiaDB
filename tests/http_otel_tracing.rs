@@ -20,9 +20,9 @@ use std::sync::OnceLock;
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::auth::AuthMode;
-use aletheiadb::http::{AppState, ServerConfig, build_test_router};
+use aletheiadb::http::{AppState, ServerConfig, build_test_client};
 use aletheiadb::observability::otel::{InMemorySpanExporter, OtelConfig, SamplerConfig, SpanData};
-use autumn_web::test::{TestApp, TestClient};
+use autumn_web::test::TestClient;
 use serde_json::{Value, json};
 use serial_test::serial;
 
@@ -63,8 +63,7 @@ fn client() -> TestClient {
     let config = ServerConfig::builder()
         .auth_mode(AuthMode::Anonymous)
         .build();
-    let router = build_test_router(state, &config).expect("router builds");
-    TestApp::from_router(router)
+    build_test_client(state, &config).expect("router builds")
 }
 
 fn find_root(spans: &[SpanData]) -> &SpanData {

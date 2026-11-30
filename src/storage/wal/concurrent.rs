@@ -1754,15 +1754,16 @@ mod tests {
         assert!(wakes.load(Ordering::Relaxed) >= 4);
 
         // Progress restarts the bound: each round frees one more slot, and
-        // the whole wait outlives the 30 ms bound.
+        // the whole wait (4 rounds of 60 ms) outlives the 200 ms bound. The
+        // 140 ms gap margin absorbs sleep overshoot on slow CI hosts (macOS).
         let dir = tempdir().unwrap();
-        let slow = wedged_wal(dir.path(), 4, 30);
+        let slow = wedged_wal(dir.path(), 4, 200);
         slow.append_batch(ops(4)).unwrap();
         let started = std::time::Instant::now();
         let last = std::cell::Cell::new(started);
         let round = std::cell::Cell::new(0usize);
         let wake = || {
-            if last.get().elapsed() >= std::time::Duration::from_millis(20) {
+            if last.get().elapsed() >= std::time::Duration::from_millis(60) {
                 last.set(std::time::Instant::now());
                 round.set(round.get() + 1);
                 drop(slow.drain_all());
@@ -1775,7 +1776,7 @@ mod tests {
         let mut deadline = slow.append_deadline();
         slow.wait_for_room(4, &mut deadline, &wake)
             .expect("each round is progress, so the bound restarts");
-        assert!(started.elapsed() > std::time::Duration::from_millis(30));
+        assert!(started.elapsed() > std::time::Duration::from_millis(200));
 
         // Closed ring: stop at once.
         wal.append_batch(ops(2)).unwrap();

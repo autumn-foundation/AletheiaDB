@@ -73,7 +73,8 @@ pub fn try_build_server_testapp(
     let app = TestApp::new()
         .routes(all_routes())
         .openapi(OpenApiConfig::new("AletheiaDB", env!("CARGO_PKG_VERSION")))
-        .mount_mcp("/mcp");
+        .mount_mcp("/mcp")
+        .mcp_instructions(aletheiadb::mcp::SERVER_INSTRUCTIONS);
 
     // Lane-B security seam: custom `/mcp` gate + default-off rate limiter.
     let app = security::apply_security(app, &cfg);

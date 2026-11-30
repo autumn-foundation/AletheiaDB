@@ -143,7 +143,7 @@ This is the part to internalize before relying on a replica for anything:
   The primary records these holes, also on disk. The feed skips only a
   recorded hole and sends it in `FetchOutcome::Entries::skipped`. It never
   skips another gap. See
-  [ADR-0066](../adr/0066-replication-feed-skips-recorded-lsn-holes.md).
+  [ADR-0067](../adr/0067-replication-feed-skips-recorded-lsn-holes.md).
   Upgrade replicas before the primary: a replica before protocol version 2
   stops at a hole, as before.
 - **A paused/disconnected replica simply stops advancing** — it does not

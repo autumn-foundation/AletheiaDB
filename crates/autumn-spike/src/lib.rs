@@ -13,12 +13,13 @@
 //! autumn-macros 0.5 expands its route/`api_doc` macros to hard-coded absolute
 //! paths (`::autumn_web::…`) with no `proc-macro-crate` rename support, so the
 //! 0.5 macros can only be used where `autumn_web` in the extern prelude *is*
-//! the 0.5 crate. The main `aletheiadb` crate is pinned to autumn 0.4 (whose
-//! 0.4 macros likewise require `::autumn_web` = 0.4), and a single crate cannot
-//! bind the name `autumn_web` to two versions at once. An isolated crate that
-//! depends on autumn-web 0.5 **unrenamed** sidesteps this entirely and keeps
+//! the 0.5 crate. At the time the main `aletheiadb` crate was pinned to autumn
+//! 0.4 (whose 0.4 macros likewise require `::autumn_web` = 0.4), and a single
+//! crate cannot bind the name `autumn_web` to two versions at once. An isolated
+//! crate that depends on autumn-web 0.5 **unrenamed** sidestepped this and kept
 //! the main crate's gates untouched. See
-//! `docs/spikes/autumn-web-migration-spike.md`.
+//! `docs/spikes/autumn-web-migration-spike.md`. Every crate in the workspace is
+//! now on autumn-web 0.11.0, so the tree links a single autumn-web.
 //!
 //! The shared AletheiaDB core (constant-time `AuthStore`, `AccessClass`/`Role`
 //! RBAC, the `POST /query` `GetNode` node serializer, `get_node`) is reused via

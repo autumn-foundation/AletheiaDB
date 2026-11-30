@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::auth::AuthMode;
-use aletheiadb::http::{AppState, ServerConfig, build_test_router};
-use autumn_web::test::{TestApp, TestClient};
+use aletheiadb::http::{AppState, ServerConfig, build_test_client};
+use autumn_web::test::TestClient;
 use axum::body::Body;
 use serde_json::json;
 
@@ -45,8 +45,7 @@ fn client_with_limit(max_body: usize) -> TestClient {
         .max_request_body_bytes(max_body)
         .auth_mode(AuthMode::Anonymous)
         .build();
-    let router = build_test_router(state, &config).expect("build router");
-    TestApp::from_router(router)
+    build_test_client(state, &config).expect("build router")
 }
 
 /// An oversized (but otherwise well-formed) body must be rejected with
