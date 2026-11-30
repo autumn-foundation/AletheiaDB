@@ -12375,16 +12375,22 @@ const BUDGET_TOOL_HINT: &str = " Optional token budget (Issue #3353): pass \
     returns INVALID_ARGUMENT stating the minimum viable budget. Omit for \
     unchanged (row-limit) behavior.";
 
+/// The MCP server instructions `initialize` returns. A client can put them in
+/// the model's system prompt.
+///
+/// Shared by every MCP surface: this stdio server and the `aletheia-server`
+/// daemon's `/mcp` endpoint (via autumn-web's `mcp_instructions`), so a
+/// client sees the same text on either transport.
+pub const SERVER_INSTRUCTIONS: &str = "AletheiaDB MCP Server - A bi-temporal graph database with vector search. \
+     Use the provided tools to query and manipulate graph data with full \
+     temporal versioning and vector similarity search capabilities.";
+
 impl ServerHandler for AletheiaMcpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_protocol_version(ProtocolVersion::LATEST)
             .with_server_info(Implementation::from_build_env())
-            .with_instructions(
-                "AletheiaDB MCP Server - A bi-temporal graph database with vector search. \
-                 Use the provided tools to query and manipulate graph data with full \
-                 temporal versioning and vector similarity search capabilities.",
-            )
+            .with_instructions(SERVER_INSTRUCTIONS)
     }
 
     async fn list_tools(

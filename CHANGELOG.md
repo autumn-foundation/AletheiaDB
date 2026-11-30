@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ⚠️ Breaking changes
 
+- The root crate's `http-server` feature now uses autumn-web 0.11.0 (was 0.4).
+  The whole workspace now links one autumn-web. Affects you only if you use
+  `aletheiadb::http` from tests: `autumn_web::test::TestApp::from_router` now
+  takes the router's autumn `AppState` as a second argument. Use the new
+  `aletheiadb::http::build_test_client` / `build_test_client_with_auth`, which
+  build the `TestClient` with the state the router was built with.
+  `build_test_router*` are unchanged. The `maud` autumn feature is no longer
+  enabled, since the autumn 0.2 bug it worked around is gone. The legacy server
+  needs Rust 1.97 (autumn-web 0.11's MSRV).
+- The `aletheia-server` daemon no longer allows a wildcard (`*`) CORS origin,
+  including the one autumn's `dev` profile sets. List browser origins
+  explicitly with `AUTUMN_CORS__ALLOWED_ORIGINS`.
 - `StorageError` is now `#[non_exhaustive]` and has a new variant,
   `WalBackpressureTimeout(WalBackpressureTimeout)` (Issue #3800). An exhaustive
   `match` on `StorageError` outside this crate needs a `_` arm. The
@@ -28,6 +40,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fields do.
 
 ### Added
+
+- `aletheiadb::http::harden_autumn_config` and `MIN_SHUTDOWN_TIMEOUT_SECS`:
+  one list of autumn-web framework settings pinned for both HTTP servers.
+  `aletheiadb::mcp::SERVER_INSTRUCTIONS`: the daemon's `/mcp` endpoint now
+  returns the same `initialize` instructions as the stdio MCP server, through
+  autumn-web 0.11's `mcp_instructions`.
+- `POST /changes/await` is exempt from autumn's global request deadline
+  (`timeout = "off"`, a 0.11 route attribute). A `prod`-profile daemon no
+  longer cuts a long-poll short at 30s.
 
 - Add `core::error_code::ErrorCode`, `Error::classify`, `Error::code` and
   `Error::is_retriable` (Issue #3899). They hold the #3234 code table. The MCP
@@ -90,6 +111,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asserts on its own instance instead of inheriting the job's environment.
 
 ### Fixed
+
+- Security audit: RUSTSEC-2026-0620 (`curve25519-dalek` AVX-512 backend gives
+  wrong scalar multiplication results for attacker-chosen points) is now
+  fixed, not ignored.
+  - Our `audit-export` feature is on `ed25519-dalek` 3, so it uses
+    `curve25519-dalek` 5.1.
+  - autumn-web 0.11 still depends on `ed25519-dalek` 2, and through it on
+    `curve25519-dalek` 4.1.3. `vendor/curve25519-dalek` is that 4.1.3 with
+    `build.rs` no longer emitting `cfg(nightly)`, the only switch for that
+    backend.
+  - It is applied through `[patch.crates-io]` in the root manifest and
+    patches only the 4.x requirement. `fuzz/` no longer reaches 4.1.3.
+  - Stable builds were never affected. Nightly builds now use AVX2 or serial,
+    as stable does.
+  - The temporary audit ignore in `ci.yml` and `.cargo/audit.toml` is removed.
+- `fuzz/Cargo.lock` had 6 known vulnerabilities (zstd-safe, zstd-sys,
+  crossbeam-epoch, ctutils, cxx, memmap2, rustix, anyhow). They are fixed by
+  semver-compatible updates, so `cargo audit` is clean for both lockfiles.
+
+- The legacy HTTP server (`run_server`) again rejects an oversized body with
+  413. On autumn-web 0.11 the framework mounts its own `DefaultBodyLimit`
+  (32 MiB) inside our layers, so our `.layer(DefaultBodyLimit)` no longer
+  applied. The configured `max_request_body_bytes` now goes through autumn's
+  `security.upload.max_request_size_bytes`, as the daemon already did.
+  `tests/http_run_server_body_limit.rs` caught it.
+- `/actuator/prometheus` is no longer served without authentication. Since
+  autumn 0.6 it has its own `actuator.prometheus` switch, on by default and
+  independent of `actuator.sensitive`, so the daemon exposed it and the legacy
+  server would have too. Both servers now share
+  `aletheiadb::http::harden_autumn_config`. It turns that endpoint and the
+  sensitive actuator group off, stops autumn's dev-profile request inspector
+  (`/_autumn/inspect`) from recording, disables CSRF, and fills in unset
+  slow-client connection limits.
+- A graceful shutdown no longer risks skipping the index flush.
+  - autumn-web 0.11 gives `on_shutdown` hooks only what is left of
+    `server.shutdown_timeout_secs` after the drain: 1s in the `dev` profile the
+    daemon runs. If requests are still open at that deadline, it exits with
+    status 1 before any hook runs.
+  - Both servers now flush after `run()` returns, so the flush has no time
+    limit.
+  - The drain budget is raised to at least 35s (`MIN_SHUTDOWN_TIMEOUT_SECS`).
+  - The daemon's `GET /changes/stream` and `POST /changes/await` end on autumn's
+    `ShutdownToken`: a terminal `event: shutdown` frame, or a retriable
+    `UNAVAILABLE`. They no longer hold the drain open.
+- OpenTelemetry: a malformed `traceparent` no longer nests the HTTP root span
+  under the tower `TraceLayer` request span. `extract_context` used the
+  propagator's `extract`, which builds on `Context::current()`. Since
+  tracing-opentelemetry 0.34, the current context holds the entered span, and
+  an invalid header returns it unchanged. Extraction now starts from an empty
+  context.
 
 - `AletheiaDB::open()` no longer lets the background adjacency worker compact
   a half-replayed index (Issue #3850). Recovery holds the worker during WAL
@@ -198,6 +269,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a phantom edge to node 0 instead of being dropped.
 
 ### Changed
+
+- Build size: autumn-web 0.11 made each `http-server` test binary about 300 MB
+  larger with full debug info (about 80 MB on 0.4), which ran the mutation
+  shards out of runner disk. `[profile.dev.package.autumn-web]` now uses
+  line-table debug info, and the mutation workflow builds with
+  `CARGO_PROFILE_{TEST,DEV}_DEBUG=line-tables-only` and no incremental cache.
+  A representative test binary went from 698 MB to 280 MB (467 MB on trunk).
+
+- The legacy HTTP server's `HardenedConfigLoader` now sets host, port, CORS,
+  CSRF, and the body cap directly on autumn's config. `run_server` no longer
+  sets `AUTUMN_*` environment variables, and the `unsafe { set_var }` block is
+  gone. Precedence is the same as before: these values still win over operator
+  TOML and `AUTUMN_*` variables.
 
 - An indexed `find_nodes_by_property` lookup allocates only its result `Vec`
   (Issue #3821). Each property-index value bucket is now a `HashSet` under the

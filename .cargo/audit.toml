@@ -1,11 +1,8 @@
 [advisories]
+# No ignores. RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend) is fixed,
+# not ignored: our crate uses ed25519-dalek 3 (curve25519-dalek 5.1), and the
+# 4.1.3 copy that autumn-web 0.11 pulls in through ed25519-dalek 2 is
+# vendor/curve25519-dalek, with that backend compiled out.
 # Keep this list and the `rustsec/audit-check` `ignore:` input in
-# .github/workflows/ci.yml in step.
-#
-# RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend). Our crate uses
-# ed25519-dalek 3 (curve25519-dalek 5.1, patched). Only autumn-web 0.11.0, the
-# latest release, still uses ed25519-dalek 2 (curve25519-dalek 4.1.3). No
-# patched 4.x exists. On 4.1.3 the AVX-512 backend needs a nightly compiler.
-# Release builds use stable, so they use a safe backend. Remove this entry
-# when autumn-web moves to ed25519-dalek 3.
-ignore = ["RUSTSEC-2026-0620"]
+# .github/workflows/ci.yml in step if one is ever needed.
+ignore = []

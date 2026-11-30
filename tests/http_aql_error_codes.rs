@@ -9,17 +9,17 @@ use std::sync::Arc;
 use aletheiadb::auth::AuthMode;
 use aletheiadb::config::WalConfigBuilder;
 use aletheiadb::core::PropertyMapBuilder;
-use aletheiadb::http::{AppState, ServerConfig, build_test_router};
+use aletheiadb::http::{AppState, ServerConfig, build_test_client};
 use aletheiadb::query::EngineQueryLimitsConfig;
 use aletheiadb::{AletheiaDB, AletheiaDBConfig};
-use autumn_web::test::{TestApp, TestClient};
+use autumn_web::test::TestClient;
 use serde_json::{Value, json};
 
 fn client_for(db: Arc<AletheiaDB>) -> TestClient {
     let config = ServerConfig::builder()
         .auth_mode(AuthMode::Anonymous)
         .build();
-    TestApp::from_router(build_test_router(AppState::new(db), &config).expect("build router"))
+    build_test_client(AppState::new(db), &config).expect("build router")
 }
 
 fn client() -> (TestClient, Arc<AletheiaDB>) {

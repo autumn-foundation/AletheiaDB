@@ -42,7 +42,7 @@ pub use limits::{
     EffectiveQueryLimits, LimitCountsSnapshot, LimitDimension, LimitOverrideError,
     QueryLimitsConfig, QueryLimitsOverride,
 };
-pub use server::AletheiaMcpServer;
+pub use server::{AletheiaMcpServer, SERVER_INSTRUCTIONS};
 
 // Re-export tool request/response types for testing (alphabetically sorted)
 pub use tools::{

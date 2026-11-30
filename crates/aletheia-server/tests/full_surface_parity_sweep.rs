@@ -3,7 +3,7 @@
 //!
 //! Every prior slice ported one cluster of the AletheiaDB surface onto the
 //! unified autumn-web `#[api_doc(mcp)]` handlers and pinned it byte-for-byte
-//! against the legacy 0.4 HTTP router / legacy MCP server. This file is the
+//! against the legacy HTTP router / legacy MCP server. This file is the
 //! consolidating sweep: it asserts, from the LIVE assembled app, that the
 //! **whole** surface is now complete and matches the cross-lane source of
 //! truth `tests/parity/inventory.json` — no tool missing, none extra, every

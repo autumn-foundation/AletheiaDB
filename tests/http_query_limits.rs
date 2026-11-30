@@ -22,10 +22,10 @@ use aletheiadb::AletheiaDB;
 use aletheiadb::auth::{AuthMode, AuthStore, Role};
 use aletheiadb::core::PropertyMapBuilder;
 use aletheiadb::http::{
-    AppState, AuthState, QueryLimitsConfig, RowOverflowPolicy, ServerConfig, build_test_router,
-    build_test_router_with_auth,
+    AppState, AuthState, QueryLimitsConfig, RowOverflowPolicy, ServerConfig, build_test_client,
+    build_test_client_with_auth,
 };
-use autumn_web::test::{TestApp, TestClient};
+use autumn_web::test::TestClient;
 use serde_json::{Value, json};
 
 // ---------------------------------------------------------------------------
@@ -40,8 +40,7 @@ fn client_with_limits(limits: QueryLimitsConfig) -> (TestClient, Arc<AletheiaDB>
         .auth_mode(AuthMode::Anonymous)
         .query_limits(limits)
         .build();
-    let router = build_test_router(state, &config).expect("build router");
-    (TestApp::from_router(router), db)
+    (build_test_client(state, &config).expect("build router"), db)
 }
 
 /// Build a required-auth client with the given limits, returning the shared
@@ -54,8 +53,11 @@ fn auth_client_with_limits(
     let store = Arc::new(AuthStore::new());
     let auth = AuthState::new(store.clone(), AuthMode::Required);
     let config = ServerConfig::builder().query_limits(limits).build();
-    let router = build_test_router_with_auth(state, auth, &config).expect("build router");
-    (TestApp::from_router(router), store, db)
+    (
+        build_test_client_with_auth(state, auth, &config).expect("build router"),
+        store,
+        db,
+    )
 }
 
 async fn post_query(client: &TestClient, body: &Value) -> (u16, Value) {

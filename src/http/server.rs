@@ -6,29 +6,34 @@
 //!
 //! - [`run_server`] — bind and serve in the `aletheia-server` binary,
 //! - [`build_test_router`] — a fully-wired `axum::Router` for integration
-//!   tests using [`autumn_web::test::TestApp::from_router`].
+//!   tests that drive it with [`tower::ServiceExt::oneshot`],
+//! - [`build_test_client`] — the same router wrapped in an autumn
+//!   [`TestClient`] (built with the router's own autumn `AppState`, as
+//!   autumn-web 0.11's [`TestApp::from_router`] requires).
 //!
-//! `run_server` applies middleware via autumn's `AppBuilder::layer` (so
-//! autumn's native middleware — request IDs, security headers, etc. — still
-//! runs). `build_test_router` rebuilds just our routes + middleware as a
-//! plain axum Router so tests can exercise it through
-//! [`tower::ServiceExt::oneshot`] without autumn's lifecycle.
+//! `run_server` hands our routes to autumn and drives autumn's own middleware
+//! (request IDs, security headers, CORS, the body-size cap) through its config
+//! (see `HardenedConfigLoader` and [`harden_autumn_config`]).
+//! `build_test_router` rebuilds just our routes + middleware as a plain axum
+//! Router so tests can exercise it through [`tower::ServiceExt::oneshot`]
+//! without autumn's lifecycle.
 //!
 //! **Rate limiting status**: the pre-migration actix stack shipped
-//! `actix-governor` for per-IP rate limiting. autumn 0.2 does not yet ship
-//! rate limiting out of the box, and `tower-governor` 0.8 does not satisfy
-//! autumn's sealed `IntoAppLayer` bound (its `S::Response: From<GovernorError>`
-//! constraint doesn't propagate through autumn's strict service signature).
-//! Rather than write a short-lived shim, rate limiting is not applied at the
-//! HTTP layer in this PR. `RateLimitConfig` is preserved in the public API;
-//! it will be wired to autumn's native per-IP limiter when 0.3 ships. In the
-//! interim, operators should enforce rate limits at the reverse-proxy layer
-//! (nginx, Caddy, Envoy). See ADR 0055 for the full trade-off.
+//! `actix-governor` for per-IP rate limiting. autumn 0.2 had no limiter and
+//! its sealed `IntoAppLayer` bound rejected `tower-governor`, so rate limiting
+//! is not applied at this HTTP layer; `RateLimitConfig` is preserved in the
+//! public API and validated. autumn-web 0.11 ships a native limiter
+//! (`[security.rate_limit]`, keyed per IP, API token, or principal), but its
+//! 429 body is `application/problem+json`, not our #3234 envelope. Adopting it
+//! is tracked in Issue #3915, after a shared exception filter maps framework
+//! errors to the envelope. Until then, enforce rate limits at the reverse proxy
+//! (nginx, Caddy, Envoy). See ADR 0055 for the original trade-off.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use autumn_web::prelude::AppState as AutumnAppState;
+use autumn_web::test::{TestApp, TestClient};
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderName, HeaderValue, Method};
@@ -130,7 +135,7 @@ pub async fn run_server(config: ServerConfig) -> std::io::Result<()> {
     let our_state = AppState::new(db).with_query_limits(config.query_limits().clone());
     let startup_state = our_state.clone();
     let startup_auth = auth_state.clone();
-    let shutdown_state = our_state.clone();
+    let shutdown_db = our_state.db_arc();
     let persist_on_shutdown = config.data_dir().is_some();
 
     eprintln!(
@@ -150,20 +155,10 @@ pub async fn run_server(config: ServerConfig) -> std::io::Result<()> {
         );
     }
 
-    // Bridge our ServerConfig into autumn's config via its AUTUMN_*__* env
-    // vars (host/port/CORS/CSRF; the actuator hardening below goes through
-    // a ConfigLoader because `[actuator]` has no AUTUMN_* env mapping).
-    //
-    // TODO: fold this env-var bridge into `HardenedConfigLoader` — it's
-    // cleaner and retires the `unsafe` block.
-    //
-    // SAFETY: `set_var` is unsafe in edition 2024 because concurrent reads
-    // from other threads are UB. These calls happen before any autumn code
-    // runs (autumn's own startup reads env only inside `.run()`), and
-    // AletheiaDB performs no env reads on other threads during this window.
-    unsafe {
-        apply_autumn_env(&config);
-    }
+    // Our ServerConfig reaches autumn's config through `HardenedConfigLoader`
+    // (host/port, CORS, CSRF, the body-size cap, and the actuator
+    // hardening). Earlier versions bridged most of these through
+    // `std::env::set_var("AUTUMN_*", ..)`, which needed an `unsafe` block.
 
     // Framework endpoints autumn mounts outside our AuthContext extractor
     // (they never see AletheiaDB credentials). With the sensitive actuator
@@ -173,23 +168,24 @@ pub async fn run_server(config: ServerConfig) -> std::io::Result<()> {
     eprintln!(
         "Note: framework endpoints served WITHOUT AletheiaDB authentication: \
          /health, /live, /ready, /startup, /actuator/health, /actuator/info, \
-         /actuator/metrics, /actuator/a11y, /actuator/ui, /actuator/ui/metrics. \
+         /actuator/metrics, /actuator/a11y, /actuator/ui, /actuator/ui/metrics \
+         (and, in the dev profile, an empty /_autumn/inspect: recording is off). \
          Sensitive actuator endpoints (/actuator/env, /actuator/configprops, \
-         /actuator/loggers, /actuator/tasks, /actuator/jobs, /actuator/prometheus) \
-         are disabled in every profile. Block /actuator and the probe paths at \
-         your reverse proxy if they must not be publicly reachable."
+         /actuator/loggers, /actuator/tasks, /actuator/jobs) and \
+         /actuator/prometheus are disabled in every profile. Block /actuator and \
+         the probe paths at your reverse proxy if they must not be publicly reachable."
     );
 
-    // TODO(autumn-0.3): wire per-IP rate limiting here when autumn ships it
-    // natively. See the module-level doc.
+    // Rate limiting: autumn's native limiter, once framework errors keep the
+    // #3234 envelope (Issue #3915). See the module-level doc.
     //
     // Request tracing, metrics, and security headers are provided by autumn's
-    // baseline middleware. CORS is driven by the AUTUMN_CORS__* env vars set
-    // in `apply_autumn_env` above, so operator-facing `ALETHEIADB_CORS_*`
-    // settings flow end-to-end into autumn's CorsLayer.
+    // baseline middleware. CORS is set on autumn's config by
+    // `HardenedConfigLoader`, so operator-facing `ALETHEIADB_CORS_*` settings
+    // flow end-to-end into autumn's CorsLayer.
 
     autumn_web::app()
-        .with_config_loader(HardenedConfigLoader)
+        .with_config_loader(HardenedConfigLoader::from_server_config(&config))
         .on_startup(move |autumn_state| {
             let installed = startup_state.clone();
             let installed_auth = startup_auth.clone();
@@ -199,39 +195,42 @@ pub async fn run_server(config: ServerConfig) -> std::io::Result<()> {
                 Ok(())
             }
         })
-        // Graceful-shutdown checkpoint. Without this, SIGTERM leaves the
-        // string interner and index state behind at the last
-        // mutation-threshold snapshot (defaults: 500 new strings / 5-10
-        // minute cadence). A Docker-style stop/start workflow would lose
-        // label strings until a checkpoint happened organically, which
-        // manifests as `label: "<unknown:N>"` after restart. Flushing on
-        // shutdown makes restart semantics feel like postgres: stop, start,
-        // your data is exactly as you left it.
-        .on_shutdown(move || {
-            let db = shutdown_state.db_arc();
-            let should_persist = persist_on_shutdown;
-            async move {
-                if !should_persist {
-                    return;
-                }
-                match tokio::task::spawn_blocking(move || db.persist_indexes()).await {
-                    Ok(Ok(())) => eprintln!("Shutdown: indexes persisted."),
-                    Ok(Err(e)) => eprintln!("Shutdown: persist_indexes failed: {e}"),
-                    Err(e) => eprintln!("Shutdown: persist_indexes task panicked: {e}"),
-                }
-            }
-        })
+        // The 413 body-size cap (payload-amplification DoS prevention, Issue
+        // #3108) is NOT a `.layer(DefaultBodyLimit)` here: autumn-web 0.11
+        // mounts its own `DefaultBodyLimit` from
+        // `security.upload.max_request_size_bytes` inside the custom-layer
+        // stack, and the innermost limit wins. `HardenedConfigLoader` sets that
+        // value from `config.max_request_body_bytes()` instead.
         .routes(all_routes())
-        // Reject oversized request bodies with 413 before they are buffered /
-        // deserialized (payload-amplification DoS prevention — Issue #3108).
-        // `DefaultBodyLimit` is axum-native and keeps the request type as
-        // `axum::extract::Request`, so it satisfies autumn's `IntoAppLayer`
-        // bound (unlike `RequestBodyLimitLayer`, which rewrites the body type).
-        .layer(DefaultBodyLimit::max(config.max_request_body_bytes()))
         .run()
         .await;
 
+    // Graceful-shutdown checkpoint. Without this, SIGTERM leaves the string
+    // interner and index state behind at the last mutation-threshold snapshot
+    // (defaults: 500 new strings / 5-10 minute cadence). A Docker-style
+    // stop/start workflow would lose label strings until a checkpoint happened
+    // organically, which manifests as `label: "<unknown:N>"` after restart.
+    //
+    // This runs after `run()` returns (the listener is closed and every
+    // request has drained), not in an autumn `on_shutdown` hook: since autumn
+    // 0.11 hooks only get what is left of `shutdown_timeout_secs` after the
+    // drain, and a hook that overruns is dropped mid-flush.
+    persist_indexes_on_shutdown(shutdown_db, persist_on_shutdown).await;
+
     Ok(())
+}
+
+/// Flush index state once the server has stopped. A no-op for an in-memory
+/// server (`persist == false`).
+async fn persist_indexes_on_shutdown(db: Arc<AletheiaDB>, persist: bool) {
+    if !persist {
+        return;
+    }
+    match tokio::task::spawn_blocking(move || db.persist_indexes()).await {
+        Ok(Ok(())) => eprintln!("Shutdown: indexes persisted."),
+        Ok(Err(e)) => eprintln!("Shutdown: persist_indexes failed: {e}"),
+        Err(e) => eprintln!("Shutdown: persist_indexes task panicked: {e}"),
+    }
 }
 
 /// Autumn [`ConfigLoader`](autumn_web::config::ConfigLoader) that runs the
@@ -251,7 +250,137 @@ pub async fn run_server(config: ServerConfig) -> std::io::Result<()> {
 /// debug build or not. The remaining always-mounted framework endpoints
 /// (health probes, `/actuator/health|info|metrics|a11y|ui`) are documented in
 /// `docs/guides/security-quickstart.md` with reverse-proxy guidance.
-struct HardenedConfigLoader;
+///
+/// It also applies the parts of our [`ServerConfig`] that autumn owns, after
+/// every other layer, so they win over operator TOML and `AUTUMN_*` env vars
+/// exactly as the old `set_var` bridge did:
+///
+/// - `server.host` / `server.port` (bind address),
+/// - `cors.*` (allowed origins, methods, headers, max age),
+/// - `security.upload.max_request_size_bytes`, autumn 0.11's app-wide
+///   `DefaultBodyLimit`. It overrides any outer `.layer(DefaultBodyLimit)`,
+///   so this config value is the only working way to set the 413 cap,
+/// - then [`harden_autumn_config`] (actuator, inspector, CSRF, shutdown
+///   budget, connection limits).
+#[derive(Debug, Clone)]
+struct HardenedConfigLoader {
+    host: String,
+    port: u16,
+    cors_allowed_origins: Vec<String>,
+    cors_allowed_methods: Vec<String>,
+    cors_allowed_headers: Vec<String>,
+    cors_max_age_secs: u64,
+    max_request_body_bytes: usize,
+}
+
+impl HardenedConfigLoader {
+    /// Capture the autumn-owned settings from our [`ServerConfig`].
+    fn from_server_config(config: &ServerConfig) -> Self {
+        let cors = config.cors();
+        // `permissive` maps to a wildcard origin. `restrictive` with zero
+        // explicit origins disables CORS entirely, which is fine.
+        let cors_allowed_origins = if cors.is_permissive() {
+            vec!["*".to_owned()]
+        } else {
+            cors.allowed_origins().to_vec()
+        };
+        Self {
+            host: config.host().to_owned(),
+            port: config.port(),
+            cors_allowed_origins,
+            cors_allowed_methods: cors.get_allowed_methods().to_vec(),
+            cors_allowed_headers: cors.get_allowed_headers().to_vec(),
+            cors_max_age_secs: u64::from(cors.get_max_age()),
+            max_request_body_bytes: config.max_request_body_bytes(),
+        }
+    }
+
+    /// Apply the overrides to a loaded autumn config.
+    fn apply(&self, config: &mut autumn_web::config::AutumnConfig) {
+        config.server.host.clone_from(&self.host);
+        config.server.port = self.port;
+
+        config
+            .cors
+            .allowed_origins
+            .clone_from(&self.cors_allowed_origins);
+        config
+            .cors
+            .allowed_methods
+            .clone_from(&self.cors_allowed_methods);
+        config
+            .cors
+            .allowed_headers
+            .clone_from(&self.cors_allowed_headers);
+        config.cors.max_age_secs = self.cors_max_age_secs;
+
+        // App-wide 413 cap (Issue #3108). See the type-level doc.
+        config.security.upload.max_request_size_bytes = self.max_request_body_bytes;
+
+        // CSRF, actuator, inspector, shutdown and connection-limit pins
+        // shared with the `aletheia-server` daemon.
+        harden_autumn_config(config);
+    }
+}
+
+/// Smallest drain + shutdown-hook budget the AletheiaDB servers accept, in
+/// seconds. Matches autumn's `prod` default; see [`harden_autumn_config`].
+pub const MIN_SHUTDOWN_TIMEOUT_SECS: u64 = 35;
+
+/// Pin the autumn-web framework settings that are unsafe for an AletheiaDB
+/// server, whatever the active profile, operator TOML, or `AUTUMN_*` env vars
+/// say.
+///
+/// Both HTTP servers call this from their config loader: the legacy
+/// `aletheiadb` server (`HardenedConfigLoader`) and the `aletheia-server`
+/// daemon. They link the same autumn-web, so the list lives in one place.
+///
+/// autumn mounts its framework routes outside our auth extractors, and its
+/// `dev` profile (which the daemon gets unless `AUTUMN_ENV` is set, and which a
+/// debug build of the legacy server gets) is tuned for a local web app. Pins:
+///
+/// - `actuator.sensitive = false`: never serve `/actuator/env`,
+///   `/actuator/configprops`, `PUT /actuator/loggers/{name}`,
+///   `/actuator/tasks`, or `/actuator/jobs`. `[actuator]` has no `AUTUMN_*`
+///   env mapping, so a loader is the only way to turn it off.
+/// - `actuator.prometheus = false`: since autumn 0.6 the
+///   `/actuator/prometheus` scrape endpoint is on by default and independent
+///   of `sensitive`. It would bypass AletheiaDB auth. The daemon serves its own
+///   Metrics-class `/metrics`.
+/// - `dev.inspector_capacity = 0`: the `dev` profile mounts an unauthenticated
+///   request inspector at `/_autumn/inspect` that records the method, path,
+///   and status of every request. Zero capacity records nothing.
+/// - `security.csrf.enabled = false`: autumn's `prod` profile enables CSRF
+///   (right for session-cookie browser forms). AletheiaDB's surfaces are
+///   bearer-token JSON APIs with no sessions or forms, so a cross-site POST
+///   has nothing to impersonate and CSRF only breaks legitimate POSTs. A
+///   future session-backed dashboard should enable CSRF on its own routes.
+/// - `server.shutdown_timeout_secs >= MIN_SHUTDOWN_TIMEOUT_SECS`: since
+///   autumn 0.11 the drain watchdog calls `process::exit(1)` if requests are
+///   still in flight at this deadline, and the `dev` profile sets it to 1s. A
+///   slow query during SIGTERM would then kill the process before the index
+///   flush. A larger operator value is kept.
+/// - `server.http` header-read timeout, keep-alive timeout, header-size cap,
+///   HTTP/2 stream cap, and connection cap default to autumn's `prod` values
+///   (slow-client / slowloris bounds) when unset. Operator values are kept.
+pub fn harden_autumn_config(config: &mut autumn_web::config::AutumnConfig) {
+    config.actuator.sensitive = false;
+    config.actuator.prometheus = false;
+    config.dev.inspector_capacity = 0;
+    config.security.csrf.enabled = false;
+
+    config.server.shutdown_timeout_secs = config
+        .server
+        .shutdown_timeout_secs
+        .max(MIN_SHUTDOWN_TIMEOUT_SECS);
+
+    let http = &mut config.server.http;
+    http.header_read_timeout_ms.get_or_insert(10_000);
+    http.keep_alive_timeout_ms.get_or_insert(75_000);
+    http.max_header_bytes.get_or_insert(65_536);
+    http.http2_max_concurrent_streams.get_or_insert(100);
+    http.max_connections.get_or_insert(10_000);
+}
 
 impl autumn_web::config::ConfigLoader for HardenedConfigLoader {
     async fn load(
@@ -260,9 +389,7 @@ impl autumn_web::config::ConfigLoader for HardenedConfigLoader {
         let mut config = autumn_web::config::TomlEnvConfigLoader::new()
             .load()
             .await?;
-        // Never serve the sensitive actuator group, regardless of profile
-        // or operator TOML: these endpoints bypass AletheiaDB auth entirely.
-        config.actuator.sensitive = false;
+        self.apply(&mut config);
         Ok(config)
     }
 }
@@ -316,58 +443,12 @@ fn build_database(config: &ServerConfig) -> std::io::Result<AletheiaDB> {
     }
 }
 
-/// Set the `AUTUMN_SERVER__*` and `AUTUMN_CORS__*` environment variables
-/// autumn's config loader reads, based on our [`ServerConfig`].
-///
-/// # Safety
-///
-/// Calls [`std::env::set_var`], which is `unsafe` under Rust edition 2024
-/// because concurrent reads from other threads result in UB. Callers must
-/// ensure no other thread is reading environment variables concurrently.
-/// [`run_server`] calls this exactly once, before handing control to autumn.
-unsafe fn apply_autumn_env(config: &ServerConfig) {
-    // SAFETY: see function-level docs; ordering is the caller's responsibility.
-    unsafe {
-        std::env::set_var("AUTUMN_SERVER__HOST", config.host());
-        std::env::set_var("AUTUMN_SERVER__PORT", config.port().to_string());
-
-        let cors = config.cors();
-        // `permissive` maps to wildcard origin. `restrictive` with zero explicit
-        // origins would disable CORS entirely, which is fine.
-        let origins: Vec<&str> = if cors.is_permissive() {
-            vec!["*"]
-        } else {
-            cors.allowed_origins().iter().map(String::as_str).collect()
-        };
-        std::env::set_var("AUTUMN_CORS__ALLOWED_ORIGINS", origins.join(","));
-        std::env::set_var(
-            "AUTUMN_CORS__ALLOWED_METHODS",
-            cors.get_allowed_methods().join(","),
-        );
-        std::env::set_var(
-            "AUTUMN_CORS__ALLOWED_HEADERS",
-            cors.get_allowed_headers().join(","),
-        );
-        std::env::set_var("AUTUMN_CORS__MAX_AGE_SECS", cors.get_max_age().to_string());
-
-        // Disable CSRF protection. autumn's `prod` profile enables it by
-        // default (appropriate for session-authenticated browser forms),
-        // but AletheiaDB's `/query` endpoint is a token-less JSON API —
-        // no sessions, no forms, nothing a cross-site POST could
-        // impersonate. CSRF protection adds no security here and only
-        // breaks legitimate POSTs. When the dashboard PR lands with
-        // session-backed routes, it should re-enable CSRF scoped to those
-        // routes rather than flipping this flag globally.
-        std::env::set_var("AUTUMN_SECURITY__CSRF__ENABLED", "false");
-    }
-}
-
 /// Build a fully-wired `axum::Router` suitable for integration tests.
 ///
 /// Registers the crate's HTTP routes on a fresh [`autumn_web::prelude::AppState`]
 /// with the provided [`AppState`] pre-installed as an extension, then resolves
-/// the state via [`Router::with_state`]. Pass the result to
-/// [`autumn_web::test::TestApp::from_router`] to get a `TestClient`.
+/// the state via [`Router::with_state`]. Use [`build_test_client`] to get a
+/// `TestClient` over the same router.
 ///
 /// `RateLimitConfig` validation still runs so tests catch misconfiguration,
 /// but no rate-limit layer is attached (see the module doc).
@@ -398,6 +479,46 @@ pub fn build_test_router_with_auth(
     auth_state: AuthState,
     config: &ServerConfig,
 ) -> Result<Router, String> {
+    assemble_test_router(state, auth_state, config).map(|(router, _)| router)
+}
+
+/// Build a [`TestClient`] over the same router [`build_test_router`] returns.
+///
+/// autumn-web 0.11's [`TestApp::from_router`] takes the router's
+/// [`AutumnAppState`] as well, so the client can read the app's session
+/// config and extensions. This helper passes the exact state the router was
+/// built with, so the client and the handlers see the same extensions.
+///
+/// # Errors
+///
+/// Returns an error string if the rate-limit or auth configuration is invalid.
+pub fn build_test_client(state: AppState, config: &ServerConfig) -> Result<TestClient, String> {
+    let auth_state = build_auth_state(config)?;
+    build_test_client_with_auth(state, auth_state, config)
+}
+
+/// [`build_test_client`] with an explicit [`AuthState`] — for tests that
+/// create/revoke keys against a shared [`AuthStore`] handle.
+///
+/// # Errors
+///
+/// Returns an error string if the rate-limit configuration is invalid.
+pub fn build_test_client_with_auth(
+    state: AppState,
+    auth_state: AuthState,
+    config: &ServerConfig,
+) -> Result<TestClient, String> {
+    let (router, autumn_state) = assemble_test_router(state, auth_state, config)?;
+    Ok(TestApp::from_router(router, autumn_state))
+}
+
+/// Shared body of the test-router builders: returns the resolved router and
+/// the autumn state its extensions live in.
+fn assemble_test_router(
+    state: AppState,
+    auth_state: AuthState,
+    config: &ServerConfig,
+) -> Result<(Router, AutumnAppState), String> {
     config.rate_limit().validate()?;
 
     // Fold the per-query resource limits (Issue #3368) from `config` into the
@@ -408,6 +529,7 @@ pub fn build_test_router_with_auth(
     let autumn_state = AutumnAppState::detached();
     autumn_state.insert_extension(state);
     autumn_state.insert_extension(auth_state);
+    let client_state = autumn_state.clone();
 
     let mut router: Router<AutumnAppState> = Router::new();
     for route in all_routes() {
@@ -435,7 +557,7 @@ pub fn build_test_router_with_auth(
         // allocate (payload-amplification DoS prevention — Issue #3108).
         .layer(DefaultBodyLimit::max(config.max_request_body_bytes()));
 
-    Ok(router.with_state(autumn_state))
+    Ok((router.with_state(autumn_state), client_state))
 }
 
 // ============================================================================
@@ -509,5 +631,202 @@ mod tests {
     #[test]
     fn build_cors_layer_restrictive_runs() {
         let _ = build_cors_layer(&CorsConfig::restrictive());
+    }
+
+    /// An `AutumnConfig` carrying the `dev`-profile values the hardening must
+    /// override (actuator sensitive, 1s shutdown, inspector recording, no
+    /// connection limits).
+    fn dev_like_autumn_config() -> autumn_web::config::AutumnConfig {
+        let mut config = autumn_web::config::AutumnConfig::default();
+        config.actuator.sensitive = true;
+        config.actuator.prometheus = true;
+        config.dev.inspector_capacity = 100;
+        config.security.csrf.enabled = true;
+        config.server.shutdown_timeout_secs = 1;
+        config.server.http = autumn_web::config::HttpServerConfig::default();
+        config
+    }
+
+    #[test]
+    fn harden_autumn_config_pins_unauthenticated_framework_surfaces_off() {
+        let mut config = dev_like_autumn_config();
+        harden_autumn_config(&mut config);
+        assert!(
+            !config.actuator.sensitive,
+            "sensitive actuator group served"
+        );
+        assert!(
+            !config.actuator.prometheus,
+            "/actuator/prometheus bypasses AletheiaDB auth and must be off"
+        );
+        assert_eq!(config.dev.inspector_capacity, 0, "inspector still records");
+        assert!(!config.security.csrf.enabled);
+    }
+
+    #[test]
+    fn harden_autumn_config_raises_a_short_shutdown_budget_to_the_floor() {
+        let mut config = dev_like_autumn_config();
+        harden_autumn_config(&mut config);
+        assert_eq!(
+            config.server.shutdown_timeout_secs,
+            MIN_SHUTDOWN_TIMEOUT_SECS
+        );
+    }
+
+    #[test]
+    fn harden_autumn_config_keeps_larger_operator_values() {
+        let mut config = dev_like_autumn_config();
+        config.server.shutdown_timeout_secs = 120;
+        config.server.http.max_connections = Some(5);
+        config.server.http.header_read_timeout_ms = Some(2_000);
+        harden_autumn_config(&mut config);
+        assert_eq!(config.server.shutdown_timeout_secs, 120);
+        assert_eq!(config.server.http.max_connections, Some(5));
+        assert_eq!(config.server.http.header_read_timeout_ms, Some(2_000));
+    }
+
+    #[test]
+    fn harden_autumn_config_fills_unset_slow_client_limits() {
+        let mut config = dev_like_autumn_config();
+        harden_autumn_config(&mut config);
+        let http = &config.server.http;
+        assert_eq!(http.header_read_timeout_ms, Some(10_000));
+        assert_eq!(http.keep_alive_timeout_ms, Some(75_000));
+        assert_eq!(http.max_header_bytes, Some(65_536));
+        assert_eq!(http.http2_max_concurrent_streams, Some(100));
+        assert_eq!(http.max_connections, Some(10_000));
+    }
+
+    #[test]
+    fn harden_autumn_config_is_idempotent() {
+        let mut once = dev_like_autumn_config();
+        harden_autumn_config(&mut once);
+        let mut twice = once.clone();
+        harden_autumn_config(&mut twice);
+        assert_eq!(
+            once.server.shutdown_timeout_secs,
+            twice.server.shutdown_timeout_secs
+        );
+        assert_eq!(once.server.http, twice.server.http);
+    }
+
+    #[test]
+    fn hardened_loader_maps_server_config_onto_autumn_config() {
+        let server = ServerConfig::builder()
+            .host("127.0.0.1")
+            .port(4242)
+            .cors(
+                CorsConfig::restrictive()
+                    .allow_origin("https://a.example")
+                    .allow_origin("https://b.example"),
+            )
+            .max_request_body_bytes(4096)
+            .build();
+        let mut config = dev_like_autumn_config();
+        HardenedConfigLoader::from_server_config(&server).apply(&mut config);
+
+        assert_eq!(config.server.host, "127.0.0.1");
+        assert_eq!(config.server.port, 4242);
+        assert_eq!(
+            config.cors.allowed_origins,
+            server.cors().allowed_origins().to_vec()
+        );
+        assert!(
+            config
+                .cors
+                .allowed_origins
+                .contains(&"https://b.example".to_owned())
+        );
+        assert_eq!(
+            config.cors.allowed_methods,
+            server.cors().get_allowed_methods().to_vec()
+        );
+        assert_eq!(
+            config.cors.allowed_headers,
+            server.cors().get_allowed_headers().to_vec()
+        );
+        assert_eq!(
+            config.cors.max_age_secs,
+            u64::from(server.cors().get_max_age())
+        );
+        // The 413 cap goes through autumn's own global DefaultBodyLimit.
+        assert_eq!(config.security.upload.max_request_size_bytes, 4096);
+        // ...and the shared hardening ran too.
+        assert!(!config.actuator.prometheus);
+        assert_eq!(
+            config.server.shutdown_timeout_secs,
+            MIN_SHUTDOWN_TIMEOUT_SECS
+        );
+    }
+
+    #[test]
+    fn hardened_loader_maps_permissive_cors_to_a_wildcard_origin() {
+        let server = ServerConfig::builder()
+            .cors(CorsConfig::permissive())
+            .build();
+        let mut config = autumn_web::config::AutumnConfig::default();
+        HardenedConfigLoader::from_server_config(&server).apply(&mut config);
+        assert_eq!(config.cors.allowed_origins, vec!["*".to_owned()]);
+    }
+
+    /// Every file under `dir`, recursively, with its length — a cheap
+    /// fingerprint of what a persist wrote.
+    fn tree_fingerprint(dir: &std::path::Path) -> Vec<(std::path::PathBuf, u64)> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&d) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if let Ok(meta) = entry.metadata() {
+                    out.push((path, meta.len()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_flush_persists_indexes_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(AletheiaDB::open(dir.path()).unwrap());
+        db.create_node(
+            "ShutdownFlushLabel",
+            crate::PropertyMapBuilder::new().insert("k", 1i64).build(),
+        )
+        .unwrap();
+        let indexes = dir.path().join("indexes");
+
+        let before = tree_fingerprint(&indexes);
+        persist_indexes_on_shutdown(Arc::clone(&db), false).await;
+        assert_eq!(
+            tree_fingerprint(&indexes),
+            before,
+            "an in-memory server must not flush"
+        );
+
+        persist_indexes_on_shutdown(Arc::clone(&db), true).await;
+        assert_ne!(
+            tree_fingerprint(&indexes),
+            before,
+            "a durable server must flush its indexes after run() returns"
+        );
+    }
+
+    #[tokio::test]
+    async fn build_test_client_shares_the_routers_extensions() {
+        let db = Arc::new(AletheiaDB::new().unwrap());
+        let config = ServerConfig::builder()
+            .auth_mode(AuthMode::Anonymous)
+            .build();
+        let client = build_test_client(AppState::new(db), &config).unwrap();
+        // `/status` extracts our `AppState` from the autumn state; a client
+        // built over a different state would 500 here.
+        client.get("/status").send().await.assert_ok();
     }
 }
