@@ -36,8 +36,9 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_INCREMENTAL: "0"
   # Include http-server: without it, src/http is not compiled, so each mutant
-  # there "survives" with no test to catch it (Issue #3899).
-  MUTANTS_FEATURES: "config-toml,mcp-server,sharding-rpc,sql,cypher,http-server"
+  # there "survives" with no test to catch it (Issue #3899). The same holds for
+  # src/experimental: its tests need the semantic-* features (Issue #3925).
+  MUTANTS_FEATURES: "config-toml,mcp-server,sharding-rpc,sql,cypher,http-server,semantic-temporal,semantic-characterization"
   # Pinned for reproducibility and stable flag/exit-code semantics
   # (--sharding round-robin requires cargo-mutants 27.x; exit codes per
   # https://mutants.rs/exit-codes.html: 0 = all caught, 2 = missed mutants,
