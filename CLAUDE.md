@@ -570,7 +570,7 @@ slot rather than enabled through `[security.rate_limit]`, because autumn's
 `/mcp` envelope stack would key MCP by IP and answer problem+json. It covers
 HTTP routes and MCP `tools/call` (charged once, on the replay); MCP non-tool
 methods are not limited yet (Issue #3919). See
-[docs/adr/0067-framework-errors-and-native-rate-limiting.md](docs/adr/0067-framework-errors-and-native-rate-limiting.md).
+[docs/adr/0069-framework-errors-and-native-rate-limiting.md](docs/adr/0069-framework-errors-and-native-rate-limiting.md).
 
 **Database stats (Issue #3222)**: `database_stats` (no arguments) returns a
 holistic snapshot in one call so an LLM/operator can orient itself before

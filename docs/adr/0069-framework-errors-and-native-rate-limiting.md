@@ -1,4 +1,4 @@
-# ADR-0067: Framework Errors in the #3234 Envelope, and Native Per-Principal Rate Limiting
+# ADR-0069: Framework Errors in the #3234 Envelope, and Native Per-Principal Rate Limiting
 
 **Status:** Accepted
 **Date:** 2026-11-30
