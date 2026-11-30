@@ -91,6 +91,11 @@ registers. If the ring has no room for the whole frame, the commit releases
 the lock, wakes the flusher, and waits for room. It places no entry without the
 lock, so a frame is never split across epochs (Issue #3898, ADR-0065).
 
+`flush()` and the key-rotation seal also drain the ring. They take the
+`writer` lock, then `commit_membership`, to drain and open the epoch. After the
+write, they give the outcome to the epoch through `finish_flush`. A failed
+write fails every transaction they drained (Issue #3908).
+
 If code must acquire both adjacency indexes, acquire `outgoing` before `incoming`. Neither adjacency index may call back into `historical`, `wal`, or `current_timestamp` while held.
 
 Two primitives sit **below** the adjacency indexes in this order (Issue #3810):
