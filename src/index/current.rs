@@ -157,16 +157,19 @@ pub struct CurrentIndexes {
     /// via [`IdHashBuilder`] to avoid SipHash overhead on the point-lookup
     /// hot path (`get_node`, `get_node_with`, ...).
     nodes: DashMap<NodeId, Node, IdHashBuilder>,
-    /// Node ID → NodeHeader (hot path for label filtering, 16 bytes per entry)
+    /// Node ID → NodeHeader (16 bytes per entry).
     ///
-    /// Kept in sync with `nodes`: every `insert_node` writes a header and every
-    /// `remove_node` removes it. Scanning this map for label matches touches far
-    /// less memory than scanning the full `nodes` map. Identity-hashed for the
-    /// same reason as `nodes`.
+    /// Every `insert_node` writes a header. Every `remove_node` removes it.
+    /// Id-paging scans read this map, not the full `nodes` map. It uses an
+    /// identity hash, like `nodes`.
     node_headers: DashMap<NodeId, NodeHeader, IdHashBuilder>,
-    /// Label → ids of nodes with that label (Issue #3924). Makes label scans
-    /// O(matches). A leaf in the lock order. Written only with `node_headers`,
-    /// which it mirrors. Empty sets stay: pruning would race an insert.
+    /// Label to ids of nodes with that label (Issue #3924).
+    ///
+    /// Label scans cost O(matches). Code writes this map only when it writes
+    /// `node_headers`. Lock order: `nodes`, then `node_headers`, then this map.
+    /// Empty sets stay, because removing one can race an insert. The map holds
+    /// one set for each label ever used. It assumes one writer for each node
+    /// id at a time (commit serialization).
     label_nodes: DashMap<InternedString, DashSet<NodeId, IdHashBuilder>, IdHashBuilder>,
     /// Edge ID → Edge (O(1) lookup)
     ///
@@ -437,6 +440,10 @@ impl CurrentIndexes {
             Some((old, node.label, node.properties.clone()))
         };
 
+        // Add the id to the new label set BEFORE the node map changes. A
+        // relabel then never hides the node from both labels. Readers check
+        // the label on the node, so an early entry is harmless.
+        self.add_to_label_set(header.label, node_id);
         self.nodes.insert(node.id, node);
 
         if let Some((old, new_label, new_props)) = reindex {
@@ -450,7 +457,7 @@ impl CurrentIndexes {
         }
         drop(registry);
 
-        self.publish_header(header);
+        self.finish_header(header);
         self.ns_nodes.entry(ns_id).or_default().insert(node_id);
     }
 
@@ -637,23 +644,33 @@ impl CurrentIndexes {
     {
         if let Some(mut entry) = self.nodes.get_mut(&id) {
             f(entry.value_mut());
-            // Refresh the header while still holding the write lock so that
-            // label changes are immediately visible to filter_nodes_by_label.
+            // Refresh the header and label set while this write lock is held.
+            // A label change is then visible to `filter_nodes_by_label`.
             let header = NodeHeader::from(entry.value());
             self.publish_header(header);
         }
     }
 
+    /// Add `id` to the set for `label`.
+    fn add_to_label_set(&self, label: InternedString, id: NodeId) {
+        // Read lock on the common path. `entry()` takes a write lock.
+        if let Some(set) = self.label_nodes.get(&label) {
+            set.insert(id);
+        } else {
+            self.label_nodes.entry(label).or_default().insert(id);
+        }
+    }
+
     /// Write `header` and move the node to its label set.
-    ///
-    /// Adds to the new set before removing from the old one, so a label change
-    /// never hides the node from both.
     fn publish_header(&self, header: NodeHeader) {
+        self.add_to_label_set(header.label, header.id);
+        self.finish_header(header);
+    }
+
+    /// Write `header`. Then drop the id from the old label set, if the label
+    /// changed. The caller must add the id to the new set first.
+    fn finish_header(&self, header: NodeHeader) {
         let prior = self.node_headers.insert(header.id, header);
-        self.label_nodes
-            .entry(header.label)
-            .or_default()
-            .insert(header.id);
         if let Some(old) = prior.filter(|p| p.label != header.label)
             && let Some(set) = self.label_nodes.get(&old.label)
         {
@@ -1005,10 +1022,11 @@ impl CurrentIndexes {
 
     /// Return an iterator over the IDs of all nodes whose label matches `label`.
     ///
-    /// Reads the label index: O(matches), not O(total nodes). Copies the ids
+    /// Reads the label index. Cost is O(matches). The function copies the ids
     /// first, so no shard guard is held while the caller iterates.
     ///
-    /// To limit results, chain `.take(n)` on the returned iterator.
+    /// An id can be stale for a moment after a concurrent remove. Callers
+    /// that need the node must handle a missing node.
     pub fn filter_nodes_by_label(
         &self,
         label: InternedString,
@@ -1023,9 +1041,9 @@ impl CurrentIndexes {
 
     /// Clone every node with `label`, using the label index.
     ///
-    /// O(matches). The node map is authoritative: an id whose node is gone, or whose
-    /// label no longer matches, is skipped. This is not a point-in-time
-    /// snapshot (Issue #3924).
+    /// Cost is O(matches). The node map is the source of truth. The function
+    /// skips an id if its node is gone. It also skips an id if the label
+    /// changed. The result is not a point-in-time snapshot (Issue #3924).
     pub fn nodes_by_label(&self, label: InternedString) -> Vec<Node> {
         self.filter_nodes_by_label(label)
             .filter_map(|id| {
@@ -1039,7 +1057,8 @@ impl CurrentIndexes {
 
     /// Return ids of nodes with `label` whose `key` property equals `value`.
     ///
-    /// O(matches) via the label index. Same race rules as [`nodes_by_label`](Self::nodes_by_label) (Issue #3924).
+    /// Cost is O(matches). Race behavior is the same as
+    /// [`nodes_by_label`](Self::nodes_by_label) (Issue #3924).
     pub fn node_ids_by_label_property_scan(
         &self,
         label: InternedString,
@@ -3075,12 +3094,13 @@ mod node_header_index_tests {
         indexes.nodes.remove(&NodeId::new(1).unwrap());
 
         let label = GLOBAL_INTERNER.intern("Person").unwrap();
+        assert_eq!(indexes.filter_nodes_by_label(label).count(), 1);
         assert!(indexes.nodes_by_label(label).is_empty());
     }
 
     #[test]
     fn test_nodes_by_label_skips_stale_header_label() {
-        // The node map is authoritative: a stale header label must not match.
+        // The node map is the source of truth. A stale label must not match.
         let indexes = CurrentIndexes::new();
         indexes.insert_node(create_test_node(1, "Person"));
         let user = GLOBAL_INTERNER.intern("User").unwrap();
@@ -3091,6 +3111,7 @@ mod node_header_index_tests {
             .label = user;
 
         let person = GLOBAL_INTERNER.intern("Person").unwrap();
+        assert_eq!(indexes.filter_nodes_by_label(person).count(), 1);
         assert!(indexes.nodes_by_label(person).is_empty());
     }
 
@@ -3132,6 +3153,76 @@ mod node_header_index_tests {
         indexes.remove_node(id);
         assert_eq!(indexes.filter_nodes_by_label(user).count(), 0);
         assert!(indexes.nodes_by_label(user).is_empty());
+    }
+
+    #[test]
+    fn test_label_index_with_node_mut_relabel_and_noop() {
+        let indexes = CurrentIndexes::new();
+        let person = GLOBAL_INTERNER.intern("Person").unwrap();
+        let user = GLOBAL_INTERNER.intern("User").unwrap();
+        let id = NodeId::new(5).unwrap();
+        indexes.insert_node(create_test_node(5, "Person"));
+
+        indexes.with_node_mut(id, |_| {});
+        assert_eq!(indexes.filter_nodes_by_label(person).count(), 1);
+
+        indexes.with_node_mut(id, |n| n.label = user);
+        assert_eq!(indexes.filter_nodes_by_label(person).count(), 0);
+        assert_eq!(
+            indexes.filter_nodes_by_label(user).collect::<Vec<_>>(),
+            vec![id]
+        );
+    }
+
+    #[test]
+    fn test_label_index_same_label_reinsert_and_reuse_after_remove() {
+        let indexes = CurrentIndexes::new();
+        let label = GLOBAL_INTERNER.intern("Person").unwrap();
+        let id = NodeId::new(8).unwrap();
+        indexes.insert_node(create_test_node(8, "Person"));
+        indexes.insert_node(create_test_node(8, "Person"));
+        assert_eq!(indexes.filter_nodes_by_label(label).count(), 1);
+
+        indexes.remove_node(id);
+        assert_eq!(indexes.filter_nodes_by_label(label).count(), 0);
+        indexes.insert_node(create_test_node(8, "Person"));
+        assert_eq!(indexes.nodes_by_label(label).len(), 1);
+    }
+
+    #[test]
+    fn test_label_index_relabel_never_hides_node_under_concurrency() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let idx = Arc::new(CurrentIndexes::new());
+        idx.insert_node(create_test_node(1, "LblRaceA"));
+        let a = GLOBAL_INTERNER.intern("LblRaceA").unwrap();
+        let b = GLOBAL_INTERNER.intern("LblRaceB").unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let (idx, stop) = (Arc::clone(&idx), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let mut i = 0u32;
+                while !stop.load(Ordering::Relaxed) {
+                    let l = if i.is_multiple_of(2) {
+                        "LblRaceB"
+                    } else {
+                        "LblRaceA"
+                    };
+                    idx.insert_node(create_test_node(1, l));
+                    i += 1;
+                }
+            })
+        };
+        for _ in 0..20_000 {
+            // Read the new set first: the writer adds there before it removes.
+            let n = idx.filter_nodes_by_label(b).count() + idx.filter_nodes_by_label(a).count();
+            assert!(n >= 1, "node missing from both label sets");
+        }
+        stop.store(true, Ordering::Relaxed);
+        writer.join().unwrap();
+        let total = idx.filter_nodes_by_label(a).count() + idx.filter_nodes_by_label(b).count();
+        assert_eq!(total, 1, "exactly one set holds the node when idle");
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! latest version of the dataset, ensuring the CSR adjacency indexes remain consistent.
 
 use super::*;
+use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::property::{PropertyMapBuilder, PropertyValue};
 
 #[test]
@@ -2408,4 +2409,18 @@ fn test_find_nodes_by_property_scan_respects_label_and_value() {
 
     let ids = storage.find_nodes_by_property("LblScanF", "t", &PropertyValue::Float(1.5));
     assert_eq!(ids, vec![hit]);
+}
+
+#[test]
+fn test_label_scan_follows_label_change_on_replace() {
+    let storage = CurrentStorage::new();
+    let id = storage
+        .create_node("LblRepOld", PropertyMapBuilder::new().build())
+        .unwrap();
+    let mut node = storage.get_node(id).unwrap();
+    node.label = GLOBAL_INTERNER.intern("LblRepNew").unwrap();
+    storage.update_node_direct(node, 5000.into()).unwrap();
+
+    assert!(storage.get_nodes_by_label("LblRepOld").is_empty());
+    assert_eq!(storage.get_nodes_by_label("LblRepNew").len(), 1);
 }

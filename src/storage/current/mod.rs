@@ -2727,8 +2727,8 @@ impl CurrentStorage {
     /// duplicate-free and gap-free across calls.
     ///
     /// When `label` is `Some`, only ids of live nodes carrying that interned
-    /// label are considered (via the hot 16-byte header index); when `None`,
-    /// every live node id is considered.
+    /// label are considered (via the label index); when `None`, every live
+    /// node id is considered (via the header map).
     ///
     /// # Why this recovers O(live) scan time
     ///
@@ -2747,7 +2747,7 @@ impl CurrentStorage {
     ///
     /// # Concurrency
     ///
-    /// Enumeration briefly holds each `node_headers` DashMap shard lock only
+    /// Enumeration (`label = None`) briefly holds each `node_headers` shard lock only
     /// while copying ids into the heap, releasing every lock before returning;
     /// no lock is held across the returned page. The snapshot is relaxed (not
     /// isolated): a node inserted or deleted concurrently with enumeration may
@@ -2861,9 +2861,9 @@ impl CurrentStorage {
     ///
     /// # Performance
     ///
-    /// - **Indexed**: O(M) probe, M = matches.
-    /// - **Fallback** (no property index, or Float value): O(L), L = nodes with
-    ///   the label (label index).
+    /// - **Indexed**: O(M), M = matches.
+    /// - **Fallback** (no property index, or a Float value): O(L), L = nodes
+    ///   with the label.
     /// - **Space**: O(M)
     pub fn find_nodes_by_property(
         &self,
@@ -3161,12 +3161,10 @@ impl CurrentStorage {
     ///
     /// # Performance
     ///
-    /// - **Time Complexity**: O(n) where n is the total number of nodes
-    /// - **Space Complexity**: O(1) - iterator, no allocation
-    /// - **Filtering**: Uses interned string comparison (pointer equality)
+    /// - **Time**: O(M), M = nodes with the label (label index).
+    /// - **Space**: O(M). The function copies the ids first.
     ///
-    /// Note: This operation scans all nodes. For workloads with frequent label scans,
-    /// consider using the query engine's optimized label index lookups.
+    /// An id can be stale for a moment after a concurrent delete.
     ///
     /// # Example
     ///
@@ -3177,16 +3175,11 @@ impl CurrentStorage {
     /// }
     /// ```
     pub fn scan_nodes_by_label(&self, label: &str) -> impl Iterator<Item = NodeId> + '_ {
-        // Look up the label in the interner without creating a new entry
-        // If the label was never interned, no nodes with that label exist
-        let interned_label = GLOBAL_INTERNER.get_id(label);
-
-        self.indexes
-            .iter_nodes()
-            .filter(move |node_ref| {
-                interned_label.is_some_and(|label_id| node_ref.label == label_id)
-            })
-            .map(|node_ref| node_ref.id)
+        // An unknown label has no nodes. Do not intern it.
+        GLOBAL_INTERNER
+            .get_id(label)
+            .into_iter()
+            .flat_map(|label_id| self.indexes.filter_nodes_by_label(label_id))
     }
 
     /// Create an MVCC snapshot at the specified LSN.
