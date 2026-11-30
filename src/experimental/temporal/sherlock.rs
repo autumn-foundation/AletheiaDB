@@ -13,6 +13,8 @@
 //! - **Clue**: A specific condition to look for (e.g., Property Change).
 //! - **Mystery**: A sequence of Clues with time constraints.
 //! - **Deduction**: A concrete sequence of events that matches the Mystery.
+// Panics are bugs in library code. Tests may unwrap.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use crate::AletheiaDB;
 use crate::core::error::Result;
@@ -274,12 +276,12 @@ impl<'a> Sherlock<'a> {
                 // Found potential start.
                 let mut current_sequence = vec![version.temporal.valid_time().start()];
                 let start_time = current_sequence[0];
+                let mut prev_event_time = start_time;
                 let mut current_version_idx = i;
                 let mut matched_so_far = true;
 
                 for next_clue_idx in 1..mystery.clues.len() {
                     let mut found_next = false;
-                    let prev_event_time = *current_sequence.last().unwrap();
 
                     // Search forward from the next index (saturating to avoid overflow edge cases).
                     for (j, candidate) in versions
@@ -309,6 +311,7 @@ impl<'a> Sherlock<'a> {
 
                         if self.matches_clue(candidate, &mystery.clues[next_clue_idx]) {
                             current_sequence.push(candidate_time);
+                            prev_event_time = candidate_time;
                             current_version_idx = j;
                             found_next = true;
                             break; // Move to next clue

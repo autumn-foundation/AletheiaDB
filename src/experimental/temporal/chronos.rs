@@ -76,6 +76,8 @@
 //! # #[cfg(not(feature = "semantic-temporal"))]
 //! # fn main() {}
 //! ```
+// Panics are bugs in library code. Tests may unwrap.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use crate::AletheiaDB;
 use crate::core::error::Result;
@@ -145,7 +147,9 @@ impl<'a> Chronos<'a> {
         visited.insert(start);
 
         while let Some(path) = queue.pop_front() {
-            let current = *path.last().unwrap();
+            let Some(&current) = path.last() else {
+                continue;
+            };
 
             if current == end {
                 return Ok(Some(path));
@@ -253,7 +257,7 @@ impl<'a> Chronos<'a> {
 
             // Merge overlapping/adjacent intervals for this edge (though versions shouldn't overlap usually)
             // But let's be safe.
-            edge_intervals = Self::merge_intervals(edge_intervals);
+            edge_intervals = Self::merge_intervals(edge_intervals)?;
 
             // Intersect current common_intervals with edge_intervals
             common_intervals = Self::intersect_interval_sets(&common_intervals, &edge_intervals)?;
@@ -277,23 +281,19 @@ impl<'a> Chronos<'a> {
     }
 
     // Helper: Merge overlapping/adjacent intervals
-    fn merge_intervals(mut intervals: Vec<TimeRange>) -> Vec<TimeRange> {
-        if intervals.is_empty() {
-            return intervals;
-        }
+    fn merge_intervals(mut intervals: Vec<TimeRange>) -> Result<Vec<TimeRange>> {
         intervals.sort_by_key(|r| r.start());
+        let mut iter = intervals.into_iter();
+        let Some(mut current) = iter.next() else {
+            return Ok(Vec::new());
+        };
 
         let mut merged = Vec::new();
-        let mut current = intervals[0];
-
-        for next in intervals.into_iter().skip(1) {
+        for next in iter {
             if next.start() <= current.end() {
-                // Overlap or adjacent, extend current
+                // Overlap or adjacent: extend current.
                 if next.end() > current.end() {
-                    // We need to reconstruct TimeRange because fields are private/immutable
-                    // Assuming we can create new TimeRange.
-                    // This unwrap is safe because start <= end is guaranteed if next.end > current.end >= current.start
-                    current = TimeRange::new(current.start(), next.end()).unwrap();
+                    current = TimeRange::new(current.start(), next.end())?;
                 }
             } else {
                 merged.push(current);
@@ -301,7 +301,7 @@ impl<'a> Chronos<'a> {
             }
         }
         merged.push(current);
-        merged
+        Ok(merged)
     }
 
     // Helper: Intersect two sets of disjoint sorted intervals
@@ -399,6 +399,28 @@ mod tests {
     use crate::api::transaction::WriteOps;
     use crate::core::property::PropertyMapBuilder;
     use crate::core::temporal::time;
+
+    fn range(a: i64, b: i64) -> TimeRange {
+        TimeRange::new(time::from_secs(a), time::from_secs(b)).unwrap()
+    }
+
+    #[test]
+    fn test_merge_intervals_empty() {
+        assert!(Chronos::merge_intervals(Vec::new()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_merge_intervals_overlap_adjacent_and_disjoint() {
+        let merged = Chronos::merge_intervals(vec![
+            range(50, 60),
+            range(0, 10),
+            range(10, 20), // adjacent
+            range(5, 15),  // overlap
+            range(55, 58), // contained
+        ])
+        .unwrap();
+        assert_eq!(merged, vec![range(0, 20), range(50, 60)]);
+    }
 
     #[test]
     fn test_snapshot_pathfinding() {
