@@ -18,7 +18,7 @@ use crate::index::incremental_adjacency::{
 use crate::index::property_index::{ValueKey, same_value_key, value_key};
 use arc_swap::ArcSwap;
 use dashmap::{DashMap, DashSet};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasherDefault;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -233,12 +233,16 @@ pub struct CurrentIndexes {
     ///
     /// # Lock discipline
     ///
-    /// A **leaf** in the lock-acquisition order (like `ns_nodes`): lock-free
-    /// `DashMap` of lock-free `DashSet`s, mutated only inside
-    /// `insert_node`/`remove_node`, never calling back into `historical`, `wal`,
-    /// or `current_timestamp`. The inner set is `NodeId`-keyed so it is
-    /// identity-hashed, not SipHashed.
-    prop_index: DashMap<(InternedString, InternedString, ValueKey), DashSet<NodeId, IdHashBuilder>>,
+    /// A **leaf** in the lock-acquisition order (like `ns_nodes`), mutated only
+    /// inside `insert_node`/`remove_node`, never calling back into `historical`,
+    /// `wal`, or `current_timestamp`.
+    ///
+    /// Each bucket is a plain `HashSet`: the outer shard lock guards it, so it
+    /// needs no lock of its own. A read iterates it without allocation, which
+    /// a `DashSet` cannot do (Issue #3821). A remove takes the outer shard
+    /// write lock, so removes from buckets in one shard occur one at a time.
+    /// The set is identity-hashed.
+    prop_index: DashMap<(InternedString, InternedString, ValueKey), HashSet<NodeId, IdHashBuilder>>,
 }
 
 impl CurrentIndexes {
@@ -506,21 +510,16 @@ impl CurrentIndexes {
         self.prop_index.entry(key).or_default().insert(id);
     }
 
-    /// Remove `id` from a property-index value bucket, reclaiming the bucket if
-    /// it drains empty. Mirrors the `ns_nodes` reclaim: the read guard is dropped
-    /// before `remove_if`, which re-checks emptiness under the shard write lock,
-    /// so a concurrent insert racing the reclaim never loses its set.
+    /// Remove `id` from a property-index value bucket. Removes the bucket if it
+    /// becomes empty. One shard write guard covers both steps, so a concurrent
+    /// insert cannot lose its id when the empty bucket is removed.
     fn prop_index_remove(&self, key: (InternedString, InternedString, ValueKey), id: NodeId) {
-        let now_empty = match self.prop_index.get(&key) {
-            Some(set) => {
-                set.remove(&id);
-                set.is_empty()
-            }
-            None => false,
-        };
-        if now_empty {
-            self.prop_index.remove_if(&key, |_, set| set.is_empty());
-        }
+        // Do not use `entry()` here: it reserves a slot, which can rehash a
+        // full shard on a delete (Issue #3821).
+        self.prop_index.remove_if_mut(&key, |_, set| {
+            set.remove(&id);
+            set.is_empty()
+        });
     }
 
     /// Exclusive upper bound on the node id space: `max(id ever inserted) + 1`.
@@ -1137,17 +1136,10 @@ impl CurrentIndexes {
     ) -> Vec<NodeId> {
         self.prop_index
             .get(&(label, prop_key, value.clone()))
-            .map(|set| {
-                // Pre-size from the set's own length: `DashSet::iter()`'s
-                // `size_hint()` doesn't reflect the true element count, so an
-                // unsized `collect()` under-guesses and `Vec` grows by
-                // repeated reallocation as it fills (mirrors the
-                // `capacity_hint()` idiom already used by the adjacency
-                // merged-path readers in `storage/current/mod.rs`).
-                let mut result = Vec::with_capacity(set.len());
-                result.extend(set.iter().map(|e| *e.key()));
-                result
-            })
+            // A `HashSet` gives an exact size hint, so `collect` allocates the
+            // result once. A `DashSet` walk allocates once for each shard
+            // (Issue #3821).
+            .map(|set| set.iter().copied().collect())
             .unwrap_or_default()
     }
 

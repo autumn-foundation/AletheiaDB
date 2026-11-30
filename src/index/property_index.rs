@@ -47,8 +47,14 @@
 //! # Lock discipline
 //!
 //! Like `ns_nodes`, the backing maps are a **leaf** in the lock-acquisition order:
-//! lock-free `DashMap`s mutated only inside `insert_node` / `remove_node`, never
+//! sharded `DashMap`s mutated only inside `insert_node` / `remove_node`, never
 //! calling back into `historical`, `wal`, or `current_timestamp`.
+//!
+//! `DashMap::iter()` allocates one guard for each shard. For this reason, each
+//! value bucket is a plain `HashSet` under the outer shard lock, not a
+//! `DashSet`. An indexed read allocates only its result `Vec` (Issue #3821).
+//! A remove takes the outer shard write lock, so removes from buckets in one
+//! shard occur one at a time.
 //!
 //! The registry of enabled pairs is an `ArcSwap`. Only enable and disable
 //! change it, through `rcu` (Issue #3830).

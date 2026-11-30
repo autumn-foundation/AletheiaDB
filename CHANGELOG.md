@@ -199,6 +199,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An indexed `find_nodes_by_property` lookup allocates only its result `Vec`
+  (Issue #3821). Each property-index value bucket is now a `HashSet` under the
+  outer `DashMap` shard lock, not a `DashSet`. A `DashSet` walk allocated once
+  for each shard. A remove no longer uses `entry()`, which can rehash a full
+  shard.
 - Multi-variable Cypher `MATCH` is faster (Issue #3831). The matcher checks
   each top-level `WHERE ... AND ...` conjunct when it binds the last variable
   of that conjunct, and stops a failed branch immediately. It does not clone
