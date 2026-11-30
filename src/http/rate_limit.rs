@@ -30,8 +30,9 @@
 //! slot instead, inside [`FrameworkErrorLayer`](crate::http::FrameworkErrorLayer).
 //! It covers every HTTP route and every MCP `tools/call` (the call is replayed
 //! through the app stack with the caller's `Authorization` header, so it is
-//! charged once, to the principal). MCP `initialize`, `tools/list`, and other
-//! non-tool methods are not limited, as before Issue #3915.
+//! charged once, to the principal). The `/mcp` gate covers the rest with
+//! [`NativeRateLimitLayer::check`] (Issue #3919): non-tool methods and refused
+//! requests, from a clone of this layer, so the buckets are shared.
 //!
 //! # Opt-in
 //!
@@ -39,11 +40,16 @@
 //! [`RATE_LIMIT_RPS_ENV`] (and optionally [`RATE_LIMIT_BURST_ENV`]) for the
 //! binaries, or the servers' own config types in code.
 
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use autumn_web::security::{KeyStrategy, RateLimitConfig, RateLimitLayer, RateLimitPrincipal};
+use axum::body::Body;
 use axum::extract::Request;
+use axum::http::request::Parts;
+use axum::response::Response;
+use tower::{Layer, ServiceExt};
 
 use crate::auth::AuthStore;
 use crate::http::auth::extract_credential_headers;
@@ -131,6 +137,43 @@ impl NativeRateLimitLayer {
             principal: RateLimitPrincipalLayer::new(store),
             limiter: RateLimitLayer::from_config(&limiter_config(requests_per_second, burst)),
         }
+    }
+
+    /// Take one token from the bucket of a request, without running a handler.
+    ///
+    /// For code that runs before the app stack, such as the `/mcp` gate
+    /// (Issue #3919). Clones of the layer share buckets, so the token comes
+    /// from the same bucket the app-wide layer uses.
+    ///
+    /// `principal` is the id of a caller whose key the caller has already
+    /// verified. `None` keys the bucket on the peer address.
+    ///
+    /// Returns `None` when the request may go on. Returns the `429` in the
+    /// #3234 envelope, with `Retry-After`, when the bucket is empty.
+    pub async fn check(&self, parts: &Parts, principal: Option<&str>) -> Option<Response> {
+        let mut probe = Request::new(Body::empty());
+        *probe.method_mut() = parts.method.clone();
+        *probe.uri_mut() = parts.uri.clone();
+        *probe.headers_mut() = parts.headers.clone();
+        *probe.extensions_mut() = parts.extensions.clone();
+        match principal {
+            Some(id) => {
+                probe
+                    .extensions_mut()
+                    .insert(RateLimitPrincipal(id.to_owned()));
+            }
+            None => {
+                probe.extensions_mut().remove::<RateLimitPrincipal>();
+            }
+        }
+        let admit = tower::service_fn(|_req: Request| async {
+            Ok::<_, Infallible>(Response::new(Body::empty()))
+        });
+        let Ok(response) = self.limiter.layer(admit).oneshot(probe).await;
+        if response.status().is_success() {
+            return None;
+        }
+        Some(crate::http::framework_errors::rewrite(response, None, parts.uri.path()).await)
     }
 }
 
@@ -333,5 +376,99 @@ mod tests {
             None,
             "a revoked key falls back to the IP bucket"
         );
+    }
+
+    fn parts(peer: &str) -> Parts {
+        let mut req = axum::http::Request::builder()
+            .uri("/mcp")
+            .body(())
+            .expect("request");
+        let addr: std::net::SocketAddr = peer.parse().expect("peer");
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(addr));
+        req.into_parts().0
+    }
+
+    #[tokio::test]
+    async fn check_takes_tokens_until_the_bucket_is_empty() {
+        let layer = NativeRateLimitLayer::new(Arc::new(AuthStore::new()), 1, 2);
+        let p = parts("10.9.0.1:1");
+        assert!(layer.check(&p, None).await.is_none());
+        assert!(layer.check(&p, None).await.is_none());
+        let throttled = layer.check(&p, None).await.expect("429");
+        assert_eq!(
+            throttled.status(),
+            axum::http::StatusCode::TOO_MANY_REQUESTS
+        );
+        assert!(throttled.headers().contains_key("retry-after"));
+        let body = axum::body::to_bytes(throttled.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let v: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(v["error"]["code"], "RESOURCE_EXHAUSTED", "{v}");
+        assert_eq!(v["error"]["retriable"], true, "{v}");
+    }
+
+    #[tokio::test]
+    async fn check_keys_on_the_principal_or_the_address() {
+        let layer = NativeRateLimitLayer::new(Arc::new(AuthStore::new()), 1, 1);
+        let p = parts("10.9.0.2:1");
+        assert!(layer.check(&p, Some("alice")).await.is_none());
+        assert!(
+            layer.check(&p, Some("alice")).await.is_some(),
+            "alice is spent"
+        );
+        assert!(
+            layer.check(&p, Some("bob")).await.is_none(),
+            "bob has his own"
+        );
+        assert!(
+            layer.check(&p, None).await.is_none(),
+            "the address has its own"
+        );
+        let moved = parts("10.9.0.3:1");
+        assert!(
+            layer.check(&moved, Some("alice")).await.is_some(),
+            "alice's bucket follows her"
+        );
+    }
+
+    #[tokio::test]
+    async fn check_shares_buckets_with_clones() {
+        let layer = NativeRateLimitLayer::new(Arc::new(AuthStore::new()), 1, 1);
+        let clone = layer.clone();
+        let p = parts("10.9.0.4:1");
+        assert!(layer.check(&p, Some("carol")).await.is_none());
+        assert!(clone.check(&p, Some("carol")).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn check_ignores_a_forged_principal_when_none_is_given() {
+        let layer = NativeRateLimitLayer::new(Arc::new(AuthStore::new()), 1, 1);
+        let mut p = parts("10.9.0.5:1");
+        p.extensions.insert(RateLimitPrincipal("alice".to_owned()));
+        // Keyed on the address, not on the forged principal.
+        assert!(layer.check(&p, None).await.is_none());
+        let clean = parts("10.9.0.6:1");
+        assert!(
+            layer.check(&clean, Some("alice")).await.is_none(),
+            "alice's own bucket is untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn check_ignores_credential_headers_without_a_principal() {
+        let layer = NativeRateLimitLayer::new(Arc::new(AuthStore::new()), 1, 1);
+        let mut req = axum::http::Request::builder()
+            .uri("/mcp")
+            .header("authorization", "Bearer anything")
+            .body(())
+            .expect("request");
+        let addr: std::net::SocketAddr = "10.9.0.7:1".parse().expect("peer");
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(addr));
+        let p = req.into_parts().0;
+        assert!(layer.check(&p, None).await.is_none());
+        assert!(layer.check(&p, None).await.is_some(), "the address bucket");
     }
 }

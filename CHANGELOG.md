@@ -81,11 +81,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `RESOURCE_EXHAUSTED`, `retriable: true`, `details.retry_after_secs`.
   - **Coverage**: HTTP routes and MCP `tools/call`. The tool call is charged
     once, to the principal, and is returned as an MCP tool error. MCP non-tool
-    methods are not limited yet (Issue #3919).
+    methods are limited at the `/mcp` gate (Issue #3919).
   - **New public API**: `aletheiadb::http::{NativeRateLimitLayer,
     RateLimitPrincipalLayer, rate_limit_from_env, RATE_LIMIT_RPS_ENV,
     RATE_LIMIT_BURST_ENV}`, `RateLimitConfig::{disabled, is_enabled}`,
     `aletheia_server::daemon::DaemonConfig::with_rate_limit`.
+- Rate limiting at the `/mcp` gate (Issue #3919, ADR-0070). The gate charges
+  the shared limiter for `initialize`, `tools/list`, `ping`, and other
+  non-tool methods. It also charges refused requests (`403`, `400`, `413`).
+  It charges a failed login to the peer address. It does not charge a passing
+  `tools/call`, because the replay charges it. New API:
+  `NativeRateLimitLayer::check`, `McpSecurityLayer::with_rate_limit`.
 - `aletheiadb::http::{FrameworkErrorLayer, EnvelopeExceptionFilter,
   classify_status}`: the shared framework-error rendering and its status
   table, and `extract_credential_headers`, the one credential parser both

@@ -287,9 +287,11 @@ ALETHEIADB_RATE_LIMIT_RPS=20 ALETHEIADB_RATE_LIMIT_BURST=40 aletheia daemon star
   the envelope `{"error":{"code":"RESOURCE_EXHAUSTED","retriable":true,
   "details":{"reason":"rate_limit","retry_after_secs":N}}}`. Over MCP, a
   throttled `tools/call` is a tool error carrying the same envelope.
-- **Coverage**: every HTTP route and every MCP `tools/call`. MCP
-  `initialize`, `tools/list`, and other non-tool methods are not limited yet
-  (Issue #3919).
+- **Coverage**: every HTTP route and every MCP request. A `tools/call` is
+  charged once, to the principal. Other MCP methods (`initialize`,
+  `tools/list`, `ping`) and requests the `/mcp` gate refuses (`403`, `400`,
+  `413`) use the same principal bucket. A failed `/mcp` login uses the
+  peer-address bucket.
 - **State**: an in-memory LRU of 10,000 buckets per process. Under heavy
   churn of distinct keyless addresses, the oldest buckets are evicted (and
   start full again). Enforce a global cap at the reverse proxy if you need one.
@@ -309,9 +311,6 @@ non-leaking auth errors.
 - **OIDC / SAML / OAuth** identity-provider integration.
 - **Per-label / per-property grants** (row- or field-level
   authorization); roles are database-wide.
-- Rate limiting of rejected `/mcp` requests and MCP non-tool methods
-  (Issue #3919). HTTP routes, including failed authentication attempts, are
-  limited per client IP when rate limiting is on.
 
 ## Crypto-shred is an admin-only operation
 

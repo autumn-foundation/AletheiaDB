@@ -568,9 +568,12 @@ authenticated principal (a valid API key, verified first by
 `RateLimitPrincipalLayer`) and per peer IP otherwise. It is mounted in the user
 slot rather than enabled through `[security.rate_limit]`, because autumn's
 `/mcp` envelope stack would key MCP by IP and answer problem+json. It covers
-HTTP routes and MCP `tools/call` (charged once, on the replay); MCP non-tool
-methods are not limited yet (Issue #3919). See
-[docs/adr/0069-framework-errors-and-native-rate-limiting.md](docs/adr/0069-framework-errors-and-native-rate-limiting.md).
+HTTP routes and MCP `tools/call` (charged once, on the replay). The `/mcp` gate
+holds a clone of the same limiter, so the buckets are shared. It charges
+non-tool methods, refused frames, and auth failures (per peer IP). It does not
+charge a passing `tools/call` (Issue #3919). See
+[docs/adr/0069-framework-errors-and-native-rate-limiting.md](docs/adr/0069-framework-errors-and-native-rate-limiting.md)
+and [docs/adr/0070-mcp-gate-rate-limiting.md](docs/adr/0070-mcp-gate-rate-limiting.md).
 
 **Database stats (Issue #3222)**: `database_stats` (no arguments) returns a
 holistic snapshot in one call so an LLM/operator can orient itself before
