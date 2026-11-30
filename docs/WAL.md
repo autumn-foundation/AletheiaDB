@@ -1055,6 +1055,11 @@ Symmetrically, a failure whose `start_flush` was refused is carried into the
 next epoch that does open — `current_epoch` did not move, so that epoch covers
 exactly the transactions whose data was lost.
 
+`flush()` and key rotation use the same queues (Issue #3908). They open an
+epoch when they drain entries and finish it after the write. A failed write
+fails the epoch. A refused `finish_flush` goes to the queue, and the flusher
+retries it. A refused `start_flush` carries the failure to the next epoch.
+
 Should the coordinator lock stay unusable for ~1024 consecutive cycles, the
 flusher fails fast the same way a poisoned lock does. Dropping the oldest entry
 would silently destroy the durability outcome the queue exists to preserve, and
@@ -1162,6 +1167,11 @@ A foreground caller takes the lock **before** it drains the ring buffer. A
 timeout drains nothing, so buffered entries stay and a later flush can make
 them durable. Key rotation does flush, seal, advance, and reopen in one
 acquisition.
+
+In GroupCommit mode, `flush()` and key rotation then take `commit_membership`
+(order: writer, then membership). They drain the ring and open the epoch in
+that one step. After the write, they give the outcome to that epoch (Issue
+#3908).
 
 The error is `StorageError::WalError`:
 
