@@ -5,7 +5,8 @@
 Accepted — 2026-04-19. **Partially superseded — 2026-07-13** (see
 [Supersession: rate limiting returns under autumn 0.5](#supersession-rate-limiting-returns-under-autumn-05) below). The legacy server moved to autumn-web 0.11 on 2026-11-29: the `maud`
 workaround is gone, and the body cap and actuator hardening now go through
-autumn's config ([ADR-0066](0066-autumn-web-0-11-on-both-http-servers.md)).
+autumn's config ([ADR-0066](0066-autumn-web-0-11-on-both-http-servers.md)). Rate limiting is now autumn-web's native limiter, per principal, on both
+servers ([ADR-0067](0067-framework-errors-and-native-rate-limiting.md)).
 
 ## Supersession: rate limiting returns under autumn 0.5
 

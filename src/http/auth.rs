@@ -113,7 +113,19 @@ impl AuthContext {
 /// Returns `None` for missing or malformed headers — every failure collapses
 /// into the same uniform 401 upstream, deliberately.
 fn extract_credential(parts: &Parts) -> Option<String> {
-    if let Some(value) = parts.headers.get(axum::http::header::AUTHORIZATION) {
+    extract_credential_headers(&parts.headers)
+}
+
+/// The credential a request presents: `Authorization: Bearer <key>`
+/// (ASCII-case-insensitive scheme) first, then `x-api-key: <key>`; both
+/// trimmed, an empty one rejected, a malformed header `None`.
+///
+/// The one parser for both HTTP servers' extractors, the daemon's `/mcp` gate,
+/// and the rate limiter's principal keying, so they agree on what a request
+/// presents.
+#[must_use = "the extracted credential must be verified against the auth store"]
+pub fn extract_credential_headers(headers: &axum::http::HeaderMap) -> Option<String> {
+    if let Some(value) = headers.get(axum::http::header::AUTHORIZATION) {
         let s = value.to_str().ok()?;
         let (scheme, rest) = s.split_once(' ')?;
         if !scheme.eq_ignore_ascii_case("bearer") {
@@ -125,7 +137,7 @@ fn extract_credential(parts: &Parts) -> Option<String> {
         }
         return Some(token.to_string());
     }
-    if let Some(value) = parts.headers.get("x-api-key") {
+    if let Some(value) = headers.get("x-api-key") {
         let token = value.to_str().ok()?.trim();
         if token.is_empty() {
             return None;

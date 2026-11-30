@@ -30,9 +30,8 @@
 //! # Default-off (parity)
 //!
 //! Both constructors return `None` unless the operator opts in (the cap is
-//! `Some(n)` with `n > 0`), mirroring the default-off `tower-governor` rate
-//! limiter ([`governor_layer`](crate::security::rate_limit::governor_layer)): by
-//! default no layer is mounted and behavior is byte-for-byte today's (no
+//! `Some(n)` with `n > 0`), mirroring the default-off native rate limiter
+//! ([`rate_limit`](crate::security::rate_limit)): by default no layer is mounted and behavior is byte-for-byte today's (no
 //! backpressure). A configured `Some(0)` is treated as "no budget" (`None`) —
 //! a zero-permit semaphore would wedge every request, never a useful config.
 

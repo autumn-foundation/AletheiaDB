@@ -265,6 +265,34 @@ absent, not an empty string).
 | `ALETHEIADB_BOOTSTRAP_ADMIN_KEY` | both | Memory-only admin credential (`bootstrap-admin`); never persisted |
 | `ALETHEIADB_MCP_API_KEY` | MCP | The stdio session's credential, re-verified per tool call |
 | `ALETHEIADB_DATA_DIR` | both | Derives the shared key-store path `{data_dir}/auth/keys.json`; no data dir ⇒ memory-only store |
+| `ALETHEIADB_RATE_LIMIT_RPS` | HTTP | Turns rate limiting on: sustained requests per second per API key (per client IP without a valid key). Off when unset |
+| `ALETHEIADB_RATE_LIMIT_BURST` | HTTP | Bucket size per key (default: twice the rate). A value that is not a positive integer stops the server |
+
+## Rate limiting (HTTP servers, opt-in)
+
+Both HTTP servers (`aletheia-server` and `aletheia-daemon`) can rate-limit
+with autumn-web's own token-bucket limiter (Issue #3915). It is **off** unless
+you set `ALETHEIADB_RATE_LIMIT_RPS`:
+
+```bash
+ALETHEIADB_RATE_LIMIT_RPS=20 ALETHEIADB_RATE_LIMIT_BURST=40 aletheia daemon start
+```
+
+- **Per principal.** A request with a valid API key draws from that key's
+  bucket, wherever it comes from. Any other request (no key, a malformed,
+  unknown, or revoked key) draws from the bucket of its TCP peer address, so
+  rotating made-up tokens cannot mint fresh buckets. Behind a reverse proxy
+  every keyless caller shares the proxy's address.
+- **Over the limit**: `429` with `Retry-After` and `X-RateLimit-*` headers and
+  the envelope `{"error":{"code":"RESOURCE_EXHAUSTED","retriable":true,
+  "details":{"reason":"rate_limit","retry_after_secs":N}}}`. Over MCP, a
+  throttled `tools/call` is a tool error carrying the same envelope.
+- **Coverage**: every HTTP route and every MCP `tools/call`. MCP
+  `initialize`, `tools/list`, and other non-tool methods are not limited yet
+  (Issue #3919).
+- **State**: an in-memory LRU of 10,000 buckets per process. Under heavy
+  churn of distinct keyless addresses, the oldest buckets are evicted (and
+  start full again). Enforce a global cap at the reverse proxy if you need one.
 
 ## What this does — and does not — include
 
@@ -281,7 +309,9 @@ non-leaking auth errors.
 - **OIDC / SAML / OAuth** identity-provider integration.
 - **Per-label / per-property grants** (row- or field-level
   authorization); roles are database-wide.
-- Rate limiting on authentication attempts.
+- Rate limiting of rejected `/mcp` requests and MCP non-tool methods
+  (Issue #3919). HTTP routes, including failed authentication attempts, are
+  limited per client IP when rate limiting is on.
 
 ## Crypto-shred is an admin-only operation
 

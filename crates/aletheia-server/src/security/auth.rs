@@ -182,14 +182,13 @@ impl FromRequestParts<AppState> for ApiKeyStore {
     }
 }
 
-/// Per-IP rate-limit settings for the default-**off** `tower-governor` layer
-/// (Lane B3). Present (`Some`) on [`SecurityConfig`](crate::security::SecurityConfig)
-/// only when the operator opts in; the effective switch for
-/// [`governor_layer`](crate::security::rate_limit::governor_layer) is
-/// `SecurityConfig::rate_limit.is_some()`.
+/// Rate-limit settings for autumn's native limiter (Issue #3915), keyed per
+/// authenticated principal and per client IP otherwise. Present (`Some`) on
+/// [`SecurityConfig`](crate::security::SecurityConfig) only when the operator
+/// opts in; see [`rate_limit`](crate::security::rate_limit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RateLimitSettings {
-    /// Sustained requests per second replenished per key (per peer IP).
+    /// Sustained requests per second replenished per key (principal or IP).
     pub rps: u64,
     /// Burst bucket size — the number of requests allowed to arrive at once
     /// before the per-second replenishment throttles them.
@@ -271,26 +270,9 @@ pub fn extract_credential(parts: &Parts) -> Option<String> {
 /// diverge on what counts as a valid credential.
 #[must_use = "the extracted credential must be verified against the auth store"]
 pub fn extract_credential_headers(headers: &axum::http::HeaderMap) -> Option<String> {
-    if let Some(value) = headers.get(axum::http::header::AUTHORIZATION) {
-        let s = value.to_str().ok()?;
-        let (scheme, rest) = s.split_once(' ')?;
-        if !scheme.eq_ignore_ascii_case("bearer") {
-            return None;
-        }
-        let token = rest.trim();
-        if token.is_empty() {
-            return None;
-        }
-        return Some(token.to_owned());
-    }
-    if let Some(value) = headers.get("x-api-key") {
-        let token = value.to_str().ok()?.trim();
-        if token.is_empty() {
-            return None;
-        }
-        return Some(token.to_owned());
-    }
-    None
+    // The one parser both servers share (and the rate limiter's principal
+    // keying, Issue #3915), so they can never disagree on what counts.
+    aletheiadb::http::extract_credential_headers(headers)
 }
 
 /// Adapts AletheiaDB's [`AuthStore`] to autumn's

@@ -36,18 +36,25 @@ pub mod auth;
 mod config;
 pub(crate) mod converters;
 mod error;
+pub mod framework_errors;
 pub mod handlers;
+pub mod rate_limit;
 mod server;
 mod state;
 pub mod trace;
 
-pub use auth::{AuthContext, AuthState, validate_auth_startup};
+pub use auth::{AuthContext, AuthState, extract_credential_headers, validate_auth_startup};
 pub use config::{
     CorsConfig, DEFAULT_MAX_REQUEST_BODY_BYTES, EffectiveQueryLimits, LimitDimension,
     LimitOverrideError, QueryLimitsConfig, QueryLimitsOverride, RateLimitConfig, RowOverflowPolicy,
     ServerConfig, ServerConfigBuilder,
 };
 pub use error::{AletheiaHttpError, ResourceLimitExceeded};
+pub use framework_errors::{EnvelopeExceptionFilter, FrameworkErrorLayer, classify_status};
+pub use rate_limit::{
+    NativeRateLimitLayer, RATE_LIMIT_BURST_ENV, RATE_LIMIT_RPS_ENV, RateLimitPrincipalLayer,
+    rate_limit_from_env,
+};
 // exposed for autumn-web migration spike (Issue #3524): the isolated
 // `aletheia-autumn-spike` crate reuses the exact node → JSON serializer the
 // `POST /query` GetNode path uses, so its parity assertion is a true

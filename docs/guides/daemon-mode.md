@@ -126,6 +126,11 @@ different origin needs that origin listed explicitly, for example
 `AUTUMN_CORS__ALLOWED_ORIGINS=https://my-dashboard.example`. A `*` entry
 there is dropped too.
 
+Rate limiting is off by default. `ALETHEIADB_RATE_LIMIT_RPS` (and optionally
+`ALETHEIADB_RATE_LIMIT_BURST`) turns it on, per API key and per client IP
+otherwise; see
+[rate limiting](security-quickstart.md#rate-limiting-http-servers-opt-in).
+
 ---
 
 ## 2. Point MCP clients at it

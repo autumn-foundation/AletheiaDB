@@ -444,22 +444,42 @@ impl Default for CorsConfig {
     }
 }
 
-/// Rate limiting configuration.
+/// Rate limiting configuration (Issue #3915).
+///
+/// Enforced by autumn-web's native limiter, per authenticated principal (a
+/// valid API key) and per client IP otherwise; see
+/// [`crate::http::rate_limit`]. Rate limiting is **off** by default: the
+/// [`Default`] value is disabled, and [`RateLimitConfig::new`] turns it on.
 #[derive(Debug, Clone)]
 pub struct RateLimitConfig {
-    /// Number of requests allowed per second per IP.
+    /// Sustained requests allowed per second per key.
     requests_per_second: u32,
-    /// Maximum burst size (concurrent requests) per IP.
+    /// Bucket size per key: how many requests may arrive at once.
     burst_size: u32,
+    /// Whether the limiter runs.
+    enabled: bool,
 }
 
 impl RateLimitConfig {
-    /// Create a new rate limit configuration.
+    /// Rate limiting **on**, at `requests_per_second` sustained per key with
+    /// bursts of up to `burst_size`.
     pub fn new(requests_per_second: u32, burst_size: u32) -> Self {
         Self {
             requests_per_second,
             burst_size,
+            enabled: true,
         }
+    }
+
+    /// Rate limiting off (the default).
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self::default()
+    }
+
+    /// Whether the limiter runs.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     /// Get requests per second.
@@ -485,10 +505,13 @@ impl RateLimitConfig {
 }
 
 impl Default for RateLimitConfig {
+    /// Off. The rate fields keep their historical values (10 / 20) for
+    /// callers that read them.
     fn default() -> Self {
         Self {
             requests_per_second: 10,
             burst_size: 20,
+            enabled: false,
         }
     }
 }
@@ -868,6 +891,24 @@ mod tests {
         let config = ServerConfig::default();
         assert_eq!(config.rate_limit().requests_per_second(), 10);
         assert_eq!(config.rate_limit().burst_size(), 20);
+    }
+
+    #[test]
+    fn rate_limiting_is_opt_in() {
+        assert!(
+            !ServerConfig::default().rate_limit().is_enabled(),
+            "off by default"
+        );
+        assert!(!RateLimitConfig::disabled().is_enabled());
+        let on = ServerConfig::builder()
+            .rate_limit(RateLimitConfig::new(5, 9))
+            .build();
+        assert!(
+            on.rate_limit().is_enabled(),
+            "an explicit config turns it on"
+        );
+        assert_eq!(on.rate_limit().requests_per_second(), 5);
+        assert_eq!(on.rate_limit().burst_size(), 9);
     }
 
     #[test]

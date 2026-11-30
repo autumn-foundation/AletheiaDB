@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ⚠️ Breaking changes
 
+- HTTP errors that the framework answers before a handler runs now use the
+  #3234 envelope on both HTTP servers (Issue #3915). Status codes are
+  unchanged; the bodies were `application/problem+json`, `text/plain`, or
+  empty. Affected:
+  - 404 unknown route;
+  - 405 wrong method;
+  - 413 body cap;
+  - 400 / 415 / 422 body rejections;
+  - bad `Host`;
+  - 503 request deadline or load shedding.
+
+  A client that parsed problem+json fields (`type`, `title`, `detail`) should
+  read `error.code` / `error.message`. See the table in
+  `docs/guides/mcp-query-tool.md`.
+- `aletheiadb::http::RateLimitConfig::default()` is now **disabled**, and
+  `RateLimitConfig::new` enables it. Before, nothing enforced the config. An
+  explicit `ServerConfig::builder().rate_limit(RateLimitConfig::new(..))` now
+  turns rate limiting on.
+- `aletheia-server` (daemon crate): the `tower-governor` limiter is gone.
+  Removed: `security::rate_limit::{governor_layer, RateLimit, RateLimitGc,
+  spawn_gc_task, RATE_LIMIT_GC_INTERVAL, SpikeGovernorLayer}` and the
+  `tower_governor` / `governor` dependencies. `SecurableApp::with_body_limit`
+  is now `with_framework_config(&SecurityConfig)`. A `RateLimitSettings` with
+  a zero rate or burst is refused by `validate_startup`; it used to silently
+  mean "no limit".
 - The root crate's `http-server` feature now uses autumn-web 0.11.0 (was 0.4).
   The whole workspace now links one autumn-web. Affects you only if you use
   `aletheiadb::http` from tests: `autumn_web::test::TestApp::from_router` now
@@ -40,6 +65,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fields do.
 
 ### Added
+
+- Native per-principal rate limiting on both HTTP servers (Issue #3915).
+  - **Turning it on**: `ALETHEIADB_RATE_LIMIT_RPS` (and
+    `ALETHEIADB_RATE_LIMIT_BURST`, default twice the rate), or
+    `RateLimitConfig::new` / `SecurityConfig::with_rate_limit` in code.
+  - **Keying**: autumn-web's own `RateLimitLayer`, keyed per authenticated
+    principal (a valid API key) and per peer address otherwise, so made-up
+    tokens cannot mint buckets. State is a bounded LRU.
+  - **Over the limit**: `429` with `Retry-After` and `X-RateLimit-*`, and
+    `RESOURCE_EXHAUSTED`, `retriable: true`, `details.retry_after_secs`.
+  - **Coverage**: HTTP routes and MCP `tools/call`. The tool call is charged
+    once, to the principal, and is returned as an MCP tool error. MCP non-tool
+    methods are not limited yet (Issue #3919).
+  - **New public API**: `aletheiadb::http::{NativeRateLimitLayer,
+    RateLimitPrincipalLayer, rate_limit_from_env, RATE_LIMIT_RPS_ENV,
+    RATE_LIMIT_BURST_ENV}`, `RateLimitConfig::{disabled, is_enabled}`,
+    `aletheia_server::daemon::DaemonConfig::with_rate_limit`.
+- `aletheiadb::http::{FrameworkErrorLayer, EnvelopeExceptionFilter,
+  classify_status}`: the shared framework-error rendering and its status
+  table, and `extract_credential_headers`, the one credential parser both
+  servers use.
 
 - `aletheiadb::http::harden_autumn_config` and `MIN_SHUTDOWN_TIMEOUT_SECS`:
   one list of autumn-web framework settings pinned for both HTTP servers.

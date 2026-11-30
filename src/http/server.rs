@@ -18,16 +18,13 @@
 //! Router so tests can exercise it through [`tower::ServiceExt::oneshot`]
 //! without autumn's lifecycle.
 //!
-//! **Rate limiting status**: the pre-migration actix stack shipped
-//! `actix-governor` for per-IP rate limiting. autumn 0.2 had no limiter and
-//! its sealed `IntoAppLayer` bound rejected `tower-governor`, so rate limiting
-//! is not applied at this HTTP layer; `RateLimitConfig` is preserved in the
-//! public API and validated. autumn-web 0.11 ships a native limiter
-//! (`[security.rate_limit]`, keyed per IP, API token, or principal), but its
-//! 429 body is `application/problem+json`, not our #3234 envelope. Adopting it
-//! is tracked in Issue #3915, after a shared exception filter maps framework
-//! errors to the envelope. Until then, enforce rate limits at the reverse proxy
-//! (nginx, Caddy, Envoy). See ADR 0055 for the original trade-off.
+//! **Rate limiting** (Issue #3915): off by default. When
+//! [`RateLimitConfig`](crate::http::RateLimitConfig) is enabled (in code, or
+//! `ALETHEIADB_RATE_LIMIT_RPS` for the binary), `run_server` turns on
+//! autumn-web's native limiter, keyed per authenticated principal and per
+//! client IP otherwise; see [`crate::http::rate_limit`]. Its 429 is rendered in
+//! the #3234 envelope like every other framework error (see
+//! [`crate::http::framework_errors`]). The test router mounts the same layer.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,7 +46,9 @@ use crate::AletheiaDB;
 use crate::auth::{AuthMode, AuthStore, Role};
 use crate::http::auth::{AuthState, validate_auth_startup};
 use crate::http::config::{CorsConfig, ServerConfig};
+use crate::http::framework_errors::{EnvelopeExceptionFilter, FrameworkErrorLayer};
 use crate::http::handlers::all_routes;
+use crate::http::rate_limit::NativeRateLimitLayer;
 use crate::http::state::AppState;
 
 // ============================================================================
@@ -176,15 +175,13 @@ pub async fn run_server(config: ServerConfig) -> std::io::Result<()> {
          the probe paths at your reverse proxy if they must not be publicly reachable."
     );
 
-    // Rate limiting: autumn's native limiter, once framework errors keep the
-    // #3234 envelope (Issue #3915). See the module-level doc.
-    //
     // Request tracing, metrics, and security headers are provided by autumn's
     // baseline middleware. CORS is set on autumn's config by
     // `HardenedConfigLoader`, so operator-facing `ALETHEIADB_CORS_*` settings
     // flow end-to-end into autumn's CorsLayer.
 
-    autumn_web::app()
+    let rate_limit_store = Arc::clone(auth_state.store());
+    let app = autumn_web::app()
         .with_config_loader(HardenedConfigLoader::from_server_config(&config))
         .on_startup(move |autumn_state| {
             let installed = startup_state.clone();
@@ -202,8 +199,22 @@ pub async fn run_server(config: ServerConfig) -> std::io::Result<()> {
         // stack, and the innermost limit wins. `HardenedConfigLoader` sets that
         // value from `config.max_request_body_bytes()` instead.
         .routes(all_routes())
-        .run()
-        .await;
+        // Framework-answered errors (404, 405, 413, 400/415/422 extractor
+        // rejections, 429, 503) in the #3234 envelope (Issue #3915): the layer
+        // covers everything inside autumn's user-layer slot, the filter the
+        // errors raised outside it (the request deadline).
+        .layer(FrameworkErrorLayer::new(config.max_request_body_bytes()))
+        .exception_filter(EnvelopeExceptionFilter::new(
+            config.max_request_body_bytes(),
+        ));
+    // Per-principal rate limiting (Issue #3915), when the operator turned it
+    // on. Registered after the error layer, so inside it: the 429 is rendered
+    // in the envelope.
+    let app = match native_rate_limit(&config, rate_limit_store) {
+        Some(layer) => app.layer(layer),
+        None => app,
+    };
+    app.run().await;
 
     // Graceful-shutdown checkpoint. Without this, SIGTERM leaves the string
     // interner and index state behind at the last mutation-threshold snapshot
@@ -218,6 +229,13 @@ pub async fn run_server(config: ServerConfig) -> std::io::Result<()> {
     persist_indexes_on_shutdown(shutdown_db, persist_on_shutdown).await;
 
     Ok(())
+}
+
+/// The rate limiter `config` asks for, if any (Issue #3915).
+fn native_rate_limit(config: &ServerConfig, store: Arc<AuthStore>) -> Option<NativeRateLimitLayer> {
+    let rl = config.rate_limit();
+    rl.is_enabled()
+        .then(|| NativeRateLimitLayer::new(store, rl.requests_per_second(), rl.burst_size()))
 }
 
 /// Flush index state once the server has stopped. A no-op for an in-memory
@@ -450,8 +468,8 @@ fn build_database(config: &ServerConfig) -> std::io::Result<AletheiaDB> {
 /// the state via [`Router::with_state`]. Use [`build_test_client`] to get a
 /// `TestClient` over the same router.
 ///
-/// `RateLimitConfig` validation still runs so tests catch misconfiguration,
-/// but no rate-limit layer is attached (see the module doc).
+/// `RateLimitConfig` is validated, and an enabled one mounts the same
+/// per-principal limiter as `run_server` (Issue #3915).
 ///
 /// Auth state is derived from `config` (mode, bootstrap key, persist path),
 /// exactly as `run_server` derives it — but *without* `run_server`'s
@@ -526,6 +544,7 @@ fn assemble_test_router(
     // a custom `QueryLimitsConfig` through `ServerConfig` see it enforced.
     let state = state.with_query_limits(config.query_limits().clone());
 
+    let rate_limit = native_rate_limit(config, Arc::clone(auth_state.store()));
     let autumn_state = AutumnAppState::detached();
     autumn_state.insert_extension(state);
     autumn_state.insert_extension(auth_state);
@@ -534,6 +553,11 @@ fn assemble_test_router(
     let mut router: Router<AutumnAppState> = Router::new();
     for route in all_routes() {
         router = router.route(route.path, route.handler);
+    }
+    // The same per-principal limiter as `run_server`, inside the error layer
+    // added below, so its 429 is rendered in the envelope.
+    if let Some(layer) = rate_limit {
+        router = router.layer(layer);
     }
 
     // Layer order matches run_server (minus the rate limiter).
@@ -552,6 +576,10 @@ fn assemble_test_router(
         ))
         .layer(build_cors_layer(config.cors()))
         .layer(TraceLayer::new_for_http())
+        // Framework-answered errors in the #3234 envelope, as `run_server`
+        // installs them (Issue #3915). This router has no autumn middleware,
+        // so there is no exception filter to pair it with.
+        .layer(FrameworkErrorLayer::new(config.max_request_body_bytes()))
         // Reject oversized request bodies with 413 before they are buffered /
         // deserialized, bounding the memory a single request can force us to
         // allocate (payload-amplification DoS prevention — Issue #3108).

@@ -771,6 +771,32 @@ non-retriable already handle them correctly. Setup for authenticated
 deployments is covered in the
 [security quickstart](security-quickstart.md).
 
+### Errors the HTTP framework answers (Issue #3915)
+
+Some HTTP requests are answered by the web framework (autumn-web / axum)
+before an AletheiaDB handler runs. On both HTTP servers (the legacy
+`aletheia-server` and the `aletheia-daemon`) these use the same envelope,
+with the HTTP status kept and the framework's reason as `message`:
+
+| Situation | Status | `code` | `retriable` | `details` |
+|-----------|--------|--------|-------------|-----------|
+| Unknown route | 404 | `NOT_FOUND` | `false` | — |
+| Wrong HTTP method | 405 | `INVALID_ARGUMENT` | `false` | `allowed_methods`, when the response names them |
+| Body is not JSON, has the wrong shape, or the wrong `Content-Type`; bad `Host` header | 400 / 422 / 415 | `INVALID_ARGUMENT` | `false` | — (`message` names the problem, e.g. the missing field) |
+| Body larger than the configured cap | 413 | `RESOURCE_EXHAUSTED` | `false` | `reason: "request_body_too_large"`, `limit_bytes` |
+| Rate limit (when enabled) | 429 | `RESOURCE_EXHAUSTED` | `true` | `reason: "rate_limit"`, `retry_after_secs` |
+| Request deadline or load shedding | 503 | `UNAVAILABLE` | `true` | — |
+| Any other framework 5xx | 500 | `INTERNAL` | `false` | — (`message` is always `internal server error`) |
+
+The framework's headers stay on the response: `Retry-After` and
+`X-RateLimit-Limit` / `-Remaining` / `-Reset` on a 429, `Allow` on a 405, and
+`X-Request-Id`. Before #3915 these responses were `application/problem+json`,
+`text/plain`, or empty.
+
+Over MCP, a rate-limited `tools/call` is a JSON-RPC result with
+`isError: true` whose text is this envelope (`RESOURCE_EXHAUSTED`,
+`retriable: true`); a JSON-RPC client never sees an HTTP 429 for it.
+
 ### Recovery loop example (LLM-style)
 
 An agent driving AletheiaDB branches on `code` — zero substring matching:

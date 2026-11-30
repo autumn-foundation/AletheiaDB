@@ -66,9 +66,9 @@ pub struct SecurityConfig {
     pub store: Arc<AuthStore>,
     /// Whether authentication is required or explicitly anonymous.
     pub mode: AuthMode,
-    /// Per-IP rate-limit settings (Lane B3). `None` = **off** (default, parity
-    /// with today). `Some` builds the default-off `tower-governor` layer via
-    /// [`rate_limit::governor_layer`]. The B4 wiring PR mounts the layer.
+    /// Rate-limit settings (Issue #3915). `None` = **off** (the default).
+    /// `Some` turns on autumn's native limiter, per authenticated principal and
+    /// per client IP otherwise; see [`rate_limit`].
     pub rate_limit: Option<RateLimitSettings>,
     /// Per-query wall-clock timeout (Lane B2, #3542). Generous default (30 s)
     /// so no existing behavior changes; `Duration::ZERO` = unlimited.
@@ -295,14 +295,36 @@ pub trait SecurableApp: Sized {
     #[must_use]
     fn app_layer<L: autumn_web::app::IntoAppLayer>(self, layer: L) -> Self;
 
-    /// Apply the app-wide request-body cap.
+    /// Apply the framework settings `cfg` owns: the app-wide request-body cap.
     ///
     /// autumn mounts its own global `DefaultBodyLimit` from
     /// `security.upload.max_request_size_bytes`, which overrides any outer
-    /// layer — so the cap must be set through *config*, not `.layer()`. The two
+    /// layer, so the cap is set through *config*, not `.layer()`. The two
     /// implementations differ only in how they reach that config.
     #[must_use]
-    fn with_body_limit(self, max_request_body_bytes: usize) -> Self;
+    fn with_framework_config(self, cfg: &SecurityConfig) -> Self;
+
+    /// Register an autumn exception filter.
+    ///
+    /// The production builder has [`AppBuilder::exception_filter`]; the
+    /// proving ground's `TestApp` has no direct method and takes the filter
+    /// through a plugin, which it folds in the same way.
+    ///
+    /// [`AppBuilder::exception_filter`]: autumn_web::app::AppBuilder::exception_filter
+    #[must_use]
+    fn with_exception_filter<F: autumn_web::middleware::ExceptionFilter>(self, filter: F) -> Self;
+}
+
+/// An autumn plugin whose only job is to register one exception filter, for
+/// `TestApp` (see [`SecurableApp::with_exception_filter`]).
+struct ExceptionFilterPlugin<F>(F);
+
+impl<F: autumn_web::middleware::ExceptionFilter> autumn_web::plugin::Plugin
+    for ExceptionFilterPlugin<F>
+{
+    fn build(self, app: autumn_web::app::AppBuilder) -> autumn_web::app::AppBuilder {
+        app.exception_filter(self.0)
+    }
 }
 
 impl SecurableApp for TestApp {
@@ -327,10 +349,16 @@ impl SecurableApp for TestApp {
         self.layer(layer)
     }
 
-    fn with_body_limit(self, max_request_body_bytes: usize) -> Self {
+    fn with_framework_config(self, cfg: &SecurityConfig) -> Self {
+        // `TestApp::config` replaces the whole config, so every setting goes
+        // into this one value.
         let mut autumn_cfg = AutumnConfig::default();
-        autumn_cfg.security.upload.max_request_size_bytes = max_request_body_bytes;
+        autumn_cfg.security.upload.max_request_size_bytes = cfg.max_request_body_bytes;
         self.config(autumn_cfg)
+    }
+
+    fn with_exception_filter<F: autumn_web::middleware::ExceptionFilter>(self, filter: F) -> Self {
+        self.plugin(ExceptionFilterPlugin(filter))
     }
 }
 
@@ -356,13 +384,18 @@ impl SecurableApp for autumn_web::app::AppBuilder {
         self.layer(layer)
     }
 
-    fn with_body_limit(self, _max_request_body_bytes: usize) -> Self {
+    fn with_framework_config(self, _cfg: &SecurityConfig) -> Self {
         // The production builder resolves config through a `ConfigLoader`
         // (`crate::daemon::DaemonConfigLoader`), which sets the upload cap
-        // alongside host/port and the actuator hardening. Applying a second,
-        // conflicting `AutumnConfig` here would silently discard the operator's
-        // TOML/env layers, so this is deliberately a no-op.
+        // alongside host/port and the actuator hardening.
+        // Applying a second, conflicting `AutumnConfig` here would silently
+        // discard the operator's TOML/env layers, so this is deliberately a
+        // no-op.
         self
+    }
+
+    fn with_exception_filter<F: autumn_web::middleware::ExceptionFilter>(self, filter: F) -> Self {
+        self.exception_filter(filter)
     }
 }
 
@@ -381,11 +414,13 @@ impl SecurableApp for autumn_web::app::AppBuilder {
 ///    at the envelope (403 with `details`). It is mounted in **both** modes: in
 ///    [`AuthMode::Anonymous`] it inserts the anonymous principal and passes
 ///    through (catalog reachable), matching the legacy anonymous surface.
-/// 2. **Rate-limit layer (F, default-off).** [`rate_limit::governor_layer`]
-///    returns `None` unless [`SecurityConfig::rate_limit`] is `Some`, so by
-///    default no layer is mounted and behavior is byte-for-byte today's. When
-///    the operator opts in, the per-IP `tower-governor` layer is mounted
-///    app-wide via `.layer()`.
+/// 2. **Native rate limiter (default-off, Issue #3915).** Unless
+///    [`SecurityConfig::rate_limit`] is `Some`, nothing is mounted. When the
+///    operator opts in, autumn's limiter runs app-wide per authenticated
+///    principal (per client IP otherwise); see [`rate_limit`].
+/// 3. **Framework error envelope (Issue #3915).** The shared
+///    `FrameworkErrorLayer` and `EnvelopeExceptionFilter` render 404, 405,
+///    413, extractor rejections, 429, and 503 in the #3234 envelope.
 ///
 /// The per-query resource caps, in-flight guard, and cursor primitives are
 /// **state**, not layers — [`init_state`] installs them for the handlers to
@@ -396,6 +431,20 @@ impl SecurableApp for autumn_web::app::AppBuilder {
 /// the **identical** stack (Issue #2905).
 #[must_use]
 pub fn apply_security<A: SecurableApp>(app: A, cfg: &SecurityConfig) -> A {
+    // 0. Framework-answered errors (404, 405, 413, 400/415/422 extractor
+    //    rejections, 429, 503) in the #3234 envelope (Issue #3915), shared with
+    //    the legacy server. Registered first, so it is the outermost user layer
+    //    and also sees the 429 of the rate limiter mounted below. The filter
+    //    covers errors raised outside the user-layer slot (the request
+    //    deadline).
+    let app = app
+        .app_layer(aletheiadb::http::FrameworkErrorLayer::new(
+            cfg.max_request_body_bytes,
+        ))
+        .with_exception_filter(aletheiadb::http::EnvelopeExceptionFilter::new(
+            cfg.max_request_body_bytes,
+        ));
+
     // 1. Custom /mcp gate (both modes; branches on mode internally), optionally
     //    fronted by the MCP-over-HTTP session concurrency budget (AC5). When a
     //    budget is set, a global concurrency limit is composed OUTSIDE the gate
@@ -419,8 +468,8 @@ pub fn apply_security<A: SecurableApp>(app: A, cfg: &SecurityConfig) -> A {
     //    after this middleware, so `/mcp` keeps its own built-in 2 MiB limit —
     //    the gate buffers to that bound independently.) The production builder
     //    routes the same value through its `ConfigLoader` instead — see
-    //    [`SecurableApp::with_body_limit`].
-    let app = app.with_body_limit(cfg.max_request_body_bytes);
+    //    [`SecurableApp::with_framework_config`].
+    let app = app.with_framework_config(cfg);
 
     // 3. App-wide HTTP concurrency budget (AC1), default-off. When enabled, a
     //    global concurrency limit back-pressures requests over the cap surface-
@@ -431,17 +480,12 @@ pub fn apply_security<A: SecurableApp>(app: A, cfg: &SecurityConfig) -> A {
         None => app,
     };
 
-    // 4. Default-off per-IP rate limiter, mounted app-wide only when enabled.
-    //    When enabled, retain the `RateLimit`'s GC handle and drive it from a
-    //    lifecycle-tied background task so the per-IP keyed state cannot grow
-    //    without bound (MUST-FIX 8c). The task holds only a weak handle, so it
-    //    self-terminates when the mounted layer is dropped (no leak/duplicate).
-    match rate_limit::governor_layer(cfg) {
-        Some(rl) => {
-            let (layer, gc) = rl.into_parts();
-            let _gc_task = rate_limit::spawn_gc_task(gc, rate_limit::RATE_LIMIT_GC_INTERVAL);
-            app.app_layer(layer)
-        }
+    // 4. Default-off native rate limiter (Issue #3915), per authenticated
+    //    principal and per client IP otherwise. Registered after the error
+    //    layer, so inside it: the 429 is rendered in the envelope. See
+    //    [`rate_limit`].
+    match rate_limit::layer(cfg) {
+        Some(layer) => app.app_layer(layer),
         None => app,
     }
 }
@@ -464,12 +508,17 @@ pub fn init_state(app_state: &AutumnAppState, cfg: &SecurityConfig) {
 /// **Seam (Lane A calls, Lane B extends).** Refuse to start in
 /// [`AuthMode::Required`] with zero credentials — every request would be
 /// rejected — mirroring `validate_mcp_auth_startup` / `validate_auth_startup`.
+/// Also refuse rate-limit settings with a zero rate or burst
+/// ([`rate_limit::validate`]).
 ///
 /// # Errors
 ///
 /// Returns a human-readable message when `mode` is `Required` and the store is
-/// empty.
+/// empty, or when the rate-limit settings are invalid.
 pub fn validate_startup(cfg: &SecurityConfig) -> Result<(), String> {
+    if let Some(settings) = &cfg.rate_limit {
+        rate_limit::validate(settings)?;
+    }
     match cfg.mode {
         AuthMode::Anonymous => Ok(()),
         AuthMode::Required if cfg.store.is_empty() => Err(

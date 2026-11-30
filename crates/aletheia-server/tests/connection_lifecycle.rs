@@ -1,6 +1,6 @@
 //! Acceptance tests for the inbound connection / MCP-session lifecycle budgets
 //! (autumn migration §8 / Issue #3561): the app-wide HTTP concurrency limit
-//! (AC1), the default-off per-IP `tower-governor` rate-limit layer (AC2), the
+//! (AC1), the default-off native rate limiter (AC2, Issue #3915), the
 //! `DefaultBodyLimit` request-body cap (AC3), the per-query wall-clock-timeout →
 //! HTTP status mapping (AC4), and the MCP-over-HTTP session concurrency budget
 //! (AC5) — all with **backpressure** (concurrency budgets) or throttling
@@ -35,8 +35,8 @@ use std::time::Duration;
 use aletheia_server::SecurityConfig;
 use aletheia_server::security::RateLimitSettings;
 use aletheia_server::security::concurrency::{app_concurrency_layer, mcp_session_layer};
-use aletheia_server::security::rate_limit::governor_layer;
 use aletheia_server::security::resource_limits::run_with_timeout;
+use aletheia_server::security::validate_startup;
 use aletheiadb::auth::{AuthMode, AuthStore, Role};
 use aletheiadb::http::AletheiaHttpError;
 use aletheiadb::{AletheiaDB, PropertyMapBuilder};
@@ -241,25 +241,21 @@ async fn ac3_app_rejects_oversize_body_413() {
 // AC2 — per-IP rate-limit layer (default-off, throttling → 429), MOUNTED
 // ════════════════════════════════════════════════════════════════════════════
 
-/// Default parity: a conservative config opts out of rate limiting, so
-/// `governor_layer` builds no layer (today's behavior, no `429`s). `Some` with a
-/// zero sustained rate is also rejected (an invalid quota → no layer).
+/// Default parity: a conservative config opts out of rate limiting. A zero
+/// sustained rate or burst is refused at startup (Issue #3915) rather than
+/// silently running unlimited, as the former governor layer did.
 #[test]
-fn ac2_default_config_yields_no_rate_limit_layer() {
+fn ac2_rate_limiting_is_off_by_default_and_a_zero_rate_is_refused() {
     let cfg = config();
     assert!(cfg.rate_limit.is_none(), "rate limiting is off by default");
-    assert!(
-        governor_layer(&cfg).is_none(),
-        "no rate-limit layer unless the operator opts in"
-    );
-    // A zero sustained rate is an invalid quota → no layer (never a wedge).
-    let zero_rate = cfg
-        .clone()
-        .with_rate_limit(Some(RateLimitSettings::new(0, 1)));
-    assert!(
-        governor_layer(&zero_rate).is_none(),
-        "a zero rps rate builds no layer"
-    );
+    assert!(validate_startup(&cfg).is_ok());
+    for bad in [RateLimitSettings::new(0, 1), RateLimitSettings::new(1, 0)] {
+        let refused = cfg.clone().with_rate_limit(Some(bad));
+        assert!(
+            validate_startup(&refused).is_err(),
+            "{bad:?} is refused, not silently unlimited"
+        );
+    }
 }
 
 /// Enabled + MOUNTED: an assembled server built with rate limiting on (rps=1,
@@ -270,10 +266,10 @@ fn ac2_default_config_yields_no_rate_limit_layer() {
 ///
 /// Crucially this drives a real request through `apply_security`'s assembled
 /// router (via [`into_router`](autumn_web::test::TestClient::into_router)) — it
-/// would FAIL if `governor_layer` were constructed but not mounted (every
-/// request would pass). A `ConnectInfo` peer is injected so the
-/// `PeerIpKeyExtractor` can key the limiter (the in-process test transport sets
-/// none otherwise).
+/// would FAIL if the native limiter were configured but not turned on (every
+/// request would pass). A `ConnectInfo` peer is injected so autumn's limiter
+/// can key the keyless requests by client IP (the in-process test transport
+/// sets none otherwise, and the limiter skips a request with no key).
 #[tokio::test]
 async fn ac2_enabled_rate_limit_is_mounted_and_throttles_429() {
     let cfg = SecurityConfig::new(admin_store(), AuthMode::Required)
@@ -332,7 +328,7 @@ async fn burst_statuses(router: &Router, peer: &str, n: usize) -> Vec<(StatusCod
             .uri("/status")
             .body(Body::empty())
             .expect("request");
-        // Set the peer the `PeerIpKeyExtractor` reads (no in-process ConnectInfo
+        // Set the peer the limiter keys on (no in-process ConnectInfo
         // otherwise). Same IP each time → same keyed bucket.
         req.extensions_mut().insert(ConnectInfo(addr));
         let resp = router.clone().oneshot(req).await.expect("router responded");

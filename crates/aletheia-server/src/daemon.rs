@@ -47,7 +47,7 @@ use autumn_web::config::{AutumnConfig, ConfigError, ConfigLoader, TomlEnvConfigL
 use autumn_web::openapi::OpenApiConfig;
 
 use crate::app::all_routes;
-use crate::security::{self, SecurityConfig};
+use crate::security::{self, RateLimitSettings, SecurityConfig};
 use crate::state::ServerState;
 
 /// Default daemon port (1963 — the year of the first Doctor Who broadcast, kept
@@ -78,6 +78,9 @@ pub struct DaemonConfig {
     data_dir: Option<PathBuf>,
     auth_mode: AuthMode,
     bootstrap_admin_key: Option<SecretString>,
+    /// Rate-limit settings (Issue #3915), or the message of a bad
+    /// `ALETHEIADB_RATE_LIMIT_*` value, which [`run_server`] refuses.
+    rate_limit: Result<Option<RateLimitSettings>, String>,
 }
 
 impl DaemonConfig {
@@ -91,6 +94,7 @@ impl DaemonConfig {
             data_dir: None,
             auth_mode: AuthMode::Required,
             bootstrap_admin_key: None,
+            rate_limit: Ok(None),
         }
     }
 
@@ -105,6 +109,11 @@ impl DaemonConfig {
     /// | `ALETHEIADB_CONFIG` / `ALETHEIADB_DATA_DIR` | Database location |
     /// | `ALETHEIADB_AUTH_MODE` | `required` (default) or `anonymous` |
     /// | `ALETHEIADB_BOOTSTRAP_ADMIN_KEY` | Memory-only bootstrap admin key |
+    /// | `ALETHEIADB_RATE_LIMIT_RPS` | Turns rate limiting on: requests per second per API key (per client IP without a valid key) |
+    /// | `ALETHEIADB_RATE_LIMIT_BURST` | Bucket size per key (default: twice the rate) |
+    ///
+    /// A bad `ALETHEIADB_RATE_LIMIT_*` value makes [`run_server`] refuse to
+    /// start, rather than run unlimited.
     #[must_use]
     pub fn from_env() -> Self {
         let mut config = Self::new();
@@ -124,7 +133,17 @@ impl DaemonConfig {
         config.data_dir = aletheiadb::config::data_dir_from_env();
         config.auth_mode = auth_mode_from_env();
         config.bootstrap_admin_key = trimmed_secret_env("ALETHEIADB_BOOTSTRAP_ADMIN_KEY");
+        config.rate_limit = aletheiadb::http::rate_limit_from_env().map(|settings| {
+            settings.map(|(rps, burst)| RateLimitSettings::new(u64::from(rps), burst))
+        });
         config
+    }
+
+    /// Turn rate limiting on (`Some`) or off (`None`). Off by default.
+    #[must_use]
+    pub fn with_rate_limit(mut self, settings: Option<RateLimitSettings>) -> Self {
+        self.rate_limit = Ok(settings);
+        self
     }
 
     /// Override the bind address.
@@ -408,8 +427,9 @@ pub async fn run_server(config: DaemonConfig) -> Result<(), String> {
         None => None,
     };
 
+    let rate_limit = config.rate_limit.clone()?;
     let store = build_auth_store(&config, owned_dir.as_deref())?;
-    let security_config = SecurityConfig::new(store, config.auth_mode);
+    let security_config = SecurityConfig::new(store, config.auth_mode).with_rate_limit(rate_limit);
     // Refuse a configuration whose every request would be rejected.
     security::validate_startup(&security_config)?;
     if config.auth_mode == AuthMode::Anonymous {
@@ -434,6 +454,12 @@ pub async fn run_server(config: DaemonConfig) -> Result<(), String> {
     }
     eprintln!("AletheiaDB daemon listening on {}", config.bind_address());
     eprintln!("  auth    {}", auth_mode_label(config.auth_mode));
+    if let Some(rl) = security_config.rate_limit {
+        eprintln!(
+            "  limits  {} req/s per API key (per client IP without one), burst {}",
+            rl.rps, rl.burst
+        );
+    }
     eprintln!("  HTTP    {}", config.base_url());
     eprintln!("  MCP     {}", config.mcp_endpoint());
     eprintln!("  OpenAPI {}/openapi.json", config.base_url());
@@ -505,6 +531,14 @@ mod tests {
             port: 4321,
             max_request_body_bytes: 8192,
         }
+    }
+
+    #[tokio::test]
+    async fn a_bad_rate_limit_value_refuses_to_start() {
+        let mut config = DaemonConfig::new();
+        config.rate_limit = Err("ALETHEIADB_RATE_LIMIT_RPS must be greater than 0".to_owned());
+        let err = run_server(config).await.expect_err("refused");
+        assert!(err.contains("ALETHEIADB_RATE_LIMIT_RPS"), "{err}");
     }
 
     #[test]
