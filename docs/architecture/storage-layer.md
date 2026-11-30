@@ -343,6 +343,29 @@ sequenceDiagram
     DB->>DB: Ready for queries
 ```
 
+### Startup Phases
+
+`AletheiaDB::with_unified_config` calls one function for each phase, in a
+fixed order (Issue #3885). The diagram shows the main phases. The phases are in `src/db/config/startup.rs`. Do not
+change the order: a phase uses state from the phases before it.
+
+```mermaid
+flowchart TD
+    CAP["Interner cap"] --> ENC["Encryption authority + resume ciphers"]
+    ENC --> WAL["Open WAL, read once, seed LSN"]
+    WAL --> BUILD["Persistence parts, replication token, registries, assemble"]
+    BUILD --> RESUME["Hold adjacency worker, resume key work"]
+    RESUME --> RESTORE["Load snapshot + replay tail, or replay full WAL, then settle"]
+    RESTORE --> WORKER["Finish WAL rotation, start persistence worker"]
+    WORKER --> COLD["Temporal index wiring, cold tier, subject keyring"]
+    COLD --> LATE["Clock seed, provenance chain, sidecars, replication"]
+```
+
+Replay applies each WAL operation through `Replayer` in
+`src/storage/recovery/replay.rs`: one method for each operation kind. Each
+method is idempotent for each store, so a replay over a snapshot that already
+holds an entry does not change it.
+
 ## Data Flow Summary
 
 ```mermaid

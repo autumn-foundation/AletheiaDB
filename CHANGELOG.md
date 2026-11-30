@@ -113,14 +113,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Security audit: RUSTSEC-2026-0620 (`curve25519-dalek` AVX-512 backend gives
-  wrong scalar multiplication results for attacker-chosen points). It arrives
-  through `ed25519-dalek` 2, from our `audit-export` feature and from
-  autumn-web 0.11. autumn holds that dependency at 2, so `curve25519-dalek` 5.1
-  (the upstream fix) is out of reach. `vendor/curve25519-dalek` is 4.1.3 with
-  its `build.rs` no longer emitting `cfg(nightly)`, the only switch for that
-  backend. Stable builds were never affected; nightly builds, including
-  cargo-fuzz, now use AVX2 or serial, as stable does. It is applied through
-  `[patch.crates-io]` in the root and `fuzz/` manifests.
+  wrong scalar multiplication results for attacker-chosen points) is now
+  fixed, not ignored.
+  - Our `audit-export` feature is on `ed25519-dalek` 3, so it uses
+    `curve25519-dalek` 5.1.
+  - autumn-web 0.11 still depends on `ed25519-dalek` 2, and through it on
+    `curve25519-dalek` 4.1.3. `vendor/curve25519-dalek` is that 4.1.3 with
+    `build.rs` no longer emitting `cfg(nightly)`, the only switch for that
+    backend.
+  - It is applied through `[patch.crates-io]` in the root manifest and
+    patches only the 4.x requirement. `fuzz/` no longer reaches 4.1.3.
+  - Stable builds were never affected. Nightly builds now use AVX2 or serial,
+    as stable does.
+  - The temporary audit ignore in `ci.yml` and `.cargo/audit.toml` is removed.
 - `fuzz/Cargo.lock` had 6 known vulnerabilities (zstd-safe, zstd-sys,
   crossbeam-epoch, ctutils, cxx, memmap2, rustix, anyhow). They are fixed by
   semver-compatible updates, so `cargo audit` is clean for both lockfiles.
