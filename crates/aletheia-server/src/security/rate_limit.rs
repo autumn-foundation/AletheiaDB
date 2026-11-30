@@ -20,8 +20,9 @@
 //! app's user-layer slot, so the production daemon and the proving ground get
 //! the same limiter. It covers every HTTP route and every MCP `tools/call` (the
 //! call is replayed through the app stack with the caller's `Authorization`
-//! header, so it is charged once, to the principal); MCP `initialize`,
-//! `tools/list`, and other non-tool methods are not limited. See
+//! header, so it is charged once, to the principal). The `/mcp` gate charges a
+//! clone of the same layer for non-tool methods and refused requests (Issue
+//! #3919). See
 //! [`aletheiadb::http::rate_limit`] for why this is a mounted layer rather than
 //! autumn's config-driven `[security.rate_limit]`.
 

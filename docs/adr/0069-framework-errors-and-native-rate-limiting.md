@@ -104,7 +104,8 @@ flowchart TB
   `/mcp` it keys by IP and answers problem+json, and our only `/mcp` hook is
   inside it. It also shares a bucket with the envelope in ways a user-built
   limiter cannot join.
-- **A second limiter inside the `/mcp` gate.** Deferred to #3919. A user-built
+- **A second limiter inside the `/mcp` gate.** Done in #3919 with a shared
+  clone instead (ADR-0070). A user-built
   limiter does not honor `RateLimitEnvelopeCounted`, so each `tools/call`
   would be charged twice unless the gate marks it `RateLimitExempt`. That
   needs its own review of the security-critical gate.
@@ -123,7 +124,6 @@ flowchart TB
   the LRU evicts the oldest buckets; a global cap belongs at the reverse proxy.
 - Over MCP, a throttled `tools/call` is a tool error carrying the envelope;
   HTTP and MCP calls by one key share a bucket. MCP non-tool methods and
-  rejected `/mcp` requests are not limited (#3919), the same coverage as the
-  removed governor layer.
+  rejected `/mcp` requests are limited at the gate (#3919, ADR-0070).
 - The error layer buffers only error bodies that are not JSON (bounded to
   64 KiB); success responses take one extra future poll and one `Uri` clone.

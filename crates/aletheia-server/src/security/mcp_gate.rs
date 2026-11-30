@@ -71,6 +71,23 @@
 //! no MCP tools/call reaches the dispatch handler's 403 path without first
 //! passing the gate's detail-carrying precheck.
 //!
+//! # Rate limiting (Issue #3919)
+//!
+//! With [`McpSecurityLayer::with_rate_limit`], the gate takes a token from the
+//! shared limiter for each request it answers itself:
+//!
+//! - **Auth failure**: charged to the peer address. Guessing keys is throttled.
+//! - **Non-tool frame** (`initialize`, `tools/list`, `ping`, ...): charged to
+//!   the verified principal, or to the peer address in anonymous mode.
+//! - **Refused frame** (RBAC `403`, unroutable `400`, oversize `413`): charged
+//!   the same way. It never reaches the replay.
+//! - **`tools/call` that passes**: not charged. The replay goes through the
+//!   app-wide limiter, which charges it once.
+//!
+//! A throttled request gets the `429` envelope and never reaches dispatch. The
+//! limiter is a clone of the app-wide one, so the gate and the HTTP routes
+//! share one bucket per caller.
+//!
 //! In [`AuthMode::Anonymous`] the layer inserts [`Principal::anonymous`] and
 //! passes through unconditionally (catalog reachable — matching the legacy
 //! anonymous surface); no credential is verified, so no normalization occurs.
@@ -82,10 +99,11 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use aletheiadb::auth::{AuthMode, AuthStore, Principal};
-use aletheiadb::http::AletheiaHttpError;
+use aletheiadb::http::{AletheiaHttpError, NativeRateLimitLayer};
 use axum::Json;
 use axum::body::Body;
 use axum::http::header::AUTHORIZATION;
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Request, Response, StatusCode};
 use axum::response::IntoResponse;
 use serde_json::json;
@@ -279,13 +297,44 @@ fn normalize_authorization(headers: &mut HeaderMap, verified_token: &str) {
 pub struct McpSecurityLayer {
     store: Arc<AuthStore>,
     mode: AuthMode,
+    rate_limit: Option<NativeRateLimitLayer>,
 }
 
 impl McpSecurityLayer {
     /// Build the gate from the shared credential store and the auth mode.
     #[must_use]
     pub fn new(store: Arc<AuthStore>, mode: AuthMode) -> Self {
-        Self { store, mode }
+        Self {
+            store,
+            mode,
+            rate_limit: None,
+        }
+    }
+
+    /// Charge `limiter` for requests the gate answers itself (Issue #3919).
+    ///
+    /// Pass a clone of the app-wide limiter, so both draw from the same
+    /// buckets. `None` (the default) limits nothing.
+    #[must_use]
+    pub fn with_rate_limit(mut self, limiter: Option<NativeRateLimitLayer>) -> Self {
+        self.rate_limit = limiter;
+        self
+    }
+}
+
+/// `response`, or the `429` envelope when the caller's bucket is empty.
+///
+/// `principal` is set only for a verified credential. Without one, the bucket
+/// is the peer address.
+async fn charged(
+    limiter: Option<&NativeRateLimitLayer>,
+    parts: &Parts,
+    principal: Option<&str>,
+    response: Response<Body>,
+) -> Response<Body> {
+    match limiter {
+        Some(limiter) => limiter.check(parts, principal).await.unwrap_or(response),
+        None => response,
     }
 }
 
@@ -297,6 +346,7 @@ impl<S> tower::Layer<S> for McpSecurityLayer {
             inner,
             store: Arc::clone(&self.store),
             mode: self.mode,
+            rate_limit: self.rate_limit.clone(),
         }
     }
 }
@@ -307,6 +357,7 @@ pub struct McpSecurityService<S> {
     inner: S,
     store: Arc<AuthStore>,
     mode: AuthMode,
+    rate_limit: Option<NativeRateLimitLayer>,
 }
 
 impl<S> tower::Service<Request<Body>> for McpSecurityService<S>
@@ -328,6 +379,7 @@ where
     fn call(&mut self, req: Request<Body>) -> Self::Future {
         let store = Arc::clone(&self.store);
         let mode = self.mode;
+        let limiter = self.rate_limit.clone();
         // Clone-and-swap so the inner service driven in the async block is the
         // `poll_ready`-ed one (standard tower pattern; the swapped-in clone is
         // not driven).
@@ -335,43 +387,68 @@ where
         std::mem::swap(&mut self.inner, &mut inner);
 
         Box::pin(async move {
+            let (mut parts, body) = req.into_parts();
+
             // 1. Authenticate (uniform 401 on any failure in Required mode).
             //    Retain the *verified* token so it can be normalized onto the
             //    `authorization` header for the tools/call replay (below).
-            let (principal, verified_token) = match mode {
-                AuthMode::Anonymous => (Principal::anonymous(), None),
-                AuthMode::Required => match extract_credential_headers(req.headers()) {
-                    Some(credential) => match store.verify(&credential) {
-                        Some(principal) => (principal, Some(credential)),
-                        None => return Ok(mcp_unauthenticated_response()),
-                    },
-                    None => return Ok(mcp_unauthenticated_response()),
-                },
+            //    A failure is charged to the peer address (Issue #3919).
+            let verified = match mode {
+                AuthMode::Anonymous => None,
+                AuthMode::Required => {
+                    let Some((principal, credential)) = extract_credential_headers(&parts.headers)
+                        .and_then(|c| store.verify(&c).map(|p| (p, c)))
+                    else {
+                        let refusal = mcp_unauthenticated_response();
+                        return Ok(charged(limiter.as_ref(), &parts, None, refusal).await);
+                    };
+                    Some((principal, credential))
+                }
             };
+            let (principal, verified_token) = match verified {
+                Some((principal, credential)) => (principal, Some(credential)),
+                None => (Principal::anonymous(), None),
+            };
+            // The bucket key: a verified principal, else the peer address.
+            let bucket = verified_token.as_ref().map(|_| principal.id.as_str());
 
             // 2. Buffer the body so a `tools/call` can be RBAC-pre-checked at
             //    the envelope (F4). Authentication above needed only headers;
             //    only this per-tool decision needs the body. An oversize body is
             //    refused fail-closed with a 413 envelope (#2) — never swallowed
             //    and forwarded empty.
-            let (mut parts, body) = req.into_parts();
             let bytes = match axum::body::to_bytes(body, MAX_MCP_REQUEST_BYTES).await {
                 Ok(bytes) => bytes,
-                Err(_) => return Ok(mcp_payload_too_large_response()),
+                Err(_) => {
+                    let refusal = mcp_payload_too_large_response();
+                    return Ok(charged(limiter.as_ref(), &parts, bucket, refusal).await);
+                }
             };
 
             // 3. Classify the frame and enforce per-tool RBAC (F4) / fail-close
             //    unroutable tool-executing frames (#6).
+            //
+            //    Rate limit (Issue #3919): a `tools/call` that passes is charged
+            //    on the replay, so the gate must not charge it too. Every other
+            //    frame never reaches the replay, so the gate charges it.
             match classify_mcp_frame(&bytes) {
                 McpFrame::ToolCall(tool) => {
                     if let Err(denied) = rbac::authorize_tool(principal.role, &tool) {
-                        return Ok(mcp_permission_denied_response(denied));
+                        let refusal = mcp_permission_denied_response(denied);
+                        return Ok(charged(limiter.as_ref(), &parts, bucket, refusal).await);
                     }
                 }
                 McpFrame::Unroutable(reason) => {
-                    return Ok(mcp_unroutable_tool_call_response(reason));
+                    let refusal = mcp_unroutable_tool_call_response(reason);
+                    return Ok(charged(limiter.as_ref(), &parts, bucket, refusal).await);
                 }
-                McpFrame::PassThrough => {}
+                McpFrame::PassThrough => {
+                    if let Some(limiter) = limiter.as_ref()
+                        && let Some(throttled) = limiter.check(&parts, bucket).await
+                    {
+                        return Ok(throttled);
+                    }
+                }
             }
 
             // 4. Normalize the verified credential onto `authorization: Bearer`
