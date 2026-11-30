@@ -13,6 +13,7 @@
 //! - **Clue**: A specific condition to look for (e.g., Property Change).
 //! - **Mystery**: A sequence of Clues with time constraints.
 //! - **Deduction**: A concrete sequence of events that matches the Mystery.
+
 // Panics are bugs in library code. Tests may unwrap.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 

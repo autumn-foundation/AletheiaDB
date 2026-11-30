@@ -9,6 +9,7 @@
 //! - Vector Similarity is "Gravity" (Semantic Attraction).
 //!
 //! This allows you to *see* clusters that form not just from edges, but from shared meaning.
+
 // Panics are bugs in library code. Tests may unwrap.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
@@ -271,7 +272,7 @@ impl LayoutEngine {
             let attraction = (dist * dist) / k * self.config.spring_strength;
             let force_vec = delta.normalize().scale(attraction);
 
-            // delta points v -> u, so u moves against it.
+            // delta = pos_u - pos_v (points from v to u). Pull u back along it.
             Self::apply_force(&mut forces, u, force_vec.scale(-1.0));
             Self::apply_force(&mut forces, v, force_vec);
         }

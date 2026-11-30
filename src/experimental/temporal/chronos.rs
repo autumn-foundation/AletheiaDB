@@ -76,6 +76,7 @@
 //! # #[cfg(not(feature = "semantic-temporal"))]
 //! # fn main() {}
 //! ```
+
 // Panics are bugs in library code. Tests may unwrap.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
@@ -280,7 +281,8 @@ impl<'a> Chronos<'a> {
         Ok(total_valid_duration as f32 / window_duration as f32)
     }
 
-    // Helper: Merge overlapping/adjacent intervals
+    // Helper: Merge overlapping/adjacent intervals.
+    // `TimeRange::new` cannot fail here: next.end > current.end >= current.start.
     fn merge_intervals(mut intervals: Vec<TimeRange>) -> Result<Vec<TimeRange>> {
         intervals.sort_by_key(|r| r.start());
         let mut iter = intervals.into_iter();
