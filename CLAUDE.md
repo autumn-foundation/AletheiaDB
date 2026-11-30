@@ -552,6 +552,25 @@ flat HTTP body (`{"success":false,"error":"<msg>","code":…}`, top-level
 `success`/`error`/`code`/`retriable`/`details`) has been **removed**, so HTTP and
 MCP error bodies are byte-shape-identical. Success responses are unchanged
 (`{"success":true,"data":…}`).
+**Framework-answered errors (Issue #3915)**: errors the web framework answers
+before a handler runs (404 unknown route, 405, 413 body cap, 400/415/422 body
+rejections, bad `Host`, 429 rate limit, 503 deadline/load shed) use the same
+envelope on both HTTP servers, through `aletheiadb::http::FrameworkErrorLayer`
+(autumn's user-layer slot, also in the legacy test router) and
+`EnvelopeExceptionFilter` (errors raised outside that slot). The status table
+is `classify_status` in `src/http/framework_errors.rs`; do not copy it. The
+layer rewrites only error responses that are not `application/json`, so
+handler envelopes and MCP JSON-RPC bodies pass through. **Rate limiting** is
+opt-in on both servers (`ALETHEIADB_RATE_LIMIT_RPS` / `_BURST`, or
+`RateLimitConfig::new` / `SecurityConfig::with_rate_limit`):
+`NativeRateLimitLayer` mounts autumn's own `RateLimitLayer` keyed per
+authenticated principal (a valid API key, verified first by
+`RateLimitPrincipalLayer`) and per peer IP otherwise. It is mounted in the user
+slot rather than enabled through `[security.rate_limit]`, because autumn's
+`/mcp` envelope stack would key MCP by IP and answer problem+json. It covers
+HTTP routes and MCP `tools/call` (charged once, on the replay); MCP non-tool
+methods are not limited yet (Issue #3919). See
+[docs/adr/0069-framework-errors-and-native-rate-limiting.md](docs/adr/0069-framework-errors-and-native-rate-limiting.md).
 
 **Database stats (Issue #3222)**: `database_stats` (no arguments) returns a
 holistic snapshot in one call so an LLM/operator can orient itself before

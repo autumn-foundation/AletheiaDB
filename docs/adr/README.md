@@ -81,6 +81,7 @@ What other options were evaluated?
 | [ADR-0066](0066-autumn-web-0-11-on-both-http-servers.md) | autumn-web 0.11 on Both HTTP Servers, with Shared Framework Hardening | 2026-11-29 | http, security, durability |
 | [ADR-0067](0067-replication-feed-skips-recorded-lsn-holes.md) | Replication Feed Skips Recorded LSN Holes | 2026-11-29 | wal, distributed, durability |
 | [ADR-0068](0068-buffer-reuse-adjacency-reads.md) | Buffer-Reuse Adjacency Reads | 2026-11-29 | index, performance, api |
+| [ADR-0069](0069-framework-errors-and-native-rate-limiting.md) | Framework Errors in the #3234 Envelope, and Native Per-Principal Rate Limiting | 2026-11-30 | http, security, errors |
 
 ### Proposed
 

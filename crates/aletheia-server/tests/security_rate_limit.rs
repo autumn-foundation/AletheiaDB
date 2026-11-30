@@ -1,374 +1,242 @@
-//! Seam-independent acceptance tests for the Lane B3 rate-limit core (autumn
-//! migration §8 / Issue #3561 AC: default-off per-IP `tower-governor` layer,
-//! 429 on over-limit).
+//! Native per-principal rate limiting on the assembled daemon (Issue #3915).
 //!
-//! Proves two things the proving ground exists to prove:
-//!   1. **Default-off parity** — a conservative `SecurityConfig` yields no
-//!      layer (`governor_layer(..) == None`), so a router built without it
-//!      never 429s (today's behavior, unchanged).
-//!   2. **The real `GovernorLayer` mounts and runs** on an axum 0.8 / tower 0.5
-//!      `Router` via `.layer()` and enforces the configured rate — superseding
-//!      ADR-0055's "custom middleware impractical under autumn 0.4" finding.
+//! The daemon uses autumn-web's own limiter, keyed per authenticated principal
+//! (a valid API key) and per client IP otherwise. These tests drive the real
+//! assembled router (`build_server_client_with_config(..).into_router()`), with
+//! a `ConnectInfo` peer injected the way `axum::serve` sets it.
+//!
+//! - Off by default: a burst never sees a `429`.
+//! - On: the request past the burst gets a `429` in the #3234 envelope, with
+//!   `Retry-After` and `X-RateLimit-*`.
+//! - Keyless callers are bucketed per IP; a valid key has its own bucket that
+//!   follows it across IPs; made-up tokens fall back to the IP bucket.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
-use aletheia_server::security::rate_limit::{governor_layer, spawn_gc_task};
-use aletheia_server::security::{RateLimitSettings, SecurityConfig};
-use aletheiadb::auth::{AuthMode, AuthStore};
-
+use aletheia_server::SecurityConfig;
+use aletheia_server::security::RateLimitSettings;
+use aletheiadb::AletheiaDB;
+use aletheiadb::auth::{AuthMode, AuthStore, Role};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{Request, StatusCode};
-use axum::routing::get;
+use axum::http::{HeaderMap, Request, StatusCode};
 use serde_json::{Value, json};
-use tower::ServiceExt; // oneshot
+use tower::ServiceExt;
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+const KEY_A: &str = "reader-a-token-abcdefghijklmnop";
+const KEY_B: &str = "reader-b-token-abcdefghijklmnop";
+const BURST: u32 = 3;
 
-/// A conservative-default `SecurityConfig` (store-first `new` in the re-homed
-/// crate).
-fn config() -> SecurityConfig {
-    SecurityConfig::new(Arc::new(AuthStore::new()), AuthMode::Required)
+fn store() -> Arc<AuthStore> {
+    let store = Arc::new(AuthStore::new());
+    store
+        .insert_bootstrap_key("a", Role::Reader, KEY_A)
+        .expect("key a");
+    store
+        .insert_bootstrap_key("b", Role::Reader, KEY_B)
+        .expect("key b");
+    store
 }
 
-/// A `GET /` request carrying a `ConnectInfo` peer IP (what
-/// `PeerIpKeyExtractor` keys on). Driving via `oneshot` bypasses the server's
-/// `into_make_service_with_connect_info`, so the extension is inserted by hand.
-fn req_from(ip: [u8; 4]) -> Request<Body> {
-    let mut r = Request::builder()
-        .uri("/")
-        .body(Body::empty())
-        .expect("valid request");
-    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::from(ip)), 9999);
-    r.extensions_mut().insert(ConnectInfo(addr));
-    r
+/// The assembled daemon router, rate-limited at 1 req/s with a burst of
+/// [`BURST`] (or not at all).
+fn router(rate_limit: Option<RateLimitSettings>) -> Router {
+    let cfg = SecurityConfig::new(store(), AuthMode::Required).with_rate_limit(rate_limit);
+    aletheia_server::build_server_client_with_config(Arc::new(AletheiaDB::new().expect("db")), cfg)
+        .into_router()
 }
 
-fn router_with_layer(cfg: &SecurityConfig) -> Router {
-    let rl = governor_layer(cfg).expect("rate limiting is enabled for this config");
-    Router::new()
-        .route("/", get(|| async { "ok" }))
-        .layer(rl.layer)
+fn limited() -> Router {
+    router(Some(RateLimitSettings::new(1, BURST)))
 }
 
-// ---------------------------------------------------------------------------
-// (1) Default-OFF parity — always-on, never flaky
-// ---------------------------------------------------------------------------
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Value,
+}
 
-#[test]
-fn default_config_yields_no_layer() {
-    let cfg = config();
-    assert!(cfg.rate_limit.is_none(), "rate limiting is off by default");
+async fn send(
+    router: &Router,
+    method: &str,
+    path: &str,
+    peer: &str,
+    key: Option<&str>,
+    body: Option<Value>,
+) -> Reply {
+    let addr: SocketAddr = peer.parse().expect("peer");
+    let mut builder = Request::builder().method(method).uri(path);
+    if let Some(k) = key {
+        builder = builder.header("authorization", format!("Bearer {k}"));
+    }
+    let req_body = match body {
+        Some(v) => {
+            builder = builder
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream");
+            Body::from(v.to_string())
+        }
+        None => Body::empty(),
+    };
+    let mut req = builder.body(req_body).expect("request");
+    req.extensions_mut().insert(ConnectInfo(addr));
+    let resp = router.clone().oneshot(req).await.expect("response");
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Reply {
+        status,
+        headers,
+        body,
+    }
+}
+
+async fn get(router: &Router, peer: &str, key: Option<&str>) -> Reply {
+    send(router, "GET", "/status", peer, key, None).await
+}
+
+/// Requests until the first `429`: `(admitted, the 429)`.
+async fn until_throttled(router: &Router, peer: &str, key: Option<&str>) -> (u32, Reply) {
+    for admitted in 0..(BURST * 5) {
+        let r = get(router, peer, key).await;
+        if r.status == StatusCode::TOO_MANY_REQUESTS {
+            return (admitted, r);
+        }
+    }
+    panic!("no 429 from {peer} after {} requests", BURST * 5);
+}
+
+#[tokio::test]
+async fn off_by_default_never_throttles() {
+    let r = router(None);
+    for _ in 0..(BURST * 5) {
+        let reply = get(&r, "10.0.0.1:1000", Some(KEY_A)).await;
+        assert_ne!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+}
+
+#[tokio::test]
+async fn over_the_limit_is_a_retriable_envelope_with_rate_headers() {
+    let r = limited();
+    let (admitted, reply) = until_throttled(&r, "10.0.0.2:1000", Some(KEY_A)).await;
+    assert_eq!(admitted, BURST, "the full burst is admitted first");
+    assert_eq!(reply.headers["content-type"], "application/json");
+    let e = &reply.body["error"];
+    assert_eq!(e["code"], "RESOURCE_EXHAUSTED", "{}", reply.body);
+    assert_eq!(e["retriable"], true, "{}", reply.body);
+    assert_eq!(e["details"]["reason"], "rate_limit", "{}", reply.body);
+    let retry_after: u64 = reply.headers["retry-after"]
+        .to_str()
+        .expect("ascii")
+        .parse()
+        .expect("Retry-After seconds");
+    assert!(retry_after >= 1);
+    assert_eq!(e["details"]["retry_after_secs"], retry_after);
+    assert_eq!(
+        reply.headers["x-ratelimit-limit"],
+        BURST.to_string().as_str()
+    );
+    assert_eq!(reply.headers["x-ratelimit-remaining"], "0");
+}
+
+#[tokio::test]
+async fn keyless_callers_are_bucketed_per_ip() {
+    let r = limited();
+    let (admitted, _) = until_throttled(&r, "10.0.1.1:1000", None).await;
+    assert_eq!(admitted, BURST);
+    let other = get(&r, "10.0.1.2:1000", None).await;
+    assert_ne!(
+        other.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "another IP has its own bucket"
+    );
+}
+
+#[tokio::test]
+async fn a_key_has_its_own_bucket_that_follows_it_across_ips() {
+    let r = limited();
+    // Key A spends its burst from one address...
+    let (admitted, _) = until_throttled(&r, "10.0.2.1:1000", Some(KEY_A)).await;
+    assert_eq!(admitted, BURST);
+    // ...and is still throttled from another: the bucket is the principal's.
+    let moved = get(&r, "10.0.2.99:1000", Some(KEY_A)).await;
+    assert_eq!(
+        moved.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        moved.body
+    );
+    // Key B, from the same address as A, has a full bucket of its own.
+    let (admitted, _) = until_throttled(&r, "10.0.2.1:1000", Some(KEY_B)).await;
+    assert_eq!(admitted, BURST, "a second key is not starved by the first");
+}
+
+#[tokio::test]
+async fn made_up_tokens_share_the_ip_bucket() {
+    let r = limited();
+    let mut statuses = Vec::new();
+    for i in 0..(BURST + 2) {
+        let fake = format!("made-up-token-{i:04}-abcdefghijkl");
+        statuses.push(get(&r, "10.0.3.1:1000", Some(&fake)).await.status);
+    }
     assert!(
-        governor_layer(&cfg).is_none(),
-        "no layer is built unless the operator opts in"
+        statuses.contains(&StatusCode::TOO_MANY_REQUESTS),
+        "rotating made-up tokens cannot mint buckets: {statuses:?}"
     );
+    // A valid key from the same address is unaffected.
+    let valid = get(&r, "10.0.3.1:1000", Some(KEY_A)).await;
+    assert_eq!(valid.status, StatusCode::OK, "{}", valid.body);
 }
 
+/// MCP `tools/call` is replayed through the app stack with the caller's
+/// `Authorization` header, so it is charged once, to the principal, and shares
+/// that principal's bucket with its HTTP calls. A throttled call is an MCP tool
+/// error carrying the envelope; `tools/list` (no tool runs) is not limited.
 #[tokio::test]
-async fn router_without_layer_never_rate_limits() {
-    // A router built the default way (no governor layer) serves every request
-    // 200, no matter how many arrive back-to-back from one IP.
-    let app = Router::new().route("/", get(|| async { "ok" }));
-    for _ in 0..25 {
-        let resp = app
-            .clone()
-            .oneshot(req_from([127, 0, 0, 1]))
-            .await
-            .expect("router responds");
-        assert_eq!(resp.status(), StatusCode::OK);
+async fn mcp_tool_calls_share_the_principals_bucket() {
+    let r = limited();
+    let peer = "10.0.4.1:1000";
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "count_nodes", "arguments": {} } });
+    for _ in 0..BURST {
+        let reply = send(&r, "POST", "/mcp", peer, Some(KEY_A), Some(call.clone())).await;
+        assert_eq!(reply.body["result"]["isError"], false, "{}", reply.body);
     }
-}
-
-// ---------------------------------------------------------------------------
-// (2) Enabled: the real GovernorLayer mounts and enforces the rate
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn enabled_under_limit_request_succeeds() {
-    let mut cfg = config();
-    cfg.rate_limit = Some(RateLimitSettings::new(1, 1));
-    let app = router_with_layer(&cfg);
-
-    // The first (only) request from an IP is within the burst budget → 200.
-    let resp = app
-        .oneshot(req_from([10, 0, 0, 1]))
-        .await
-        .expect("layer passes the request through");
-    assert_eq!(resp.status(), StatusCode::OK);
-}
-
-/// Over-limit → 429. Uses burst=1 + an immediate second request from the same
-/// IP. If the quanta clock proves flaky under the sandbox scheduler, `#[ignore]`
-/// this one — the default-off test above remains the always-on guarantee.
-#[tokio::test]
-async fn enabled_over_limit_request_is_rejected_429() {
-    let mut cfg = config();
-    cfg.rate_limit = Some(RateLimitSettings::new(1, 1));
-    let app = router_with_layer(&cfg);
-
-    // Burst budget of 1: the first request consumes the single cell.
-    let first = app
-        .clone()
-        .oneshot(req_from([10, 0, 0, 2]))
-        .await
-        .expect("first request served");
-    assert_eq!(first.status(), StatusCode::OK);
-
-    // The immediate second request from the same IP (no time for the 1/s
-    // replenishment) is throttled.
-    let second = app
-        .clone()
-        .oneshot(req_from([10, 0, 0, 2]))
-        .await
-        .expect("second request served");
+    let throttled = send(&r, "POST", "/mcp", peer, Some(KEY_A), Some(call.clone())).await;
     assert_eq!(
-        second.status(),
-        StatusCode::TOO_MANY_REQUESTS,
-        "over-limit request must be 429"
-    );
-}
-
-/// F1 regression (rate-mapping inversion): with `rps=5, burst=5` the layer must
-/// admit a burst of 5, reject the 6th immediate request (429), and — crucially —
-/// **replenish** a cell after roughly one period (1/rps = 200ms) so a later
-/// request passes again. The historical bug mapped `rps` onto the replenishment
-/// *period in seconds* (`per_second(rps)`), so `rps=5` meant "one cell every 5s":
-/// the burst/429 half coincidentally held, but no cell replenished within 220ms,
-/// so the post-sleep request stayed 429. This test pins the replenishment half
-/// the inversion breaks.
-#[tokio::test]
-async fn rps_5_allows_burst_then_429s() {
-    let mut cfg = config();
-    cfg.rate_limit = Some(RateLimitSettings::new(5, 5));
-    let app = router_with_layer(&cfg);
-    let ip = [10, 0, 0, 5];
-
-    // Burst budget of 5: the first five immediate requests all pass.
-    for i in 0..5 {
-        let resp = app
-            .clone()
-            .oneshot(req_from(ip))
-            .await
-            .expect("burst request served");
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "request {i} within the burst of 5 must pass"
-        );
-    }
-
-    // The 6th immediate request (no time to replenish) is throttled.
-    let sixth = app
-        .clone()
-        .oneshot(req_from(ip))
-        .await
-        .expect("sixth request served");
-    assert_eq!(
-        sixth.status(),
-        StatusCode::TOO_MANY_REQUESTS,
-        "6th immediate request exhausts the burst → 429"
-    );
-
-    // After ~1.1 periods (1/rps = 200ms) exactly one cell has replenished, so
-    // one more request passes. Under the inverted mapping (period = 5s) nothing
-    // replenishes in this window and this stays 429 — the RED assertion.
-    tokio::time::sleep(Duration::from_millis(220)).await;
-    let after_replenish = app
-        .clone()
-        .oneshot(req_from(ip))
-        .await
-        .expect("post-replenish request served");
-    assert_eq!(
-        after_replenish.status(),
+        throttled.status,
         StatusCode::OK,
-        "a cell replenishes within ~1 period (1/rps), so this must pass"
+        "a JSON-RPC response, not HTTP 429"
     );
-}
-
-/// F2 regression (unbounded per-IP keyed state): the limiter accrues one keyed
-/// entry per distinct source IP and — without a GC handle — never reclaims them,
-/// leaking memory under attacker-controlled source IPs. `RateLimit::gc()` (the
-/// exposed `retain_recent()` handle) must evict keys once they are idle past the
-/// retention window. Drives several distinct IPs through the SHARED layer,
-/// asserts the keyed state grows, then asserts `gc()` after the window shrinks
-/// it back to empty (and is idempotent). A period of 20ms (`rps=50`) keeps the
-/// retention window tiny so the test is fast and non-flaky.
-#[tokio::test]
-async fn retain_recent_evicts_stale_keys() {
-    let mut cfg = config();
-    // rps=50 → 20ms replenishment period → ~tens-of-ms retention window.
-    cfg.rate_limit = Some(RateLimitSettings::new(50, 1));
-    let rl = governor_layer(&cfg).expect("rate limiting enabled");
-
-    // Mount a CLONE of the layer so `rl` stays owned for gc()/live_keys(); the
-    // clone shares the same keyed limiter Arc, so GC on `rl` reaches this layer.
-    let app = Router::new()
-        .route("/", get(|| async { "ok" }))
-        .layer(rl.layer.clone());
-
-    // Empty before any traffic.
-    assert_eq!(rl.live_keys(), 0, "no keys before traffic");
-
-    // Register five distinct source IPs (one request each, all within burst=1).
-    let ips = [
-        [10, 2, 0, 1],
-        [10, 2, 0, 2],
-        [10, 2, 0, 3],
-        [10, 2, 0, 4],
-        [10, 2, 0, 5],
-    ];
-    for ip in ips {
-        let resp = app.clone().oneshot(req_from(ip)).await.expect("served");
-        assert_eq!(resp.status(), StatusCode::OK);
-    }
-
-    // Keyed state grew: one live key per distinct IP.
-    assert_eq!(rl.live_keys(), 5, "one keyed entry accrues per distinct IP");
-
-    // GC before the retention window is a safe no-op (keys still fresh).
-    rl.gc();
-    assert_eq!(rl.live_keys(), 5, "fresh keys survive an early gc()");
-
-    // After the retention window the keys are stale; gc() reclaims them.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    rl.gc();
-    assert_eq!(rl.live_keys(), 0, "gc() evicts stale per-IP keys");
-
-    // Idempotent: a second gc() with no intervening traffic stays at zero.
-    rl.gc();
-    assert_eq!(rl.live_keys(), 0, "gc() is idempotent");
-}
-
-// ---------------------------------------------------------------------------
-// (3) Document the raw 429 shape governor emits (wrapped into the retriable
-// envelope at B4).
-// ---------------------------------------------------------------------------
-
-/// The raw `GovernorLayer` 429 carries a `retry-after` header (seconds until a
-/// cell frees) and a plain-text body. B4 will wrap this into the #3234
-/// `{code: "UNAVAILABLE", retriable: true, ...}` envelope; this test pins the
-/// raw shape we are wrapping.
-#[tokio::test]
-async fn documents_raw_429_headers_and_body() {
-    let mut cfg = config();
-    cfg.rate_limit = Some(RateLimitSettings::new(1, 1));
-    let app = router_with_layer(&cfg);
-
-    let _first = app.clone().oneshot(req_from([10, 0, 0, 3])).await.unwrap();
-    let throttled = app
-        .clone()
-        .oneshot(req_from([10, 0, 0, 3]))
-        .await
-        .expect("throttled response");
-    assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
-
-    // Raw governor 429 advertises a `retry-after` header.
-    assert!(
-        throttled.headers().contains_key("retry-after"),
-        "governor 429 carries retry-after; headers = {:?}",
-        throttled.headers()
-    );
-
-    let body = axum::body::to_bytes(throttled.into_body(), usize::MAX)
-        .await
-        .expect("read body");
-    // A non-empty human-readable body (the text we replace with the envelope).
-    assert!(!body.is_empty(), "governor 429 has an explanatory body");
-}
-
-// ---------------------------------------------------------------------------
-// (4) MUST-FIX 8b: the over-limit 429 is wrapped in the shared STRUCTURED
-//     envelope (code + retriable + message), NOT governor's raw plain text.
-// ---------------------------------------------------------------------------
-
-/// 8b: an over-limit request must return the `{success, error, code, retriable}`
-/// envelope — `RESOURCE_EXHAUSTED` / `retriable: true` — as `application/json`,
-/// not tower_governor's plain-text `"Too Many Requests! ..."` body. The
-/// `retry-after` header governor emits is preserved.
-#[tokio::test]
-async fn over_limit_429_is_structured_envelope_not_raw_text() {
-    let mut cfg = config();
-    cfg.rate_limit = Some(RateLimitSettings::new(1, 1));
-    let app = router_with_layer(&cfg);
-    let ip = [10, 0, 0, 9];
-
-    let _first = app.clone().oneshot(req_from(ip)).await.unwrap();
-    let throttled = app.clone().oneshot(req_from(ip)).await.expect("throttled");
-    assert_eq!(throttled.status(), StatusCode::TOO_MANY_REQUESTS);
-
-    // Content-type is JSON (the envelope), and the governor retry-after survives.
-    let ct = throttled
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
-    assert!(
-        ct.contains("application/json"),
-        "wrapped 429 is JSON, got content-type = {ct:?}"
-    );
-    assert!(
-        throttled.headers().contains_key("retry-after"),
-        "wrapped 429 preserves governor's retry-after header"
-    );
-
-    let bytes = axum::body::to_bytes(throttled.into_body(), usize::MAX)
-        .await
-        .expect("read body");
-    let v: Value = serde_json::from_slice(&bytes)
-        .expect("wrapped 429 body must be structured JSON, not raw governor text");
-    assert!(
-        v.get("success").is_none(),
-        "flat `success` field dropped: {v}"
-    );
-    assert_eq!(v["error"]["code"], "RESOURCE_EXHAUSTED", "8b code: {v}");
     assert_eq!(
-        v["error"]["retriable"],
-        json!(true),
-        "rate-limit 429 is retriable: {v}"
+        throttled.body["result"]["isError"], true,
+        "{}",
+        throttled.body
     );
+    let text = throttled.body["result"]["content"][0]["text"]
+        .as_str()
+        .expect("tool error text");
     assert!(
-        v["error"]["message"].is_string(),
-        "carries a human-readable message: {v}"
+        text.contains("\"code\":\"RESOURCE_EXHAUSTED\"") && text.contains("\"retriable\":true"),
+        "the tool error carries the envelope: {text}"
     );
-    let raw = String::from_utf8_lossy(&bytes);
-    assert!(
-        !raw.trim_start().starts_with("Too Many Requests"),
-        "must not be governor's raw plain-text body: {raw}"
-    );
-}
 
-// ---------------------------------------------------------------------------
-// (5) MUST-FIX 8c: the RateLimit gc() handle is driven by a background task
-//     tied to the layer's lifecycle (self-terminates when the layer drops).
-// ---------------------------------------------------------------------------
+    // The same principal over HTTP draws from the same, now empty, bucket.
+    let http = get(&r, peer, Some(KEY_A)).await;
+    assert_eq!(http.status, StatusCode::TOO_MANY_REQUESTS, "{}", http.body);
 
-/// 8c: `spawn_gc_task` starts a periodic task that calls `gc()`; because it
-/// holds only a *weak* handle to the shared limiter, it self-terminates once the
-/// mounted layer (the last strong ref) is dropped — no leaked/duplicated task,
-/// lifecycle-tied.
-#[tokio::test]
-async fn gc_task_runs_and_self_terminates_when_layer_dropped() {
-    let mut cfg = config();
-    cfg.rate_limit = Some(RateLimitSettings::new(1000, 100));
-    let rl = governor_layer(&cfg).expect("rate limiting enabled");
+    // Listing tools runs no tool and is not limited.
+    let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+    let reply = send(&r, "POST", "/mcp", peer, Some(KEY_A), Some(list)).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body["result"]["tools"].is_array(), "{}", reply.body);
 
-    // Split the mountable layer from the GC handle (what apply_security does).
-    let (layer, gc) = rl.into_parts();
-    let handle = spawn_gc_task(gc, Duration::from_millis(5)).expect("spawned under a runtime");
-
-    // Drop the only remaining strong ref to the keyed limiter. The GC task's
-    // next tick observes the weak upgrade fail and exits its loop.
-    drop(layer);
-
-    tokio::time::timeout(Duration::from_secs(2), handle)
-        .await
-        .expect("gc task terminates promptly after the layer is dropped")
-        .expect("gc task did not panic");
+    // Another key is unaffected.
+    let other = send(&r, "POST", "/mcp", peer, Some(KEY_B), Some(call)).await;
+    assert_eq!(other.body["result"]["isError"], false, "{}", other.body);
 }

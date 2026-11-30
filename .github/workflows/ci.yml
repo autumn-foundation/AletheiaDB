@@ -133,8 +133,19 @@ jobs:
     # (test execution and, crucially, the coverage thresholds/gating below are
     # untouched); no `timeout-minutes` is set on this job, so the modest
     # build-time increase is safe.
+    #
+    # Coverage comes from the instrumentation's own coverage maps, not DWARF,
+    # so the job builds with line-table debug info only. Since autumn-web 0.11
+    # (ADR-0066/0067) each `http-server` test binary carries about 300 MB more
+    # full debug info; with the Issue #3915 test binaries added, the full-DWARF
+    # build ran out at link time again (`ld` SIGBUS). Line tables cut both the
+    # disk and the linker memory (measured: one test binary 698 MB -> 280 MB),
+    # as in mutants.yml. Incremental caches are never reused here.
     env:
       CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: "0"
     steps:
       - name: Checkout code
         uses: actions/checkout@v6

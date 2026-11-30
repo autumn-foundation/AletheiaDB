@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ⚠️ Breaking changes
 
+- HTTP errors that the framework answers before a handler runs now use the
+  #3234 envelope on both HTTP servers (Issue #3915). Status codes are
+  unchanged; the bodies were `application/problem+json`, `text/plain`, or
+  empty. Affected:
+  - 404 unknown route;
+  - 405 wrong method;
+  - 413 body cap;
+  - 400 / 415 / 422 body rejections;
+  - bad `Host`;
+  - 503 request deadline or load shedding.
+
+  A client that parsed problem+json fields (`type`, `title`, `detail`) should
+  read `error.code` / `error.message`. See the table in
+  `docs/guides/mcp-query-tool.md`.
+- `aletheiadb::http::RateLimitConfig::default()` is now **disabled**, and
+  `RateLimitConfig::new` enables it. Before, nothing enforced the config. An
+  explicit `ServerConfig::builder().rate_limit(RateLimitConfig::new(..))` now
+  turns rate limiting on.
+- `aletheia-server` (daemon crate): the `tower-governor` limiter is gone.
+  Removed: `security::rate_limit::{governor_layer, RateLimit, RateLimitGc,
+  spawn_gc_task, RATE_LIMIT_GC_INTERVAL, SpikeGovernorLayer}` and the
+  `tower_governor` / `governor` dependencies. `SecurableApp::with_body_limit`
+  is now `with_framework_config(&SecurityConfig)`. A `RateLimitSettings` with
+  a zero rate or burst is refused by `validate_startup`; it used to silently
+  mean "no limit".
 - `FetchOutcome::Entries` has a new field, `skipped: Vec<LsnRange>`
   (Issue #3897). Code that builds this variant must set it (`Vec::new()` for a
   dense batch). Code that destructures it without `..` must change too. New
@@ -45,6 +70,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Native per-principal rate limiting on both HTTP servers (Issue #3915).
+  - **Turning it on**: `ALETHEIADB_RATE_LIMIT_RPS` (and
+    `ALETHEIADB_RATE_LIMIT_BURST`, default twice the rate), or
+    `RateLimitConfig::new` / `SecurityConfig::with_rate_limit` in code.
+  - **Keying**: autumn-web's own `RateLimitLayer`, keyed per authenticated
+    principal (a valid API key) and per peer address otherwise, so made-up
+    tokens cannot mint buckets. State is a bounded LRU.
+  - **Over the limit**: `429` with `Retry-After` and `X-RateLimit-*`, and
+    `RESOURCE_EXHAUSTED`, `retriable: true`, `details.retry_after_secs`.
+  - **Coverage**: HTTP routes and MCP `tools/call`. The tool call is charged
+    once, to the principal, and is returned as an MCP tool error. MCP non-tool
+    methods are not limited yet (Issue #3919).
+  - **New public API**: `aletheiadb::http::{NativeRateLimitLayer,
+    RateLimitPrincipalLayer, rate_limit_from_env, RATE_LIMIT_RPS_ENV,
+    RATE_LIMIT_BURST_ENV}`, `RateLimitConfig::{disabled, is_enabled}`,
+    `aletheia_server::daemon::DaemonConfig::with_rate_limit`.
+- `aletheiadb::http::{FrameworkErrorLayer, EnvelopeExceptionFilter,
+  classify_status}`: the shared framework-error rendering and its status
+  table, and `extract_credential_headers`, the one credential parser both
+  servers use.
 - Buffer-reuse adjacency reads (Issue #3808, ADR-0068):
   `get_outgoing_edges_into`, `get_incoming_edges_into`,
   `get_outgoing_edges_with_label_into` and `get_incoming_edges_with_label_into`
@@ -301,8 +346,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Build size: autumn-web 0.11 made each `http-server` test binary about 300 MB
   larger with full debug info (about 80 MB on 0.4), which ran the mutation
   shards out of runner disk. `[profile.dev.package.autumn-web]` now uses
-  line-table debug info, and the mutation workflow builds with
-  `CARGO_PROFILE_{TEST,DEV}_DEBUG=line-tables-only` and no incremental cache.
+  line-table debug info, and the mutation workflow and the Code Coverage job
+  build with `CARGO_PROFILE_{TEST,DEV}_DEBUG=line-tables-only` and no
+  incremental cache (llvm-cov reads its own coverage maps, not DWARF).
   A representative test binary went from 698 MB to 280 MB (467 MB on trunk).
 
 - The legacy HTTP server's `HardenedConfigLoader` now sets host, port, CORS,

@@ -43,6 +43,12 @@
 //!   re-supply it on every start, or use it once to mint persisted keys via
 //!   `POST /admin/keys` (persisted under `{data_dir}/auth/keys.json` when a
 //!   data dir is configured).
+//! - `ALETHEIADB_RATE_LIMIT_RPS`: Turns rate limiting on, at this many
+//!   requests per second per API key (per client IP for requests without a
+//!   valid key). Off when unset. An over-limit request gets `429` with
+//!   `code: RESOURCE_EXHAUSTED`, `retriable: true`, and `Retry-After`.
+//! - `ALETHEIADB_RATE_LIMIT_BURST`: Bucket size per key (default: twice the
+//!   rate). A value that is not a positive integer stops the server.
 //!
 //! # Endpoints
 //!
@@ -76,7 +82,9 @@
 //! allowing in-flight requests to complete before terminating.
 
 use aletheiadb::auth::{SecretString, auth_mode_from_env};
-use aletheiadb::http::{CorsConfig, ServerConfig, run_server};
+use aletheiadb::http::{
+    CorsConfig, RateLimitConfig, ServerConfig, rate_limit_from_env, run_server,
+};
 use std::env;
 use std::path::PathBuf;
 
@@ -181,6 +189,16 @@ async fn main() {
     }
     if let Some(key) = parse_bootstrap_admin_key() {
         builder = builder.bootstrap_admin_key(key);
+    }
+    match rate_limit_from_env() {
+        Ok(Some((rps, burst))) => {
+            builder = builder.rate_limit(RateLimitConfig::new(rps, burst));
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("aletheia-server refusing to start: {e}");
+            std::process::exit(1);
+        }
     }
     let config = builder.build();
 
