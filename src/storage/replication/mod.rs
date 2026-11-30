@@ -39,10 +39,12 @@
 pub mod applier;
 pub(crate) mod apply;
 pub mod feed;
+#[cfg(test)]
+mod hole_tests;
 pub mod source;
 pub mod tcp;
 
 pub use applier::ReplicationOptions;
-pub use feed::{FetchOutcome, ReplicationFeed};
+pub use feed::{FetchOutcome, LsnRange, ReplicationFeed};
 pub use source::{InProcessSource, ReplicationSource};
 pub use tcp::{ReplicationServer, ReplicationServerHandle, TcpSource};

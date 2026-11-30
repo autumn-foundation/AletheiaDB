@@ -223,6 +223,9 @@ impl AletheiaDB {
                 if next > self.wal.current_lsn() {
                     self.wal.set_next_lsn(next);
                 }
+                // Issue #3897: holes from an earlier life of this WAL are in
+                // the LSN space of the replicated history. Never skip them.
+                self.wal.clear_lsn_holes();
 
                 if let (Some(manager), Some(tracker)) =
                     (&self.persistence_manager, &self.persistence_tracker)

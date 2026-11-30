@@ -705,6 +705,10 @@ impl AletheiaDB {
         seed_startup_current_timestamp(&db)?;
         db.open_provenance_chain(&config.chain, &data_root)?;
         db.load_post_recovery_state();
+        // Issue #3897: the allocator is seeded now. Trust the recorded LSN
+        // holes from before this start that are below the seed, so the feed
+        // can skip them before the first new write.
+        db.wal.seal_lsn_holes();
         #[cfg(not(target_arch = "wasm32"))]
         db.start_replication_transport(&config.replication, replication_token)?;
         #[cfg(target_arch = "wasm32")]

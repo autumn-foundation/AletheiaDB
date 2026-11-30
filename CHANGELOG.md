@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ⚠️ Breaking changes
 
+- `FetchOutcome::Entries` has a new field, `skipped: Vec<LsnRange>`
+  (Issue #3897). Code that builds this variant must set it (`Vec::new()` for a
+  dense batch). Code that destructures it without `..` must change too. New
+  public type: `LsnRange`. The TCP replication `PROTOCOL_VERSION` is now 2.
 - The root crate's `http-server` feature now uses autumn-web 0.11.0 (was 0.4).
   The whole workspace now links one autumn-web. Affects you only if you use
   `aletheiadb::http` from tests: `autumn_web::test::TestApp::from_router` now
@@ -111,6 +115,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asserts on its own instance instead of inheriting the job's environment.
 
 ### Fixed
+
+- A replica no longer stops for good at an LSN hole that a failed WAL append
+  leaves (Issue #3897). The WAL records the LSNs that a failed append did not
+  write, in `{wal_dir}/lsn_holes.json`. The feed skips only these holes and
+  sends them to the replica, which checks each one. An oversized WAL entry
+  now fails before LSN allocation and takes no LSN. See ADR-0067.
 
 - Security audit: RUSTSEC-2026-0620 (`curve25519-dalek` AVX-512 backend gives
   wrong scalar multiplication results for attacker-chosen points) is now

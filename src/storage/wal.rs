@@ -110,6 +110,7 @@ pub mod concurrent;
 pub mod concurrent_system;
 pub mod flush_coordinator;
 pub mod lsn_allocator;
+pub(crate) mod lsn_holes;
 pub mod ring_buffer;
 pub mod segment_reader;
 pub mod stripe;

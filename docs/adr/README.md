@@ -79,6 +79,7 @@ What other options were evaluated?
 | [ADR-0064](0064-bounded-wal-writer-lock.md) | Bounded WAL Writer Lock for Foreground Callers | 2026-11-28 | wal, concurrency, diagnosability |
 | [ADR-0065](0065-release-membership-on-full-ring.md) | Wait for WAL Ring Room Without the Membership Lock | 2026-11-29 | wal, concurrency, durability |
 | [ADR-0066](0066-autumn-web-0-11-on-both-http-servers.md) | autumn-web 0.11 on Both HTTP Servers, with Shared Framework Hardening | 2026-11-29 | http, security, durability |
+| [ADR-0067](0067-replication-feed-skips-recorded-lsn-holes.md) | Replication Feed Skips Recorded LSN Holes | 2026-11-29 | wal, distributed, durability |
 
 ### Proposed
 
