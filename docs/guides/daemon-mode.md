@@ -301,6 +301,23 @@ database — that would recreate the divergent-state bug this feature exists to
 prevent. Instead each request is answered with a JSON-RPC error naming the
 endpoint and suggesting `aletheia daemon status`.
 
+### Request deadline and `await_changes`
+
+`POST /changes/await` has no request deadline (`timeout = "off"`). The `/mcp`
+route keeps the global deadline (30s in the `prod` profile), and autumn 0.11
+cannot exempt one MCP tool. So over `/mcp`, `await_changes` caps its wait to
+the time left on the deadline, minus 250 ms. The call then returns
+`timed_out: true` and the client polls again with `resume_token`. With no
+deadline (the default `dev` profile), the requested `timeout_ms` applies.
+
+### Known limits (autumn 0.11)
+
+- **Progressive catalog** (`McpCatalog::Progressive`) is not used. The `/mcp`
+  gate checks RBAC by the outer tool name. A `call_tool` wrapper would hide
+  the inner name from that check.
+- **`readOnlyHint`** comes from the HTTP verb only. POST read tools show
+  `readOnlyHint: false`. autumn 0.11 has no per-route override.
+
 ---
 
 ## 5. Embedded mode (the fallback)
