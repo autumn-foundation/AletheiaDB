@@ -225,7 +225,7 @@ libc = "0.2"
 # Ed25519 asymmetric signatures for signed audit-export artifacts (Issue #3358).
 # Chosen over HMAC so third parties verify offline with ONLY the signer's public
 # key. Pure-Rust, RFC 8032 deterministic signatures → reproducible artifacts.
-ed25519-dalek = { version = "2", optional = true }
+ed25519-dalek = { version = "3", optional = true }
 
 # WASM compatibility (Issue: wasm Phase-1 dependency surgery).
 # These dependencies are wasm-hostile: usearch (C++/cxx FFI), zstd (zstd-sys C),
