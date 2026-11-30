@@ -42,6 +42,7 @@
 //! wal.shutdown();
 //! ```
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -308,25 +309,24 @@ fn log_flush_error(message: &str) {
 /// Epoch hand-off shared by the flusher and the foreground drains
 /// (Issue #3908).
 ///
-/// Whoever drains the ring owns the entries of every transaction that
-/// registered into the current epoch. That caller opens the epoch with
-/// `start_flush` and must deliver the outcome with `finish_flush`. Both the
-/// flusher and `flush()` / the key-rotation seal do this through one value, so
-/// a failed write fails the epoch of every transaction it drained.
+/// The caller that drains the ring owns the epoch of the drained entries. It
+/// calls `start_flush`, then `finish_flush`. The flusher, `flush()`, and the
+/// key-rotation seal all use this one value. A failed write then fails every
+/// transaction that was drained.
 ///
-/// The two queues are leaf mutexes. Nothing is called while one is held.
+/// The two queues are leaf mutexes. No call is made while one is held.
 struct EpochHandoff {
     group_commit: Option<Arc<GroupCommitCoordinator>>,
     /// Epochs that `start_flush` opened but `finish_flush` could not close,
     /// oldest first. The flusher retries them at the top of every cycle
     /// (Issue #3798).
     ///
-    /// Dropping one freezes the durability frontier for good, because
+    /// A dropped epoch freezes the durability frontier for good.
     /// `finish_flush` advances `flushed_epoch` only over a contiguous run.
-    /// The outcome is `None` for success or `Some(message)` for a failure,
-    /// because `Error` is not `Clone`. It is a queue, not a slot, so a failed
-    /// outcome is never discarded (Issue #3798 round 2).
-    pending_finishes: Mutex<std::collections::VecDeque<(u64, Option<String>)>>,
+    /// The outcome is `None` (success) or `Some(message)` (failure), because
+    /// `Error` is not `Clone`. A queue never discards a failed outcome
+    /// (Issue #3798 round 2).
+    pending_finishes: Mutex<VecDeque<(u64, Option<String>)>>,
     /// A failure whose epoch could not be opened. The next epoch that opens
     /// covers the same transactions, so it carries the failure. The first
     /// failure wins (Issue #3798 round 2).
@@ -337,7 +337,7 @@ impl EpochHandoff {
     fn new(group_commit: Option<Arc<GroupCommitCoordinator>>) -> Self {
         Self {
             group_commit,
-            pending_finishes: Mutex::new(std::collections::VecDeque::new()),
+            pending_finishes: Mutex::new(VecDeque::new()),
             carried_failure: Mutex::new(None),
         }
     }
@@ -553,8 +553,10 @@ impl BackgroundFlusher {
     /// `ConcurrentWalSystem::commit`'s "Race Condition Handling" for the full
     /// statement.
     ///
-    /// The flusher is the only caller of `start_flush` / `finish_flush`, so
-    /// retrying here cannot race anyone.
+    /// `flush()` and the key-rotation seal use the same protocol through
+    /// `drain_ring_and_open_epoch` (Issue #3908). They only push to the back of
+    /// the queue. Only the flusher pops it. `finish_flush` accepts late epochs,
+    /// so a retry is safe.
     ///
     /// Returns `true` when nothing is outstanding any more.
     fn drain_pending_finishes(&self) -> bool {
@@ -563,11 +565,8 @@ impl BackgroundFlusher {
         };
 
         loop {
-            // Cloned out in its own scope so the borrow ends before anything
-            // else runs: `note_cycle_error` below can panic, and a `RefCell`
-            // borrow held across it (or across any future re-entry into this
-            // flusher) is how a clean fail-fast becomes a confusing
-            // already-borrowed panic instead.
+            // `front_pending` frees its lock on return. `note_cycle_error` can
+            // panic, so no lock may be held across it.
             let Some((epoch, stored)) = self.epochs.front_pending() else {
                 return true;
             };
@@ -1599,6 +1598,8 @@ impl ConcurrentWalSystem {
             Some(Ok(Some(epoch))) => {
                 if let Some((err, _depth)) = self.epochs.finish(epoch, outcome) {
                     self.note_foreground_epoch_error("finish the group-commit epoch", &err);
+                    // Wake the flusher. It retries the queued epoch.
+                    self.flush_notifier.notify();
                 }
             }
             Some(Err(err)) => {
@@ -2146,9 +2147,9 @@ impl ConcurrentWalSystem {
         // 2. seal old + flip keyring + open new.
         // On a timeout nothing is drained and `advance` does not run.
         //
-        // A failure after the write (seal, reopen) also fails the epoch of the
-        // drained entries. Durable entries may then report an error. That is
-        // safe: a lost entry is never reported as durable (Issue #3908).
+        // A seal or reopen failure fails the epoch. Entries that reached disk
+        // may then report an error. This is safe: no lost entry is reported
+        // as durable (Issue #3908).
         let mut opened = None;
         let result = self
             .coordinator
@@ -4218,10 +4219,17 @@ mod tests {
         system.coordinator.break_fsync();
         assert!(system.flush().is_err(), "the injected fsync failure");
 
-        // The flusher now finishes whatever epoch is left. It drains nothing.
+        // The foreground drain already finished the epoch with a failure.
+        // The flusher runs one cycle. The ring is empty, so it opens no epoch.
         flusher.perform_flush_cycle();
-        gc.wait_for_flush(epoch)
-            .expect_err("the drained frame never reached disk, so the epoch must fail");
+        let msg = gc
+            .wait_for_flush(epoch)
+            .expect_err("the drained frame never reached disk, so the epoch must fail")
+            .to_string();
+        assert!(
+            !msg.contains("Timeout") && !msg.contains("timeout"),
+            "{msg}"
+        );
     }
 
     /// Issue #3908: the same for the key-rotation seal.
@@ -4242,8 +4250,81 @@ mod tests {
         assert!(system.seal_active_segment_for_rotation(|| {}).is_err());
 
         flusher.perform_flush_cycle();
+        let msg = gc
+            .wait_for_flush(epoch)
+            .expect_err("the drained frame never reached disk, so the epoch must fail")
+            .to_string();
+        assert!(
+            !msg.contains("Timeout") && !msg.contains("timeout"),
+            "{msg}"
+        );
+    }
+
+    /// Issue #3908: a refused `finish_flush` on a foreground drain goes to
+    /// the flusher. The flusher retries it and delivers the failure.
+    #[cfg(unix)]
+    #[test]
+    fn test_refused_finish_on_foreground_flush_is_retried_by_the_flusher() {
+        let dir = tempdir().unwrap();
+        let system = quiesced_group_commit_system(dir.path());
+        let gc = coordinator_of(&system);
+        let flusher = test_flusher(&system, &gc);
+
+        let (_, epoch) = system
+            .append_batch_and_commit(vec![WalOperation::BeginTx { tx_id: 1 }])
+            .expect("append and register");
+        let epoch = epoch.expect("GroupCommit mode returns an epoch");
+
+        system.coordinator.break_fsync();
+        gc.fail_next_acquisition_at_for_test(FINISH_FLUSH);
+        assert!(system.flush().is_err(), "the injected fsync failure");
+        assert!(
+            gc.flushed_epoch().expect("frontier readable") < epoch,
+            "the refused finish_flush leaves the epoch open"
+        );
+
+        // The flusher retries the queued finish at the top of its cycle.
+        flusher.perform_flush_cycle();
         gc.wait_for_flush(epoch)
-            .expect_err("the drained frame never reached disk, so the epoch must fail");
+            .expect_err("the retried finish must deliver the failure, not a success");
+    }
+
+    /// Issue #3908: a refused `start_flush` on a foreground drain carries the
+    /// failure to the next epoch that opens.
+    #[cfg(unix)]
+    #[test]
+    fn test_refused_start_on_foreground_flush_carries_the_failure() {
+        let dir = tempdir().unwrap();
+        let system = quiesced_group_commit_system(dir.path());
+        let gc = coordinator_of(&system);
+        let flusher = test_flusher(&system, &gc);
+
+        let (_, epoch) = system
+            .append_batch_and_commit(vec![WalOperation::BeginTx { tx_id: 1 }])
+            .expect("append and register");
+        let epoch = epoch.expect("GroupCommit mode returns an epoch");
+
+        system.coordinator.break_fsync();
+        gc.fail_next_acquisition_at_for_test(START_FLUSH);
+        assert!(system.flush().is_err(), "the injected fsync failure");
+
+        // No epoch opened. The flusher opens the same epoch and folds in the
+        // carried failure.
+        flusher.perform_flush_cycle();
+        gc.wait_for_flush(epoch)
+            .expect_err("the carried failure must reach the epoch of the lost frame");
+    }
+
+    /// Issue #3908: a flush that drains nothing opens no epoch.
+    #[test]
+    fn test_empty_foreground_flush_opens_no_epoch() {
+        let dir = tempdir().unwrap();
+        let system = quiesced_group_commit_system(dir.path());
+        let gc = coordinator_of(&system);
+
+        let before = gc.current_epoch().expect("epoch readable");
+        system.flush().expect("empty flush succeeds");
+        assert_eq!(gc.current_epoch().expect("epoch readable"), before);
     }
 
     /// Issue #3908: a successful foreground flush completes its epoch, so a
