@@ -44,6 +44,7 @@ use aletheiadb::auth::{AuthMode, AuthStore, Role, SecretString, auth_mode_from_e
 pub use aletheiadb::daemon_lock::DaemonLock;
 use aletheiadb::http::harden_autumn_config;
 use autumn_web::config::{AutumnConfig, ConfigError, ConfigLoader, TomlEnvConfigLoader};
+use autumn_web::mcp::McpCatalog;
 use autumn_web::openapi::OpenApiConfig;
 
 use crate::app::all_routes;
@@ -81,6 +82,17 @@ pub struct DaemonConfig {
     /// Rate-limit settings (Issue #3915), or the message of a bad
     /// `ALETHEIADB_RATE_LIMIT_*` value, which [`run_server`] refuses.
     rate_limit: Result<Option<RateLimitSettings>, String>,
+    /// `/mcp` tool catalog mode (Issue #3916). Progressive by default.
+    mcp_catalog: McpCatalog,
+}
+
+/// Read `ALETHEIADB_MCP_CATALOG`: `progressive` (default) or `full`.
+fn parse_mcp_catalog(raw: &str) -> Option<McpCatalog> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "progressive" => Some(McpCatalog::Progressive),
+        "full" => Some(McpCatalog::Full),
+        _ => None,
+    }
 }
 
 impl DaemonConfig {
@@ -95,7 +107,15 @@ impl DaemonConfig {
             auth_mode: AuthMode::Required,
             bootstrap_admin_key: None,
             rate_limit: Ok(None),
+            mcp_catalog: McpCatalog::Progressive,
         }
+    }
+
+    /// Choose the `/mcp` tool catalog mode.
+    #[must_use]
+    pub fn with_mcp_catalog(mut self, catalog: McpCatalog) -> Self {
+        self.mcp_catalog = catalog;
+        self
     }
 
     /// Resolve the configuration from the environment, using exactly the same
@@ -111,6 +131,7 @@ impl DaemonConfig {
     /// | `ALETHEIADB_BOOTSTRAP_ADMIN_KEY` | Memory-only bootstrap admin key |
     /// | `ALETHEIADB_RATE_LIMIT_RPS` | Turns rate limiting on: requests per second per API key (per client IP without a valid key) |
     /// | `ALETHEIADB_RATE_LIMIT_BURST` | Bucket size per key (default: twice the rate) |
+    /// | `ALETHEIADB_MCP_CATALOG` | `progressive` (default) lists core tools plus `search_tools` and `call_tool`. `full` lists every tool |
     ///
     /// A bad `ALETHEIADB_RATE_LIMIT_*` value makes [`run_server`] refuse to
     /// start, rather than run unlimited.
@@ -127,6 +148,17 @@ impl DaemonConfig {
                 Ok(port) => config.port = port,
                 Err(e) => eprintln!(
                     "WARNING: invalid ALETHEIADB_PORT '{raw}': {e}. Using default {DEFAULT_PORT}."
+                ),
+            }
+        }
+        if let Ok(raw) = std::env::var("ALETHEIADB_MCP_CATALOG")
+            && !raw.trim().is_empty()
+        {
+            match parse_mcp_catalog(&raw) {
+                Some(catalog) => config.mcp_catalog = catalog,
+                None => eprintln!(
+                    "WARNING: invalid ALETHEIADB_MCP_CATALOG '{raw}': use 'progressive' or 'full'. \
+                     Using progressive."
                 ),
             }
         }
@@ -429,7 +461,9 @@ pub async fn run_server(config: DaemonConfig) -> Result<(), String> {
 
     let rate_limit = config.rate_limit.clone()?;
     let store = build_auth_store(&config, owned_dir.as_deref())?;
-    let security_config = SecurityConfig::new(store, config.auth_mode).with_rate_limit(rate_limit);
+    let security_config = SecurityConfig::new(store, config.auth_mode)
+        .with_rate_limit(rate_limit)
+        .with_mcp_catalog(config.mcp_catalog);
     // Refuse a configuration whose every request would be rejected.
     security::validate_startup(&security_config)?;
     if config.auth_mode == AuthMode::Anonymous {
@@ -605,6 +639,21 @@ mod tests {
     fn base_url_brackets_a_literal_ipv6_host() {
         let config = DaemonConfig::new().with_host("::1").with_port(1963);
         assert_eq!(config.base_url(), "http://[::1]:1963");
+    }
+
+    #[test]
+    fn mcp_catalog_env_values() {
+        assert_eq!(parse_mcp_catalog("full"), Some(McpCatalog::Full));
+        assert_eq!(
+            parse_mcp_catalog(" Progressive "),
+            Some(McpCatalog::Progressive)
+        );
+        assert_eq!(parse_mcp_catalog("lazy"), None);
+    }
+
+    #[test]
+    fn default_catalog_is_progressive() {
+        assert_eq!(DaemonConfig::new().mcp_catalog, McpCatalog::Progressive);
     }
 
     #[test]

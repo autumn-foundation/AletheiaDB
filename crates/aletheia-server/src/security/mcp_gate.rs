@@ -237,15 +237,36 @@ fn classify_mcp_frame(bytes: &[u8]) -> McpFrame {
     if value.get("method").and_then(|m| m.as_str()) != Some("tools/call") {
         return McpFrame::PassThrough;
     }
-    match value
-        .get("params")
-        .and_then(|p| p.get("name"))
-        .and_then(|n| n.as_str())
-    {
+    let params = value.get("params");
+    match params.and_then(|p| p.get("name")).and_then(|n| n.as_str()) {
+        // Progressive catalog (Issue #3916). `search_tools` only reads the
+        // catalog, so authentication is enough. `call_tool` runs another
+        // tool: check RBAC against that INNER tool.
+        Some(SEARCH_TOOL) => McpFrame::PassThrough,
+        Some(CALL_TOOL) => classify_call_tool(params),
         Some(name) => McpFrame::ToolCall(name.to_owned()),
         None => McpFrame::Unroutable("tools/call is missing a string params.name"),
     }
 }
+
+/// Find the inner tool of a `call_tool` frame. autumn reads the same field
+/// (`params.arguments.name`). A frame with no usable inner name, or one that
+/// names a meta-tool, is refused.
+fn classify_call_tool(params: Option<&serde_json::Value>) -> McpFrame {
+    let inner = params
+        .and_then(|p| p.get("arguments"))
+        .and_then(|a| a.get("name"))
+        .and_then(|n| n.as_str());
+    match inner {
+        Some(SEARCH_TOOL | CALL_TOOL) => McpFrame::Unroutable("call_tool cannot run a meta-tool"),
+        Some(name) => McpFrame::ToolCall(name.to_owned()),
+        None => McpFrame::Unroutable("call_tool is missing a string arguments.name"),
+    }
+}
+
+/// Meta-tool names of autumn's progressive catalog.
+const SEARCH_TOOL: &str = "search_tools";
+const CALL_TOOL: &str = "call_tool";
 
 /// Normalize the verified credential onto `Authorization: Bearer <token>` for
 /// the tools/call replay, and drop the `x-api-key` header.

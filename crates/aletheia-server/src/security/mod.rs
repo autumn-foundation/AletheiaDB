@@ -106,6 +106,9 @@ pub struct SecurityConfig {
     /// legacy HTTP surface's `DEFAULT_MAX_REQUEST_BODY_BYTES` (and axum's own
     /// implicit default), so making it explicit changes no client behavior.
     pub max_request_body_bytes: usize,
+    /// How `/mcp` `tools/list` shows the catalog (Issue #3916). `Full` is the
+    /// default. The daemon picks `Progressive` unless the operator opts out.
+    pub mcp_catalog: autumn_web::mcp::McpCatalog,
 }
 
 /// Default app-wide request-body cap (2 MiB), matching the legacy HTTP surface's
@@ -132,7 +135,15 @@ impl SecurityConfig {
             max_concurrent_requests: None,
             max_mcp_sessions: None,
             max_request_body_bytes: DEFAULT_MAX_REQUEST_BODY_BYTES,
+            mcp_catalog: autumn_web::mcp::McpCatalog::Full,
         }
+    }
+
+    /// Choose how `/mcp` `tools/list` shows the catalog.
+    #[must_use]
+    pub fn with_mcp_catalog(mut self, catalog: autumn_web::mcp::McpCatalog) -> Self {
+        self.mcp_catalog = catalog;
+        self
     }
 
     /// Enable the default-off per-IP rate-limit layer (builder-style, for
@@ -304,6 +315,10 @@ pub trait SecurableApp: Sized {
     #[must_use]
     fn with_framework_config(self, cfg: &SecurityConfig) -> Self;
 
+    /// Set the MCP catalog mode (Issue #3916).
+    #[must_use]
+    fn with_mcp_catalog(self, catalog: autumn_web::mcp::McpCatalog) -> Self;
+
     /// Register an autumn exception filter.
     ///
     /// The production builder has [`AppBuilder::exception_filter`]; the
@@ -357,6 +372,10 @@ impl SecurableApp for TestApp {
         self.config(autumn_cfg)
     }
 
+    fn with_mcp_catalog(self, catalog: autumn_web::mcp::McpCatalog) -> Self {
+        self.mcp_catalog(catalog)
+    }
+
     fn with_exception_filter<F: autumn_web::middleware::ExceptionFilter>(self, filter: F) -> Self {
         self.plugin(ExceptionFilterPlugin(filter))
     }
@@ -392,6 +411,10 @@ impl SecurableApp for autumn_web::app::AppBuilder {
         // discard the operator's TOML/env layers, so this is deliberately a
         // no-op.
         self
+    }
+
+    fn with_mcp_catalog(self, catalog: autumn_web::mcp::McpCatalog) -> Self {
+        self.mcp_catalog(catalog)
     }
 
     fn with_exception_filter<F: autumn_web::middleware::ExceptionFilter>(self, filter: F) -> Self {
@@ -438,6 +461,7 @@ pub fn apply_security<A: SecurableApp>(app: A, cfg: &SecurityConfig) -> A {
     //    covers errors raised outside the user-layer slot (the request
     //    deadline).
     let app = app
+        .with_mcp_catalog(cfg.mcp_catalog)
         .app_layer(aletheiadb::http::FrameworkErrorLayer::new(
             cfg.max_request_body_bytes,
         ))
