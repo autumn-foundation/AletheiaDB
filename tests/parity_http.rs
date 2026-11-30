@@ -40,10 +40,10 @@ use aletheiadb::AletheiaDB;
 use aletheiadb::auth::{AuthMode, AuthStore, Role};
 use aletheiadb::core::PropertyMapBuilder;
 use aletheiadb::http::{
-    AppState, AuthState, QueryLimitsConfig, RowOverflowPolicy, ServerConfig, build_test_router,
-    build_test_router_with_auth, run_server,
+    AppState, AuthState, QueryLimitsConfig, RowOverflowPolicy, ServerConfig, build_test_client,
+    build_test_client_with_auth, run_server,
 };
-use autumn_web::test::{TestApp, TestClient};
+use autumn_web::test::TestClient;
 use serde_json::{Value, json};
 
 // ---------------------------------------------------------------------------
@@ -57,8 +57,7 @@ fn anon_client() -> (TestClient, Arc<AletheiaDB>) {
     let config = ServerConfig::builder()
         .auth_mode(AuthMode::Anonymous)
         .build();
-    let router = build_test_router(state, &config).expect("build router");
-    (TestApp::from_router(router), db)
+    (build_test_client(state, &config).expect("build router"), db)
 }
 
 /// Anonymous-mode client with explicit per-query limits.
@@ -69,8 +68,7 @@ fn anon_client_with_limits(limits: QueryLimitsConfig) -> (TestClient, Arc<Alethe
         .auth_mode(AuthMode::Anonymous)
         .query_limits(limits)
         .build();
-    let router = build_test_router(state, &config).expect("build router");
-    (TestApp::from_router(router), db)
+    (build_test_client(state, &config).expect("build router"), db)
 }
 
 /// Required-auth client over the real router, returning the shared key store.
@@ -80,8 +78,11 @@ fn required_client() -> (TestClient, Arc<AuthStore>, Arc<AletheiaDB>) {
     let store = Arc::new(AuthStore::new());
     let auth = AuthState::new(store.clone(), AuthMode::Required);
     let config = ServerConfig::default();
-    let router = build_test_router_with_auth(state, auth, &config).expect("build router");
-    (TestApp::from_router(router), store, db)
+    (
+        build_test_client_with_auth(state, auth, &config).expect("build router"),
+        store,
+        db,
+    )
 }
 
 fn mint(store: &AuthStore, name: &str, role: Role) -> String {
@@ -497,8 +498,7 @@ async fn query_auth_precedes_limit_validation() {
         row_overflow: RowOverflowPolicy::Truncate,
     };
     let config = ServerConfig::builder().query_limits(limits).build();
-    let router = build_test_router_with_auth(state, auth, &config).expect("router");
-    let client = TestApp::from_router(router);
+    let client = build_test_client_with_auth(state, auth, &config).expect("router");
 
     let (status, body) = post_query(
         &client,

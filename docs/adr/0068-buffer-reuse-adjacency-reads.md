@@ -1,4 +1,4 @@
-# ADR-0065: Buffer-Reuse Adjacency Reads
+# ADR-0068: Buffer-Reuse Adjacency Reads
 
 **Status:** Accepted
 **Date:** 2026-11-29

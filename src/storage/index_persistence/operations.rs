@@ -869,7 +869,7 @@ fn reconstruct_node_base_from_snapshot(
     let mut props = anchor_props;
     for v in chain.iter().rev().skip(1) {
         if let VersionData::Delta { delta } = &v.data {
-            props = delta.apply(&props);
+            delta.apply_in_place(&mut props);
         }
     }
     Ok(props)
@@ -922,7 +922,7 @@ fn reconstruct_edge_base_from_snapshot(
     let mut props = anchor_props;
     for v in chain.iter().rev().skip(1) {
         if let VersionData::Delta { delta } = &v.data {
-            props = delta.apply(&props);
+            delta.apply_in_place(&mut props);
         }
     }
     Ok(props)

@@ -112,8 +112,8 @@ pub(crate) fn apply_replica_batch(
     // Replay a CLONE of the complete prefix and only drain it out of
     // `pending` after replay succeeds. Draining first (the original shape)
     // corrupted the applier's bookkeeping on a replay error: the entries
-    // were gone but `last_applied` had not advanced, so the next poll's
-    // `from_lsn = last_applied + 1 + pending.len()` re-requested the wrong
+    // were gone but `last_applied` had not advanced, so the next poll (then
+    // `from_lsn = last_applied + 1 + pending.len()`) re-requested the wrong
     // band and the dropped frames were skipped or double-buffered. With
     // drain-on-success, an errored batch stays in `pending` and is retried
     // verbatim next poll: a transient error heals (replay is idempotent per

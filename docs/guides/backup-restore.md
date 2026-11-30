@@ -91,10 +91,10 @@ Restores into a **durable** directory at `data_dir`.
 | Offset | Size | Description |
 |---|---|---|
 | 0 | 4 B | Magic: `ALBK` |
-| 4 | 2 B | Format version (little-endian `u16`), currently `7` |
+| 4 | 2 B | Format version (little-endian `u16`), currently `8` |
 | 6 | N B | Zstd-compressed bitcode payload |
 
-Older format versions (1–6) still restore; `read_artifact` upgrades each frozen
+Older format versions (1–7) still restore; `read_artifact` upgrades each frozen
 legacy shape to the current one. See `BACKUP_FORMAT_VERSION`'s version history
 in `src/storage/backup/mod.rs`.
 
@@ -109,6 +109,8 @@ The payload is a `BackupPayload` struct containing:
   and attestations. Empty when crypto-shred is unused. **A v7 archive that
   carries a keyring is key-bearing** (the wrapped DEKs are MEK-encrypted) — see
   the security note below.
+- `vector_indexes` — the vector and temporal vector index configs (#3890).
+  See [Vector indexes](#vector-indexes).
 - Metadata: `created_at_micros`, `source_lsn`, version counts
 
 > **Security — a v7 `.albk` may be key-bearing.** When the source database used
@@ -128,6 +130,46 @@ The payload is a `BackupPayload` struct containing:
 > could delete an erasure's audit record undetected. Protect archive integrity
 > and authenticity via the filesystem/transport layer. Whole-archive signing is
 > a possible future slice.
+
+## Vector indexes
+
+The backup records the config of each vector index and each temporal vector
+index (Issue #3890). It does not record the HNSW files: the vectors are in the
+node properties.
+
+Each restore path (`restore`, `restore_to_data_dir`, PITR, replica bootstrap,
+`restore_tenant`) enables each index again after the data is complete:
+
+- The restore fills a vector index from the current nodes. It skips a vector
+  that the index does not accept (a wrong dimension, NaN, or infinity).
+- A temporal vector index is rebuilt from history (see ADR-0063). PITR does
+  this after the WAL replay, so the index includes the replayed writes.
+- `restore_to_data_dir` writes the index files before it returns. A reopen
+  enables the indexes again. If a step after the file copy fails,
+  `restore_to_data_dir` removes `data_dir/indexes`, so you can try again.
+
+Limits:
+
+- The backup does not record a config with a custom metric, because it
+  cannot store a closure. It also does not record a temporal index on that
+  property. It logs a warning.
+- The restore makes a memory-mapped config an in-memory index. The file path
+  is on the source host.
+- The restore reserves at most `max(1024, node count)` slots for each index.
+  The index grows when necessary.
+- A vector index property name must be one path part of 1 to 255 bytes, with
+  no `/`, `\`, or NUL. The restore refuses other names from an archive.
+- If the restore cannot enable an index, it logs a warning and continues. The
+  data is complete. Enable the index again with `rebuild_vector_index` or
+  `enable_temporal_vector_index`. If the index files cannot be written,
+  `restore_to_data_dir` fails.
+- Each index makes the restore slower, because the restore rebuilds it.
+- After a reopen, a current-state index uses the default quantization and
+  capacity. The index files (`meta.idx`) do not store them. This is also
+  true for a reopen with no restore.
+- A v1–v7 archive has no configs. It restores with no vector index.
+- A build that reads only format 7 refuses a format 8 archive. Upgrade the
+  replicas before the primary.
 
 ## Error Types
 
@@ -160,12 +202,12 @@ instance without cold storage (and vice versa) with no version loss.
 
 ## Format Version Contract
 
-- The current format version is `7` (see `BACKUP_FORMAT_VERSION` and its
+- The current format version is `8` (see `BACKUP_FORMAT_VERSION` and its
   version history in `src/storage/backup/mod.rs`).
-- Older artifacts (versions `1`–`6`) still restore: `read_artifact` decodes each
+- Older artifacts (versions `1`–`7`) still restore: `read_artifact` decodes each
   frozen legacy payload shape and upgrades it to the current one.
 - Artifacts with an unknown (higher) `format_version` are rejected with
-  `BackupError::IncompatibleVersion { found, supported: 7 }`.
+  `BackupError::IncompatibleVersion { found, supported: 8 }`.
 
 ## CLI Integration
 

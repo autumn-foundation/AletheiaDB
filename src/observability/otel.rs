@@ -327,19 +327,31 @@ pub fn extract_context(
         traceparent: traceparent.map(str::to_owned),
         tracestate: tracestate.map(str::to_owned),
     };
-    opentelemetry::global::get_text_map_propagator(|prop| prop.extract(&carrier))
+    // Extract into an EMPTY context, not `Context::current()` (what
+    // `TextMapPropagator::extract` uses). For a malformed header the propagator
+    // returns its base context unchanged, and since tracing-opentelemetry 0.34
+    // the current context holds whatever span is entered (e.g. a tower
+    // `TraceLayer` request span), so `extract` would hand back that local span
+    // as if it were the caller's remote parent.
+    opentelemetry::global::get_text_map_propagator(|prop| {
+        prop.extract_with_context(&opentelemetry::Context::new(), &carrier)
+    })
 }
 
 /// Attach an incoming trace context to `span` as its remote parent, so DB
 /// spans nest inside the caller's trace.
 ///
-/// When `traceparent` is absent, this is a no-op and `span` starts a new root
-/// trace — exactly the AC-required behavior.
+/// When `traceparent` is absent **or malformed** (the W3C parser yields no
+/// valid remote span context), this is a no-op and `span` stays the fresh root
+/// trace it was created as.
 pub fn attach_parent(span: &tracing::Span, traceparent: Option<&str>, tracestate: Option<&str>) {
     if traceparent.is_none() {
         return;
     }
     let cx = extract_context(traceparent, tracestate);
+    if !cx.span().span_context().is_valid() {
+        return;
+    }
     // `set_parent` errors only when `span` is not tracked by an OpenTelemetry
     // layer (e.g. OTel export is not installed), in which case there is no
     // trace to attach to -- the same silent no-op as before
@@ -704,6 +716,45 @@ mod tests {
         let keys = ex.keys();
         assert!(keys.contains(&"traceparent"));
         assert!(!keys.iter().any(|k| k.contains("auth")));
+    }
+
+    /// A malformed `traceparent` extracted while a local span is entered must
+    /// NOT yield that local span as the "remote" parent. Regression: the
+    /// propagator's `extract` merges into `Context::current()`, which since
+    /// tracing-opentelemetry 0.34 holds the entered span (e.g. a tower
+    /// `TraceLayer` request span), so a garbage header nested the HTTP root
+    /// under framework middleware.
+    #[test]
+    #[serial]
+    fn malformed_traceparent_never_extracts_the_ambient_local_span() {
+        let cfg = OtelConfig {
+            enabled: true,
+            sampler: SamplerConfig::AlwaysOn,
+            ..OtelConfig::default()
+        };
+        let ((garbage, valid), _spans) = with_scoped_in_memory(&cfg, || {
+            let ambient = tracing::info_span!("ambient");
+            let _entered = ambient.enter();
+            let garbage = extract_context(Some("garbage"), None);
+            let valid = extract_context(
+                Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
+                None,
+            );
+            (
+                garbage.span().span_context().clone(),
+                valid.span().span_context().clone(),
+            )
+        });
+        assert!(
+            !garbage.is_valid(),
+            "a malformed traceparent must extract no parent, got {garbage:?}"
+        );
+        assert!(valid.is_valid());
+        assert!(valid.is_remote());
+        assert_eq!(
+            valid.trace_id().to_string(),
+            "0af7651916cd43dd8448eb211c80319c"
+        );
     }
 
     /// A child span created under an extracted parent shares the incoming

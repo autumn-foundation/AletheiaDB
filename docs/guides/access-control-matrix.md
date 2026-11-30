@@ -211,8 +211,10 @@ credential and are not part of the role matrix above:
 
 The framework's *sensitive* actuator group (`/actuator/env`,
 `/actuator/configprops`, `PUT /actuator/loggers/{name}`,
-`/actuator/tasks`, `/actuator/jobs`, `/actuator/prometheus`) is
-force-disabled by AletheiaDB in every profile (`HardenedConfigLoader`
-in `src/http/server.rs`). Block `/actuator` and the probe paths at your
+`/actuator/tasks`, `/actuator/jobs`) and `/actuator/prometheus` (its own
+switch since autumn 0.6) are force-disabled by AletheiaDB in every
+profile, on both HTTP servers (`harden_autumn_config` in
+`src/http/server.rs`, called by `HardenedConfigLoader` and the daemon's
+`DaemonConfigLoader`). Block `/actuator` and the probe paths at your
 reverse proxy if they must not be publicly reachable — see the
 [security quickstart](security-quickstart.md#framework-endpoints-that-bypass-api-key-auth-http-server).

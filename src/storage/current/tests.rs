@@ -2321,3 +2321,26 @@ fn into_reads_under_an_armed_gate_keep_one_copy_while_a_publish_races() {
     publisher.join().unwrap();
     storage.disarm_apply_gate();
 }
+
+/// Issue #3890: the lenient fill skips only a vector that the index refused.
+#[test]
+fn is_rejected_vector_matches_only_vector_errors() {
+    use crate::core::error::{Error, VectorError};
+    let rejected = [
+        VectorError::DimensionMismatch {
+            expected: 2,
+            actual: 3,
+        },
+        VectorError::ContainsNaN { count: 1 },
+        VectorError::ContainsInfinity { count: 1 },
+        VectorError::InvalidVector {
+            reason: "x".to_string(),
+        },
+    ];
+    for e in rejected {
+        assert!(super::is_rejected_vector(&Error::Vector(e)));
+    }
+    let other = Error::Vector(VectorError::IndexError("reserve failed".to_string()));
+    assert!(!super::is_rejected_vector(&other));
+    assert!(!super::is_rejected_vector(&Error::Other("x".to_string())));
+}

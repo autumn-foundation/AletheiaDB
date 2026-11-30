@@ -104,6 +104,19 @@ pub struct IncrementalAdjacencyIndex {
     /// (Issue #3810); the hook above panics before anything is published.
     #[doc(hidden)]
     test_panic_after_publish: AtomicBool,
+
+    /// Count of live [`MaintenanceHold`](crate::index::adjacency_maintenance::MaintenanceHold)s
+    /// (Issue #3850). The background worker skips this index while the count
+    /// is not zero. Graph reads and writes do not access this counter.
+    maintenance_holds: AtomicUsize,
+
+    /// Compactions the background worker did on this index (Issue #3850).
+    /// Diagnostic only.
+    background_compactions: AtomicU64,
+
+    /// Worker samples skipped because of a hold. Test diagnostic only.
+    #[cfg(test)]
+    held_samples_skipped: AtomicU64,
 }
 
 /// Occupancy of one adjacency index's two layers (Issue #3810).
@@ -232,6 +245,10 @@ impl IncrementalAdjacencyIndex {
             publish_window: AtomicBool::new(false),
             compaction_lock: Mutex::new(()),
             test_panic_on_compact: AtomicBool::new(false),
+            maintenance_holds: AtomicUsize::new(0),
+            background_compactions: AtomicU64::new(0),
+            #[cfg(test)]
+            held_samples_skipped: AtomicU64::new(0),
         }
     }
 
@@ -364,6 +381,46 @@ impl IncrementalAdjacencyIndex {
 
         self.import_frozen_csr_locked(frozen_csr);
         Ok(())
+    }
+
+    /// Whether a [`MaintenanceHold`](crate::index::adjacency_maintenance::MaintenanceHold)
+    /// stops background compaction of this index now (Issue #3850).
+    pub fn is_maintenance_held(&self) -> bool {
+        self.maintenance_holds.load(Ordering::Acquire) > 0
+    }
+
+    /// Increment the hold count. Only `MaintenanceHold` calls this.
+    pub(crate) fn acquire_maintenance_hold(&self) {
+        self.maintenance_holds.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Decrement the hold count. Only `MaintenanceHold` calls this.
+    pub(crate) fn release_maintenance_hold(&self) {
+        let previous = self.maintenance_holds.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(previous > 0, "maintenance hold released more than acquired");
+    }
+
+    /// Compactions the background worker did on this index (Issue #3850).
+    #[doc(hidden)]
+    pub fn background_compaction_count(&self) -> u64 {
+        self.background_compactions.load(Ordering::Relaxed)
+    }
+
+    /// Record one background compaction. Only the worker calls this.
+    pub(crate) fn note_background_compaction(&self) {
+        self.background_compactions.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Record one worker sample skipped because of a hold.
+    #[cfg(test)]
+    pub(crate) fn note_held_sample_skipped(&self) {
+        self.held_samples_skipped.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Worker samples skipped because of a hold.
+    #[cfg(test)]
+    pub(crate) fn held_samples_skipped(&self) -> u64 {
+        self.held_samples_skipped.load(Ordering::Relaxed)
     }
 
     /// Get delta edge count.

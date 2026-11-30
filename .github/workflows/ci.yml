@@ -242,8 +242,9 @@ jobs:
         uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          # No ignores: `cargo audit` is clean (Issue #3799 dependency refresh).
-          # Keep this list and .cargo/audit.toml in step if one is ever needed.
+          # No ignores. RUSTSEC-2026-0620 is fixed by vendor/curve25519-dalek
+          # (see .cargo/audit.toml). Keep this list and .cargo/audit.toml in
+          # step if one is ever needed.
 
   feature-matrix:
     name: Feature Matrix

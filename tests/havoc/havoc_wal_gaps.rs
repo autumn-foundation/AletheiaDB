@@ -110,35 +110,17 @@ fn test_havoc_wal_batch_gaps() {
 
     println!("Drained LSNs: {:?}", lsns);
 
-    // 5. Verify the NEW contract: the failed batch left ZERO residue.
+    // 5. Verify the contract: the failed batch left ZERO residue.
     //
-    // `append_batch` reserves the LSN range (1, 2, 3) atomically, then
-    // serializes all three entries BEFORE appending any. Serializing the
-    // oversized middle entry fails, so the whole batch is abandoned without a
-    // single append. The reserved-but-unwritten LSN range is benign -- the
-    // single-op `append_async` path already produces the identical hole on a
-    // serialize failure, and recovery seeds the allocator from the max
-    // *written* LSN. `append_async(op4)` therefore lands at LSN 4.
-    assert!(
-        !lsns.contains(&1),
-        "LSN 1 must be ABSENT: no prefix of the failed batch may be appended (was present pre-#3414)"
-    );
-    assert!(
-        !lsns.contains(&2),
-        "LSN 2 must be absent (failed serialization)"
-    );
-    assert!(!lsns.contains(&3), "LSN 3 must be absent (batch abandoned)");
-    assert!(
-        lsns.contains(&lsn_after.0),
-        "the post-failure valid append must be present"
-    );
-
-    // The only drained entry is the post-failure op -- the batch is invisible.
+    // The size check runs before LSN allocation (Issue #3897), so the
+    // oversized batch takes no LSN and appends nothing. `append_async(op4)`
+    // therefore gets LSN 1, and it is the only entry. A leaked prefix would
+    // hold LSN 1 and push op4 to a later LSN.
+    assert_eq!(lsn_after, LSN(1), "the failed batch must take no LSN");
     assert_eq!(
-        lsns.len(),
-        1,
-        "exactly one entry (the post-failure op) should be present; the failed batch left zero residue, got {:?}",
-        lsns
+        lsns,
+        vec![lsn_after.0],
+        "exactly one entry (the post-failure op) should be present; the failed batch left zero residue"
     );
 
     println!("✅ ZERO-RESIDUE: failed batch left no entries in the ring buffer.");
@@ -186,29 +168,14 @@ fn test_havoc_wal_batch_last_entry_failure_no_residue() {
     let lsns: Vec<u64> = entries.iter().map(|e| e.lsn.0).collect();
     println!("Drained LSNs: {:?}", lsns);
 
-    // The max-residue assertion: NEITHER LSN 1 NOR LSN 2 (the full N-1 prefix
-    // the buggy code would have leaked) may be present.
-    assert!(
-        !lsns.contains(&1),
-        "LSN 1 must be ABSENT: no prefix of the failed batch may be appended (buggy code leaked LSNs 1,2)"
-    );
-    assert!(
-        !lsns.contains(&2),
-        "LSN 2 must be ABSENT: the full N-1 prefix must be abandoned, not just the failed suffix"
-    );
-    assert!(
-        !lsns.contains(&3),
-        "LSN 3 must be absent (failed serialization)"
-    );
-    assert!(
-        lsns.contains(&lsn_after.0),
-        "the post-failure valid append must be present"
-    );
+    // The max-residue assertion: no entry of the N-1 prefix may be present.
+    // The batch takes no LSN (Issue #3897), so op4 is LSN 1 and the only
+    // entry.
+    assert_eq!(lsn_after, LSN(1), "the failed batch must take no LSN");
     assert_eq!(
-        lsns.len(),
-        1,
-        "exactly one entry (the post-failure op) should be present; the failed batch left zero residue, got {:?}",
-        lsns
+        lsns,
+        vec![lsn_after.0],
+        "exactly one entry (the post-failure op) should be present; the failed batch left zero residue"
     );
 
     println!("✅ ZERO-RESIDUE (last-entry failure): full N-1 prefix abandoned.");

@@ -47,8 +47,17 @@
 //! # Lock discipline
 //!
 //! Like `ns_nodes`, the backing maps are a **leaf** in the lock-acquisition order:
-//! lock-free `DashMap`s mutated only inside `insert_node` / `remove_node`, never
+//! sharded `DashMap`s mutated only inside `insert_node` / `remove_node`, never
 //! calling back into `historical`, `wal`, or `current_timestamp`.
+//!
+//! `DashMap::iter()` allocates one guard for each shard. For this reason, each
+//! value bucket is a plain `HashSet` under the outer shard lock, not a
+//! `DashSet`. An indexed read allocates only its result `Vec` (Issue #3821).
+//! A remove takes the outer shard write lock, so removes from buckets in one
+//! shard occur one at a time.
+//!
+//! The registry of enabled pairs is an `ArcSwap`. Only enable and disable
+//! change it, through `rcu` (Issue #3830).
 //!
 //! The index's write-write correctness relies on an **external per-node
 //! serialization invariant** it does not itself enforce: `insert_node` reads a
@@ -59,22 +68,24 @@
 //! `snapshot_lock.write()` to exclude all mutators while (re)building the index.
 
 use crate::core::property::PropertyValue;
+use std::sync::Arc;
 
 /// A hashable, totally-comparable projection of the indexable subset of
 /// [`PropertyValue`] used as the value component of a property-index key.
 ///
 /// Only `String`, `Int`, and `Bool` are representable; every other variant maps
-/// to `None` via [`value_key`] and forces a scan fallback. `Str` owns its bytes
-/// (a `Box<str>`) so two distinct `Arc<str>` "Alice"s key identically — the key
-/// is by value, never by `Arc` pointer identity.
+/// to `None` via [`value_key`] and forces a scan fallback. `Str` shares the
+/// `Arc<str>` of the value, so [`value_key`] does not allocate (Issue #3830).
+/// `Arc<str>` hashes and compares by value, so two distinct `Arc<str>` "Alice"s
+/// key identically.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ValueKey {
     /// A boolean property value.
     Bool(bool),
     /// A 64-bit signed integer property value.
     Int(i64),
-    /// A UTF-8 string property value (owned, compared by bytes).
-    Str(Box<str>),
+    /// A UTF-8 string property value (shared, compared by bytes).
+    Str(Arc<str>),
 }
 
 /// Project a [`PropertyValue`] onto a [`ValueKey`], or `None` when the variant is
@@ -89,7 +100,7 @@ pub fn value_key(value: &PropertyValue) -> Option<ValueKey> {
     match value {
         PropertyValue::Bool(b) => Some(ValueKey::Bool(*b)),
         PropertyValue::Int(i) => Some(ValueKey::Int(*i)),
-        PropertyValue::String(s) => Some(ValueKey::Str(Box::from(&**s))),
+        PropertyValue::String(s) => Some(ValueKey::Str(Arc::clone(s))),
         // Deliberately not indexable — see module docs.
         PropertyValue::Null
         | PropertyValue::Float(_)
@@ -97,6 +108,37 @@ pub fn value_key(value: &PropertyValue) -> Option<ValueKey> {
         | PropertyValue::Array(_)
         | PropertyValue::Vector(_)
         | PropertyValue::SparseVector(_) => None,
+    }
+}
+
+/// Return `true` if `a` and `b` give the same [`value_key`]. A missing or
+/// non-indexable value gives `None`.
+///
+/// This does not allocate. Use it to skip index maintenance when an update
+/// does not change the value (Issue #3830).
+#[inline]
+#[must_use]
+pub(crate) fn same_value_key(a: Option<&PropertyValue>, b: Option<&PropertyValue>) -> bool {
+    match (a, b) {
+        (Some(PropertyValue::Bool(x)), Some(PropertyValue::Bool(y))) => x == y,
+        (Some(PropertyValue::Int(x)), Some(PropertyValue::Int(y))) => x == y,
+        (Some(PropertyValue::String(x)), Some(PropertyValue::String(y))) => x == y,
+        (a, b) => !a.is_some_and(is_indexable) && !b.is_some_and(is_indexable),
+    }
+}
+
+/// Return `true` if [`value_key`] gives `Some` for `value`. The match is
+/// exhaustive, so a new variant must be added here and in [`value_key`].
+#[inline]
+fn is_indexable(value: &PropertyValue) -> bool {
+    match value {
+        PropertyValue::Bool(_) | PropertyValue::Int(_) | PropertyValue::String(_) => true,
+        PropertyValue::Null
+        | PropertyValue::Float(_)
+        | PropertyValue::Bytes(_)
+        | PropertyValue::Array(_)
+        | PropertyValue::Vector(_)
+        | PropertyValue::SparseVector(_) => false,
     }
 }
 
@@ -108,4 +150,38 @@ pub struct PropertyIndexInfo {
     pub label: String,
     /// The property key the index covers.
     pub property: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn any_value() -> impl Strategy<Value = Option<PropertyValue>> {
+        prop_oneof![
+            Just(None),
+            Just(Some(PropertyValue::Null)),
+            any::<bool>().prop_map(|b| Some(PropertyValue::Bool(b))),
+            (0i64..3).prop_map(|i| Some(PropertyValue::Int(i))),
+            prop_oneof![Just(0.0f64), Just(-0.0), Just(f64::NAN), Just(1.0)]
+                .prop_map(|f| Some(PropertyValue::Float(f))),
+            "[ab]{0,2}".prop_map(|s| Some(PropertyValue::from(s.as_str()))),
+            Just(Some(PropertyValue::Bytes(Arc::from(&b"a"[..])))),
+        ]
+    }
+
+    proptest! {
+        /// `same_value_key` agrees with a compare of `value_key` results.
+        #[test]
+        fn same_value_key_matches_value_key(a in any_value(), b in any_value()) {
+            let want = a.as_ref().and_then(value_key) == b.as_ref().and_then(value_key);
+            prop_assert_eq!(same_value_key(a.as_ref(), b.as_ref()), want);
+        }
+    }
+
+    #[test]
+    fn same_value_key_is_true_for_one_shared_string() {
+        let v = PropertyValue::from("x");
+        assert!(same_value_key(Some(&v), Some(&v.clone())));
+    }
 }

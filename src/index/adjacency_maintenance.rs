@@ -72,6 +72,14 @@
 //! size alone. Quiescence is size-independent, so a 600-edge graph reaches the
 //! frozen fast path just as a 6,000,000-edge one does.
 //!
+//! # Holds and recovery (Issue #3850)
+//!
+//! While a [`MaintenanceHold`] exists, the worker does not sample its index.
+//! `open()` holds both indexes while it replays the WAL. After replay it calls
+//! `settle` (one compaction on the calling thread, with the worker's rules for
+//! a quiet index) and releases the hold. Thus the worker does not compact a
+//! half-replayed index, and the work of `open()` does not change with timing.
+//!
 //! # Caveats
 //!
 //! - **`fork()`**: the worker and its registry are process-global, so a forked
@@ -306,6 +314,76 @@ impl AdjacencyMaintenanceConfig {
             .unwrap_or(Duration::ZERO);
         budget.max(self.min_interval())
     }
+
+    /// Returns true if a merge of `pending` entries is worth a rebuild of a CSR
+    /// with `frozen_edges` entries. See [`quiescent_amortization`](Self::quiescent_amortization).
+    pub(crate) fn worth_rebuilding(&self, pending: usize, frozen_edges: usize) -> bool {
+        match self.quiescent_amortization {
+            0 => true,
+            amortization => pending.saturating_mul(amortization as usize) >= frozen_edges,
+        }
+    }
+}
+
+/// Stops new background compactions of one adjacency index while this value
+/// exists (Issue #3850).
+///
+/// Recovery takes a hold while it replays the WAL. Without a hold, the worker
+/// can compact a half-replayed index each time replay pauses for one tick.
+/// That work is lost, because replay adds more edges after it.
+///
+/// Holds nest. While one or more holds exist, the worker starts no new
+/// compaction of the index. A compaction that started before the hold can
+/// still finish. Explicit [`IncrementalAdjacencyIndex::compact`] calls are not
+/// affected.
+#[must_use = "the hold ends when this value is dropped"]
+pub struct MaintenanceHold {
+    index: Arc<IncrementalAdjacencyIndex>,
+}
+
+impl MaintenanceHold {
+    /// Start a hold on `index`.
+    pub(crate) fn new(index: &Arc<IncrementalAdjacencyIndex>) -> Self {
+        index.acquire_maintenance_hold();
+        Self {
+            index: Arc::clone(index),
+        }
+    }
+}
+
+impl Drop for MaintenanceHold {
+    fn drop(&mut self) {
+        self.index.release_maintenance_hold();
+    }
+}
+
+impl std::fmt::Debug for MaintenanceHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MaintenanceHold").finish_non_exhaustive()
+    }
+}
+
+/// Compact `index` once on the calling thread if the worker would compact a
+/// quiet index now (Issue #3850). Returns true if it compacted.
+///
+/// No work if nothing is pending or maintenance is off for `config` or for the
+/// process. Else it compacts if the amortization floor is met or
+/// [`IncrementalAdjacencyIndex::should_compact`] is true, as the worker does.
+/// It uses a blocking [`IncrementalAdjacencyIndex::compact`]. Call it with no
+/// other AletheiaDB lock held.
+pub(crate) fn settle(
+    index: &IncrementalAdjacencyIndex,
+    config: &AdjacencyMaintenanceConfig,
+) -> bool {
+    let pending = index.delta_edge_count() + index.tombstone_count();
+    if pending == 0 || !maintenance_active(config) {
+        return false;
+    }
+    if !config.worth_rebuilding(pending, index.frozen_edge_count()) && !index.should_compact() {
+        return false;
+    }
+    index.compact();
+    true
 }
 
 /// One registered adjacency index plus the worker's policy state for it.
@@ -332,6 +410,9 @@ struct ServiceState {
     /// "not running" for the process rather than panicking or retrying (and
     /// accumulating registrations nothing would ever prune).
     unavailable: bool,
+    /// When the worker's current timed sleep ends. `None` while it is not in a
+    /// timed sleep.
+    sleeping_until: Option<Instant>,
 }
 
 struct Service {
@@ -361,7 +442,7 @@ pub const MAINTENANCE_ENV_VAR: &str = "ALETHEIADB_ADJACENCY_MAINTENANCE";
 /// Read once per process: an env var is process-scoped, and re-reading it on
 /// every database construction would be a syscall-free but still pointless cost
 /// on a path that can run thousands of times.
-fn disabled_by_env() -> bool {
+pub(crate) fn disabled_by_env() -> bool {
     static DISABLED: OnceLock<bool> = OnceLock::new();
     *DISABLED.get_or_init(|| match std::env::var(MAINTENANCE_ENV_VAR) {
         Ok(value) => matches!(
@@ -372,17 +453,35 @@ fn disabled_by_env() -> bool {
     })
 }
 
+/// Whether `config` and the process permit background maintenance.
+fn maintenance_allowed(config: &AdjacencyMaintenanceConfig) -> bool {
+    // No threads on wasm32; no reason to interpret a poller under Miri.
+    config.enabled && !disabled_by_env() && !cfg!(any(target_arch = "wasm32", miri))
+}
+
+/// Whether the worker services indexes registered with `config` (Issue #3850).
+///
+/// Returns false also if the worker thread did not start.
+fn maintenance_active(config: &AdjacencyMaintenanceConfig) -> bool {
+    maintenance_allowed(config) && SERVICE.get().is_none_or(|s| !s.state.lock().unavailable)
+}
+
+/// The new sleep deadline for a worker that sleeps until `sleeping_until`, if
+/// a new index must be polled at `first_poll` (Issue #3850). `None`: keep the
+/// current deadline (or the worker is not in a timed sleep).
+fn earlier_deadline(sleeping_until: Option<Instant>, first_poll: Instant) -> Option<Instant> {
+    sleeping_until
+        .filter(|until| *until > first_poll)
+        .map(|_| first_poll)
+}
+
 /// Register an adjacency index for background maintenance.
 ///
 /// Holds only a [`Weak`] reference: when the owning database is dropped, the
 /// registration becomes inert and is pruned on the next tick. Calling this with
 /// a disabled config, on `wasm32`, or under Miri is a no-op.
 pub(crate) fn register(index: &Arc<IncrementalAdjacencyIndex>, config: AdjacencyMaintenanceConfig) {
-    if !config.enabled || disabled_by_env() {
-        return;
-    }
-    // No threads on wasm32; no reason to interpret a poller under Miri.
-    if cfg!(any(target_arch = "wasm32", miri)) {
+    if !maintenance_allowed(&config) {
         return;
     }
 
@@ -417,11 +516,21 @@ pub(crate) fn register(index: &Arc<IncrementalAdjacencyIndex>, config: Adjacency
         }
     }
 
-    // The worker parks indefinitely only when it has no registrations, so that
-    // is the only state a wakeup is needed for. Notifying unconditionally would
-    // futex-wake it (and force a full pass over every registration) twice per
-    // `AletheiaDB::new()`.
-    let worker_parked = state.entries.is_empty();
+    // A parked worker (no registrations) needs a notify. A worker in a timed
+    // sleep that ends after this index's first poll gets an earlier deadline:
+    // a long-tick database must not delay a short-tick one. The worker then
+    // waits until the new deadline and starts no early pass, so other indexes
+    // are not sampled before one tick. Do not notify on each call: each notify
+    // wakes the worker, twice per `AletheiaDB::new()`.
+    let first_poll = Instant::now() + config.idle_tick();
+    let wake_worker = if state.entries.is_empty() {
+        true
+    } else if let Some(deadline) = earlier_deadline(state.sleeping_until, first_poll) {
+        state.sleeping_until = Some(deadline);
+        true
+    } else {
+        false
+    };
 
     let id = state.next_id;
     state.next_id = state.next_id.wrapping_add(1);
@@ -436,7 +545,7 @@ pub(crate) fn register(index: &Arc<IncrementalAdjacencyIndex>, config: Adjacency
     });
 
     drop(state);
-    if worker_parked {
+    if wake_worker {
         service.wakeup.notify_all();
     }
 }
@@ -512,18 +621,8 @@ impl Registration {
         self.last_pending = Some(pending);
 
         let quiescent = self.stable_ticks >= self.config.quiet_ticks
-            && self.worth_rebuilding(pending, frozen_edges);
+            && self.config.worth_rebuilding(pending, frozen_edges);
         (quiescent || should_compact) && now >= self.next_eligible
-    }
-
-    /// Whether merging `pending` entries justifies rebuilding a CSR of
-    /// `frozen_edges` entries. See
-    /// [`AdjacencyMaintenanceConfig::quiescent_amortization`].
-    fn worth_rebuilding(&self, pending: usize, frozen_edges: usize) -> bool {
-        match self.config.quiescent_amortization {
-            0 => true,
-            amortization => pending.saturating_mul(amortization as usize) >= frozen_edges,
-        }
     }
 
     /// How long to sleep before re-evaluating this registration.
@@ -540,7 +639,7 @@ fn worker_loop() {
     let service = service();
 
     loop {
-        let (scheduled, sleep_for) = {
+        let (scheduled, mut sleep_for, scanned_up_to) = {
             let mut state = service.state.lock();
 
             // Prune registrations whose database has been dropped.
@@ -562,6 +661,17 @@ fn worker_loop() {
                 let Some(index) = entry.index.upgrade() else {
                     continue;
                 };
+
+                // Issue #3850: a held index is not sampled. Its quiescence
+                // state starts again after the hold ends.
+                if index.is_maintenance_held() {
+                    #[cfg(test)]
+                    index.note_held_sample_skipped();
+                    entry.last_pending = None;
+                    entry.stable_ticks = 0;
+                    sleep_for = sleep_for.min(entry.config.tick());
+                    continue;
+                }
 
                 let pending = index.delta_edge_count() + index.tombstone_count();
                 sleep_for = sleep_for.min(entry.poll_interval(pending));
@@ -591,7 +701,7 @@ fn worker_loop() {
                 );
             }
 
-            (scheduled, sleep_for)
+            (scheduled, sleep_for, state.next_id)
         };
 
         // Compact OFF-LOCK: a compaction is O(E log E) and must never block a
@@ -604,7 +714,9 @@ fn worker_loop() {
                 // `compact_adjacency()` is already running, the work is being
                 // done and the worker should not queue behind it.
                 let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    job.index.try_compact();
+                    if job.index.try_compact() {
+                        job.index.note_background_compaction();
+                    }
                 }))
                 .is_err();
                 Outcome {
@@ -657,7 +769,21 @@ fn worker_loop() {
                 .entries
                 .retain(|e| e.consecutive_panics < MAX_CONSECUTIVE_PANICS);
         }
-        service.wakeup.wait_for(&mut state, sleep_for);
+        // An index registered while this pass ran off-lock did not wake the
+        // worker (it was not sleeping) and is not in `sleep_for` yet.
+        for entry in state.entries.iter().filter(|e| e.id >= scanned_up_to) {
+            sleep_for = sleep_for.min(entry.config.idle_tick());
+        }
+        // `register` can move the deadline earlier. A wakeup before the
+        // deadline (spurious or from `register`) does not start a pass.
+        state.sleeping_until = Some(Instant::now() + sleep_for);
+        while let Some(deadline) = state.sleeping_until {
+            if Instant::now() >= deadline {
+                break;
+            }
+            service.wakeup.wait_until(&mut state, deadline);
+        }
+        state.sleeping_until = None;
     }
 }
 
@@ -866,5 +992,253 @@ mod policy_tests {
         // Dropping the index leaves only a dangling Weak, which the worker
         // prunes: no shutdown call, no join, no leak of the index itself.
         assert_eq!(Arc::strong_count(&index), 1);
+    }
+}
+
+/// Test hooks (Issue #3850).
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SETTLE_HELD: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    /// Record, for this thread, if both indexes were held at `settle_adjacency`.
+    pub(crate) fn record_settle_held(held: bool) {
+        SETTLE_HELD.with(|c| c.set(Some(held)));
+    }
+
+    /// Take the last value that `record_settle_held` gave on this thread.
+    pub(crate) fn take_settle_held() -> Option<bool> {
+        SETTLE_HELD.with(Cell::take)
+    }
+}
+
+/// Tests for [`MaintenanceHold`] and [`settle`] (Issue #3850).
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+    use crate::core::id::{EdgeId, NodeId};
+    use crate::core::interning::GLOBAL_INTERNER;
+    use crate::index::adjacency::AdjacencyEntry;
+    use proptest::prelude::*;
+
+    /// Index with `edges` delta edges and an empty frozen CSR.
+    fn index_with_delta(edges: u64) -> Arc<IncrementalAdjacencyIndex> {
+        let index = Arc::new(IncrementalAdjacencyIndex::new());
+        let label = GLOBAL_INTERNER.intern("KNOWS").expect("intern label");
+        let source = NodeId::new(1).expect("node id");
+        for i in 0..edges {
+            let target = NodeId::new(2 + i).expect("node id");
+            let edge = EdgeId::new(100 + i).expect("edge id");
+            index.insert(source, AdjacencyEntry::new(target, edge, label));
+        }
+        index
+    }
+
+    /// The most eager policy: every tick is a chance to compact.
+    fn eager() -> AdjacencyMaintenanceConfig {
+        AdjacencyMaintenanceConfig::default()
+            .with_tick_interval_ms(1)
+            .with_idle_tick_interval_ms(1)
+            .with_quiet_ticks(1)
+            .with_min_compaction_interval_ms(0)
+            .with_quiescent_amortization(0)
+    }
+
+    fn wait_until(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if cond() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn holds_nest_and_release_on_drop() {
+        let index = Arc::new(IncrementalAdjacencyIndex::new());
+        assert!(!index.is_maintenance_held());
+
+        let first = MaintenanceHold::new(&index);
+        let second = MaintenanceHold::new(&index);
+        assert!(index.is_maintenance_held());
+
+        drop(first);
+        assert!(index.is_maintenance_held(), "one hold is still live");
+
+        drop(second);
+        assert!(!index.is_maintenance_held());
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(if cfg!(miri) { 4 } else { 256 }))]
+
+        /// Any order of acquire and release keeps `held == (live holds > 0)`.
+        #[test]
+        fn held_state_tracks_live_hold_count(ops in proptest::collection::vec(any::<bool>(), 0..64)) {
+            let index = Arc::new(IncrementalAdjacencyIndex::new());
+            let mut live: Vec<MaintenanceHold> = Vec::new();
+            for acquire in ops {
+                if acquire {
+                    live.push(MaintenanceHold::new(&index));
+                } else {
+                    live.pop();
+                }
+                prop_assert_eq!(index.is_maintenance_held(), !live.is_empty());
+            }
+            live.clear();
+            prop_assert!(!index.is_maintenance_held());
+        }
+    }
+
+    #[test]
+    fn worth_rebuilding_applies_the_amortization_floor() {
+        let cfg = AdjacencyMaintenanceConfig::default(); // floor 10,000
+        assert!(cfg.worth_rebuilding(1, 0), "empty CSR: any delta pays");
+        assert!(cfg.worth_rebuilding(1, 10_000));
+        assert!(!cfg.worth_rebuilding(1, 10_001));
+        assert!(cfg.worth_rebuilding(600, 6_000_000));
+        assert!(!cfg.worth_rebuilding(599, 6_000_000));
+
+        let no_floor = cfg.with_quiescent_amortization(0);
+        assert!(no_floor.worth_rebuilding(1, usize::MAX));
+    }
+
+    #[test]
+    fn settle_skips_a_disabled_config() {
+        let index = index_with_delta(10);
+        assert!(!settle(&index, &AdjacencyMaintenanceConfig::disabled()));
+        assert_eq!(index.delta_edge_count(), 10, "the opt-out must hold");
+    }
+
+    #[test]
+    fn settle_skips_an_index_with_nothing_pending() {
+        let index = Arc::new(IncrementalAdjacencyIndex::new());
+        assert!(!settle(&index, &AdjacencyMaintenanceConfig::default()));
+    }
+
+    #[test]
+    #[cfg(not(any(miri, target_arch = "wasm32")))]
+    fn settle_compacts_when_the_worker_would() {
+        if disabled_by_env() {
+            return;
+        }
+        let index = index_with_delta(10);
+        assert!(settle(&index, &AdjacencyMaintenanceConfig::default()));
+        assert!(index.layer_stats().is_compacted());
+        assert_eq!(index.frozen_edge_count(), 10);
+        assert_eq!(
+            index.background_compaction_count(),
+            0,
+            "settle runs on the caller's thread, not on the worker"
+        );
+    }
+
+    #[test]
+    #[cfg(not(any(miri, target_arch = "wasm32")))]
+    fn settle_respects_the_amortization_floor() {
+        if disabled_by_env() {
+            return;
+        }
+        let index = index_with_delta(100);
+        // Move the 100 edges into the frozen CSR first.
+        assert!(settle(&index, &AdjacencyMaintenanceConfig::default()));
+        let label = GLOBAL_INTERNER.intern("KNOWS").expect("intern label");
+        index.insert(
+            NodeId::new(1).expect("node id"),
+            AdjacencyEntry::new(
+                NodeId::new(500).expect("node id"),
+                EdgeId::new(500).expect("edge id"),
+                label,
+            ),
+        );
+        // 1 pending * 2 < 100 frozen, and 1 is below 10% of 100, so
+        // `should_compact()` is false too: the worker would not rebuild.
+        assert!(!index.should_compact());
+        let strict = AdjacencyMaintenanceConfig::default().with_quiescent_amortization(2);
+        assert!(!settle(&index, &strict));
+        assert_eq!(index.delta_edge_count(), 1);
+    }
+
+    #[test]
+    #[cfg(not(any(miri, target_arch = "wasm32")))]
+    fn the_worker_skips_a_held_index_and_resumes_after_release() {
+        if disabled_by_env() {
+            return;
+        }
+        let index = index_with_delta(50);
+        let hold = MaintenanceHold::new(&index);
+        register(&index, eager());
+
+        // Two skipped samples: without the hold, the second one compacts.
+        assert!(
+            wait_until(Duration::from_secs(20), || index.held_samples_skipped()
+                >= 2),
+            "the worker did not sample the held index"
+        );
+        assert_eq!(index.delta_edge_count(), 50, "held index was compacted");
+        assert_eq!(index.background_compaction_count(), 0);
+
+        drop(hold);
+        assert!(
+            wait_until(Duration::from_secs(20), || index
+                .layer_stats()
+                .is_compacted()),
+            "the worker did not resume after release: {:?}",
+            index.layer_stats()
+        );
+        assert!(index.background_compaction_count() >= 1);
+    }
+
+    #[test]
+    fn earlier_deadline_moves_only_a_later_timed_sleep() {
+        let now = Instant::now();
+        let first_poll = now + Duration::from_millis(1);
+        let later = now + Duration::from_secs(60);
+        assert_eq!(earlier_deadline(Some(later), first_poll), Some(first_poll));
+        assert_eq!(earlier_deadline(Some(first_poll), first_poll), None);
+        assert_eq!(earlier_deadline(Some(now), first_poll), None);
+        assert_eq!(
+            earlier_deadline(None, first_poll),
+            None,
+            "not in a timed sleep"
+        );
+    }
+
+    /// Regression: `register` woke the worker only when it had no entries, so
+    /// a 60 s sleep set by a long-tick index delayed a new short-tick index by
+    /// up to 60 s. Other tests in this binary can keep the worker on short
+    /// ticks, so this test can pass without the fix. It cannot give a false
+    /// failure. `earlier_deadline_moves_only_a_later_timed_sleep` is the exact test.
+    #[test]
+    #[cfg(not(any(miri, target_arch = "wasm32")))]
+    fn a_long_sleep_does_not_delay_a_new_short_tick_index() {
+        if disabled_by_env() {
+            return;
+        }
+        let slow = Arc::new(IncrementalAdjacencyIndex::new());
+        register(
+            &slow,
+            AdjacencyMaintenanceConfig::default()
+                .with_tick_interval_ms(60_000)
+                .with_idle_tick_interval_ms(60_000),
+        );
+        // Let the worker start its long sleep.
+        std::thread::sleep(Duration::from_millis(50));
+
+        let fast = index_with_delta(20);
+        register(&fast, eager());
+        assert!(
+            wait_until(Duration::from_secs(5), || fast.layer_stats().is_compacted()),
+            "the new index waited for the long sleep: {:?}",
+            fast.layer_stats()
+        );
+        drop(slow);
     }
 }

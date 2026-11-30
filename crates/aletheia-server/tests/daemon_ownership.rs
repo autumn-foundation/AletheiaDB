@@ -278,6 +278,12 @@ fn daemon_serves_the_mcp_endpoint_over_http() {
         "initialize returns server info: {}",
         init.body
     );
+    assert_eq!(
+        init.json()["result"]["instructions"].as_str(),
+        Some(aletheiadb::mcp::SERVER_INSTRUCTIONS),
+        "the daemon's /mcp returns the same server instructions as the stdio server: {}",
+        init.body
+    );
 
     let list = mcp_call(
         daemon.port(),

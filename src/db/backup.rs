@@ -17,7 +17,8 @@ impl AletheiaDB {
     ///
     /// The artifact is a single self-contained file containing the complete
     /// bi-temporal state: all current nodes/edges, all version history (including
-    /// cold-tier versions), and the string interner table.
+    /// cold-tier versions), and the string interner table. It also records
+    /// the vector and temporal vector index configs (Issue #3890).
     ///
     /// The file is written atomically (temp → rename) so an interrupted backup
     /// never leaves a partial artifact at `path`.
@@ -71,7 +72,7 @@ impl AletheiaDB {
         // finalize-window artifact). Lock order is preserved
         // (`historical` -> `snapshot_lock` -> DashMap shards); `create_snapshot`
         // takes no `historical`/`wal`/`current_timestamp` lock, so no inversion.
-        let (current_snapshot, historical_snapshot, tiered_arc) = {
+        let (current_snapshot, historical_snapshot, tiered_arc, vector_indexes) = {
             let hist = self.historical.read();
             // Issue #3799: re-check under the lock that a failed apply holds
             // when it sets the fence.
@@ -83,7 +84,16 @@ impl AletheiaDB {
             };
             let historical_snapshot = hist.create_snapshot(crate::storage::wal::LSN(source_lsn));
             let tiered = hist.tiered_storage_arc();
-            (current_snapshot, historical_snapshot, tiered)
+            // Issue #3890: read the vector index configs under this guard. A
+            // temporal enable holds `historical.write()` for its full run, so
+            // the read cannot see an enable that later rolls back.
+            let vector_indexes = self.export_vector_index_configs();
+            (
+                current_snapshot,
+                historical_snapshot,
+                tiered,
+                vector_indexes,
+            )
         };
 
         // Test-only seam (Issue #3425): lets the backup-path regression test inspect
@@ -144,6 +154,7 @@ impl AletheiaDB {
             schema_constraints,
             unique_constraints,
             keyring_sidecar,
+            vector_indexes,
         )
         .map_err(Error::Backup)?;
 
@@ -167,7 +178,9 @@ impl AletheiaDB {
     /// Restore a backup artifact into a fresh **ephemeral** (in-memory) database.
     ///
     /// The restored database behaves exactly like one created with `AletheiaDB::new()`.
-    /// All bi-temporal history is reconstructed from the artifact.
+    /// All bi-temporal history is reconstructed from the artifact. The
+    /// restore enables each recorded vector index again. It fills each index
+    /// from the data (Issue #3890).
     ///
     /// # Errors
     ///
@@ -210,6 +223,9 @@ impl AletheiaDB {
         // index from the restored nodes and writes a durable WAL record.
         reapply_unique_constraints(&db, &payload.unique_constraints)?;
 
+        // Enable the vector indexes again (Issue #3890).
+        db.restore_vector_index_configs(&payload.vector_indexes);
+
         // Keep the temp dir alive for the lifetime of the ephemeral DB.
         db._tempdir = Some(tmp);
         Ok(db)
@@ -225,6 +241,9 @@ impl AletheiaDB {
     /// [`AletheiaDB::open`]`(data_dir)` /
     /// [`AletheiaDB::open_from_env`] or the equivalent
     /// `AletheiaDB::with_unified_config(durable_config_for_data_dir(data_dir))`.
+    /// The restore enables each recorded vector index again. It writes the
+    /// index files before this call returns (Issue #3890). If a step after
+    /// the file copy fails, it removes `data_dir/indexes`.
     ///
     /// The restored index artifacts are materialised at the same on-disk depth
     /// that [`crate::config::durable_config_for_data_dir`] reads them from: the
@@ -265,18 +284,42 @@ impl AletheiaDB {
         #[cfg(feature = "audit-export")]
         restore_keyring_sidecar(data_dir, &payload)?;
 
-        // Reopen through the canonical durable config so the layout written above
-        // is exactly the layout `open`/`open_from_env` will read on restart.
-        let config = crate::config::durable_config_for_data_dir(data_dir);
-        let db = AletheiaDB::with_unified_config(config)?;
-
-        // Re-declare uniqueness constraints (Issue #3218). Because
-        // `enable_unique_constraint` appends a `DeclareUniqueConstraint` WAL
-        // record, the constraint is durable in the restored database and is
-        // recovered by normal WAL replay on a later reopen.
-        reapply_unique_constraints(&db, &payload.unique_constraints)?;
-        Ok(db)
+        // If a step after the materialize fails, remove the index root, so
+        // that the target is clean and a retry can run (as PITR does).
+        match finish_durable_restore(data_dir, &payload) {
+            Ok(db) => Ok(db),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&index_root);
+                Err(e)
+            }
+        }
     }
+}
+
+/// Open the materialized durable restore, then apply the state that the
+/// index files do not hold.
+fn finish_durable_restore(
+    data_dir: &Path,
+    payload: &crate::storage::backup::BackupPayload,
+) -> Result<AletheiaDB> {
+    // Reopen through the canonical durable config so the layout written above
+    // is exactly the layout `open`/`open_from_env` will read on restart.
+    let config = crate::config::durable_config_for_data_dir(data_dir);
+    let db = AletheiaDB::with_unified_config(config)?;
+
+    // Re-declare uniqueness constraints (Issue #3218). Because
+    // `enable_unique_constraint` appends a `DeclareUniqueConstraint` WAL
+    // record, the constraint is durable in the restored database and is
+    // recovered by normal WAL replay on a later reopen.
+    reapply_unique_constraints(&db, &payload.unique_constraints)?;
+
+    // Enable the vector indexes again (Issue #3890). Write them to disk now,
+    // so that a reopen finds them.
+    if !payload.vector_indexes.is_empty() {
+        db.restore_vector_index_configs(&payload.vector_indexes);
+        db.persist_vector_indexes_now()?;
+    }
+    Ok(db)
 }
 
 /// Re-declare each restored uniqueness constraint (Issue #3218) against a
@@ -534,6 +577,7 @@ mod hardening_tests {
             schema_constraints: vec![],
             unique_constraints: vec![],
             keyring_sidecar: vec![],
+            vector_indexes: Default::default(),
         }
     }
 

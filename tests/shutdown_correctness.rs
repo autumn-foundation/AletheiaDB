@@ -151,6 +151,7 @@ fn test_shutdown_batch_atomicity() {
     });
 
     // Thread 1: Append batch
+    let start_lsn = wal.current_lsn();
     let wal_clone = Arc::clone(&wal);
     let writer = thread::spawn(move || {
         let ops = vec![
@@ -162,8 +163,15 @@ fn test_shutdown_batch_atomicity() {
         wal_clone.append_batch(ops)
     });
 
-    // Wait for writer to block
-    thread::sleep(Duration::from_millis(50));
+    // Wait until the writer is in `append_batch`. It allocates its LSNs
+    // inside the active-batch guard, so the shutdown must wait for it. A
+    // fixed sleep is not sufficient: under load, the shutdown can run first
+    // and reject the batch.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while wal.current_lsn() == start_lsn {
+        assert!(std::time::Instant::now() < deadline, "writer did not start");
+        thread::sleep(Duration::from_millis(1));
+    }
 
     // Thread 2: Shutdown
     wal.shutdown_graceful();

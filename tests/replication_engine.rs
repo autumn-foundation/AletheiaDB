@@ -149,6 +149,7 @@ impl ReplicationSource for PausableSource {
         if self.paused.load(Ordering::Acquire) {
             return Ok(FetchOutcome::Entries {
                 entries: Vec::new(),
+                skipped: Vec::new(),
                 primary_flushed_lsn: 0,
                 primary_wallclock_micros: 0,
             });

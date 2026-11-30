@@ -114,6 +114,18 @@ Ownership is resolved from `ALETHEIADB_DATA_DIR` **or** from the
 `persistence.data_dir` of an `ALETHEIADB_CONFIG` TOML — both durable
 configurations are locked.
 
+### Browser access and framework endpoints
+
+The daemon runs autumn-web's `dev` profile unless `AUTUMN_ENV` is set. It
+pins the dev settings that are unsafe for a database server (see
+[framework endpoints](security-quickstart.md#framework-endpoints-that-bypass-api-key-auth-http-server)).
+One of them affects browser clients: the dev profile's wildcard CORS origin
+(`*`) is **dropped**, because with anonymous auth on loopback any web page
+you visit could otherwise read and write your database. A browser app on a
+different origin needs that origin listed explicitly, for example
+`AUTUMN_CORS__ALLOWED_ORIGINS=https://my-dashboard.example`. A `*` entry
+there is dropped too.
+
 ---
 
 ## 2. Point MCP clients at it
@@ -275,7 +287,7 @@ design has to answer:
 
 | Process | Lifetime | How it ends |
 |---|---|---|
-| **`aletheia-daemon`** | **Long-lived.** It owns the database. | `aletheia daemon stop` (SIGTERM on Unix, `taskkill` on Windows). Indexes are flushed on graceful shutdown, so stop/start is lossless. The data-directory lock is released. |
+| **`aletheia-daemon`** | **Long-lived.** It owns the database. | `aletheia daemon stop` (SIGTERM on Unix, `taskkill` on Windows). Open changefeed streams and long-polls end at once (`event: shutdown` / retriable `UNAVAILABLE`), in-flight requests drain (budget: at least 35s, `AUTUMN_SERVER__SHUTDOWN_TIMEOUT_SECS` to raise it), then indexes are flushed, so stop/start is lossless. The data-directory lock is released after the flush. |
 | **`aletheia-mcp` (daemon-client mode)** | Disposable, one per client session. | Exits — status 0 — as soon as **stdin reaches EOF**, i.e. when the MCP client disconnects. Killing a relay never affects the daemon or the data. |
 | **`aletheia-mcp` (embedded mode)** | Owns its own database. | Same stdio lifetime, but its storage goes with it. |
 
