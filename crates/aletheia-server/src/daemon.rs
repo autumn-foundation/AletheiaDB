@@ -95,6 +95,20 @@ fn parse_mcp_catalog(raw: &str) -> Option<McpCatalog> {
     }
 }
 
+/// Resolve `ALETHEIADB_MCP_CATALOG`. Unset or empty gives progressive. A bad
+/// value gives the warning text, and the caller keeps progressive.
+fn resolve_mcp_catalog(raw: Option<&str>) -> Result<McpCatalog, String> {
+    match raw.map(str::trim).filter(|v| !v.is_empty()) {
+        None => Ok(McpCatalog::Progressive),
+        Some(value) => parse_mcp_catalog(value).ok_or_else(|| {
+            format!(
+                "invalid ALETHEIADB_MCP_CATALOG '{value}': use 'progressive' or 'full'. \
+                 Using progressive."
+            )
+        }),
+    }
+}
+
 impl DaemonConfig {
     /// A daemon configuration with defaults (loopback, port 1963, required
     /// auth, no data directory).
@@ -151,16 +165,9 @@ impl DaemonConfig {
                 ),
             }
         }
-        if let Ok(raw) = std::env::var("ALETHEIADB_MCP_CATALOG")
-            && !raw.trim().is_empty()
-        {
-            match parse_mcp_catalog(&raw) {
-                Some(catalog) => config.mcp_catalog = catalog,
-                None => eprintln!(
-                    "WARNING: invalid ALETHEIADB_MCP_CATALOG '{raw}': use 'progressive' or 'full'. \
-                     Using progressive."
-                ),
-            }
+        match resolve_mcp_catalog(std::env::var("ALETHEIADB_MCP_CATALOG").ok().as_deref()) {
+            Ok(catalog) => config.mcp_catalog = catalog,
+            Err(warning) => eprintln!("WARNING: {warning}"),
         }
         config.data_dir = aletheiadb::config::data_dir_from_env();
         config.auth_mode = auth_mode_from_env();
@@ -649,6 +656,21 @@ mod tests {
             Some(McpCatalog::Progressive)
         );
         assert_eq!(parse_mcp_catalog("lazy"), None);
+    }
+
+    #[test]
+    fn resolve_mcp_catalog_handles_unset_empty_good_and_bad() {
+        assert_eq!(resolve_mcp_catalog(None), Ok(McpCatalog::Progressive));
+        assert_eq!(resolve_mcp_catalog(Some("  ")), Ok(McpCatalog::Progressive));
+        assert_eq!(resolve_mcp_catalog(Some("full")), Ok(McpCatalog::Full));
+        let warning = resolve_mcp_catalog(Some("lazy")).unwrap_err();
+        assert!(warning.contains("ALETHEIADB_MCP_CATALOG") && warning.contains("lazy"));
+    }
+
+    #[test]
+    fn with_mcp_catalog_overrides_the_default() {
+        let config = DaemonConfig::new().with_mcp_catalog(McpCatalog::Full);
+        assert_eq!(config.mcp_catalog, McpCatalog::Full);
     }
 
     #[test]
