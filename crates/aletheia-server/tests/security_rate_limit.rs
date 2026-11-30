@@ -10,6 +10,8 @@
 //!   `Retry-After` and `X-RateLimit-*`.
 //! - Keyless callers are bucketed per IP; a valid key has its own bucket that
 //!   follows it across IPs; made-up tokens fall back to the IP bucket.
+//! - `/mcp` (Issue #3919): non-tool methods and refused requests are charged
+//!   at the gate; a `tools/call` is charged once, on the replay.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -27,6 +29,7 @@ use tower::ServiceExt;
 
 const KEY_A: &str = "reader-a-token-abcdefghijklmnop";
 const KEY_B: &str = "reader-b-token-abcdefghijklmnop";
+const KEY_METRICS: &str = "metrics-token-abcdefghijklmnop";
 const BURST: u32 = 3;
 
 fn store() -> Arc<AuthStore> {
@@ -37,6 +40,9 @@ fn store() -> Arc<AuthStore> {
     store
         .insert_bootstrap_key("b", Role::Reader, KEY_B)
         .expect("key b");
+    store
+        .insert_bootstrap_key("m", Role::Metrics, KEY_METRICS)
+        .expect("key m");
     store
 }
 
@@ -196,7 +202,7 @@ async fn made_up_tokens_share_the_ip_bucket() {
 /// MCP `tools/call` is replayed through the app stack with the caller's
 /// `Authorization` header, so it is charged once, to the principal, and shares
 /// that principal's bucket with its HTTP calls. A throttled call is an MCP tool
-/// error carrying the envelope; `tools/list` (no tool runs) is not limited.
+/// error carrying the envelope. `tools/list` is limited too (Issue #3919).
 #[tokio::test]
 async fn mcp_tool_calls_share_the_principals_bucket() {
     let r = limited();
@@ -230,13 +236,219 @@ async fn mcp_tool_calls_share_the_principals_bucket() {
     let http = get(&r, peer, Some(KEY_A)).await;
     assert_eq!(http.status, StatusCode::TOO_MANY_REQUESTS, "{}", http.body);
 
-    // Listing tools runs no tool and is not limited.
+    // Listing tools is limited too (Issue #3919), from the same empty bucket.
     let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
     let reply = send(&r, "POST", "/mcp", peer, Some(KEY_A), Some(list)).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert!(reply.body["result"]["tools"].is_array(), "{}", reply.body);
+    assert_eq!(
+        reply.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        reply.body
+    );
 
     // Another key is unaffected.
     let other = send(&r, "POST", "/mcp", peer, Some(KEY_B), Some(call)).await;
     assert_eq!(other.body["result"]["isError"], false, "{}", other.body);
+}
+
+fn rpc(method: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "method": method })
+}
+
+fn assert_envelope_429(reply: &Reply) {
+    assert_eq!(
+        reply.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        reply.body
+    );
+    assert_eq!(reply.headers["content-type"], "application/json");
+    let e = &reply.body["error"];
+    assert_eq!(e["code"], "RESOURCE_EXHAUSTED", "{}", reply.body);
+    assert_eq!(e["retriable"], true, "{}", reply.body);
+    assert_eq!(e["details"]["reason"], "rate_limit", "{}", reply.body);
+    assert!(reply.headers.contains_key("retry-after"));
+    assert_eq!(
+        e["details"]["retry_after_secs"],
+        reply.headers["retry-after"]
+            .to_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    );
+}
+
+/// Issue #3919: `initialize`, `tools/list`, and `ping` are charged to the
+/// principal at the gate, and a throttled one is the HTTP envelope.
+#[tokio::test]
+async fn mcp_non_tool_methods_are_limited_per_principal() {
+    let r = limited();
+    let peer = "10.0.5.1:1000";
+    for i in 0..BURST {
+        let method = ["initialize", "tools/list", "ping"][i as usize % 3];
+        let reply = send(&r, "POST", "/mcp", peer, Some(KEY_A), Some(rpc(method))).await;
+        assert_eq!(reply.status, StatusCode::OK, "{method}: {}", reply.body);
+    }
+    let throttled = send(&r, "POST", "/mcp", peer, Some(KEY_A), Some(rpc("ping"))).await;
+    assert_envelope_429(&throttled);
+    // The bucket is the principal's: it follows the key to another address.
+    let moved = send(
+        &r,
+        "POST",
+        "/mcp",
+        "10.0.5.99:1",
+        Some(KEY_A),
+        Some(rpc("ping")),
+    )
+    .await;
+    assert_eq!(moved.status, StatusCode::TOO_MANY_REQUESTS);
+    // Another key has its own bucket.
+    let other = send(&r, "POST", "/mcp", peer, Some(KEY_B), Some(rpc("ping"))).await;
+    assert_eq!(other.status, StatusCode::OK, "{}", other.body);
+}
+
+/// The gate shares the HTTP bucket: HTTP calls spend what MCP frames draw.
+#[tokio::test]
+async fn mcp_non_tool_methods_share_the_http_bucket() {
+    let r = limited();
+    let peer = "10.0.6.1:1000";
+    let (admitted, _) = until_throttled(&r, peer, Some(KEY_A)).await;
+    assert_eq!(admitted, BURST);
+    let reply = send(
+        &r,
+        "POST",
+        "/mcp",
+        peer,
+        Some(KEY_A),
+        Some(rpc("tools/list")),
+    )
+    .await;
+    assert_envelope_429(&reply);
+}
+
+/// A `tools/call` is charged once. Spending the whole burst on calls and
+/// listing afterwards shows no frame is charged twice.
+#[tokio::test]
+async fn mcp_tool_call_is_not_charged_at_the_gate() {
+    let r = limited();
+    let peer = "10.0.7.1:1000";
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "count_nodes", "arguments": {} } });
+    // One list, then BURST - 1 calls: exactly the burst. A double-charged call
+    // would be throttled before the last one.
+    let list = send(
+        &r,
+        "POST",
+        "/mcp",
+        peer,
+        Some(KEY_A),
+        Some(rpc("tools/list")),
+    )
+    .await;
+    assert_eq!(list.status, StatusCode::OK);
+    for _ in 0..(BURST - 1) {
+        let reply = send(&r, "POST", "/mcp", peer, Some(KEY_A), Some(call.clone())).await;
+        assert_eq!(reply.body["result"]["isError"], false, "{}", reply.body);
+    }
+    let over = send(&r, "POST", "/mcp", peer, Some(KEY_A), Some(call)).await;
+    assert_eq!(over.body["result"]["isError"], true, "{}", over.body);
+    let text = over.body["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(text.contains("RESOURCE_EXHAUSTED"), "{text}");
+}
+
+/// Refused `/mcp` requests cost the caller a token: a bad key is charged to
+/// its peer address, so guessing keys is throttled.
+#[tokio::test]
+async fn mcp_auth_failures_are_limited_per_ip() {
+    let r = limited();
+    let peer = "10.0.8.1:1000";
+    for i in 0..BURST {
+        let fake = format!("made-up-token-{i:04}-abcdefghijkl");
+        let reply = send(&r, "POST", "/mcp", peer, Some(&fake), Some(rpc("ping"))).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{}", reply.body);
+    }
+    let fake = "made-up-token-9999-abcdefghijkl";
+    let throttled = send(&r, "POST", "/mcp", peer, Some(fake), Some(rpc("ping"))).await;
+    assert_envelope_429(&throttled);
+    // A missing key is charged to the same address.
+    let none = send(&r, "POST", "/mcp", peer, None, Some(rpc("ping"))).await;
+    assert_eq!(none.status, StatusCode::TOO_MANY_REQUESTS);
+    // Another address, and a valid key on this one, are unaffected.
+    let other = send(
+        &r,
+        "POST",
+        "/mcp",
+        "10.0.8.2:1",
+        Some(fake),
+        Some(rpc("ping")),
+    )
+    .await;
+    assert_eq!(other.status, StatusCode::UNAUTHORIZED);
+    let valid = send(&r, "POST", "/mcp", peer, Some(KEY_A), Some(rpc("ping"))).await;
+    assert_eq!(valid.status, StatusCode::OK, "{}", valid.body);
+}
+
+/// A tool call the gate refuses never reaches the replay, so the gate charges
+/// it: a role that is denied cannot spam `403`s for free.
+#[tokio::test]
+async fn mcp_refused_tool_calls_are_charged() {
+    let r = limited();
+    let peer = "10.0.9.1:1000";
+    let denied = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "count_nodes", "arguments": {} } });
+    for _ in 0..BURST {
+        let reply = send(
+            &r,
+            "POST",
+            "/mcp",
+            peer,
+            Some(KEY_METRICS),
+            Some(denied.clone()),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    }
+    let throttled = send(&r, "POST", "/mcp", peer, Some(KEY_METRICS), Some(denied)).await;
+    assert_envelope_429(&throttled);
+}
+
+/// An unroutable frame is charged on its own: a fresh bucket admits the burst
+/// of `400`s, then throttles.
+#[tokio::test]
+async fn mcp_unroutable_frames_are_charged() {
+    let r = limited();
+    let odd = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {} });
+    for _ in 0..BURST {
+        let reply = send(
+            &r,
+            "POST",
+            "/mcp",
+            "10.0.11.1:1",
+            Some(KEY_A),
+            Some(odd.clone()),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{}", reply.body);
+    }
+    let reply = send(&r, "POST", "/mcp", "10.0.11.1:1", Some(KEY_A), Some(odd)).await;
+    assert_envelope_429(&reply);
+}
+
+#[tokio::test]
+async fn mcp_is_not_limited_when_rate_limiting_is_off() {
+    let r = router(None);
+    for _ in 0..(BURST * 5) {
+        let reply = send(
+            &r,
+            "POST",
+            "/mcp",
+            "10.0.10.1:1",
+            Some(KEY_A),
+            Some(rpc("ping")),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    }
 }

@@ -231,7 +231,7 @@ fn message_from_body(headers: &HeaderMap, body: &[u8]) -> Option<String> {
 /// Rewrite one framework error response into the envelope. Responses that do
 /// not need it are returned unchanged. `path` is the request path, used for an
 /// empty-bodied 404 (plain axum's unmatched route), so it reads like autumn's.
-async fn rewrite(response: Response, body_limit: Option<usize>, path: &str) -> Response {
+pub(crate) async fn rewrite(response: Response, body_limit: Option<usize>, path: &str) -> Response {
     if !needs_envelope(&response) {
         return response;
     }

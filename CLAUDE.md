@@ -91,6 +91,11 @@ registers. If the ring has no room for the whole frame, the commit releases
 the lock, wakes the flusher, and waits for room. It places no entry without the
 lock, so a frame is never split across epochs (Issue #3898, ADR-0065).
 
+`flush()` and the key-rotation seal also drain the ring. They take the
+`writer` lock, then `commit_membership`, to drain and open the epoch. After the
+write, they give the outcome to the epoch through `finish_flush`. A failed
+write fails every transaction they drained (Issue #3908).
+
 If code must acquire both adjacency indexes, acquire `outgoing` before `incoming`. Neither adjacency index may call back into `historical`, `wal`, or `current_timestamp` while held.
 
 Two primitives sit **below** the adjacency indexes in this order (Issue #3810):
@@ -571,9 +576,12 @@ authenticated principal (a valid API key, verified first by
 `RateLimitPrincipalLayer`) and per peer IP otherwise. It is mounted in the user
 slot rather than enabled through `[security.rate_limit]`, because autumn's
 `/mcp` envelope stack would key MCP by IP and answer problem+json. It covers
-HTTP routes and MCP `tools/call` (charged once, on the replay); MCP non-tool
-methods are not limited yet (Issue #3919). See
-[docs/adr/0069-framework-errors-and-native-rate-limiting.md](docs/adr/0069-framework-errors-and-native-rate-limiting.md).
+HTTP routes and MCP `tools/call` (charged once, on the replay). The `/mcp` gate
+holds a clone of the same limiter, so the buckets are shared. It charges
+non-tool methods, refused frames, and auth failures (per peer IP). It does not
+charge a passing `tools/call` (Issue #3919). See
+[docs/adr/0069-framework-errors-and-native-rate-limiting.md](docs/adr/0069-framework-errors-and-native-rate-limiting.md)
+and [docs/adr/0070-mcp-gate-rate-limiting.md](docs/adr/0070-mcp-gate-rate-limiting.md).
 
 **Database stats (Issue #3222)**: `database_stats` (no arguments) returns a
 holistic snapshot in one call so an LLM/operator can orient itself before

@@ -440,7 +440,9 @@ impl SecurableApp for autumn_web::app::AppBuilder {
 /// 2. **Native rate limiter (default-off, Issue #3915).** Unless
 ///    [`SecurityConfig::rate_limit`] is `Some`, nothing is mounted. When the
 ///    operator opts in, autumn's limiter runs app-wide per authenticated
-///    principal (per client IP otherwise); see [`rate_limit`].
+///    principal (per client IP otherwise); see [`rate_limit`]. The `/mcp` gate
+///    gets a clone, so it charges non-tool frames and refusals to the same
+///    buckets (Issue #3919).
 /// 3. **Framework error envelope (Issue #3915).** The shared
 ///    `FrameworkErrorLayer` and `EnvelopeExceptionFilter` render 404, 405,
 ///    413, extractor rejections, 429, and 503 in the #3234 envelope.
@@ -474,7 +476,11 @@ pub fn apply_security<A: SecurableApp>(app: A, cfg: &SecurityConfig) -> A {
     //    budget is set, a global concurrency limit is composed OUTSIDE the gate
     //    (permit acquired before any auth work), so at most `max_mcp_sessions`
     //    MCP requests are processed concurrently, back-pressuring the rest.
-    let mcp_auth = McpSecurityLayer::new(cfg.store.clone(), cfg.mode);
+    //    The gate gets a clone of the app-wide limiter, so both draw from the
+    //    same buckets (Issue #3919).
+    let limiter = rate_limit::layer(cfg);
+    let mcp_auth =
+        McpSecurityLayer::new(cfg.store.clone(), cfg.mode).with_rate_limit(limiter.clone());
     let app = match concurrency::mcp_session_layer(cfg) {
         Some(budget) => {
             app.secure_mcp_endpoint(ServiceBuilder::new().layer(budget).layer(mcp_auth))
@@ -508,7 +514,7 @@ pub fn apply_security<A: SecurableApp>(app: A, cfg: &SecurityConfig) -> A {
     //    principal and per client IP otherwise. Registered after the error
     //    layer, so inside it: the 429 is rendered in the envelope. See
     //    [`rate_limit`].
-    match rate_limit::layer(cfg) {
+    match limiter {
         Some(layer) => app.app_layer(layer),
         None => app,
     }

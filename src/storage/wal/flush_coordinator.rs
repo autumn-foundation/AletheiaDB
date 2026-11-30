@@ -841,6 +841,25 @@ impl FlushCoordinator {
         FsyncStall(self)
     }
 
+    /// Test only: make every later fsync fail (Issue #3908).
+    ///
+    /// Opens the segment first, because opening it installs the sync handle.
+    /// Then swaps that handle for a socket. `fsync` on a socket returns
+    /// `EINVAL`.
+    #[cfg(all(test, unix))]
+    pub(crate) fn break_fsync(&self) {
+        use std::os::unix::io::{FromRawFd, IntoRawFd};
+        {
+            let mut guard = self.writer.lock(WriterSite::Flush).expect("writer lock");
+            self.ensure_segment_open(&mut guard).expect("open segment");
+        }
+        let (socket, _peer) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        // SAFETY: the raw fd is owned by `socket`; `into_raw_fd` gives up that
+        // ownership, so the `File` is the only owner.
+        let bad_file = unsafe { File::from_raw_fd(socket.into_raw_fd()) };
+        *self.sync_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(bad_file);
+    }
+
     /// Test only: wait here while the fsync stall is set.
     #[cfg(test)]
     fn test_stall_point(&self) {
