@@ -26,17 +26,17 @@
 
 use crate::core::constraint::ConstraintRegistry;
 use crate::core::error::Result;
-use crate::core::graph::{Edge, Node};
-use crate::core::id::{EdgeId, NodeId, TxId, VersionId, strip_structural_tag};
+use crate::core::id::{EdgeId, NodeId, VersionId, strip_structural_tag};
 use crate::core::interning::InternedString;
 use crate::core::property::PropertyMap;
 use crate::core::temporal::Timestamp;
-use crate::core::version::VersionMetadata;
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 use crate::storage::wal::concurrent_system::ConcurrentWalSystem;
 use crate::storage::wal::{LSN, WalEntry, WalOperation};
 use std::collections::HashSet;
+
+mod replay;
 
 /// Replay WAL entries starting from a given LSN into existing storage instances.
 ///
@@ -238,14 +238,9 @@ pub(crate) fn replay_entries_into_storage_with_constraints(
     wal_entries: Vec<WalEntry>,
     current: &CurrentStorage,
     historical: &mut HistoricalStorage,
-    mut next_version_id: u64,
+    next_version_id: u64,
     constraint_registry: Option<&ConstraintRegistry>,
 ) -> Result<(LSN, Option<u64>, Option<u64>, u64)> {
-    const RECOVERY_TX_ID: u64 = 0;
-
-    let mut max_node_id: Option<u64> = None;
-    let mut max_edge_id: Option<u64> = None;
-
     if !wal_entries.is_empty() {
         #[cfg(feature = "observability")]
         tracing::info!("Replaying {} WAL entries", wal_entries.len());
@@ -261,757 +256,14 @@ pub(crate) fn replay_entries_into_storage_with_constraints(
     // (pre-v7) and non-transactional entries keep their own logged timestamp.
     let resolved = resolve_transaction_frames(wal_entries);
 
+    let mut replayer =
+        replay::Replayer::new(current, historical, next_version_id, constraint_registry);
     for (operation, commit_timestamp) in resolved {
-        match operation {
-            WalOperation::CreateNode {
-                node_id,
-                label,
-                properties,
-                valid_from,
-                provenance,
-            } => {
-                max_node_id = Some(match max_node_id {
-                    Some(current_max) => current_max.max(node_id.as_u64()),
-                    None => node_id.as_u64(),
-                });
-
-                // Idempotent re-application guard (Issue #3419). Replay starts
-                // AT the manifest LSN (inclusive) because the snapshot may or
-                // may not contain effects of entries at/after that LSN. An
-                // existing node whose historical head is a LIVE (open valid
-                // interval) version means this exact create was already
-                // applied; re-applying it blindly would append a duplicate
-                // version to the node's bi-temporal history. The two stores
-                // are guarded independently because background persistence
-                // may snapshot them at different LSNs.
-                //
-                // Review round 2 (#3428): a head with a CLOSED valid interval
-                // (delete tombstone or #3230 retraction) does NOT reflect this
-                // create — the id was deleted/retracted and this entry
-                // RE-CREATES it (a legal in-WAL sequence: create → delete →
-                // create with the same id). Treating that head as "already
-                // applied" left current pointing at the tombstone's version
-                // and lost the new incarnation's history entirely.
-                let current_node = current.get_node(node_id).ok();
-                let historical_head = historical.get_current_node_version(node_id);
-                let live_head = historical_head.filter(|vid| {
-                    historical
-                        .get_node_version(*vid)
-                        .is_some_and(|v| v.temporal.valid_time().is_current())
-                });
-                if current_node.is_some() && live_head.is_some() {
-                    continue;
-                }
-
-                let interned_label = label;
-
-                // Transaction time is `commit_timestamp` (Issue #3413): for a
-                // framed transaction this is the CommitTx marker's single
-                // authoritative commit time (shared by every op in the batch);
-                // for legacy/non-transactional entries it is the entry's own
-                // logged timestamp. Either way it is supplied by the caller.
-                let metadata = VersionMetadata::new(TxId::new(RECOVERY_TX_ID), commit_timestamp);
-                // Reuse whichever store already applied this create so that
-                // `current.current_version == historical head id` stays
-                // aligned; only allocate a fresh recovery version id when
-                // neither store has one to align to.
-                let version_id = match (live_head, &current_node) {
-                    // Historical already holds this create: align current.
-                    (Some(vid), _) => vid,
-                    // Current already holds this create: align history to its
-                    // version id — unless that id already exists in history
-                    // (inconsistent pre-fix state), in which case a fresh id
-                    // is the only safe choice.
-                    (None, Some(node))
-                        if historical.get_node_version(node.current_version).is_none() =>
-                    {
-                        node.current_version
-                    }
-                    _ => VersionId::new(next_version_id)?,
-                };
-                next_version_id = bump_next_version_id(next_version_id, version_id);
-
-                if current_node.is_none() {
-                    let node = Node::with_metadata(
-                        node_id,
-                        interned_label,
-                        properties.clone(),
-                        version_id,
-                        metadata,
-                    );
-                    current.insert_node_direct(node, commit_timestamp)?;
-                }
-
-                if live_head.is_none() {
-                    // Re-creation after a tombstone/retraction: supersede the
-                    // closed head in transaction time (mirroring the
-                    // UpdateNode arm) before appending the new incarnation.
-                    //
-                    // DELIBERATELY KEPT — NOT redundant (Issue #3407). The
-                    // following `add_node_version_with_provenance` also closes
-                    // the prior head via `close_previous_version_intervals`,
-                    // BUT that helper guards the tx-time close with a STRICT
-                    // `new_tx_start > prev_tx_start`. When a delete/retract and
-                    // this re-creation land in the SAME transaction they share
-                    // one framed `commit_timestamp`, so the strict `>` SKIPS the
-                    // close and the tombstone head would be left open — leaving
-                    // two versions with overlapping open tx-intervals after
-                    // replay. The explicit close is UNCONDITIONAL (matching the
-                    // live write path in `api/transaction/write/apply.rs`),
-                    // producing the empty `[T, T)` tx-interval live and replay
-                    // alike. See the reachability test in
-                    // `tests/recovery/replay_update_tests.rs`.
-                    if let Some(prev) = historical_head {
-                        historical.close_node_version_transaction_time(prev, commit_timestamp)?;
-                    }
-                    historical.add_node_version_with_provenance(
-                        node_id,
-                        version_id,
-                        valid_from,
-                        commit_timestamp,
-                        interned_label,
-                        properties,
-                        false, // not a tombstone
-                        provenance.map(std::sync::Arc::new),
-                    )?;
-                }
-            }
-            WalOperation::CreateEdge {
-                edge_id,
-                source,
-                target,
-                label,
-                properties,
-                valid_from,
-                provenance,
-            } => {
-                max_edge_id = Some(match max_edge_id {
-                    Some(current_max) => current_max.max(edge_id.as_u64()),
-                    None => edge_id.as_u64(),
-                });
-
-                // Idempotent re-application guard (Issue #3419) — see the
-                // CreateNode arm above. Review round 2 (#3428): a tombstone/
-                // retraction head likewise means this entry RE-CREATES the
-                // edge id, not that the create was already applied.
-                let current_edge = current.get_edge(edge_id).ok();
-                let historical_head = historical.get_current_edge_version(edge_id);
-                let live_head = historical_head.filter(|vid| {
-                    historical
-                        .get_edge_version(*vid)
-                        .is_some_and(|v| v.temporal.valid_time().is_current())
-                });
-                if current_edge.is_some() && live_head.is_some() {
-                    continue;
-                }
-
-                let interned_label = label;
-
-                let metadata = VersionMetadata::new(TxId::new(RECOVERY_TX_ID), commit_timestamp);
-                let version_id = match (live_head, &current_edge) {
-                    (Some(vid), _) => vid,
-                    (None, Some(edge))
-                        if historical.get_edge_version(edge.current_version).is_none() =>
-                    {
-                        edge.current_version
-                    }
-                    _ => VersionId::new(next_version_id)?,
-                };
-                next_version_id = bump_next_version_id(next_version_id, version_id);
-
-                if current_edge.is_none() {
-                    let edge = Edge::with_metadata(
-                        edge_id,
-                        interned_label,
-                        source,
-                        target,
-                        properties.clone(),
-                        version_id,
-                        metadata,
-                    );
-                    current.insert_edge_direct(edge)?;
-                }
-
-                if live_head.is_none() {
-                    // DELIBERATELY KEPT — NOT redundant (Issue #3407); the
-                    // helper's strict `>` tx-time guard skips the close when a
-                    // same-transaction delete/retract + re-create share one
-                    // framed `commit_timestamp`. See the CreateNode arm above.
-                    if let Some(prev) = historical_head {
-                        historical.close_edge_version_transaction_time(prev, commit_timestamp)?;
-                    }
-                    historical.add_edge_version_with_provenance(
-                        edge_id,
-                        version_id,
-                        valid_from,
-                        commit_timestamp,
-                        interned_label,
-                        source,
-                        target,
-                        properties,
-                        false, // not a tombstone
-                        provenance.map(std::sync::Arc::new),
-                    )?;
-                }
-            }
-            WalOperation::UpdateNode {
-                node_id,
-                version_id,
-                label,
-                properties,
-                valid_from,
-                provenance,
-            } => {
-                next_version_id = bump_next_version_id(next_version_id, version_id);
-
-                let interned_label = label;
-
-                let metadata = VersionMetadata::new(TxId::new(RECOVERY_TX_ID), commit_timestamp);
-
-                // Idempotent re-application guard (Issue #3419): updates log
-                // their version_id, so "this exact version already exists in
-                // history" means the update was already applied. Re-applying
-                // it blindly would append the version AGAIN with ITSELF as
-                // the previous head — a self-referential delta chain that
-                // makes history reconstruction loop forever (observed
-                // empirically: get_node_history OOMs after a double replay).
-                let current_state = if historical.get_node_version(version_id).is_none() {
-                    // Re-derive the live path's append-only valid-time
-                    // supersession (`apply_node_write`): the plan depends only
-                    // on the replayed history, so replay reproduces the same
-                    // slices. Structural (carry-forward / re-assertion) ids are
-                    // not logged; replay mints its own (tagged, so disjoint from
-                    // every ordinary id) in step with the live allocation.
-                    //
-                    // The superseded slice is closed EXPLICITLY inside
-                    // `apply_node_update` (never via the add-path's strict `>`
-                    // auto-close), so two updates of one node in ONE framed
-                    // transaction close the intermediate to the empty `[T, T)`
-                    // tx-interval exactly like the live path (Issue #3407;
-                    // `replay_double_update_same_node_in_one_tx_closes_intermediate`).
-                    let plan = historical.plan_node_update(node_id, valid_from);
-                    let carry_id = plan
-                        .carry_from
-                        .map(|_| mint_structural_version_id(&mut next_version_id))
-                        .transpose()?;
-                    let reassert_id = plan
-                        .reassert
-                        .map(|_| mint_structural_version_id(&mut next_version_id))
-                        .transpose()?;
-                    let applied = historical.apply_node_update(
-                        node_id,
-                        &plan,
-                        valid_from,
-                        commit_timestamp,
-                        version_id,
-                        interned_label,
-                        properties.clone(),
-                        provenance.map(std::sync::Arc::new),
-                        carry_id,
-                        reassert_id,
-                    )?;
-                    applied.reasserted
-                } else {
-                    // Already applied: if a backfill re-asserted the open head,
-                    // current state is that head, not the logged backfill.
-                    live_structural_node_head(historical, node_id)?
-                };
-
-                // Overwriting current state is idempotent; always apply so a
-                // lagging graph snapshot converges to the replayed state.
-                let node = match current_state {
-                    Some((head_id, head_label, head_properties)) => {
-                        Node::with_metadata(node_id, head_label, head_properties, head_id, metadata)
-                    }
-                    None => Node::with_metadata(
-                        node_id,
-                        interned_label,
-                        properties,
-                        version_id,
-                        metadata,
-                    ),
-                };
-                current.update_node_direct(node, commit_timestamp)?;
-            }
-            WalOperation::UpdateEdge {
-                edge_id,
-                version_id,
-                label,
-                properties,
-                valid_from,
-                provenance,
-            } => {
-                next_version_id = bump_next_version_id(next_version_id, version_id);
-
-                let current_edge = current.get_edge(edge_id)?;
-
-                let interned_label = label;
-
-                let metadata = VersionMetadata::new(TxId::new(RECOVERY_TX_ID), commit_timestamp);
-
-                // Idempotent re-application guard (Issue #3419) and
-                // append-only valid-time supersession — see the UpdateNode arm.
-                let current_state = if historical.get_edge_version(version_id).is_none() {
-                    let plan = historical.plan_edge_update(edge_id, valid_from);
-                    let carry_id = plan
-                        .carry_from
-                        .map(|_| mint_structural_version_id(&mut next_version_id))
-                        .transpose()?;
-                    let reassert_id = plan
-                        .reassert
-                        .map(|_| mint_structural_version_id(&mut next_version_id))
-                        .transpose()?;
-                    let applied = historical.apply_edge_update(
-                        edge_id,
-                        &plan,
-                        valid_from,
-                        commit_timestamp,
-                        version_id,
-                        interned_label,
-                        current_edge.source,
-                        current_edge.target,
-                        properties.clone(),
-                        provenance.map(std::sync::Arc::new),
-                        carry_id,
-                        reassert_id,
-                    )?;
-                    applied.reasserted
-                } else {
-                    live_structural_edge_head(historical, edge_id)?
-                };
-
-                let edge = match current_state {
-                    Some((head_id, head_label, head_properties)) => Edge::with_metadata(
-                        edge_id,
-                        head_label,
-                        current_edge.source,
-                        current_edge.target,
-                        head_properties,
-                        head_id,
-                        metadata,
-                    ),
-                    None => Edge::with_metadata(
-                        edge_id,
-                        interned_label,
-                        current_edge.source,
-                        current_edge.target,
-                        properties,
-                        version_id,
-                        metadata,
-                    ),
-                };
-                current.update_edge_direct(edge)?;
-            }
-            WalOperation::DeleteNode {
-                node_id,
-                valid_from,
-                version_id: logged_tombstone_id,
-                provenance,
-            } => {
-                // Idempotent re-application guard, per store (review round 2,
-                // #3428). Background persistence may snapshot current and
-                // historical at different LSNs, so a boundary delete can be
-                // reflected in one store but not the other:
-                //   (a) node still in current + tombstone already in
-                //       historical → only the current-side removal is owed;
-                //       re-applying the historical side would append a SECOND
-                //       tombstone.
-                //   (b) node already gone from current + head still live in
-                //       historical → only the historical closure/tombstone is
-                //       owed; gating it on current presence (the pre-fix
-                //       behavior) left the head open forever.
-                // The historical side applies iff the head is still live; the
-                // current side applies iff the node is present.
-                let current_node = current.get_node(node_id).ok();
-                let historical_head = historical.get_current_node_version(node_id);
-                let live_head = historical_head.filter(|vid| {
-                    historical
-                        .get_node_version(*vid)
-                        .is_some_and(|v| v.temporal.valid_time().is_current())
-                });
-
-                // Tombstone payload: prefer the current node, else reconstruct
-                // from the live historical head (case (b) above).
-                let tombstone_payload = if let Some(node) = &current_node {
-                    if live_head.is_some() || historical_head.is_none() {
-                        Some((node.label, node.properties.clone()))
-                    } else {
-                        None // head already tombstoned/retracted: case (a)
-                    }
-                } else if let Some(vid) = live_head {
-                    let label = historical.get_node_version(vid).map(|v| v.label);
-                    match label {
-                        Some(label) => Some((label, historical.reconstruct_node_properties(vid)?)),
-                        None => None,
-                    }
-                } else {
-                    None
-                };
-
-                if let Some((label, properties)) = tombstone_payload {
-                    // DELIBERATELY KEPT — NOT redundant (Issue #3407). The
-                    // tombstone `add_node_version` below also closes the prior
-                    // head via `close_previous_version_intervals`, but that
-                    // helper's STRICT `new_tx_start > prev_tx_start` guard SKIPS
-                    // the tx-time close when an update-then-delete of the same
-                    // node in ONE transaction shares a framed `commit_timestamp`
-                    // — leaving the superseded head open on replay while the
-                    // live path (unconditional close) closes it. This
-                    // UNCONDITIONAL close keeps replay consistent with the live
-                    // write path. See the UpdateNode arm above.
-                    //
-                    // Close the head AND every other still-recorded valid-time
-                    // slice (carry-forwards), mirroring the live
-                    // `apply_node_delete`.
-                    if historical_head.is_some() {
-                        historical.close_all_node_slices(node_id, commit_timestamp)?;
-                    }
-
-                    // Honor the LOGGED tombstone version_id (Issue #3406) so the
-                    // recovered version chain is bit-identical to the live one
-                    // and replay is idempotent; segments predating
-                    // WAL_VERSION_DELETE_VERSION_ID carry no id, so synthesize as
-                    // before. Either way, advance next_version_id past it to keep
-                    // future synthesized ids collision-free.
-                    let tombstone_version_id = match logged_tombstone_id {
-                        Some(vid) => vid,
-                        None => VersionId::new(next_version_id)?,
-                    };
-                    next_version_id = bump_next_version_id(next_version_id, tombstone_version_id);
-
-                    // Honor the LOGGED valid_from (possibly backdated, Issues
-                    // #3221/#3400) — mirroring the live path's
-                    // `apply_node_delete` — while tx_time comes from the WAL
-                    // entry. The is_tombstone=true flag closes the valid_time
-                    // immediately at valid_from (empty interval).
-                    historical.add_node_version_with_provenance(
-                        node_id,
-                        tombstone_version_id,
-                        valid_from,
-                        commit_timestamp,
-                        label,
-                        properties,
-                        true, // is_tombstone
-                        // Issue #3427: thread the acting-principal provenance
-                        // logged with the delete so recovery reproduces the
-                        // attribution instead of dropping it.
-                        provenance.map(std::sync::Arc::new),
-                    )?;
-                }
-
-                if current_node.is_some() {
-                    current.delete_node_direct(node_id, commit_timestamp)?;
-                }
-            }
-            WalOperation::DeleteEdge {
-                edge_id,
-                valid_from,
-                version_id: logged_tombstone_id,
-                provenance,
-            } => {
-                // Per-store re-application guard — see the DeleteNode arm
-                // above (review round 2, #3428).
-                let current_edge = current.get_edge(edge_id).ok();
-                let historical_head = historical.get_current_edge_version(edge_id);
-                let live_head = historical_head.filter(|vid| {
-                    historical
-                        .get_edge_version(*vid)
-                        .is_some_and(|v| v.temporal.valid_time().is_current())
-                });
-
-                let tombstone_payload = if let Some(edge) = &current_edge {
-                    if live_head.is_some() || historical_head.is_none() {
-                        Some((
-                            edge.label,
-                            edge.source,
-                            edge.target,
-                            edge.properties.clone(),
-                        ))
-                    } else {
-                        None // head already tombstoned/retracted
-                    }
-                } else if let Some(vid) = live_head {
-                    let head = historical
-                        .get_edge_version(vid)
-                        .map(|v| (v.label, v.source, v.target));
-                    match head {
-                        Some((label, source, target)) => Some((
-                            label,
-                            source,
-                            target,
-                            historical.reconstruct_edge_properties(vid)?,
-                        )),
-                        None => None,
-                    }
-                } else {
-                    None
-                };
-
-                if let Some((label, source, target, properties)) = tombstone_payload {
-                    // DELIBERATELY KEPT — NOT redundant (Issue #3407); the
-                    // helper's strict `>` tx-time guard skips the close when an
-                    // update-then-delete of the same edge in ONE transaction
-                    // shares a framed `commit_timestamp`. See the DeleteNode /
-                    // UpdateNode arms above.
-                    // Closes every still-recorded slice, mirroring
-                    // `apply_edge_delete`.
-                    if historical_head.is_some() {
-                        historical.close_all_edge_slices(edge_id, commit_timestamp)?;
-                    }
-
-                    // Honor the LOGGED tombstone version_id (Issue #3406); see
-                    // the DeleteNode arm above for rationale and the synthesis
-                    // fallback for pre-v9 segments.
-                    let tombstone_version_id = match logged_tombstone_id {
-                        Some(vid) => vid,
-                        None => VersionId::new(next_version_id)?,
-                    };
-                    next_version_id = bump_next_version_id(next_version_id, tombstone_version_id);
-
-                    // Honor the LOGGED valid_from (possibly backdated, Issues
-                    // #3221/#3400) — mirroring the live path's
-                    // `apply_edge_delete` — while tx_time comes from the WAL
-                    // entry. The is_tombstone=true flag closes the valid_time
-                    // immediately at valid_from (empty interval).
-                    historical.add_edge_version_with_provenance(
-                        edge_id,
-                        tombstone_version_id,
-                        valid_from,
-                        commit_timestamp,
-                        label,
-                        source,
-                        target,
-                        properties,
-                        true, // is_tombstone
-                        // Issue #3427: thread the acting-principal provenance.
-                        provenance.map(std::sync::Arc::new),
-                    )?;
-                }
-
-                if current_edge.is_some() {
-                    current.delete_edge_direct(edge_id)?;
-                }
-            }
-            WalOperation::RetractNode {
-                node_id,
-                valid_to,
-                version_id: logged_retraction_id,
-                provenance,
-            } => {
-                // Valid-time retraction (Issue #3230). Reconstruct exactly what
-                // the original commit did:
-                //   (a) close the head version's TRANSACTION time (its valid
-                //       interval stays untouched — append-only, never rewrite);
-                //   (b) append a new version with the same properties whose
-                //       valid interval is closed at the logged `valid_to`
-                //       (honored faithfully — NOT the replay/commit time);
-                //   (c) remove the node from current storage.
-                //
-                // Guarded per store (review round 2, #3428), like DeleteNode:
-                // the historical side applies iff the head is still live (a
-                // head already retracted/tombstoned means this retraction's
-                // historical effect was applied); the current-side removal
-                // applies iff the node is present.
-                let current_node = current.get_node(node_id).ok();
-                let head_version_id = historical.get_current_node_version(node_id);
-                let live_head = head_version_id.filter(|vid| {
-                    historical
-                        .get_node_version(*vid)
-                        .is_some_and(|v| v.temporal.valid_time().is_current())
-                });
-
-                // Retraction payload: prefer the current node, else
-                // reconstruct from the live historical head.
-                let payload = if let Some(node) = &current_node {
-                    if live_head.is_some() || head_version_id.is_none() {
-                        Some((node.label, node.properties.clone()))
-                    } else {
-                        None // head already retracted/tombstoned
-                    }
-                } else if let Some(vid) = live_head {
-                    let label = historical.get_node_version(vid).map(|v| v.label);
-                    match label {
-                        Some(label) => Some((label, historical.reconstruct_node_properties(vid)?)),
-                        None => None,
-                    }
-                } else {
-                    None
-                };
-
-                if let Some((label, properties)) = payload {
-                    // Capture the head's valid_from BEFORE appending, so the
-                    // retraction version reproduces the same interval start.
-                    let valid_from = head_version_id
-                        .and_then(|vid| historical.get_node_version(vid))
-                        .map(|v| v.temporal.valid_time().start())
-                        .unwrap_or(commit_timestamp);
-
-                    // Step (a): close the head version's TRANSACTION time (its
-                    // valid interval stays untouched — append-only).
-                    //
-                    // DELIBERATELY KEPT — NOT redundant (Issue #3407). The
-                    // `add_retracted_node_version` below also closes the prior
-                    // head via `close_previous_version_intervals`, but that
-                    // helper's tx-time close is guarded by a STRICT
-                    // `new_tx_start > prev_tx_start`. An update-then-retract of
-                    // the same node in ONE transaction shares a framed
-                    // `commit_timestamp`, so the strict `>` SKIPS the close and
-                    // the superseded head would be left open on replay — while
-                    // the live path (unconditional close) closes it. This
-                    // UNCONDITIONAL close keeps replay consistent with live. (The
-                    // helper additionally leaves the head's valid interval
-                    // untouched here, since the retraction reuses the head's
-                    // `valid_from`.) See the UpdateNode arm above.
-                    if let Some(current_version_id) = head_version_id {
-                        historical.close_node_version_transaction_time(
-                            current_version_id,
-                            commit_timestamp,
-                        )?;
-                    }
-
-                    // Honor the LOGGED retraction version_id (Issue #3406); see
-                    // the DeleteNode arm for rationale and the pre-v9 synthesis
-                    // fallback.
-                    let retraction_version_id = match logged_retraction_id {
-                        Some(vid) => vid,
-                        None => VersionId::new(next_version_id)?,
-                    };
-                    next_version_id = bump_next_version_id(next_version_id, retraction_version_id);
-
-                    historical.add_retracted_node_version_with_provenance(
-                        node_id,
-                        retraction_version_id,
-                        valid_from,
-                        valid_to,
-                        commit_timestamp,
-                        label,
-                        properties,
-                        // Issue #3427: thread the acting-principal provenance.
-                        provenance.map(std::sync::Arc::new),
-                    )?;
-                }
-
-                if current_node.is_some() {
-                    current.delete_node_direct(node_id, commit_timestamp)?;
-                }
-            }
-            WalOperation::RetractEdge {
-                edge_id,
-                valid_to,
-                version_id: logged_retraction_id,
-                provenance,
-            } => {
-                // Valid-time retraction of an edge (Issue #3230); mirrors the
-                // RetractNode arm above, honoring the logged `valid_to`, with
-                // the same per-store re-application guards (#3428).
-                let current_edge = current.get_edge(edge_id).ok();
-                let head_version_id = historical.get_current_edge_version(edge_id);
-                let live_head = head_version_id.filter(|vid| {
-                    historical
-                        .get_edge_version(*vid)
-                        .is_some_and(|v| v.temporal.valid_time().is_current())
-                });
-
-                let payload = if let Some(edge) = &current_edge {
-                    if live_head.is_some() || head_version_id.is_none() {
-                        Some((
-                            edge.label,
-                            edge.source,
-                            edge.target,
-                            edge.properties.clone(),
-                        ))
-                    } else {
-                        None // head already retracted/tombstoned
-                    }
-                } else if let Some(vid) = live_head {
-                    let head = historical
-                        .get_edge_version(vid)
-                        .map(|v| (v.label, v.source, v.target));
-                    match head {
-                        Some((label, source, target)) => Some((
-                            label,
-                            source,
-                            target,
-                            historical.reconstruct_edge_properties(vid)?,
-                        )),
-                        None => None,
-                    }
-                } else {
-                    None
-                };
-
-                if let Some((label, source, target, properties)) = payload {
-                    let valid_from = head_version_id
-                        .and_then(|vid| historical.get_edge_version(vid))
-                        .map(|v| v.temporal.valid_time().start())
-                        .unwrap_or(commit_timestamp);
-
-                    // Step (a): close the head version's TRANSACTION time.
-                    // DELIBERATELY KEPT — NOT redundant (Issue #3407); the
-                    // helper's strict `>` tx-time guard skips the close when an
-                    // update-then-retract of the same edge in ONE transaction
-                    // shares a framed `commit_timestamp`. See the RetractNode /
-                    // UpdateNode arms above.
-                    if let Some(current_version_id) = head_version_id {
-                        historical.close_edge_version_transaction_time(
-                            current_version_id,
-                            commit_timestamp,
-                        )?;
-                    }
-
-                    // Honor the LOGGED retraction version_id (Issue #3406); see
-                    // the DeleteNode arm for rationale and the pre-v9 synthesis
-                    // fallback.
-                    let retraction_version_id = match logged_retraction_id {
-                        Some(vid) => vid,
-                        None => VersionId::new(next_version_id)?,
-                    };
-                    next_version_id = bump_next_version_id(next_version_id, retraction_version_id);
-
-                    historical.add_retracted_edge_version_with_provenance(
-                        edge_id,
-                        retraction_version_id,
-                        valid_from,
-                        valid_to,
-                        commit_timestamp,
-                        label,
-                        source,
-                        target,
-                        properties,
-                        // Issue #3427: thread the acting-principal provenance.
-                        provenance.map(std::sync::Arc::new),
-                    )?;
-                }
-
-                if current_edge.is_some() {
-                    current.delete_edge_direct(edge_id)?;
-                }
-            }
-            WalOperation::Checkpoint { .. } => {
-                // Checkpoint markers are informational only during replay
-            }
-            WalOperation::DeclareUniqueConstraint { label, property } => {
-                if let Some(reg) = constraint_registry {
-                    reg.declare(label, property);
-                }
-            }
-            WalOperation::DropUniqueConstraint { label, property } => {
-                if let Some(reg) = constraint_registry {
-                    reg.undeclare(label, property);
-                }
-            }
-            // Transaction framing markers (Issue #3413) are consumed by
-            // `resolve_transaction_frames` above and never reach this apply
-            // loop; the arm exists only for match exhaustiveness.
-            WalOperation::BeginTx { .. }
-            | WalOperation::CommitTx { .. }
-            | WalOperation::AbortTx { .. } => {}
-        }
+        replayer.apply(operation, commit_timestamp)?;
     }
 
-    let final_lsn = wal.current_lsn();
-
-    Ok((final_lsn, max_node_id, max_edge_id, next_version_id))
+    let (max_node_id, max_edge_id, next_version_id) = replayer.finish();
+    Ok((wal.current_lsn(), max_node_id, max_edge_id, next_version_id))
 }
 
 /// The `(begin_lsn, tx_id)` keys of every band that a framed
@@ -1860,7 +1112,10 @@ mod framing_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::graph::{Edge, Node};
+    use crate::core::id::TxId;
     use crate::core::interning::GLOBAL_INTERNER;
+    use crate::core::version::VersionMetadata;
     use crate::storage::wal::concurrent_system::ConcurrentWalSystemConfig;
     use tempfile::tempdir;
 
@@ -3075,7 +2330,7 @@ mod tests {
     }
 
     /// Guards the LOAD-BEARING tx-time close in the UpdateEdge replay arm
-    /// (recovery.rs ~498, Issue #3407/#3492). Two UpdateEdge ops on the SAME
+    /// (`Replayer::update_edge`, Issue #3407/#3492). Two UpdateEdge ops on the SAME
     /// edge in ONE framed transaction share a single `commit_timestamp` T, so
     /// the successor's tx-start EQUALS the intermediate version's tx-start and
     /// `close_previous_version_intervals`' STRICT `>` guard SKIPS the close.
@@ -3185,7 +2440,7 @@ mod tests {
     }
 
     /// Guards the LOAD-BEARING tx-time close in the DeleteEdge replay arm
-    /// (recovery.rs ~669, Issue #3407/#3492). An UpdateEdge then a DeleteEdge
+    /// (`Replayer::delete_edge`, Issue #3407/#3492). An UpdateEdge then a DeleteEdge
     /// of the SAME edge in ONE framed transaction share `commit_timestamp` T;
     /// the helper's STRICT `>` guard skips closing the superseded pre-delete
     /// (update) version's transaction time (`T > T` is false). The explicit
@@ -3287,7 +2542,7 @@ mod tests {
     }
 
     /// Guards the LOAD-BEARING tx-time close in the CreateNode (recreate-
-    /// after-tombstone) replay arm (recovery.rs ~298, Issue #3407/#3492).
+    /// after-tombstone) replay method (`Replayer::create_node`, Issue #3407/#3492).
     /// Within ONE framed transaction, create → delete → re-create the SAME
     /// node id: the delete tombstone and the re-creation share
     /// `commit_timestamp` T, so `close_previous_version_intervals`' STRICT `>`
@@ -3386,7 +2641,7 @@ mod tests {
     }
 
     /// Guards the LOAD-BEARING tx-time close in the CreateEdge (recreate-
-    /// after-tombstone) replay arm (recovery.rs ~374, Issue #3407/#3492) — the
+    /// after-tombstone) replay method (`Replayer::create_edge`, Issue #3407/#3492) — the
     /// edge analogue of the CreateNode-recreate guard above. Within ONE framed
     /// transaction, create → delete → re-create the SAME edge id sharing
     /// `commit_timestamp` T; the helper's STRICT `>` guard skips closing the
