@@ -34,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is now `with_framework_config(&SecurityConfig)`. A `RateLimitSettings` with
   a zero rate or burst is refused by `validate_startup`; it used to silently
   mean "no limit".
+- `FetchOutcome::Entries` has a new field, `skipped: Vec<LsnRange>`
+  (Issue #3897). Code that builds this variant must set it (`Vec::new()` for a
+  dense batch). Code that destructures it without `..` must change too. New
+  public type: `LsnRange`. The TCP replication `PROTOCOL_VERSION` is now 2.
 - The root crate's `http-server` feature now uses autumn-web 0.11.0 (was 0.4).
   The whole workspace now links one autumn-web. Affects you only if you use
   `aletheiadb::http` from tests: `autumn_web::test::TestApp::from_router` now
@@ -86,7 +90,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   classify_status}`: the shared framework-error rendering and its status
   table, and `extract_credential_headers`, the one credential parser both
   servers use.
-
+- Buffer-reuse adjacency reads (Issue #3808, ADR-0068):
+  `get_outgoing_edges_into`, `get_incoming_edges_into`,
+  `get_outgoing_edges_with_label_into` and `get_incoming_edges_with_label_into`
+  on `AletheiaDB` and `CurrentStorage`. Each appends to a caller buffer and
+  returns the count appended. With a warm buffer the call does not allocate.
+  The `Vec` reads allocate one `Vec` on each call, also on the frozen path.
+  On `examples/bolt_workload.rs` (`BOLT_REUSE_BUFFER=1`), adjacency
+  allocations go from 292,000 to 3 (whole run -16.1%), and `main` uses 2.4%
+  fewer instructions. Unlike `_iter`, the call keeps no shard guard. On a
+  replica, it runs in the apply gate. The new `ApplyGate::read_append`
+  truncates the buffer before each retry, so a retried read does not add edges
+  two times. `count_connected_edges` and the delete write-skew check now use
+  one buffer for both directions.
 - `aletheiadb::http::harden_autumn_config` and `MIN_SHUTDOWN_TIMEOUT_SECS`:
   one list of autumn-web framework settings pinned for both HTTP servers.
   `aletheiadb::mcp::SERVER_INSTRUCTIONS`: the daemon's `/mcp` endpoint now
@@ -157,6 +173,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asserts on its own instance instead of inheriting the job's environment.
 
 ### Fixed
+
+- Temporal vector snapshot creation no longer fails under contention. It
+  built optimistically and returned "Exceeded maximum snapshot creation
+  retries" after 3 lost races, so `on_transaction_at` could fail
+  (`test_concurrent_snapshot_creation` was intermittent on CI). When the
+  retries are spent, it now builds one full snapshot under the state lock.
+- A replica no longer stops for good at an LSN hole that a failed WAL append
+  leaves (Issue #3897). The WAL records the LSNs that a failed append did not
+  write, in `{wal_dir}/lsn_holes.json`. The feed skips only these holes and
+  sends them to the replica, which checks each one. An oversized WAL entry
+  now fails before LSN allocation and takes no LSN. See ADR-0067.
 
 - Security audit: RUSTSEC-2026-0620 (`curve25519-dalek` AVX-512 backend gives
   wrong scalar multiplication results for attacker-chosen points) is now

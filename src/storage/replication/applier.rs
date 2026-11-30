@@ -16,7 +16,7 @@ use crate::db::ReplicaProgressStats;
 use crate::storage::wal::WalEntry;
 
 use super::apply::{ReplicaStorageHandles, apply_replica_batch};
-use super::feed::FetchOutcome;
+use super::feed::{FetchOutcome, LsnRange};
 use super::source::ReplicationSource;
 
 const STATE_CONNECTING: u8 = 0;
@@ -299,17 +299,18 @@ fn run_applier_loop(
     // small batches per call requires this (otherwise a multi-op
     // transaction's commit band longer than one fetch could stall forever).
     let mut pending: Vec<WalEntry> = Vec::new();
+    // The next LSN to request: one past the last entry received. With
+    // skipped LSN ranges (Issue #3897), `pending.len()` no longer tells it.
+    let mut next_lsn = progress.last_applied_lsn().saturating_add(1);
 
     while !shutdown.load(Ordering::Acquire) {
         // Request only the entries not already buffered in `pending`.
-        let from_lsn = progress
-            .last_applied_lsn()
-            .saturating_add(1)
-            .saturating_add(pending.len() as u64);
+        let from_lsn = next_lsn;
 
         match source.fetch_entries(from_lsn, opts.batch_max_entries) {
             Ok(FetchOutcome::Entries {
                 entries,
+                skipped,
                 primary_flushed_lsn,
                 primary_wallclock_micros,
             }) => {
@@ -323,16 +324,20 @@ fn run_applier_loop(
                 progress.clear_error();
 
                 // Trust boundary: a conforming source (the in-process feed /
-                // TCP server) already guarantees a dense batch starting at
-                // exactly `from_lsn`, but `ReplicationSource` is a trait --
-                // verify anyway so a buggy or hostile source can never make
-                // this replica silently skip LSNs or tear a frame. A
-                // non-conforming batch is dropped whole (re-requested next
-                // poll); `pending` stays dense from `last_applied + 1` by
-                // induction.
-                match batch_continuity_error(&entries, from_lsn) {
+                // TCP server) already guarantees a batch starting at exactly
+                // `from_lsn` that is dense except for its declared skips, but
+                // `ReplicationSource` is a trait -- verify anyway so a buggy
+                // source can never make this replica silently skip an
+                // undeclared LSN or tear a frame. A non-conforming batch is
+                // dropped whole (re-requested next poll).
+                match batch_continuity_error(&entries, &skipped, from_lsn) {
                     Some(msg) => progress.set_error(msg),
-                    None => pending.extend(entries),
+                    None => {
+                        if let Some(last) = entries.last() {
+                            next_lsn = last.lsn.0.saturating_add(1);
+                        }
+                        pending.extend(entries);
+                    }
                 }
 
                 if !pending.is_empty() {
@@ -403,12 +408,29 @@ fn run_applier_loop(
     progress.state.store(STATE_STOPPED, Ordering::Release);
 }
 
-/// `None` if `entries` is a dense LSN run starting exactly at `expected_lsn`
-/// (an empty batch is trivially conforming); otherwise a description of the
-/// first violation. See the call site for why this is enforced.
-fn batch_continuity_error(entries: &[WalEntry], expected_lsn: u64) -> Option<String> {
+/// `None` if `entries` is a dense LSN run starting exactly at `expected_lsn`,
+/// with only the gaps that `skipped` declares (an empty batch is trivially
+/// conforming); otherwise a description of the first violation. Each skip
+/// must be non-empty, in order, and end at an entry of the batch
+/// (Issue #3897). See the call site for why this is enforced.
+pub(crate) fn batch_continuity_error(
+    entries: &[WalEntry],
+    skipped: &[LsnRange],
+    expected_lsn: u64,
+) -> Option<String> {
     let mut expected = expected_lsn;
+    let mut skips = skipped.iter().peekable();
     for entry in entries {
+        if let Some(skip) = skips.next_if(|s| s.start == expected) {
+            if skip.end <= skip.start || entry.lsn.0 != skip.end {
+                return Some(format!(
+                    "replication source returned a bad skip [{}, {}) before LSN {}; \
+                     dropping batch and re-requesting",
+                    skip.start, skip.end, entry.lsn.0
+                ));
+            }
+            expected = skip.end;
+        }
         if entry.lsn.0 != expected {
             return Some(format!(
                 "replication source returned a non-contiguous batch: expected LSN \
@@ -417,6 +439,13 @@ fn batch_continuity_error(entries: &[WalEntry], expected_lsn: u64) -> Option<Str
             ));
         }
         expected = expected.wrapping_add(1);
+    }
+    if let Some(skip) = skips.next() {
+        return Some(format!(
+            "replication source returned a skip [{}, {}) that ends at no entry of the \
+             batch; dropping batch and re-requesting",
+            skip.start, skip.end
+        ));
     }
     None
 }
@@ -583,25 +612,76 @@ mod tests {
         }
     }
 
+    fn skip(start: u64, end: u64) -> LsnRange {
+        LsnRange { start, end }
+    }
+
     /// Review finding #1 (Issue #3355): the applier must reject any batch
     /// that is not a dense run starting exactly at the requested LSN, so a
     /// non-conforming source can never make it skip or tear.
     #[test]
     fn conforming_batches_pass() {
-        assert!(batch_continuity_error(&[], 5).is_none());
-        assert!(batch_continuity_error(&[entry(5)], 5).is_none());
-        assert!(batch_continuity_error(&[entry(5), entry(6), entry(7)], 5).is_none());
+        assert!(batch_continuity_error(&[], &[], 5).is_none());
+        assert!(batch_continuity_error(&[entry(5)], &[], 5).is_none());
+        assert!(batch_continuity_error(&[entry(5), entry(6), entry(7)], &[], 5).is_none());
     }
 
     #[test]
     fn head_mismatch_is_rejected() {
-        let err = batch_continuity_error(&[entry(6)], 5).expect("must reject");
+        let err = batch_continuity_error(&[entry(6)], &[], 5).expect("must reject");
         assert!(err.contains("expected LSN 5"), "got: {err}");
     }
 
     #[test]
     fn interior_gap_is_rejected() {
-        let err = batch_continuity_error(&[entry(5), entry(7)], 5).expect("must reject");
+        let err = batch_continuity_error(&[entry(5), entry(7)], &[], 5).expect("must reject");
         assert!(err.contains("expected LSN 6"), "got: {err}");
+    }
+
+    /// Issue #3897: a gap that the source declares as skipped is accepted.
+    #[test]
+    fn declared_skips_pass() {
+        assert!(batch_continuity_error(&[entry(5), entry(7)], &[skip(6, 7)], 5).is_none());
+        assert!(batch_continuity_error(&[entry(8), entry(9)], &[skip(5, 8)], 5).is_none());
+        assert!(
+            batch_continuity_error(
+                &[entry(5), entry(7), entry(10)],
+                &[skip(6, 7), skip(8, 10)],
+                5
+            )
+            .is_none()
+        );
+    }
+
+    /// A skip must end at an entry. A trailing skip could cover LSNs that a
+    /// restarted primary hands out again.
+    #[test]
+    fn skip_after_the_last_entry_is_rejected() {
+        let err = batch_continuity_error(&[entry(5)], &[skip(6, 8)], 5).expect("must reject");
+        assert!(err.contains("skip"), "got: {err}");
+        let err = batch_continuity_error(&[], &[skip(5, 8)], 5).expect("must reject");
+        assert!(err.contains("skip"), "got: {err}");
+    }
+
+    /// A skip that does not match the gap, an empty skip, or skips out of
+    /// order are rejected.
+    #[test]
+    fn malformed_skips_are_rejected() {
+        // Skip too short for the gap.
+        assert!(batch_continuity_error(&[entry(5), entry(8)], &[skip(6, 7)], 5).is_some());
+        // Skip over an LSN that the batch holds.
+        assert!(batch_continuity_error(&[entry(5), entry(6)], &[skip(5, 6)], 5).is_some());
+        // Empty and inverted skips.
+        assert!(batch_continuity_error(&[entry(5), entry(6)], &[skip(6, 6)], 5).is_some());
+        assert!(batch_continuity_error(&[entry(5), entry(6)], &[skip(7, 6)], 5).is_some());
+        // Out of order.
+        assert!(
+            batch_continuity_error(
+                &[entry(5), entry(7), entry(10)],
+                &[skip(8, 10), skip(6, 7)],
+                5
+            )
+            .is_some()
+        );
     }
 }

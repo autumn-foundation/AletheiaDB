@@ -1265,6 +1265,38 @@ impl AletheiaDB {
         self.current.get_outgoing_edges(node_id)
     }
 
+    /// Append the outgoing edges of a node to `out` (current state). Return
+    /// the number appended (Issue #3808).
+    ///
+    /// Same edges, in the same order, as [`Self::get_outgoing_edges`].
+    /// Existing entries in `out` stay. The call does not allocate when the
+    /// spare capacity of `out` is at least the node degree. Deleted edges that
+    /// are not yet compacted count too. A loop that reuses one warm buffer
+    /// makes no allocation per hop. Unlike [`Self::get_outgoing_edges_iter`],
+    /// the call keeps no shard guard after it returns. On a replica, it runs
+    /// in the apply gate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use aletheiadb::{AletheiaDB, PropertyMapBuilder};
+    /// let db = AletheiaDB::new()?;
+    /// let a = db.create_node("N", PropertyMapBuilder::new().build())?;
+    /// let b = db.create_node("N", PropertyMapBuilder::new().build())?;
+    /// db.create_edge(a, b, "KNOWS", PropertyMapBuilder::new().build())?;
+    ///
+    /// let mut buf = Vec::new();
+    /// for node in [a, b] {
+    ///     buf.clear(); // `_into` appends: clear to reuse.
+    ///     db.get_outgoing_edges_into(node, &mut buf);
+    ///     assert_eq!(buf, db.get_outgoing_edges(node));
+    /// }
+    /// # Ok::<(), aletheiadb::Error>(())
+    /// ```
+    pub fn get_outgoing_edges_into(&self, node_id: NodeId, out: &mut Vec<EdgeId>) -> usize {
+        self.current.get_outgoing_edges_into(node_id, out)
+    }
+
     /// Get outgoing edges from a node as an iterator (current state).
     ///
     /// This provides zero-allocation traversal.
@@ -1275,6 +1307,14 @@ impl AletheiaDB {
     /// Get incoming edges to a node (current state).
     pub fn get_incoming_edges(&self, node_id: NodeId) -> Vec<EdgeId> {
         self.current.get_incoming_edges(node_id)
+    }
+
+    /// Append the incoming edges of a node to `out` (current state). Return
+    /// the number appended (Issue #3808).
+    ///
+    /// The incoming counterpart of [`Self::get_outgoing_edges_into`].
+    pub fn get_incoming_edges_into(&self, node_id: NodeId, out: &mut Vec<EdgeId>) -> usize {
+        self.current.get_incoming_edges_into(node_id, out)
     }
 
     /// Get incoming edges to a node as an iterator (current state).
@@ -1292,6 +1332,38 @@ impl AletheiaDB {
     /// Get outgoing edges with a specific label (current state).
     pub fn get_outgoing_edges_with_label(&self, node_id: NodeId, label: &str) -> Vec<EdgeId> {
         self.current.get_outgoing_edges_with_label(node_id, label)
+    }
+
+    /// Append the incoming edges of a node with `label` to `out` (current
+    /// state). Return the number appended (Issue #3808).
+    ///
+    /// An unknown label appends nothing. Otherwise as
+    /// [`Self::get_incoming_edges_into`]. It reserves space for all edges of the
+    /// node, not only the edges with `label`.
+    pub fn get_incoming_edges_with_label_into(
+        &self,
+        node_id: NodeId,
+        label: &str,
+        out: &mut Vec<EdgeId>,
+    ) -> usize {
+        self.current
+            .get_incoming_edges_with_label_into(node_id, label, out)
+    }
+
+    /// Append the outgoing edges of a node with `label` to `out` (current
+    /// state). Return the number appended (Issue #3808).
+    ///
+    /// An unknown label appends nothing. Otherwise as
+    /// [`Self::get_outgoing_edges_into`]. It reserves space for all edges of the
+    /// node, not only the edges with `label`.
+    pub fn get_outgoing_edges_with_label_into(
+        &self,
+        node_id: NodeId,
+        label: &str,
+        out: &mut Vec<EdgeId>,
+    ) -> usize {
+        self.current
+            .get_outgoing_edges_with_label_into(node_id, label, out)
     }
 
     /// Count the edges connected to a node (both outgoing and incoming).
@@ -1321,8 +1393,10 @@ impl AletheiaDB {
         // Materialize + dedup edge ids (rather than summing degree counters) so
         // a self-loop is counted once — the DISTINCT semantics the retract and
         // apply_batch cascade paths already use.
-        let mut edge_ids = self.current.get_outgoing_edges(node_id);
-        edge_ids.extend(self.current.get_incoming_edges(node_id));
+        // One buffer for both directions (Issue #3808).
+        let mut edge_ids = Vec::new();
+        self.current.get_outgoing_edges_into(node_id, &mut edge_ids);
+        self.current.get_incoming_edges_into(node_id, &mut edge_ids);
         edge_ids.sort_unstable();
         edge_ids.dedup();
         Ok(edge_ids.len())

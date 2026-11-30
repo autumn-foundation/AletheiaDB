@@ -386,10 +386,16 @@ impl TemporalVectorIndex {
         let hnsw_config = self.config.hnsw_config.clone().ok_or_else(|| {
             VectorError::IndexError("HNSW configuration missing in build_full_snapshot".to_string())
         })?;
-        let snapshot = HnswIndex::new(hnsw_config)?;
-
-        // Read current state to get vectors
         let state = self.current_state.read();
+        Self::build_full_snapshot_from(hnsw_config, &state)
+    }
+
+    /// Builds a FULL snapshot from `state`. The caller holds the state lock.
+    fn build_full_snapshot_from(
+        hnsw_config: crate::index::vector::hnsw::HnswConfig,
+        state: &VectorState,
+    ) -> Result<(SnapshotIndex, VectorSnapshot)> {
+        let snapshot = HnswIndex::new(hnsw_config)?;
         let mut vector_snapshot = HashMap::with_capacity_and_hasher(
             state.vectors.len(),
             BuildHasherDefault::<IdentityHasher>::default(),
@@ -529,11 +535,8 @@ impl TemporalVectorIndex {
         retry_count: usize,
     ) -> Result<()> {
         if retry_count >= MAX_SNAPSHOT_RETRIES {
-            return Err(VectorError::IndexError(
-                "Exceeded maximum snapshot creation retries due to concurrent modifications"
-                    .to_string(),
-            )
-            .into());
+            // Optimistic retries are spent: make progress under the lock.
+            return self.create_full_snapshot_locked(current_time);
         }
 
         // Quick check: if snapshot already exists at this timestamp, skip
@@ -640,6 +643,39 @@ impl TemporalVectorIndex {
         Ok(())
     }
 
+    /// Builds and inserts a FULL snapshot while it holds the `current_state`
+    /// write lock.
+    ///
+    /// This is the fallback when the optimistic path loses
+    /// `MAX_SNAPSHOT_RETRIES` races. A full snapshot needs no base, so nothing
+    /// can make it stale. It always makes progress, but it blocks `add()` for
+    /// one full build. Lock order: `current_state`, then `snapshot_data`.
+    fn create_full_snapshot_locked(&self, current_time: Timestamp) -> Result<()> {
+        let hnsw_config = self.config.hnsw_config.clone().ok_or_else(|| {
+            VectorError::IndexError(
+                "HNSW configuration missing in create_full_snapshot_locked".to_string(),
+            )
+        })?;
+        let mut state = self.current_state.write();
+        if self
+            .snapshot_data
+            .read()
+            .snapshots
+            .contains_key(&current_time)
+        {
+            return Ok(());
+        }
+        let (snapshot, vector_snapshot) = Self::build_full_snapshot_from(hnsw_config, &state)?;
+        let stable_id = state.metadata.total_snapshots;
+        let mut snapshot_data = self.snapshot_data.write();
+        snapshot_data.insert(current_time, stable_id, snapshot, vector_snapshot);
+        state.metadata.reset(current_time, true);
+        while snapshot_data.len() > self.config.max_snapshots {
+            snapshot_data.remove_oldest();
+        }
+        Ok(())
+    }
+
     /// Checks if a snapshot should be created and creates it if needed.
     ///
     /// ## Race Condition Limitation
@@ -662,7 +698,8 @@ impl TemporalVectorIndex {
     ///
     /// ### Mitigation
     /// The retry logic with MAX_SNAPSHOT_RETRIES bounds the impact, and tests validate
-    /// that snapshot creation remains controlled even under contention.
+    /// that snapshot creation remains controlled even under contention. When the
+    /// retries are spent, one full snapshot is built under the state lock.
     ///
     /// ### Future Optimization
     /// Could use atomic compare-and-swap for stricter control, but current behavior
@@ -3034,6 +3071,99 @@ mod tests {
             "Should still be able to query after concurrent pruning"
         );
 
+        Ok(())
+    }
+
+    /// When the optimistic retries are spent, snapshot creation must still
+    /// make progress. It builds one full snapshot under the state lock. Under
+    /// contention, `test_concurrent_snapshot_creation` reached this path and
+    /// failed with "Exceeded maximum snapshot creation retries".
+    #[test]
+    fn spent_retries_fall_back_to_a_locked_full_snapshot() -> Result<()> {
+        let config = TemporalVectorConfig {
+            snapshot_strategy: SnapshotStrategy::TransactionInterval(1),
+            retention_policy: RetentionPolicy::KeepAll,
+            max_snapshots: 100,
+            full_snapshot_interval: 10,
+            hnsw_config: Some(HnswConfig::new(4, DistanceMetric::Cosine)),
+        };
+        let index = TemporalVectorIndex::new_at(config, 1000.into())?;
+        for i in 0..3 {
+            index.add(
+                NodeId::new(i).unwrap(),
+                &[i as f32, 1.0, 0.0, 0.0],
+                1000.into(),
+            )?;
+        }
+        index.on_transaction_at(1100.into())?;
+        let before = index.snapshot_count();
+
+        index.create_snapshot_internal_with_retries(1200.into(), MAX_SNAPSHOT_RETRIES)?;
+
+        assert_eq!(index.snapshot_count(), before + 1);
+        let data = index.snapshot_data.read();
+        let (_, snap) = data
+            .snapshots
+            .get(&Timestamp::from(1200))
+            .expect("fallback snapshot inserted");
+        assert!(
+            matches!(snap, SnapshotIndex::Full(_)),
+            "fallback must be full"
+        );
+        drop(data);
+        assert_eq!(index.current_state.read().metadata.snapshots_since_full, 0);
+
+        // A repeat at the same time is a no-op, as on the optimistic path.
+        index.create_snapshot_internal_with_retries(1200.into(), MAX_SNAPSHOT_RETRIES)?;
+        assert_eq!(index.snapshot_count(), before + 1);
+        Ok(())
+    }
+
+    /// The locked fallback obeys `max_snapshots`, as the optimistic path does.
+    #[test]
+    fn locked_fallback_trims_to_max_snapshots() -> Result<()> {
+        let config = TemporalVectorConfig {
+            snapshot_strategy: SnapshotStrategy::TransactionInterval(1),
+            retention_policy: RetentionPolicy::KeepAll,
+            max_snapshots: 2,
+            full_snapshot_interval: 10,
+            hnsw_config: Some(HnswConfig::new(4, DistanceMetric::Cosine)),
+        };
+        let index = TemporalVectorIndex::new_at(config, 1000.into())?;
+        index.add(NodeId::new(1).unwrap(), &[1.0, 0.0, 0.0, 0.0], 1000.into())?;
+        for t in [1100, 1200, 1300, 1400] {
+            index.create_snapshot_internal_with_retries(t.into(), MAX_SNAPSHOT_RETRIES)?;
+        }
+
+        assert_eq!(index.snapshot_count(), 2);
+        let data = index.snapshot_data.read();
+        assert!(data.snapshots.contains_key(&Timestamp::from(1400)));
+        assert!(data.snapshots.contains_key(&Timestamp::from(1300)));
+        assert!(!data.snapshots.contains_key(&Timestamp::from(1100)));
+        Ok(())
+    }
+
+    /// Without an HNSW config the locked fallback returns an error and
+    /// inserts nothing. `new_at` refuses such a config, so the test clears it.
+    #[test]
+    fn locked_fallback_without_hnsw_config_is_an_error() -> Result<()> {
+        let config = TemporalVectorConfig {
+            snapshot_strategy: SnapshotStrategy::TransactionInterval(1),
+            retention_policy: RetentionPolicy::KeepAll,
+            max_snapshots: 10,
+            full_snapshot_interval: 10,
+            hnsw_config: Some(HnswConfig::new(4, DistanceMetric::Cosine)),
+        };
+        let mut index = TemporalVectorIndex::new_at(config, 1000.into())?;
+        index.config.hnsw_config = None;
+        let before = index.snapshot_count();
+
+        let err = index
+            .create_snapshot_internal_with_retries(1100.into(), MAX_SNAPSHOT_RETRIES)
+            .expect_err("missing HNSW config must fail");
+
+        assert!(err.to_string().contains("HNSW configuration missing"));
+        assert_eq!(index.snapshot_count(), before);
         Ok(())
     }
 

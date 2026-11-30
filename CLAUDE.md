@@ -103,6 +103,9 @@ other AletheiaDB lock). A thread must not take an adjacency *shard* guard (a
 `compaction_lock` on the same thread: compaction's retire pass needs the same
 shard.
 
+The WAL's LSN hole ledger (`lsn_holes.rs`, Issue #3897) has two leaf mutexes,
+`persist` before `state`. Code that holds them takes no other lock.
+
 ## Testing Requirements
 
 **See [TESTING.md](TESTING.md) for detailed testing instructions.**
@@ -377,6 +380,16 @@ opt-out for `AletheiaDB::new()`/`open()`, which take no config, and the switch a
 profiler flips to compare the two read paths in one binary.
 
 **See [docs/adr/0060-background-adjacency-maintenance.md](docs/adr/0060-background-adjacency-maintenance.md).**
+
+**Buffer-reuse reads (Issue #3808).** `get_outgoing_edges` / `get_incoming_edges`
+(and `_with_label`) allocate one `Vec` on each call, on the frozen path and on
+the merged path. In a loop, use the `_into` form with one buffer:
+`get_outgoing_edges_into(node, &mut buf)`. It appends (call `buf.clear()`
+first) and returns the count appended. It does not allocate when `buf` has
+capacity. Unlike `_iter`, it keeps no shard guard. On a replica, it runs in the
+apply gate. The gate can retry a read: `ApplyGate::read_append` truncates the
+buffer before each attempt. See
+[docs/adr/0068-buffer-reuse-adjacency-reads.md](docs/adr/0068-buffer-reuse-adjacency-reads.md).
 
 ### MCP Server (Claude Integration)
 
@@ -1317,7 +1330,12 @@ is disarmed on a primary (a predictable branch, no lock) and re-disarmed once
 only, no atomic RMW) so replica reader fan-out still scales. Bulk scans and
 iterators are deliberately NOT gated (`DashMap` iteration was never a
 point-in-time snapshot even on a primary) — use the bi-temporal reads for a true
-snapshot. RPO
+snapshot.
+A failed WAL append leaves LSNs that no write fills. The WAL records these
+holes in `{wal_dir}/lsn_holes.json` (`src/storage/wal/lsn_holes.rs`). The
+feed skips only recorded holes and declares them in
+`FetchOutcome::Entries::skipped` (TCP protocol v2). The replica checks each
+skip (Issue #3897, ADR-0067). RPO
 under primary loss equals replication lag at failure, surfaced via
 `replication_progress()`/`database_stats`. Manual failover only — no
 automatic election or fencing (split-brain risk if an old primary is not

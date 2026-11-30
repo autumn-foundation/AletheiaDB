@@ -146,9 +146,10 @@ impl ApplyGate {
         self.read_gated(f)
     }
 
-    /// The armed path of [`Self::read`], kept out of line so the disarmed
-    /// fast path stays a load-and-branch at every call site.
-    fn read_gated<R>(&self, f: impl Fn() -> R) -> R {
+    /// The armed path of [`Self::read`] and [`Self::read_append`], kept out
+    /// of line so the disarmed fast path stays a load-and-branch at every call
+    /// site.
+    fn read_gated<R>(&self, mut f: impl FnMut() -> R) -> R {
         for _ in 0..SPIN_LIMIT {
             let before = self.seq.load(Ordering::Acquire);
             if before & 1 == 0 {
@@ -176,6 +177,28 @@ impl ApplyGate {
         // Holding it guarantees no publish is in flight for the whole read.
         let _guard = self.fallback.read();
         f()
+    }
+
+    /// Run a retryable read that appends to `out`. Return the number of
+    /// entries appended.
+    ///
+    /// The gate can run `f` more than one time. Before each attempt, the gate
+    /// truncates `out` to its length at entry. `out` then keeps only the
+    /// appends of the last attempt (Issue #3808). `f` must only append to
+    /// `out`, and must have no other side effects.
+    #[inline]
+    pub(crate) fn read_append<T>(&self, out: &mut Vec<T>, f: impl Fn(&mut Vec<T>)) -> usize {
+        let start = out.len();
+        let mut attempt = || {
+            out.truncate(start);
+            f(out);
+            debug_assert!(out.len() >= start, "read_append: `f` removed entries");
+            out.len().saturating_sub(start)
+        };
+        if !self.armed.load(Ordering::Acquire) {
+            return attempt();
+        }
+        self.read_gated(attempt)
     }
 
     /// Run a single-shot read under the gate.
@@ -310,6 +333,61 @@ mod tests {
         // applier's next batch opens a fresh window normally.
         let _second = gate.begin_publish();
         assert_eq!(gate.read(|| 2), 2);
+    }
+
+    #[test]
+    fn disarmed_read_append_appends_once() {
+        let gate = ApplyGate::new();
+        let mut out = vec![0_u32];
+        assert_eq!(gate.read_append(&mut out, |o| o.extend([1, 2])), 2);
+        assert_eq!(out, vec![0, 1, 2]);
+    }
+
+    /// A gated read re-runs its closure when a publish races it. The appends
+    /// of the failed attempt must not stay in the buffer (Issue #3808).
+    #[test]
+    fn read_append_keeps_one_attempt_when_a_publish_forces_a_retry() {
+        let gate = ApplyGate::new();
+        gate.arm();
+        let attempts = AtomicUsize::new(0);
+        let mut out = vec![0_u32];
+
+        let added = gate.read_append(&mut out, |o| {
+            if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                // A full publish completes during the first attempt.
+                gate.seq.fetch_add(2, Ordering::AcqRel);
+                o.extend([7, 7, 7]);
+            } else {
+                o.push(1);
+            }
+        });
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 2, "no retry occurred");
+        assert_eq!(added, 1, "the count must be from the kept attempt");
+        assert_eq!(out, vec![0, 1], "a failed attempt left entries");
+    }
+
+    /// After `SPIN_LIMIT` failed attempts the read takes the blocking
+    /// fallback. That attempt must also start from a truncated buffer.
+    #[test]
+    fn read_append_truncates_before_the_blocking_fallback() {
+        let gate = ApplyGate::new();
+        gate.arm();
+        let attempts = AtomicUsize::new(0);
+        let mut out = vec![0_u32];
+
+        let added = gate.read_append(&mut out, |o| {
+            let n = attempts.fetch_add(1, Ordering::SeqCst);
+            if n < SPIN_LIMIT as usize {
+                // A publish completes during each spin attempt.
+                gate.seq.fetch_add(2, Ordering::AcqRel);
+            }
+            o.extend([1, 2]);
+        });
+
+        assert_eq!(attempts.load(Ordering::SeqCst), SPIN_LIMIT as usize + 1);
+        assert_eq!(added, 2);
+        assert_eq!(out, vec![0, 1, 2]);
     }
 
     /// The core property: a reader never observes a publish's intermediate

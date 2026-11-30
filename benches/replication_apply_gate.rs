@@ -45,6 +45,7 @@ impl ReplicationSource for IdleSource {
     fn fetch_entries(&mut self, _from_lsn: u64, _max_entries: usize) -> Result<FetchOutcome> {
         Ok(FetchOutcome::Entries {
             entries: Vec::new(),
+            skipped: Vec::new(),
             primary_flushed_lsn: 0,
             primary_wallclock_micros: 0,
         })
