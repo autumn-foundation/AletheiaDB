@@ -2836,18 +2836,18 @@ impl CurrentStorage {
 
     /// Get nodes by label.
     ///
-    /// Returns an iterator over all nodes with the given label.
-    /// This is more efficient than scanning all nodes and filtering.
+    /// Returns a clone of every node with the given label.
+    ///
+    /// # Performance
+    ///
+    /// - **Time**: O(M), M = matches (label index). One clone per match.
+    /// - Non-matching nodes are never touched.
     pub fn get_nodes_by_label(&self, label: &str) -> Vec<Node> {
         let label_id = match crate::core::interning::GLOBAL_INTERNER.get_id(label) {
             Some(id) => id,
             None => return Vec::new(), // Label doesn't exist
         };
-        self.indexes
-            .iter_nodes()
-            .filter(|n| n.label == label_id)
-            .map(|n| n.clone())
-            .collect()
+        self.indexes.nodes_by_label(label_id)
     }
 
     /// Find nodes by label and property value.
@@ -2861,8 +2861,10 @@ impl CurrentStorage {
     ///
     /// # Performance
     ///
-    /// - **Time**: O(N) where N = nodes with the given label
-    /// - **Space**: O(M) where M = number of matching nodes
+    /// - **Indexed**: O(M) probe, M = matches.
+    /// - **Fallback** (no property index, or Float value): O(L), L = nodes with
+    ///   the label (label index).
+    /// - **Space**: O(M)
     pub fn find_nodes_by_property(
         &self,
         label: &str,
@@ -2890,15 +2892,7 @@ impl CurrentStorage {
                 .find_nodes_by_property_indexed(label_id, key_id, &vk);
         }
         self.indexes
-            .iter_nodes()
-            .filter(|n| n.label == label_id)
-            .filter(|n| {
-                n.properties
-                    .get_by_interned_key(&key_id)
-                    .is_some_and(|v| v == property_value)
-            })
-            .map(|n| n.id)
-            .collect()
+            .node_ids_by_label_property_scan(label_id, key_id, property_value)
     }
 
     // ========================================================================
