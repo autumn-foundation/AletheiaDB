@@ -1,5 +1,5 @@
 /**
- * `@aletheiadb/client` — the official TypeScript SDK for AletheiaDB.
+ * `@aletheiadatabase/client` — the official TypeScript SDK for AletheiaDB.
  *
  * Typed bi-temporal graph + vector queries over the HTTP API: node/edge CRUD
  * (with optional `validTime`), traversal (with `asOf` coordinates),
@@ -7,7 +7,7 @@
  *
  * @example
  * ```ts
- * import { AletheiaClient } from '@aletheiadb/client';
+ * import { AletheiaClient } from '@aletheiadatabase/client';
  *
  * const db = new AletheiaClient({ baseUrl: 'http://localhost:8080', apiKey: KEY });
  * const alice = await db.createNode({ label: 'Person', properties: { name: 'Alice' } });
