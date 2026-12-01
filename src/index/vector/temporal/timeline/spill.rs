@@ -8,7 +8,7 @@
 //!   Location `u64::MAX` means "no vector".
 //! - Checkpoint block: `u64` count, then count × (`u64` node, `u64` location).
 //!
-//! Each vector is written one time. A checkpoint holds locations, not
+//! The file holds each vector one time. A checkpoint holds locations, not
 //! vectors. Memory holds one small directory entry for each snapshot and the
 //! location maps `tail` and `base`, each with one entry for each live node.
 //!
@@ -57,7 +57,7 @@ struct DiskRecord {
 }
 
 /// The vector locations of one snapshot. [`DiskState::load`] reads the
-/// vectors. It needs no lock on the store.
+/// vectors and needs no lock on the store.
 pub(crate) struct DiskState {
     file: SharedFile,
     dims: usize,
@@ -179,9 +179,9 @@ impl SpillStore {
     /// Append the newest snapshot.
     ///
     /// `changes` is relative to the tail state. `full` is the state at this
-    /// snapshot; it is written only when no tail state is known. Else the cost
-    /// is O(changes), plus O(nodes) at a checkpoint. A write error changes
-    /// nothing.
+    /// snapshot. The store writes `full` only when it knows no tail state.
+    /// Else the cost is O(changes), plus O(nodes) at a checkpoint. A write
+    /// error changes nothing.
     pub(crate) fn append(
         &mut self,
         meta: SnapshotMeta,

@@ -692,8 +692,9 @@ impl TemporalVectorIndex {
     /// Call `f` for each snapshot in `range`, oldest first, with the full
     /// state and the changes since the snapshot before.
     ///
-    /// The first call gets the changes of its own snapshot. The timeline lock
-    /// is held only while a state or a change record is read.
+    /// The first call gets the changes of its own snapshot. This function
+    /// holds the timeline lock only while it reads a change record or the
+    /// location of a state.
     fn for_each_in_range(
         &self,
         range: TimeRange,

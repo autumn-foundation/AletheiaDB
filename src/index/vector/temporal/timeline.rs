@@ -50,8 +50,8 @@ pub(crate) fn apply_changes(state: &mut VectorMap, changes: &ChangeSet) {
     }
 }
 
-/// The full state at one snapshot. A disk state is read by
-/// [`load`](Self::load), which needs no timeline lock.
+/// The full state at one snapshot. [`load`](Self::load) reads a disk state
+/// and needs no timeline lock.
 pub(crate) enum StateSource {
     Memory(VectorMap),
     Disk(DiskState),
@@ -240,8 +240,8 @@ impl SnapshotTimeline {
         }
     }
 
-    /// Compact the spill file if it holds too much garbage. A failure is
-    /// counted, and the file stays as it is.
+    /// Compact the spill file if it holds too much garbage. A failure
+    /// increments `spill_errors` and keeps the file as it is.
     pub(crate) fn compact(&mut self) {
         if let Some(disk) = self.disk.as_mut()
             && let Err(e) = disk.compact_if_needed()
@@ -295,8 +295,8 @@ impl SnapshotTimeline {
         Ok(())
     }
 
-    /// The full state at `pos`. A disk state is read later, by
-    /// [`StateSource::load`].
+    /// The full state at `pos`. Call [`StateSource::load`] after you release
+    /// the timeline lock.
     pub(crate) fn state_at(&self, pos: usize) -> Result<StateSource> {
         let disk = self.disk_len();
         if pos < disk {
