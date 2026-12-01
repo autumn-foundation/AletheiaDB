@@ -7,17 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+## [0.3.0] - 2026-12-01
 
-- The daemon lists a short MCP tool catalog by default: core tools plus
-  `search_tools` and `call_tool`. The `/mcp` gate checks RBAC against the inner
-  tool of `call_tool`. Set `ALETHEIADB_MCP_CATALOG=full` for the full list
-  (#3916).
+This release ships the 71 trunk commits since 0.2.0. It has breaking public-API
+and wire changes (see Breaking changes below), so under 0.x SemVer it is a
+minor bump. MSRV: Rust 1.92 for the root crate (unchanged), edition 2024. The
+`http-server` feature and the `aletheia-server` daemon crate need Rust 1.97
+(autumn-web 0.11). License: MIT OR Apache-2.0.
 
-### Fixed
+**Upgrading from 0.2.x?** Read the [0.2 → 0.3 migration guide](docs/guides/migration-0.2-to-0.3.md).
+In short:
 
-- MCP `await_changes` over `/mcp` caps its wait to the request deadline minus
-  250 ms. It returns `timed_out: true` and not a 503 (#3916).
+- A 0.2.0 data directory opens in place. No WAL drain is needed.
+- **Upgrade replicas before the primary.** The replication protocol is now
+  version 2.
+- **Do not downgrade** after 0.3.0 has written to a data directory. An older
+  binary cannot read the new `AbortTx` WAL record, and a 0.2.0 binary cannot
+  read a 0.3.0 `.albk` backup.
+
+Highlights:
+
+- **Append-only valid-time supersession** (ADR-0061). An update with
+  `valid_from = t` no longer hides the earlier version's valid-time prefix.
+  As-of reads between two versions now return the earlier version.
+- **Background adjacency maintenance** (ADR-0060). Adjacency reads now reach
+  the frozen-CSR fast path.
+- **Lock-free snapshot reads.** Readers no longer take the commit-clock mutex.
+- **WAL hardening.** Abort records for post-append failures, bounded foreground
+  waits, no false durability acknowledgements on
+  a failed flush, and replicas that skip recorded LSN holes.
+- **HTTP servers on autumn-web 0.11.** Framework errors use the #3234
+  envelope, and both servers have native per-principal rate limiting.
+- **Progressive MCP catalog.** The daemon's `/mcp` lists 13 core tools plus
+  `search_tools` and `call_tool` by default.
+- **Vector indexes survive backup and reopen.** `.albk` records the vector and
+  temporal vector index configs, and the temporal vector index rebuilds from
+  history.
+- **`cargo audit` is clean** with no ignores.
 
 ### ⚠️ Breaking changes
 
@@ -73,14 +99,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WAL config structs gained fields (Issue #3798), so exhaustive struct-literal
   construction that names every field no longer compiles — add
   `..Default::default()`, or use the builders. Affected:
-  `crate::config::WalConfig` (`max_append_block_ms`, `acquire_timeout_ms`),
-  `ConcurrentWalSystemConfig` (both), `ConcurrentWalConfig`
-  (`max_append_block_ms`), and `GroupCommitConfig` (`acquire_timeout_ms`).
+  `ConcurrentWalSystemConfig` (`max_append_block_ms`, `acquire_timeout_ms`),
+  `ConcurrentWalConfig` (`max_append_block_ms`), and `GroupCommitConfig`
+  (`acquire_timeout_ms`). `crate::config::WalConfig` gained the same two
+  fields, but it is `#[non_exhaustive]`, so it was never built that way.
   Every new field defaults to the pre-#3798 behavior for a healthy system, so
   this is a compile-time break only — see Added/Changed below for what the
   fields do.
 
+- **BEHAVIORAL:** valid-time updates are append-only supersessions (PR
+  #3852, ADR-0061). Results change for these reads:
+  - An as-of read at a valid time between two versions returns the earlier
+    version. It returned `NodeNotFound` / `EdgeNotFound` before.
+  - Cypher `BETWEEN` returns each distinct state an entity is currently
+    believed to have across the range. An update A → B inside the range now
+    gives `["A", "B"]`; it gave `["B"]` before.
+  - Raw storage counts (`stats()`, `historical_stats()`,
+    `get_node_versions()`) include the new structural versions. An ordinary
+    update stores 2 versions and a backfill stores 3. Anchors land about every
+    5 writes, not every 10.
+  - `get_*_history`, `get_*_at_version` and `list_changes` skip structural
+    versions, so they still list only writes.
+  - `VersionId` bit 62 is reserved (`STRUCTURAL_VERSION_TAG`). Code that builds
+    `VersionId`s with that bit set gets a structural id.
+- `TransactionSnapshot::active_transactions` is now
+  `Option<Arc<HashSet<TxId>>>` (was `Arc<HashSet<TxId>>`). `None` means no
+  write transaction was in flight when the snapshot was taken.
+- `ConcurrentWal::shutdown_graceful` now returns `ShutdownOutcome`
+  (`Completed` or `TimedOut`); it returned `()` (Issue #3801).
+- `FlushCoordinatorConfig` gained `writer_acquire_timeout_ms` (Issue #3804).
+  Struct-literal construction must set it or use `..Default::default()`.
+- Dependency major versions that reach the public surface:
+  - `mcp-server`: rmcp 1.7 → 3.12. Code that uses rmcp types together with
+    `AletheiaMcpServer` must use rmcp 3.
+  - `otel`: opentelemetry / opentelemetry_sdk / opentelemetry-otlp 0.30 → 0.33
+    and tracing-opentelemetry 0.34. Match these versions when you pass your
+    own tracer or context.
+  - `sql`: sqlparser 0.40 → 0.63. A PostgreSQL `ORDER BY ... USING <op>` is
+    refused with a structured `UnsupportedFeature` error.
+  - `rand` 0.8 → 0.9 (`aletheia-server`), pyo3 0.24 → 0.29 (Python SDK).
+
+### On-disk and wire format
+
+- WAL: new op tag 14 (`AbortTx`, Issue #3799). No WAL version bump. A 0.2.0
+  binary reads a final `AbortTx` record as a torn tail and replays the aborted
+  band, so do not downgrade after a WAL holds one.
+- Backup `.albk` format **v8** (Issue #3890): adds the vector and temporal
+  vector index configs. 0.3.0 reads v1–v8; a v1–v7 archive restores with no
+  vector index, as before. A v8 archive is not readable by 0.2.0.
+- New sidecars: `{wal_dir}/lsn_holes.json` (Issue #3897) and
+  `{data_dir}/indexes/temporal_vector_indexes.dat` (Issue #3888). Both are
+  created on demand, and a corrupt file is moved aside, not fatal.
+- Structural versions (ADR-0061) use `VersionId` bit 62. They persist through
+  the WAL, index persistence, the cold tier and backups with **no format
+  change**.
+- Replication TCP `PROTOCOL_VERSION` is now **2** (Issue #3897). A version-1
+  replica still works against a version-2 primary, but stops at an LSN hole.
+
 ### Added
+
+- The daemon lists a short MCP tool catalog by default: core tools plus
+  `search_tools` and `call_tool`. The `/mcp` gate checks RBAC against the inner
+  tool of `call_tool`. Set `ALETHEIADB_MCP_CATALOG=full` for the full list
+  (#3916).
 
 - Native per-principal rate limiting on both HTTP servers (Issue #3915).
   - **Turning it on**: `ALETHEIADB_RATE_LIMIT_RPS` (and
@@ -190,7 +271,209 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the flag and the re-entrancy tests coexist — each test pins the behavior it
   asserts on its own instance instead of inheriting the job's environment.
 
+- `get_node_valid_time_slices` / `get_edge_valid_time_slices` on `AletheiaDB`
+  return the current valid-time partition of an entity, and
+  `VersionId::is_structural` marks the carry-forward versions (ADR-0061).
+- `ConcurrentWal::shutdown_graceful` reports `ShutdownOutcome`, and
+  `CompletionHandle::wait_timeout` bounds a synchronous per-entry flush wait
+  (default 120 s, deadlock detection, not an SLA) (Issues #3801, #3802).
+- `writer_acquire_timeouts()` on `ConcurrentWalSystem` and `FlushCoordinator`:
+  a counter of bounded segment-writer-lock acquisitions that timed out (Issue
+  #3804).
+
+### Changed
+
+- Build size: autumn-web 0.11 made each `http-server` test binary about 300 MB
+  larger with full debug info (about 80 MB on 0.4), which ran the mutation
+  shards out of runner disk. `[profile.dev.package.autumn-web]` now uses
+  line-table debug info, and the mutation workflow and the Code Coverage job
+  build with `CARGO_PROFILE_{TEST,DEV}_DEBUG=line-tables-only` and no
+  incremental cache (llvm-cov reads its own coverage maps, not DWARF).
+  A representative test binary went from 698 MB to 280 MB (467 MB on trunk).
+
+- The legacy HTTP server's `HardenedConfigLoader` now sets host, port, CORS,
+  CSRF, and the body cap directly on autumn's config. `run_server` no longer
+  sets `AUTUMN_*` environment variables, and the `unsafe { set_var }` block is
+  gone. Precedence is the same as before: these values still win over operator
+  TOML and `AUTUMN_*` variables.
+
+- An indexed `find_nodes_by_property` lookup allocates only its result `Vec`
+  (Issue #3821). Each property-index value bucket is now a `HashSet` under the
+  outer `DashMap` shard lock, not a `DashSet`. A `DashSet` walk allocated once
+  for each shard. A remove no longer uses `entry()`, which can rehash a full
+  shard.
+- Multi-variable Cypher `MATCH` is faster (Issue #3831). The matcher checks
+  each top-level `WHERE ... AND ...` conjunct when it binds the last variable
+  of that conjunct, and stops a failed branch immediately. It does not clone
+  the full node set for each query. Result rows and their order do not change.
+  A selective `WHERE` now keeps the intermediate bindings below the
+  `max_schema_as_of_entities` cap, so some queries that failed with the cap
+  error now succeed. On the `bolt_cypher_workload` example, instructions
+  decrease by 89% and allocations by 94%.
+- **BEHAVIORAL:** multi-variable Cypher `MATCH` now checks each `$param` in
+  its patterns and `WHERE` clause before the match (Issue #3831). An unbound
+  parameter always causes an `invalid_params` error. Before, the error came
+  only if a candidate reached the check, so some queries returned no rows. The
+  single-entity pipeline already used this rule.
+- **BEHAVIORAL:** WAL appends can now fail instead of blocking indefinitely
+  (Issue #3798). When a stripe ring buffer stays full for
+  `max_append_block_ms` (default 30s), the append returns a structured
+  `StorageError::WalBackpressureTimeout` naming the stripe, the wait, the bound,
+  and the likely cause (for example "the background flusher may be dead or wedged") rather
+  than parking the writer forever. Buffer **closed** still takes precedence over
+  the deadline and keeps its historical `"WAL buffer closed"` `WalError`
+  wording. Set `max_append_block_ms: 0` to restore the unbounded legacy
+  behavior.
+- **BEHAVIORAL:** the WAL backpressure timeout is now retriable when it is
+  transient (Issue #3800). MCP and HTTP map it to `UNAVAILABLE` (503, with
+  `Retry-After`), `retriable: true`, with `details {stripe, waited_ms,
+  bound_ms, batch_len, entries_placed, ring_capacity, drainer,
+  flusher_healthy}`. With an unhealthy flusher it is `INTERNAL`, not
+  retriable. Before, every timeout was `INTERNAL` / `retriable: false`.
+  Group-commit acquisition timeouts stay `WalError` / `INTERNAL`. See
+  `docs/WAL.md` for retry guidance.
+- **BEHAVIORAL:** a WAL batch that can never fit fails at once (Issue #3800).
+  When nothing drains the ring during the append (`Synchronous` mode, or the
+  group-commit commit path), a batch larger than one stripe ring returns
+  `StorageError::CapacityExceeded` (`FAILED_PRECONDITION`) before it takes an
+  LSN. Before, it waited the full bound under the commit clock, then failed.
+- **BEHAVIORAL:** the **synchronous and handle-based** append paths
+  (`append_with_handle`, `append_batch_with_handles`) are bounded by the same
+  `max_append_block_ms` (Issue #3798) — they were the remaining unbounded
+  entries into the ring buffer, and in `Synchronous` mode nothing drains in the
+  background, so a full ring could self-deadlock the writer. The error text is
+  mode-appropriate there ("no consumer is draining the buffer …") rather than
+  blaming a flusher that does not exist. The attribution follows the
+  **durability mode**, not the append family: the write-transaction path uses
+  the *async* batch append in every mode, so a stalled async append in
+  `Synchronous` mode also names the calling thread instead of sending the
+  operator to `is_healthy()`, which that mode reports as `true` by
+  construction.
+- **BEHAVIORAL:** the append bound measures **time without progress**, not
+  total call time (Issue #3798). One deadline is shared by every entry of a
+  batch, so consecutive blocked entries are one stall window rather than one
+  each, and each entry actually placed restarts the window; the deadline is
+  lazy, so no clock is read on the never-blocking fast path. There is
+  deliberately **no cap on total batch time**: a large batch that keeps getting
+  room completes however long it takes (an earlier per-call cap failed slow
+  bulk imports mid-flight and blamed a flusher that was draining the whole
+  time). An absurd configured value whose deadline instant is unrepresentable
+  degrades to "unbounded" instead of panicking the writer; the same applies to
+  `acquire_timeout_ms`.
+- **BEHAVIORAL:** a slow-but-progressing `append_batch` now narrates itself
+  (Issue #3798). Because the bound is never charged against the call as a
+  whole, a degraded-but-alive drainer — one freeing a slot just inside every
+  window — can keep an N-entry batch running for up to N times the bound, and
+  the commit clock is held for all of it, serializing every other writer while
+  `is_healthy()` answers `true`. Such a batch is still **not** failed; instead
+  it emits one diagnostic each time its cumulative elapsed time crosses another
+  multiple of the stall bound, naming entries placed / total, elapsed, the
+  bound, and where to look next (`is_healthy()`, flush-thread stats, disk
+  throughput). No new configuration — the reporting interval is the stall
+  bound — and entries that never blocked read no clock, so the healthy path is
+  unchanged.
+- WAL flush-coordinator diagnostics no longer use the `std` stderr print
+  macros (Issue #3798). The segment-header mismatch, post-sync truncate/seek
+  failure, and legacy drain-loop paths all run on a background flush thread,
+  where those macros PANIC if stderr has been closed (EPIPE) — killing the only
+  drainer precisely while it handles a flush failure, which is the very stall
+  the message exists to report. They now route through the shared
+  non-panicking `log_wal_diagnostic` helper, and a self-scanning guard test
+  keeps them that way.
+
+- **BEHAVIORAL:** `ConcurrentWalSystem::is_healthy()` now reports `false` on a
+  stale flush heartbeat, not only on outstanding consecutive flush errors
+  (Issue #3798) — a flusher that died or wedged raises no error at all, so
+  error counters alone could never see it. Staleness threshold is
+  `max(10 × flush_interval, 5s)` — the 5s floor keeps a very small
+  `flush_interval_ms` from turning an ordinary scheduling hiccup on a loaded CI
+  box into a "dead flusher" verdict. The heartbeat is seeded at construction so
+  startup is a grace period, and a durability mode with no background flusher
+  (e.g. `Synchronous`) is never stale. This value also feeds
+  `database_stats.wal.healthy`.
+- **BEHAVIORAL:** flusher heartbeat timestamps are now **monotonic** —
+  microseconds since a process-start `Instant` baseline rather than the
+  wallclock (Issue #3798) — so a system clock step or a suspend/resume can
+  neither invent staleness nor hide it.
+- **BEHAVIORAL:** group-commit state-mutex acquisition is now bounded by
+  `acquire_timeout_ms` with non-blocking re-entrancy detection (Issue #3798).
+  Both refusals are `StorageError::WalError` (`INTERNAL`, non-retriable on the
+  MCP surface) carrying a forensic payload — acquiring site, time waited
+  against the bound, holder thread token and holder site, waiter count, and
+  `current_epoch`/`flushed_epoch`/`batch_count` mirrors — sampled without the
+  mutex, so it is a triage lead rather than an authoritative read. The default
+  (120_000) is strictly greater than the `timeout_max_ms` default (60_000) so
+  the `wait_for_flush` deadlock detector always fires first; this is deadlock
+  detection, not a performance SLA. `0` restores unbounded `Mutex::lock`.
+  Lock poisoning is unchanged and still maps to `StorageError::LockPoisoned`.
+
+- **BEHAVIORAL:** foreground waits for the WAL segment writer lock are bounded
+  (Issue #3804, ADR-0064). `flush()`, `append_sync`, `Synchronous`
+  `append_batch` / `commit` and key rotation used an untimed `lock()`, so on a
+  hung volume they waited forever at zero CPU. They now use
+  `acquire_timeout_ms` (default 120 s, `0` = unbounded) and fail with a
+  forensic error that names the holder site, thread, I/O phase (`open`,
+  `write`, `fsync`, `rotate`) and the time in that phase. The ring buffer is
+  drained only after the lock is held, so a timeout drains nothing. The
+  background flusher stays unbounded; its heartbeat reports a stall.
+- The group-commit lock probe sleeps at most 2 ms between polls (was 25 ms),
+  so a waiter overshoots `acquire_timeout_ms` by at most 2 ms (Issue #3803).
+  `register_transaction_contended/64`: 23.6 ns → 19.9 ns.
+- A group-commit commit waits for ring room **without** `commit_membership`
+  (Issue #3898, ADR-0065). It takes the lock, checks that the whole frame
+  fits, and otherwise releases the lock, wakes the flusher and waits. It
+  places the whole frame and registers under the lock, so a frame is never
+  split across epochs. Before, a full ring made the commit wait the full 30 s
+  bound while it held the commit clock, and then fail.
+- `with_unified_config` and WAL replay are split into one helper per phase
+  (Issue #3885). Startup order and replay semantics do not change. See
+  "Startup Phases" in `docs/architecture/storage-layer.md`.
+- Every production `unsafe` site has a `// SAFETY:` comment, and
+  `tests/unsafe_safety_comments.rs` fails the build when one is missing
+  (Issue #3884).
+- Id-keyed `DashMap`s use a Fibonacci hasher (`IdHasher`), not the identity
+  hash, so sequential ids spread across all shards (PR #3811). Read-heavy
+  scaling at 4 threads went from 0.27× to 0.95×.
+- The Python SDK (`aletheiadatabase`) version now follows the crate: 0.1.3 →
+  0.3.0. Errors have `code` and `retriable` (see Fixed).
+- Dependency updates (PRs #3854, #3894): rmcp, sqlparser 0.63,
+  opentelemetry 0.33, tracing-opentelemetry 0.34, tracy-client 0.19, rand 0.9
+  (`aletheia-server`), pyo3 0.29 (Python SDK), dashmap 6.2, crc32fast 1.5.6,
+  and CI actions (setup-node 7, docker/login 4, and others). See Breaking
+  changes for the ones on the public surface.
+
+### Performance
+
+- **Lock-free snapshot reads** (PR #3811). A new `CommitClock` replaces the
+  `Mutex<Timestamp>` commit clock with a 128-bit atomic frontier (timestamp +
+  in-flight and reservation bits). Readers allocate a snapshot timestamp with
+  no lock; writers still serialize on the clock guard. A read transaction now
+  holds one `Arc<ReadHandles>` instead of three `Arc`s, and a snapshot with no
+  in-flight writers clones no `Arc`.
+- **Label scans are O(matches)** (Issue #3924). `get_nodes_by_label`,
+  `scan_nodes_by_label` and the non-indexed `find_nodes_by_property` fallback
+  read a label-to-id index, not every node. 100K nodes, 100 labels:
+  `get_nodes_by_label` 1.99 ms → 49 µs.
+- Multi-hop traversal keeps one parent-linked path arena, not a copied path
+  `Vec` per enqueued edge (Issue #3794).
+- Property-index registry and value buckets allocate nothing on a read
+  (Issues #3821, #3830).
+- Many smaller hot-path cuts measured with callgrind/dhat: identity-hashed id
+  maps (#3795, #3845, #3846, #3847, #3857), adjacency reads that skip empty
+  tombstone and delta work (#3796, #3809, #3844), one version fetch per
+  anchor+delta reconstruction (#3843), in-place property deltas (#3848),
+  presized history and index result `Vec`s (#3819, #3858), vector-index write
+  hooks that skip an empty registry (#3793, #3867), a cheaper changefeed
+  resume check (#3864), and no per-op JSON clone in `apply_batch` (#3836) or
+  per-probe response clone in token budgeting (#3842).
+- New workload benchmarks: point-in-time reads, MCP dispatch, Cypher, HNSW
+  search, crash recovery, backup/restore and uniqueness constraints (#3829,
+  #3832, #3834, #3835, #3840, #3849, #3851).
+
 ### Fixed
+
+- MCP `await_changes` over `/mcp` caps its wait to the request deadline minus
+  250 ms. It returns `timed_out: true` and not a 503 (#3916).
 
 - Temporal vector snapshot creation no longer fails under contention. It
   built optimistically and returned "Exceeded maximum snapshot creation
@@ -359,109 +642,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry whose edge was missing from the persisted edge list was materialized as
   a phantom edge to node 0 instead of being dropped.
 
-### Changed
-
-- Build size: autumn-web 0.11 made each `http-server` test binary about 300 MB
-  larger with full debug info (about 80 MB on 0.4), which ran the mutation
-  shards out of runner disk. `[profile.dev.package.autumn-web]` now uses
-  line-table debug info, and the mutation workflow and the Code Coverage job
-  build with `CARGO_PROFILE_{TEST,DEV}_DEBUG=line-tables-only` and no
-  incremental cache (llvm-cov reads its own coverage maps, not DWARF).
-  A representative test binary went from 698 MB to 280 MB (467 MB on trunk).
-
-- The legacy HTTP server's `HardenedConfigLoader` now sets host, port, CORS,
-  CSRF, and the body cap directly on autumn's config. `run_server` no longer
-  sets `AUTUMN_*` environment variables, and the `unsafe { set_var }` block is
-  gone. Precedence is the same as before: these values still win over operator
-  TOML and `AUTUMN_*` variables.
-
-- An indexed `find_nodes_by_property` lookup allocates only its result `Vec`
-  (Issue #3821). Each property-index value bucket is now a `HashSet` under the
-  outer `DashMap` shard lock, not a `DashSet`. A `DashSet` walk allocated once
-  for each shard. A remove no longer uses `entry()`, which can rehash a full
-  shard.
-- Multi-variable Cypher `MATCH` is faster (Issue #3831). The matcher checks
-  each top-level `WHERE ... AND ...` conjunct when it binds the last variable
-  of that conjunct, and stops a failed branch immediately. It does not clone
-  the full node set for each query. Result rows and their order do not change.
-  A selective `WHERE` now keeps the intermediate bindings below the
-  `max_schema_as_of_entities` cap, so some queries that failed with the cap
-  error now succeed. On the `bolt_cypher_workload` example, instructions
-  decrease by 89% and allocations by 94%.
-- **BEHAVIORAL:** multi-variable Cypher `MATCH` now checks each `$param` in
-  its patterns and `WHERE` clause before the match (Issue #3831). An unbound
-  parameter always causes an `invalid_params` error. Before, the error came
-  only if a candidate reached the check, so some queries returned no rows. The
-  single-entity pipeline already used this rule.
-- **BEHAVIORAL:** WAL appends can now fail instead of blocking indefinitely
-  (Issue #3798). When a stripe ring buffer stays full for
-  `max_append_block_ms` (default 30s), the append returns a structured
-  `StorageError::WalBackpressureTimeout` naming the stripe, the wait, the bound,
-  and the likely cause (for example "the background flusher may be dead or wedged") rather
-  than parking the writer forever. Buffer **closed** still takes precedence over
-  the deadline and keeps its historical `"WAL buffer closed"` `WalError`
-  wording. Set `max_append_block_ms: 0` to restore the unbounded legacy
-  behavior.
-- **BEHAVIORAL:** the WAL backpressure timeout is now retriable when it is
-  transient (Issue #3800). MCP and HTTP map it to `UNAVAILABLE` (503, with
-  `Retry-After`), `retriable: true`, with `details {stripe, waited_ms,
-  bound_ms, batch_len, entries_placed, ring_capacity, drainer,
-  flusher_healthy}`. With an unhealthy flusher it is `INTERNAL`, not
-  retriable. Before, every timeout was `INTERNAL` / `retriable: false`.
-  Group-commit acquisition timeouts stay `WalError` / `INTERNAL`. See
-  `docs/WAL.md` for retry guidance.
-- **BEHAVIORAL:** a WAL batch that can never fit fails at once (Issue #3800).
-  When nothing drains the ring during the append (`Synchronous` mode, or the
-  group-commit commit path), a batch larger than one stripe ring returns
-  `StorageError::CapacityExceeded` (`FAILED_PRECONDITION`) before it takes an
-  LSN. Before, it waited the full bound under the commit clock, then failed.
-- **BEHAVIORAL:** the **synchronous and handle-based** append paths
-  (`append_with_handle`, `append_batch_with_handles`) are bounded by the same
-  `max_append_block_ms` (Issue #3798) — they were the remaining unbounded
-  entries into the ring buffer, and in `Synchronous` mode nothing drains in the
-  background, so a full ring could self-deadlock the writer. The error text is
-  mode-appropriate there ("no consumer is draining the buffer …") rather than
-  blaming a flusher that does not exist. The attribution follows the
-  **durability mode**, not the append family: the write-transaction path uses
-  the *async* batch append in every mode, so a stalled async append in
-  `Synchronous` mode also names the calling thread instead of sending the
-  operator to `is_healthy()`, which that mode reports as `true` by
-  construction.
-- **BEHAVIORAL:** the append bound measures **time without progress**, not
-  total call time (Issue #3798). One deadline is shared by every entry of a
-  batch, so consecutive blocked entries are one stall window rather than one
-  each, and each entry actually placed restarts the window; the deadline is
-  lazy, so no clock is read on the never-blocking fast path. There is
-  deliberately **no cap on total batch time**: a large batch that keeps getting
-  room completes however long it takes (an earlier per-call cap failed slow
-  bulk imports mid-flight and blamed a flusher that was draining the whole
-  time). An absurd configured value whose deadline instant is unrepresentable
-  degrades to "unbounded" instead of panicking the writer; the same applies to
-  `acquire_timeout_ms`.
-- **BEHAVIORAL:** a slow-but-progressing `append_batch` now narrates itself
-  (Issue #3798). Because the bound is never charged against the call as a
-  whole, a degraded-but-alive drainer — one freeing a slot just inside every
-  window — can keep an N-entry batch running for up to N times the bound, and
-  the commit clock is held for all of it, serializing every other writer while
-  `is_healthy()` answers `true`. Such a batch is still **not** failed; instead
-  it emits one diagnostic each time its cumulative elapsed time crosses another
-  multiple of the stall bound, naming entries placed / total, elapsed, the
-  bound, and where to look next (`is_healthy()`, flush-thread stats, disk
-  throughput). No new configuration — the reporting interval is the stall
-  bound — and entries that never blocked read no clock, so the healthy path is
-  unchanged. Narrowing the commit-clock scope so a blocking append no longer
-  holds it is the systemic cure, tracked as Issue #3804.
-- WAL flush-coordinator diagnostics no longer use the `std` stderr print
-  macros (Issue #3798). The segment-header mismatch, post-sync truncate/seek
-  failure, and legacy drain-loop paths all run on a background flush thread,
-  where those macros PANIC if stderr has been closed (EPIPE) — killing the only
-  drainer precisely while it handles a flush failure, which is the very stall
-  the message exists to report. They now route through the shared
-  non-panicking `log_wal_diagnostic` helper, and a self-scanning guard test
-  keeps them that way.
-
-### Fixed
-
 - **DURABILITY:** a flush outcome is never discarded (Issue #3798). While an
   un-finished epoch was outstanding, the flusher declined to open a new epoch
   and **dropped that cycle's outcome** — including a FAILED disk flush, which
@@ -488,50 +668,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   module documentation on `src/storage/wal/group_commit.rs` for the full
   call-site audit.
 
-### Known issues
-
-- A GroupCommit flush failure can be misattributed for transactions inside the
-  **append→register** window (Issue #3798 review round 3). A transaction
-  appends its WAL frames before it registers its commit epoch, so a flush cycle
-  running in between drains those frames into an earlier epoch; if that cycle
-  *fails*, its entries are dropped rather than re-queued and the error is
-  recorded against the epoch that drained them, not the one the transaction
-  then registers into — whose own entry-free flush succeeds. Such a transaction
-  can see `wait_for_flush` return `Ok` for frames that never reached disk. Once
-  a transaction is registered, every outcome for its epoch does reach it. This
-  is not detectable after the fact via `FlushCoordinator::get_max_flushed_lsn`,
-  which is telemetry rather than a durability watermark: it is advanced by
-  `fetch_max` *before* the fsync and is not rolled back when that fsync fails
-  and the segment is truncated, and because LSNs are allocated before their
-  entries are placed into a stripe, a drained batch can skip a lower LSN still
-  in flight — monotonic, but neither durability-gated nor contiguous. Closing
-  the window requires claiming the epoch before the frames are appended, or
-  re-queueing what a flush could not write.
-- **BEHAVIORAL:** `ConcurrentWalSystem::is_healthy()` now reports `false` on a
-  stale flush heartbeat, not only on outstanding consecutive flush errors
-  (Issue #3798) — a flusher that died or wedged raises no error at all, so
-  error counters alone could never see it. Staleness threshold is
-  `max(10 × flush_interval, 5s)` — the 5s floor keeps a very small
-  `flush_interval_ms` from turning an ordinary scheduling hiccup on a loaded CI
-  box into a "dead flusher" verdict. The heartbeat is seeded at construction so
-  startup is a grace period, and a durability mode with no background flusher
-  (e.g. `Synchronous`) is never stale. This value also feeds
-  `database_stats.wal.healthy`.
-- **BEHAVIORAL:** flusher heartbeat timestamps are now **monotonic** —
-  microseconds since a process-start `Instant` baseline rather than the
-  wallclock (Issue #3798) — so a system clock step or a suspend/resume can
-  neither invent staleness nor hide it.
-- **BEHAVIORAL:** group-commit state-mutex acquisition is now bounded by
-  `acquire_timeout_ms` with non-blocking re-entrancy detection (Issue #3798).
-  Both refusals are `StorageError::WalError` (`INTERNAL`, non-retriable on the
-  MCP surface) carrying a forensic payload — acquiring site, time waited
-  against the bound, holder thread token and holder site, waiter count, and
-  `current_epoch`/`flushed_epoch`/`batch_count` mirrors — sampled without the
-  mutex, so it is a triage lead rather than an authoritative read. The default
-  (120_000) is strictly greater than the `timeout_max_ms` default (60_000) so
-  the `wait_for_flush` deadlock detector always fires first; this is deadlock
-  detection, not a performance SLA. `0` restores unbounded `Mutex::lock`.
-  Lock poisoning is unchanged and still maps to `StorageError::LockPoisoned`.
 - A transient (non-poison) group-commit coordinator error no longer kills the
   background flush thread (Issue #3798): the cycle is counted, logged, and
   retried on the next interval; only a poisoned coordinator lock still fails
@@ -546,6 +682,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   waiter parked behind it. `GroupCommitCoordinator::mark_flushed` consequently
   has no production caller any more and is retained as test /
   back-compatibility API.
+
+- An as-of read at a valid time between two versions of an entity returned
+  `NodeNotFound` (PR #3852, ADR-0061). An update now writes a structural
+  carry-forward version that re-records the old content over
+  `[old_valid_from, t)`. The original version is not rewritten, so earlier
+  transaction-time snapshots are unchanged (Issue #3504). Backfill,
+  equal-`valid_from` replace, retraction and delete are covered; see
+  Breaking changes for the visible effects.
+- **DURABILITY:** a failed GroupCommit flush could acknowledge a transaction
+  that was not yet registered as durable (Issue #3805). The append→register
+  window listed as a known issue in earlier notes is closed: a commit now
+  places its whole frame and registers in one `commit_membership` critical
+  section (Issue #3898), so a flush cannot drain its frame into an earlier
+  epoch.
+- **DURABILITY:** `flush()` and the key-rotation seal drained the ring outside
+  any epoch, so a failed write reached only their caller and the flusher
+  later acknowledged the drained transactions as durable (Issue #3908). They
+  now open and finish an epoch under `commit_membership`, and a failed write
+  fails every transaction they drained.
+- `finish_flush` never lowers `oldest_error_epoch`, so an out-of-order
+  eviction cannot hide a failed epoch (Issue #3898).
+- `shutdown_graceful` no longer spins forever on a wedged appender (Issue
+  #3801). It stops new batches, waits while in-flight batches make progress,
+  then closes the buffers; a batch that is still draining is not cut, so
+  shutdown stays batch-atomic.
+- Backups now carry the vector and temporal vector index configs (Issue
+  #3890). `restore`, `restore_to_data_dir`, PITR, replica bootstrap and
+  `restore_tenant` enable the indexes again. Before, the restored database had
+  no vector index.
+- **SECURITY:** `enable_vector_index` refuses a property name that is not one
+  path part of 1–255 bytes (`../x`, `a/b`, `/abs`, NUL). A crafted `.albk`
+  or MCP call could make index persistence write outside the data directory
+  (Issue #3890). A restore also caps the slots it reserves per index.
+- An index-persist failure on a replica no longer resets its counters as if it
+  succeeded. It keeps the pending count, retries with back-off and shows in
+  `ReplicaProgressStats.last_error`. A failed persist at shutdown is logged
+  (Issue #3886).
+- `MigrationService::stop` could deadlock when it raced `start` (PR #3582).
+- The `chronos`, `sherlock` and `kaleidoscope` experimental engines no longer
+  panic on internal invariants; `unwrap` / `expect` are denied outside tests
+  in those files (Issue #3925).
+- The Docker smoke test truncated "now" to before the node it created, so no
+  `:trunk` image had been published since 2026-09-22 (PR #3855).
+- **SECURITY:** RUSTSEC-2026-0235 is fixed and the RUSTSEC-2026-0258 ignore is
+  narrowed (Issue #3807).
+- Windows CI flakes in `replication_chaos` and the changefeed slot-pinning
+  churn test (Issue #3814).
+
+### Known issues
+
+- MCP convenience wrappers panic if a request fails to serialize (Issue
+  #3926). No known input triggers it.
+- The derivation-lineage index is still in memory only and does not survive a
+  restart (Issue #3371 v1 scope).
 
 ## [0.2.0] - 2026-07-30
 

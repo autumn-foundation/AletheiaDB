@@ -92,7 +92,7 @@ read this."* For the complete list of user guides grouped by feature, see the
 | Add tracing/metrics | [OpenTelemetry Tracing](guides/otel-tracing-guide.md) · [Observability](OBSERVABILITY.md) |
 | Benchmark | [Benchmarking](BENCHMARKING.md) · [MCP Latency Benchmarks](guides/mcp-latency-benchmarks.md) |
 | Move data in/out of other tools | [Parquet Import/Export](guides/parquet-import-export.md) · [Neo4j Import](guides/neo4j-import.md) · [Migrating from XTDB](guides/migrating-from-xtdb.md) · [Migrating from Datomic](guides/migrating-from-datomic.md) |
-| Upgrade an existing deployment | [0.1 → 0.2 Migration](guides/migration-0.1-to-0.2.md) |
+| Upgrade an existing deployment | [0.2 → 0.3 Migration](guides/migration-0.2-to-0.3.md) (from 0.1.x: [0.1 → 0.2](guides/migration-0.1-to-0.2.md) first) |
 
 ## Experimental — semantic temporal (`semantic-temporal` cohort)
 

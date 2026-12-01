@@ -1,7 +1,7 @@
 # Contradiction Genealogy
 
 > **Experimental feature.** Gated on the `semantic-temporal` cohort flag
-> (`aletheiadb = { version = "0.2", features = ["semantic-temporal"] }`).
+> (`aletheiadb = { version = "0.3", features = ["semantic-temporal"] }`).
 > APIs in this cohort are still evolving.
 
 ## What it is
