@@ -1,6 +1,6 @@
 # Plan: Reorganize the Workspace to the Rust Project-Organization Defaults
 
-**Status:** Proposed
+**Status:** In progress (Phase 0 done)
 **Date:** 2026-12-01
 **Baseline:** `25a03a7` (release v0.3.0 + #3934)
 **Reference:** the `rust-project-organization` skill (defaults measured from
@@ -152,6 +152,33 @@ Measured with `cargo clippy --lib` (default features only, so `mcp`, `http`,
 
 The `--all-features` counts will be higher. Phase 1 measures them.
 
+### Build and test baseline (Phase 0)
+
+Measured on 2026-12-01 at `a9d42a7`, in a 4-core Linux container with
+rustc 1.97.0, default features, `dev`/`test` profiles from the root
+`Cargo.toml`. Cold numbers start from `cargo clean`.
+
+| Measure | Result |
+|---------|-------:|
+| `cargo build --lib`, cold (all dependencies) | 142 s |
+| — of which the `aletheiadb` crate | 31.4 s |
+| — of which the `numkong` build script (C code) | 86.0 s |
+| `cargo test --no-run` after the cold lib build | 510 s |
+| Test executables built | 235 (232 `tests/*.rs`, lib unit tests, `aletheia` bin unit tests, 1 skipped by `required-features`) |
+| Size of the test executables | 40.8 GB (median 229 MB, largest 412 MB) |
+| **Incremental:** `touch src/core/id.rs`, then `cargo build --lib` | 12 s |
+| **Incremental:** `touch src/core/id.rs`, then `cargo test --no-run` | **158 s** |
+| Tests listed by `cargo test -- --list` | 7,216 |
+| — library unit tests | 4,926 |
+| — `aletheia` binary unit tests | 68 |
+| — integration tests (`tests/`) | 1,687 |
+| — doctests | 535 |
+
+The incremental rows show the main cost: a one-line change rebuilds the
+library in 12 s, and then 233 test binaries relink it in about 146 s more.
+Phase 4 (one integration binary) targets that number, and the 40.8 GB of disk
+the binaries take. Each later phase repeats these measurements in its PR.
+
 ## Goals and non-goals
 
 **Goals**
@@ -287,15 +314,15 @@ by area.
 
 ### Phase 0 — Decisions, baseline, and cleanup (1 PR)
 
-- [ ] ADR-0071 "Workspace and module organization": D1–D5.
-- [ ] Record the baseline in this file: `cargo build --timings` (lib, default
+- [x] ADR-0071 "Workspace and module organization": D1–D5.
+- [x] Record the baseline in this file: `cargo build --timings` (lib, default
       features), `cargo test --no-run` wall time, number of test binaries,
       test count from `cargo test -- --list`.
-- [ ] Delete tracked files that are not source: `coverage.lcov` (2 MB) and
+- [x] Delete tracked files that are not source: `coverage.lcov` (2 MB) and
       the 9 `examples/*.rs.tmp` files. Add them to `.gitignore`.
-- [ ] Add a crate map section to `docs/ARCHITECTURE.md` and `CLAUDE.md`
+- [x] Add a crate map section to `docs/ARCHITECTURE.md` and `CLAUDE.md`
       (updated by every later phase).
-- [ ] Add a test that fails when a Markdown file under `docs/` or `CLAUDE.md`
+- [x] Add a test that fails when a Markdown file under `docs/` or `CLAUDE.md`
       names a `src/…` path that does not exist. Later moves then cannot leave
       dead references.
 
