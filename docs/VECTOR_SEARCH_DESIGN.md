@@ -251,7 +251,7 @@ See [ADR-0022](adr/0022-multi-property-vector-index.md) for complete architectur
 - `src/storage/current.rs` - VectorIndexState integration + query methods
 - `src/storage/checkpoint.rs` - Checkpoint-based recovery with vector index config restoration
 - `src/db.rs` - Public API exposure
-- `src/utils/error.rs` - Added PropertyNotFound error
+- `src/core/error.rs` - Added PropertyNotFound error
 - `benches/hnsw_index.rs` - NEW: Comprehensive HNSW benchmarks
 - `tests/vector_storage.rs` - Extended with Phase 2 integration tests
 - `docs/guides/vector-search-integration.md` - NEW: Integration guide
@@ -346,7 +346,7 @@ pub fn enable_temporal_vector_index(&self, property_name: &str, config: Temporal
 **Files Modified**:
 - `src/storage/historical.rs` - PreAnchorHook infrastructure, hook calls in add_*_version()
 - `src/db.rs` - Hook and observer registration in enable_temporal_vector_index()
-- `src/storage/observer.rs` - Module docs explaining hook vs observer patterns
+- `src/core/observer.rs` - Module docs explaining hook vs observer patterns
 - `docs/adr/0018-temporal-vector-historical-integration.md` - NEW ADR
 
 #### Temporal Vector Implementation Details

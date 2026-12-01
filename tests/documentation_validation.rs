@@ -260,3 +260,146 @@ fn test_lock_acquisition_order_documented() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Source-path references in living documentation (ADR-0071, Phase 0)
+// ---------------------------------------------------------------------------
+
+/// Markdown files that describe the code as it is now. Historical records
+/// (`docs/adr/`, `docs/plans/`, `docs/specs/`, `docs/analysis/`,
+/// `docs/design/`, `docs/spikes/`, ...) describe the code as it was when they
+/// were written, so they are not checked.
+fn living_docs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut docs: Vec<std::path::PathBuf> = [
+        "CLAUDE.md",
+        "README.md",
+        "TESTING.md",
+        "AGENTS.md",
+        "WORKTREE_WORKFLOW.md",
+        "SECURITY.md",
+    ]
+    .iter()
+    .map(|name| root.join(name))
+    .filter(|path| path.is_file())
+    .collect();
+    collect_markdown(&root.join("docs"), false, &mut docs);
+    for living_dir in ["guides", "architecture", "testing"] {
+        collect_markdown(&root.join("docs").join(living_dir), true, &mut docs);
+    }
+    docs.sort();
+    docs
+}
+
+fn collect_markdown(dir: &std::path::Path, recursive: bool, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if recursive {
+                collect_markdown(&path, true, out);
+            }
+        } else if path.extension().is_some_and(|ext| ext == "md") {
+            out.push(path);
+        }
+    }
+}
+
+const fn is_path_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-')
+}
+
+/// Every `src/...rs` token in `text` that starts a path (the character before
+/// it cannot be part of a path, so `crates/x/src/lib.rs` yields nothing here;
+/// a crate-relative `src/lib.rs` is resolved against each member crate).
+fn source_path_refs(text: &str) -> Vec<String> {
+    let mut refs = Vec::new();
+    for (start, _) in text.match_indices("src/") {
+        if text[..start].chars().next_back().is_some_and(is_path_char) {
+            continue;
+        }
+        let token: String = text[start..]
+            .chars()
+            .take_while(|&c| is_path_char(c))
+            .collect();
+        let token = token.trim_end_matches(['.', '/', '-']);
+        if std::path::Path::new(token)
+            .extension()
+            .is_some_and(|ext| ext == "rs")
+        {
+            refs.push(token.to_string());
+        }
+    }
+    refs
+}
+
+/// A reference names a module, not a file layout: `src/a/b.rs` also resolves
+/// when `src/a/b/mod.rs` exists, and the other way around. This keeps docs
+/// valid across the `mod.rs` -> `foo.rs` move (ADR-0071, D1).
+fn module_path_exists(base: &std::path::Path, rel: &str) -> bool {
+    if base.join(rel).is_file() {
+        return true;
+    }
+    let alternative = rel.strip_suffix("/mod.rs").map_or_else(
+        || format!("{}/mod.rs", rel.trim_end_matches(".rs")),
+        |module| format!("{module}.rs"),
+    );
+    base.join(alternative).is_file()
+}
+
+/// Roots a documented `src/...` path may be relative to: the repository root,
+/// then each workspace member and side crate.
+fn source_roots(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut roots = vec![root.to_path_buf(), root.join("python"), root.join("fuzz")];
+    if let Ok(entries) = fs::read_dir(root.join("crates")) {
+        let mut members: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        members.sort();
+        roots.extend(members);
+    }
+    roots
+}
+
+#[test]
+fn source_path_refs_skip_paths_inside_other_paths() {
+    let text = "see `src/db/mod.rs`, crates/x/src/lib.rs and (src/core/id.rs).";
+    assert_eq!(
+        source_path_refs(text),
+        vec!["src/db/mod.rs".to_string(), "src/core/id.rs".to_string()]
+    );
+}
+
+#[test]
+fn module_path_resolves_in_both_module_styles() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    // `src/db/mod.rs` exists today: both spellings resolve.
+    assert!(module_path_exists(root, "src/db/mod.rs") || module_path_exists(root, "src/db.rs"));
+    assert!(module_path_exists(root, "src/db.rs"));
+    assert!(!module_path_exists(root, "src/no_such_module.rs"));
+}
+
+/// Living docs must not name a `src/` file that does not exist. A move that
+/// leaves a dead reference fails here and must update the doc in the same PR.
+#[test]
+fn living_docs_reference_existing_source_paths() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let roots = source_roots(root);
+    let mut dead = Vec::new();
+    for doc in living_docs(root) {
+        let text = fs::read_to_string(&doc).expect("living doc is readable");
+        for rel in source_path_refs(&text) {
+            if !roots.iter().any(|base| module_path_exists(base, &rel)) {
+                let shown = doc.strip_prefix(root).unwrap_or(&doc).display().to_string();
+                dead.push(format!("{shown}: {rel}"));
+            }
+        }
+    }
+    dead.sort();
+    dead.dedup();
+    assert!(
+        dead.is_empty(),
+        "living docs reference source files that do not exist \
+         (update the doc, or move a historical record under docs/adr|plans|specs):\n  {}",
+        dead.join("\n  ")
+    );
+}

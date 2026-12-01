@@ -83,6 +83,7 @@ What other options were evaluated?
 | [ADR-0068](0068-buffer-reuse-adjacency-reads.md) | Buffer-Reuse Adjacency Reads | 2026-11-29 | index, performance, api |
 | [ADR-0069](0069-framework-errors-and-native-rate-limiting.md) | Framework Errors in the #3234 Envelope, and Native Per-Principal Rate Limiting | 2026-11-30 | http, security, errors |
 | [ADR-0070](0070-mcp-gate-rate-limiting.md) | Rate Limiting at the `/mcp` Gate | 2026-11-30 | http, security |
+| [ADR-0071](0071-workspace-and-module-organization.md) | Workspace and Module Organization | 2026-12-01 | build, tooling, testing, architecture |
 
 ### Proposed
 

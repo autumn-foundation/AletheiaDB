@@ -221,8 +221,8 @@ Or exclude entire modules in `Cargo.toml`:
 ```toml
 [package.metadata.llvm-cov]
 exclude = [
-    "src/main.rs",
-    "benches/*",
+    "src/bin/**",
+    "benches/**",
 ]
 ```
 
