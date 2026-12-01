@@ -308,6 +308,9 @@ pub struct AletheiaDB {
     /// Index persistence configuration (stored for potential future use)
     #[allow(dead_code)]
     pub(crate) persistence_config: crate::storage::index_persistence::PersistenceConfig,
+    /// Snapshot tiers of the temporal vector indexes, with the spill
+    /// directory resolved.
+    pub(crate) temporal_tiers: crate::index::vector::temporal::SnapshotTierConfig,
     /// Index persistence manager (if enabled)
     pub(crate) persistence_manager:
         Option<Arc<crate::storage::index_persistence::IndexPersistenceManager>>,

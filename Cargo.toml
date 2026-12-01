@@ -860,6 +860,12 @@ harness = false
 path = "benches/temporal_vector.rs"
 required-features = []
 
+[[bench]]
+name = "temporal_vector_tiers"
+harness = false
+path = "benches/temporal_vector_tiers.rs"
+required-features = []
+
 # Vector operations - similarity metrics and HNSW k-NN search
 [[bench]]
 name = "vector_similarity"

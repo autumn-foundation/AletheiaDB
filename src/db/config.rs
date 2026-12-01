@@ -767,6 +767,7 @@ impl AletheiaDB {
                 default_durability: durability_mode,
                 stats: Arc::new(Statistics::new()),
                 persistence_config: crate::storage::index_persistence::PersistenceConfig::default(),
+                temporal_tiers: crate::index::vector::temporal::SnapshotTierConfig::default(),
                 persistence_manager: None,
                 persistence_tracker: None,
                 persistence_thread_stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),

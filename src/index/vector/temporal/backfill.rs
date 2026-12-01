@@ -2,8 +2,9 @@
 //!
 //! The caller reads the vector changes of one property from historical
 //! storage. [`TemporalVectorIndex::backfill`] replays them in commit order and
-//! creates one snapshot at each commit that changed a vector. Only the newest
-//! `max_snapshots` change points get a snapshot, so the work has a limit.
+//! records one snapshot at each commit that changed a vector. Only the newest
+//! `max_snapshots` change points get a snapshot. A snapshot is a change
+//! record, so the backfill builds no HNSW.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -100,10 +101,12 @@ impl TemporalVectorIndex {
         Ok(report)
     }
 
-    /// Fail if this index has vectors or snapshots.
+    /// Fail if this index has vectors or snapshots. A shared live index can
+    /// hold vectors: its owner fills it.
     fn ensure_new(&self) -> Result<()> {
-        let has_snapshots = self.snapshot_data.read().len() > 0;
-        let has_vectors = !self.current_state.read().vectors.is_empty() || !self.current.is_empty();
+        let has_snapshots = self.timeline.read().len() > 0;
+        let has_vectors = !self.current_state.read().vectors.is_empty()
+            || (self.owns_current && !self.current.is_empty());
         if has_snapshots || has_vectors {
             return Err(VectorError::IndexError(
                 "Backfill needs a new temporal vector index".to_string(),
@@ -113,7 +116,8 @@ impl TemporalVectorIndex {
         Ok(())
     }
 
-    /// Replace the replayed state with `live` and fill the live HNSW.
+    /// Replace the replayed state with `live`. Fill the live HNSW if this
+    /// index owns it.
     fn set_live_state(
         &self,
         live: impl IntoIterator<Item = (NodeId, Arc<[f32]>)>,
@@ -129,8 +133,10 @@ impl TemporalVectorIndex {
             }
         }
 
-        for (node, vector) in &target {
-            self.current.add(*node, vector)?;
+        if self.owns_current {
+            for (node, vector) in &target {
+                self.current.add(*node, vector)?;
+            }
         }
 
         let mut state = self.current_state.write();

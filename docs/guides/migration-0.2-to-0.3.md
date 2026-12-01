@@ -140,6 +140,8 @@ returns not-found.
 
 About one temporal vector snapshot in 10 is a full index copy. For a large
 vector index that needs only short history, set `max_snapshots` lower.
+After 0.3.0, a snapshot is a change record and old snapshots go to disk, so
+`max_snapshots` does not set the memory (ADR-0072).
 
 ### Temporal vector indexes
 

@@ -7,37 +7,19 @@ use crate::core::error::{Result, VectorError};
 use crate::index::vector::hnsw::HnswConfig;
 use std::time::Duration;
 
-/// Maximum number of optimistic retries when creating a snapshot due to races
-/// (default: 3). After them, one full snapshot is built under the state lock.
+/// Not used. A snapshot is a change record now, so its creation does not
+/// retry. Kept for compatibility.
 pub const MAX_SNAPSHOT_RETRIES: usize = 3;
 
-/// Safety limit for delta chain traversal.
-///
-/// **Note**: This value does NOT limit `full_snapshot_interval`. The implementation enforces a
-/// "Star Topology" where all delta snapshots point directly to the last full snapshot (depth=1).
-///
-/// This constant is used only as a safety sentinel during traversal to prevent infinite loops
-/// in case of memory corruption or future implementation changes that might introduce chains.
+/// Not used. Snapshots have no delta chains now. Kept for compatibility.
 pub const MAX_DELTA_CHAIN_DEPTH: usize = 50;
 
-/// Minimum capacity estimate for HashMap pre-allocation (default: 100)
-/// Used when estimating capacity for vector collections to avoid excessive resizing.
-///
-/// **Justification**: 100 is a reasonable baseline that:
-/// - Avoids excessive allocations for small datasets (most vectors fit in 1 allocation)
-/// - Prevents too many resizes for medium datasets
-/// - Has negligible overhead (~800 bytes for empty capacity-100 HashMap)
-/// - Aligns with common batch sizes in vector databases
+/// Not used. Kept for compatibility.
 pub const MIN_CAPACITY_ESTIMATE: usize = 100;
 
-/// Maximum accumulated changes before forcing a full snapshot (default: 100,000)
-///
-/// If `changes_accumulated` exceeds this threshold, force a full snapshot
-/// regardless of `full_snapshot_interval`. This prevents unbounded memory growth
-/// in write-heavy workloads.
-///
-/// **Justification**: 100k NodeIds × 8 bytes = 800 KB overhead, which is acceptable
-/// but starting to impact memory. Forcing a full snapshot resets the accumulator.
+/// Pending changes above this count make
+/// [`MemoryStats::is_high_memory_usage`](super::MemoryStats::is_high_memory_usage)
+/// return `true` (default: 100,000).
 pub const MAX_ACCUMULATED_CHANGES: usize = 100_000;
 
 /// Retention policy for snapshot cleanup.
@@ -59,10 +41,9 @@ pub enum RetentionPolicy {
 
 /// Default for [`TemporalVectorConfig::max_snapshots`].
 ///
-/// This sets how far back an as-of vector search can go. About one snapshot
-/// in `full_snapshot_interval` (default 10) is a full copy of the index, so
-/// memory can grow to about `max_snapshots / 10` copies. Lower it for large
-/// indexes that do not need long history.
+/// This sets how far back an as-of vector search can go. Snapshots older
+/// than the recent window go to disk (see [`SnapshotTierConfig`]), so this
+/// value does not set the memory, the open time or the commit time.
 pub const DEFAULT_MAX_SNAPSHOTS: usize = 10_000;
 
 /// Configuration for temporal vector index with snapshot management.
@@ -83,17 +64,16 @@ pub struct TemporalVectorConfig {
     /// This prevents unbounded storage growth.
     ///
     /// This limit also sets how far back an as-of search can go. A search
-    /// before the oldest snapshot gives no hits. For long history, set a
-    /// larger value. The rebuild from history (Issue #3888) also makes
-    /// snapshots for only the newest `max_snapshots` commits that change a
-    /// vector.
+    /// before the oldest snapshot gives no hits. The rebuild from history
+    /// also makes snapshots for only the newest `max_snapshots` commits that
+    /// change a vector.
     pub max_snapshots: usize,
 
-    /// Interval for creating full snapshots (default: 10)
+    /// Size of a snapshot group (default: 10)
     ///
-    /// After this many delta snapshots, a new full snapshot is created.
-    /// Higher values save memory but increase reconstruction time.
-    /// Lower values increase memory but improve query speed.
+    /// An as-of search of a large snapshot builds one HNSW for each group of
+    /// this many snapshots, and searches the changes since the start of the
+    /// group in a small HNSW.
     pub full_snapshot_interval: usize,
 
     /// Base HNSW configuration for all indexes (current + snapshots)
@@ -183,6 +163,105 @@ impl TemporalVectorConfig {
 impl Default for TemporalVectorConfig {
     fn default() -> Self {
         Self::default_temporal_only()
+    }
+}
+
+/// Default for [`SnapshotTierConfig::recent_window`].
+pub const DEFAULT_RECENT_WINDOW: usize = 64;
+
+/// Default for [`SnapshotTierConfig::cache_capacity`].
+pub const DEFAULT_SNAPSHOT_CACHE_CAPACITY: usize = 4;
+
+/// Default for [`SnapshotTierConfig::exact_search_limit`].
+pub const DEFAULT_EXACT_SEARCH_LIMIT: usize = 4096;
+
+/// Where the snapshots of a temporal vector index stay.
+///
+/// - The newest `recent_window` snapshots stay in memory.
+/// - Older snapshots go to a spill file on disk. An as-of search reads them.
+/// - A snapshot has no search index until an as-of search needs one. A
+///   bounded cache keeps the newest `cache_capacity` loaded snapshots.
+///
+/// A snapshot is a set of vector changes. A commit and an open build no HNSW.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
+pub struct SnapshotTierConfig {
+    /// Number of newest snapshots that stay in memory (default
+    /// [`DEFAULT_RECENT_WINDOW`]). `usize::MAX` keeps all snapshots in
+    /// memory.
+    pub recent_window: usize,
+    /// Number of loaded snapshots that the search cache keeps (default
+    /// [`DEFAULT_SNAPSHOT_CACHE_CAPACITY`]).
+    pub cache_capacity: usize,
+    /// An as-of search scans each vector of a snapshot with this many vectors
+    /// or fewer, and builds no HNSW (default [`DEFAULT_EXACT_SEARCH_LIMIT`]).
+    /// The scan applies to Cosine, Euclidean and DotProduct with `F32`
+    /// quantization. `0` always builds an HNSW.
+    pub exact_search_limit: usize,
+    /// Directory of the spill file. `None` uses a temporary directory. A
+    /// database with persistence uses `{data_dir}/temporal_vector_spill`.
+    pub spill_dir: Option<std::path::PathBuf>,
+}
+
+impl Default for SnapshotTierConfig {
+    fn default() -> Self {
+        Self {
+            recent_window: DEFAULT_RECENT_WINDOW,
+            cache_capacity: DEFAULT_SNAPSHOT_CACHE_CAPACITY,
+            exact_search_limit: DEFAULT_EXACT_SEARCH_LIMIT,
+            spill_dir: None,
+        }
+    }
+}
+
+impl SnapshotTierConfig {
+    /// A config that keeps all snapshots in memory and writes no file.
+    pub fn memory_only() -> Self {
+        Self::default().with_recent_window(usize::MAX)
+    }
+
+    /// Set [`recent_window`](Self::recent_window).
+    #[must_use]
+    pub fn with_recent_window(mut self, window: usize) -> Self {
+        self.recent_window = window;
+        self
+    }
+
+    /// Set [`cache_capacity`](Self::cache_capacity).
+    #[must_use]
+    pub fn with_cache_capacity(mut self, capacity: usize) -> Self {
+        self.cache_capacity = capacity;
+        self
+    }
+
+    /// Set [`exact_search_limit`](Self::exact_search_limit).
+    #[must_use]
+    pub fn with_exact_search_limit(mut self, limit: usize) -> Self {
+        self.exact_search_limit = limit;
+        self
+    }
+
+    /// Set [`spill_dir`](Self::spill_dir).
+    #[must_use]
+    pub fn with_spill_dir(mut self, dir: impl Into<std::path::PathBuf>) -> Self {
+        self.spill_dir = Some(dir.into());
+        self
+    }
+
+    /// Validates the configuration.
+    ///
+    /// # Errors
+    /// Returns an error if `recent_window` or `cache_capacity` is 0.
+    pub fn validate(&self) -> Result<()> {
+        if self.recent_window == 0 || self.cache_capacity == 0 {
+            return Err(VectorError::IndexError(
+                "recent_window and cache_capacity must be at least 1".to_string(),
+            )
+            .into());
+        }
+        Ok(())
     }
 }
 

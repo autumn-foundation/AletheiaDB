@@ -27,11 +27,8 @@ pub struct SnapshotInfo {
 /// Use these metrics to detect potential memory growth and optimize snapshot configuration.
 #[derive(Debug, Clone)]
 pub struct MemoryStats {
-    /// Number of unique vectors changed since last FULL snapshot.
-    ///
-    /// **WARNING**: This grows unboundedly between full snapshots.
-    /// If this exceeds 100k, consider reducing `full_snapshot_interval`
-    /// or calling `create_manual_snapshot()`.
+    /// Number of vectors changed since the last snapshot. The next snapshot
+    /// records them.
     pub changes_accumulated_size: usize,
 
     /// Number of vectors changed since last snapshot (any type).
@@ -39,7 +36,7 @@ pub struct MemoryStats {
     /// Resets after each snapshot creation.
     pub vectors_changed_since_snapshot: usize,
 
-    /// Number of snapshots created since last full snapshot.
+    /// Number of snapshots in the memory tier.
     pub snapshots_since_full: usize,
 
     /// Total number of snapshots stored.
@@ -64,4 +61,24 @@ impl MemoryStats {
     pub fn estimated_accumulated_bytes(&self) -> usize {
         self.changes_accumulated_size * 8 // NodeId is u64
     }
+}
+
+/// Statistics of the snapshot tiers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SnapshotTierStats {
+    /// Snapshots in the memory tier.
+    pub recent_snapshots: usize,
+    /// Change entries that the memory tier holds.
+    pub recent_change_entries: usize,
+    /// Snapshots in the disk tier.
+    pub disk_snapshots: usize,
+    /// Size of the spill file in bytes.
+    pub disk_bytes: u64,
+    /// Entries in the search cache.
+    pub cache_entries: usize,
+    /// Snapshot HNSW builds since the index was created.
+    pub hnsw_builds: u64,
+    /// Failed moves to disk. The snapshots stay in memory.
+    pub spill_errors: u64,
 }

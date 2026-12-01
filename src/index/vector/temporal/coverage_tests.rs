@@ -1,32 +1,15 @@
 //! 🛡️ Sentry Coverage Tests for Temporal Vector Indexing
 //!
-//! This module contains targeted tests designed to improve test coverage metrics
-//! for the temporal vector indexing components, specifically `SnapshotIndex`
-//! and `DeltaIndex`.
-//!
-//! # Purpose
-//!
-//! These tests exercise specific edge cases and error paths that are difficult
-//! to hit during standard integration testing, including:
-//!
-//! - **Configuration logic:** Ensuring thresholds apply correctly.
-//! - **Debug formatting:** Verifying `std::fmt::Debug` on complex index structures.
-//! - **Depth Limit Errors:** Explicitly forcing the `MAX_DELTA_CHAIN_DEPTH` limit to
-//!   be reached and ensuring it gracefully errors rather than crashing.
-//! - **Deletion semantics:** Confirming vectors removed in a delta layer are
-//!   correctly filtered out when queried.
+//! Targeted tests for edge cases and error paths of the temporal vector
+//! index: thresholds, observers, stats, and removal on the HNSW search path.
 
 use super::*;
 use crate::core::error::Result;
 use crate::core::id::{NodeId, VersionId};
 use crate::core::observer::{StorageEvent, StorageObserver};
-use crate::index::vector::hnsw::HnswIndex;
 use crate::index::vector::{DistanceMetric, HnswConfig};
-use std::collections::{HashMap, HashSet};
-use std::hash::BuildHasherDefault;
+use std::collections::HashSet;
 use std::sync::Arc;
-
-use crate::core::hasher::IdentityHasher;
 
 #[test]
 fn test_config_coverage() {
@@ -78,40 +61,6 @@ fn test_stats_coverage() {
 }
 
 #[test]
-fn test_snapshot_debug_coverage() -> Result<()> {
-    use super::snapshot::{DeltaIndex, SnapshotIndex};
-
-    // Test SnapshotIndex::Full Debug
-    let hnsw = Arc::new(HnswIndex::new(HnswConfig::new(4, DistanceMetric::Cosine))?);
-    let full = SnapshotIndex::Full(hnsw.clone());
-    let debug_str = format!("{:?}", full);
-    assert!(debug_str.contains("SnapshotIndex::Full"));
-    assert!(debug_str.contains("len"));
-
-    // Test SnapshotIndex::Delta Debug
-    let delta = SnapshotIndex::Delta(Arc::new(DeltaIndex {
-        base: Arc::new(SnapshotIndex::Full(hnsw.clone())),
-        added: hnsw.clone(),
-        removed: Arc::new(HashSet::with_hasher(BuildHasherDefault::default())),
-    }));
-    let debug_str = format!("{:?}", delta);
-    assert!(debug_str.contains("SnapshotIndex::Delta"));
-    assert!(debug_str.contains("added_len"));
-
-    // Test DeltaIndex Debug (direct)
-    let delta_struct = DeltaIndex {
-        base: Arc::new(SnapshotIndex::Full(hnsw.clone())),
-        added: hnsw.clone(),
-        removed: Arc::new(HashSet::with_hasher(BuildHasherDefault::default())),
-    };
-    let debug_str_struct = format!("{:?}", delta_struct);
-    assert!(debug_str_struct.contains("DeltaIndex"));
-    assert!(debug_str_struct.contains("removed_count"));
-
-    Ok(())
-}
-
-#[test]
 fn test_delta_search_with_filter_coverage() -> Result<()> {
     // Setup: Create a temporal index
     let config = TemporalVectorConfig {
@@ -120,7 +69,10 @@ fn test_delta_search_with_filter_coverage() -> Result<()> {
         hnsw_config: Some(HnswConfig::new(2, DistanceMetric::Cosine)),
         ..TemporalVectorConfig::default_temporal_only()
     };
-    let index = TemporalVectorIndex::new(config)?;
+    let index = TemporalVectorIndex::with_tiers(
+        config,
+        SnapshotTierConfig::default().with_exact_search_limit(0),
+    )?;
 
     let id1 = NodeId::new(1).unwrap();
     let id2 = NodeId::new(2).unwrap();
@@ -139,125 +91,13 @@ fn test_delta_search_with_filter_coverage() -> Result<()> {
     index.on_transaction_at(200.into())?; // Snapshot 2 (Delta)
     // Delta should have: Added: {id2}, Removed: {id3}, Base: Snapshot 1
 
-    // Access the specific snapshot to test search_with_filter
-    let snapshot = index.find_nearest_snapshot(200.into()).unwrap();
-
-    // Predicate: Accept all
-    let results = snapshot.search_with_filter(&[1.0, 0.0], 10, &|_| true)?;
-    // Should contain id1 (from Base), id2 (from Delta). Should NOT contain id3.
+    // The HNSW path: an anchor HNSW at snapshot 1, then the changes.
+    let results = index.find_similar_as_of(&[1.0, 0.0], 10, 200.into())?;
     let ids: HashSet<NodeId> = results.iter().map(|(id, _)| *id).collect();
     assert!(ids.contains(&id1));
     assert!(ids.contains(&id2));
     assert!(!ids.contains(&id3));
-
-    // Predicate: Accept only id1
-    let results = snapshot.search_with_filter(&[1.0, 0.0], 10, &|id| *id == id1)?;
-    assert_eq!(results.len(), 1);
-    assert_eq!(results[0].0, id1);
-
-    Ok(())
-}
-
-#[test]
-fn test_max_delta_chain_depth_error() {
-    use super::config::MAX_DELTA_CHAIN_DEPTH;
-    use super::snapshot::VectorSnapshot;
-
-    // To test `get_vector` depth check, we need to populate a map where
-    // T1 -> Full
-    // T2 -> Delta(base=T1)
-    // T3 -> Delta(base=T2) ...
-    // And call get_vector on the last one.
-
-    let mut snapshots = std::collections::BTreeMap::new();
-    let root_time: i64 = 0;
-    snapshots.insert(
-        root_time.into(),
-        VectorSnapshot::Full(Arc::new(
-            HashMap::with_hasher(BuildHasherDefault::default()),
-        )),
-    );
-
-    let mut last_time = root_time;
-    for i in 1..=MAX_DELTA_CHAIN_DEPTH + 1 {
-        let time = i as i64;
-        snapshots.insert(
-            time.into(),
-            VectorSnapshot::Delta {
-                base_time: last_time.into(),
-                added: Arc::new(HashMap::with_hasher(BuildHasherDefault::default())),
-                removed: Arc::new(HashSet::with_hasher(BuildHasherDefault::default())),
-            },
-        );
-        last_time = time;
-    }
-
-    // Now call get_vector on the tip
-    let tip = snapshots.get(&last_time.into()).unwrap();
-    let result = tip.get_vector(&NodeId::new(1).unwrap(), &snapshots);
-
-    assert!(result.is_err());
-    match result {
-        Err(e) => assert!(e.to_string().contains("Delta chain depth exceeded")),
-        _ => panic!("Expected error"),
-    }
-
-    // Also test to_hashmap depth check
-    let result_map = tip.to_hashmap(&snapshots);
-    assert!(result_map.is_err());
-    match result_map {
-        Err(e) => assert!(e.to_string().contains("Delta chain depth exceeded")),
-        _ => panic!("Expected error"),
-    }
-}
-
-#[test]
-fn test_vector_snapshot_delta_len_coverage() {
-    use super::config::MIN_CAPACITY_ESTIMATE;
-    use super::snapshot::VectorSnapshot;
-
-    let delta = VectorSnapshot::Delta {
-        base_time: 0.into(),
-        added: Arc::new(HashMap::with_hasher(BuildHasherDefault::default())),
-        removed: Arc::new(HashSet::with_hasher(BuildHasherDefault::default())),
-    };
-
-    // Should return MIN_CAPACITY_ESTIMATE since added is empty
-    assert_eq!(delta.len(), MIN_CAPACITY_ESTIMATE);
-
-    // Create one with more items than MIN
-    let mut added = HashMap::with_hasher(BuildHasherDefault::<IdentityHasher>::default());
-    for i in 0..MIN_CAPACITY_ESTIMATE + 10 {
-        added.insert(NodeId::new(i as u64).unwrap(), Arc::from(vec![0.0f32]));
-    }
-
-    let delta_large = VectorSnapshot::Delta {
-        base_time: 0.into(),
-        added: Arc::new(added.clone()),
-        removed: Arc::new(HashSet::with_hasher(BuildHasherDefault::default())),
-    };
-
-    assert_eq!(delta_large.len(), MIN_CAPACITY_ESTIMATE + 10);
-}
-
-#[test]
-fn test_delta_get_vector_removed_coverage() -> Result<()> {
-    use super::snapshot::VectorSnapshot;
-
-    let id = NodeId::new(1).unwrap();
-    let mut removed = HashSet::with_hasher(BuildHasherDefault::<IdentityHasher>::default());
-    removed.insert(id);
-
-    let delta = VectorSnapshot::Delta {
-        base_time: 0.into(),
-        added: Arc::new(HashMap::with_hasher(BuildHasherDefault::default())),
-        removed: Arc::new(removed),
-    };
-
-    let snapshots = std::collections::BTreeMap::new(); // Empty map should be fine as we hit removed check first
-
-    let result = delta.get_vector(&id, &snapshots)?;
-    assert!(result.is_none());
+    assert!(index.tier_stats().hnsw_builds >= 1);
 
     Ok(())
 }

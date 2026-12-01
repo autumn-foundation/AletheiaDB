@@ -2147,6 +2147,13 @@ impl CurrentStorage {
         self.vector_indexes.remove(property_name).is_some()
     }
 
+    /// Get the live HNSW of the vector index of a property.
+    pub(crate) fn vector_index_for(&self, property_name: &str) -> Option<Arc<HnswIndex>> {
+        self.vector_indexes
+            .get(property_name)
+            .map(|entry| Arc::clone(&entry.value().index))
+    }
+
     /// Get the `property_name` vector of each current node that has one.
     pub(crate) fn node_vectors(&self, property_name: &str) -> Vec<(NodeId, Arc<[f32]>)> {
         self.all_nodes()
@@ -2494,8 +2501,16 @@ impl CurrentStorage {
     /// creation based on each index's configured strategy.
     #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
     pub fn on_temporal_vector_transaction(&self) -> Result<()> {
+        self.on_temporal_vector_transaction_at(crate::core::temporal::time::now())
+    }
+
+    /// Notify all temporal vector indexes of a transaction that committed at
+    /// `commit_time`. A snapshot then has the commit time, as a rebuild from
+    /// history gives it.
+    #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
+    pub fn on_temporal_vector_transaction_at(&self, commit_time: Timestamp) -> Result<()> {
         for (_, index) in self.collect_temporal_vector_indexes() {
-            index.on_transaction()?;
+            index.on_transaction_at(commit_time)?;
         }
         Ok(())
     }
@@ -2543,9 +2558,10 @@ impl CurrentStorage {
     ///
     /// - `(None, None)` — property absent before and after: no-op.
     /// - `(None, Some)` — vector added: [`TemporalVectorIndex::add`].
-    /// - `(Some, None)` — vector removed: [`TemporalVectorIndex::remove`], which
-    ///   drops the embedding from the live HNSW **and** from `current_state.vectors`
-    ///   so it no longer leaks into the next snapshot.
+    /// - `(Some, None)` — vector removed: [`TemporalVectorIndex::remove`]. It
+    ///   removes the embedding from `current_state.vectors`, so the next
+    ///   snapshot does not hold it. An owned live HNSW drops it too; a shared
+    ///   one is updated by its vector index.
     /// - `(Some, Some)` — vector overwritten: only re-`add` (an upsert) when the
     ///   value actually changed, avoiding needless HNSW churn.
     ///

@@ -3537,3 +3537,62 @@ fn temporal_index_cap_follows_historical_cap() {
         20_000_000
     );
 }
+
+/// The temporal vector index uses the live HNSW of the vector index. It does
+/// not keep a second copy.
+#[test]
+fn temporal_vector_index_shares_the_live_hnsw() {
+    use crate::index::vector::temporal::TemporalVectorConfig;
+    use crate::index::vector::{DistanceMetric, HnswConfig};
+
+    let db = AletheiaDB::new().unwrap();
+    let hnsw = HnswConfig::new(2, DistanceMetric::Cosine);
+    db.enable_vector_index("v", hnsw.clone()).unwrap();
+    db.enable_temporal_vector_index("v", TemporalVectorConfig::default_with_hnsw(hnsw))
+        .unwrap();
+    db.create_node(
+        "N",
+        PropertyMapBuilder::new()
+            .insert_vector("v", &[1.0, 0.0])
+            .build(),
+    )
+    .unwrap();
+
+    let live = db.current.vector_index_for("v").unwrap();
+    let temporal = db.current.get_temporal_vector_index_for("v").unwrap();
+    assert!(std::ptr::eq(live.as_ref(), temporal.current_index()));
+    assert_eq!(
+        crate::index::vector::VectorIndex::len(live.as_ref()),
+        1,
+        "one insert, not two"
+    );
+}
+
+/// After a reopen, the restored temporal vector index also uses the live
+/// HNSW of the vector index.
+#[test]
+fn restored_temporal_vector_index_shares_the_live_hnsw() {
+    use crate::index::vector::temporal::TemporalVectorConfig;
+    use crate::index::vector::{DistanceMetric, HnswConfig};
+
+    let dir = tempfile::tempdir().unwrap();
+    let hnsw = HnswConfig::new(2, DistanceMetric::Cosine);
+    {
+        let db = AletheiaDB::open(dir.path()).unwrap();
+        db.enable_vector_index("v", hnsw.clone()).unwrap();
+        db.enable_temporal_vector_index("v", TemporalVectorConfig::default_with_hnsw(hnsw))
+            .unwrap();
+        db.create_node(
+            "N",
+            PropertyMapBuilder::new()
+                .insert_vector("v", &[1.0, 0.0])
+                .build(),
+        )
+        .unwrap();
+        db.persist_indexes().unwrap();
+    }
+    let db = AletheiaDB::open(dir.path()).unwrap();
+    let live = db.current.vector_index_for("v").unwrap();
+    let temporal = db.current.get_temporal_vector_index_for("v").unwrap();
+    assert!(std::ptr::eq(live.as_ref(), temporal.current_index()));
+}

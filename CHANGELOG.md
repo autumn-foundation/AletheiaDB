@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Temporal vector index: a snapshot is now a change record, not an HNSW. A
+  commit and an open build no snapshot HNSW. The newest `recent_window`
+  snapshots stay in memory. Older snapshots go to a spill file on disk. An
+  as-of search scans a small snapshot or builds an HNSW on first use, through
+  a bounded cache. With encryption at rest, all snapshots stay in memory. In a
+  database, the temporal index uses the live HNSW of the vector index when the
+  HNSW configs are equal, so each write inserts one time. Configure with
+  `VectorIndexConfig::temporal_tiers` (`SnapshotTierConfig`). New:
+  `AletheiaDB::temporal_vector_tier_stats`, `TemporalVectorIndex::with_tiers`,
+  `TemporalVectorIndex::tier_stats`. See
+  [ADR-0072](docs/adr/0072-temporal-vector-snapshot-tiers.md).
+- `MemoryStats::changes_accumulated_size` now counts the changes since the
+  last snapshot, and `snapshots_since_full` counts the snapshots in memory.
+
 ### Fixed
 
 - TypeScript SDK: the package name in the repo is now `@aletheiadatabase/client`,
