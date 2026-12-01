@@ -447,7 +447,10 @@ It is advisory (pid-file based, exclusively created and ownership-checked on
 release), not OS-enforced. The daemon binary lives in the `aletheia-server`
 workspace member: `cargo install --path crates/aletheia-server`. Anonymous auth
 on a non-loopback bind is **refused** unless
-`ALETHEIADB_ALLOW_ANONYMOUS_NETWORK=1`. See
+`ALETHEIADB_ALLOW_ANONYMOUS_NETWORK=1`. The daemon's `/mcp` lists a short
+**progressive catalog** by default (13 core tools + `search_tools` +
+`call_tool`; `ALETHEIADB_MCP_CATALOG=full` lists all). The gate checks RBAC
+against the inner tool of `call_tool` (Issue #3916). See
 [docs/guides/daemon-mode.md](docs/guides/daemon-mode.md).
 
 **Available Tools:**
@@ -1230,8 +1233,9 @@ graceful drain open: the stream sends a terminal `event: shutdown` frame
 projection) returns a retriable `UNAVAILABLE` with
 `details.reason: "server_shutting_down"`. Resume from the last cursor via
 `list_changes`. `/changes/await` carries `timeout = "off"`, so autumn's `prod`
-request deadline (30s) does not cut the HTTP long-poll short (the `/mcp`
-projection still inherits it; Issue #3916).
+request deadline (30s) does not cut the HTTP long-poll short. The `/mcp`
+projection keeps the deadline. Its handler caps `timeout_ms` to the time left
+minus 250 ms, so the call returns `timed_out: true` and not a 503 (Issue #3916).
 ### Named Snapshots — Reproducible Reads (Issue #3370)
 
 Pins a human-readable name to a bi-temporal coordinate

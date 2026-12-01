@@ -109,7 +109,7 @@ sequenceDiagram
   the layer is dead code that looks like the enforcement point.
 - **Force the daemon onto the `prod` profile.** Rejected for now. It also
   turns on CSRF, strict config, JSON logs, a 30s request deadline on `/mcp`
-  (which breaks a long `await_changes`, Issue #3916), and load shedding that
+  (which breaks a long `await_changes` unless it caps its wait, Issue #3916), and load shedding that
   would stack on our `InFlightLimiter`. Pinning the individual unsafe
   settings changes less.
 - **Adopt autumn's native rate limiter, load shedding, and request deadline

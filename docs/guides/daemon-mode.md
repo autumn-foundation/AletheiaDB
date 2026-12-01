@@ -301,6 +301,33 @@ database — that would recreate the divergent-state bug this feature exists to
 prevent. Instead each request is answered with a JSON-RPC error naming the
 endpoint and suggesting `aletheia daemon status`.
 
+### Request deadline and `await_changes`
+
+`POST /changes/await` has no request deadline (`timeout = "off"`). The `/mcp`
+route keeps the global deadline (30s in the `prod` profile), and autumn 0.11
+cannot exempt one MCP tool from it. Over `/mcp`, `await_changes` therefore
+caps its wait to the time left on the deadline, minus 250 ms. The call returns
+`timed_out: true`. The client then polls again with `resume_token`. With no
+deadline (the default `dev` profile), the requested `timeout_ms` applies.
+
+### Progressive tool catalog
+
+The daemon lists a short catalog at `/mcp`: 13 core tools, `search_tools`, and
+`call_tool`. The core set is `CORE_TOOLS` in `crates/aletheia-server/src/app.rs`.
+Use `search_tools` to find any other tool. Use `call_tool` to run it. A direct
+`tools/call` by name also works. Set `ALETHEIADB_MCP_CATALOG=full` to list
+every tool. The stdio server always lists every tool.
+
+The catalog is not access control. The `/mcp` gate checks RBAC against the
+inner tool of a `call_tool`, so a role cannot run a tool that it could not
+call directly. `search_tools` needs a valid credential only. The gate refuses
+a `call_tool` with no inner name, or one that names a meta-tool.
+
+### Known limits (autumn 0.11)
+
+- **`readOnlyHint`** comes from the HTTP verb only. POST read tools show
+  `readOnlyHint: false`. autumn 0.11 has no per-route override.
+
 ---
 
 ## 5. Embedded mode (the fallback)

@@ -39,6 +39,7 @@ use aletheiadb::{
     ChangeFilter, ChangeRecord, ChangeType, Error, Namespace, NamespaceScope, RecvError,
     StorageError, time,
 };
+use autumn_web::deadline::Deadline;
 use autumn_web::extract::ShutdownToken;
 use autumn_web::prelude::{Json, Query, get, post};
 use autumn_web::sse::{Event, Sse, keep_alive};
@@ -328,6 +329,27 @@ pub async fn changes_stream(
     Ok(Sse::new(ReceiverStream::new(rx)).keep_alive(keep_alive()))
 }
 
+/// Time kept free before the request deadline, so the reply can be sent.
+const DEADLINE_MARGIN_MS: u64 = 250;
+
+/// Default wait of `await_changes` (ms). Keep equal to the MCP tool default.
+const DEFAULT_AWAIT_MS: u64 = 25_000;
+
+/// Cap the wait to the time left on the request deadline (Issue #3916).
+///
+/// autumn cannot exempt one MCP tool from the `/mcp` deadline. A wait
+/// longer than the deadline gets a 503. If `remaining` is `None`, there is
+/// no deadline, and the function returns `requested` unchanged.
+fn cap_timeout_ms(requested: Option<u64>, remaining: Option<Duration>) -> Option<u64> {
+    let Some(remaining) = remaining else {
+        return requested;
+    };
+    let room = u64::try_from(remaining.as_millis())
+        .unwrap_or(u64::MAX)
+        .saturating_sub(DEADLINE_MARGIN_MS);
+    Some(requested.unwrap_or(DEFAULT_AWAIT_MS).min(room))
+}
+
 /// `POST /changes/await` — the MCP-over-HTTP projection of the `await_changes`
 /// long-poll tool (Issue #3375). [`ReadClass`]. HTTP + MCP tool.
 ///
@@ -344,6 +366,8 @@ pub async fn await_changes_impl(
     req: AwaitChangesRequest,
     principal_id: String,
 ) -> Json<Value> {
+    let mut req = req;
+    req.timeout_ms = cap_timeout_ms(req.timeout_ms, Deadline::current().map(Deadline::remaining));
     let server = state.mcp_server();
     // Thread the HTTP-authenticated principal into the quota bucket (Issue #3678):
     // the shared embedded MCP server has no per-request session, so the route's
@@ -387,6 +411,29 @@ pub async fn await_changes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cap_leaves_request_alone_without_a_deadline() {
+        assert_eq!(cap_timeout_ms(None, None), None);
+        assert_eq!(cap_timeout_ms(Some(40_000), None), Some(40_000));
+    }
+
+    #[test]
+    fn cap_limits_wait_to_time_left_minus_margin() {
+        let left = Some(Duration::from_secs(30));
+        assert_eq!(cap_timeout_ms(Some(60_000), left), Some(29_750));
+        assert_eq!(cap_timeout_ms(None, left), Some(25_000));
+        assert_eq!(cap_timeout_ms(Some(1_000), left), Some(1_000));
+    }
+
+    #[test]
+    fn cap_never_underflows_when_little_time_is_left() {
+        assert_eq!(
+            cap_timeout_ms(Some(5_000), Some(Duration::from_millis(100))),
+            Some(0)
+        );
+        assert_eq!(cap_timeout_ms(Some(5_000), Some(Duration::ZERO)), Some(0));
+    }
 
     #[test]
     fn split_csv_trims_and_drops_empties() {

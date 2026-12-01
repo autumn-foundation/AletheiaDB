@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The daemon lists a short MCP tool catalog by default: core tools plus
+  `search_tools` and `call_tool`. The `/mcp` gate checks RBAC against the inner
+  tool of `call_tool`. Set `ALETHEIADB_MCP_CATALOG=full` for the full list
+  (#3916).
+
+### Fixed
+
+- MCP `await_changes` over `/mcp` caps its wait to the request deadline minus
+  250 ms. It returns `timed_out: true` and not a 503 (#3916).
+
 ### ⚠️ Breaking changes
 
 - HTTP errors that the framework answers before a handler runs now use the

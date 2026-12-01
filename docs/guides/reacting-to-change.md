@@ -330,7 +330,10 @@ autumn-web 0.11 a request still open when the drain deadline passes makes the se
 exit non-zero before it flushes its indexes, and an idle stream would otherwise stay
 open indefinitely. `POST /changes/await` is also exempt from autumn's global request
 deadline (`timeout = "off"`; 30s in the `prod` profile), so a long `timeout_ms` is
-honored over HTTP.
+honored over HTTP. Over `/mcp`, the deadline still applies. `await_changes`
+caps its wait to the time left minus 250 ms and returns `timed_out: true`. Poll
+again with `resume_token`. See
+[daemon-mode.md](daemon-mode.md#request-deadline-and-await_changes).
 
 **Operator note — reconnect churn transiently inflates the effective quota.** A slot is released
 via the `Subscription` drop hook, but an SSE client that disconnects is only reaped when its

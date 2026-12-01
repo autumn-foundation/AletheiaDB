@@ -93,6 +93,44 @@ pub fn try_build_server_testapp(
 /// a surface nobody runs.
 #[must_use]
 pub fn all_routes() -> Vec<autumn_web::Route> {
+    mark_core_tools(all_routes_unmarked())
+}
+
+/// Tools that `tools/list` shows in the progressive catalog (Issue #3916).
+///
+/// These cover the usual read, write, and query loop. Every other tool stays
+/// reachable through `search_tools` and `call_tool`.
+pub const CORE_TOOLS: &[&str] = &[
+    "get_node",
+    "list_nodes",
+    "create_node",
+    "update_node",
+    "get_edge",
+    "create_edge",
+    "traverse",
+    "find_similar",
+    "hybrid_query",
+    "query",
+    "get_node_at_time",
+    "get_schema",
+    "database_stats",
+];
+
+/// Mark each route in [`CORE_TOOLS`] as a core MCP tool.
+fn mark_core_tools(routes: Vec<autumn_web::Route>) -> Vec<autumn_web::Route> {
+    routes
+        .into_iter()
+        .map(|route| {
+            if CORE_TOOLS.contains(&route.api_doc.operation_id) {
+                route.mcp_core()
+            } else {
+                route
+            }
+        })
+        .collect()
+}
+
+fn all_routes_unmarked() -> Vec<autumn_web::Route> {
     routes![
         http_routes::health_check,
         metrics_exposition::metrics,

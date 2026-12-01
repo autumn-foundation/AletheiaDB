@@ -278,10 +278,15 @@ fn daemon_serves_the_mcp_endpoint_over_http() {
         "initialize returns server info: {}",
         init.body
     );
-    assert_eq!(
-        init.json()["result"]["instructions"].as_str(),
-        Some(aletheiadb::mcp::SERVER_INSTRUCTIONS),
-        "the daemon's /mcp returns the same server instructions as the stdio server: {}",
+    // The progressive catalog (Issue #3916) adds guidance after the shared text.
+    let instructions = init.json()["result"]["instructions"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        instructions.starts_with(aletheiadb::mcp::SERVER_INSTRUCTIONS)
+            && instructions.contains("search_tools"),
+        "the daemon's /mcp returns the stdio instructions plus catalog guidance: {}",
         init.body
     );
 
@@ -296,12 +301,18 @@ fn daemon_serves_the_mcp_endpoint_over_http() {
         .cloned()
         .unwrap_or_default();
     assert!(
-        tools.len() > 20,
-        "the daemon advertises the AletheiaDB tool inventory, got {}",
+        (10..30).contains(&tools.len()),
+        "the daemon lists the short progressive catalog, got {}",
         tools.len()
     );
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-    for expected in ["create_node", "get_node", "traverse"] {
+    for expected in [
+        "create_node",
+        "get_node",
+        "traverse",
+        "search_tools",
+        "call_tool",
+    ] {
         assert!(
             names.contains(&expected),
             "tool `{expected}` is advertised; got {names:?}"
