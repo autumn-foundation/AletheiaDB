@@ -233,20 +233,21 @@ impl LayoutEngine {
 
         // 1. Repulsion (Coulomb) - All pairs
         // O(N^2) is fine for small N (< 500).
-        for (i, &u) in self.nodes.iter().enumerate() {
+        let mut rest = self.nodes.as_slice();
+        while let Some((&u, tail)) = rest.split_first() {
+            rest = tail;
             let Some(&pos_u) = self.positions.get(&u) else {
                 continue;
             };
 
-            for &v in &self.nodes[i + 1..] {
+            for &v in tail {
                 let Some(&pos_v) = self.positions.get(&v) else {
                     continue;
                 };
 
                 let delta = pos_u.sub(&pos_v);
                 // Avoid division by zero
-                let magnitude = delta.magnitude();
-                let dist = if magnitude < 0.1 { 0.1 } else { magnitude };
+                let dist = delta.magnitude().max(0.1);
 
                 // F = k^2 / d
                 let repulsion = (k * k) / dist * self.config.repulsion_strength;
@@ -360,6 +361,92 @@ mod tests {
             d12,
             d13
         );
+    }
+
+    /// Two nodes at known spots. Huge canvas, so the temperature cap is off.
+    fn pair(config: LayoutConfig) -> (LayoutEngine, NodeId, NodeId) {
+        let mut engine = LayoutEngine::new(LayoutConfig {
+            width: 1_000_000.0,
+            ..config
+        });
+        let (a, b) = (NodeId::new(1).unwrap(), NodeId::new(2).unwrap());
+        engine.add_node(a);
+        engine.add_node(b);
+        engine.positions.insert(a, Point::new(0.0, 0.0));
+        engine.positions.insert(b, Point::new(10.0, 0.0));
+        (engine, a, b)
+    }
+
+    fn quiet() -> LayoutConfig {
+        LayoutConfig {
+            repulsion_strength: 0.0,
+            spring_strength: 0.0,
+            semantic_strength: 0.0,
+            ..LayoutConfig::default()
+        }
+    }
+
+    #[test]
+    fn test_step_repulsion_pushes_apart() {
+        let (mut e, a, b) = pair(LayoutConfig {
+            repulsion_strength: 1.0,
+            ..quiet()
+        });
+        e.step();
+        // F = k^2 / d = 2500 / 10 = 250, along the x axis.
+        assert!((e.positions[&a].x + 250.0).abs() < 1e-3);
+        assert!((e.positions[&b].x - 260.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_step_spring_pulls_together() {
+        let (mut e, a, b) = pair(LayoutConfig {
+            spring_strength: 1.0,
+            ..quiet()
+        });
+        e.add_edge(a, b);
+        e.step();
+        // F = d^2 / k = 100 / 50 = 2.
+        assert!((e.positions[&a].x - 2.0).abs() < 1e-3);
+        assert!((e.positions[&b].x - 8.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_step_semantic_pulls_together() {
+        let (mut e, a, b) = pair(LayoutConfig {
+            semantic_strength: 4.0,
+            ..quiet()
+        });
+        e.add_semantic_link(a, b, 0.5);
+        e.step();
+        // F = similarity * strength = 2.
+        assert!((e.positions[&a].x - 2.0).abs() < 1e-3);
+        assert!((e.positions[&b].x - 8.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_step_movement_is_capped_by_temperature() {
+        let (mut e, a, b) = pair(LayoutConfig {
+            repulsion_strength: 1.0,
+            ..quiet()
+        });
+        e.temperature = 5.0;
+        e.step();
+        // Force is 250, but movement is limited to 5.
+        assert!((e.positions[&a].x + 5.0).abs() < 1e-3);
+        assert!((e.positions[&b].x - 15.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_step_small_force_is_not_scaled_up() {
+        let (mut e, a, _) = pair(LayoutConfig {
+            semantic_strength: 4.0,
+            ..quiet()
+        });
+        e.add_semantic_link(a, NodeId::new(2).unwrap(), 0.5);
+        e.temperature = 100.0;
+        e.step();
+        assert!((e.positions[&a].x - 2.0).abs() < 1e-3);
     }
 
     #[test]

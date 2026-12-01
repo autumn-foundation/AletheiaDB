@@ -294,9 +294,7 @@ impl<'a> Chronos<'a> {
         for next in iter {
             if next.start() <= current.end() {
                 // Overlap or adjacent: extend current.
-                if next.end() > current.end() {
-                    current = TimeRange::new(current.start(), next.end())?;
-                }
+                current = TimeRange::new(current.start(), current.end().max(next.end()))?;
             } else {
                 merged.push(current);
                 current = next;
@@ -422,6 +420,43 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(merged, vec![range(0, 20), range(50, 60)]);
+    }
+
+    #[test]
+    fn test_path_stability_before_during_after_creation() {
+        let db = AletheiaDB::new().unwrap();
+        let props = PropertyMapBuilder::new().build();
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(10));
+
+        let t_a = time::now();
+        pause();
+        let t_b = time::now();
+        pause();
+        let a = db.create_node("Node", props.clone()).unwrap();
+        let b = db.create_node("Node", props.clone()).unwrap();
+        let c = db.create_node("Node", props.clone()).unwrap();
+        let e1 = db.create_edge(a, b, "NEXT", props.clone()).unwrap();
+        let e2 = db.create_edge(b, c, "NEXT", props.clone()).unwrap();
+        pause();
+        let t_c = time::now();
+        pause();
+        let t_d = time::now();
+
+        let chronos = Chronos::new(&db);
+        let before = TimeRange::new(t_a, t_b).unwrap();
+        let during = TimeRange::new(t_b, t_c).unwrap();
+        let after = TimeRange::new(t_c, t_d).unwrap();
+
+        // Empty path is trivially stable.
+        assert_eq!(chronos.path_stability(&[], after).unwrap(), 1.0);
+        // Edges did not exist yet.
+        assert_eq!(chronos.path_stability(&[e1, e2], before).unwrap(), 0.0);
+        // Edges existed for the whole window.
+        assert_eq!(chronos.path_stability(&[e1], after).unwrap(), 1.0);
+        assert_eq!(chronos.path_stability(&[e1, e2], after).unwrap(), 1.0);
+        // Edges appeared inside the window.
+        let partial = chronos.path_stability(&[e1, e2], during).unwrap();
+        assert!(partial > 0.0 && partial < 1.0, "got {partial}");
     }
 
     #[test]
