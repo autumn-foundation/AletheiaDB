@@ -242,7 +242,7 @@ usearch = "2.25.2"
 zstd = "0.13"
 memmap2 = "0.9"
 # Redb for tiered cold storage (pure Rust, ADR-0025)
-redb = "4.1"
+redb = "5.0"
 # Parallel iteration for sharded vector index
 rayon = "1.12"
 comfy-table = "7.2.2"
