@@ -1,6 +1,6 @@
-# `@aletheiadb/client`
+# `@aletheiadatabase/client`
 
-The official **TypeScript SDK** for [AletheiaDB](https://github.com/madmax983/AletheiaDB) — a bi-temporal graph + vector database. Fully typed nodes/edges/properties, ergonomic `asOf()` temporal calls, vector-elision-aware types, and the structured error contract surfaced as a typed error hierarchy with an opt-in retry policy.
+The official **TypeScript SDK** for [AletheiaDB](https://github.com/autumn-foundation/AletheiaDB) — a bi-temporal graph + vector database. Fully typed nodes/edges/properties, ergonomic `asOf()` temporal calls, vector-elision-aware types, and the structured error contract surfaced as a typed error hierarchy with an opt-in retry policy.
 
 - Runs on **Node ≥ 18** and standard-`fetch` edge runtimes (no Node-only deps in the core).
 - **ESM + CJS** dual build with full type declarations.
@@ -11,13 +11,15 @@ The official **TypeScript SDK** for [AletheiaDB](https://github.com/madmax983/Al
 ## Install
 
 ```bash
-npm install @aletheiadb/client
+npm install @aletheiadatabase/client
 ```
+
+The npm scope is `@aletheiadatabase` because the `aletheiadb` name is taken on npm, as it is on PyPI. Versions before 0.2.1 documented `@aletheiadb/client`, which was never published.
 
 ## Quickstart
 
 ```ts
-import { AletheiaClient } from '@aletheiadb/client';
+import { AletheiaClient } from '@aletheiadatabase/client';
 
 const db = new AletheiaClient({
   baseUrl: 'http://localhost:8080',
@@ -73,7 +75,7 @@ await db.findNodesAtTime({ label: 'Person', propertyKey: 'name', propertyValue: 
 By default, embedding/vector properties come back as a compact **elided descriptor** rather than the raw float array (Issue #3220). The type is a discriminated union, so you cannot misread a descriptor as data:
 
 ```ts
-import { isElidedVector, isFullVector } from '@aletheiadb/client';
+import { isElidedVector, isFullVector } from '@aletheiadatabase/client';
 
 const node = await db.getNode(id);                       // elided by default
 const emb = node.properties.embedding;
@@ -88,7 +90,7 @@ if (isFullVector(full.properties.embedding)) { /* number[] */ }
 Every error maps to a typed subclass of `AletheiaError`, carrying `code`, `message`, `retriable`, and structured `details` (Issue #3234):
 
 ```ts
-import { NotFoundError, PermissionDeniedError, ConflictError, AletheiaError } from '@aletheiadb/client';
+import { NotFoundError, PermissionDeniedError, ConflictError, AletheiaError } from '@aletheiadatabase/client';
 
 try {
   await db.getNode(999_999);

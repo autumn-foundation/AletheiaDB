@@ -6,7 +6,7 @@ rust-version = "1.75"
 authors = ["AletheiaDB Contributors"]
 description = "Python bindings for AletheiaDB, a high-performance bi-temporal graph database"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/madmax983/AletheiaDB"
+repository = "https://github.com/autumn-foundation/AletheiaDB"
 publish = false
 
 [lib]

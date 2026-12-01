@@ -40,9 +40,9 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://madmax983.github.io/AletheiaDB/"
-Repository = "https://github.com/madmax983/AletheiaDB"
+Repository = "https://github.com/autumn-foundation/AletheiaDB"
 Documentation = "https://docs.rs/aletheiadb"
-Changelog = "https://github.com/madmax983/AletheiaDB/blob/trunk/CHANGELOG.md"
+Changelog = "https://github.com/autumn-foundation/AletheiaDB/blob/trunk/CHANGELOG.md"
 
 [project.optional-dependencies]
 test = [

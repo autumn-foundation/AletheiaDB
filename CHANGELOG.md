@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- TypeScript SDK: the package name in the repo is now `@aletheiadatabase/client`,
+  the name it is published under on npm. The README, `package.json` and doc
+  comments said `@aletheiadb/client`, which does not exist on npm, so
+  `npm install @aletheiadb/client` failed. The SDK is bumped to 0.2.1 so the
+  npm page shows the corrected README. No code change.
+
 ## [0.3.0] - 2026-12-01
 
 This release ships the 71 trunk commits since 0.2.0. It has breaking public-API
@@ -1170,7 +1178,7 @@ pre-v13 WAL tail is now refused on open (see On-disk format below).
 - `aletheia-server` and the autumn migration spike moved to autumn-web 0.6.0
   (Issue #3761). Both are `publish = false` workspace members, so this does
   not affect the published `aletheiadb` crate.
-- The TypeScript client (`@aletheiadb/client`, published separately on npm)
+- The TypeScript client (`@aletheiadatabase/client`, published separately on npm)
   tracks the unified error envelope and gained `priority_properties` support
   on `GET /schema` (Issue #3679).
 

@@ -1764,6 +1764,7 @@ unless `detach: true` / `retract_node_detach` co-retracts the connected edges.
 - **[docs/MIRI.md](docs/MIRI.md)** - Undefined behavior detection for unsafe code
 
 ### Language Bindings
+- **[clients/typescript/README.md](clients/typescript/README.md)** - TypeScript SDK (`npm install @aletheiadatabase/client`; the npm scope is `@aletheiadatabase` because `aletheiadb` is taken there too)
 - **[python/README.md](python/README.md)** - Python SDK (PyO3 bindings, `pip install aletheiadatabase`; the PyPI *distribution* is `aletheiadatabase` because `aletheiadb` there belongs to an unrelated project, but the *import* name is still `aletheiadb`)
 
 ### Feature Documentation

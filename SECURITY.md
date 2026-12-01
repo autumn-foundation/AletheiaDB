@@ -17,10 +17,11 @@ We take the security of AletheiaDB seriously. If you discover a security vulnera
 
 **DO NOT** create a public GitHub issue for security vulnerabilities.
 
-Instead, please report security issues privately:
-
-1. **Email**: Send details to [security contact - TBD]
-2. **GitHub Security Advisory**: Use GitHub's [private vulnerability reporting](https://github.com/madmax983/AletheiaDB/security/advisories/new)
+Instead, report security issues privately through GitHub's
+[private vulnerability reporting](https://github.com/autumn-foundation/AletheiaDB/security/advisories/new).
+This is the only reporting channel. The project does not own the
+`aletheiadb.*` domains, so do not send reports to an `@aletheiadb` email
+address.
 
 ### What to Include
 
@@ -106,7 +107,7 @@ _No security reports received yet._
 
 ## Contact
 
-For security concerns: [TBD - set up security@aletheiadb.io or similar]
+For security concerns: [private vulnerability reporting](https://github.com/autumn-foundation/AletheiaDB/security/advisories/new)
 
 For general questions: Create a public GitHub issue
 
