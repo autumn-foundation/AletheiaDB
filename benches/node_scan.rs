@@ -164,5 +164,44 @@ fn bench_sparse_full_scan(c: &mut Criterion) {
     sparse_case(c, "multi_page", 1_000_000, 100);
 }
 
-criterion_group!(benches, bench_dense_full_scan, bench_sparse_full_scan);
+/// Label scans (Issue #3924). `labels` sets the match fraction (1/labels).
+fn bench_label_scan(c: &mut Criterion) {
+    let mut group = c.benchmark_group("node_scan/label");
+    for labels in [10i64, 100] {
+        let current = CurrentStorage::new();
+        for i in 0..100_000i64 {
+            let label = format!("Label{}", i % labels);
+            current
+                .create_node(
+                    &label,
+                    PropertyMapBuilder::new()
+                        .insert("n", i)
+                        .insert("temp", i as f64)
+                        .build(),
+                )
+                .expect("create_node");
+        }
+        group.bench_function(BenchmarkId::new("get_nodes_by_label", labels), |b| {
+            b.iter(|| black_box(current.get_nodes_by_label("Label3")));
+        });
+        // Float value: not indexable, so this takes the scan fallback.
+        group.bench_function(BenchmarkId::new("find_float", labels), |b| {
+            b.iter(|| {
+                black_box(current.find_nodes_by_property(
+                    "Label3",
+                    "temp",
+                    &aletheiadb::core::property::PropertyValue::Float(3.0),
+                ))
+            });
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_dense_full_scan,
+    bench_sparse_full_scan,
+    bench_label_scan
+);
 criterion_main!(benches);

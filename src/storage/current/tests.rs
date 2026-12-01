@@ -4,6 +4,7 @@
 //! latest version of the dataset, ensuring the CSR adjacency indexes remain consistent.
 
 use super::*;
+use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::property::{PropertyMapBuilder, PropertyValue};
 
 #[test]
@@ -2343,4 +2344,83 @@ fn is_rejected_vector_matches_only_vector_errors() {
     let other = Error::Vector(VectorError::IndexError("reserve failed".to_string()));
     assert!(!super::is_rejected_vector(&other));
     assert!(!super::is_rejected_vector(&Error::Other("x".to_string())));
+}
+
+#[test]
+fn test_get_nodes_by_label_only_matching_labels() {
+    let storage = CurrentStorage::new();
+    let a = storage
+        .create_node(
+            "LblScanA",
+            PropertyMapBuilder::new().insert("k", 1i64).build(),
+        )
+        .unwrap();
+    storage
+        .create_node("LblScanB", PropertyMapBuilder::new().build())
+        .unwrap();
+
+    let nodes = storage.get_nodes_by_label("LblScanA");
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].id, a);
+    assert!(storage.get_nodes_by_label("LblScanNever").is_empty());
+}
+
+#[test]
+fn test_get_nodes_by_label_skips_deleted_nodes() {
+    let storage = CurrentStorage::new();
+    let keep = storage
+        .create_node("LblScanDel", PropertyMapBuilder::new().build())
+        .unwrap();
+    let gone = storage
+        .create_node("LblScanDel", PropertyMapBuilder::new().build())
+        .unwrap();
+    storage.delete_node(gone).unwrap();
+
+    let ids: Vec<_> = storage
+        .get_nodes_by_label("LblScanDel")
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+    assert_eq!(ids, vec![keep]);
+}
+
+#[test]
+fn test_find_nodes_by_property_scan_respects_label_and_value() {
+    // Float values take the scan fallback (not indexable).
+    let storage = CurrentStorage::new();
+    let hit = storage
+        .create_node(
+            "LblScanF",
+            PropertyMapBuilder::new().insert("t", 1.5f64).build(),
+        )
+        .unwrap();
+    storage
+        .create_node(
+            "LblScanF",
+            PropertyMapBuilder::new().insert("t", 2.5f64).build(),
+        )
+        .unwrap();
+    storage
+        .create_node(
+            "LblScanG",
+            PropertyMapBuilder::new().insert("t", 1.5f64).build(),
+        )
+        .unwrap();
+
+    let ids = storage.find_nodes_by_property("LblScanF", "t", &PropertyValue::Float(1.5));
+    assert_eq!(ids, vec![hit]);
+}
+
+#[test]
+fn test_label_scan_follows_label_change_on_replace() {
+    let storage = CurrentStorage::new();
+    let id = storage
+        .create_node("LblRepOld", PropertyMapBuilder::new().build())
+        .unwrap();
+    let mut node = storage.get_node(id).unwrap();
+    node.label = GLOBAL_INTERNER.intern("LblRepNew").unwrap();
+    storage.update_node_direct(node, 5000.into()).unwrap();
+
+    assert!(storage.get_nodes_by_label("LblRepOld").is_empty());
+    assert_eq!(storage.get_nodes_by_label("LblRepNew").len(), 1);
 }

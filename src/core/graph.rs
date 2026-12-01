@@ -17,11 +17,10 @@ fn matches_label(label_id: InternedString, label: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Hot-path header for a node, containing only fields needed for label filtering.
+/// Compact header for a node: id and label only.
 ///
-/// Storing these 16 bytes separately from the full [`Node`] struct (which carries
-/// a large `PropertyMap` Arc) lets label-scan queries iterate 16 bytes per entry
-/// instead of 100-500+ bytes, dramatically reducing cache pressure.
+/// The header is 16 bytes. Id-paging scans and label checks read it instead of
+/// the full [`Node`] struct.
 ///
 /// `NodeHeader` is kept in sync with the full node map: every `insert_node` creates
 /// a corresponding header and every `remove_node` removes it.
@@ -698,9 +697,7 @@ mod tests {
 
 /// Tests for NodeHeader hot/cold path split (Issue #340).
 ///
-/// NodeHeader contains only the hot-path fields (id + label) needed for
-/// filtering, allowing label scans to touch 16 bytes per node instead of
-/// the full Node struct (100-500+ bytes with PropertyMap).
+/// A NodeHeader holds only the id and the label.
 #[cfg(test)]
 mod node_header_tests {
     use super::*;

@@ -511,8 +511,9 @@ pub trait ReadOps {
     ///
     /// # Performance
     ///
-    /// - **Time**: O(N) where N = nodes with the given label
-    /// - **Space**: O(M) where M = number of matching nodes
+    /// - **Time**: O(M) with a property index. Otherwise O(L), L = nodes with
+    ///   the label.
+    /// - **Space**: O(M), M = matching nodes
     fn find_nodes_by_property(
         &self,
         label: &str,

@@ -2727,8 +2727,8 @@ impl CurrentStorage {
     /// duplicate-free and gap-free across calls.
     ///
     /// When `label` is `Some`, only ids of live nodes carrying that interned
-    /// label are considered (via the hot 16-byte header index); when `None`,
-    /// every live node id is considered.
+    /// label are considered (via the label index); when `None`, every live
+    /// node id is considered (via the header map).
     ///
     /// # Why this recovers O(live) scan time
     ///
@@ -2747,7 +2747,7 @@ impl CurrentStorage {
     ///
     /// # Concurrency
     ///
-    /// Enumeration briefly holds each `node_headers` DashMap shard lock only
+    /// Enumeration (`label = None`) briefly holds each `node_headers` shard lock only
     /// while copying ids into the heap, releasing every lock before returning;
     /// no lock is held across the returned page. The snapshot is relaxed (not
     /// isolated): a node inserted or deleted concurrently with enumeration may
@@ -2836,18 +2836,18 @@ impl CurrentStorage {
 
     /// Get nodes by label.
     ///
-    /// Returns an iterator over all nodes with the given label.
-    /// This is more efficient than scanning all nodes and filtering.
+    /// Returns a clone of every node with the given label.
+    ///
+    /// # Performance
+    ///
+    /// - **Time**: O(M), M = matches (label index). One clone per match.
+    /// - Non-matching nodes are never touched.
     pub fn get_nodes_by_label(&self, label: &str) -> Vec<Node> {
         let label_id = match crate::core::interning::GLOBAL_INTERNER.get_id(label) {
             Some(id) => id,
             None => return Vec::new(), // Label doesn't exist
         };
-        self.indexes
-            .iter_nodes()
-            .filter(|n| n.label == label_id)
-            .map(|n| n.clone())
-            .collect()
+        self.indexes.nodes_by_label(label_id)
     }
 
     /// Find nodes by label and property value.
@@ -2861,8 +2861,10 @@ impl CurrentStorage {
     ///
     /// # Performance
     ///
-    /// - **Time**: O(N) where N = nodes with the given label
-    /// - **Space**: O(M) where M = number of matching nodes
+    /// - **Indexed**: O(M), M = matches.
+    /// - **Fallback** (no property index, or a Float value): O(L), L = nodes
+    ///   with the label.
+    /// - **Space**: O(M)
     pub fn find_nodes_by_property(
         &self,
         label: &str,
@@ -2890,15 +2892,7 @@ impl CurrentStorage {
                 .find_nodes_by_property_indexed(label_id, key_id, &vk);
         }
         self.indexes
-            .iter_nodes()
-            .filter(|n| n.label == label_id)
-            .filter(|n| {
-                n.properties
-                    .get_by_interned_key(&key_id)
-                    .is_some_and(|v| v == property_value)
-            })
-            .map(|n| n.id)
-            .collect()
+            .node_ids_by_label_property_scan(label_id, key_id, property_value)
     }
 
     // ========================================================================
@@ -3167,12 +3161,10 @@ impl CurrentStorage {
     ///
     /// # Performance
     ///
-    /// - **Time Complexity**: O(n) where n is the total number of nodes
-    /// - **Space Complexity**: O(1) - iterator, no allocation
-    /// - **Filtering**: Uses interned string comparison (pointer equality)
+    /// - **Time**: O(M), M = nodes with the label (label index).
+    /// - **Space**: O(M). The function copies the ids first.
     ///
-    /// Note: This operation scans all nodes. For workloads with frequent label scans,
-    /// consider using the query engine's optimized label index lookups.
+    /// An id can be stale for a moment after a concurrent delete.
     ///
     /// # Example
     ///
@@ -3183,16 +3175,11 @@ impl CurrentStorage {
     /// }
     /// ```
     pub fn scan_nodes_by_label(&self, label: &str) -> impl Iterator<Item = NodeId> + '_ {
-        // Look up the label in the interner without creating a new entry
-        // If the label was never interned, no nodes with that label exist
-        let interned_label = GLOBAL_INTERNER.get_id(label);
-
-        self.indexes
-            .iter_nodes()
-            .filter(move |node_ref| {
-                interned_label.is_some_and(|label_id| node_ref.label == label_id)
-            })
-            .map(|node_ref| node_ref.id)
+        // An unknown label has no nodes. Do not intern it.
+        GLOBAL_INTERNER
+            .get_id(label)
+            .into_iter()
+            .flat_map(|label_id| self.indexes.filter_nodes_by_label(label_id))
     }
 
     /// Create an MVCC snapshot at the specified LSN.
