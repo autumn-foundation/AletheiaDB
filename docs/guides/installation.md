@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- **Rust 1.92+** with edition 2024. Check your version: `rustup show`
+- **Rust 1.92+** with edition 2024 (**1.97+** for the `http-server` feature and the `aletheia-server` daemon, which use autumn-web 0.11). Check your version: `rustup show`
 - **[just](https://github.com/casey/just)** — optional command runner used by all `just *` examples in the docs
 
 ```bash
@@ -19,7 +19,7 @@ Add AletheiaDB to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aletheiadb = "0.2"
+aletheiadb = "0.3"
 ```
 
 This gives you the core database with TOML config support. Feature flags are additive — enable only what you need.
@@ -42,14 +42,14 @@ This gives you the core database with TOML config support. Feature flags are add
 
 ```toml
 [dependencies]
-aletheiadb = { version = "0.2", features = ["mcp-server", "observability", "embeddings"] }
+aletheiadb = { version = "0.3", features = ["mcp-server", "observability", "embeddings"] }
 ```
 
 **Example: Minimal — core database only, no extras**
 
 ```toml
 [dependencies]
-aletheiadb = { version = "0.2", default-features = false }
+aletheiadb = { version = "0.3", default-features = false }
 ```
 
 ### Experimental Features
@@ -59,7 +59,7 @@ The `nova` umbrella enables every `semantic-*` experimental module. The stable
 all modules:
 
 ```toml
-aletheiadb = { version = "0.2", features = ["nova", "semantic-search"] }
+aletheiadb = { version = "0.3", features = ["nova", "semantic-search"] }
 ```
 
 If you see a compiler error like `unresolved import` or `item is gated behind the 'nova' feature`, add `features = ["nova"]` to your dependency.

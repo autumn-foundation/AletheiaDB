@@ -414,7 +414,7 @@ The `RetentionPolicy` enum controls snapshot pruning:
 | `KeepN(count)` | Keep N most recent | Bounded: N × snapshot_size |
 | `KeepDuration(d)` | Time-based retention | Bounded: depends on write rate |
 
-**Default**: `KeepN(100)` - ~100 snapshots for typical workloads.
+**Default** (since 0.3.0): `KeepAll`, capped by `max_snapshots` (default 10,000, `DEFAULT_MAX_SNAPSHOTS`). About one snapshot in 10 is a full index copy, so set a lower `max_snapshots` or a `KeepN` policy for large indexes that need short history (Issue #3888, ADR-0063). Before 0.3.0 the default was `KeepN(100)` with `max_snapshots = 100`.
 
 **Delta Snapshot Optimization**
 

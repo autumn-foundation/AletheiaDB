@@ -25,7 +25,7 @@ Consumed by [`tests/compat_0_1_1_datadir.rs`](../../compat_0_1_1_datadir.rs).
 
 > ### 🚑 Current status: this fixture reproduces a RELEASE BLOCKER
 >
-> As of this commit, opening `aletheiadb-0.1.1/` under trunk (0.2.0) **corrupts
+> As of this commit, opening `aletheiadb-0.1.1/` under trunk (0.2.0+) **corrupts
 > the interned-string labels of every entity recovered from the WAL tail** (see
 > the test's `//!` header for the verbatim reproduction). The test is therefore
 > committed `#[ignore]`d as an executable reproduction. Do NOT treat the
@@ -462,7 +462,7 @@ Consumed by [`tests/compat_0_1_1_datadir.rs`](../../compat_0_1_1_datadir.rs)
 
 > ### ✅ Current status: this fixture PROVES the safe upgrade path
 >
-> Opening `aletheiadb-0.1.1-checkpointed/` under trunk (0.2.0) restores the full
+> Opening `aletheiadb-0.1.1-checkpointed/` under trunk (0.2.0+) restores the full
 > graph with **correct labels** — including the exact entities that are
 > label-corrupted in the WAL-tail fixture (`eve`, `frank`, `umbrella`). A cleanly
 > checkpointed / WAL-drained 0.1.1 data dir is therefore the **safe** in-place

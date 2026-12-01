@@ -559,6 +559,11 @@ db.between("2024-01-01", "2024-12-31").track_changes(node_id)
 - **[docs/EMBEDDINGS.md](docs/EMBEDDINGS.md)** - Embedding generation guide
 - **[docs/query-language-design.md](docs/query-language-design.md)** - Query language grammar and semantics
 
+### Release & Upgrade
+- **[CHANGELOG.md](CHANGELOG.md)** - Release notes (current release: 0.3.0)
+- **[docs/guides/migration-0.2-to-0.3.md](docs/guides/migration-0.2-to-0.3.md)** - Upgrading a 0.2.x deployment to 0.3.0
+- **[docs/guides/migration-0.1-to-0.2.md](docs/guides/migration-0.1-to-0.2.md)** - Upgrading a 0.1.x deployment to 0.2.0
+
 ### User Guides
 - **[docs/guides/vector-search-integration.md](docs/guides/vector-search-integration.md)** - Complete vector search API
 - **[docs/guides/vector-search-performance.md](docs/guides/vector-search-performance.md)** - Performance tuning

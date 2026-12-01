@@ -1,5 +1,5 @@
 //! Cross-version compatibility: open a data directory written by the published
-//! AletheiaDB **0.1.1** crate under the current trunk (0.2.0) code.
+//! AletheiaDB **0.1.1** crate under the current trunk (0.2.0+) code.
 //!
 //! # STATUS: RESOLVED (Issue #3746) — open() now REFUSES the corrupting tail
 //!
@@ -226,7 +226,7 @@ fn refuses_to_open_0_1_1_data_dir_with_pre_v13_wal_tail() {
 
     let err = match result {
         Ok(_) => panic!(
-            "trunk (0.2.0) must REFUSE to open a 0.1.x data dir with an unreplayed pre-v13 WAL \
+            "trunk (0.2.0+) must REFUSE to open a 0.1.x data dir with an unreplayed pre-v13 WAL \
              tail rather than silently corrupt its interned labels"
         ),
         Err(e) => e,
@@ -435,7 +435,7 @@ fn checkpointed_0_1_1_datadir_opens_under_trunk_with_full_integrity() {
     // re-snapshots and would mutate the committed fixture bytes).
     let copy = FixtureCopy::from_source(&checkpointed_fixture_dir());
     let db = AletheiaDB::open(&copy.path)
-        .expect("trunk (0.2.0) must open a cleanly-checkpointed 0.1.1 data directory");
+        .expect("trunk (0.2.0+) must open a cleanly-checkpointed 0.1.1 data directory");
 
     // --- Current-state counts -------------------------------------------------
     // Everything was captured in ONE index snapshot; the WAL tail is drained (all
