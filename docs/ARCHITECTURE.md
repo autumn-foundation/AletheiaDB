@@ -6,6 +6,7 @@ This document describes the core architecture principles, design patterns, and s
 
 - [Architecture Principles](#architecture-principles)
 - [System Context (C4 Model)](#system-context-c4-model)
+- [Crate Map](#crate-map)
 - [Design Patterns](#design-patterns)
 - [Hybrid Storage Architecture](#hybrid-storage-architecture)
 - [Temporal Query Processing](#temporal-query-processing)
@@ -70,6 +71,66 @@ C4Context
   Rel(agent, aletheiadb, "Tool Execution", "MCP (stdio)")
   Rel(aletheiadb, filesystem, "Persists", "mmap / fsync")
 ```
+
+## Crate Map
+
+The workspace layout and the rules for changing it are in
+[ADR-0071](adr/0071-workspace-and-module-organization.md). Update this section
+in the same PR as any change to the crate map.
+
+### Packages
+
+| Package | Path | Published | Role |
+|---------|------|-----------|------|
+| `aletheiadb` | `.` (root) | yes | The library and the `aletheia`, `aletheia-mcp`, `aletheia-server` binaries |
+| `aletheia-server` | `crates/aletheia-server` | no | Production autumn-web server and `aletheia-daemon` (HTTP + MCP over HTTP) |
+| `aletheia-eval` | `crates/aletheia-eval` | no | Retrieval-eval harness (Issue #3366) |
+| `aletheia-bench-ldbc` | `crates/aletheia-bench-ldbc` | no | LDBC-style benchmark suite (Issue #3373) |
+| `aletheia-autumn-spike` | `crates/autumn-spike` | no | autumn-web migration spike (Issue #3524) |
+| `aletheiadb` (Python) | `python/` | PyPI `aletheiadatabase` | PyO3 bindings; outside the workspace |
+| fuzz targets | `fuzz/` | no | cargo-fuzz; outside the workspace |
+
+`default-members = ["."]`, so a bare `cargo` command acts on the root package
+only. The other members need `-p <name>`.
+
+### Layers inside `aletheiadb`
+
+An arrow means "depends on". A module may depend only on modules below it.
+
+```mermaid
+flowchart TD
+  surfaces["mcp · http · auth · tenant · bin"]
+  frontends["cypher · sql"]
+  db["db (AletheiaDB)"]
+  engine["api · query · experimental · semantic_search"]
+  storage["storage · index"]
+  support["encryption · provenance_chain · audit"]
+  core["core (IDs, temporal, properties, errors)"]
+  obs["observability (no dependencies)"]
+
+  surfaces --> db
+  surfaces --> frontends
+  frontends --> engine
+  db --> frontends
+  db --> engine
+  engine --> storage
+  storage --> support
+  support --> core
+  storage --> core
+  core --> obs
+```
+
+Known exceptions, to remove before `core` becomes its own crate (ADR-0071,
+D5):
+
+- `core::error` (and `core::error_code`) convert the error types of
+  `storage`, `sql`, `cypher`, `encryption`, and `config` with `From` impls.
+  These are the only code edges from `core` upward.
+- Rustdoc links in `core::changefeed*` and `core::tenant` point at `db` and
+  `tenant`. They are not code, but they break when `core` moves to its own
+  crate.
+- `db` calls `cypher` (`AletheiaDB::execute_cypher`), and
+  `tenant::TenantHandle::mcp_server` builds an MCP server.
 
 ## Design Patterns
 

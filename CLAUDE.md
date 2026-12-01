@@ -49,6 +49,32 @@ Recovery Flow:
 
 **See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for complete architecture documentation.**
 
+### Crate Map and Layout Rules (ADR-0071)
+
+| Package | Path | Role |
+|---------|------|------|
+| `aletheiadb` | `.` (root, published) | The library + `aletheia`, `aletheia-mcp`, `aletheia-server` binaries |
+| `aletheia-server` | `crates/aletheia-server` | autumn-web server + `aletheia-daemon` (`-p aletheia-server`) |
+| `aletheia-eval` | `crates/aletheia-eval` | Retrieval-eval harness |
+| `aletheia-bench-ldbc` | `crates/aletheia-bench-ldbc` | LDBC-style benchmarks |
+| `aletheia-autumn-spike` | `crates/autumn-spike` | autumn-web migration spike |
+
+`python/` and `fuzz/` are outside the workspace. Layers inside `aletheiadb`
+and the known upward edges: [docs/ARCHITECTURE.md#crate-map](docs/ARCHITECTURE.md#crate-map).
+
+The workspace is being reorganized in phases
+([plan](docs/plans/2026-12-01-workspace-reorganization.md),
+[ADR-0071](docs/adr/0071-workspace-and-module-organization.md)). For new code:
+
+- A new module with children is `foo.rs` + `foo/`, not `foo/mod.rs`.
+- Unit tests go in `foo/tests.rs` (`#[cfg(test)] mod tests;`), not inline and
+  not through `#[path]`.
+- Moves land as a move-only commit (`git mv`) before any edit commit. A moved
+  public item keeps its old path through `pub use`.
+- Docs that describe current code must name `src/` files that exist
+  (`living_docs_reference_existing_source_paths` in
+  `tests/documentation_validation.rs`).
+
 ## Rust Coding Standards
 
 **See [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) for comprehensive coding guidelines.**

@@ -91,7 +91,7 @@ Counts of `crate::<module>` paths. A crate split must follow these edges.
 
 | Module | Lines | Depends on (count) |
 |--------|------:|--------------------|
-| `core` | 36,512 | storage 21, observability 19, sql 13, cypher 9, db 8, encryption 4 — **upward edges**, nearly all in `core/error.rs` (43) plus `changefeed*.rs`, `tenant.rs` |
+| `core` | 36,512 | storage 21, observability 19, sql 13, cypher 9, db 8, encryption 4. The code edges upward are the `From` impls in `core/error.rs` and `core/error_code.rs`. The `db`/`tenant` counts are rustdoc links. `observability` has no dependencies, so it can sit below `core`. |
 | `storage` | 102,537 | core 823, index 94, encryption 86, db 20 |
 | `index` | 30,519 | core 140, storage 6 |
 | `api` | 31,396 | core 325, storage 35, db 10 |
@@ -109,7 +109,8 @@ Counts of `crate::<module>` paths. A crate split must follow these edges.
 Facts that limit a crate split:
 
 1. `core::error::Error` holds the error types of `sql`, `cypher`, `storage`,
-   `encryption`, and `config`. So `core` depends on almost every subsystem.
+   `encryption`, and `config` (`From` impls). These are the only code edges
+   from `core` upward.
 2. `AletheiaDB` has inherent methods that call subsystems (`execute_cypher`
    calls `cypher`, `tenant::TenantHandle::mcp_server` builds an MCP server).
    An inherent method cannot move to a crate above `AletheiaDB`.
