@@ -77,6 +77,9 @@
 //! # fn main() {}
 //! ```
 
+// Panics are bugs in library code. Tests may unwrap.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use crate::AletheiaDB;
 use crate::core::error::Result;
 use crate::core::id::{EdgeId, NodeId};
@@ -145,7 +148,9 @@ impl<'a> Chronos<'a> {
         visited.insert(start);
 
         while let Some(path) = queue.pop_front() {
-            let current = *path.last().unwrap();
+            let Some(&current) = path.last() else {
+                continue;
+            };
 
             if current == end {
                 return Ok(Some(path));
@@ -253,7 +258,7 @@ impl<'a> Chronos<'a> {
 
             // Merge overlapping/adjacent intervals for this edge (though versions shouldn't overlap usually)
             // But let's be safe.
-            edge_intervals = Self::merge_intervals(edge_intervals);
+            edge_intervals = Self::merge_intervals(edge_intervals)?;
 
             // Intersect current common_intervals with edge_intervals
             common_intervals = Self::intersect_interval_sets(&common_intervals, &edge_intervals)?;
@@ -276,32 +281,27 @@ impl<'a> Chronos<'a> {
         Ok(total_valid_duration as f32 / window_duration as f32)
     }
 
-    // Helper: Merge overlapping/adjacent intervals
-    fn merge_intervals(mut intervals: Vec<TimeRange>) -> Vec<TimeRange> {
-        if intervals.is_empty() {
-            return intervals;
-        }
+    // Helper: Merge overlapping/adjacent intervals.
+    // `TimeRange::new` cannot fail here: next.end > current.end >= current.start.
+    fn merge_intervals(mut intervals: Vec<TimeRange>) -> Result<Vec<TimeRange>> {
         intervals.sort_by_key(|r| r.start());
+        let mut iter = intervals.into_iter();
+        let Some(mut current) = iter.next() else {
+            return Ok(Vec::new());
+        };
 
         let mut merged = Vec::new();
-        let mut current = intervals[0];
-
-        for next in intervals.into_iter().skip(1) {
+        for next in iter {
             if next.start() <= current.end() {
-                // Overlap or adjacent, extend current
-                if next.end() > current.end() {
-                    // We need to reconstruct TimeRange because fields are private/immutable
-                    // Assuming we can create new TimeRange.
-                    // This unwrap is safe because start <= end is guaranteed if next.end > current.end >= current.start
-                    current = TimeRange::new(current.start(), next.end()).unwrap();
-                }
+                // Overlap or adjacent: extend current.
+                current = TimeRange::new(current.start(), current.end().max(next.end()))?;
             } else {
                 merged.push(current);
                 current = next;
             }
         }
         merged.push(current);
-        merged
+        Ok(merged)
     }
 
     // Helper: Intersect two sets of disjoint sorted intervals
@@ -399,6 +399,65 @@ mod tests {
     use crate::api::transaction::WriteOps;
     use crate::core::property::PropertyMapBuilder;
     use crate::core::temporal::time;
+
+    fn range(a: i64, b: i64) -> TimeRange {
+        TimeRange::new(time::from_secs(a), time::from_secs(b)).unwrap()
+    }
+
+    #[test]
+    fn test_merge_intervals_empty() {
+        assert!(Chronos::merge_intervals(Vec::new()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_merge_intervals_overlap_adjacent_and_disjoint() {
+        let merged = Chronos::merge_intervals(vec![
+            range(50, 60),
+            range(0, 10),
+            range(10, 20), // adjacent
+            range(5, 15),  // overlap
+            range(55, 58), // contained
+        ])
+        .unwrap();
+        assert_eq!(merged, vec![range(0, 20), range(50, 60)]);
+    }
+
+    #[test]
+    fn test_path_stability_before_during_after_creation() {
+        let db = AletheiaDB::new().unwrap();
+        let props = PropertyMapBuilder::new().build();
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(10));
+
+        let t_a = time::now();
+        pause();
+        let t_b = time::now();
+        pause();
+        let a = db.create_node("Node", props.clone()).unwrap();
+        let b = db.create_node("Node", props.clone()).unwrap();
+        let c = db.create_node("Node", props.clone()).unwrap();
+        let e1 = db.create_edge(a, b, "NEXT", props.clone()).unwrap();
+        let e2 = db.create_edge(b, c, "NEXT", props.clone()).unwrap();
+        pause();
+        let t_c = time::now();
+        pause();
+        let t_d = time::now();
+
+        let chronos = Chronos::new(&db);
+        let before = TimeRange::new(t_a, t_b).unwrap();
+        let during = TimeRange::new(t_b, t_c).unwrap();
+        let after = TimeRange::new(t_c, t_d).unwrap();
+
+        // Empty path is trivially stable.
+        assert_eq!(chronos.path_stability(&[], after).unwrap(), 1.0);
+        // Edges did not exist yet.
+        assert_eq!(chronos.path_stability(&[e1, e2], before).unwrap(), 0.0);
+        // Edges existed for the whole window.
+        assert_eq!(chronos.path_stability(&[e1], after).unwrap(), 1.0);
+        assert_eq!(chronos.path_stability(&[e1, e2], after).unwrap(), 1.0);
+        // Edges appeared inside the window.
+        let partial = chronos.path_stability(&[e1, e2], during).unwrap();
+        assert!(partial > 0.0 && partial < 1.0, "got {partial}");
+    }
 
     #[test]
     fn test_snapshot_pathfinding() {

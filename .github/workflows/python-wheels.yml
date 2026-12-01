@@ -37,7 +37,22 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      # The maturin download in the container fails now and then.
+      # Try once more after a short wait (Issue #3925).
       - uses: PyO3/maturin-action@v1
+        id: build
+        continue-on-error: true
+        with:
+          working-directory: python
+          target: ${{ matrix.target }}
+          manylinux: 2_28
+          rust-toolchain: stable
+          args: --release --out dist -vv
+      - name: Wait before retry
+        if: steps.build.outcome == 'failure'
+        run: sleep 60
+      - uses: PyO3/maturin-action@v1
+        if: steps.build.outcome == 'failure'
         with:
           working-directory: python
           target: ${{ matrix.target }}

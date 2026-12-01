@@ -10,6 +10,9 @@
 //!
 //! This allows you to *see* clusters that form not just from edges, but from shared meaning.
 
+// Panics are bugs in library code. Tests may unwrap.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+
 use crate::core::id::NodeId;
 use std::collections::HashMap;
 
@@ -212,6 +215,13 @@ impl LayoutEngine {
         }
     }
 
+    /// Add `force` to the entry for `id`. Unknown ids are ignored.
+    fn apply_force(forces: &mut HashMap<NodeId, Point>, id: NodeId, force: Point) {
+        if let Some(f) = forces.get_mut(&id) {
+            *f = f.add(&force);
+        }
+    }
+
     /// Execute one step of physics.
     pub fn step(&mut self) {
         let k = self.config.optimal_distance;
@@ -222,39 +232,39 @@ impl LayoutEngine {
             .collect();
 
         // 1. Repulsion (Coulomb) - All pairs
-        // Optimizing: only check pairs? O(N^2) is fine for small N (< 500).
-        for i in 0..self.nodes.len() {
-            let u = self.nodes[i];
-            let pos_u = self.positions[&u];
+        // O(N^2) is fine for small N (< 500).
+        let mut rest = self.nodes.as_slice();
+        while let Some((&u, tail)) = rest.split_first() {
+            rest = tail;
+            let Some(&pos_u) = self.positions.get(&u) else {
+                continue;
+            };
 
-            for j in (i + 1)..self.nodes.len() {
-                let v = self.nodes[j];
-                let pos_v = self.positions[&v];
+            for &v in tail {
+                let Some(&pos_v) = self.positions.get(&v) else {
+                    continue;
+                };
 
                 let delta = pos_u.sub(&pos_v);
-                let dist = delta.magnitude();
-
                 // Avoid division by zero
-                let dist = if dist < 0.1 { 0.1 } else { dist };
+                let dist = delta.magnitude().max(0.1);
 
                 // F = k^2 / d
                 let repulsion = (k * k) / dist * self.config.repulsion_strength;
                 let force_vec = delta.normalize().scale(repulsion);
 
-                // Apply to u (push away)
-                let f_u = forces.get_mut(&u).unwrap();
-                *f_u = f_u.add(&force_vec);
-
-                // Apply to v (push away - opposite direction)
-                let f_v = forces.get_mut(&v).unwrap();
-                *f_v = f_v.sub(&force_vec);
+                // Push u away, v the opposite way.
+                Self::apply_force(&mut forces, u, force_vec);
+                Self::apply_force(&mut forces, v, force_vec.scale(-1.0));
             }
         }
 
         // 2. Attraction (Springs) - Edges
         for &(u, v) in &self.edges {
-            let pos_u = self.positions[&u];
-            let pos_v = self.positions[&v];
+            let (Some(&pos_u), Some(&pos_v)) = (self.positions.get(&u), self.positions.get(&v))
+            else {
+                continue;
+            };
 
             let delta = pos_u.sub(&pos_v);
             let dist = delta.magnitude();
@@ -263,54 +273,42 @@ impl LayoutEngine {
             let attraction = (dist * dist) / k * self.config.spring_strength;
             let force_vec = delta.normalize().scale(attraction);
 
-            // Pull u towards v (subtract delta which points u->v? No, delta is u-v)
-            // If u is at (10,0) and v is at (0,0), delta is (10,0).
-            // We want u to move left (-). So we subtract force_vec.
-            let f_u = forces.get_mut(&u).unwrap();
-            *f_u = f_u.sub(&force_vec);
-
-            let f_v = forces.get_mut(&v).unwrap();
-            *f_v = f_v.add(&force_vec);
+            // delta = pos_u - pos_v (points from v to u). Pull u back along it.
+            Self::apply_force(&mut forces, u, force_vec.scale(-1.0));
+            Self::apply_force(&mut forces, v, force_vec);
         }
 
         // 3. Semantic Gravity - Vector Similarity
         for (&(u, v), &similarity) in &self.semantic_links {
-            let pos_u = self.positions[&u];
-            let pos_v = self.positions[&v];
+            let (Some(&pos_u), Some(&pos_v)) = (self.positions.get(&u), self.positions.get(&v))
+            else {
+                continue;
+            };
 
             let delta = pos_u.sub(&pos_v);
-            // Linear attraction based on similarity
-            // Stronger similarity = Stronger pull
+            // Stronger similarity = stronger pull
             let gravity = similarity * self.config.semantic_strength;
             let force_vec = delta.normalize().scale(gravity);
 
-            let f_u = forces.get_mut(&u).unwrap();
-            *f_u = f_u.sub(&force_vec);
-
-            let f_v = forces.get_mut(&v).unwrap();
-            *f_v = f_v.add(&force_vec);
+            Self::apply_force(&mut forces, u, force_vec.scale(-1.0));
+            Self::apply_force(&mut forces, v, force_vec);
         }
 
         // 4. Update Positions
         for &id in &self.nodes {
-            let force = forces[&id];
+            let (Some(&force), Some(pos)) = (forces.get(&id), self.positions.get_mut(&id)) else {
+                continue;
+            };
 
             // Cap movement by temperature
-            let mag = force.magnitude();
             let limit = self.temperature;
-
-            let movement = if mag > limit {
+            let movement = if force.magnitude() > limit {
                 force.normalize().scale(limit)
             } else {
                 force
             };
 
-            let pos = self.positions.get_mut(&id).unwrap();
             *pos = pos.add(&movement);
-
-            // Bound within canvas (optional, but keeps things sane)
-            // pos.x = pos.x.clamp(0.0, self.config.width);
-            // pos.y = pos.y.clamp(0.0, self.config.height);
         }
 
         // Cool down
@@ -363,6 +361,136 @@ mod tests {
             d12,
             d13
         );
+    }
+
+    /// Two nodes at known spots. Huge canvas, so the temperature cap is off.
+    fn pair(config: LayoutConfig) -> (LayoutEngine, NodeId, NodeId) {
+        let mut engine = LayoutEngine::new(LayoutConfig {
+            width: 1_000_000.0,
+            ..config
+        });
+        let (a, b) = (NodeId::new(1).unwrap(), NodeId::new(2).unwrap());
+        engine.add_node(a);
+        engine.add_node(b);
+        engine.positions.insert(a, Point::new(0.0, 0.0));
+        engine.positions.insert(b, Point::new(10.0, 0.0));
+        (engine, a, b)
+    }
+
+    fn quiet() -> LayoutConfig {
+        LayoutConfig {
+            repulsion_strength: 0.0,
+            spring_strength: 0.0,
+            semantic_strength: 0.0,
+            ..LayoutConfig::default()
+        }
+    }
+
+    #[test]
+    fn test_step_repulsion_pushes_apart() {
+        let (mut e, a, b) = pair(LayoutConfig {
+            repulsion_strength: 1.0,
+            ..quiet()
+        });
+        e.step();
+        // F = k^2 / d = 2500 / 10 = 250, along the x axis.
+        assert!((e.positions[&a].x + 250.0).abs() < 1e-3);
+        assert!((e.positions[&b].x - 260.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_step_spring_pulls_together() {
+        let (mut e, a, b) = pair(LayoutConfig {
+            spring_strength: 1.0,
+            ..quiet()
+        });
+        e.add_edge(a, b);
+        e.step();
+        // F = d^2 / k = 100 / 50 = 2.
+        assert!((e.positions[&a].x - 2.0).abs() < 1e-3);
+        assert!((e.positions[&b].x - 8.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_step_semantic_pulls_together() {
+        let (mut e, a, b) = pair(LayoutConfig {
+            semantic_strength: 4.0,
+            ..quiet()
+        });
+        e.add_semantic_link(a, b, 0.5);
+        e.step();
+        // F = similarity * strength = 2.
+        assert!((e.positions[&a].x - 2.0).abs() < 1e-3);
+        assert!((e.positions[&b].x - 8.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_step_movement_is_capped_by_temperature() {
+        let (mut e, a, b) = pair(LayoutConfig {
+            repulsion_strength: 1.0,
+            ..quiet()
+        });
+        e.temperature = 5.0;
+        e.step();
+        // Force is 250, but movement is limited to 5.
+        assert!((e.positions[&a].x + 5.0).abs() < 1e-3);
+        assert!((e.positions[&b].x - 15.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_step_small_force_is_not_scaled_up() {
+        let (mut e, a, _) = pair(LayoutConfig {
+            semantic_strength: 4.0,
+            ..quiet()
+        });
+        e.add_semantic_link(a, NodeId::new(2).unwrap(), 0.5);
+        e.temperature = 100.0;
+        e.step();
+        assert!((e.positions[&a].x - 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_empty_engine_runs() {
+        let mut engine = LayoutEngine::new(LayoutConfig::default());
+        engine.run();
+        assert!(engine.get_positions().is_empty());
+    }
+
+    #[test]
+    fn test_degenerate_inputs_stay_finite() {
+        let mut engine = LayoutEngine::new(LayoutConfig::default());
+        let n1 = NodeId::new(1).unwrap();
+        let n2 = NodeId::new(2).unwrap();
+        engine.add_edge(n1, n1); // self-loop
+        engine.add_edge(n1, n2);
+        engine.add_edge(n1, n2); // duplicate edge
+        engine.add_semantic_link(n2, n1, 0.5);
+        engine.run();
+        assert_eq!(engine.get_positions().len(), 2);
+        for p in engine.get_positions().values() {
+            assert!(p.x.is_finite() && p.y.is_finite());
+        }
+    }
+
+    #[test]
+    fn test_layout_is_deterministic() {
+        let build = || {
+            let mut e = LayoutEngine::new(LayoutConfig::default());
+            let (a, b, c) = (
+                NodeId::new(1).unwrap(),
+                NodeId::new(2).unwrap(),
+                NodeId::new(3).unwrap(),
+            );
+            e.add_edge(a, b);
+            e.add_edge(b, c);
+            e.add_semantic_link(a, c, 0.8);
+            e.run();
+            e
+        };
+        let (e1, e2) = (build(), build());
+        for (id, p) in e1.get_positions() {
+            assert_eq!(*p, e2.get_positions()[id]);
+        }
     }
 
     #[test]
