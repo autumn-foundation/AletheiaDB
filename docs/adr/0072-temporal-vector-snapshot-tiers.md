@@ -61,7 +61,12 @@ set only how far back an as-of search goes.
    index counts the error (`spill_errors`), and the next try comes after
    `recent_window` more snapshots.
 8. **Commit time.** A commit records its snapshot at its commit time, the
-   same time that a rebuild from history uses.
+   same time that a rebuild from history uses. The snapshots form a chain,
+   so a snapshot time at or before the newest one gives no snapshot; its
+   changes are in the newer snapshot. When two commits finish out of order,
+   an as-of search between their commit times thus shows the state before
+   the earlier commit. The old design had the opposite error: it put the
+   later data at the earlier time.
 9. **Config.** `SnapshotTierConfig` (`recent_window` 64, `cache_capacity` 4,
    `exact_search_limit` 4096, `spill_dir`). A database reads it from
    `VectorIndexConfig::temporal_tiers`. It is not a field of

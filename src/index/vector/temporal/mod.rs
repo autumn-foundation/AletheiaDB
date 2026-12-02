@@ -2397,10 +2397,12 @@ mod tests {
         let snapshot_count = index.snapshot_count();
         assert!(snapshot_count > 0, "Expected snapshots to be created");
 
-        // Verify we can query without errors
+        // Verify we can query without errors. The threads race, so a
+        // snapshot time that is not after the newest one is skipped (its
+        // changes are in the newer snapshot). Query after all of them.
         let query = vec![0.0, 0.0, 0.0, 0.0];
-        let results = index.find_similar_as_of(&query, 10, 10000.into())?;
-        assert!(!results.is_empty());
+        let results = index.find_similar_as_of(&query, 10, 100_000.into())?;
+        assert_eq!(results.len(), 10);
 
         Ok(())
     }

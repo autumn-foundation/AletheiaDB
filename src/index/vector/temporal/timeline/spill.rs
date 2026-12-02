@@ -576,8 +576,9 @@ fn read_block(file: &mut File, len: u64, at: u64) -> Result<Vec<(NodeId, u64)>> 
         .ok_or_else(corrupt)?;
     let mut bytes = vec![0u8; usize::try_from(bytes_len).map_err(|_| corrupt())?];
     read_exact_at(file, at + 8, &mut bytes)?;
-    bytes
-        .chunks_exact(ENTRY_LEN as usize)
+    let (entries, _) = bytes.as_chunks::<{ ENTRY_LEN as usize }>();
+    entries
+        .iter()
         .map(|c| {
             let mut node = [0u8; 8];
             let mut loc = [0u8; 8];
@@ -601,7 +602,7 @@ fn read_payload(file: &mut File, dims: usize, loc: u64) -> Result<Arc<[f32]>> {
     {
         let mut bytes = vec![0u8; dims * 4];
         read_exact_at(file, loc, &mut bytes)?;
-        for (x, c) in vector.iter_mut().zip(bytes.chunks_exact(4)) {
+        for (x, c) in vector.iter_mut().zip(bytes.as_chunks::<4>().0) {
             *x = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
         }
     }
