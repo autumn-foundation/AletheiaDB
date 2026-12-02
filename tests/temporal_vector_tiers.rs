@@ -127,6 +127,17 @@ fn as_of_hits_are_the_same_after_reopen_and_spill() {
         db.persist_indexes().unwrap();
     }
     let db = open(dir.path(), tiers);
+    // A background job moves the rebuilt snapshots to disk after the open.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while db
+        .temporal_vector_tier_stats(PROPERTY)
+        .unwrap()
+        .recent_snapshots
+        > 4
+    {
+        assert!(std::time::Instant::now() < deadline, "spill backlog stuck");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert!(
         db.temporal_vector_tier_stats(PROPERTY)
             .unwrap()

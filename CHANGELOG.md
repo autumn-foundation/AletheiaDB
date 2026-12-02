@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commit and an open build no snapshot HNSW. The newest `recent_window`
   snapshots stay in memory. Older snapshots go to a spill file on disk. An
   as-of search scans a small snapshot or builds an HNSW on first use, through
-  a bounded cache. With encryption at rest, all snapshots stay in memory. In a
+  a bounded cache. An open keeps the rebuilt snapshots in memory, and a
+  background job moves the old ones to disk (`spill_backlog`). With encryption at rest, all snapshots stay in memory. In a
   database, the temporal index uses the live HNSW of the vector index when the
   HNSW configs are equal, so each write inserts one time. Configure with
   `VectorIndexConfig::temporal_tiers` (`SnapshotTierConfig`). New:

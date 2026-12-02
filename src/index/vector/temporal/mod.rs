@@ -109,6 +109,13 @@ use search::{CacheKey, CacheValue, SearchCache, Searcher};
 use snapshot::{SnapshotMetadata, VectorState};
 use timeline::{ChangeSet, SnapshotMeta, SnapshotTimeline, StateSource, VectorMap, apply_changes};
 
+/// Snapshots that one commit moves to disk at most. One keeps the window;
+/// the others drain a backlog.
+const COMMIT_SPILL_BUDGET: usize = 4;
+
+/// Snapshots that [`TemporalVectorIndex::spill_backlog`] moves under one lock.
+const BACKLOG_SPILL_BATCH: usize = 16;
+
 /// # Thread Safety
 ///
 /// This struct is thread-safe. Multiple threads can query concurrently.
@@ -411,12 +418,34 @@ impl TemporalVectorIndex {
         Ok(())
     }
 
+    /// Move the snapshots over the recent window to disk, a few at a time.
+    ///
+    /// A rebuild from history keeps all its snapshots in memory, so the open
+    /// writes no file. Call this after the rebuild, off the open path. A
+    /// commit also moves a few snapshots of the backlog.
+    pub fn spill_backlog(&self) {
+        loop {
+            let mut timeline = self.timeline.write();
+            let more = timeline.spill_excess(BACKLOG_SPILL_BATCH);
+            timeline.compact();
+            if !more {
+                return;
+            }
+        }
+    }
+
     /// Record a snapshot at `current_time`. It holds the changes since the
     /// snapshot before. It builds no HNSW.
     ///
     /// A time at or before the newest snapshot gives no snapshot. Its changes
     /// go into the next snapshot.
     fn create_snapshot_internal(&self, current_time: Timestamp) -> Result<()> {
+        self.create_snapshot(current_time, COMMIT_SPILL_BUDGET)
+    }
+
+    /// [`create_snapshot_internal`](Self::create_snapshot_internal) that moves
+    /// at most `spill_budget` snapshots to disk.
+    fn create_snapshot(&self, current_time: Timestamp, spill_budget: usize) -> Result<()> {
         let _seq = self.snapshot_seq.lock();
         let newest = self.timeline.read().newest();
         if newest.is_some_and(|newest| newest.timestamp >= current_time) {
@@ -441,14 +470,14 @@ impl TemporalVectorIndex {
 
         let mut timeline = self.timeline.write();
         timeline.push(meta, changes)?;
-        self.enforce_limits(&mut timeline, self.config.max_snapshots);
+        self.enforce_limits(&mut timeline, self.config.max_snapshots, spill_budget);
         Ok(())
     }
 
     /// Remove snapshots over `max`, then move the oldest recent snapshots to
     /// disk. A disk error keeps the snapshots in place and increments
     /// `spill_errors`.
-    fn enforce_limits(&self, timeline: &mut SnapshotTimeline, max: usize) {
+    fn enforce_limits(&self, timeline: &mut SnapshotTimeline, max: usize, spill_budget: usize) {
         let mut dropped = false;
         while timeline.len() > max {
             match timeline.pop_oldest() {
@@ -459,7 +488,7 @@ impl TemporalVectorIndex {
                 }
             }
         }
-        timeline.spill_excess();
+        timeline.spill_excess(spill_budget);
         timeline.compact();
         if dropped {
             self.cache

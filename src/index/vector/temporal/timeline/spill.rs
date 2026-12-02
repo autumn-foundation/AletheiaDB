@@ -388,6 +388,9 @@ impl SpillStore {
             ))
             .into());
         }
+        #[cfg(target_endian = "little")]
+        buf.extend_from_slice(bytemuck::cast_slice(vector));
+        #[cfg(not(target_endian = "little"))]
         for x in vector {
             buf.extend_from_slice(&x.to_le_bytes());
         }
@@ -591,12 +594,18 @@ fn read_block(file: &mut File, len: u64, at: u64) -> Result<Vec<(NodeId, u64)>> 
 }
 
 fn read_payload(file: &mut File, dims: usize, loc: u64) -> Result<Arc<[f32]>> {
-    let mut bytes = vec![0u8; dims * 4];
-    read_exact_at(file, loc, &mut bytes)?;
-    Ok(bytes
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect())
+    let mut vector = vec![0f32; dims];
+    #[cfg(target_endian = "little")]
+    read_exact_at(file, loc, bytemuck::cast_slice_mut(&mut vector))?;
+    #[cfg(not(target_endian = "little"))]
+    {
+        let mut bytes = vec![0u8; dims * 4];
+        read_exact_at(file, loc, &mut bytes)?;
+        for (x, c) in vector.iter_mut().zip(bytes.chunks_exact(4)) {
+            *x = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+        }
+    }
+    Ok(Arc::from(vector))
 }
 
 fn read_exact_at(file: &mut File, at: u64, buf: &mut [u8]) -> Result<()> {

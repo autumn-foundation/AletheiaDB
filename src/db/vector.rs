@@ -296,6 +296,7 @@ impl AletheiaDB {
         if created_vector_index && let Some(ref tracker) = self.persistence_tracker {
             tracker.record_vector_mutation();
         }
+        spill_backlog_in_background(&temporal_index);
 
         // Pre-anchor hooks keep vector snapshots in step with graph anchors.
         // Append them: each temporal index needs its own hook.
@@ -1267,6 +1268,23 @@ impl AletheiaDB {
             .find_drift_in(property_name, threshold, time_range, metric)
             .record_error_metric()
     }
+}
+
+/// Move the snapshots that a rebuild from history keeps in memory to disk,
+/// off the open path. Without threads (wasm), do it now.
+fn spill_backlog_in_background(index: &Arc<TemporalVectorIndex>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let job = Arc::clone(index);
+        if std::thread::Builder::new()
+            .name("temporal-vector-spill".to_string())
+            .spawn(move || job.spill_backlog())
+            .is_ok()
+        {
+            return;
+        }
+    }
+    index.spill_backlog();
 }
 
 #[cfg(test)]

@@ -40,7 +40,7 @@ fn timeline(window: usize) -> SnapshotTimeline {
     for (i, step) in steps.iter().enumerate() {
         tl.push(meta((i as i64 + 1) * 10, i, 0), changes(step))
             .unwrap();
-        tl.spill_excess();
+        tl.spill_excess(usize::MAX);
     }
     tl
 }
@@ -104,7 +104,7 @@ fn pop_oldest_rebases_each_tier() {
         assert!(tl.pop_oldest().unwrap().is_none());
         // A new snapshot builds on the state at the last removed one.
         tl.push(meta(60, 5, 0), changes(&[(3, Some(6.0))])).unwrap();
-        tl.spill_excess();
+        tl.spill_excess(usize::MAX);
         assert_eq!(
             sorted(&tl.state_at(0).unwrap().load().unwrap()),
             vec![(1, 5.0), (3, 6.0)]
@@ -142,7 +142,7 @@ fn spill_failure_backs_off() {
     for t in 1..=6 {
         tl.push(meta(t * 10, t as usize, 0), changes(&[(1, Some(t as f32))]))
             .unwrap();
-        tl.spill_excess();
+        tl.spill_excess(usize::MAX);
     }
     // Tries at 3 and 5 records. Each failure waits for `window` more.
     assert_eq!(tl.spill_errors(), 2);

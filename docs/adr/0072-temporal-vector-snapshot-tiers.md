@@ -45,8 +45,12 @@ set only how far back an as-of search goes.
    the anchor. A bounded LRU cache (`cache_capacity` entries) keeps them.
    No build and no vector read from the spill file runs under a lock.
 5. **The spill file is scratch data.** History is the source of truth. An
-   open rebuilds the change records from history (ADR-0063) and writes a new
-   spill file. A database with persistence writes it in
+   open rebuilds the change records from history (ADR-0063) in memory and
+   writes no file. A background job (`spill_backlog`) then moves the
+   snapshots over the window to a new spill file, 16 at a time. A commit
+   moves at most 4 snapshots, so it also drains a backlog. The rebuild checks
+   and compares the vectors in parallel, and skips the check of a live vector
+   with the bytes of its replayed vector. A database with persistence writes it in
    `{persistence.data_dir}/temporal_vector_spill`. At open, it deletes the
    spill files of other processes there. An ephemeral database uses a
    temporary directory.
@@ -65,7 +69,12 @@ set only how far back an as-of search goes.
 
 ## Consequences
 
-- Commit and open costs do not depend on `max_snapshots`.
+- Commit and open costs do not depend on `max_snapshots`. Measured with
+  `benches/temporal_vector_tiers.rs` (3,000 nodes, 1,536 dimensions, group
+  commit): commit 11.09 ms (off), 11.25 ms (200), 11.09 ms (1,000); reopen
+  62.6 ms (off), 66.8 ms (200), 68.2 ms (1,000). With async durability a
+  commit costs about 35 µs more than with no temporal index, for any
+  snapshot count.
 - Resident memory: the change records of the recent window, the cache
   (`cache_capacity` entries; one entry can hold a full state or an HNSW),
   about 64 bytes for each snapshot on disk, and three maps with one entry for

@@ -117,6 +117,53 @@ fn backfill_builds_no_hnsw() {
 }
 
 #[test]
+fn backfill_defers_the_spill_to_the_backlog_job() {
+    let index = index(1000, tiers(8));
+    let changes = (1..=100)
+        .map(|t| VectorChange {
+            at: ts(t * 10),
+            node: id(t as u64 % 30 + 1),
+            vector: Some(Arc::from(&vector(t as u64)[..])),
+        })
+        .collect();
+    index.backfill(changes, std::iter::empty()).unwrap();
+    let before: Vec<_> = (1..=100).map(|t| hits(&index, t * 10)).collect();
+    assert_eq!(
+        index.tier_stats().disk_snapshots,
+        0,
+        "the open writes no file"
+    );
+    assert_eq!(index.tier_stats().recent_snapshots, 100);
+
+    index.spill_backlog();
+    let stats = index.tier_stats();
+    assert_eq!(stats.recent_snapshots, 8);
+    assert_eq!(stats.disk_snapshots, 92);
+    let after: Vec<_> = (1..=100).map(|t| hits(&index, t * 10)).collect();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn a_commit_drains_a_backlog_a_few_records_at_a_time() {
+    let index = index(1000, tiers(4));
+    let changes = (1..=40)
+        .map(|t| VectorChange {
+            at: ts(t * 10),
+            node: id(t as u64),
+            vector: Some(Arc::from(&vector(t as u64)[..])),
+        })
+        .collect();
+    index.backfill(changes, std::iter::empty()).unwrap();
+    commit(&index, 1000, 1, 99);
+    let stats = index.tier_stats();
+    assert!(stats.disk_snapshots > 0 && stats.disk_snapshots < 37);
+    for t in 0..40 {
+        commit(&index, 2000 + t, 2, t as u64);
+    }
+    assert_eq!(index.tier_stats().recent_snapshots, 4);
+}
+
+#[test]
 fn old_snapshots_move_to_disk() {
     let index = index(1000, tiers(8));
     for t in 1..=40 {

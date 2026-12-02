@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use aletheiadb::config::durable_config_for_data_dir;
 use aletheiadb::core::NodeId;
 use aletheiadb::index::vector::temporal::{
-    RetentionPolicy, SnapshotStrategy, TemporalVectorConfig,
+    RetentionPolicy, SnapshotStrategy, SnapshotTierConfig, TemporalVectorConfig,
 };
 use aletheiadb::index::vector::{DistanceMetric, HnswConfig};
 use aletheiadb::storage::wal::DurabilityMode;
@@ -141,6 +141,17 @@ fn bench_commit(c: &mut Criterion) {
     group.finish();
 }
 
+/// Wait until the background job has moved the rebuilt snapshots to disk.
+fn wait_for_spill(db: &AletheiaDB) {
+    let window = SnapshotTierConfig::default().recent_window;
+    while db
+        .temporal_vector_tier_stats(PROPERTY)
+        .is_some_and(|s| s.recent_snapshots > window && s.spill_errors == 0)
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn bench_reopen(c: &mut Criterion) {
     let (nodes, dims) = (nodes(), dims());
     let mut group = c.benchmark_group("temporal_tiers/reopen");
@@ -156,6 +167,9 @@ fn bench_reopen(c: &mut Criterion) {
                     let start = Instant::now();
                     let db = open(dir.path());
                     total += start.elapsed();
+                    // Untimed: let the background spill of this open end,
+                    // so it does not run during the next timed open.
+                    wait_for_spill(&db);
                     drop(db);
                 }
                 total

@@ -262,8 +262,16 @@ impl SnapshotTimeline {
     ///
     /// A failure leaves the snapshots in memory. The next try comes after
     /// `window` more snapshots.
-    pub(crate) fn spill_excess(&mut self) {
+    ///
+    /// It moves at most `budget` snapshots. Returns `true` if more snapshots
+    /// are over the window and no back-off stops the next try.
+    pub(crate) fn spill_excess(&mut self, budget: usize) -> bool {
+        let mut moved = 0;
         while self.recent.len() > self.window && self.recent.len() >= self.retry_at {
+            if moved == budget {
+                return true;
+            }
+            moved += 1;
             if let Err(e) = self.spill_one() {
                 self.spill_errors += 1;
                 self.retry_at = self.recent.len() + self.window;
@@ -272,10 +280,11 @@ impl SnapshotTimeline {
                         "temporal vector snapshots stay in memory: spill failed: {e}"
                     ));
                 }
-                return;
+                return false;
             }
             self.retry_at = 0;
         }
+        false
     }
 
     fn spill_one(&mut self) -> Result<()> {
