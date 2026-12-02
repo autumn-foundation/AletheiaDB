@@ -236,11 +236,30 @@ impl AletheiaDB {
         let installed = (|| {
             if created_vector_index {
                 self.current
-                    .rebuild_vector_index(property_name, resolved_hnsw_config)?;
+                    .rebuild_vector_index(property_name, resolved_hnsw_config.clone())?;
             }
 
             // Fill a detached index. Writes reach it only after the install.
-            let temporal_index = Arc::new(TemporalVectorIndex::new(resolved_config.clone())?);
+            // It uses the live HNSW of the vector index when the configs
+            // agree, so a write and an open insert each vector one time.
+            let tiers = self.temporal_tiers.clone();
+            let temporal_index = match self.current.vector_index_for(property_name) {
+                Some(live) if live.config() == resolved_hnsw_config => Arc::new(
+                    TemporalVectorIndex::with_live_index(resolved_config.clone(), tiers, live)?,
+                ),
+                live => {
+                    if live.is_some() {
+                        crate::db::temporal_vector_sidecar::log_warning(&format!(
+                            "temporal vector index '{property_name}' has another HNSW config \
+                             than the vector index; it keeps its own live HNSW"
+                        ));
+                    }
+                    Arc::new(TemporalVectorIndex::with_tiers(
+                        resolved_config.clone(),
+                        tiers,
+                    )?)
+                }
+            };
             let timeline = historical.node_vector_changes(property_name);
             let live = self.current.node_vectors(property_name);
             let report = temporal_index.backfill(timeline.changes, live)?;
@@ -277,6 +296,7 @@ impl AletheiaDB {
         if created_vector_index && let Some(ref tracker) = self.persistence_tracker {
             tracker.record_vector_mutation();
         }
+        spill_backlog_in_background(&temporal_index);
 
         // Pre-anchor hooks keep vector snapshots in step with graph anchors.
         // Append them: each temporal index needs its own hook.
@@ -317,6 +337,19 @@ impl AletheiaDB {
                 Ok(())
             }
         }
+    }
+
+    /// Get the snapshot tier statistics of the temporal vector index of a
+    /// property.
+    ///
+    /// Returns `None` if no temporal vector index is enabled for the property.
+    pub fn temporal_vector_tier_stats(
+        &self,
+        property_name: &str,
+    ) -> Option<crate::index::vector::temporal::SnapshotTierStats> {
+        self.current
+            .get_temporal_vector_index_for(property_name)
+            .map(|index| index.tier_stats())
     }
 
     /// Check if temporal vector indexing is enabled.
@@ -1235,6 +1268,23 @@ impl AletheiaDB {
             .find_drift_in(property_name, threshold, time_range, metric)
             .record_error_metric()
     }
+}
+
+/// Move the snapshots that a rebuild from history keeps in memory to disk,
+/// off the open path. Without threads (wasm), do it now.
+fn spill_backlog_in_background(index: &Arc<TemporalVectorIndex>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let job = Arc::clone(index);
+        if std::thread::Builder::new()
+            .name("temporal-vector-spill".to_string())
+            .spawn(move || job.spill_backlog())
+            .is_ok()
+        {
+            return;
+        }
+    }
+    index.spill_backlog();
 }
 
 #[cfg(test)]

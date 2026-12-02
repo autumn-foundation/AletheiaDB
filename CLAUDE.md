@@ -274,8 +274,15 @@ let similar = db.find_similar(node_id, 10)?;
   records the config, and a reopen rebuilds the index from history. If you
   enable the index again with the same config, nothing changes.
   `max_snapshots` (default 10,000, retention `KeepAll`) sets how far back an
-  as-of search goes. About one snapshot in 10 is a full index copy, so lower
-  it for large indexes that need short history (Issue #3888, ADR-0063).
+  as-of search goes (Issue #3888, ADR-0063). A snapshot is a change record:
+  a commit and an open build no snapshot HNSW. The newest `recent_window`
+  snapshots stay in memory; older ones go to a spill file in
+  `{persistence.data_dir}/temporal_vector_spill` (with encryption at rest,
+  all stay in memory). An as-of search scans a small snapshot or builds an
+  HNSW on first use, through a bounded cache. When the HNSW configs are
+  equal, the temporal index uses the live HNSW of the vector index. Configure with
+  `VectorIndexConfig::temporal_tiers`; watch with
+  `temporal_vector_tier_stats` (ADR-0072).
   The `.albk` backup records the configs, so a restore enables the indexes
   again (Issue #3890).
 - Semantic drift tracking (detect knowledge changes)

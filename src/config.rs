@@ -771,6 +771,12 @@ pub struct VectorIndexConfig {
     /// Controls the maximum graph structure depth.
     /// Default: 16
     pub max_layer: usize,
+
+    /// Snapshot tiers of each temporal vector index: the recent window in
+    /// memory, the search cache, and the spill directory. With persistence
+    /// and no `spill_dir`, the spill files go in
+    /// `{persistence.data_dir}/temporal_vector_spill`.
+    pub temporal_tiers: crate::index::vector::temporal::SnapshotTierConfig,
 }
 
 impl Default for VectorIndexConfig {
@@ -778,6 +784,7 @@ impl Default for VectorIndexConfig {
         Self {
             max_k: 10000,
             max_layer: 16,
+            temporal_tiers: crate::index::vector::temporal::SnapshotTierConfig::default(),
         }
     }
 }
@@ -837,6 +844,15 @@ impl VectorIndexConfigBuilder {
         }
         self.config.max_layer = layer;
         Ok(self)
+    }
+
+    /// Set the snapshot tiers of each temporal vector index.
+    pub fn temporal_tiers(
+        mut self,
+        tiers: crate::index::vector::temporal::SnapshotTierConfig,
+    ) -> Self {
+        self.config.temporal_tiers = tiers;
+        self
     }
 
     /// Build the configuration.

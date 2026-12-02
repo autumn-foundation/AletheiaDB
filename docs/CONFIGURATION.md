@@ -224,6 +224,15 @@ detects and how the failures read.
 |-----------|------|---------|-------------|
 | `max_k` | usize | 10000 | Maximum k for k-NN queries (DoS protection) |
 | `max_layer` | usize | 16 | Maximum HNSW layers |
+| `temporal_tiers.recent_window` | usize | 64 | Newest temporal vector snapshots kept in memory. Older ones go to a spill file |
+| `temporal_tiers.cache_capacity` | usize | 4 | Loaded snapshots (states or HNSWs) that the as-of search cache keeps |
+| `temporal_tiers.exact_search_limit` | usize | 4096 | An as-of search scans a snapshot of this many vectors or fewer, and builds no HNSW |
+| `temporal_tiers.spill_dir` | PathBuf | none | Spill directory. None: `{persistence.data_dir}/temporal_vector_spill`, or a temporary directory without persistence. A relative path starts at the working directory |
+
+The `[vector.temporal_tiers]` table needs the `config-toml` feature (on by
+default). With encryption at rest, all snapshots stay in memory: the spill
+file holds plain vectors. See
+[ADR-0072](adr/0072-temporal-vector-snapshot-tiers.md).
 
 ### Index Persistence Configuration
 

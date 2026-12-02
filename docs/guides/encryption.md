@@ -55,6 +55,10 @@ checkpoints. See **[ENCRYPTION.md](../ENCRYPTION.md)** for the layer-by-layer
 breakdown and **[ADR-0028](../adr/0028-encryption-at-rest.md)** for the key
 hierarchy and threat model.
 
+The temporal vector spill file is not encrypted. Thus a database with
+encryption at rest keeps all temporal vector snapshots in memory and writes no
+spill file ([ADR-0072](../adr/0072-temporal-vector-snapshot-tiers.md)).
+
 ### 2. Key management & providers
 
 The master key can be sourced from a file, an environment variable, a
@@ -81,6 +85,10 @@ the design plan
 [../plans/2026-07-20-hot-live-encryption-enable-driver.md](../plans/2026-07-20-hot-live-encryption-enable-driver.md)
 and the lazy-migration section of
 [ENCRYPTION.md](../ENCRYPTION.md#enabling-encryption-over-an-existing-dataset-lazy-migration).
+
+A hot enable does not stop the temporal vector spill file. Reopen the database
+after the enable: the reopen deletes the old spill files and keeps all
+snapshots in memory.
 
 ### 5. GDPR crypto-shred
 

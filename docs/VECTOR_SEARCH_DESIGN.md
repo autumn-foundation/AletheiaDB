@@ -278,234 +278,21 @@ impl AletheiaDB {
 - Comprehensive benchmarks cover: index creation, single/batch add, k-NN search, parameter tuning
 - Integration tests validate: lifecycle, search, updates, errors, concurrency
 
-**Performance Characteristics** (384-dim vectors, M=16):
-- Index creation: ~755ns
-- Single vector add: ~8-12µs (with existing index)
-- k-NN search (k=10, 1k vectors): ~2-4µs
-- Memory overhead: ~1KB per vector
-
-### Phase 3: Temporal Vector-Historical Integration ✅ Complete
-
-**Issue**: #67 (VS-047) - Integrate Temporal Vectors with HistoricalStorage
-**Completed**: 2026-01-08
-**Implementation**: Hybrid Pre-Anchor Hooks + Post-Commit Observers
-
-**Goals Achieved**:
-- ✅ Vector snapshot creation synchronized with graph anchors
-- ✅ Provenance tracking: `anchor.vector_snapshot_id → temporal_index.snapshot(id)`
-- ✅ Strong consistency (snapshot IDs stored atomically)
-- ✅ Observer extensibility (metrics, logging, future indexes)
-- ✅ Graceful degradation (hook failures don't block anchors)
-
-**Architecture Pattern**:
-- **Pre-anchor hooks**: Fire BEFORE anchor storage, return snapshot IDs → strong consistency
-- **Post-commit observers**: Fire AFTER storage for metrics/logging → extensibility
-
-**Key Implementation**:
-```rust
-// AletheiaDB.enable_temporal_vector_index() registers both:
-pub fn enable_temporal_vector_index(&self, property_name: &str, config: TemporalVectorConfig) -> Result<()> {
-    // 1. Create temporal vector index
-    self.current.enable_temporal_vector_index(property_name, config)?;
-    let temporal_index = self.current.get_temporal_vector_index_for(property_name).ok_or(...)?;
-
-    // 2. Register pre-anchor hooks (strong consistency)
-    // Both node and edge hooks perform the same action, so we create one and clone it
-    let hook: PreAnchorHook = {
-        let index = Arc::clone(&temporal_index);
-        Arc::new(move |_entity_type, _entity_id, timestamp, _properties| {
-            index.create_snapshot_for_anchor(timestamp)  // Returns Option<snapshot_id>
-        })
-    };
-    historical.register_pre_node_anchor_hook(Arc::clone(&hook));
-    historical.register_pre_edge_anchor_hook(hook);
-
-    // 3. Register observer (extensibility)
-    let observer = VectorIndexObserver::new(temporal_index);
-    historical.add_observer(Arc::new(observer));
-
-    Ok(())
-}
-```
-
-**Provenance Tracking**:
-- Every graph anchor stores `vector_snapshot_id` atomically
-- Enables reconstruction: anchor → snapshot ID → temporal vector state
-- 1:1 alignment: anchor interval matches snapshot creation
-
-**Test Coverage**:
-- 6 unit tests in `src/storage/historical.rs` (hook behavior)
-- 5 integration tests in `tests/temporal_vector_integration.rs`
-- All 684 tests pass, clippy clean
-
-**Documentation**:
-- ADR-0018: Complete architecture and design decisions
-- Updated CLAUDE.md with integration guide
-- Module-level documentation in observer.rs
-
-**Files Modified**:
-- `src/storage/historical.rs` - PreAnchorHook infrastructure, hook calls in add_*_version()
-- `src/db.rs` - Hook and observer registration in enable_temporal_vector_index()
-- `src/core/observer.rs` - Module docs explaining hook vs observer patterns
-- `docs/adr/0018-temporal-vector-historical-integration.md` - NEW ADR
-
-#### Temporal Vector Implementation Details
-
-**Reopen and old data (Issue #3888):** The enable builds the snapshots from
-historical storage. With index persistence, a sidecar records the config, and
-a reopen enables the index again. See
-[ADR-0063](adr/0063-temporal-vector-index-rebuild-from-history.md).
-
-**Architecture: Dual-Path Design**
-
-The temporal vector index uses a hybrid architecture mirroring AletheiaDB's current/historical storage split:
-
-```
-┌─────────────────────────────────────────────────────┐
-│           Query Engine (Coordinator)                 │
-└─────────────────────────────────────────────────────┘
-         │
-    ┌────┴────┐
-    │          │
-Current HNSW  Temporal HNSW Snapshots
-(Live index)   (Historical snapshots at configurable intervals)
-```
-
-**Core Data Structures**:
-
-1. **TemporalVectorIndex**: Main coordinator containing:
-   - `current_index`: Arc<HnswIndex> - Live index for present-time queries
-   - `snapshots`: Arc<RwLock<BTreeMap<Timestamp, VectorSnapshot>>> - Historical snapshots
-   - `transaction_count`: AtomicUsize - Tracks operations for interval-based snapshots
-   - `deleted_nodes`: Arc<DashMap<NodeId, Timestamp>> - Soft deletes (HNSW limitation)
-
-2. **VectorSnapshot** (enum):
-   ```rust
-   enum VectorSnapshot {
-       Full(Arc<HashMap<NodeId, Arc<[f32]>>>),
-       Delta {
-           base_time: Timestamp,
-           added: Arc<HashMap<NodeId, Arc<[f32]>>>,
-           removed: Arc<HashSet<NodeId>>,
-       },
-   }
-   ```
-
-**Snapshot Policies**
-
-The `SnapshotStrategy` enum determines when snapshots are created:
-
-| Strategy | Description | Use Case | Trigger Logic |
-|----------|-------------|----------|---------------|
-| `TransactionInterval(N)` | Every N write operations | Predictable overhead | `transaction_count % N == 0` |
-| `TimeInterval(secs)` | Fixed time intervals | Time-based queries | `current_time - last_snapshot >= secs` |
-| `ChangeThreshold(pct)` | When X% vectors change | Write-heavy workloads | `changed_vectors / total_vectors >= pct` |
-| `Hybrid{tx, time, change}` | Whichever fires first | Balanced approach | Any trigger condition met |
-
-**Default**: `TransactionInterval(10)` - Balances overhead vs temporal granularity.
-
-**Retention Policies**
-
-The `RetentionPolicy` enum controls snapshot pruning:
-
-| Policy | Description | Memory Impact |
-|--------|-------------|---------------|
-| `KeepAll` | No pruning | Unbounded growth |
-| `KeepN(count)` | Keep N most recent | Bounded: N × snapshot_size |
-| `KeepDuration(d)` | Time-based retention | Bounded: depends on write rate |
-
-**Default** (since 0.3.0): `KeepAll`, capped by `max_snapshots` (default 10,000, `DEFAULT_MAX_SNAPSHOTS`). About one snapshot in 10 is a full index copy, so set a lower `max_snapshots` or a `KeepN` policy for large indexes that need short history (Issue #3888, ADR-0063). Before 0.3.0 the default was `KeepN(100)` with `max_snapshots = 100`.
-
-**Delta Snapshot Optimization**
-
-To reduce memory and creation time, we alternate between Full and Delta snapshots:
-
-- **Full Snapshot**: Complete HNSW index built from all vectors
-  - Created every `full_snapshot_interval` snapshots (default: 10)
-  - Creation time: O(N log N) for N vectors
-  - Memory: ~2.5KB per vector (1.5KB data + ~1KB HNSW structure)
-
-- **Delta Snapshot**: Only changed vectors since last Full snapshot
-  - Created between Full snapshots
-  - Creation time: O(M log M) for M changed vectors
-  - Memory: ~2.5KB per changed vector
-
-**Query Processing**:
-- Point-in-time queries reconstruct state by merging delta + base
-- Maximum delta chain depth: 10 (enforced via `MAX_DELTA_CHAIN_DEPTH`)
-- Deduplication ensures correct results (delta additions override base)
-
-**Example**:
-```
-Snapshot Timeline:
-T0  : Full (10k vectors)       - 25MB
-T10 : Delta (+100, -50)        - 375KB
-T20 : Delta (+200, -100)       - 750KB
-T30 : Full (10,150 vectors)    - 25MB
-...
-
-Query at T20: Merge Full@T0 + Delta@T10 + Delta@T20 = 10,150 vectors
-```
-
-**Semantic Drift Tracking**
-
-Drift tracking identifies nodes whose embeddings have changed significantly over time.
-
-**Metrics** (`DriftMetric` enum):
-
-| Metric | Formula | Range | Use Case |
-|--------|---------|-------|----------|
-| `Cosine` | `1.0 - cosine_similarity(v1, v2)` | [0, 2] | Semantic similarity (ignores magnitude) |
-| `Euclidean` | `sqrt(Σ(v1[i] - v2[i])²)` | [0, ∞) | Spatial distance (sensitive to magnitude) |
-| `Angular` | `arccos(cosine_similarity(v1, v2))` | [0, π] | Geometric angle in radians |
-
-**API Methods**:
-
-1. **Global Drift Detection**: Find all nodes exceeding drift threshold
-   ```rust
-   pub fn find_semantic_drift(
-       &self,
-       threshold: f32,
-       time_range: TimeRange,
-       metric: DriftMetric,
-   ) -> Result<Vec<(NodeId, f32)>>
-   ```
-
-2. **Per-Node Drift Tracking**: Track drift timeline for specific node
-   ```rust
-   pub fn track_semantic_drift(
-       &self,
-       node_id: NodeId,
-       reference_embedding: &[f32],
-       time_range: TimeRange,
-   ) -> Result<Vec<(Timestamp, f32)>>
-   ```
-
-**Example Use Cases**:
-- **Content Versioning**: Detect when document summaries diverge from original
-- **Knowledge Evolution**: Track how concept definitions evolve
-- **Anomaly Detection**: Identify sudden semantic shifts
-- **LLM Reasoning**: Understand when/why understanding changed
-
 **Performance Characteristics**
 
-| Operation | Complexity | Target | Actual (1M vectors) |
-|-----------|------------|--------|---------------------|
-| Full snapshot creation | O(N log N) | <1s | ~950ms |
-| Delta snapshot creation | O(M log M) | <100ms | ~50ms (M=1000) |
-| Point-in-time query | O(log N) | <10ms | ~4-8ms |
-| Range query (K snapshots) | O(K × log N) | <100ms | ~40-80ms (K=10) |
-| Drift detection | O(S × N) | <50ms | ~30ms (S=5 snapshots) |
+| Operation | Complexity |
+|-----------|------------|
+| Snapshot creation (commit) | O(M) for M changed vectors, no HNSW |
+| Open (rebuild from history) | O(changes), no HNSW |
+| Point-in-time query, small snapshot | O(N × d) exact scan |
+| Point-in-time query, large snapshot | first query O(N log N) build, then O(log N) |
+| Range query (K snapshots) | one state, then O(changes) per snapshot |
+| Drift detection | one state, then O(changes) per snapshot |
 
 **Memory Budget**:
-- Small DB (10K vectors, 10 snapshots): ~100MB
-- Medium DB (100K vectors, 50 snapshots): ~5GB
-- Large DB (1M vectors, 100 snapshots): ~100GB
-
-**Storage Overhead**:
-- Per vector: ~2.5KB (1.5KB raw + ~1KB HNSW)
-- Per full snapshot: ~2.5GB for 1M vectors
-- Per delta snapshot: Proportional to changes
+- Recent window: the change records of `recent_window` snapshots.
+- Search cache: at most `cache_capacity` loaded states or HNSWs.
+- Disk tier: about 40 bytes for each snapshot, plus 16 bytes for each live node.
 
 **Temporal Vector API Reference**
 
@@ -665,11 +452,10 @@ for i in 0..20 {
 
 **Safety and Correctness Guarantees**
 
-1. **Delta Chain Safety**:
-   - `MAX_DELTA_CHAIN_DEPTH = 10` prevents unbounded traversal
-   - `MAX_ACCUMULATED_CHANGES = 100,000` forces full snapshot at scale
-   - Iterative traversal (no recursion) prevents stack overflow
-   - Errors returned instead of silent data loss
+1. **Snapshot Tier Safety** (ADR-0072):
+   - A snapshot read replays a bounded number of change records after a checkpoint
+   - A spill error keeps snapshots in memory and does not fail the commit
+   - A corrupt spill block gives an error, not wrong data
 
 2. **Vector Validation**:
    - NaN/Infinity checking via `validate_vector()`

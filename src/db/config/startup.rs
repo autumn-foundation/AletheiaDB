@@ -435,6 +435,11 @@ pub(super) fn assemble(
         default_durability: config.wal.durability_mode,
         stats: Arc::new(Statistics::new()),
         persistence_config: config.persistence.clone(),
+        temporal_tiers: crate::db::temporal_vector_sidecar::resolve_tiers(
+            &config.vector.temporal_tiers,
+            &config.persistence,
+            config.encryption.enabled,
+        ),
         persistence_manager: persistence.manager.clone(),
         persistence_tracker: persistence.tracker.clone(),
         persistence_thread_stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),

@@ -21,7 +21,10 @@ use bitcode::{Decode, Encode};
 use crate::core::error::{Error, Result, StorageError};
 use crate::db::AletheiaDB;
 use crate::index::vector::hnsw::HnswConfig;
-use crate::index::vector::temporal::{RetentionPolicy, SnapshotStrategy, TemporalVectorConfig};
+use crate::index::vector::temporal::timeline::spill::SPILL_EXTENSION;
+use crate::index::vector::temporal::{
+    RetentionPolicy, SnapshotStrategy, SnapshotTierConfig, TemporalVectorConfig,
+};
 use crate::index::vector::{DistanceMetric, Quantization, StorageMode};
 use crate::storage::index_persistence::PersistenceConfig;
 use crate::storage::index_persistence::common::{load_encoded_with_crc, save_encoded_with_crc};
@@ -243,6 +246,60 @@ pub(crate) fn sidecar_path(persistence: &PersistenceConfig) -> Option<PathBuf> {
         .then(|| persistence.data_dir.join(SIDECAR_FILE))
 }
 
+/// Directory name of the snapshot spill files in the persistence directory.
+pub(crate) const SPILL_DIR: &str = "temporal_vector_spill";
+
+/// The snapshot tiers that the temporal vector indexes of a database use.
+///
+/// - With encryption at rest, all snapshots stay in memory: the spill file
+///   holds plain vectors.
+/// - With persistence and no `spill_dir`, the spill files go in
+///   `{persistence.data_dir}/temporal_vector_spill`.
+pub(crate) fn resolve_tiers(
+    tiers: &SnapshotTierConfig,
+    persistence: &PersistenceConfig,
+    encrypted: bool,
+) -> SnapshotTierConfig {
+    if encrypted {
+        return SnapshotTierConfig {
+            spill_dir: None,
+            ..SnapshotTierConfig::memory_only()
+        }
+        .with_cache_capacity(tiers.cache_capacity)
+        .with_exact_search_limit(tiers.exact_search_limit);
+    }
+    if tiers.spill_dir.is_some() || !persistence.enabled {
+        return tiers.clone();
+    }
+    tiers
+        .clone()
+        .with_spill_dir(persistence.data_dir.join(SPILL_DIR))
+}
+
+/// Delete the spill files in `dir` that another process made. A spill file
+/// is scratch data, so a file of an old run has no use.
+pub(crate) fn remove_stale_spill_files(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let own = format!("tvs-{}-", std::process::id());
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if path.extension().is_some_and(|e| e == SPILL_EXTENSION)
+            && name.starts_with("tvs-")
+            && !name.starts_with(&own)
+            && let Err(e) = std::fs::remove_file(&path)
+        {
+            log_warning(&format!(
+                "cannot delete old spill file {}: {e}",
+                path.display()
+            ));
+        }
+    }
+}
+
 /// Log a warning with or without the `observability` feature.
 pub(crate) fn log_warning(message: &str) {
     #[cfg(feature = "observability")]
@@ -332,6 +389,9 @@ impl AletheiaDB {
     /// Call this at open, after WAL replay and index load. A failed entry
     /// gives a warning and stays in the sidecar.
     pub(crate) fn restore_temporal_vector_indexes(&self) {
+        if let Some(dir) = self.temporal_tiers.spill_dir.as_deref() {
+            remove_stale_spill_files(dir);
+        }
         let Some(path) = sidecar_path(&self.persistence_config) else {
             return;
         };
@@ -352,6 +412,47 @@ impl AletheiaDB {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiers_use_the_data_dir_and_stay_in_memory_with_encryption() {
+        let persistence = PersistenceConfig {
+            enabled: true,
+            data_dir: PathBuf::from("/data"),
+            ..Default::default()
+        };
+        let tiers = SnapshotTierConfig::default().with_cache_capacity(7);
+        let plain = resolve_tiers(&tiers, &persistence, false);
+        assert_eq!(
+            plain.spill_dir,
+            Some(PathBuf::from("/data").join(SPILL_DIR))
+        );
+        let encrypted = resolve_tiers(&tiers.clone().with_spill_dir("/x"), &persistence, true);
+        assert_eq!(encrypted.recent_window, usize::MAX);
+        assert_eq!(encrypted.spill_dir, None);
+        assert_eq!(encrypted.cache_capacity, 7);
+        let own = resolve_tiers(&tiers.clone().with_spill_dir("/x"), &persistence, false);
+        assert_eq!(own.spill_dir, Some(PathBuf::from("/x")));
+        let ephemeral = resolve_tiers(&tiers, &PersistenceConfig::default(), false);
+        assert_eq!(ephemeral.spill_dir, None);
+    }
+
+    #[test]
+    fn cleanup_deletes_only_spill_files_of_other_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join(format!("tvs-0-1-0.{SPILL_EXTENSION}"));
+        let own = dir
+            .path()
+            .join(format!("tvs-{}-1-0.{SPILL_EXTENSION}", std::process::id()));
+        let unrelated = dir.path().join("notes.txt");
+        for path in [&other, &own, &unrelated] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        remove_stale_spill_files(dir.path());
+        assert!(!other.exists());
+        assert!(own.exists());
+        assert!(unrelated.exists());
+        remove_stale_spill_files(&dir.path().join("missing"));
+    }
 
     fn configs() -> Vec<TemporalVectorConfig> {
         let base =

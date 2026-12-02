@@ -1065,7 +1065,8 @@ impl WriteTransaction {
         // No ordering dependency on finalize: the vectors were already added to the
         // index during `apply_changes`; this only triggers snapshot creation.
         if self.buffer.has_vector_operations() {
-            self.current.on_temporal_vector_transaction()?;
+            self.current
+                .on_temporal_vector_transaction_at(commit_timestamp)?;
         }
 
         // Commit the constraint guard before registering with the visibility manager.
