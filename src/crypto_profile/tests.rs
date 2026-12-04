@@ -346,10 +346,19 @@ fn open_refuses_cnsa2_encryption_before_reading_any_key() {
 
 #[test]
 fn open_accepts_a_compliant_cnsa2_config() {
+    // A private WAL dir: the default one is shared with parallel tests.
+    let dir = tempfile::tempdir().unwrap();
     let config = AletheiaDBConfig::builder()
+        .wal(
+            crate::config::WalConfigBuilder::new()
+                .wal_dir(dir.path().join("wal"))
+                .build(),
+        )
         .crypto_profile(CryptoProfile::Cnsa2)
         .build();
-    assert!(crate::AletheiaDB::with_unified_config(config).is_ok());
+    if let Err(e) = crate::AletheiaDB::with_unified_config(config) {
+        panic!("a compliant cnsa2 config failed to open: {e}");
+    }
 }
 
 #[cfg(feature = "config-toml")]
