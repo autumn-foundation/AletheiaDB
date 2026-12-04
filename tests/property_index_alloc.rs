@@ -35,6 +35,7 @@ struct CountingAllocator;
 // do not allocate. For this reason, the allocator cannot call itself again.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: forwards the caller's layout unchanged; the caller upholds `GlobalAlloc::alloc`'s contract.
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() && MEASURING.try_with(Cell::get).unwrap_or(false) {
             COUNT.with(|c| c.set(c.get() + 1));
@@ -43,6 +44,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: forwards the caller's arguments unchanged; the caller upholds `GlobalAlloc::dealloc`'s contract.
         unsafe { System.dealloc(ptr, layout) };
     }
 }

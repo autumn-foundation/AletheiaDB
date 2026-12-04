@@ -67,7 +67,12 @@ fn edge_json(e: &Edge) -> serde_json::Value {
 /// Serialize a batch of reads through the snapshot handle to a byte-stable
 /// string. This is the reproducibility fingerprint the determinism test
 /// compares across arbitrary interleaved writes.
-fn read_batch(s: &Snapshot, node_ids: &[NodeId], edge_ids: &[EdgeId], labels: &[&str]) -> String {
+fn read_batch(
+    s: &Snapshot<'_>,
+    node_ids: &[NodeId],
+    edge_ids: &[EdgeId],
+    labels: &[&str],
+) -> String {
     let mut nodes = serde_json::Map::new();
     for id in node_ids {
         let v = match s.get_node(*id) {

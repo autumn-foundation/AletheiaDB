@@ -527,9 +527,8 @@ async fn verify_and_export_chain_disabled_is_failed_precondition() {
 #[allow(clippy::await_holding_lock)]
 async fn audit_export_roundtrip_signs_and_redacts() {
     let _lock = audit_env_lock().lock().expect("audit env lock");
-    // SAFETY: env mutation serialized via `audit_env_lock` within this binary;
-    // restored below.
     let seed_hex: String = AUDIT_SEED.iter().map(|b| format!("{b:02x}")).collect();
+    // SAFETY: env mutation is serialized by `audit_env_lock`, held for the whole test.
     unsafe {
         std::env::set_var("ALETHEIADB_AUDIT_SIGNING_KEY", &seed_hex);
     }
@@ -584,6 +583,7 @@ async fn audit_export_roundtrip_signs_and_redacts() {
         "redacted value must not leak"
     );
 
+    // SAFETY: still under `audit_env_lock`; restores the environment.
     unsafe {
         std::env::remove_var("ALETHEIADB_AUDIT_SIGNING_KEY");
     }

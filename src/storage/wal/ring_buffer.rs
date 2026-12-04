@@ -640,6 +640,7 @@ struct Slot {
 // SAFETY: Slot access is coordinated through atomic sequence numbers.
 // The sequence protocol ensures only one thread accesses the entry at a time.
 unsafe impl Send for Slot {}
+// SAFETY: see `Send` above; shared access to a slot's entry is ordered by its sequence number.
 unsafe impl Sync for Slot {}
 
 /// Cache-line padded wrapper to avoid false sharing.
@@ -712,6 +713,7 @@ pub struct WalRingBuffer {
 // Producers and consumer never access the same slot simultaneously due to
 // the sequence number protocol.
 unsafe impl Send for WalRingBuffer {}
+// SAFETY: see `Send` above; producers and the consumer never touch one slot at the same time.
 unsafe impl Sync for WalRingBuffer {}
 
 impl WalRingBuffer {
@@ -2147,6 +2149,7 @@ mod sentry_tests {
         // We set seq=0 (initial state), so 0 < 1. This is a true "behind" gap.
         buf.slots[0].sequence.store(0, Ordering::Relaxed);
         let (entry0, _) = PendingEntry::new_sync(LSN(0), vec![0]);
+        // SAFETY: single-threaded test; no producer or consumer is running, so the access is unique.
         unsafe {
             *buf.slots[0].entry.get() = Some(entry0);
         }
@@ -2156,6 +2159,7 @@ mod sentry_tests {
         // We set seq=2 (ready state).
         buf.slots[1].sequence.store(2, Ordering::Relaxed);
         let (entry1, _) = PendingEntry::new_sync(LSN(1), vec![1]);
+        // SAFETY: single-threaded test; no producer or consumer is running, so the access is unique.
         unsafe {
             *buf.slots[1].entry.get() = Some(entry1);
         }

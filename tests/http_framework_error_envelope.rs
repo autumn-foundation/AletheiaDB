@@ -219,7 +219,7 @@ fn run_server_renders_framework_errors_as_envelopes() {
         r#"{{"operation":"find_node","label":"{}"}}"#,
         "a".repeat(BODY_LIMIT * 4)
     );
-    let cases: [(&str, &str, Option<&str>, &str, Want); 6] = [
+    let cases: [(&str, &str, Option<&str>, &str, Want<'_>); 6] = [
         ("GET", "/no/such", None, "", (404, "NOT_FOUND", false)),
         (
             "DELETE",

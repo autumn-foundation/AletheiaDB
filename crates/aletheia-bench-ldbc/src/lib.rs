@@ -24,6 +24,8 @@
 //!
 //! See `docs/METHODOLOGY.md` for the full methodology and deviation list.
 
+#![warn(missing_docs)]
+
 pub mod datagen;
 pub mod gate;
 pub mod generator;

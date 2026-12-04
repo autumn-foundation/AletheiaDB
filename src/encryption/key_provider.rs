@@ -444,6 +444,7 @@ mod tests {
         assert_eq!(mek.as_ref(), expected.as_ref());
 
         // Clean up
+        // SAFETY: test-only; the unique variable name means no other test reads or writes it.
         unsafe { std::env::remove_var(&var) };
     }
 
@@ -451,6 +452,7 @@ mod tests {
     fn env_provider_missing_var() {
         let var = unique_env_var("MISSING");
         // Ensure it doesn't exist
+        // SAFETY: test-only; the unique variable name means no other test reads or writes it.
         unsafe { std::env::remove_var(&var) };
 
         let provider = EnvKeyProvider::new(&var);
@@ -518,6 +520,7 @@ mod tests {
             KeyProviderError::KeyNotFound
         ));
 
+        // SAFETY: test-only; the unique variable name means no other test reads or writes it.
         unsafe { std::env::remove_var(&var) };
     }
 }

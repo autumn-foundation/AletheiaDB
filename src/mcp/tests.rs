@@ -17081,6 +17081,7 @@ mod audit_export_tool_tests {
                 .contains("secret")
         );
 
+        // SAFETY: still inside the `#[serial]` test; restores the environment.
         unsafe {
             std::env::remove_var("ALETHEIADB_AUDIT_SIGNING_KEY");
         }

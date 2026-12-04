@@ -26,6 +26,7 @@ mod sentry_tests {
         // Create a buffer and get an unaligned pointer
         let buffer = [0u8; 32];
         // Address + 1 is definitely unaligned for f32 (align 4)
+        // SAFETY: offset 1 stays inside the 32-byte array. The pointer is only compared, never read as f32.
         let unaligned_ptr = unsafe { buffer.as_ptr().add(1) } as *const f32;
         let aligned_vec = [0.0f32; 4];
         let aligned_ptr = aligned_vec.as_ptr();
@@ -843,6 +844,7 @@ mod coverage_tests {
         let wrapper = create_metric_wrapper(4, distance_fn);
 
         let data = [0u8; 32];
+        // SAFETY: offset 1 stays inside the 32-byte array. The pointer is only compared, never read as f32.
         let unaligned_ptr = unsafe { data.as_ptr().add(1) as *const f32 };
         let valid_data = [0.0f32; 4];
         let valid_ptr = valid_data.as_ptr();
