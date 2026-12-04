@@ -59,14 +59,12 @@ impl HttpTrace {
     #[must_use]
     #[inline]
     pub fn is_recording(&self) -> bool {
-        if self.span.is_disabled() {
-            return false;
-        }
+        let enabled = !self.span.is_disabled();
         #[cfg(feature = "otel")]
         if crate::observability::otel::is_active() {
-            return crate::observability::otel::span_is_sampled(&self.span);
+            return enabled && crate::observability::otel::span_is_sampled(&self.span);
         }
-        true
+        enabled
     }
 
     /// Record the high-level operation name (e.g. the `/query` operation tag).

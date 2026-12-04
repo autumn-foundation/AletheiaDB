@@ -92,10 +92,12 @@ redundant_pub_crate = "allow"
 significant_drop_tightening = "allow"
 
 # Ratchet (ADR-0071 D3): the lints above that still have findings, measured
-# with `--workspace --all-targets` under the CI feature set, the default
-# features, and every feature except `embeddings-onnx`.
+# with clippy 1.100.1 (the CI lint toolchain) and `--workspace --all-targets`
+# under the CI feature set, the default features, and every feature except
+# `embeddings-onnx`.
 # A PR may delete an entry once it fixes that lint everywhere. A PR may not add
 # one. `cargo clippy --fix` fixes every finding of the first group.
+assert_is_empty = "allow"
 bool_to_int_with_if = "allow"
 cast_lossless = "allow"
 cloned_instead_of_copied = "allow"
@@ -203,6 +205,7 @@ unnecessary_debug_formatting = "allow"
 unnecessary_wraps = "allow"
 unreadable_literal = "allow"
 unused_async = "allow"
+unused_async_trait_impl = "allow"
 unused_self = "allow"
 unwrap_used = "allow"
 used_underscore_binding = "allow"

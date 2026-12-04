@@ -103,6 +103,12 @@ is clean of it. `missing_docs` is the exception. Its findings are all in test,
 bench, and example crate roots, so it is in the ratchet and each library root
 keeps `#![warn(missing_docs)]`, which overrides the workspace entry.
 
+Each Rust release adds lints to the pedantic and nursery groups, so a floating
+`stable` would turn CI red on a release day with no change in the repository.
+The CI lint job pins its toolchain (1.100.1 at the time of writing). A bump is
+its own PR that also updates the ratchet. Older local toolchains report the
+newer ratchet entries as `unknown_lints` warnings, which do not fail the build.
+
 ### D4. Workspace shape: virtual manifest and flat `crates/`
 
 When the first crate is extracted, the root `Cargo.toml` becomes a virtual
