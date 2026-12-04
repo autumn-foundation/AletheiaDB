@@ -1054,6 +1054,12 @@ impl FlushCoordinator {
     ///
     /// Entries should already be sorted by LSN.
     ///
+    /// The caller drained `entries` before this call, outside the writer
+    /// lock. A concurrent `flush_drained` cannot see them until this call
+    /// writes them. Code that drains a shared ring buffer uses
+    /// `flush_drained` or `flush_drained_background`, which drain under the
+    /// lock.
+    ///
     /// # Arguments
     ///
     /// * `entries` - Entries to flush (will be consumed)
@@ -1068,9 +1074,8 @@ impl FlushCoordinator {
         }
 
         let start = Instant::now();
-        // For the background flusher only: it waits with no bound, because it
-        // is the thread that does the I/O, and its heartbeat reports a stall
-        // (Issue #3798). Foreground callers use `flush_drained`.
+        // Waits with no bound, like the background flusher (Issue #3798).
+        // Foreground callers that drain the ring use `flush_drained`.
         let result = match self.writer.lock(WriterSite::BackgroundFlush) {
             Ok(mut writer_guard) => {
                 self.write_batch_locked(&mut writer_guard, &entries, sync, start)
@@ -1096,7 +1101,46 @@ impl FlushCoordinator {
         D: FnOnce() -> Vec<PendingEntry>,
     {
         let start = Instant::now();
-        let mut writer_guard = self.lock_writer_bounded(site)?;
+        let writer_guard = self.lock_writer_bounded(site)?;
+        self.drain_and_write_locked(writer_guard, sync, drain, start)
+    }
+
+    /// Take the segment writer lock with no bound, then flush what `drain`
+    /// returns.
+    ///
+    /// For the background flusher, which waits with no bound because it is
+    /// the thread that does the I/O (Issue #3798).
+    ///
+    /// Every drainer must drain under the writer lock and hold it until the
+    /// drained entries are written. A drained entry is in neither the ring
+    /// nor the segment until then. `flush()` takes the writer lock before it
+    /// drains, so if a background cycle drained outside the lock, `flush()`
+    /// could find the ring empty and return before an earlier append was on
+    /// disk (`tests/havoc_loom_wal_flush_durability.rs`).
+    pub(crate) fn flush_drained_background<D>(&self, sync: bool, drain: D) -> Result<FlushStats>
+    where
+        D: FnOnce() -> Vec<PendingEntry>,
+    {
+        let start = Instant::now();
+        let writer_guard = self
+            .writer
+            .lock(WriterSite::BackgroundFlush)
+            .map_err(|e| Error::Storage(StorageError::WalError { reason: e.0 }))?;
+        self.drain_and_write_locked(writer_guard, sync, drain, start)
+    }
+
+    /// Run `drain` and write its entries under a held segment writer lock.
+    /// An empty drain returns empty stats.
+    fn drain_and_write_locked<D>(
+        &self,
+        mut writer_guard: SegmentGuard<'_>,
+        sync: bool,
+        drain: D,
+        start: Instant,
+    ) -> Result<FlushStats>
+    where
+        D: FnOnce() -> Vec<PendingEntry>,
+    {
         let entries = drain();
         if entries.is_empty() {
             return Ok(FlushStats::default());
@@ -1547,16 +1591,15 @@ impl FlushThread {
                 // Clear any pending request
                 signal_clone.take_request();
 
-                // Drain and flush
-                let entries = drain_fn();
-                if let Err(e) = coordinator.flush(entries, true) {
+                // Drain and flush under the writer lock, so a concurrent
+                // flush cannot miss entries this thread has drained.
+                if let Err(e) = coordinator.flush_drained_background(true, &drain_fn) {
                     super::log_wal_diagnostic(&format!("WAL flush error: {:?}", e));
                 }
             }
 
             // Final flush on shutdown
-            let entries = drain_fn();
-            let _ = coordinator.flush(entries, true);
+            let _ = coordinator.flush_drained_background(true, &drain_fn);
         });
 
         Self {

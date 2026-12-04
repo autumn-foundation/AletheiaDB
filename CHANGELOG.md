@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WAL: `ConcurrentWalSystem::flush()` could return `Ok` before an earlier
+  append was on disk. The background flusher drained the ring outside the
+  segment writer lock, so a `flush()` that ran between that drain and the
+  write found the ring empty and returned. Every drainer now drains under the
+  writer lock and holds it until the drained entries are written. The
+  `FlushThread` loop and the Synchronous-mode flush after a backpressure
+  timeout drained the same way and are fixed too.
 - TypeScript SDK: the package name in the repo is now `@aletheiadatabase/client`,
   the name it is published under on npm. The README, `package.json` and doc
   comments said `@aletheiadb/client`, which does not exist on npm, so

@@ -128,6 +128,13 @@ lock, so a frame is never split across epochs (Issue #3898, ADR-0065).
 write, they give the outcome to the epoch through `finish_flush`. A failed
 write fails every transaction they drained (Issue #3908).
 
+The background flusher drains the same way: `writer`, then
+`commit_membership`, and it holds `writer` until the drained entries are
+written. Every drainer drains under `writer`. A drained entry is in neither
+the ring nor the segment until it is written, so a drain outside `writer` lets
+`flush()` find the ring empty and return `Ok` before an earlier append is on
+disk (`tests/havoc_loom_wal_flush_durability.rs`).
+
 If code must acquire both adjacency indexes, acquire `outgoing` before `incoming`. Neither adjacency index may call back into `historical`, `wal`, or `current_timestamp` while held.
 
 Two primitives sit **below** the adjacency indexes in this order (Issue #3810):
