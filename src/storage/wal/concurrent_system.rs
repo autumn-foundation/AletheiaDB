@@ -448,6 +448,11 @@ struct BackgroundFlusher {
     /// transaction's append→register cannot land between the drain and the
     /// epoch attribution. The I/O and `finish_flush` stay outside the lock.
     commit_membership: Arc<Mutex<()>>,
+    /// Test-only: runs after a cycle drains the ring and before it writes,
+    /// with the number of entries drained. Lets a test hold a cycle at that
+    /// point.
+    #[cfg(test)]
+    test_after_drain: Option<Arc<dyn Fn(usize) + Send + Sync>>,
 }
 
 /// How many un-finished epochs the flusher will hold before it stops trying
@@ -666,7 +671,9 @@ impl BackgroundFlusher {
     ///
     /// Returns the drained entries and, when there was anything to attribute
     /// (entries or pending transactions), the result of opening the epoch.
-    /// The caller performs the I/O and delivers the outcome OUTSIDE the lock.
+    /// Run it with the segment writer lock held (see [`Self::drain_and_flush`]).
+    /// The caller performs the I/O and delivers the outcome OUTSIDE the
+    /// membership lock.
     fn drain_and_open_epoch(
         &self,
     ) -> (
@@ -703,22 +710,51 @@ impl BackgroundFlusher {
         (entries, opened)
     }
 
-    /// Flush drained entries to the coordinator, outside the membership lock.
+    /// Drain the ring, open the epoch, and write the drained entries, all
+    /// under the segment writer lock.
     ///
-    /// Returns the outcome for [`Self::finish_flush_epoch`] /
-    /// [`Self::carry_flush_outcome`]. Updates the consecutive-error counter
-    /// and logs exactly as the old combined handler did.
-    fn flush_entries(
-        &self,
-        entries: Vec<super::ring_buffer::PendingEntry>,
-        sync: bool,
-    ) -> Result<()> {
-        if entries.is_empty() {
-            // Reset error counter on success
-            self.error_counter.store(0, Ordering::Relaxed);
-            return Ok(());
-        }
-        match self.coordinator.flush(entries, sync) {
+    /// Lock order: `writer`, then `commit_membership`, the same as `flush()`.
+    /// The membership lock covers only the drain and the epoch open (Issue
+    /// #3805), so commits never wait on the write or the fsync.
+    ///
+    /// The drain must happen under `writer`. A drained entry is in neither
+    /// the ring nor the segment until it is written, and `flush()` takes
+    /// `writer` before it drains. A cycle that drained outside `writer` let a
+    /// concurrent `flush()` find the ring empty and return `Ok` before an
+    /// earlier append was on disk.
+    ///
+    /// Returns `None` when the cycle had nothing to attribute. Otherwise
+    /// returns the result of opening the epoch and the flush outcome, for
+    /// [`Self::finish_flush_epoch`] / [`Self::carry_flush_outcome`]. The
+    /// caller delivers the outcome after `writer` is released.
+    fn drain_and_flush(&self, sync: bool) -> Option<(Result<Option<u64>>, Result<()>)> {
+        let mut opened = None;
+        let result = self.coordinator.flush_drained_background(sync, || {
+            let (entries, opened_epoch) = self.drain_and_open_epoch();
+            opened = opened_epoch;
+            #[cfg(test)]
+            if let Some(hook) = &self.test_after_drain {
+                hook(entries.len());
+            }
+            entries
+        });
+        let Some(opened) = opened else {
+            // Nothing was drained and no epoch opened. The only error here is
+            // a refused writer lock, which drained nothing.
+            if let Err(err) = result {
+                self.note_cycle_error("taking the segment writer lock", &err);
+            }
+            return None;
+        };
+        Some((opened, self.record_flush_result(result)))
+    }
+
+    /// Turn a flush result into the outcome for the epoch.
+    ///
+    /// Updates the consecutive-error counter and logs exactly as the old
+    /// combined handler did.
+    fn record_flush_result(&self, result: Result<FlushStats>) -> Result<()> {
+        match result {
             Ok(_) => {
                 // Reset error counter on success
                 self.error_counter.store(0, Ordering::Relaxed);
@@ -767,17 +803,14 @@ impl BackgroundFlusher {
 
         // Issue #3805: drain + epoch-open is atomic under the membership lock;
         // the I/O and finish happen outside it, so commits never block on fsync.
-        let (entries, opened) = self.drain_and_open_epoch();
-        let Some(opened) = opened else {
+        let Some((opened, outcome)) = self.drain_and_flush(self.sync_on_flush) else {
             return;
         };
-
-        let outcome = self.flush_entries(entries, self.sync_on_flush);
         match opened {
             Ok(Some(epoch)) => self.finish_flush_epoch(epoch, outcome),
             Ok(None) => {
                 // No group-commit coordinator (Async mode): the outcome was
-                // counted and logged by `flush_entries`; no epoch to finish.
+                // counted and logged by `record_flush_result`; no epoch to finish.
             }
             Err(_) => self.carry_flush_outcome(outcome),
         }
@@ -804,14 +837,11 @@ impl BackgroundFlusher {
         // Same membership discipline as the regular cycle (Issue #3805).
         self.drain_pending_finishes();
 
-        let (entries, opened) = self.drain_and_open_epoch();
-        let Some(opened) = opened else {
-            return;
-        };
-
         // The final flush always fsyncs: shutdown is the last chance to make
         // buffered entries durable.
-        let outcome = self.flush_entries(entries, true);
+        let Some((opened, outcome)) = self.drain_and_flush(true) else {
+            return;
+        };
         match opened {
             Ok(Some(epoch)) => self.finish_flush_epoch(epoch, outcome),
             Ok(None) => {}
@@ -1168,6 +1198,8 @@ impl ConcurrentWalSystem {
             test_inject_cycle_error,
             commit_membership,
             epochs,
+            #[cfg(test)]
+            test_after_drain: None,
         };
         flusher.run();
     }
@@ -1196,19 +1228,16 @@ impl ConcurrentWalSystem {
             WalDrainer::BlockedFlusher => self.consecutive_flush_errors() == 0,
             _ => true,
         };
-        if matches!(self.durability_mode, DurabilityMode::Synchronous) {
-            let entries = self.wal.drain_all();
-            if !entries.is_empty()
-                && let Err(e) = self.flush_after_timeout(entries)
-            {
-                return Err(Error::Storage(StorageError::WalError {
-                    reason: format!(
-                        "{timeout}. The flush of the ring after the timeout then failed: {e}. \
+        if matches!(self.durability_mode, DurabilityMode::Synchronous)
+            && let Err(e) = self.flush_after_timeout()
+        {
+            return Err(Error::Storage(StorageError::WalError {
+                reason: format!(
+                    "{timeout}. The flush of the ring after the timeout then failed: {e}. \
                          Entries already in the ring can be lost. The durability status is \
                          UNKNOWN."
-                    ),
-                }));
-            }
+                ),
+            }));
         }
         Err(Error::Storage(StorageError::WalBackpressureTimeout(
             timeout,
@@ -1217,14 +1246,20 @@ impl ConcurrentWalSystem {
 
     /// The flush step of [`Self::settle_append_timeout`]. Tests can make it
     /// fail.
-    fn flush_after_timeout(&self, entries: Vec<super::ring_buffer::PendingEntry>) -> Result<()> {
+    ///
+    /// Drains under the segment writer lock, like every other drainer, so a
+    /// concurrent `flush()` cannot return while these entries are drained but
+    /// not written.
+    fn flush_after_timeout(&self) -> Result<()> {
         #[cfg(test)]
         if self.test_fail_settle_flush.swap(false, Ordering::Relaxed) {
             return Err(Error::Storage(StorageError::IoError(
                 "injected flush failure".to_string(),
             )));
         }
-        self.coordinator.flush(entries, true).map(|_| ())
+        self.coordinator
+            .flush_drained(WriterSite::AppendBatch, true, || self.wal.drain_all())
+            .map(|_| ())
     }
 
     /// Append an operation asynchronously (fire and forget).
@@ -1544,8 +1579,10 @@ impl ConcurrentWalSystem {
     /// (Issue #3804). On a timeout no entry is drained, so a later flush can
     /// still write them. The durability status of the pending entries is then
     /// UNKNOWN. An empty flush also waits for the lock, so it returns only
-    /// after any write and fsync that holds the lock. It does not wait for
-    /// entries the background flusher drained but has not yet written.
+    /// after any write and fsync that holds the lock. Every drainer drains
+    /// under that lock, so this includes entries the background flusher
+    /// drained: when `flush()` returns `Ok`, every entry appended before the
+    /// call has been written.
     ///
     /// In GroupCommit mode, the entries it drains belong to an epoch. A failed
     /// write fails that epoch (Issue #3908).
@@ -3865,6 +3902,7 @@ mod tests {
             test_inject_cycle_error: Arc::clone(&system.test_inject_cycle_error),
             commit_membership: Arc::clone(&system.commit_membership),
             epochs: Arc::clone(&system.epochs),
+            test_after_drain: None,
         }
     }
 
@@ -4342,6 +4380,66 @@ mod tests {
 
         system.flush().expect("flush succeeds");
         gc.wait_for_flush(epoch).expect("the frame is on disk");
+    }
+
+    /// `flush()` must not return before the entries a background cycle has
+    /// already drained are written.
+    ///
+    /// The cycle is held between its drain and its write. A foreground
+    /// `flush()` that runs in that window finds the ring empty. If it returns
+    /// `Ok` there, an append made before the call is not yet on disk, and
+    /// `flush()` broke its contract. This is the race behind the macOS failure
+    /// of `test_flush_thread_survives_injected_cycle_error`.
+    #[test]
+    fn test_flush_waits_for_entries_a_background_cycle_drained() {
+        use std::sync::mpsc;
+
+        /// How long the held cycle waits for the test to release it. With the
+        /// race, `flush()` returns well inside this window. With the fix,
+        /// `flush()` waits for the held cycle's write, so a slow machine can
+        /// make the test slower but not make it fail.
+        const HOLD: Duration = Duration::from_millis(500);
+
+        let dir = tempdir().unwrap();
+        let system = quiesced_group_commit_system(dir.path());
+        let gc = coordinator_of(&system);
+
+        let (drained_tx, drained_rx) = mpsc::channel::<usize>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let mut flusher = test_flusher(&system, &gc);
+        flusher.test_after_drain = Some(Arc::new(move |drained| {
+            if drained == 0 {
+                return;
+            }
+            let _ = drained_tx.send(drained);
+            let _ = release_rx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .recv_timeout(HOLD);
+        }));
+
+        system
+            .append(create_test_operation(1))
+            .expect("append succeeds");
+        let cycle = thread::spawn(move || flusher.perform_flush_cycle());
+        let drained = drained_rx
+            .recv_timeout(LIVENESS_WATCHDOG)
+            .expect("the background cycle drained the appended entry");
+        assert_eq!(drained, 1, "the cycle drained exactly the one append");
+
+        system.flush().expect("flush succeeds");
+        let on_disk_when_flush_returned = system.total_flushed();
+
+        let _ = release_tx.send(());
+        cycle.join().expect("the background cycle finishes");
+
+        assert!(
+            on_disk_when_flush_returned >= 1,
+            "flush() returned Ok while the background flusher still held the \
+             drained entry unwritten: total_flushed was {on_disk_when_flush_returned}"
+        );
+        assert_eq!(system.total_flushed(), 1, "the entry is written once");
     }
 
     /// A transient (non-poison) coordinator error must NOT take down the flush
