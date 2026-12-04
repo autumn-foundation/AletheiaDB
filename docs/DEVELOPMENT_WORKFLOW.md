@@ -67,7 +67,7 @@ See `WORKTREE_WORKFLOW.md` for complete documentation.
 
 ```bash
 # 1. Run clippy with ALL warnings as errors
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # 2. Format all code
 cargo fmt --all
@@ -88,7 +88,7 @@ cargo test
 # ...
 
 # Run quality checks
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all
 
 # If clippy or fmt made changes, review them
@@ -279,7 +279,7 @@ just check-all         # Full quality check (tests, coverage, lint)
 
 Before submitting a PR, verify:
 
-- [ ] **Clippy passes**: `cargo clippy --all-targets --all-features -- -D warnings` with no errors
+- [ ] **Clippy passes**: `cargo clippy --workspace --all-targets --all-features -- -D warnings` with no errors
 - [ ] **Code formatted**: `cargo fmt --all` applied
 - [ ] **Tests pass**: All tests passing
 - [ ] **Coverage maintained**: Coverage thresholds met

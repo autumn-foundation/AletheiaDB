@@ -195,6 +195,63 @@ just miri-test name    # Run specific test
 
 **See [docs/MIRI.md](docs/MIRI.md) for complete guide, configuration, and troubleshooting.**
 
+## Features
+
+[docs/FEATURES.md](docs/FEATURES.md) has a short note on each feature, and the
+guide linked below is the full reference. Read the guide before you change a
+feature.
+
+| Feature | Guide |
+|---------|-------|
+| Write-ahead log, durability modes, batch append | [docs/WAL.md](docs/WAL.md) |
+| Persistence: WAL, index persistence, cold storage, `.albk` backup | [PERSISTENCE.md](docs/guides/PERSISTENCE.md), [backup-restore.md](docs/guides/backup-restore.md) |
+| Tiered storage (hot / warm / cold) | [tiered-storage-guide.md](docs/guides/tiered-storage-guide.md) |
+| Vector indexes, temporal vector indexes | [vector-search-integration.md](docs/guides/vector-search-integration.md), [ADR-0072](docs/adr/0072-temporal-vector-snapshot-tiers.md) |
+| Hybrid queries (graph + vector + time) | [hybrid-query-guide.md](docs/guides/hybrid-query-guide.md) |
+| Background adjacency maintenance | [ADR-0060](docs/adr/0060-background-adjacency-maintenance.md), [ADR-0068](docs/adr/0068-buffer-reuse-adjacency-reads.md) |
+| MCP server and its tools | [mcp-query-tool.md](docs/guides/mcp-query-tool.md) |
+| Daemon mode (`aletheia-daemon`, `ALETHEIADB_DAEMON_URL` relay) | [daemon-mode.md](docs/guides/daemon-mode.md) |
+| Authentication and RBAC | [security-quickstart.md](docs/guides/security-quickstart.md), [access-control-matrix.md](docs/guides/access-control-matrix.md) |
+| AQL and Cypher | [query-language-design.md](docs/query-language-design.md), [Cypher plan](docs/plans/2026-03-26-cypher-query-language.md) |
+| Query resource limits | [query-resource-limits.md](docs/guides/query-resource-limits.md) |
+| Sharding | [sharding-guide.md](docs/guides/sharding-guide.md) |
+| Replication and promotion | [replication-guide.md](docs/guides/replication-guide.md), [promotion-runbook.md](docs/guides/promotion-runbook.md) |
+| Changefeed (`list_changes`, subscriptions, SSE) | [reacting-to-change.md](docs/guides/reacting-to-change.md) |
+| Named snapshots | [snapshot-pin.md](docs/guides/snapshot-pin.md) |
+| Derivation lineage, trust propagation | [derivation-lineage.md](docs/guides/derivation-lineage.md), [trust-propagation.md](docs/guides/trust-propagation.md) |
+| Schema constraints | [schema-constraints.md](docs/guides/schema-constraints.md) |
+| Multi-tenancy, namespaces | [multi-tenancy.md](docs/guides/multi-tenancy.md), [namespaces-guide.md](docs/guides/namespaces-guide.md) |
+| Encryption at rest, crypto-shred | [encryption.md](docs/guides/encryption.md), [crypto-shred.md](docs/guides/crypto-shred.md) |
+| Valid-time supersession | [ADR-0061](docs/adr/0061-append-only-valid-time-supersession.md) |
+| Embeddings | [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md) |
+| Configuration | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) |
+| Feature flags (stable and experimental cohorts) | [ADR-0050](docs/adr/0050-experimental-feature-categorization.md) |
+
+### Rules that span features
+
+- **One error-code table.** `Error::classify` in `src/core/error_code.rs` maps
+  database errors to the `{code, message, retriable, details}` envelope. MCP,
+  HTTP, and the Python SDK use it. Do not copy it. HTTP status codes for errors
+  the framework answers come from `classify_status` in
+  `src/http/framework_errors.rs`; do not copy that either.
+- **One list per tool class.** `BUDGETABLE_READ_TOOLS` and
+  `RESOURCE_LIMITED_READ_TOOLS` decide which MCP tools take token budgets and
+  resource limits. The access class of every tool and route must match
+  `docs/guides/access-control-matrix.md`; CI checks it.
+- **Adjacency read order is a contract.** Fast path: counters, then frozen CSR.
+  Merged path: delta, then frozen, then the publish window. Each reader
+  documents its order (ADR-0060).
+- **The changefeed broadcast runs outside every write-path lock**, after the
+  write is durable and visible.
+- **Structural versions** (`VersionId::is_structural`) are skipped by history,
+  `list_changes`, and the version cap (ADR-0061).
+- **Replicas are read-only.** Every write or admin surface except
+  `POST /admin/promote` answers `FAILED_PRECONDITION` with
+  `details.reason: "read_only_replica"`.
+- **Encryption is opt-in.** A default build has no encryption code on the write
+  path.
+- `just check-features` must pass: each `semantic-*` feature compiles alone.
+
 ## Development Workflow
 
 ### ⚠️ MANDATORY: Pre-Commit Quality Checks

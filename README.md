@@ -291,8 +291,15 @@ cargo build
 just check-all   # format + lint + test + coverage
 ```
 
+The repository is a Cargo workspace. The root package is the `aletheiadb`
+library and CLI; `crates/` holds the `aletheia-server` daemon, the retrieval
+eval harness, and the LDBC benchmarks. Lints and shared dependencies are set
+once in the root `Cargo.toml`
+([ADR-0071](docs/adr/0071-workspace-and-module-organization.md)).
+
 See [DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md). All PRs must
-maintain ≥ 85% line coverage and pass `cargo clippy -- -D warnings`.
+maintain ≥ 85% line coverage and pass
+`cargo clippy --workspace --all-targets -- -D warnings`.
 
 ---
 

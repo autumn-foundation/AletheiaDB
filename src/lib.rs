@@ -55,73 +55,51 @@
 #![warn(missing_docs)]
 #![warn(rust_2018_idioms)]
 
+// Each module documents itself (`//!`). Comments here only explain a gate.
 pub mod api;
 pub mod config;
 pub mod core;
 pub mod daemon_lock;
 pub mod db;
-/// Encryption at rest (ADR-0028).
 pub mod encryption;
+pub mod experimental;
 pub mod index;
-/// Tamper-evident provenance hash chain (Issue #3351): canonical version
-/// encoder, append-only sidecar store, and offline verification.
+pub mod prelude;
 pub mod provenance_chain;
 pub mod query;
 pub mod storage;
-/// Multi-tenant isolation runtime (Issue #3365): one fully-separate
-/// [`AletheiaDB`](crate::db::AletheiaDB) per tenant, per-tenant resource
-/// quotas, and O(1) usage accounting, served from one process.
 pub mod tenant;
-// Semantic search cohort (graduated from "Nova" in 0.1).
-#[cfg(feature = "semantic-search")]
-pub mod semantic_search;
-// Experimental features ("Nova")
-pub mod experimental;
-// Optional embedding generation module
-#[cfg(feature = "embeddings")]
-pub mod embeddings;
-// Optional observability infrastructure
-#[cfg(feature = "observability")]
-pub mod observability;
-// Optional MCP server module
-#[cfg(feature = "mcp-server")]
-pub mod mcp;
-// Optional SQL:2011 temporal syntax support
-#[cfg(feature = "sql")]
-pub mod sql;
-// Optional Cypher query language support
-#[cfg(feature = "cypher")]
-pub mod cypher;
-// Optional HTTP server module
-#[cfg(feature = "http-server")]
-pub mod http;
-// Authentication + RBAC core (Issue #3350, Phase 1). Shared by the HTTP
-// server today and the MCP server in Phase 2, hence gated on either feature.
-#[cfg(any(feature = "http-server", feature = "mcp-server"))]
-pub mod auth;
-// Signed audit export of entity history for compliance (Issue #3358).
-// Offline-verifiable Ed25519-signed evidence artifacts built on history reads.
+
 #[cfg(feature = "audit-export")]
 pub mod audit;
-// Test utilities: available in unit tests and when the simulation feature is enabled
-// (integration tests under `--features simulation` need create_test_db).
+// Shared by the HTTP and MCP servers.
+#[cfg(any(feature = "http-server", feature = "mcp-server"))]
+pub mod auth;
+#[cfg(feature = "cypher")]
+pub mod cypher;
+#[cfg(feature = "embeddings")]
+pub mod embeddings;
+#[cfg(feature = "http-server")]
+pub mod http;
+#[cfg(feature = "mcp-server")]
+pub mod mcp;
+#[cfg(feature = "observability")]
+pub mod observability;
+#[cfg(feature = "semantic-search")]
+pub mod semantic_search;
+#[cfg(feature = "sql")]
+pub mod sql;
+
+// Unit tests use these without the feature: `test_utils` for fixtures, and
+// `simulation` to inject a `SimulatedClock` into `time::now()`.
+#[cfg(any(test, feature = "simulation"))]
+pub mod simulation;
 #[cfg(any(test, feature = "simulation"))]
 pub mod test_utils;
 
-// Deterministic Simulation Testing framework (issue #154).
-// Also available in unit tests without the feature flag so in-crate tests can
-// inject a `SimulatedClock` into `time::now()` (Issue #3391).
-#[cfg(any(test, feature = "simulation"))]
-pub mod simulation;
-
-// Internal cargo-fuzz hooks and Arbitrary implementations (issue #155).
 #[cfg(any(fuzzing, feature = "fuzzing"))]
 pub mod fuzzing;
 
-/// Prelude for convenient imports of common types and traits.
-pub mod prelude;
-
-// Re-export commonly used types at the crate root
 pub use config::{
     AletheiaDBConfig, AletheiaDBConfigBuilder, ConfigError, HistoricalConfig,
     HistoricalConfigBuilder, VectorIndexConfig, VectorIndexConfigBuilder, WalConfig,
@@ -148,35 +126,21 @@ pub use db::{
     SimilaritySource, TemporalExtent, TierAccessStats, TimeBounds, UniqueConstraintBuilder,
     VectorIndexBuilder, WalStateStats,
 };
-// Replication engine public API (Issue #3355, Slice B): native-only, like
-// backup/PITR (`db::replication`/`storage::replication` are both gated on
-// `not(target_arch = "wasm32")`).
+// Replication, backup, and PITR need a file system, so wasm32 builds leave
+// them out.
 #[cfg(not(target_arch = "wasm32"))]
 pub use db::ReplicationOptions;
-#[cfg(not(target_arch = "wasm32"))]
-pub use storage::replication::{
-    FetchOutcome, InProcessSource, LsnRange, ReplicationFeed, ReplicationServer,
-    ReplicationServerHandle, ReplicationSource, TcpSource,
-};
-// Backup/restore and point-in-time-restore are durability features absent on
-// the wasm32 ephemeral profile (see `db::backup` / `db::pitr`).
+pub use db::namespace_query::TraverseDirection;
 #[cfg(not(target_arch = "wasm32"))]
 pub use db::{BackupSummary, PitrCoord, PitrPlan, PitrTarget};
-// Issue #3349 (PR3d): re-export `TraverseDirection` at the crate root via its
-// owning `namespace_query` module path, deliberately WITHOUT adding it to the
-// `db` module's own re-export block (`src/db.rs` is owned by the concurrent
-// GDPR crypto-shred lane and must not be edited here).
-pub use db::namespace_query::TraverseDirection;
-#[cfg(feature = "semantic-retrieval-fusion")]
-pub use db::{
-    FusedHit, FusionBreakdown, FusionError, FusionPolicy, FusionPolicyBuilder, FusionPolicyError,
-};
-// Durable workflow-execution journal (DBOS Phase 3a; design sketch
-// `docs/plans/2026-07-19-dbos-design-sketch.md`, Issue #3577).
 #[cfg(feature = "durable-execution")]
 pub use db::{
     CreateRunSpec, StepExecError, StepOutcome, StepRecord, StepRecordSpec, StepStatus, StepValue,
     WorkflowError, WorkflowJournal, WorkflowJournalExt, WorkflowRun, WorkflowStatus,
+};
+#[cfg(feature = "semantic-retrieval-fusion")]
+pub use db::{
+    FusedHit, FusionBreakdown, FusionError, FusionPolicy, FusionPolicyBuilder, FusionPolicyError,
 };
 pub use index::{
     AdjacencyIndex, AdjacencyIndexStats, AdjacencyLayerStats, AdjacencyMaintenanceConfig,
@@ -188,9 +152,13 @@ pub use storage::CurrentStorage;
 pub use storage::backup::BackupError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use storage::index_persistence::PersistenceConfig;
+#[cfg(not(target_arch = "wasm32"))]
+pub use storage::replication::{
+    FetchOutcome, InProcessSource, LsnRange, ReplicationFeed, ReplicationServer,
+    ReplicationServerHandle, ReplicationSource, TcpSource,
+};
 pub use storage::wal::{DurabilityMode, WriteOptions};
 
-// Query planner re-exports (VS-060)
 pub use query::{
     Query, QueryBuilder, QueryExecutor, QueryPlanner, QueryResults, QueryRow,
     ir::{Direction, Predicate, QueryOp, TraversalDepth},
