@@ -662,6 +662,29 @@ mod tests {
     }
 
     #[test]
+    fn remove_temp_file_deletes_a_file_and_accepts_a_missing_one() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join(".aeix-usearch-tmp-1.usearch");
+        std::fs::write(&file, b"plaintext").unwrap();
+        super::remove_temp_file(&file);
+        assert!(!file.exists());
+        // Already gone: returns at once without retrying.
+        super::remove_temp_file(&file);
+    }
+
+    #[test]
+    fn remove_temp_file_gives_up_after_retries_without_panicking() {
+        // `remove_file` on a directory fails with an error other than
+        // NotFound on every platform, so this exercises the retry loop and
+        // the final warning, and leaves the directory in place.
+        let dir = tempdir().unwrap();
+        let not_a_file = dir.path().join("subdir");
+        std::fs::create_dir(&not_a_file).unwrap();
+        super::remove_temp_file(&not_a_file);
+        assert!(not_a_file.is_dir());
+    }
+
+    #[test]
     fn test_native_usearch_encrypted_round_trip_and_fail_closed() {
         use crate::core::id::NodeId;
         use crate::index::vector::{DistanceMetric, HnswConfig, HnswIndex, VectorIndex};
