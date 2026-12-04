@@ -605,6 +605,7 @@ fn config_auth_token_env_resolves_token_for_listen_server() {
         .expect("handshake succeeds with the env-resolved token");
     assert!(matches!(outcome, FetchOutcome::Entries { .. }));
 
+    // SAFETY: still inside the `#[serial]` test; restores the environment.
     unsafe {
         std::env::remove_var(var);
     }

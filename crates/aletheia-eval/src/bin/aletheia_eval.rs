@@ -11,6 +11,8 @@
 //! and exits non-zero if any regression gate is breached — so CI can gate on
 //! it. This mirrors the shape of the future `aletheia eval run` subcommand.
 
+#![warn(missing_docs)]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 

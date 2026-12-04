@@ -225,16 +225,20 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      # Pinned: the workspace enables clippy's pedantic and nursery groups, and
+      # each Rust release adds lints to them. Bump this on purpose and update
+      # the ratchet in Cargo.toml in the same PR (ADR-0071 D3).
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: rustfmt, clippy
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Run clippy
-        run: cargo clippy --all-targets --features "config-toml,mcp-server,sharding-rpc,simulation" -- -D warnings
+        run: cargo clippy --workspace --all-targets --features "aletheiadb/config-toml,aletheiadb/mcp-server,aletheiadb/sharding-rpc,aletheiadb/simulation" -- -D warnings
 
   security:
     name: Security Audit

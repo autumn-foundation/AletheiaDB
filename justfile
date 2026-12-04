@@ -113,7 +113,7 @@ check:
 
 # Run clippy lints
 lint:
-    cargo clippy --all-targets --all-features -- -D warnings
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # Verify each Nova/semantic-search category compiles standalone
 check-features:

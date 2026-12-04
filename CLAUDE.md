@@ -74,6 +74,12 @@ The workspace is being reorganized in phases
 - Docs that describe current code must name `src/` files that exist
   (`living_docs_reference_existing_source_paths` in
   `tests/documentation_validation.rs`).
+- Members inherit `[workspace.package]`, `[workspace.dependencies]`, and
+  `[workspace.lints]` from the root `Cargo.toml` (`field.workspace = true`,
+  `[lints] workspace = true`). A dependency used by two or more members goes
+  in `[workspace.dependencies]`.
+- The lint ratchet is the `"allow"` block in `[workspace.lints]`. Never add an
+  entry; delete one when you fix that lint everywhere.
 
 ## Rust Coding Standards
 
@@ -1564,7 +1570,7 @@ let tiered = Arc::new(TieredStorage::new(
 
 ```bash
 # 1. Run clippy with ALL warnings as errors
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # 2. Format all code
 cargo fmt --all
@@ -1607,7 +1613,7 @@ This enables multiple Claude instances to work in parallel without conflicts.
 
 ### Code Review Checklist
 
-- [ ] **Clippy passes**: `cargo clippy --all-targets --all-features -- -D warnings` with no errors
+- [ ] **Clippy passes**: `cargo clippy --workspace --all-targets --all-features -- -D warnings` with no errors
 - [ ] **Code formatted**: `cargo fmt --all` applied
 - [ ] **Tests pass**: All tests passing
 - [ ] **Coverage maintained**: Meets coverage thresholds

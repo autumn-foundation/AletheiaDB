@@ -28,6 +28,8 @@
 //! Exit codes: `0` success (and gate passed, if checked); `1` runtime error;
 //! `2` gate regression detected.
 
+#![warn(missing_docs)]
+
 use aletheia_bench_ldbc::gate::{
     DEFAULT_MIN_ABS_DELTA_US, DEFAULT_THRESHOLD_PCT, evaluate_gate_with_floor,
 };

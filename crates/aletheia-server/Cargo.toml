@@ -1,16 +1,17 @@
 [package]
 name = "aletheia-server"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 # autumn-web 0.11.0 is edition 2024 / rust-version 1.97.0.
 rust-version = "1.97"
-authors = ["AletheiaDB Contributors"]
+authors.workspace = true
 description = "Production autumn-web 0.11.0 server for AletheiaDB (HTTP + MCP + OpenAPI) — Issue #3524 PR1 skeleton"
-license = "MIT OR Apache-2.0"
+license.workspace = true
+repository.workspace = true
 publish = false
 
-[lints.rust]
-missing_docs = "warn"
+[lints]
+workspace = true
 
 [features]
 # Forwarding feature so this crate's tests can `cfg` on whether the Cypher
@@ -26,7 +27,7 @@ cypher = ["aletheiadb/cypher"]
 # autumn-web 0.11.0 — UNRENAMED so its proc-macros' hard-coded `::autumn_web`
 # paths resolve (see docs/spikes/autumn-web-migration-spike.md §1). `mcp`
 # implies `openapi`; `default-features = false` keeps diesel/db out of the graph.
-autumn-web = { version = "0.11.0", default-features = false, features = ["maud", "mcp"] }
+autumn-web = { workspace = true, features = ["maud", "mcp"] }
 # The shared AletheiaDB core: the HTTP serializers/envelope/error type
 # (`ApiResponse`, `node_to_query_json`, `AletheiaHttpError`), the constant-time
 # `AuthStore`/`AccessClass`/`Role` RBAC model, and the MCP typed node-read
@@ -35,28 +36,28 @@ autumn-web = { version = "0.11.0", default-features = false, features = ["maud",
 # mirror + `MetricsSnapshot` that the Prometheus `/metrics` exposition endpoint
 # (Issue #3624) renders. It only pulls in `dep:tracing` (already brought in by
 # `http-server`), so it adds no new heavy dependency to the graph.
-aletheiadb = { path = "../..", features = ["http-server", "mcp-server", "observability"] }
-axum = { version = "0.8" }
-tower-http = { version = "0.6", features = ["set-header"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+aletheiadb = { workspace = true, features = ["http-server", "mcp-server", "observability"] }
+axum.workspace = true
+tower-http = { workspace = true, features = ["set-header"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 # `time` feature: resource_limits' `run_with_timeout` uses `tokio::time::timeout`.
-tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 # The custom `/mcp` security gate (B4) is a hand-written `tower::Layer` /
 # `tower::Service`; `secure_mcp` accepts any such layer. autumn-web 0.11 / axum
 # 0.8 are on tower 0.5. The `limit` feature adds
 # `GlobalConcurrencyLimitLayer` — the inbound HTTP + MCP-over-HTTP concurrency
 # budgets with backpressure (Issue #3561 §8 AC1/AC5).
-tower = { version = "0.5", features = ["limit"] }
+tower = { workspace = true, features = ["limit"] }
 # Cursor-signing primitive (Lane B4): base64url token encoding, SHA-256 for the
 # hand-rolled HMAC (no extra hmac crate — mirrors legacy `src/mcp/cursor.rs`),
 # constant-time MAC compare via subtle, a random per-process secret via rand,
 # and zeroize to wipe the secret on drop. Versions match the main crate.
-base64 = "0.22"
-sha2 = "0.11"
-subtle = "2.6"
-rand = "0.9"
-zeroize = "1"
+base64.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+rand.workspace = true
+zeroize.workspace = true
 # Changefeed SSE stream (Issue #3375): `ReceiverStream` adapts the mpsc channel a
 # `spawn_blocking` recv loop feeds into the `Sse<impl Stream>` response body.
 tokio-stream = "0.1"
@@ -66,7 +67,7 @@ tokio-stream = "0.1"
 # portable Unix existence probe (macOS has no `/proc`). Windows uses `tasklist`,
 # so this is a Unix-only dependency.
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 # The daemon: one process owning the local database, serving HTTP + MCP + OpenAPI
 # (Issue #2905). `aletheia daemon start` launches this binary.
@@ -75,9 +76,9 @@ name = "aletheia-daemon"
 path = "src/main.rs"
 
 [dev-dependencies]
-tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 # `tower::ServiceExt::oneshot` drives the legacy router in parity tests.
-tower = { version = "0.5", features = ["util"] }
+tower = { workspace = true, features = ["util"] }
 # Chain-enabled DB fixtures (verify_chain / export_chain_head parity, PR7) need a
 # durable data dir; matches the main crate's tempfile pin.
-tempfile = "3.27"
+tempfile.workspace = true

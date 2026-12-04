@@ -40,7 +40,10 @@ where
     assert!(offset + len * 4 <= buffer.len());
 
     // Create the slice
+    // SAFETY: `offset < 64` and the buffer holds `64 + len * 4` bytes, so the pointer stays in bounds.
     let slice_ptr = unsafe { buffer.as_ptr().add(offset) as *const f32 };
+    // SAFETY: the loop above made the pointer 4-byte aligned, the assert proved `len` f32s fit, and
+    // `buffer` outlives `slice`. Every byte is initialized (zeroed).
     let slice = unsafe { std::slice::from_raw_parts(slice_ptr, len) };
 
     // Verify alignment
@@ -82,7 +85,10 @@ where
     }
     assert!(offset + len * 4 <= buffer.len());
 
+    // SAFETY: `offset < 64` and the buffer holds `64 + len * 4` bytes, so the pointer stays in bounds.
     let slice_ptr = unsafe { buffer.as_mut_ptr().add(offset) as *mut f32 };
+    // SAFETY: the pointer is 4-byte aligned and `len` f32s fit (asserted); `buffer` is not used
+    // again while `slice` is alive, so the borrow is unique.
     let slice = unsafe { std::slice::from_raw_parts_mut(slice_ptr, len) };
 
     for (i, val) in slice.iter_mut().enumerate() {

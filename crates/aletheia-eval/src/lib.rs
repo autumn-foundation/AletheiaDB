@@ -38,6 +38,8 @@
 //! the shape the future `aletheia eval run <manifest.toml>` subcommand of the
 //! root CLI will take; this crate does not modify the root `aletheia` binary.
 
+#![warn(missing_docs)]
+
 pub mod config;
 pub mod dataset;
 pub mod embedding;
