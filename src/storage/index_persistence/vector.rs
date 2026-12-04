@@ -326,12 +326,36 @@ impl TempFileGuard {
     }
 }
 
+/// Attempts to delete one temp file before the guard gives up.
+const TEMP_REMOVE_ATTEMPTS: u32 = 10;
+
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
         for path in &self.paths {
-            // Best-effort: a missing temp file (never created / already gone)
-            // is fine; we deliberately ignore errors so cleanup never panics.
-            let _ = std::fs::remove_file(path);
+            remove_temp_file(path);
+        }
+    }
+}
+
+/// Best-effort removal of one temp file; never panics. A missing file (never
+/// created or already gone) is done. Any other error is retried with a short
+/// backoff, because on Windows a delete fails while another process (an
+/// antivirus or search indexer scanning the freshly written plaintext) still
+/// holds a handle, and a plaintext temp file must not stay on disk.
+fn remove_temp_file(path: &Path) {
+    for attempt in 1..=TEMP_REMOVE_ATTEMPTS {
+        match std::fs::remove_file(path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt < TEMP_REMOVE_ATTEMPTS => {
+                std::thread::sleep(std::time::Duration::from_millis(10 * u64::from(attempt)));
+            }
+            Err(e) => {
+                eprintln!(
+                    "Warning: could not remove index temp file {}: {e}",
+                    path.display()
+                );
+            }
         }
     }
 }
