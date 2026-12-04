@@ -229,8 +229,9 @@ jobs:
       # each Rust release adds lints to them. Bump this on purpose and update
       # the ratchet in Cargo.toml in the same PR (ADR-0071 D3).
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.1
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: rustfmt, clippy
 
       - name: Check formatting
