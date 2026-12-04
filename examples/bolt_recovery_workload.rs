@@ -10,7 +10,7 @@
 //! criterion's iteration loop doesn't fit under valgrind, and this harness
 //! has an additional reason to split into two OS processes: `AletheiaDB`'s
 //! `Drop` synchronously performs a final full index checkpoint before
-//! returning (`src/db/mod.rs`, `src/storage/index_persistence/worker.rs`),
+//! returning (`src/db.rs`, `src/storage/index_persistence/worker.rs`),
 //! so a single-process write→drop→reopen cycle (as `tests/open_durable.rs`
 //! exercises for correctness) always reopens against an up-to-date
 //! checkpoint with an empty WAL tail — replay does near-zero work. To

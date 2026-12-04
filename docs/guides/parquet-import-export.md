@@ -29,7 +29,7 @@ The `parquet` feature implies the `import` feature (Issue #3211), whose
 
 ### Import
 
-Import reuses the #3211 [`Importer`](../../src/api/import/mod.rs) with two extra methods:
+Import reuses the #3211 [`Importer`](../../src/api/import.rs) with two extra methods:
 
 ```rust
 use aletheiadb::AletheiaDB;
@@ -59,7 +59,7 @@ backfill apply. `ColumnType` values: `String`, `Int`, `Float`, `Bool`, `Timestam
 
 ### Export
 
-Export is driven by the [`Exporter`](../../src/api/export/mod.rs), obtained via
+Export is driven by the [`Exporter`](../../src/api/export.rs), obtained via
 `db.export()`:
 
 ```rust

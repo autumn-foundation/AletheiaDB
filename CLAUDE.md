@@ -1716,7 +1716,7 @@ exact signatures (`get_node_at_time`, `find_nodes_at_time`, `get_node_history`,
 
 ### Orphaned Edges on Node Deletion
 
-The **low-level Rust** `delete_node` (`src/storage/current/mod.rs`) removes only the
+The **low-level Rust** `delete_node` (`src/storage/current.rs`) removes only the
 node itself -- any edges where the deleted node is the source or target **and that
 existed at the deleting transaction's snapshot** remain in storage as **orphaned
 edges**. This edge-preserving behavior is intentional and is retained for

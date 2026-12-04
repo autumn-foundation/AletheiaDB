@@ -1,5 +1,5 @@
 //! Regression tests for the process-global `GLOBAL_INTERNER.clear()` that used
-//! to live in `materialize_to_dir` (`src/storage/backup/mod.rs`).
+//! to live in `materialize_to_dir` (`src/storage/backup.rs`).
 //!
 //! Root cause: `AletheiaDB::restore()` (and the other `materialize_to_dir`
 //! callers) cleared the PROCESS-GLOBAL string interner and re-interned only the

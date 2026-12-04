@@ -84,8 +84,9 @@ unreachable_pub = "allow"
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks = "warn"
-# `unwrap_used`, `expect_used`, and `mod_module_files` are also "warn" in the
-# policy. They are in the ratchet below until their findings are fixed.
+mod_module_files = "warn"
+# `unwrap_used` and `expect_used` are also "warn" in the policy. They are in
+# the ratchet below until their findings are fixed.
 # Contradicts `unreachable_pub`.
 redundant_pub_crate = "allow"
 # Moves lock-guard drops; the lock order in CLAUDE.md depends on where guards drop.
@@ -174,7 +175,6 @@ match_wildcard_for_single_variants = "allow"
 missing_errors_doc = "allow"
 missing_fields_in_debug = "allow"
 missing_panics_doc = "allow"
-mod_module_files = "allow"
 needless_collect = "allow"
 needless_continue = "allow"
 needless_for_each = "allow"
@@ -430,7 +430,7 @@ rand.workspace = true
 # Test-only: exposes the write-path `race_seam` arming surface
 # (arm_pre_apply_once/clear) used by the lost-write-persist-race regression
 # integration test. Off by default so the commit path cannot be parked in
-# production builds. See src/api/transaction/write/mod.rs::race_seam.
+# production builds. See src/api/transaction/write.rs::race_seam.
 testing = []
 
 # Stable: Semantic search cohort (graduated 0.1).

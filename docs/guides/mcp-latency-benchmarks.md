@@ -249,7 +249,7 @@ sub-millisecond (e.g. `get_node` ≈ 0.18 ms, `find_similar` ≈ 0.28 ms), insid
 The remaining **20** tools show `n/a` for overhead: they lack a public
 direct-call entry point (`aletheiadb::mcp` does not re-export their request type).
 Extending coverage is a deliberate **Lane-4 / MCP-owner follow-up** — of the 20,
-**11 are a one-line `pub use` re-export** in `src/mcp/mod.rs` (their typed method
+**11 are a one-line `pub use` re-export** in `src/mcp.rs` (their typed method
 already exists: e.g. `*_at_valid_time`/`*_at_transaction_time`, `diff_*`,
 `get_*_history`, `get_schema`, `database_stats`, `retract_*`) and **9 need a new
 public typed method** (lineage, provenance, constraint tools). The harness logic

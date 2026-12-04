@@ -96,7 +96,7 @@ Restores into a **durable** directory at `data_dir`.
 
 Older format versions (1–7) still restore; `read_artifact` upgrades each frozen
 legacy shape to the current one. See `BACKUP_FORMAT_VERSION`'s version history
-in `src/storage/backup/mod.rs`.
+in `src/storage/backup.rs`.
 
 The payload is a `BackupPayload` struct containing:
 - `StringInternerData` — the complete string interner table
@@ -203,7 +203,7 @@ instance without cold storage (and vice versa) with no version loss.
 ## Format Version Contract
 
 - The current format version is `8` (see `BACKUP_FORMAT_VERSION` and its
-  version history in `src/storage/backup/mod.rs`).
+  version history in `src/storage/backup.rs`).
 - Older artifacts (versions `1`–`7`) still restore: `read_artifact` decodes each
   frozen legacy payload shape and upgrades it to the current one.
 - Artifacts with an unknown (higher) `format_version` are rejected with

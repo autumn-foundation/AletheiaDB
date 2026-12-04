@@ -18,7 +18,7 @@
 //! - Historical version/anchor/delta/unique counts:
 //!   `HistoricalStorage::stats()`, which per Issue #212 "returns cached
 //!   counters in O(1) time instead of iterating through all versions"
-//!   (see `src/storage/historical/mod.rs`).
+//!   (see `src/storage/historical.rs`).
 //! - Cold-tier counters and hot/warm/cold access distribution: atomic
 //!   counter snapshots from `TieredStorage::metrics()` and
 //!   `RedbColdStorage::stats()`. The cold version counts are seeded from the

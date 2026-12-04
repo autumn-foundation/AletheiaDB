@@ -335,7 +335,7 @@ pub struct DriftFiring {
 /// `INVALID_ARGUMENT` on a dimension mismatch.
 pub fn metric_distance(a: &[f32], b: &[f32], metric: DriftMetric) -> Result<f32> {
     // Mirror the temporal vector index's private `compute_drift_distance`
-    // (`src/index/vector/temporal/mod.rs`) exactly, so an alarm's measured
+    // (`src/index/vector/temporal.rs`) exactly, so an alarm's measured
     // distance equals what `find_semantic_drift` would report for the same pair.
     use crate::core::vector::{cosine_similarity, euclidean_distance};
     match metric {

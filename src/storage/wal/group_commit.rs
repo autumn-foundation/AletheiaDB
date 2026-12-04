@@ -53,7 +53,7 @@
 //!   method's return, so the two acquisitions are strictly sequential, never
 //!   nested.
 //! - The **only external callers** of the coordinator are
-//!   `src/api/transaction/write/mod.rs` (`wait_for_flush`) and
+//!   `src/api/transaction/write.rs` (`wait_for_flush`) and
 //!   `src/storage/wal/concurrent_system.rs` (`register_transaction` from
 //!   `commit`, plus `current_batch_size`, `start_flush` and `finish_flush`
 //!   from the background flusher) — each a complete call that returns before
@@ -88,7 +88,7 @@
 //!    `ConcurrentWalSystem::is_healthy` consults.
 //! 2. **Every-committer amplification via the commit-path `current_timestamp`
 //!    mutex**, held across append + durability wait + apply
-//!    (`src/api/transaction/write/mod.rs`). Any single indefinite block
+//!    (`src/api/transaction/write.rs`). Any single indefinite block
 //!    underneath it becomes an untimed, zero-CPU convoy of every other
 //!    committing thread. **Mitigation deferred:** that hold is deliberate and
 //!    documented at the site. When a step before the apply is published fails,
@@ -117,7 +117,7 @@
 //!   inside `wait_timeout` is untimed. It is the one acquisition of this mutex
 //!   the bound does not cover.
 //! - **This mutex is a leaf; its callers are not.** The commit-path call sites
-//!   in `src/api/transaction/write/mod.rs` call `register_transaction` /
+//!   in `src/api/transaction/write.rs` call `register_transaction` /
 //!   `wait_for_flush` **while holding the `current_timestamp` commit lock**, so
 //!   a thread blocked here does hold something every other committer needs —
 //!   that is exactly the #3798 amplifier described above. The leaf property is

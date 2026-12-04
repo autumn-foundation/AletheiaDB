@@ -193,7 +193,7 @@ fn test_lock_acquisition_order_documented() {
     let claude = fs::read_to_string("CLAUDE.md").expect("Failed to read CLAUDE.md");
     let write_apply = fs::read_to_string("src/api/transaction/write/apply.rs")
         .expect("Failed to read write apply module");
-    let db_mod = fs::read_to_string("src/db/mod.rs").expect("Failed to read db module");
+    let db_mod = fs::read_to_string("src/db.rs").expect("Failed to read db module");
 
     let expected_order: Vec<String> = [
         "current_timestamp",
@@ -372,8 +372,8 @@ fn source_path_refs_skip_paths_inside_other_paths() {
 #[test]
 fn module_path_resolves_in_both_module_styles() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    // `src/db/mod.rs` exists today: both spellings resolve.
-    assert!(module_path_exists(root, "src/db/mod.rs") || module_path_exists(root, "src/db.rs"));
+    // `src/db.rs` exists: both spellings resolve.
+    assert!(module_path_exists(root, "src/db/mod.rs"));
     assert!(module_path_exists(root, "src/db.rs"));
     assert!(!module_path_exists(root, "src/no_such_module.rs"));
 }

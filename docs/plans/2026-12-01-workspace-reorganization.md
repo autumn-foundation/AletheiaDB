@@ -1,6 +1,6 @@
 # Plan: Reorganize the Workspace to the Rust Project-Organization Defaults
 
-**Status:** In progress (Phases 0 and 1 done)
+**Status:** In progress (Phases 0–2 done)
 **Date:** 2026-12-01
 **Baseline:** `25a03a7` (release v0.3.0 + #3934)
 **Reference:** the `rust-project-organization` skill (defaults measured from
@@ -344,9 +344,12 @@ by area.
 
 ### Phase 2 — Module style (1 PR, move-only)
 
-- [ ] `git mv` each of the 45 `foo/mod.rs` to `foo.rs`. No other change.
-- [ ] Enable `clippy::mod_module_files` (remove it from the ratchet).
-- [ ] Replace the 4 `#[path = "..._tests.rs"]` with `foo/tests.rs`.
+- [x] `git mv` each of the 45 `foo/mod.rs` to `foo.rs`, plus
+      `crates/aletheia-server/src/security/mod.rs`. No other change.
+      `tests/{havoc,regressions,warden}/mod.rs` are loaded through `#[path]`
+      and move in Phase 4.
+- [x] Enable `clippy::mod_module_files` (remove it from the ratchet).
+- [x] Replace the 4 `#[path = "..._tests.rs"]` with `foo/tests.rs`.
 
 ### Phase 3 — Tests out of production files (about 20 PRs, one per top-level module)
 

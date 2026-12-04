@@ -3,7 +3,7 @@
 //! Opt-in, node-only, current-state, rebuilt-on-load equality index over
 //! `find_nodes_by_property`. The **scan is the oracle**: every indexed lookup
 //! must return byte-identical results to the pre-existing full scan
-//! (`src/storage/current/mod.rs`), and the index must never leak across
+//! (`src/storage/current.rs`), and the index must never leak across
 //! namespaces, never return stale entries, and never diverge from current state.
 //!
 //! Indexable value types are `String`, `Int`, `Bool`; `Float` (and other

@@ -7,7 +7,7 @@
     "mcp_budgetable_read_tools": 26
   },
   "http": {
-    "surface_files": ["src/http/mod.rs", "src/http/server.rs", "src/http/handlers.rs", "src/http/admin.rs", "src/http/auth.rs", "src/http/error.rs", "src/http/config.rs"],
+    "surface_files": ["src/http.rs", "src/http/server.rs", "src/http/handlers.rs", "src/http/admin.rs", "src/http/auth.rs", "src/http/error.rs", "src/http/config.rs"],
     "parity_suite": "tests/parity_http.rs",
     "route_inventory_source": "src/http/handlers.rs::all_routes()",
     "error_envelope": {
@@ -110,7 +110,7 @@
     }
   },
   "mcp": {
-    "surface_files": ["src/mcp/mod.rs", "src/mcp/server.rs", "src/mcp/auth.rs", "src/mcp/error.rs", "src/mcp/tools.rs", "src/mcp/batch.rs", "src/mcp/budget.rs", "src/mcp/cursor.rs"],
+    "surface_files": ["src/mcp.rs", "src/mcp/server.rs", "src/mcp/auth.rs", "src/mcp/error.rs", "src/mcp/tools.rs", "src/mcp/batch.rs", "src/mcp/budget.rs", "src/mcp/cursor.rs"],
     "parity_suite": "tests/parity_mcp.rs",
     "access_class_source": "src/mcp/auth.rs::TOOL_ACCESS_CLASSES",
     "advertised_tool_source": "src/mcp/server.rs::tool_definitions()",
