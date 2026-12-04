@@ -541,8 +541,23 @@ impl TemporalVectorIndex {
     }
 
     /// Manually creates a snapshot at the current time.
+    ///
+    /// Every call records a snapshot. When the clock has not moved past the
+    /// newest snapshot (two calls in the same microsecond), the snapshot takes
+    /// the next logical tick after the newest one instead of being skipped.
     pub fn create_manual_snapshot(&self) -> Result<()> {
-        let timestamp = Self::current_timestamp()?;
+        use crate::core::hlc::HybridTimestamp;
+        let now = Self::current_timestamp()?;
+        let timestamp = match self.timeline.read().newest() {
+            Some(newest) if newest.timestamp >= now => {
+                let last = newest.timestamp;
+                last.logical().checked_add(1).map_or_else(
+                    || HybridTimestamp::new_unchecked(last.wallclock() + 1, 0),
+                    |logical| HybridTimestamp::new_unchecked(last.wallclock(), logical),
+                )
+            }
+            _ => now,
+        };
         self.create_snapshot_internal(timestamp)
     }
 
@@ -1314,6 +1329,21 @@ mod tests {
 
         index.create_manual_snapshot()?;
         assert_eq!(index.snapshot_count(), 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_manual_snapshots_in_the_same_microsecond_are_all_kept() -> Result<()> {
+        let index = create_test_index()?;
+        index.add(NodeId::new(1).unwrap(), &[1.0, 0.0, 0.0, 0.0], 1000.into())?;
+
+        // Pin the clock so every call sees the same microsecond.
+        let _clock = crate::simulation::clock::SimulatedClock::new(5_000_000).inject();
+        index.create_manual_snapshot()?;
+        index.create_manual_snapshot()?;
+        index.create_manual_snapshot()?;
+        assert_eq!(index.snapshot_count(), 3);
 
         Ok(())
     }
