@@ -1,0 +1,409 @@
+//! Cryptographic profile: the algorithms AletheiaDB may use (ADR-0073).
+//!
+//! A [`CryptoProfile`] names a policy, not an implementation. Code that picks a
+//! TLS key-exchange group, a signature scheme, a digest, or an AEAD asks the
+//! profile whether that algorithm is permitted.
+//!
+//! - [`CryptoProfile::Default`] permits everything AletheiaDB uses today, and
+//!   prefers hybrid post-quantum algorithms where they exist. TLS clients
+//!   offer `X25519MLKEM768` first, in the same order as autumn-web's
+//!   `tls_provider::KX_GROUPS` (autumn ADR 0056).
+//! - [`CryptoProfile::Cnsa2`] permits only the NSA CNSA 2.0 suite:
+//!   ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384 and SHA-512.
+//!
+//! [`CryptoProfile::check_config`] reports every configured component that the
+//! profile does not permit. [`AletheiaDB::with_unified_config`] refuses to
+//! open when the report is not empty, so a `cnsa2` database never runs a
+//! classical-only or SHA-256 component by accident.
+//!
+//! [`AletheiaDB::with_unified_config`]: crate::db::AletheiaDB::with_unified_config
+
+use std::fmt;
+
+use crate::config::AletheiaDBConfig;
+use crate::encryption::config::KeyProviderConfig;
+use crate::encryption::factory::Algorithm;
+
+#[cfg(test)]
+mod tests;
+
+/// The cryptographic policy for a database (`crypto_profile` in TOML).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum CryptoProfile {
+    /// Everything in use today, with hybrid post-quantum algorithms preferred.
+    #[default]
+    Default,
+    /// NSA CNSA 2.0 only: ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384/512.
+    Cnsa2,
+}
+
+/// A TLS 1.3 key-exchange group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyExchangeGroup {
+    /// X25519 ECDH. Classical.
+    X25519,
+    /// NIST P-256 ECDH. Classical.
+    Secp256r1,
+    /// NIST P-384 ECDH. Classical.
+    Secp384r1,
+    /// X25519 + ML-KEM-768 hybrid (RFC 10024, codepoint 0x11EC).
+    X25519MlKem768,
+    /// P-256 + ML-KEM-768 hybrid (RFC 10024, codepoint 0x11EB).
+    Secp256r1MlKem768,
+    /// Pure ML-KEM-1024 (FIPS 203, NIST category 5). The CNSA 2.0 KEM.
+    MlKem1024,
+}
+
+impl KeyExchangeGroup {
+    /// Whether the group resists a quantum attacker: it has an ML-KEM part.
+    #[must_use]
+    pub const fn is_post_quantum(self) -> bool {
+        matches!(
+            self,
+            Self::X25519MlKem768 | Self::Secp256r1MlKem768 | Self::MlKem1024
+        )
+    }
+}
+
+/// A digital-signature scheme for signed artifacts (audit exports, erasure
+/// attestations).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SignatureScheme {
+    /// Ed25519 (RFC 8032). Classical; what AletheiaDB signs with today.
+    Ed25519,
+    /// ML-DSA-87 (FIPS 204, NIST category 5). The CNSA 2.0 signature.
+    MlDsa87,
+    /// Ed25519 and ML-DSA-87 over the same message. Both must verify.
+    Ed25519MlDsa87,
+}
+
+/// A message digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DigestAlgorithm {
+    /// SHA-256.
+    Sha256,
+    /// SHA-384.
+    Sha384,
+    /// SHA-512.
+    Sha512,
+}
+
+/// An authenticated cipher for data at rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AeadAlgorithm {
+    /// AES-256-GCM.
+    Aes256Gcm,
+    /// ChaCha20-Poly1305.
+    ChaCha20Poly1305,
+}
+
+/// The `Default` TLS key-exchange order. Same order as autumn-web's
+/// `tls_provider::KX_GROUPS`, so the server and the database offer the same
+/// groups.
+const DEFAULT_KX_PREFERENCE: &[KeyExchangeGroup] = &[
+    KeyExchangeGroup::X25519MlKem768,
+    KeyExchangeGroup::MlKem1024,
+    KeyExchangeGroup::Secp256r1MlKem768,
+    KeyExchangeGroup::X25519,
+    KeyExchangeGroup::Secp256r1,
+    KeyExchangeGroup::Secp384r1,
+];
+
+/// The `Cnsa2` TLS key-exchange order.
+const CNSA2_KX_PREFERENCE: &[KeyExchangeGroup] = &[KeyExchangeGroup::MlKem1024];
+
+impl CryptoProfile {
+    /// Whether the profile permits a TLS key-exchange group.
+    #[must_use]
+    pub const fn permits_key_exchange(self, group: KeyExchangeGroup) -> bool {
+        match self {
+            Self::Default => true,
+            Self::Cnsa2 => matches!(group, KeyExchangeGroup::MlKem1024),
+        }
+    }
+
+    /// Whether the profile permits a signature scheme.
+    #[must_use]
+    pub const fn permits_signature(self, scheme: SignatureScheme) -> bool {
+        match self {
+            Self::Default => true,
+            Self::Cnsa2 => matches!(scheme, SignatureScheme::MlDsa87),
+        }
+    }
+
+    /// Whether the profile permits a digest.
+    #[must_use]
+    pub const fn permits_digest(self, digest: DigestAlgorithm) -> bool {
+        match self {
+            Self::Default => true,
+            Self::Cnsa2 => matches!(digest, DigestAlgorithm::Sha384 | DigestAlgorithm::Sha512),
+        }
+    }
+
+    /// Whether the profile permits an AEAD for data at rest.
+    #[must_use]
+    pub const fn permits_aead(self, aead: AeadAlgorithm) -> bool {
+        match self {
+            Self::Default => true,
+            Self::Cnsa2 => matches!(aead, AeadAlgorithm::Aes256Gcm),
+        }
+    }
+
+    /// Whether the profile permits a network transport with no encryption,
+    /// such as the replication feed today.
+    #[must_use]
+    pub const fn permits_unencrypted_transport(self) -> bool {
+        matches!(self, Self::Default)
+    }
+
+    /// The TLS key-exchange groups to offer, most preferred first.
+    ///
+    /// Every group in the list is permitted by the profile, and the list holds
+    /// at least one post-quantum group.
+    #[must_use]
+    pub const fn key_exchange_preference(self) -> &'static [KeyExchangeGroup] {
+        match self {
+            Self::Default => DEFAULT_KX_PREFERENCE,
+            Self::Cnsa2 => CNSA2_KX_PREFERENCE,
+        }
+    }
+
+    /// The groups a TLS endpoint should offer, given the groups its crypto
+    /// provider `supported`.
+    ///
+    /// Returns [`key_exchange_preference`](Self::key_exchange_preference)
+    /// filtered to `supported`, in preference order.
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoProfileError::NoPostQuantumKeyExchange`] when no post-quantum
+    /// group is left: the provider (for example rustls with `ring`) cannot
+    /// protect the session against record-now-decrypt-later.
+    pub fn select_key_exchange(
+        self,
+        supported: &[KeyExchangeGroup],
+    ) -> Result<Vec<KeyExchangeGroup>, CryptoProfileError> {
+        let selected: Vec<KeyExchangeGroup> = self
+            .key_exchange_preference()
+            .iter()
+            .copied()
+            .filter(|group| supported.contains(group))
+            .collect();
+        if selected.iter().any(|group| group.is_post_quantum()) {
+            Ok(selected)
+        } else {
+            Err(CryptoProfileError::NoPostQuantumKeyExchange { profile: self })
+        }
+    }
+
+    /// The signature scheme new signed artifacts should use.
+    ///
+    /// `Default` is the Ed25519 + ML-DSA-87 composite, so an artifact stays
+    /// verifiable by today's Ed25519 verifiers and is not forgeable by a
+    /// quantum attacker. `Cnsa2` is ML-DSA-87 alone.
+    #[must_use]
+    pub const fn preferred_signature_scheme(self) -> SignatureScheme {
+        match self {
+            Self::Default => SignatureScheme::Ed25519MlDsa87,
+            Self::Cnsa2 => SignatureScheme::MlDsa87,
+        }
+    }
+
+    /// Report every component of `config` that this profile does not permit.
+    ///
+    /// The report looks at the configured components only. A component that
+    /// is off uses no cryptography and is never a violation.
+    #[must_use]
+    pub fn check_config(self, config: &AletheiaDBConfig) -> ComplianceReport {
+        let mut violations = Vec::new();
+        self.check_encryption(config, &mut violations);
+        if config.chain.enabled && !self.permits_digest(DigestAlgorithm::Sha256) {
+            violations.push(Violation {
+                component: Component::ProvenanceChain,
+                detail: "the provenance hash chain uses SHA-256".to_owned(),
+            });
+        }
+        let replication = &config.replication;
+        if (replication.listen_addr.is_some() || replication.primary_addr.is_some())
+            && !self.permits_unencrypted_transport()
+        {
+            violations.push(Violation {
+                component: Component::Replication,
+                detail: "the replication feed has no TLS, so it has no permitted key exchange"
+                    .to_owned(),
+            });
+        }
+        ComplianceReport {
+            profile: self,
+            violations,
+        }
+    }
+
+    fn check_encryption(self, config: &AletheiaDBConfig, violations: &mut Vec<Violation>) {
+        let encryption = &config.encryption;
+        if !encryption.enabled {
+            return;
+        }
+        match encryption.algorithm {
+            Algorithm::Aes256Gcm => {}
+            Algorithm::ChaCha20Poly1305 => {
+                if !self.permits_aead(AeadAlgorithm::ChaCha20Poly1305) {
+                    violations.push(Violation {
+                        component: Component::EncryptionAtRest,
+                        detail: "encryption.algorithm is chacha20_poly1305; set aes256_gcm"
+                            .to_owned(),
+                    });
+                }
+            }
+            Algorithm::Auto => {
+                if !self.permits_aead(AeadAlgorithm::ChaCha20Poly1305) {
+                    violations.push(Violation {
+                        component: Component::EncryptionAtRest,
+                        detail: "encryption.algorithm is auto, which picks ChaCha20-Poly1305 \
+                                 without AES-NI; set aes256_gcm"
+                            .to_owned(),
+                    });
+                }
+            }
+        }
+        if !self.permits_digest(DigestAlgorithm::Sha256) {
+            violations.push(Violation {
+                component: Component::EncryptionAtRest,
+                detail: "data keys are derived with HKDF-SHA256".to_owned(),
+            });
+        }
+        // (what the provider uses, whether this profile permits it)
+        let provider = match &encryption.key_provider {
+            KeyProviderConfig::Env { .. } | KeyProviderConfig::File { .. } => None,
+            KeyProviderConfig::PassphraseFile { .. } => Some((
+                "the passphrase key file is wrapped with Argon2id or PBKDF2-SHA256",
+                self.permits_digest(DigestAlgorithm::Sha256),
+            )),
+            KeyProviderConfig::Kms { .. } => Some((
+                "the AWS KMS client offers X25519MLKEM768, not ML-KEM-1024 only",
+                self.permits_key_exchange(KeyExchangeGroup::X25519MlKem768),
+            )),
+            KeyProviderConfig::Vault { .. } => Some((
+                "the Vault client uses rustls with ring, which has no ML-KEM",
+                self.permits_key_exchange(KeyExchangeGroup::X25519),
+            )),
+        };
+        if let Some((detail, false)) = provider {
+            violations.push(Violation {
+                component: Component::KeyProvider,
+                detail: detail.to_owned(),
+            });
+        }
+    }
+}
+
+impl fmt::Display for CryptoProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Default => "default",
+            Self::Cnsa2 => "cnsa2",
+        })
+    }
+}
+
+/// A part of the database that uses cryptography.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Component {
+    /// Encryption at rest (WAL, index persistence, cold tier).
+    EncryptionAtRest,
+    /// The master-key provider and its transport.
+    KeyProvider,
+    /// The provenance hash chain.
+    ProvenanceChain,
+    /// The replication feed.
+    Replication,
+}
+
+impl fmt::Display for Component {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::EncryptionAtRest => "encryption",
+            Self::KeyProvider => "encryption.key_provider",
+            Self::ProvenanceChain => "chain",
+            Self::Replication => "replication",
+        })
+    }
+}
+
+/// One component that a profile does not permit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Violation {
+    /// The component.
+    pub component: Component,
+    /// What it uses that the profile does not permit.
+    pub detail: String,
+}
+
+/// The result of [`CryptoProfile::check_config`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComplianceReport {
+    /// The profile checked against.
+    pub profile: CryptoProfile,
+    /// Every violation found, in a fixed order.
+    pub violations: Vec<Violation>,
+}
+
+impl ComplianceReport {
+    /// Whether the configuration has no violations.
+    #[must_use]
+    pub fn is_compliant(&self) -> bool {
+        self.violations.is_empty()
+    }
+
+    /// `Ok` when compliant.
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoProfileError::NonCompliant`] that lists every violation.
+    pub fn into_result(self) -> Result<(), CryptoProfileError> {
+        if self.is_compliant() {
+            Ok(())
+        } else {
+            Err(CryptoProfileError::NonCompliant(self))
+        }
+    }
+}
+
+impl fmt::Display for ComplianceReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "crypto_profile = \"{}\" does not permit {} configured component(s):",
+            self.profile,
+            self.violations.len()
+        )?;
+        for violation in &self.violations {
+            write!(f, " [{}] {};", violation.component, violation.detail)?;
+        }
+        Ok(())
+    }
+}
+
+/// Errors from a [`CryptoProfile`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CryptoProfileError {
+    /// The configuration uses components the profile does not permit.
+    #[error("{0}")]
+    NonCompliant(ComplianceReport),
+    /// A TLS provider supports no post-quantum group that the profile permits.
+    #[error(
+        "crypto_profile = \"{profile}\": the TLS provider supports no permitted post-quantum key-exchange group"
+    )]
+    NoPostQuantumKeyExchange {
+        /// The profile.
+        profile: CryptoProfile,
+    },
+}
+
+impl From<CryptoProfileError> for crate::core::error::Error {
+    fn from(error: CryptoProfileError) -> Self {
+        Self::FailedPrecondition(error.to_string())
+    }
+}

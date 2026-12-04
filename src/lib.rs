@@ -58,6 +58,8 @@
 pub mod api;
 pub mod config;
 pub mod core;
+/// Cryptographic policy: which algorithms the database may use (ADR-0073).
+pub mod crypto_profile;
 pub mod daemon_lock;
 pub mod db;
 /// Encryption at rest (ADR-0028).

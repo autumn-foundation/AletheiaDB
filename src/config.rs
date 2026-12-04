@@ -1090,6 +1090,10 @@ pub struct AletheiaDBConfig {
     /// [`AdjacencyMaintenanceConfig::disabled`] to keep compaction strictly
     /// explicit (`AletheiaDB::compact_adjacency`).
     pub adjacency: crate::index::adjacency_maintenance::AdjacencyMaintenanceConfig,
+    /// Cryptographic policy (ADR-0073). `default` keeps today's algorithms and
+    /// prefers hybrid post-quantum ones; `cnsa2` permits only the NSA CNSA 2.0
+    /// suite, and opening refuses a configuration that uses anything else.
+    pub crypto_profile: crate::crypto_profile::CryptoProfile,
 }
 
 /// Builder for unified database configuration.
@@ -1184,6 +1188,12 @@ impl AletheiaDBConfigBuilder {
     /// (Issue #3355, Slice C).
     pub fn replication(mut self, replication_config: ReplicationConfig) -> Self {
         self.config.replication = replication_config;
+        self
+    }
+
+    /// Set the cryptographic policy (ADR-0073).
+    pub fn crypto_profile(mut self, profile: crate::crypto_profile::CryptoProfile) -> Self {
+        self.config.crypto_profile = profile;
         self
     }
 

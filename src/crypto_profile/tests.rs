@@ -1,0 +1,363 @@
+use proptest::prelude::*;
+
+use super::*;
+use crate::config::{AletheiaDBConfig, ReplicationConfig};
+use crate::encryption::config::EncryptionConfig;
+
+const ALL_GROUPS: [KeyExchangeGroup; 6] = [
+    KeyExchangeGroup::X25519,
+    KeyExchangeGroup::Secp256r1,
+    KeyExchangeGroup::Secp384r1,
+    KeyExchangeGroup::X25519MlKem768,
+    KeyExchangeGroup::Secp256r1MlKem768,
+    KeyExchangeGroup::MlKem1024,
+];
+
+const PROFILES: [CryptoProfile; 2] = [CryptoProfile::Default, CryptoProfile::Cnsa2];
+
+/// What rustls 0.23 with the aws-lc-rs provider supports.
+const AWS_LC_RS: &[KeyExchangeGroup] = &ALL_GROUPS;
+
+/// What rustls 0.23 with the ring provider supports: no ML-KEM.
+const RING: &[KeyExchangeGroup] = &[
+    KeyExchangeGroup::X25519,
+    KeyExchangeGroup::Secp256r1,
+    KeyExchangeGroup::Secp384r1,
+];
+
+fn encrypted(algorithm: Algorithm, key_provider: KeyProviderConfig) -> AletheiaDBConfig {
+    AletheiaDBConfig::builder()
+        .encryption(EncryptionConfig {
+            enabled: true,
+            algorithm,
+            key_provider,
+            ..EncryptionConfig::default()
+        })
+        .build()
+}
+
+fn env_key() -> KeyProviderConfig {
+    KeyProviderConfig::Env {
+        variable: "ALETHEIADB_TEST_MEK".to_owned(),
+    }
+}
+
+fn vault_key() -> KeyProviderConfig {
+    KeyProviderConfig::Vault {
+        address: "https://vault.example:8200".to_owned(),
+        token_env: "VAULT_TOKEN".to_owned(),
+        mount: "secret".to_owned(),
+        path: "aletheia/mek".to_owned(),
+        key_field: "mek".to_owned(),
+        namespace: None,
+        ca_cert: None,
+    }
+}
+
+fn kms_key() -> KeyProviderConfig {
+    KeyProviderConfig::Kms {
+        key_id: "alias/aletheia".to_owned(),
+        encrypted_data_key: "AAAA".to_owned(),
+        region: None,
+        endpoint_url: None,
+    }
+}
+
+fn components(report: &ComplianceReport) -> Vec<Component> {
+    report.violations.iter().map(|v| v.component).collect()
+}
+
+// ---- policy ----
+
+#[test]
+fn default_is_the_default_profile() {
+    assert_eq!(CryptoProfile::default(), CryptoProfile::Default);
+    assert_eq!(
+        AletheiaDBConfig::default().crypto_profile,
+        CryptoProfile::Default
+    );
+}
+
+#[test]
+fn cnsa2_permits_exactly_the_cnsa_suite() {
+    let p = CryptoProfile::Cnsa2;
+    let kx: Vec<_> = ALL_GROUPS
+        .into_iter()
+        .filter(|g| p.permits_key_exchange(*g))
+        .collect();
+    assert_eq!(kx, [KeyExchangeGroup::MlKem1024]);
+
+    assert!(p.permits_signature(SignatureScheme::MlDsa87));
+    assert!(!p.permits_signature(SignatureScheme::Ed25519));
+    assert!(!p.permits_signature(SignatureScheme::Ed25519MlDsa87));
+
+    assert!(!p.permits_digest(DigestAlgorithm::Sha256));
+    assert!(p.permits_digest(DigestAlgorithm::Sha384));
+    assert!(p.permits_digest(DigestAlgorithm::Sha512));
+
+    assert!(p.permits_aead(AeadAlgorithm::Aes256Gcm));
+    assert!(!p.permits_aead(AeadAlgorithm::ChaCha20Poly1305));
+    assert!(!p.permits_unencrypted_transport());
+}
+
+#[test]
+fn default_permits_everything_in_use_today() {
+    let p = CryptoProfile::Default;
+    assert!(ALL_GROUPS.iter().all(|g| p.permits_key_exchange(*g)));
+    assert!(p.permits_signature(SignatureScheme::Ed25519));
+    assert!(p.permits_digest(DigestAlgorithm::Sha256));
+    assert!(p.permits_aead(AeadAlgorithm::ChaCha20Poly1305));
+    assert!(p.permits_unencrypted_transport());
+}
+
+#[test]
+fn preferred_signature_scheme_is_post_quantum_and_permitted() {
+    for p in PROFILES {
+        let scheme = p.preferred_signature_scheme();
+        assert!(p.permits_signature(scheme));
+        assert_ne!(scheme, SignatureScheme::Ed25519);
+    }
+}
+
+#[test]
+fn default_preference_matches_autumn_tls_provider_order() {
+    // autumn-web tls_provider::KX_GROUPS (autumn ADR 0056).
+    assert_eq!(
+        CryptoProfile::Default.key_exchange_preference(),
+        [
+            KeyExchangeGroup::X25519MlKem768,
+            KeyExchangeGroup::MlKem1024,
+            KeyExchangeGroup::Secp256r1MlKem768,
+            KeyExchangeGroup::X25519,
+            KeyExchangeGroup::Secp256r1,
+            KeyExchangeGroup::Secp384r1,
+        ]
+    );
+}
+
+#[test]
+fn every_preference_is_permitted_and_starts_post_quantum() {
+    for p in PROFILES {
+        let pref = p.key_exchange_preference();
+        assert!(pref.iter().all(|g| p.permits_key_exchange(*g)));
+        assert!(pref[0].is_post_quantum());
+    }
+}
+
+#[test]
+fn aws_lc_rs_provider_satisfies_both_profiles() {
+    assert_eq!(
+        CryptoProfile::Default.select_key_exchange(AWS_LC_RS),
+        Ok(CryptoProfile::Default.key_exchange_preference().to_vec())
+    );
+    assert_eq!(
+        CryptoProfile::Cnsa2.select_key_exchange(AWS_LC_RS),
+        Ok(vec![KeyExchangeGroup::MlKem1024])
+    );
+}
+
+#[test]
+fn ring_provider_is_refused_by_both_profiles() {
+    for p in PROFILES {
+        assert_eq!(
+            p.select_key_exchange(RING),
+            Err(CryptoProfileError::NoPostQuantumKeyExchange { profile: p })
+        );
+    }
+}
+
+#[test]
+fn hybrid_only_provider_is_refused_by_cnsa2() {
+    let supported = [KeyExchangeGroup::X25519MlKem768, KeyExchangeGroup::X25519];
+    assert!(
+        CryptoProfile::Default
+            .select_key_exchange(&supported)
+            .is_ok()
+    );
+    assert!(
+        CryptoProfile::Cnsa2
+            .select_key_exchange(&supported)
+            .is_err()
+    );
+}
+
+#[test]
+fn empty_provider_is_refused() {
+    for p in PROFILES {
+        assert!(p.select_key_exchange(&[]).is_err());
+    }
+}
+
+proptest! {
+    /// For any provider: the offer is permitted, supported, in preference
+    /// order, and it succeeds exactly when it holds a post-quantum group.
+    #[test]
+    fn select_key_exchange_invariants(mask in 0u8..64, cnsa in any::<bool>()) {
+        let profile = if cnsa { CryptoProfile::Cnsa2 } else { CryptoProfile::Default };
+        let supported: Vec<_> = ALL_GROUPS
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| mask & (1 << i) != 0)
+            .map(|(_, g)| g)
+            .collect();
+        let expected: Vec<_> = profile
+            .key_exchange_preference()
+            .iter()
+            .copied()
+            .filter(|g| supported.contains(g))
+            .collect();
+        match profile.select_key_exchange(&supported) {
+            Ok(offer) => {
+                prop_assert_eq!(&offer, &expected);
+                prop_assert!(offer.iter().all(|g| profile.permits_key_exchange(*g)));
+                prop_assert!(offer.iter().any(|g| g.is_post_quantum()));
+            }
+            Err(_) => prop_assert!(!expected.iter().any(|g| g.is_post_quantum())),
+        }
+    }
+}
+
+// ---- config checks ----
+
+#[test]
+fn a_config_with_no_cryptography_complies_with_cnsa2() {
+    let report = CryptoProfile::Cnsa2.check_config(&AletheiaDBConfig::default());
+    assert!(report.is_compliant(), "{report}");
+    assert!(report.into_result().is_ok());
+}
+
+#[test]
+fn default_profile_accepts_every_component_in_use_today() {
+    for key in [env_key(), vault_key(), kms_key()] {
+        let mut config = encrypted(Algorithm::ChaCha20Poly1305, key);
+        config.chain.enabled = true;
+        config.replication = ReplicationConfig {
+            listen_addr: Some("127.0.0.1:0".to_owned()),
+            ..ReplicationConfig::default()
+        };
+        let report = CryptoProfile::Default.check_config(&config);
+        assert!(report.is_compliant(), "{report}");
+    }
+}
+
+#[test]
+fn cnsa2_flags_chacha_auto_and_hkdf_sha256() {
+    let chacha =
+        CryptoProfile::Cnsa2.check_config(&encrypted(Algorithm::ChaCha20Poly1305, env_key()));
+    assert_eq!(
+        components(&chacha),
+        [Component::EncryptionAtRest, Component::EncryptionAtRest]
+    );
+    assert!(chacha.violations[0].detail.contains("chacha20_poly1305"));
+    assert!(chacha.violations[1].detail.contains("HKDF-SHA256"));
+
+    let auto = CryptoProfile::Cnsa2.check_config(&encrypted(Algorithm::Auto, env_key()));
+    assert!(auto.violations[0].detail.contains("auto"));
+
+    // AES-256-GCM is permitted; only the SHA-256 key derivation is left.
+    let aes = CryptoProfile::Cnsa2.check_config(&encrypted(Algorithm::Aes256Gcm, env_key()));
+    assert_eq!(components(&aes), [Component::EncryptionAtRest]);
+    assert!(aes.violations[0].detail.contains("HKDF-SHA256"));
+}
+
+#[test]
+fn cnsa2_flags_remote_key_providers() {
+    for (key, needle) in [(vault_key(), "ring"), (kms_key(), "X25519MLKEM768")] {
+        let report = CryptoProfile::Cnsa2.check_config(&encrypted(Algorithm::Aes256Gcm, key));
+        let provider: Vec<_> = report
+            .violations
+            .iter()
+            .filter(|v| v.component == Component::KeyProvider)
+            .collect();
+        assert_eq!(provider.len(), 1, "{report}");
+        assert!(provider[0].detail.contains(needle), "{report}");
+    }
+}
+
+#[test]
+fn cnsa2_flags_the_provenance_chain_and_replication() {
+    let mut config = AletheiaDBConfig::default();
+    config.chain.enabled = true;
+    config.replication = ReplicationConfig {
+        primary_addr: Some("10.0.0.1:7000".to_owned()),
+        ..ReplicationConfig::default()
+    };
+    let report = CryptoProfile::Cnsa2.check_config(&config);
+    assert_eq!(
+        components(&report),
+        [Component::ProvenanceChain, Component::Replication]
+    );
+}
+
+#[test]
+fn disabled_encryption_is_never_a_violation() {
+    let mut config = encrypted(Algorithm::ChaCha20Poly1305, vault_key());
+    config.encryption.enabled = false;
+    assert!(CryptoProfile::Cnsa2.check_config(&config).is_compliant());
+}
+
+#[test]
+fn report_message_names_profile_and_each_violation() {
+    let mut config = AletheiaDBConfig::default();
+    config.chain.enabled = true;
+    let err = CryptoProfile::Cnsa2
+        .check_config(&config)
+        .into_result()
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("crypto_profile = \"cnsa2\""), "{msg}");
+    assert!(msg.contains("[chain]"), "{msg}");
+    assert!(matches!(
+        crate::core::error::Error::from(err),
+        crate::core::error::Error::FailedPrecondition(_)
+    ));
+}
+
+// ---- opening a database ----
+
+#[test]
+fn open_refuses_a_non_compliant_cnsa2_config() {
+    let mut config = AletheiaDBConfig::builder()
+        .crypto_profile(CryptoProfile::Cnsa2)
+        .build();
+    config.chain.enabled = true;
+    match crate::AletheiaDB::with_unified_config(config) {
+        Err(crate::core::error::Error::FailedPrecondition(msg)) => {
+            assert!(msg.contains("provenance hash chain"), "{msg}");
+        }
+        Err(other) => panic!("wrong error: {other}"),
+        Ok(_) => panic!("a cnsa2 database opened with a SHA-256 chain"),
+    }
+}
+
+#[test]
+fn open_refuses_cnsa2_encryption_before_reading_any_key() {
+    // The key variable is unset: the profile check must fail first.
+    let mut config = encrypted(Algorithm::Aes256Gcm, env_key());
+    config.crypto_profile = CryptoProfile::Cnsa2;
+    match crate::AletheiaDB::with_unified_config(config) {
+        Err(crate::core::error::Error::FailedPrecondition(msg)) => {
+            assert!(msg.contains("HKDF-SHA256"), "{msg}");
+        }
+        Err(other) => panic!("wrong error: {other}"),
+        Ok(_) => panic!("a cnsa2 database opened with HKDF-SHA256"),
+    }
+}
+
+#[test]
+fn open_accepts_a_compliant_cnsa2_config() {
+    let config = AletheiaDBConfig::builder()
+        .crypto_profile(CryptoProfile::Cnsa2)
+        .build();
+    assert!(crate::AletheiaDB::with_unified_config(config).is_ok());
+}
+
+#[cfg(feature = "config-toml")]
+#[test]
+fn toml_selects_the_profile() {
+    let config = AletheiaDBConfig::from_toml_str("crypto_profile = \"cnsa2\"\n").unwrap();
+    assert_eq!(config.crypto_profile, CryptoProfile::Cnsa2);
+    let config = AletheiaDBConfig::from_toml_str("").unwrap();
+    assert_eq!(config.crypto_profile, CryptoProfile::Default);
+    assert!(AletheiaDBConfig::from_toml_str("crypto_profile = \"fips\"\n").is_err());
+}
