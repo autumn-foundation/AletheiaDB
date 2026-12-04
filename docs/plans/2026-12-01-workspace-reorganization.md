@@ -1,6 +1,6 @@
 # Plan: Reorganize the Workspace to the Rust Project-Organization Defaults
 
-**Status:** In progress (Phase 0 done)
+**Status:** In progress (Phases 0 and 1 done)
 **Date:** 2026-12-01
 **Baseline:** `25a03a7` (release v0.3.0 + #3934)
 **Reference:** the `rust-project-organization` skill (defaults measured from
@@ -328,19 +328,19 @@ by area.
 
 ### Phase 1 — Workspace inheritance (1 PR)
 
-- [ ] `[workspace.package]`: `edition`, `license`, `repository`, `authors`.
+- [x] `[workspace.package]`: `edition`, `license`, `repository`, `authors`.
       `rust-version` stays per crate (1.92 root, 1.97 server).
-- [ ] `[workspace.dependencies]` for every dependency that two or more
+- [x] `[workspace.dependencies]` for every dependency that two or more
       members declare (`autumn-web`, `axum`, `tower-http`, `tokio`, `serde`,
       `serde_json`, `thiserror`, …). Set `default-features = false` at the
       workspace level where any member needs it.
-- [ ] `[workspace.lints]` from D3, with the ratchet allow lists in each crate
-      root, so the PR has zero new findings.
-- [ ] `[lints] workspace = true` in all members. Move the root's
+- [x] `[workspace.lints]` from D3, with the ratchet as `"allow"` entries in
+      the same table (see ADR-0071 D3), so the PR has zero new findings.
+- [x] `[lints] workspace = true` in all members. Move the root's
       `[lints.rust]` content into the workspace table.
-- [ ] `clippy.toml`: `allow-unwrap-in-tests = true`,
+- [x] `clippy.toml`: `allow-unwrap-in-tests = true`,
       `allow-expect-in-tests = true`.
-- [ ] CI: clippy runs with `--workspace`.
+- [x] CI: clippy runs with `--workspace`.
 
 ### Phase 2 — Module style (1 PR, move-only)
 

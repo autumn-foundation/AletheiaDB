@@ -391,7 +391,7 @@ let config = AletheiaDBConfig::builder()
 
 ```bash
 # 1. Run clippy with ALL warnings as errors
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # 2. Format all code
 cargo fmt --all
@@ -434,7 +434,7 @@ This enables multiple AI agent instances to work in parallel without conflicts.
 
 ### Code Review Checklist
 
-- [ ] **Clippy passes**: `cargo clippy --all-targets --all-features -- -D warnings` with no errors
+- [ ] **Clippy passes**: `cargo clippy --workspace --all-targets --all-features -- -D warnings` with no errors
 - [ ] **Code formatted**: `cargo fmt --all` applied
 - [ ] **Tests pass**: All tests passing
 - [ ] **Coverage maintained**: Meets coverage thresholds

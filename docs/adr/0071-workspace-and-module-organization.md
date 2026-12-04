@@ -88,11 +88,20 @@ The root manifest gets a `[workspace.lints]` table, and every member sets
 - `clippy.toml` sets `allow-unwrap-in-tests` and `allow-expect-in-tests`.
 
 CI runs clippy with `-D warnings`. The audit found 6,226 findings with default
-features. So each crate root starts with a **ratchet**: an
-`#![allow(..., reason = "ratchet: ADR-0071")]` list of the lints that have
-findings today. A PR may remove an entry and fix its findings. A PR may not
-add an entry. Lints that `cargo clippy --fix` fixes go first, one lint per
-commit.
+features, and 16,417 with `--workspace --all-targets` and every feature except
+`embeddings-onnx`. So the workspace table starts with a **ratchet**: an
+`"allow"` entry for each lint in the policy that has findings today. A PR may
+remove an entry and fix its findings. A PR may not add an entry. Lints that
+`cargo clippy --fix` fixes go first, one lint per commit.
+
+The ratchet lives in `[workspace.lints]`, not in `#![allow]` lists at each
+crate root as first planned. Workspace lints apply to every target, and the
+workspace has about 300 crate roots (233 integration test files, 58 benches,
+12 examples, the binaries). One list in one place is easier to review and can
+only shrink. The cost: a lint stays allowed in every crate until every crate
+is clean of it. `missing_docs` is the exception. Its findings are all in test,
+bench, and example crate roots, so it is in the ratchet and each library root
+keeps `#![warn(missing_docs)]`, which overrides the workspace entry.
 
 ### D4. Workspace shape: virtual manifest and flat `crates/`
 

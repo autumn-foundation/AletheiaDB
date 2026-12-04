@@ -234,7 +234,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run clippy
-        run: cargo clippy --all-targets --features "config-toml,mcp-server,sharding-rpc,simulation" -- -D warnings
+        run: cargo clippy --workspace --all-targets --features "aletheiadb/config-toml,aletheiadb/mcp-server,aletheiadb/sharding-rpc,aletheiadb/simulation" -- -D warnings
 
   security:
     name: Security Audit
