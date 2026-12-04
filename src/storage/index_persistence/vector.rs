@@ -343,18 +343,47 @@ impl Drop for TempFileGuard {
 /// antivirus or search indexer scanning the freshly written plaintext) still
 /// holds a handle, and a plaintext temp file must not stay on disk.
 fn remove_temp_file(path: &Path) {
-    for attempt in 1..=TEMP_REMOVE_ATTEMPTS {
-        match std::fs::remove_file(path) {
-            Ok(()) => return,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Err(_) if attempt < TEMP_REMOVE_ATTEMPTS => {
-                std::thread::sleep(std::time::Duration::from_millis(10 * u64::from(attempt)));
-            }
-            Err(e) => {
-                eprintln!(
-                    "Warning: could not remove index temp file {}: {e}",
-                    path.display()
-                );
+    let outcome = remove_with_retry(
+        TEMP_REMOVE_ATTEMPTS,
+        || std::fs::remove_file(path),
+        std::thread::sleep,
+    );
+    if let TempRemoval::GaveUp(e) = outcome {
+        eprintln!(
+            "Warning: could not remove index temp file {}: {e}",
+            path.display()
+        );
+    }
+}
+
+/// How [`remove_with_retry`] ended.
+#[derive(Debug)]
+enum TempRemoval {
+    /// The file was deleted.
+    Removed,
+    /// The file did not exist.
+    Missing,
+    /// Every attempt failed; the last error.
+    GaveUp(std::io::Error),
+}
+
+/// Calls `remove` up to `attempts` times, sleeping `10 ms * attempt` between
+/// failed attempts. `NotFound` ends the loop at once. `remove` and `sleep` are
+/// parameters so tests can count attempts and backoff without a real disk.
+fn remove_with_retry(
+    attempts: u32,
+    mut remove: impl FnMut() -> std::io::Result<()>,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> TempRemoval {
+    let mut attempt = 1;
+    loop {
+        match remove() {
+            Ok(()) => return TempRemoval::Removed,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return TempRemoval::Missing,
+            Err(e) if attempt >= attempts => return TempRemoval::GaveUp(e),
+            Err(_) => {
+                sleep(std::time::Duration::from_millis(10 * u64::from(attempt)));
+                attempt += 1;
             }
         }
     }
@@ -668,15 +697,92 @@ mod tests {
         std::fs::write(&file, b"plaintext").unwrap();
         super::remove_temp_file(&file);
         assert!(!file.exists());
-        // Already gone: returns at once without retrying.
+        // Already gone: returns at once.
         super::remove_temp_file(&file);
     }
 
+    /// Runs `remove_with_retry` with 4 attempts over scripted results and
+    /// returns (outcome, remove calls, sleeps in ms).
+    fn run_retry(results: Vec<std::io::Result<()>>) -> (super::TempRemoval, usize, Vec<u128>) {
+        run_retry_with(4, results)
+    }
+
+    /// [`run_retry`] with a chosen number of attempts.
+    fn run_retry_with(
+        attempts: u32,
+        mut results: Vec<std::io::Result<()>>,
+    ) -> (super::TempRemoval, usize, Vec<u128>) {
+        results.reverse();
+        let mut calls = 0;
+        let mut sleeps = Vec::new();
+        let outcome = super::remove_with_retry(
+            attempts,
+            || {
+                calls += 1;
+                results.pop().unwrap_or(Ok(()))
+            },
+            |d| sleeps.push(d.as_millis()),
+        );
+        (outcome, calls, sleeps)
+    }
+
+    fn busy() -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    }
+
     #[test]
-    fn remove_temp_file_gives_up_after_retries_without_panicking() {
+    fn remove_with_retry_retries_a_busy_file_until_it_is_removed() {
+        let (outcome, calls, sleeps) = run_retry(vec![busy(), busy(), Ok(())]);
+        assert!(
+            matches!(outcome, super::TempRemoval::Removed),
+            "{outcome:?}"
+        );
+        assert_eq!(calls, 3);
+        assert_eq!(sleeps, vec![10, 20]);
+    }
+
+    #[test]
+    fn remove_with_retry_stops_at_once_on_not_found() {
+        let (outcome, calls, sleeps) = run_retry(vec![Err(std::io::Error::from(
+            std::io::ErrorKind::NotFound,
+        ))]);
+        assert!(
+            matches!(outcome, super::TempRemoval::Missing),
+            "{outcome:?}"
+        );
+        assert_eq!(calls, 1);
+        assert!(sleeps.is_empty());
+    }
+
+    #[test]
+    fn remove_with_retry_gives_up_after_every_attempt_fails() {
+        let (outcome, calls, sleeps) = run_retry(vec![busy(), busy(), busy(), busy()]);
+        match outcome {
+            super::TempRemoval::GaveUp(e) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+            }
+            other => panic!("expected GaveUp, got {other:?}"),
+        }
+        assert_eq!(calls, 4);
+        // No sleep after the last attempt.
+        assert_eq!(sleeps, vec![10, 20, 30]);
+    }
+
+    #[test]
+    fn remove_with_retry_makes_one_attempt_when_given_zero() {
+        let (outcome, calls, sleeps) = run_retry_with(0, vec![busy(), Ok(())]);
+        assert!(
+            matches!(outcome, super::TempRemoval::GaveUp(_)),
+            "{outcome:?}"
+        );
+        assert_eq!(calls, 1);
+        assert!(sleeps.is_empty());
+    }
+
+    #[test]
+    fn remove_temp_file_gives_up_without_panicking() {
         // `remove_file` on a directory fails with an error other than
-        // NotFound on every platform, so this exercises the retry loop and
-        // the final warning, and leaves the directory in place.
+        // NotFound on every platform; the guard warns and leaves it.
         let dir = tempdir().unwrap();
         let not_a_file = dir.path().join("subdir");
         std::fs::create_dir(&not_a_file).unwrap();

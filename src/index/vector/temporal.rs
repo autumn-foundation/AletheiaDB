@@ -1381,6 +1381,24 @@ mod tests {
     }
 
     #[test]
+    fn test_manual_snapshot_uses_the_clock_once_it_has_moved() -> Result<()> {
+        use crate::core::hlc::HybridTimestamp;
+        let index = create_test_index()?;
+        index.add(NodeId::new(1).unwrap(), &[1.0, 0.0, 0.0, 0.0], 1000.into())?;
+        {
+            let _clock = crate::simulation::clock::SimulatedClock::new(5_000_000).inject();
+            index.create_manual_snapshot()?;
+        }
+        let _clock = crate::simulation::clock::SimulatedClock::new(6_000_000).inject();
+        index.create_manual_snapshot()?;
+
+        let newest = index.timeline.read().newest().map(|m| m.timestamp);
+        assert_eq!(newest, Some(HybridTimestamp::new_unchecked(6_000_000, 0)));
+
+        Ok(())
+    }
+
+    #[test]
     fn test_manual_snapshot_after_max_logical_tick_moves_to_next_microsecond() -> Result<()> {
         use crate::core::hlc::HybridTimestamp;
         let index = create_test_index()?;
