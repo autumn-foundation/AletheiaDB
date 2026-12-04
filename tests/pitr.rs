@@ -68,7 +68,7 @@ struct Scenario {
 /// Spin until the wallclock microsecond strictly advances.
 ///
 /// The commit path derives its HLC as "if wallclock advances, reset logical;
-/// otherwise increment logical" (`src/api/transaction/write/mod.rs`). Two
+/// otherwise increment logical" (`src/api/transaction/write.rs`). Two
 /// commits observing the same microsecond therefore differ only in the HLC's
 /// logical counter -- which a microseconds-only representation cannot carry.
 /// The CLI's `--as-of` is exactly such a representation: it parses to

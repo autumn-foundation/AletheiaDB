@@ -10,7 +10,7 @@
 # is cosmetic, and tests asserting exact Debug/Display strings are brittle
 # without adding correctness value. Patterns are matched against the full
 # mutant name, e.g.:
-#   src/db/mod.rs:182:9: replace <impl std::fmt::Debug for AletheiaDB>::fmt -> std::fmt::Result with Ok(Default::default())
+#   src/db.rs:182:9: replace <impl std::fmt::Debug for AletheiaDB>::fmt -> std::fmt::Result with Ok(Default::default())
 # The trailing `.*>` (not `[^>]*>`) is needed because generic self types
 # close with an extra `>`, e.g. <impl fmt::Debug for NodeConnection<C>>::fmt.
 exclude_re = [

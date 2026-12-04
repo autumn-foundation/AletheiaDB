@@ -542,5 +542,4 @@ fn hex_decode_32(s: &str) -> Option<[u8; 32]> {
 }
 
 #[cfg(test)]
-#[path = "store_tests.rs"]
-mod store_tests;
+mod tests;

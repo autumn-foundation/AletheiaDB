@@ -1453,7 +1453,7 @@ fn test_delete_node_cascade_removes_from_vector_index() {
 ///
 /// The vector-removal path runs for every deletion, but the delete path
 /// deliberately swallows vector-removal errors (`let _ =
-/// try_remove_from_index(...)` in src/storage/current/mod.rs), so error
+/// try_remove_from_index(...)` in src/storage/current.rs), so error
 /// propagation is not observable here. What this test pins: the deletion
 /// completes (no panic or refusal) and the other, indexed entry remains
 /// searchable.

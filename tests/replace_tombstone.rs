@@ -1107,7 +1107,7 @@ fn removal_delta_survives_index_persistence_reload() {
 // NOTE (temporal vector index removal — deliberately NOT tested here):
 // replacing away a vector property does NOT de-index the *temporal* vector
 // index. The temporal-index write path (`CurrentStorage::update_node_direct`
-// -> `try_index_temporal_vector`, src/storage/current/mod.rs) only ADDS
+// -> `try_index_temporal_vector`, src/storage/current.rs) only ADDS
 // vectors present in the new property map; it never calls
 // `try_remove_temporal_vector` when a property is dropped (only
 // `delete_node_direct` removes). This add-only behavior is shared with PATCH

@@ -914,7 +914,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ---------------------------------------------------------------
     // GRACEFUL SHUTDOWN: return Ok(()) so `db` Drops normally at end of main.
-    // Drop signals the background persistence thread and joins it (src/db/mod.rs).
+    // Drop signals the background persistence thread and joins it (src/db.rs).
     // We do NOT call std::process::exit and do NOT std::mem::forget.
     // ---------------------------------------------------------------
     std::io::Write::flush(&mut std::io::stdout()).ok();

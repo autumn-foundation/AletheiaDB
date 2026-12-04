@@ -226,7 +226,7 @@ See [ADR-0022](adr/0022-multi-property-vector-index.md) for complete architectur
 **Files modified**:
 - `src/core/property.rs` - Added Vector variant
 - `src/core/vector.rs` - NEW: Vector utilities module
-- `src/core/mod.rs` - Export vector module
+- `src/core.rs` - Export vector module
 
 ### Phase 2: HNSW Index Integration ✅ COMPLETE (Milestone M2)
 **Implemented in**: Milestone M2 (PR #169 + M2 completion work)

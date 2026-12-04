@@ -102,7 +102,7 @@ fn test_cost_references_stats_module() {
 /// know which rules exist without having to scan the submodule files.
 #[test]
 fn test_rules_module_lists_available_rules() {
-    let docs = module_docs("src/query/planner/rules/mod.rs");
+    let docs = module_docs("src/query/planner/rules.rs");
     let names = [
         "PredicatePushdown",
         "FilterScanFusion",
@@ -122,7 +122,7 @@ fn test_rules_module_lists_available_rules() {
 /// ordering) so that contributors understand why rules must run in sequence.
 #[test]
 fn test_rules_module_explains_ordering() {
-    let docs = module_docs("src/query/planner/rules/mod.rs");
+    let docs = module_docs("src/query/planner/rules.rs");
     let has_order = docs.contains("# Rule Ordering")
         || docs.contains("# Ordering")
         || docs.contains("# Architecture")

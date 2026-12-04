@@ -356,5 +356,4 @@ impl PersistenceTracker {
 }
 
 #[cfg(test)]
-#[path = "tracker_tests.rs"]
 mod tests;
