@@ -85,6 +85,7 @@ What other options were evaluated?
 | [ADR-0070](0070-mcp-gate-rate-limiting.md) | Rate Limiting at the `/mcp` Gate | 2026-11-30 | http, security |
 | [ADR-0071](0071-workspace-and-module-organization.md) | Workspace and Module Organization | 2026-12-01 | build, tooling, testing, architecture |
 | [ADR-0072](0072-temporal-vector-snapshot-tiers.md) | Snapshot Tiers for the Temporal Vector Index | 2026-12-01 | vector, temporal, performance, memory |
+| [ADR-0073](0073-post-quantum-crypto-profile.md) | Crypto Profile and the Post-Quantum Migration | 2026-12-04 | security, crypto, configuration |
 
 ### Proposed
 

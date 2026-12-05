@@ -1186,14 +1186,17 @@ mod hold_tests {
         assert_eq!(index.background_compaction_count(), 0);
 
         drop(hold);
+        // The worker publishes the compacted layer before it counts the
+        // compaction, so wait for both.
         assert!(
             wait_until(Duration::from_secs(20), || index
                 .layer_stats()
-                .is_compacted()),
-            "the worker did not resume after release: {:?}",
-            index.layer_stats()
+                .is_compacted()
+                && index.background_compaction_count() >= 1),
+            "the worker did not resume after release: {:?}, {} background compactions",
+            index.layer_stats(),
+            index.background_compaction_count()
         );
-        assert!(index.background_compaction_count() >= 1);
     }
 
     #[test]

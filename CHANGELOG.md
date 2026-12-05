@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `crypto_profile` config (`"default"` or `"cnsa2"`), the first step of the
+  post-quantum migration. `cnsa2` permits only the NSA CNSA 2.0 suite, and
+  opening a database refuses a configuration that uses anything else, with a
+  `FailedPrecondition` that lists each component. `default` changes nothing.
+  New: `aletheiadb::crypto_profile`, `AletheiaDBConfigBuilder::crypto_profile`.
+  See [ADR-0073](docs/adr/0073-post-quantum-crypto-profile.md).
+
 ### Changed
 
 - Temporal vector index: a snapshot is now a change record, not an HNSW. A

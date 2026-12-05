@@ -671,6 +671,9 @@ impl AletheiaDB {
         // Encryption: the durable authority wins, then a pending disable or
         // enable sets the at-rest ciphers (Issue #3616).
         startup::apply_encryption_authority(&mut config)?;
+        // The crypto profile sees the final encryption settings, after the
+        // durable authority applied, and before anything uses a key (ADR-0073).
+        config.crypto_profile.check_config(&config).into_result()?;
         let resume = startup::resolve_resume_ciphers(&mut config)?;
         let keys = startup::AtRestKeys::build(&config)?;
 
