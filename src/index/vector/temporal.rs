@@ -401,8 +401,32 @@ impl TemporalVectorIndex {
     }
 
     /// Records a transaction for snapshot tracking.
+    ///
+    /// A snapshot this call creates is stamped after the newest snapshot, even
+    /// when the clock has not moved since (see
+    /// [`next_snapshot_time`](Self::next_snapshot_time)).
     pub fn on_transaction(&self) -> Result<()> {
-        self.on_transaction_at(Self::current_timestamp()?)
+        self.on_transaction_at(self.next_snapshot_time()?)
+    }
+
+    /// The current time, or the next logical tick after the newest snapshot
+    /// when the clock has not moved past it (two snapshots in the same
+    /// microsecond). `create_snapshot` skips a timestamp that is not newer than
+    /// the newest snapshot, so a snapshot stamped with the raw clock could be
+    /// dropped.
+    fn next_snapshot_time(&self) -> Result<Timestamp> {
+        use crate::core::hlc::HybridTimestamp;
+        let now = Self::current_timestamp()?;
+        Ok(match self.timeline.read().newest() {
+            Some(newest) if newest.timestamp >= now => {
+                let last = newest.timestamp;
+                last.logical().checked_add(1).map_or_else(
+                    || HybridTimestamp::new_unchecked(last.wallclock() + 1, 0),
+                    |logical| HybridTimestamp::new_unchecked(last.wallclock(), logical),
+                )
+            }
+            _ => now,
+        })
     }
 
     /// Records a transaction at a specific timestamp (for testing).
@@ -541,9 +565,11 @@ impl TemporalVectorIndex {
     }
 
     /// Manually creates a snapshot at the current time.
+    ///
+    /// Every call records a snapshot, even two calls in the same microsecond
+    /// (see [`next_snapshot_time`](Self::next_snapshot_time)).
     pub fn create_manual_snapshot(&self) -> Result<()> {
-        let timestamp = Self::current_timestamp()?;
-        self.create_snapshot_internal(timestamp)
+        self.create_snapshot_internal(self.next_snapshot_time()?)
     }
 
     /// Creates a snapshot aligned with a graph anchor.
@@ -1314,6 +1340,77 @@ mod tests {
 
         index.create_manual_snapshot()?;
         assert_eq!(index.snapshot_count(), 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_manual_snapshots_in_the_same_microsecond_are_all_kept() -> Result<()> {
+        let index = create_test_index()?;
+        index.add(NodeId::new(1).unwrap(), &[1.0, 0.0, 0.0, 0.0], 1000.into())?;
+
+        // Pin the clock so every call sees the same microsecond.
+        let _clock = crate::simulation::clock::SimulatedClock::new(5_000_000).inject();
+        index.create_manual_snapshot()?;
+        index.create_manual_snapshot()?;
+        index.create_manual_snapshot()?;
+        assert_eq!(index.snapshot_count(), 3);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_transaction_snapshots_in_the_same_microsecond_are_all_kept() -> Result<()> {
+        let config = TemporalVectorConfig {
+            snapshot_strategy: SnapshotStrategy::TransactionInterval(1),
+            retention_policy: RetentionPolicy::KeepAll,
+            max_snapshots: 100,
+            full_snapshot_interval: 10,
+            hnsw_config: Some(HnswConfig::new(4, DistanceMetric::Cosine)),
+        };
+        let index = TemporalVectorIndex::new(config)?;
+
+        let _clock = crate::simulation::clock::SimulatedClock::new(5_000_000).inject();
+        for i in 0..3 {
+            index.add(NodeId::new(i).unwrap(), &[1.0, 0.0, 0.0, 0.0], 1000.into())?;
+            index.on_transaction()?;
+        }
+        assert_eq!(index.snapshot_count(), 3);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_manual_snapshot_uses_the_clock_once_it_has_moved() -> Result<()> {
+        use crate::core::hlc::HybridTimestamp;
+        let index = create_test_index()?;
+        index.add(NodeId::new(1).unwrap(), &[1.0, 0.0, 0.0, 0.0], 1000.into())?;
+        {
+            let _clock = crate::simulation::clock::SimulatedClock::new(5_000_000).inject();
+            index.create_manual_snapshot()?;
+        }
+        let _clock = crate::simulation::clock::SimulatedClock::new(6_000_000).inject();
+        index.create_manual_snapshot()?;
+
+        let newest = index.timeline.read().newest().map(|m| m.timestamp);
+        assert_eq!(newest, Some(HybridTimestamp::new_unchecked(6_000_000, 0)));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_manual_snapshot_after_max_logical_tick_moves_to_next_microsecond() -> Result<()> {
+        use crate::core::hlc::HybridTimestamp;
+        let index = create_test_index()?;
+        index.add(NodeId::new(1).unwrap(), &[1.0, 0.0, 0.0, 0.0], 1000.into())?;
+        index.create_snapshot_for_anchor(HybridTimestamp::new_unchecked(5_000_000, u32::MAX))?;
+
+        let _clock = crate::simulation::clock::SimulatedClock::new(5_000_000).inject();
+        index.create_manual_snapshot()?;
+
+        assert_eq!(index.snapshot_count(), 2);
+        let newest = index.timeline.read().newest().map(|m| m.timestamp);
+        assert_eq!(newest, Some(HybridTimestamp::new_unchecked(5_000_001, 0)));
 
         Ok(())
     }
