@@ -125,6 +125,11 @@ Highlights:
   the WAL. `AletheiaDB::with_config` is ephemeral like `AletheiaDB::new`; it
   used to write to `./aletheiadb/wal`, shared by every caller in the working
   directory.
+- `delete_node_cascade` could fail with a non-retriable
+  `ValidTimeBeforeEntityCreation` when a concurrent transaction committed an
+  edge to the node after the cascade's snapshot. It now reports the Issue
+  #3416 write-skew (`ValidationFailed`), the same error the commit-time check
+  gives, so the caller can retry with a fresh snapshot (#3949).
 - `delete_node_cascade` failed with `EdgeNotFound` when the same transaction
   had already deleted one of the node's committed edges (for example by
   cascading the other endpoint).
