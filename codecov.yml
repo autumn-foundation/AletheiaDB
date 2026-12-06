@@ -9,7 +9,7 @@ coverage:
   status:
     project:
       default:
-        target: 85%                    # Line coverage target (current: 88.75%, production code only)
+        target: 85%                    # Line coverage target (current: 87.86%, production code only)
         threshold: 2%                   # Allow 2% drop before failing
         if_ci_failed: error
 

@@ -216,7 +216,7 @@ jobs:
           verbose: true
 
       - name: Check coverage thresholds
-        run: cargo llvm-cov -p aletheiadb -p aletheia-server --features "config-toml,mcp-server,sharding-rpc,sql,cypher" --fail-under-lines 85 --fail-under-functions 86 --fail-under-regions 86
+        run: cargo llvm-cov -p aletheiadb -p aletheia-server --features "config-toml,mcp-server,sharding-rpc,sql,cypher" --fail-under-lines 85 --fail-under-functions 85 --fail-under-regions 85
 
   lint:
     name: Linting

@@ -355,7 +355,7 @@ by area.
 
 - [x] For each file with an inline `#[cfg(test)] mod tests { … }`, move the
       block to `foo/tests.rs` and leave `#[cfg(test)] mod tests;`. This
-      removes about 108,000 lines from production files. (Done: 349 modules
+      removes about 108,000 lines from production files. (Done: 348 modules
       in `src/` and `crates/*/src`, about 121,000 lines.
       `tests/module_layout.rs` keeps new ones out.)
 - [ ] Split the large test files by subject: `mcp/tests.rs` (20,935) by tool
