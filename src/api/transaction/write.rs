@@ -2490,6 +2490,11 @@ impl WriteOps for WriteTransaction {
         // retract_node_detach and apply_batch's manual cascade.
         edge_ids.sort_unstable();
         edge_ids.dedup();
+        // The committed adjacency still lists edges deleted earlier in this
+        // transaction (for example by a cascade of the other endpoint).
+        // Deleting one again fails with EdgeNotFound, so drop every edge this
+        // transaction can no longer read.
+        edge_ids.retain(|edge_id| self.read_own_edge(*edge_id).is_ok());
 
         // Delete all connected edges first to maintain referential integrity.
         // This prevents orphaned edges that reference a deleted node.
