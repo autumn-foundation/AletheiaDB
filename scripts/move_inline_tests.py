@@ -195,7 +195,9 @@ def find_blocks(lines: list[str], depth_at: list[int]) -> list[Block]:
             lines[start - 1].startswith("#[") or lines[start - 1].startswith("///")
         ):
             start -= 1
-        attrs = "\n".join(lines[start:i])
+        # Doc comments are walked over but never decide: a doc line that
+        # quotes `#[cfg(test)]` does not gate the module.
+        attrs = "\n".join(l for l in lines[start:i] if l.startswith("#["))
         if not TEST_CFG.search(attrs) or NOT_TEST.search(attrs):
             i += 1
             continue
