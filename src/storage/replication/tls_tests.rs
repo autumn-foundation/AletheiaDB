@@ -231,8 +231,10 @@ fn config_wires_tls_on_both_ends() {
 fn config_refuses_tls_without_a_certificate() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = durable(dir.path());
-    let mut tls = ReplicationTlsConfig::default();
-    tls.enabled = true;
+    let tls = ReplicationTlsConfig {
+        enabled: true,
+        ..ReplicationTlsConfig::default()
+    };
     config.replication = ReplicationConfig::builder()
         .listen_addr("127.0.0.1:0")
         .auth_token(TOKEN)
