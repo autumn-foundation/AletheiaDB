@@ -396,19 +396,15 @@ fn wal_system_config_from(
 
 /// Wire temporal indexes into historical storage in a single write-lock acquisition.
 fn wire_temporal_indexes(db: &AletheiaDB) {
-    let temporal_adjacency_index = Arc::new(
-        crate::index::temporal_adjacency::TemporalAdjacencyIndex::new(
-            crate::index::temporal_adjacency::TemporalAdjacencyConfig::default(),
-        ),
-    );
-
     let mut hist = db.historical.write();
     hist.set_temporal_indexes(Arc::clone(&db.temporal_indexes));
-    hist.set_temporal_adjacency_index(temporal_adjacency_index);
-    // Populate the temporal index from any versions already in historical storage
-    // (loaded from index persistence + WAL replay). Without this, temporal
-    // point-in-time queries would silently miss those versions.
+    // Populate both indexes from the versions already in historical storage
+    // (loaded from index persistence + WAL replay). Without this, point-in-time
+    // reads and AS OF traversals silently miss those versions. The adjacency
+    // rebuild keeps entries of an index loaded from disk for versions that are
+    // only in the cold tier.
     hist.rebuild_temporal_index_from_versions();
+    hist.rebuild_temporal_adjacency_from_versions();
 }
 
 /// Reconcile the namespace registry with the entities actually present after a

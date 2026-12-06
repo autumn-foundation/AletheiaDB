@@ -4311,6 +4311,95 @@ impl HistoricalStorage {
         }
     }
 
+    /// Rebuild the temporal adjacency index from the edge versions held in
+    /// hot storage.
+    ///
+    /// Startup loads versions from the index snapshot and the WAL before the
+    /// adjacency index is wired in, so the write path never indexed them.
+    /// Without this, AS OF traversals (`get_outgoing_edges_at_time` and the
+    /// queries built on it) return nothing for any edge written before the
+    /// restart.
+    ///
+    /// Each hot version becomes one entry, with the intervals the version
+    /// chain holds now. An entry of the previous index (loaded from disk) is
+    /// kept only when no hot version has its `(edge, valid_from, tx_from)`:
+    /// that is a version migrated to the cold tier. Versions with an empty
+    /// valid interval (deletion tombstones) or an empty transaction interval
+    /// (superseded inside their own transaction) are never visible, so they
+    /// are not indexed.
+    pub(crate) fn rebuild_temporal_adjacency_from_versions(&mut self) {
+        use crate::index::temporal_adjacency::{TemporalAdjacencyConfig, TemporalAdjacencyIndex};
+
+        let rebuilt = TemporalAdjacencyIndex::new(TemporalAdjacencyConfig::default());
+        let insert = |edge_id: EdgeId,
+                      source: NodeId,
+                      target: NodeId,
+                      label: InternedString,
+                      valid: (Timestamp, Timestamp),
+                      tx: (Timestamp, Timestamp)| {
+            if let Err(_e) =
+                rebuilt.insert_edge(edge_id, source, target, label, valid.0, valid.1, tx.0, tx.1)
+            {
+                #[cfg(feature = "observability")]
+                tracing::warn!(
+                    edge_id = %edge_id,
+                    error = %_e,
+                    "temporal adjacency rebuild skipped an edge version"
+                );
+            }
+        };
+
+        if let Some(ref previous) = self.temporal_adjacency_index {
+            let hot: std::collections::HashSet<(EdgeId, Timestamp, Timestamp)> = self
+                .edge_versions
+                .values()
+                .map(|v| {
+                    (
+                        v.edge_id,
+                        v.temporal.valid_time().start(),
+                        v.temporal.transaction_time().start(),
+                    )
+                })
+                .collect();
+            for (source, entry) in previous.entries_by_source() {
+                if !hot.contains(&(entry.edge_id, entry.valid_from, entry.tx_from)) {
+                    insert(
+                        entry.edge_id,
+                        source,
+                        entry.neighbor,
+                        entry.label,
+                        (entry.valid_from, entry.valid_to),
+                        (entry.tx_from, entry.tx_to),
+                    );
+                }
+            }
+        }
+
+        let mut versions: Vec<&EdgeVersion> = self
+            .edge_versions
+            .values()
+            .filter(|v| {
+                let valid = v.temporal.valid_time();
+                let tx = v.temporal.transaction_time();
+                valid.start() < valid.end() && tx.start() < tx.end()
+            })
+            .collect();
+        versions.sort_by_key(|v| v.id);
+        for v in versions {
+            let valid = v.temporal.valid_time();
+            let tx = v.temporal.transaction_time();
+            insert(
+                v.edge_id,
+                v.source,
+                v.target,
+                v.label,
+                (valid.start(), valid.end()),
+                (tx.start(), tx.end()),
+            );
+        }
+        self.temporal_adjacency_index = Some(Arc::new(rebuilt));
+    }
+
     /// Create an MVCC snapshot of historical storage at the specified LSN.
     ///
     /// This provides snapshot isolation for checkpoint operations, capturing
