@@ -926,3 +926,56 @@ fn t3429_below_manifest_constraint_and_tail_survive_single_pass_startup() {
         "allocator must be seeded past the persisted tail after single-pass startup"
     );
 }
+
+/// T12 — the saved indexes are ahead of the manifest LSN.
+///
+/// Background persistence reads the manifest LSN first. Then it saves the
+/// graph and the temporal index while writes go on. So a saved history can
+/// hold a create and a later delete, while replay starts before the create.
+///
+/// The test makes that state on purpose: it saves the indexes after the
+/// delete, then puts back the manifest of an earlier save. Before the fix,
+/// the replayed create closed the tombstone head at an earlier transaction
+/// time, and the open failed with `InvalidTimeRange`. A retraction, as
+/// littleguy writes it, failed the same way.
+#[test]
+fn t12_open_succeeds_when_the_saved_history_is_ahead_of_the_manifest() {
+    let _g = lock();
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path();
+    let manifest = IndexPersistenceManager::new(db_path.join("indexes")).manifest_path();
+    let early_manifest = db_path.join("manifest.early");
+
+    let (a, b, c) = {
+        let db = open(db_path);
+        let a = create(&db, "A");
+        db.persist_indexes().expect("first persist");
+        std::fs::copy(&manifest, &early_manifest).expect("keep the early manifest");
+        let b = create(&db, "B");
+        db.write(|tx| tx.delete_node(b)).expect("delete B");
+        // littleguy retracts a memory with `valid_to` = now.
+        let c = create(&db, "C");
+        db.retract_node(c, aletheiadb::core::temporal::time::now())
+            .expect("retract C");
+        db.persist_indexes().expect("second persist");
+        std::fs::copy(&early_manifest, &manifest).expect("restore the early manifest");
+        std::mem::forget(db);
+        (a, b, c)
+    };
+
+    let db = AletheiaDB::with_unified_config(durable_config(db_path))
+        .expect("the open must replay entries that the saved history holds");
+    assert_node_present(&db, a, "A");
+    assert!(db.get_node(b).is_err(), "deleted node B must stay deleted");
+    let b_history = db.get_node_history(b).expect("B's history stays queryable");
+    assert_eq!(
+        b_history.versions.len(),
+        2,
+        "B's history must be exactly create + tombstone"
+    );
+    assert!(
+        db.get_node(c).is_err(),
+        "retracted node C must stay retracted"
+    );
+    assert_history_len(&db, c, "C", 2);
+}

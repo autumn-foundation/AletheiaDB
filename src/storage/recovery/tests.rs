@@ -1643,3 +1643,193 @@ fn replay_framed_recreate_same_edge_id_in_one_tx_closes_superseded() {
         .expect("re-creation must be visible AS OF SYSTEM_TIME = T");
     assert_eq!(recalled.label, label_second);
 }
+
+/// Builds a WAL that creates, updates, deletes, re-creates, retracts, and
+/// re-creates one node, and creates and updates a second node. Then it does
+/// the same to an edge, which ends live.
+fn lifecycle_wal(dir: &std::path::Path) -> ConcurrentWalSystem {
+    use crate::core::property::PropertyMapBuilder;
+    use crate::core::temporal::time;
+
+    let wal = ConcurrentWalSystem::new(ConcurrentWalSystemConfig::new(dir)).unwrap();
+    let one = crate::core::NodeId::new(1).unwrap();
+    let two = crate::core::NodeId::new(2).unwrap();
+    let three = crate::core::NodeId::new(3).unwrap();
+    let edge = crate::core::EdgeId::new(1).unwrap();
+    let label = GLOBAL_INTERNER.intern("RcvAheadLifecycle").unwrap();
+    let props = |v: i64| PropertyMapBuilder::new().insert("v", v).build();
+    let create = |node_id, v| WalOperation::CreateNode {
+        node_id,
+        label,
+        properties: props(v),
+        valid_from: time::now(),
+        provenance: None,
+    };
+    let update = |node_id, vid, v| WalOperation::UpdateNode {
+        node_id,
+        version_id: VersionId::new(vid).unwrap(),
+        label,
+        properties: props(v),
+        valid_from: time::now(),
+        provenance: None,
+    };
+    let edge_create = || WalOperation::CreateEdge {
+        edge_id: edge,
+        source: two,
+        target: three,
+        label,
+        properties: props(1),
+        valid_from: time::now(),
+        provenance: None,
+    };
+    let delete = |node_id, vid| WalOperation::DeleteNode {
+        node_id,
+        valid_from: time::now(),
+        version_id: Some(VersionId::new(vid).unwrap()),
+        provenance: None,
+    };
+    let ops = vec![
+        create(one, 1),
+        create(two, 1),
+        update(one, 101, 2),
+        update(two, 102, 2),
+        delete(one, 103),
+        create(one, 3),
+        update(one, 104, 4),
+        WalOperation::RetractNode {
+            node_id: one,
+            valid_to: time::now(),
+            version_id: Some(VersionId::new(105).unwrap()),
+            provenance: None,
+        },
+        create(one, 5),
+        update(two, 106, 3),
+        delete(one, 107),
+        create(three, 1),
+        edge_create(),
+        WalOperation::UpdateEdge {
+            edge_id: edge,
+            version_id: VersionId::new(108).unwrap(),
+            label,
+            properties: props(2),
+            valid_from: time::now(),
+            provenance: None,
+        },
+        WalOperation::DeleteEdge {
+            edge_id: edge,
+            valid_from: time::now(),
+            version_id: Some(VersionId::new(109).unwrap()),
+            provenance: None,
+        },
+        edge_create(),
+        WalOperation::RetractEdge {
+            edge_id: edge,
+            valid_to: time::now(),
+            version_id: Some(VersionId::new(110).unwrap()),
+            provenance: None,
+        },
+        edge_create(),
+    ];
+    for op in ops {
+        wal.append(op).unwrap();
+    }
+    wal.flush().unwrap();
+    wal
+}
+
+/// Replays `entries[..upto]` into fresh stores.
+fn replay_prefix(
+    wal: &ConcurrentWalSystem,
+    entries: &[WalEntry],
+    upto: usize,
+) -> (CurrentStorage, HistoricalStorage) {
+    let current = CurrentStorage::new();
+    let mut historical = HistoricalStorage::new();
+    replay_entries_into_storage_with_constraints(
+        wal,
+        entries[..upto].to_vec(),
+        &current,
+        &mut historical,
+        1,
+        None,
+    )
+    .unwrap();
+    (current, historical)
+}
+
+/// Background persistence takes the manifest LSN first, then saves the
+/// graph and the temporal index one after the other while writes go on.
+/// So each saved store can hold writes past the manifest LSN, and startup
+/// replays entries that a store already holds.
+///
+/// The sweep starts replay at every LSN `start`. The current store holds
+/// the prefix up to `cur` and the history holds the prefix up to `hist`,
+/// with both at or after `start`. Each replay must succeed and reach the
+/// state of a full replay.
+///
+/// Before the fix, a create that the history held, with a later delete or
+/// retraction as its head, closed that head at an earlier transaction time.
+/// The open failed with "a temporal rule was violated".
+#[test]
+fn replay_succeeds_when_the_snapshot_is_ahead_of_the_manifest() {
+    let dir = tempdir().unwrap();
+    let wal = lifecycle_wal(dir.path());
+    let entries = wal.read_from(LSN::initial()).unwrap();
+    let n = entries.len();
+    let (full_current, full_historical) = replay_prefix(&wal, &entries, n);
+    let one = crate::core::NodeId::new(1).unwrap();
+    let two = crate::core::NodeId::new(2).unwrap();
+
+    for start in 0..=n {
+        for cur in start..=n {
+            for hist in start..=n {
+                let (current, _) = replay_prefix(&wal, &entries, cur);
+                let (_, mut historical) = replay_prefix(&wal, &entries, hist);
+                let result = replay_entries_into_storage_with_constraints(
+                    &wal,
+                    entries[start..].to_vec(),
+                    &current,
+                    &mut historical,
+                    1_000,
+                    None,
+                );
+                assert!(
+                    result.is_ok(),
+                    "start {start}, current {cur}, history {hist}: {result:?}"
+                );
+                assert!(current.get_node(one).is_err(), "node 1 ends deleted");
+                assert_eq!(
+                    current.get_node(two).unwrap().properties,
+                    full_current.get_node(two).unwrap().properties,
+                    "start {start}, current {cur}, history {hist}"
+                );
+                for node in [one, two] {
+                    let heads = |h: &HistoricalStorage| {
+                        let v = h.get_node_version(h.get_current_node_version(node).unwrap());
+                        v.map(|v| (v.temporal.valid_time().is_current(), v.label))
+                    };
+                    assert_eq!(
+                        heads(&historical),
+                        heads(&full_historical),
+                        "start {start}, current {cur}, history {hist}, node {node}"
+                    );
+                }
+                let edge = crate::core::EdgeId::new(1).unwrap();
+                assert_eq!(
+                    current.get_edge(edge).unwrap().properties,
+                    full_current.get_edge(edge).unwrap().properties,
+                    "start {start}, current {cur}, history {hist}"
+                );
+                let edge_head = |h: &HistoricalStorage| {
+                    let v = h.get_edge_version(h.get_current_edge_version(edge).unwrap());
+                    v.map(|v| (v.temporal.valid_time().is_current(), v.label))
+                };
+                assert_eq!(
+                    edge_head(&historical),
+                    edge_head(&full_historical),
+                    "start {start}, current {cur}, history {hist}"
+                );
+            }
+        }
+    }
+}
