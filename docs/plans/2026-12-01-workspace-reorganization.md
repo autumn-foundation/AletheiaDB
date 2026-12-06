@@ -363,8 +363,12 @@ by area.
 - [ ] Order: `observability`, `audit`, `provenance_chain`, `encryption`
       (small, to prove the script), then `core`, `index`, `query`, `cypher`,
       `storage`, `db`, `mcp`.
-- [ ] A script (`scripts/` today, `xtask` later) does the mechanical move, so
-      each PR is reproducible.
+- [x] A script (`scripts/` today, `xtask` later) does the mechanical move, so
+      each PR is reproducible: `scripts/move_inline_tests.py`. A dry run over
+      `src/` finds 337 inline test modules (about 120,000 lines). A trial run
+      over all of `src/` kept the lib test list identical; one test that scans
+      its own module's source (`flush_coordinator`) needs its boundary moved.
+- Progress: `observability`, `audit`, `provenance_chain`, `encryption` (PR 1).
 
 ### Phase 4 — One integration binary (about 6 PRs)
 
