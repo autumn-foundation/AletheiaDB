@@ -532,6 +532,11 @@ impl Drop for AletheiaDB {
             // This ensures the thread drops its Arc references to TieredStorage/RedbColdStorage
             // before Drop returns, preventing file locking issues when reopening Redb.
             if let Some(handle) = self.persistence_thread_handle.take() {
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::storage::index_persistence::worker::stop_background_persistence_thread(
+                    handle,
+                );
+                #[cfg(target_arch = "wasm32")]
                 let _ = handle.join();
             }
         }

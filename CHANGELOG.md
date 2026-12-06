@@ -43,9 +43,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [ADR-0072](docs/adr/0072-temporal-vector-snapshot-tiers.md).
 - `MemoryStats::changes_accumulated_size` now counts the changes since the
   last snapshot, and `snapshots_since_full` counts the snapshots in memory.
+- **Breaking:** `WHERE` in AQL, single-pattern Cypher and SQL now uses
+  openCypher three-valued logic, as multi-pattern Cypher already did. A
+  missing or null property is null, so `n.k <> 1`, `NOT n.k = 1` and
+  `NOT n.k IN [...]` no longer match a node without `k`, and a range or
+  string comparison between incompatible types is null rather than false
+  (so `NOT` no longer turns it into a match). Use `IS NULL` to select missing
+  properties. See `docs/query-language-design.md`.
 
 ### Fixed
 
+- Snapshot isolation lost updates under concurrent read-modify-write. The
+  first-committer-wins check ran only before the commit lock, so a
+  transaction that committed in between was not seen; it now runs again under
+  the commit clock. It also treated a version committed at the reader's
+  snapshot stamp as visible, though reads treat it as invisible; such a
+  version is now a conflict. The delete-orphan write-skew check had the same
+  off-by-one and could orphan an edge.
+- `WriteTransaction::get_node` / `get_edge` returned `NotFound` for an
+  entity another transaction had updated since the snapshot. They now return
+  the snapshot version, as `ReadTransaction` does.
+- SQL `IS NULL` missed absent properties and `IS NOT NULL` matched them. AQL
+  `IS NULL` missed properties stored as null.
+- AS OF traversals (`get_outgoing_edges_at_time`,
+  `get_incoming_edges_at_time` and the queries built on them) returned
+  nothing for edges written before a restart. Startup replaced the temporal
+  adjacency index with an empty one after it had loaded and replayed it. It
+  is now rebuilt from the edge versions, keeping loaded entries for versions
+  in the cold tier.
+- AS OF traversals missed an edge when another edge of the same node had a
+  closed valid time (any edge update leaves one). The scan stopped at the
+  first entry that ended before the query time, but entries are sorted by
+  `valid_from` only.
+- `AletheiaDB::with_wal_config` / `with_full_config` started empty on a WAL
+  directory that already held entries, handed out ids the WAL had used, and
+  the next recovering open dropped those acknowledged writes. They now replay
+  the WAL. `AletheiaDB::with_config` is ephemeral like `AletheiaDB::new`; it
+  used to write to `./aletheiadb/wal`, shared by every caller in the working
+  directory.
+- `delete_node_cascade` failed with `EdgeNotFound` when the same transaction
+  had already deleted one of the node's committed edges (for example by
+  cascading the other endpoint).
+- Dropping a database opened with index persistence blocked for up to a
+  second while the persistence worker finished its poll sleep.
+- Cypher rejected negative number literals (`WHERE n.k = -1`,
+  `CREATE (n {k: -1})`, `SET n.k = -1`, a negative similarity threshold) with
+  a parse error.
+- AQL, SQL and single-pattern Cypher range comparisons (`<`, `<=`, `>`, `>=`)
+  were always false between an integer and a float, and between strings.
+  They now compare numerically and lexicographically, as multi-pattern
+  Cypher already did.
 - `crypto_profile = "cnsa2"`: `enable_encryption` and `rotate_index_keys` did
   not run the profile check, so a database could turn on at runtime what
   open refuses. Both now return the same `FailedPrecondition`.

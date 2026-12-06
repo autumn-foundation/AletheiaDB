@@ -138,6 +138,16 @@ impl CypherParser {
         self.peek().kind == kind
     }
 
+    /// True when the current token is `-` and the next is a numeric literal:
+    /// a negative number such as `-1` or `-2.5`. Cypher has no arithmetic
+    /// here, so a `-` in value position can only mean that.
+    fn at_negative_number(&self) -> bool {
+        self.at(TokenKind::Dash)
+            && self.tokens.get(self.pos + 1).is_some_and(|t| {
+                matches!(t.kind, TokenKind::IntegerLiteral | TokenKind::FloatLiteral)
+            })
+    }
+
     /// If the current token is `kind`, consume it and return `true`.
     fn eat(&mut self, kind: TokenKind) -> bool {
         if self.at(kind) {
@@ -1199,7 +1209,11 @@ impl CypherParser {
                 })
             }
 
-            // Literal values
+            // Literal values (a leading `-` makes a negative number).
+            TokenKind::Dash if self.at_negative_number() => {
+                let val = self.parse_value()?;
+                Ok(CypherExpr::Value(val))
+            }
             TokenKind::IntegerLiteral
             | TokenKind::FloatLiteral
             | TokenKind::StringLiteral
@@ -1390,6 +1404,22 @@ impl CypherParser {
 
     /// Parse a single literal value or parameter.
     fn parse_value(&mut self) -> Result<CypherValue, CypherError> {
+        if self.at_negative_number() {
+            self.advance(); // consume '-'
+            let tok = self.advance().clone();
+            // Parse with the sign so i64::MIN, whose magnitude does not fit
+            // in an i64, is accepted.
+            let text = format!("-{}", tok.text);
+            return if tok.kind == TokenKind::IntegerLiteral {
+                text.parse()
+                    .map(CypherValue::Int)
+                    .map_err(|_| self.error("invalid integer literal"))
+            } else {
+                text.parse()
+                    .map(CypherValue::Float)
+                    .map_err(|_| self.error("invalid float literal"))
+            };
+        }
         match self.peek().kind.clone() {
             TokenKind::IntegerLiteral => {
                 let tok = self.advance().clone();

@@ -2301,6 +2301,8 @@ impl FilterIterator {
         self.evaluate_predicate(&self.predicate, node, None, &prov_cache)
     }
 
+    /// Whether `predicate` keeps the node row: only a TRUE result does. A
+    /// FALSE or null (unknown) result drops it, as openCypher `WHERE` does.
     fn evaluate_predicate(
         &self,
         predicate: &Predicate,
@@ -2308,47 +2310,51 @@ impl FilterIterator {
         edge: Option<&crate::core::graph::Edge>,
         prov_cache: &RefCell<Option<Option<Provenance>>>,
     ) -> bool {
+        self.predicate_truth(predicate, node, edge, prov_cache) == Some(true)
+    }
+
+    /// Three-valued (Kleene) evaluation of `predicate` against a node row.
+    /// `None` is null: a comparison on a missing or null property, or between
+    /// values that cannot be compared. `NOT null` is null, so `NOT n.k = 1`
+    /// does not match a node without `k`.
+    fn predicate_truth(
+        &self,
+        predicate: &Predicate,
+        node: &Node,
+        edge: Option<&crate::core::graph::Edge>,
+        prov_cache: &RefCell<Option<Option<Provenance>>>,
+    ) -> Truth {
+        if let Some(truth) = self.property_leaf_truth(predicate, &node.properties) {
+            return truth;
+        }
         match predicate {
-            Predicate::True => true,
-            Predicate::False => false,
-            Predicate::Eq { key, value } => self.evaluate_eq(&node.properties, key, value),
-            Predicate::Ne { key, value } => self.evaluate_ne(&node.properties, key, value),
-            Predicate::Gt { key, value } => self.evaluate_gt(&node.properties, key, value),
-            Predicate::Lt { key, value } => self.evaluate_lt(&node.properties, key, value),
-            Predicate::Gte { key, value } => self.evaluate_gte(&node.properties, key, value),
-            Predicate::Lte { key, value } => self.evaluate_lte(&node.properties, key, value),
-            Predicate::Exists(key) => node.properties.get(key).is_some(),
-            Predicate::NotExists(key) => node.properties.get(key).is_none(),
-            Predicate::Contains { key, substring } => {
-                self.evaluate_contains(&node.properties, key, substring)
-            }
-            Predicate::StartsWith { key, prefix } => {
-                self.evaluate_starts_with(&node.properties, key, prefix)
-            }
-            Predicate::EndsWith { key, suffix } => {
-                self.evaluate_ends_with(&node.properties, key, suffix)
-            }
-            Predicate::In { key, values } => self.evaluate_in(&node.properties, key, values),
             // Edge-scoped leaf (Issue #3622): evaluate the wrapped sub-tree
             // against the row's traversed edge with the shared openCypher edge
             // semantics. A row whose edge is not valid at the query coordinate
             // (no edge channel) fails the leaf.
             Predicate::EdgeScoped(inner) => match edge {
-                Some(e) => self.evaluate_edge_full(inner, e, &RefCell::new(None)),
-                None => false,
+                Some(e) => self.edge_truth(inner, e, &RefCell::new(None)),
+                None => Some(false),
             },
             // Resolve provenance lazily so a cheaper conjunct that already
             // rejected the row short-circuits before any historical read.
-            Predicate::Provenance(p) => {
-                Self::eval_provenance_leaf(p, prov_cache, || self.resolve_node_provenance(node))
-            }
-            Predicate::And(preds) => preds
-                .iter()
-                .all(|p| self.evaluate_predicate(p, node, edge, prov_cache)),
-            Predicate::Or(preds) => preds
-                .iter()
-                .any(|p| self.evaluate_predicate(p, node, edge, prov_cache)),
-            Predicate::Not(pred) => !self.evaluate_predicate(pred, node, edge, prov_cache),
+            Predicate::Provenance(p) => Some(Self::eval_provenance_leaf(p, prov_cache, || {
+                self.resolve_node_provenance(node)
+            })),
+            Predicate::And(preds) => kleene_and(
+                preds
+                    .iter()
+                    .map(|p| self.predicate_truth(p, node, edge, prov_cache)),
+            ),
+            Predicate::Or(preds) => kleene_or(
+                preds
+                    .iter()
+                    .map(|p| self.predicate_truth(p, node, edge, prov_cache)),
+            ),
+            Predicate::Not(pred) => self
+                .predicate_truth(pred, node, edge, prov_cache)
+                .map(|b| !b),
+            _ => unreachable!("property leaves are resolved by property_leaf_truth"),
         }
     }
 
@@ -2394,110 +2400,85 @@ impl FilterIterator {
         }
     }
 
-    fn evaluate_eq(&self, props: &PropertyMap, key: &str, value: &PredicateValue) -> bool {
-        let Some(prop) = props.get(key) else {
-            return false;
-        };
-        self.compare_eq(prop, value)
-    }
-
-    fn evaluate_ne(&self, props: &PropertyMap, key: &str, value: &PredicateValue) -> bool {
-        let Some(prop) = props.get(key) else {
-            return true; // Non-existent != anything
-        };
-        !self.compare_eq(prop, value)
-    }
-
-    fn evaluate_gt(&self, props: &PropertyMap, key: &str, value: &PredicateValue) -> bool {
-        let Some(prop) = props.get(key) else {
-            return false;
-        };
-        self.compare_gt(prop, value)
-    }
-
-    fn evaluate_lt(&self, props: &PropertyMap, key: &str, value: &PredicateValue) -> bool {
-        let Some(prop) = props.get(key) else {
-            return false;
-        };
-        self.compare_lt(prop, value)
-    }
-
-    fn evaluate_gte(&self, props: &PropertyMap, key: &str, value: &PredicateValue) -> bool {
-        let Some(prop) = props.get(key) else {
-            return false;
-        };
-        self.compare_gte(prop, value)
-    }
-
-    fn evaluate_lte(&self, props: &PropertyMap, key: &str, value: &PredicateValue) -> bool {
-        let Some(prop) = props.get(key) else {
-            return false;
-        };
-        self.compare_lte(prop, value)
-    }
-
-    fn evaluate_contains(&self, props: &PropertyMap, key: &str, substring: &str) -> bool {
-        let Some(PropertyValue::String(s)) = props.get(key) else {
-            return false;
-        };
-        s.contains(substring)
-    }
-
-    fn evaluate_starts_with(&self, props: &PropertyMap, key: &str, prefix: &str) -> bool {
-        let Some(PropertyValue::String(s)) = props.get(key) else {
-            return false;
-        };
-        s.starts_with(prefix)
-    }
-
-    fn evaluate_ends_with(&self, props: &PropertyMap, key: &str, suffix: &str) -> bool {
-        let Some(PropertyValue::String(s)) = props.get(key) else {
-            return false;
-        };
-        s.ends_with(suffix)
-    }
-
-    fn evaluate_in(&self, props: &PropertyMap, key: &str, values: &[PredicateValue]) -> bool {
-        let Some(prop) = props.get(key) else {
-            return false;
-        };
-        values.iter().any(|v| self.compare_eq(prop, v))
-    }
-
     /// Evaluate the property/structural leaves of a predicate against a bare
     /// [`PropertyMap`], shared by the node and edge (Issue #3622) paths. Returns
-    /// `Some(bool)` for a property/structural leaf, `None` for a leaf that needs
-    /// entity context (provenance) or a logical combinator, which the caller
-    /// handles with the appropriate entity-aware resolver.
-    fn evaluate_property_leaf(&self, predicate: &Predicate, props: &PropertyMap) -> Option<bool> {
-        match predicate {
+    /// `Some(truth)` for a property leaf, `None` for a leaf that needs entity
+    /// context (provenance) or a logical combinator, which the caller handles
+    /// with the appropriate entity-aware resolver.
+    ///
+    /// A missing property is null, so every comparison on it is null.
+    /// `Eq`/`Ne` against a `Null` literal are the lowered `IS NULL` /
+    /// `IS NOT NULL` checks on a stored null and stay two-valued.
+    fn property_leaf_truth(&self, predicate: &Predicate, props: &PropertyMap) -> Option<Truth> {
+        Some(match predicate {
             Predicate::True => Some(true),
             Predicate::False => Some(false),
-            Predicate::Eq { key, value } => Some(self.evaluate_eq(props, key, value)),
-            Predicate::Ne { key, value } => Some(self.evaluate_ne(props, key, value)),
-            Predicate::Gt { key, value } => Some(self.evaluate_gt(props, key, value)),
-            Predicate::Lt { key, value } => Some(self.evaluate_lt(props, key, value)),
-            Predicate::Gte { key, value } => Some(self.evaluate_gte(props, key, value)),
-            Predicate::Lte { key, value } => Some(self.evaluate_lte(props, key, value)),
+            Predicate::Eq {
+                key,
+                value: PredicateValue::Null,
+            } => Some(matches!(props.get(key), Some(PropertyValue::Null))),
+            Predicate::Ne {
+                key,
+                value: PredicateValue::Null,
+            } => Some(!matches!(props.get(key), Some(PropertyValue::Null))),
             Predicate::Exists(key) => Some(props.get(key).is_some()),
             Predicate::NotExists(key) => Some(props.get(key).is_none()),
-            Predicate::Contains { key, substring } => {
-                Some(self.evaluate_contains(props, key, substring))
-            }
-            Predicate::StartsWith { key, prefix } => {
-                Some(self.evaluate_starts_with(props, key, prefix))
-            }
-            Predicate::EndsWith { key, suffix } => {
-                Some(self.evaluate_ends_with(props, key, suffix))
-            }
-            Predicate::In { key, values } => Some(self.evaluate_in(props, key, values)),
+            Predicate::Eq { key, .. }
+            | Predicate::Ne { key, .. }
+            | Predicate::Gt { key, .. }
+            | Predicate::Lt { key, .. }
+            | Predicate::Gte { key, .. }
+            | Predicate::Lte { key, .. }
+            | Predicate::Contains { key, .. }
+            | Predicate::StartsWith { key, .. }
+            | Predicate::EndsWith { key, .. }
+            | Predicate::In { key, .. } => match props.get(key) {
+                Some(prop) => self.value_leaf_truth(predicate, prop),
+                None => None,
+            },
             // Provenance / logical combinators / edge-scoped wrappers need
             // entity context (resolved by the caller).
             Predicate::Provenance(_)
             | Predicate::And(_)
             | Predicate::Or(_)
             | Predicate::Not(_)
-            | Predicate::EdgeScoped(_) => None,
+            | Predicate::EdgeScoped(_) => return None,
+        })
+    }
+
+    /// Truth of a keyed leaf against a present value. A stored null, or a
+    /// pair of values with no defined order, gives null.
+    fn value_leaf_truth(&self, predicate: &Predicate, prop: &PropertyValue) -> Truth {
+        use std::cmp::Ordering::{Greater, Less};
+        if matches!(prop, PropertyValue::Null) {
+            return None;
+        }
+        let string_op = |op: &dyn Fn(&str) -> bool| match prop {
+            PropertyValue::String(s) => Some(op(s.as_ref())),
+            _ => None,
+        };
+        match predicate {
+            Predicate::Eq { value, .. } => Some(self.compare_eq(prop, value)),
+            Predicate::Ne { value, .. } => Some(!self.compare_eq(prop, value)),
+            Predicate::Gt { value, .. } => ordering(prop, value).map(|o| o == Greater),
+            Predicate::Lt { value, .. } => ordering(prop, value).map(|o| o == Less),
+            Predicate::Gte { value, .. } => ordering(prop, value).map(|o| o != Less),
+            Predicate::Lte { value, .. } => ordering(prop, value).map(|o| o != Greater),
+            Predicate::Contains { substring, .. } => string_op(&|s| s.contains(substring.as_str())),
+            Predicate::StartsWith { prefix, .. } => string_op(&|s| s.starts_with(prefix.as_str())),
+            Predicate::EndsWith { suffix, .. } => string_op(&|s| s.ends_with(suffix.as_str())),
+            // `x IN [..]` is true on a match, null when the list holds a null
+            // and nothing matched, false otherwise.
+            Predicate::In { values, .. } => {
+                if values.iter().any(|v| self.compare_eq(prop, v)) {
+                    Some(true)
+                } else if values.iter().any(|v| matches!(v, PredicateValue::Null)) {
+                    None
+                } else {
+                    Some(false)
+                }
+            }
+            _ => unreachable!("value_leaf_truth is called only for keyed comparison leaves"),
         }
     }
 
@@ -2508,43 +2489,52 @@ impl FilterIterator {
     /// `edge_mode` (the SQL `FROM edges` lane); the AQL/Cypher pass-through path
     /// stays in [`evaluate_edge_predicate`](Self::evaluate_edge_predicate).
     ///
-    /// Edge WHERE follows **openCypher / node semantics**, NOT SQL three-valued
-    /// (UNKNOWN) logic: an `Eq` on an absent property is `false` (excludes the
-    /// row) while a `Ne` on an absent property is `true` (keeps the row), exactly
-    /// as [`evaluate_predicate`](Self::evaluate_predicate) treats node rows.
+    /// Edge WHERE follows the same openCypher three-valued rules as node rows
+    /// ([`predicate_truth`](Self::predicate_truth)): only a TRUE result keeps
+    /// the row.
     fn evaluate_edge_full(
         &self,
         predicate: &Predicate,
         edge: &crate::core::graph::Edge,
         prov_cache: &RefCell<Option<Option<Provenance>>>,
     ) -> bool {
+        self.edge_truth(predicate, edge, prov_cache) == Some(true)
+    }
+
+    /// Three-valued evaluation of `predicate` against an edge row.
+    fn edge_truth(
+        &self,
+        predicate: &Predicate,
+        edge: &crate::core::graph::Edge,
+        prov_cache: &RefCell<Option<Option<Provenance>>>,
+    ) -> Truth {
         // Reserved structural fields (`type`/`label`/`source`/`target`/`id`) live
         // on the edge STRUCT, not in `properties`, so resolve them there first
         // (Issue #3622 review fix); otherwise `WHERE type = 'KNOWS'` etc. would
         // silently match nothing.
-        if let Some(result) = self.evaluate_edge_structural_leaf(predicate, edge) {
-            return result;
+        if let Some(truth) = self.edge_structural_leaf_truth(predicate, edge) {
+            return truth;
         }
-        if let Some(result) = self.evaluate_property_leaf(predicate, &edge.properties) {
-            return result;
+        if let Some(truth) = self.property_leaf_truth(predicate, &edge.properties) {
+            return truth;
         }
         match predicate {
-            Predicate::Provenance(p) => {
-                Self::eval_provenance_leaf(p, prov_cache, || self.resolve_edge_provenance(edge))
+            Predicate::Provenance(p) => Some(Self::eval_provenance_leaf(p, prov_cache, || {
+                self.resolve_edge_provenance(edge)
+            })),
+            Predicate::And(preds) => {
+                kleene_and(preds.iter().map(|p| self.edge_truth(p, edge, prov_cache)))
             }
-            Predicate::And(preds) => preds
-                .iter()
-                .all(|p| self.evaluate_edge_full(p, edge, prov_cache)),
-            Predicate::Or(preds) => preds
-                .iter()
-                .any(|p| self.evaluate_edge_full(p, edge, prov_cache)),
-            Predicate::Not(pred) => !self.evaluate_edge_full(pred, edge, prov_cache),
+            Predicate::Or(preds) => {
+                kleene_or(preds.iter().map(|p| self.edge_truth(p, edge, prov_cache)))
+            }
+            Predicate::Not(pred) => self.edge_truth(pred, edge, prov_cache).map(|b| !b),
             // A nested edge-scoped wrapper (should not normally occur -- the AQL
             // converter wraps leaves, not sub-trees) simply re-scopes to the
             // same edge; unwrap and evaluate the inner tree.
-            Predicate::EdgeScoped(inner) => self.evaluate_edge_full(inner, edge, prov_cache),
+            Predicate::EdgeScoped(inner) => self.edge_truth(inner, edge, prov_cache),
             // Every property/structural leaf is resolved above; only provenance
-            // leaves and logical combinators reach this match, and all four are
+            // leaves and logical combinators reach this match, and all are
             // handled explicitly. A future `Predicate` variant that is neither
             // must be routed deliberately rather than silently passing through.
             Predicate::True
@@ -2567,20 +2557,19 @@ impl FilterIterator {
     }
 
     /// Evaluate a single predicate leaf that references a reserved *structural*
-    /// edge field (Issue #3622 review fix). Returns `Some(bool)` when `predicate`
-    /// is a keyed leaf whose key is a reserved structural field (resolving it
-    /// against the edge's struct via [`edge_structural_value`]), and `None`
-    /// otherwise (not a keyed leaf, or a genuine user-property key -- both of
-    /// which the caller resolves against `edge.properties`).
+    /// edge field (Issue #3622 review fix). Returns `Some(truth)` when
+    /// `predicate` is a keyed leaf whose key is a reserved structural field
+    /// (resolving it against the edge's struct via [`edge_structural_value`]),
+    /// and `None` otherwise (not a keyed leaf, or a genuine user-property key --
+    /// both of which the caller resolves against `edge.properties`).
     ///
-    /// Structural fields always exist, so the openCypher three-valued
-    /// asymmetries around missing keys never fire here; the operator semantics
-    /// (`Eq`/`Ne`/comparisons/`In`/string ops/`Exists`) mirror the property path.
-    fn evaluate_edge_structural_leaf(
+    /// Structural fields always exist, so `Exists` is true and `NotExists`
+    /// false; every other operator follows the property path.
+    fn edge_structural_leaf_truth(
         &self,
         predicate: &Predicate,
         edge: &crate::core::graph::Edge,
-    ) -> Option<bool> {
+    ) -> Option<Truth> {
         let key = match predicate {
             Predicate::Eq { key, .. }
             | Predicate::Ne { key, .. }
@@ -2598,30 +2587,17 @@ impl FilterIterator {
         };
         let value = edge_structural_value(edge, key)?;
         Some(match predicate {
-            Predicate::Eq { value: v, .. } => self.compare_eq(&value, v),
-            Predicate::Ne { value: v, .. } => !self.compare_eq(&value, v),
-            Predicate::Gt { value: v, .. } => self.compare_gt(&value, v),
-            Predicate::Lt { value: v, .. } => self.compare_lt(&value, v),
-            Predicate::Gte { value: v, .. } => self.compare_gte(&value, v),
-            Predicate::Lte { value: v, .. } => self.compare_lte(&value, v),
-            // A structural field is always present.
-            Predicate::Exists(_) => true,
-            Predicate::NotExists(_) => false,
-            Predicate::Contains { substring, .. } => match &value {
-                PropertyValue::String(s) => s.contains(substring.as_str()),
-                _ => false,
-            },
-            Predicate::StartsWith { prefix, .. } => match &value {
-                PropertyValue::String(s) => s.starts_with(prefix.as_str()),
-                _ => false,
-            },
-            Predicate::EndsWith { suffix, .. } => match &value {
-                PropertyValue::String(s) => s.ends_with(suffix.as_str()),
-                _ => false,
-            },
-            Predicate::In { values, .. } => values.iter().any(|v| self.compare_eq(&value, v)),
-            // `key` was bound above only for the keyed-leaf arms.
-            _ => unreachable!("key resolved above implies a keyed leaf predicate"),
+            Predicate::Exists(_)
+            | Predicate::Ne {
+                value: PredicateValue::Null,
+                ..
+            } => Some(true),
+            Predicate::NotExists(_)
+            | Predicate::Eq {
+                value: PredicateValue::Null,
+                ..
+            } => Some(false),
+            _ => self.value_leaf_truth(predicate, &value),
         })
     }
 
@@ -2635,37 +2611,53 @@ impl FilterIterator {
             _ => false,
         }
     }
+}
 
-    fn compare_gt(&self, prop: &PropertyValue, value: &PredicateValue) -> bool {
-        match (prop, value) {
-            (PropertyValue::Int(a), PredicateValue::Int(b)) => a > b,
-            (PropertyValue::Float(a), PredicateValue::Float(b)) => a > b,
-            _ => false,
+/// openCypher three-valued truth: `None` is null (unknown).
+type Truth = Option<bool>;
+
+/// Kleene AND: false wins, then null, then true.
+fn kleene_and(truths: impl Iterator<Item = Truth>) -> Truth {
+    let mut result = Some(true);
+    for truth in truths {
+        match truth {
+            Some(false) => return Some(false),
+            None => result = None,
+            Some(true) => {}
         }
     }
+    result
+}
 
-    fn compare_lt(&self, prop: &PropertyValue, value: &PredicateValue) -> bool {
-        match (prop, value) {
-            (PropertyValue::Int(a), PredicateValue::Int(b)) => a < b,
-            (PropertyValue::Float(a), PredicateValue::Float(b)) => a < b,
-            _ => false,
+/// Kleene OR: true wins, then null, then false.
+fn kleene_or(truths: impl Iterator<Item = Truth>) -> Truth {
+    let mut result = Some(false);
+    for truth in truths {
+        match truth {
+            Some(true) => return Some(true),
+            None => result = None,
+            Some(false) => {}
         }
     }
+    result
+}
 
-    fn compare_gte(&self, prop: &PropertyValue, value: &PredicateValue) -> bool {
-        match (prop, value) {
-            (PropertyValue::Int(a), PredicateValue::Int(b)) => a >= b,
-            (PropertyValue::Float(a), PredicateValue::Float(b)) => a >= b,
-            _ => false,
-        }
-    }
-
-    fn compare_lte(&self, prop: &PropertyValue, value: &PredicateValue) -> bool {
-        match (prop, value) {
-            (PropertyValue::Int(a), PredicateValue::Int(b)) => a <= b,
-            (PropertyValue::Float(a), PredicateValue::Float(b)) => a <= b,
-            _ => false,
-        }
+/// Order a stored value against a predicate literal for `<`, `<=`, `>`,
+/// `>=`. Integers and floats compare numerically with each other (as the
+/// multi-pattern Cypher evaluator does), strings compare lexicographically,
+/// and `false < true`.
+/// Any other pair, and NaN, is unordered, so every range comparison on it is
+/// null.
+#[allow(clippy::cast_precision_loss)] // i64 -> f64 is the openCypher numeric widening
+fn ordering(prop: &PropertyValue, value: &PredicateValue) -> Option<std::cmp::Ordering> {
+    match (prop, value) {
+        (PropertyValue::Int(a), PredicateValue::Int(b)) => Some(a.cmp(b)),
+        (PropertyValue::Float(a), PredicateValue::Float(b)) => a.partial_cmp(b),
+        (PropertyValue::Bool(a), PredicateValue::Bool(b)) => Some(a.cmp(b)),
+        (PropertyValue::Int(a), PredicateValue::Float(b)) => (*a as f64).partial_cmp(b),
+        (PropertyValue::Float(a), PredicateValue::Int(b)) => a.partial_cmp(&(*b as f64)),
+        (PropertyValue::String(a), PredicateValue::String(b)) => Some(a.as_ref().cmp(b.as_str())),
+        _ => None,
     }
 }
 

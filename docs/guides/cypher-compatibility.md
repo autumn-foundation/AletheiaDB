@@ -96,7 +96,7 @@ correctly.
 | Inline property match | `MATCH (n:Person {name:'Alice'}) RETURN n` | |
 | Multiple inline props | `MATCH (n:Person {dept:'Eng'}) RETURN n` | |
 | `WHERE` comparisons | `WHERE n.age > 30` | `= <> > >= < <=` |
-| `WHERE` boolean logic | `WHERE n.age > 30 AND n.dept = 'Sales'` | `AND` / `OR` / `NOT` |
+| `WHERE` boolean logic | `WHERE n.age > 30 AND n.dept = 'Sales'` | `AND` / `OR` / `NOT`, openCypher three-valued logic: a comparison on a missing or null property is null, so `n.k <> 1` and `NOT n.k = 1` skip a node without `k`. Single- and multi-pattern `MATCH` agree. |
 | `WHERE ... IN` | `WHERE n.dept IN ['Eng','Sales']` | list membership |
 | `STARTS WITH` / `ENDS WITH` / `CONTAINS` | `WHERE n.name STARTS WITH 'A'` | case-sensitive |
 | `IS NULL` / `IS NOT NULL` | `WHERE n.email IS NULL` | openCypher-correct for both **present** and **absent** properties: a missing property *is* null, so `n.email IS NULL` matches all rows and `IS NOT NULL` matches none (absent-property inversion fixed in #3511) |

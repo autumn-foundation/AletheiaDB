@@ -15,7 +15,8 @@
 //! # Performance
 //!
 //! - Insert: O(log N) - binary search + shift for sorted insertion
-//! - Query: O(log N + K) - binary search + scan K matching entries
+//! - Query: O(log N + M) - binary search, then scan the M entries with
+//!   `valid_from <= valid_time` (`valid_to` is unsorted, so none can be skipped)
 //! - Memory: ~64 bytes per entry
 
 use dashmap::DashMap;
@@ -187,6 +188,20 @@ impl TemporalAdjacencyIndex {
         if let Some(mut entries) = self.incoming.get_mut(&target) {
             close(&mut entries);
         }
+    }
+
+    /// Every entry, each once, as `(source, entry)` (the outgoing side).
+    pub(crate) fn entries_by_source(&self) -> Vec<(NodeId, TemporalAdjacencyEntry)> {
+        self.outgoing
+            .iter()
+            .flat_map(|item| {
+                let source = *item.key();
+                item.value()
+                    .iter()
+                    .map(move |entry| (source, *entry))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// Insert an edge into the index.
@@ -383,9 +398,8 @@ impl TemporalAdjacencyIndex {
     /// example, an edge created at t0, deleted at t1, and recreated at t2 will
     /// have multiple entries, but only one should be returned per query.
     ///
-    /// **Performance**: O(log N + K) where N = total entries, K = matching entries.
-    /// Uses binary search to find the first potentially valid entry, then scans
-    /// backward through candidates that could overlap the query time.
+    /// **Performance**: O(log N + M) where N = total entries and M = entries
+    /// with `valid_from <= valid_time`. See [`collect_valid_at`].
     ///
     /// **Future Optimization**: Consider using SmallVec or inline array for
     /// common case of <10 edges to avoid HashSet allocation overhead.
@@ -397,29 +411,7 @@ impl TemporalAdjacencyIndex {
     ) -> Vec<EdgeId> {
         self.outgoing
             .get(&node_id)
-            .map(|entries| {
-                let mut seen = std::collections::HashSet::new();
-
-                // Binary search to find first entry where valid_from <= valid_time
-                // Entries are sorted by valid_from, so we scan from this point forward
-                let start_idx = entries.partition_point(|e| e.valid_from <= valid_time);
-
-                // Scan backward from start_idx to find all entries that could be valid at valid_time
-                // An entry at index i could be valid if valid_from <= valid_time < valid_to
-                entries[..start_idx]
-                    .iter()
-                    .rev()
-                    .take_while(|e| e.valid_to > valid_time) // Stop when valid_to <= valid_time
-                    .filter(|e| e.is_valid_at(valid_time, tx_time))
-                    .filter_map(|e| {
-                        if seen.insert(e.edge_id) {
-                            Some(e.edge_id)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect()
-            })
+            .map(|entries| collect_valid_at(&entries, valid_time, tx_time, |_| true))
             .unwrap_or_default()
     }
 
@@ -428,9 +420,8 @@ impl TemporalAdjacencyIndex {
     /// Returns a deduplicated list of edges that were valid at the given time.
     /// If multiple versions of the same edge match, the edge is returned once.
     ///
-    /// **Performance**: O(log N + K) where N = total entries, K = matching entries.
-    /// Uses binary search to find the first potentially valid entry, then scans
-    /// forward only through candidates that could overlap the query time.
+    /// **Performance**: O(log N + M) where N = total entries and M = entries
+    /// with `valid_from <= valid_time`. See [`collect_valid_at`].
     pub fn get_incoming_at_time(
         &self,
         node_id: NodeId,
@@ -439,27 +430,7 @@ impl TemporalAdjacencyIndex {
     ) -> Vec<EdgeId> {
         self.incoming
             .get(&node_id)
-            .map(|entries| {
-                let mut seen = std::collections::HashSet::new();
-
-                // Binary search to find first entry where valid_from <= valid_time
-                let start_idx = entries.partition_point(|e| e.valid_from <= valid_time);
-
-                // Scan backward from start_idx to find all entries that could be valid at valid_time
-                entries[..start_idx]
-                    .iter()
-                    .rev()
-                    .take_while(|e| e.valid_to > valid_time)
-                    .filter(|e| e.is_valid_at(valid_time, tx_time))
-                    .filter_map(|e| {
-                        if seen.insert(e.edge_id) {
-                            Some(e.edge_id)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect()
-            })
+            .map(|entries| collect_valid_at(&entries, valid_time, tx_time, |_| true))
             .unwrap_or_default()
     }
 
@@ -468,9 +439,8 @@ impl TemporalAdjacencyIndex {
     /// Returns a deduplicated list of edges that were valid at the given time.
     /// If multiple versions of the same edge match, the edge is returned once.
     ///
-    /// **Performance**: O(log N + K) where N = total entries, K = matching entries.
-    /// Uses binary search to find the first potentially valid entry, then scans
-    /// forward only through candidates that could overlap the query time.
+    /// **Performance**: O(log N + M) where N = total entries and M = entries
+    /// with `valid_from <= valid_time`. See [`collect_valid_at`].
     pub fn get_outgoing_with_label_at_time(
         &self,
         node_id: NodeId,
@@ -480,29 +450,34 @@ impl TemporalAdjacencyIndex {
     ) -> Vec<EdgeId> {
         self.outgoing
             .get(&node_id)
-            .map(|entries| {
-                let mut seen = std::collections::HashSet::new();
-
-                // Binary search to find first entry where valid_from <= valid_time
-                let start_idx = entries.partition_point(|e| e.valid_from <= valid_time);
-
-                // Scan backward from start_idx to find all entries that could be valid at valid_time
-                entries[..start_idx]
-                    .iter()
-                    .rev()
-                    .take_while(|e| e.valid_to > valid_time)
-                    .filter(|e| e.label == label && e.is_valid_at(valid_time, tx_time))
-                    .filter_map(|e| {
-                        if seen.insert(e.edge_id) {
-                            Some(e.edge_id)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect()
-            })
+            .map(|entries| collect_valid_at(&entries, valid_time, tx_time, |e| e.label == label))
             .unwrap_or_default()
     }
+}
+
+/// Edge ids of the entries visible at `(valid_time, tx_time)` that pass
+/// `keep`, each edge once, latest entry first.
+///
+/// Entries are sorted by `valid_from` only, so a binary search bounds the
+/// scan from above. Their `valid_to` is not sorted: an update writes a
+/// carried-forward slice whose `valid_to` is the update time, and a
+/// retraction closes `valid_to` too. Every entry with `valid_from <=
+/// valid_time` is a candidate, so the scan must not stop at the first one
+/// that ended before `valid_time`.
+fn collect_valid_at(
+    entries: &[TemporalAdjacencyEntry],
+    valid_time: Timestamp,
+    tx_time: Timestamp,
+    keep: impl Fn(&TemporalAdjacencyEntry) -> bool,
+) -> Vec<EdgeId> {
+    let end = entries.partition_point(|e| e.valid_from <= valid_time);
+    let mut seen = std::collections::HashSet::new();
+    entries[..end]
+        .iter()
+        .rev()
+        .filter(|e| e.is_valid_at(valid_time, tx_time) && keep(e))
+        .filter_map(|e| seen.insert(e.edge_id).then_some(e.edge_id))
+        .collect()
 }
 
 #[cfg(test)]

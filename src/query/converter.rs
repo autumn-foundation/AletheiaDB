@@ -1713,12 +1713,27 @@ impl AstConverter {
             PredicateExpr::Exists(prop) => {
                 scope.scope_leaf(&prop.variable, Predicate::Exists(prop.property.clone()))
             }
-            PredicateExpr::IsNull(prop) => {
-                scope.scope_leaf(&prop.variable, Predicate::NotExists(prop.property.clone()))
-            }
-            PredicateExpr::IsNotNull(prop) => {
-                scope.scope_leaf(&prop.variable, Predicate::Exists(prop.property.clone()))
-            }
+            // A property is null when it is absent or stored as null.
+            PredicateExpr::IsNull(prop) => scope.scope_leaf(
+                &prop.variable,
+                Predicate::Or(vec![
+                    Predicate::NotExists(prop.property.clone()),
+                    Predicate::Eq {
+                        key: prop.property.clone(),
+                        value: PredicateValue::Null,
+                    },
+                ]),
+            ),
+            PredicateExpr::IsNotNull(prop) => scope.scope_leaf(
+                &prop.variable,
+                Predicate::And(vec![
+                    Predicate::Exists(prop.property.clone()),
+                    Predicate::Ne {
+                        key: prop.property.clone(),
+                        value: PredicateValue::Null,
+                    },
+                ]),
+            ),
             PredicateExpr::ProvenanceIsNull { negated, .. } => {
                 Ok(Predicate::Provenance(ProvenancePredicate::IsNull {
                     negated: *negated,

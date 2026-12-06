@@ -5,8 +5,8 @@
 //! fields (`type`/`label`/`source`/`target`/`id`) resolve structurally
 //! (shadowing user props), mirroring the SQL `edge_structural_value` semantics.
 //! Both languages route edge-variable leaves through the shared openCypher edge
-//! semantics, so SQL == AQL == Cypher: `Eq` on an absent property excludes,
-//! `Ne` on an absent property includes, and ORDER BY places nulls last for ASC /
+//! semantics, so SQL == AQL == Cypher: openCypher three-valued logic, where
+//! every comparison on an absent property is null and `NOT null` is null, and ORDER BY places nulls last for ASC /
 //! first for DESC. Unsupported forms return a structured error, never a silent
 //! 0-row / ignored clause. Edge predicates respect bi-temporal AS-OF
 //! coordinates (the edge is reconstructed at the query's coordinate).
@@ -383,32 +383,32 @@ fn parity_where_range() {
     assert_eq!(sorted(aql_names(&db, &q)), sorted(cypher_names(&db, &q)));
 }
 
-// --- absent-prop Ne INCLUDES (r.since <> 2019 keeps Erin, whose edge has no
-//     `since`), while Bob(2019... no, 2021) etc. openCypher: Ne on absent -> true.
+// --- absent-prop Ne EXCLUDES (r.since <> 2019 drops Erin, whose edge has no
+//     `since`). openCypher: Ne on absent -> null.
 
 #[test]
-fn aql_where_ne_absent_includes() {
+fn aql_where_ne_absent_excludes() {
     let (db, _) = std_graph();
     let got = aql_names(
         &db,
         &format!("{KNOWS} WHERE r.since <> 2019 RETURN b.name AS name"),
     );
-    // Carol(2019) excluded; Bob(2021), Dave(2022) differ; Erin(absent) INCLUDED.
-    assert_eq!(sorted(got), owned(&["Bob", "Dave", "Erin"]));
+    // Carol(2019) excluded; Bob(2021), Dave(2022) differ; Erin(absent) is null.
+    assert_eq!(sorted(got), owned(&["Bob", "Dave"]));
 }
 
 #[test]
-fn cypher_where_ne_absent_includes() {
+fn cypher_where_ne_absent_excludes() {
     let (db, _) = std_graph();
     let got = cypher_names(
         &db,
         &format!("{KNOWS} WHERE r.since <> 2019 RETURN b.name AS name"),
     );
-    assert_eq!(sorted(got), owned(&["Bob", "Dave", "Erin"]));
+    assert_eq!(sorted(got), owned(&["Bob", "Dave"]));
 }
 
 #[test]
-fn parity_where_ne_absent_includes() {
+fn parity_where_ne_absent_excludes() {
     let (db, _) = std_graph();
     let q = format!("{KNOWS} WHERE r.since <> 2019 RETURN b.name AS name");
     assert_eq!(sorted(aql_names(&db, &q)), sorted(cypher_names(&db, &q)));
@@ -568,7 +568,7 @@ fn parity_where_or() {
     assert_eq!(sorted(aql_names(&db, &q)), sorted(cypher_names(&db, &q)));
 }
 
-// --- NOT over an edge prop (absent -> NOT(false) = true, so Erin included) ---
+// --- NOT over an edge prop (absent -> NOT(null) = null, so Erin excluded) ---
 
 #[test]
 fn aql_where_not() {
@@ -577,7 +577,7 @@ fn aql_where_not() {
         &db,
         &format!("{KNOWS} WHERE NOT (r.since = 2021) RETURN b.name AS name"),
     );
-    assert_eq!(sorted(got), owned(&["Carol", "Dave", "Erin"]));
+    assert_eq!(sorted(got), owned(&["Carol", "Dave"]));
 }
 
 #[test]
@@ -587,7 +587,7 @@ fn cypher_where_not() {
         &db,
         &format!("{KNOWS} WHERE NOT (r.since = 2021) RETURN b.name AS name"),
     );
-    assert_eq!(sorted(got), owned(&["Carol", "Dave", "Erin"]));
+    assert_eq!(sorted(got), owned(&["Carol", "Dave"]));
 }
 
 #[test]
@@ -1687,15 +1687,15 @@ fn parity_where_in() {
 }
 
 #[test]
-fn parity_where_not_in_absent_includes() {
+fn parity_where_not_in_absent_excludes() {
     let (db, _) = std_graph();
-    // Erin's edge has no `since` -> node-semantics `IN` is definite false ->
-    // NOT includes Erin (F2). Dave (2022 not in list) also included.
+    // Erin's edge has no `since` -> `IN` is null -> NOT null is null, so Erin
+    // is excluded. Dave (2022 not in list) is included.
     assert_where_parity(
         &db,
         &format!("{KNOWS} WHERE NOT (r.since IN [2019, 2021]) RETURN b.name AS name"),
         &format!("{KNOWS} WHERE NOT (r.since IN [2019, 2021]) RETURN b.name AS name"),
-        &["Dave", "Erin"],
+        &["Dave"],
     );
 }
 
@@ -1711,15 +1711,15 @@ fn parity_where_contains() {
 }
 
 #[test]
-fn parity_where_not_contains_absent_includes() {
+fn parity_where_not_contains_absent_excludes() {
     let (db, _) = std_graph();
-    // No edge carries `nope` -> node-semantics CONTAINS is definite false ->
-    // NOT includes every KNOWS target (F2 Cypher fix; AQL already did this).
+    // No edge carries `nope` -> CONTAINS is null -> NOT null is null, so no
+    // KNOWS target matches.
     assert_where_parity(
         &db,
         &format!("{KNOWS} WHERE NOT (r.nope CONTAINS 'x') RETURN b.name AS name"),
         &format!("{KNOWS} WHERE NOT (r.nope CONTAINS 'x') RETURN b.name AS name"),
-        &["Bob", "Carol", "Dave", "Erin"],
+        &[],
     );
 }
 

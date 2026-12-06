@@ -1693,7 +1693,7 @@ mod conflict_detection_tests {
         /// Create a new write transaction using the shared infrastructure.
         fn create_tx(&self) -> WriteTransaction {
             let snapshot = TransactionSnapshot {
-                snapshot_timestamp: self.current_timestamp.load(),
+                snapshot_timestamp: self.current_timestamp.snapshot_for_read().unwrap(),
                 active_transactions: None,
             };
 
@@ -2758,7 +2758,7 @@ mod clock_skew_tests {
         }
 
         fn create_tx(&self) -> WriteTransaction {
-            let snapshot_ts = self.current_timestamp.load();
+            let snapshot_ts = self.current_timestamp.snapshot_for_read().unwrap();
             let snapshot = self.visibility_manager.capture_snapshot(snapshot_ts);
 
             WriteTransaction::new(
@@ -2777,7 +2777,7 @@ mod clock_skew_tests {
         }
 
         fn create_tx_with_shared_observation_clock(&self) -> WriteTransaction {
-            let snapshot_ts = self.current_timestamp.load();
+            let snapshot_ts = self.current_timestamp.snapshot_for_read().unwrap();
             let snapshot = self.visibility_manager.capture_snapshot(snapshot_ts);
 
             WriteTransaction::new_with_clock_observed_at(
@@ -3002,7 +3002,7 @@ mod timestamp_ordering_tests {
 
         fn create_tx(&self) -> WriteTransaction {
             let snapshot = TransactionSnapshot {
-                snapshot_timestamp: self.current_timestamp.load(),
+                snapshot_timestamp: self.current_timestamp.snapshot_for_read().unwrap(),
                 active_transactions: None,
             };
 
@@ -3213,11 +3213,12 @@ mod timestamp_ordering_tests {
     fn test_rollback_does_not_advance_current_timestamp() {
         let harness = TestHarness::new();
 
-        let ts_before = harness.current_timestamp.load();
-
-        // Build a transaction with work but drop it without committing (implicit rollback)
+        // Build a transaction with work but drop it without committing (implicit rollback).
+        // Beginning it reserves a snapshot stamp, so read the clock after that.
+        let ts_before;
         {
             let mut tx = harness.create_tx();
+            ts_before = harness.current_timestamp.load();
             tx.create_node("Test", PropertyMapBuilder::new().insert("x", 1i64).build())
                 .unwrap();
             // tx is dropped here → rollback; current_timestamp must not change
@@ -3366,7 +3367,7 @@ mod bitemporal_validation_tests {
 
         fn begin_write(&self) -> WriteTransaction {
             let tx_id = self.tx_id_gen.next();
-            let snapshot_ts = self.current_timestamp.load();
+            let snapshot_ts = self.current_timestamp.snapshot_for_read().unwrap();
             let snapshot = self.visibility_manager.capture_snapshot(snapshot_ts);
 
             WriteTransaction::new(
@@ -4530,7 +4531,7 @@ mod buffer_aware_read_tests {
 
         fn create_tx(&self) -> WriteTransaction {
             let snapshot = TransactionSnapshot {
-                snapshot_timestamp: self.current_timestamp.load(),
+                snapshot_timestamp: self.current_timestamp.snapshot_for_read().unwrap(),
                 active_transactions: None,
             };
 
@@ -5293,5 +5294,195 @@ mod commit_failure_visibility_tests {
             baseline,
             "explicit rollback must release its TxId"
         );
+    }
+}
+
+/// First-committer-wins must hold when the winner commits between the loser's
+/// pre-lock conflict check and its commit clock. Before the fix the loser
+/// passed `detect_conflicts` with no newer version visible, then applied its
+/// stale read-modify-write over the winner's commit (a lost update).
+mod first_committer_wins_race {
+    use crate::AletheiaDB;
+    use crate::api::transaction::write::commit_test_hooks;
+    use crate::api::transaction::{ReadOps, WriteOps};
+    use crate::core::error::{Error, TransactionError};
+    use crate::core::property::{PropertyMapBuilder, PropertyValue};
+    use std::cell::Cell;
+    use std::sync::Arc;
+
+    thread_local! {
+        static ARMED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn counter(db: &AletheiaDB, id: crate::core::id::NodeId) -> Option<i64> {
+        db.get_node(id)
+            .ok()
+            .and_then(|n| match n.properties.get("n") {
+                Some(PropertyValue::Int(v)) => Some(*v),
+                _ => None,
+            })
+    }
+
+    #[test]
+    fn update_committed_after_preflight_check_aborts_the_later_committer() {
+        let db = Arc::new(AletheiaDB::new().unwrap());
+        let id = db
+            .create_node(
+                "Counter",
+                PropertyMapBuilder::new().insert("n", 0i64).build(),
+            )
+            .unwrap();
+
+        // The loser reads n = 0 and stages n = 1.
+        let mut loser = db.write_transaction().unwrap();
+        let seen = match loser.get_node(id).unwrap().properties.get("n") {
+            Some(PropertyValue::Int(v)) => *v,
+            other => panic!("unexpected n: {other:?}"),
+        };
+        loser
+            .update_node(id, PropertyMapBuilder::new().insert("n", seen + 1).build())
+            .unwrap();
+
+        // After the loser's pre-lock checks, the winner commits n = 10.
+        {
+            let db_hook = Arc::clone(&db);
+            commit_test_hooks::set_pre_commit_clock_hook(Arc::new(move || {
+                if !ARMED.with(|a| a.replace(false)) {
+                    return;
+                }
+                db_hook
+                    .write(|tx| {
+                        tx.update_node(id, PropertyMapBuilder::new().insert("n", 10i64).build())
+                    })
+                    .expect("winner commits");
+            }));
+        }
+        ARMED.with(|a| a.set(true));
+        let result = loser.commit();
+        ARMED.with(|a| a.set(false));
+        commit_test_hooks::clear_pre_commit_clock_hook();
+
+        assert!(
+            matches!(
+                result,
+                Err(Error::Transaction(
+                    TransactionError::SerializationFailure { .. }
+                ))
+            ),
+            "the later committer must abort, got {result:?}"
+        );
+        assert_eq!(counter(&db, id), Some(10), "the winner's write survives");
+    }
+
+    type Slot = Arc<std::sync::Mutex<Option<crate::api::transaction::WriteTransaction>>>;
+
+    /// The seam is one process-wide slot: the tests that arm it take turns.
+    static SEAM: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Arm the pre-apply seam so that, on `owner` only, it begins a write
+    /// transaction while the winner's commit stamp is in flight. That
+    /// transaction's snapshot parks on the winner's stamp, so the winner's
+    /// version has `commit_ts == snapshot_ts`: invisible to the reader.
+    /// A commit on another thread re-arms the seam and passes through.
+    fn arm_on(
+        owner: std::thread::ThreadId,
+        db: Arc<AletheiaDB>,
+        slot: Slot,
+        stage: Arc<dyn Fn(&mut crate::api::transaction::WriteTransaction) + Send + Sync>,
+    ) {
+        crate::api::transaction::write::race_seam::arm_pre_apply_once(Box::new(move || {
+            if std::thread::current().id() != owner {
+                arm_on(owner, db, slot, stage);
+                return;
+            }
+            let mut tx = db.write_transaction().expect("begin loser");
+            stage(&mut tx);
+            *slot.lock().expect("slot") = Some(tx);
+        }));
+    }
+
+    fn take(slot: &Slot) -> crate::api::transaction::WriteTransaction {
+        slot.lock()
+            .expect("slot")
+            .take()
+            .expect("the seam fired on the winner's commit")
+    }
+
+    #[test]
+    fn update_committed_at_the_snapshot_stamp_is_a_conflict() {
+        let _seam = SEAM
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = Arc::new(AletheiaDB::new().unwrap());
+        let id = db
+            .create_node(
+                "Counter",
+                PropertyMapBuilder::new().insert("n", 0i64).build(),
+            )
+            .unwrap();
+        let slot: Slot = Arc::default();
+        arm_on(
+            std::thread::current().id(),
+            Arc::clone(&db),
+            Arc::clone(&slot),
+            Arc::new(move |tx| {
+                let seen = match tx.get_node(id).unwrap().properties.get("n") {
+                    Some(PropertyValue::Int(v)) => *v,
+                    other => panic!("unexpected n: {other:?}"),
+                };
+                assert_eq!(seen, 0, "the in-flight commit is not visible yet");
+                tx.update_node(id, PropertyMapBuilder::new().insert("n", seen + 1).build())
+                    .unwrap();
+            }),
+        );
+        db.write(|tx| tx.update_node(id, PropertyMapBuilder::new().insert("n", 10i64).build()))
+            .unwrap();
+        crate::api::transaction::write::race_seam::clear();
+
+        let loser = take(&slot);
+        let result = loser.commit();
+        assert!(
+            matches!(
+                result,
+                Err(Error::Transaction(
+                    TransactionError::SerializationFailure { .. }
+                ))
+            ),
+            "the stale read-modify-write must abort, got {result:?}"
+        );
+        assert_eq!(counter(&db, id), Some(10), "the winner's write survives");
+    }
+
+    #[test]
+    fn edge_committed_at_the_snapshot_stamp_blocks_a_plain_delete() {
+        let _seam = SEAM
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = Arc::new(AletheiaDB::new().unwrap());
+        let a = db
+            .create_node("N", PropertyMapBuilder::new().build())
+            .unwrap();
+        let b = db
+            .create_node("N", PropertyMapBuilder::new().build())
+            .unwrap();
+        let slot: Slot = Arc::default();
+        arm_on(
+            std::thread::current().id(),
+            Arc::clone(&db),
+            Arc::clone(&slot),
+            Arc::new(move |tx| tx.delete_node(b).unwrap()),
+        );
+        let edge = db
+            .create_edge(a, b, "E", PropertyMapBuilder::new().build())
+            .unwrap();
+        crate::api::transaction::write::race_seam::clear();
+
+        let result = take(&slot).commit();
+        assert!(
+            result.is_err(),
+            "deleting b would orphan the concurrently created edge"
+        );
+        assert!(db.get_node(b).is_ok(), "b survives");
+        assert!(db.get_edge(edge).is_ok());
     }
 }

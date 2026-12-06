@@ -413,3 +413,68 @@ fn test_get_outgoing_with_label() {
     assert_eq!(res2.len(), 1);
     assert_eq!(res2[0], EdgeId::new(2).unwrap());
 }
+
+/// Two edges from `source` to `target`: edge 1 open since t=10, then edge 2
+/// valid only over [12, 14). Edge 2 sorts after edge 1 by `valid_from`, but
+/// ends before t=20.
+fn index_with_closed_later_entry() -> (TemporalAdjacencyIndex, NodeId, NodeId) {
+    let index = TemporalAdjacencyIndex::new(TemporalAdjacencyConfig::default());
+    let source = NodeId::new(1).unwrap();
+    let target = NodeId::new(2).unwrap();
+    let label = InternedString::from_raw(1);
+    index
+        .insert_edge(
+            EdgeId::new(1).unwrap(),
+            source,
+            target,
+            label,
+            ts(10),
+            TIMESTAMP_MAX,
+            ts(0),
+            TIMESTAMP_MAX,
+        )
+        .unwrap();
+    index
+        .insert_edge(
+            EdgeId::new(2).unwrap(),
+            source,
+            target,
+            label,
+            ts(12),
+            ts(14),
+            ts(0),
+            TIMESTAMP_MAX,
+        )
+        .unwrap();
+    (index, source, target)
+}
+
+#[test]
+fn closed_later_entry_does_not_hide_open_earlier_entry() {
+    let (index, source, target) = index_with_closed_later_entry();
+    let one = vec![EdgeId::new(1).unwrap()];
+    assert_eq!(index.get_outgoing_at_time(source, ts(20), ts(5)), one);
+    assert_eq!(index.get_incoming_at_time(target, ts(20), ts(5)), one);
+    assert_eq!(
+        index.get_outgoing_with_label_at_time(source, InternedString::from_raw(1), ts(20), ts(5)),
+        one
+    );
+    // Inside edge 2's slice both are visible.
+    let mut both = index.get_outgoing_at_time(source, ts(13), ts(5));
+    both.sort();
+    assert_eq!(both, vec![EdgeId::new(1).unwrap(), EdgeId::new(2).unwrap()]);
+}
+
+#[test]
+fn entries_by_source_lists_each_entry_once() {
+    let (index, source, target) = index_with_closed_later_entry();
+    let mut entries = index.entries_by_source();
+    entries.sort_by_key(|(_, e)| e.edge_id);
+    assert_eq!(entries.len(), 2);
+    assert!(
+        entries
+            .iter()
+            .all(|(s, e)| *s == source && e.neighbor == target)
+    );
+    assert_eq!(entries[1].1.valid_to, ts(14));
+}

@@ -6438,17 +6438,12 @@ fn test_e2e_threshold_operator_coverage() {
 }
 
 #[test]
-fn test_convert_threshold_negative_literal_rejected() {
-    // The Cypher grammar has no unary minus, so a negative threshold literal is
-    // a parse error (not silently mis-handled). Pin this v1 limitation.
-    let err = parse_cypher(
-        "MATCH (d:Document) WHERE vector.similarity(d.embedding, [1.0, 0.0, 0.0]) > -1.0 RETURN d",
-    )
-    .unwrap_err();
-    assert!(
-        matches!(err, CypherError::ParseError { .. }),
-        "a negative threshold literal should be a parse error, got: {err:?}"
-    );
+fn test_threshold_negative_literal() {
+    // Negative number literals parse (they used to be a parse error). Cosine
+    // similarity is >= -1, so `> -1.0` keeps every row and `< -0.5` none.
+    let (db, _a, _b, _g) = vector_test_db();
+    assert_eq!(threshold_rows(&db, ">", "-1.0"), 3);
+    assert_eq!(threshold_rows(&db, "<", "-0.5"), 0);
 }
 
 #[test]

@@ -185,47 +185,7 @@ impl ReadTransaction {
     /// This is the slow path used when the current version is not visible
     /// or when the node has been deleted from current storage.
     fn get_node_from_historical(&self, id: NodeId) -> Result<Node> {
-        let historical = self.handles.historical.read();
-
-        // Find version visible at our snapshot timestamp
-        let version_id = historical.find_node_version_at_time(
-            id,
-            self.snapshot.snapshot_timestamp, // valid_time
-            self.snapshot.snapshot_timestamp, // transaction_time
-        );
-
-        match version_id {
-            Some(vid) => {
-                // Found a visible version - reconstruct it
-                let version = historical
-                    .get_node_version(vid)
-                    .ok_or(StorageError::VersionNotFound(vid))?;
-
-                // Reconstruct properties from anchor+delta
-                let properties = historical.reconstruct_node_properties(vid)?;
-
-                // Extract metadata from the temporal interval
-                // NOTE: Historical versions don't track created_by_tx, so we use TxId(0)
-                // The commit_timestamp is extracted from transaction_time.start
-                let metadata = VersionMetadata::new(
-                    super::TxId::new(0), // Historical versions don't track creating tx
-                    version.temporal.transaction_time().start(), // Extract commit timestamp
-                );
-
-                // Build Node from historical version
-                Ok(Node::with_metadata(
-                    id,
-                    version.label,
-                    properties,
-                    vid,
-                    metadata,
-                ))
-            }
-            None => {
-                // No version visible at snapshot time
-                Err(StorageError::NodeNotFound(id).into())
-            }
-        }
+        node_at_snapshot(&self.handles.historical, id, &self.snapshot)
     }
 
     /// Filter a list of edge IDs to only include those visible in our snapshot.
@@ -257,49 +217,7 @@ impl ReadTransaction {
     /// This is the slow path used when the current version is not visible
     /// or when the edge has been deleted from current storage.
     fn get_edge_from_historical(&self, id: EdgeId) -> Result<Edge> {
-        let historical = self.handles.historical.read();
-
-        // Find version visible at our snapshot timestamp
-        let version_id = historical.find_edge_version_at_time(
-            id,
-            self.snapshot.snapshot_timestamp, // valid_time
-            self.snapshot.snapshot_timestamp, // transaction_time
-        );
-
-        match version_id {
-            Some(vid) => {
-                // Found a visible version - reconstruct it
-                let version = historical
-                    .get_edge_version(vid)
-                    .ok_or(StorageError::VersionNotFound(vid))?;
-
-                // Reconstruct properties from anchor+delta
-                let properties = historical.reconstruct_edge_properties(vid)?;
-
-                // Extract metadata from the temporal interval
-                // NOTE: Historical versions don't track created_by_tx, so we use TxId(0)
-                // The commit_timestamp is extracted from transaction_time.start
-                let metadata = VersionMetadata::new(
-                    super::TxId::new(0), // Historical versions don't track creating tx
-                    version.temporal.transaction_time().start(), // Extract commit timestamp
-                );
-
-                // Build Edge from historical version
-                Ok(Edge::with_metadata(
-                    id,
-                    version.label,
-                    version.source,
-                    version.target,
-                    properties,
-                    vid,
-                    metadata,
-                ))
-            }
-            None => {
-                // No version visible at snapshot time
-                Err(StorageError::EdgeNotFound(id).into())
-            }
-        }
+        edge_at_snapshot(&self.handles.historical, id, &self.snapshot)
     }
 }
 
@@ -419,6 +337,65 @@ impl ReadOps for ReadTransaction {
 
         node_ids
     }
+}
+
+/// The version of node `id` visible at `snapshot`, reconstructed from
+/// historical storage.
+///
+/// Snapshot reads use this when current storage holds a version committed
+/// after the snapshot, or no longer holds the node. Shared by read and write
+/// transactions so both see the same snapshot.
+pub(super) fn node_at_snapshot(
+    historical: &RwLock<HistoricalStorage>,
+    id: NodeId,
+    snapshot: &TransactionSnapshot,
+) -> Result<Node> {
+    let historical = historical.read();
+    let ts = snapshot.snapshot_timestamp;
+    let Some(vid) = historical.find_node_version_at_time(id, ts, ts) else {
+        return Err(StorageError::NodeNotFound(id).into());
+    };
+    let version = historical
+        .get_node_version(vid)
+        .ok_or(StorageError::VersionNotFound(vid))?;
+    let properties = historical.reconstruct_node_properties(vid)?;
+    // Historical versions do not record the creating transaction, so TxId(0);
+    // the commit timestamp is the start of the transaction-time interval.
+    let metadata = VersionMetadata::new(TxId::new(0), version.temporal.transaction_time().start());
+    Ok(Node::with_metadata(
+        id,
+        version.label,
+        properties,
+        vid,
+        metadata,
+    ))
+}
+
+/// Edge counterpart of [`node_at_snapshot`].
+pub(super) fn edge_at_snapshot(
+    historical: &RwLock<HistoricalStorage>,
+    id: EdgeId,
+    snapshot: &TransactionSnapshot,
+) -> Result<Edge> {
+    let historical = historical.read();
+    let ts = snapshot.snapshot_timestamp;
+    let Some(vid) = historical.find_edge_version_at_time(id, ts, ts) else {
+        return Err(StorageError::EdgeNotFound(id).into());
+    };
+    let version = historical
+        .get_edge_version(vid)
+        .ok_or(StorageError::VersionNotFound(vid))?;
+    let properties = historical.reconstruct_edge_properties(vid)?;
+    let metadata = VersionMetadata::new(TxId::new(0), version.temporal.transaction_time().start());
+    Ok(Edge::with_metadata(
+        id,
+        version.label,
+        version.source,
+        version.target,
+        properties,
+        vid,
+        metadata,
+    ))
 }
 
 // No `Drop` impl on purpose.

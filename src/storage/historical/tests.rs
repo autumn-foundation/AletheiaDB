@@ -6562,3 +6562,102 @@ fn test_snapshot_policy_observer_mixed_sequence_completes() {
     let expected: Vec<u64> = (1..=20u64).filter(|id| id % 2 == 1).collect();
     assert_eq!(*observer.node_anchors.lock().unwrap(), expected);
 }
+
+/// Startup rebuild of the temporal adjacency index: hot versions are
+/// re-indexed with their current intervals, an entry for a version that is
+/// only in the cold tier is carried over from the loaded index, and a stale
+/// loaded entry for a hot version is replaced rather than duplicated.
+#[test]
+fn rebuild_temporal_adjacency_keeps_cold_entries_and_replaces_hot_ones() {
+    use crate::index::temporal_adjacency::{TemporalAdjacencyConfig, TemporalAdjacencyIndex};
+
+    let mut storage = HistoricalStorage::new();
+    let source = NodeId::new(1).unwrap();
+    let target = NodeId::new(2).unwrap();
+    let hot_edge = EdgeId::new(10).unwrap();
+    let cold_edge = EdgeId::new(11).unwrap();
+    let label = GLOBAL_INTERNER.intern("REL").unwrap();
+    storage
+        .add_edge_version(
+            hot_edge,
+            VersionId::new(1).unwrap(),
+            Timestamp::from(100),
+            Timestamp::from(100),
+            label,
+            source,
+            target,
+            PropertyMapBuilder::new().build(),
+            false,
+        )
+        .unwrap();
+
+    // The loaded index: a stale copy of the hot version (closed at 150) and
+    // an entry for a version that now lives only in the cold tier.
+    let loaded = TemporalAdjacencyIndex::new(TemporalAdjacencyConfig::default());
+    loaded
+        .insert_edge(
+            hot_edge,
+            source,
+            target,
+            label,
+            Timestamp::from(100),
+            TIMESTAMP_MAX,
+            Timestamp::from(100),
+            Timestamp::from(150),
+        )
+        .unwrap();
+    loaded
+        .insert_edge(
+            cold_edge,
+            source,
+            target,
+            label,
+            Timestamp::from(50),
+            TIMESTAMP_MAX,
+            Timestamp::from(50),
+            Timestamp::from(80),
+        )
+        .unwrap();
+    storage.set_temporal_adjacency_index(Arc::new(loaded));
+
+    storage.rebuild_temporal_adjacency_from_versions();
+
+    let index = storage.get_temporal_adjacency_index().unwrap();
+    assert_eq!(index.entries_by_source().len(), 2, "no duplicate hot entry");
+    let far = Timestamp::from(1_000_000);
+    assert_eq!(
+        storage.get_outgoing_edges_at_time(source, far, Timestamp::from(200)),
+        vec![hot_edge],
+        "hot version is open per the version chain, not the stale file"
+    );
+    assert_eq!(
+        storage.get_incoming_edges_at_time(target, far, Timestamp::from(60)),
+        vec![cold_edge],
+        "cold-only entry carried over"
+    );
+}
+
+#[test]
+fn rebuild_temporal_adjacency_skips_never_visible_versions() {
+    let mut storage = HistoricalStorage::new();
+    let node = NodeId::new(1).unwrap();
+    let edge = EdgeId::new(10).unwrap();
+    let label = GLOBAL_INTERNER.intern("REL").unwrap();
+    // A tombstone: empty valid interval.
+    storage
+        .add_edge_version(
+            edge,
+            VersionId::new(1).unwrap(),
+            Timestamp::from(100),
+            Timestamp::from(100),
+            label,
+            node,
+            node,
+            PropertyMapBuilder::new().build(),
+            true,
+        )
+        .unwrap();
+    storage.rebuild_temporal_adjacency_from_versions();
+    let index = storage.get_temporal_adjacency_index().unwrap();
+    assert!(index.entries_by_source().is_empty());
+}

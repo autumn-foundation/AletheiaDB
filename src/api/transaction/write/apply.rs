@@ -942,12 +942,13 @@ pub(super) fn detect_delete_orphan_write_skew(tx: &WriteTransaction) -> Result<(
             if closed_edges.contains(&edge_id) {
                 continue; // this tx closes the edge too -- no orphan
             }
-            // Only a concurrently-committed edge (commit_ts > our snapshot) is a
+            // Only a concurrently-committed edge (commit_ts >= our snapshot, i.e. not
+            // visible to it) is a
             // write-skew; a pre-snapshot edge is the documented orphan-preserving
             // low-level delete and is left untouched.
             if let Ok(edge) = tx.current.get_edge(edge_id)
                 && let Some(commit_ts) = edge.metadata.commit_timestamp
-                && commit_ts > snapshot_ts
+                && commit_ts >= snapshot_ts
             {
                 return Err(crate::core::error::TransactionError::ValidationFailed {
                     reason: format!(

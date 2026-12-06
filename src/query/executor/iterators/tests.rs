@@ -967,20 +967,24 @@ fn edge_mode_filter_exists() {
 }
 
 #[test]
-fn edge_mode_filter_ne_on_missing_property_returns_row() {
-    // openCypher three-valued asymmetry: `Ne` on an ABSENT edge property
-    // returns the row (unlike `Eq`, which excludes it). Edge WHERE follows
-    // openCypher/node semantics here, NOT SQL three-valued UNKNOWN.
+fn edge_mode_filter_ne_on_missing_property_excludes_row() {
+    // openCypher three-valued logic: `Ne` on an ABSENT edge property is null,
+    // so the row is dropped, and `NOT` of that null is still null.
     let edges = vec![edge_with_since(1, 2020), edge_with_no_props(2)];
-    let predicate = Predicate::Ne {
-        key: "missing".to_string(),
-        value: PredicateValue::Int(1),
+    let ne = Predicate::Ne {
+        key: "since".to_string(),
+        value: PredicateValue::Int(1999),
     };
     assert_eq!(
-        filter_edge_ids_edge_mode(edges, predicate),
-        vec![1, 2],
-        "Ne on a property no edge carries returns every edge (present != absent)"
+        filter_edge_ids_edge_mode(edges.clone(), ne),
+        vec![1],
+        "Ne on an absent property is null"
     );
+    let not_eq = Predicate::Not(Box::new(Predicate::Eq {
+        key: "since".to_string(),
+        value: PredicateValue::Int(1999),
+    }));
+    assert_eq!(filter_edge_ids_edge_mode(edges, not_eq), vec![1]);
 }
 
 // ---- Empty edge stream through edge_mode Filter and Sort ----------------
@@ -1070,11 +1074,50 @@ fn test_filter_predicate_ne_same_value() {
 #[test]
 fn test_filter_predicate_ne_missing_property() {
     let node = test_node(1, "Alice");
-    // Missing property != anything is true
-    let predicate = Predicate::ne("missing", "value");
+    // A missing property is null: `<>` and `NOT =` on it are null, not true.
+    let ne = FilterIterator::new(Box::new(EmptyIterator), Predicate::ne("missing", "value"));
+    assert!(!ne.evaluate(&node, None));
+    let not_eq = FilterIterator::new(
+        Box::new(EmptyIterator),
+        Predicate::Not(Box::new(Predicate::eq("missing", "value"))),
+    );
+    assert!(!not_eq.evaluate(&node, None));
+}
 
-    let filter = FilterIterator::new(Box::new(EmptyIterator), predicate);
-    assert!(filter.evaluate(&node, None));
+#[test]
+fn test_filter_kleene_connectives() {
+    let node = test_node(1, "Alice");
+    let unknown = || Predicate::eq("missing", "value");
+    let eval = |p: Predicate| FilterIterator::new(Box::new(EmptyIterator), p).evaluate(&node, None);
+    // true OR null = true; false AND null = false, so NOT of it is true.
+    assert!(eval(Predicate::Or(vec![unknown(), Predicate::True])));
+    assert!(eval(Predicate::Not(Box::new(Predicate::And(vec![
+        unknown(),
+        Predicate::False
+    ])))));
+    // true AND null = null; NOT null = null.
+    assert!(!eval(Predicate::Not(Box::new(Predicate::And(vec![
+        unknown(),
+        Predicate::True
+    ])))));
+    // Range and string ops on incomparable values are null.
+    assert!(!eval(Predicate::Not(Box::new(Predicate::gt("name", 1i64)))));
+    assert!(!eval(Predicate::Not(Box::new(Predicate::Contains {
+        key: "missing".to_string(),
+        substring: "x".to_string(),
+    }))));
+    // IN with a null element: no match gives null, a match gives true.
+    let in_with_null = |v: &str| Predicate::In {
+        key: "name".to_string(),
+        values: vec![PredicateValue::String(v.to_string()), PredicateValue::Null],
+    };
+    assert!(eval(in_with_null("Alice")));
+    assert!(!eval(Predicate::Not(Box::new(in_with_null("Bob")))));
+    // IS NULL / IS NOT NULL markers on a stored null stay two-valued.
+    assert!(eval(Predicate::Ne {
+        key: "missing".to_string(),
+        value: PredicateValue::Null,
+    }));
 }
 
 #[test]

@@ -32,7 +32,10 @@ use std::collections::HashSet;
 /// For each operation in the write buffer:
 /// 1.  Look up the entity in `CurrentStorage`.
 /// 2.  If the entity exists, check its `commit_timestamp`.
-/// 3.  If `commit_timestamp > snapshot_timestamp`, conflict!
+/// 3.  If `commit_timestamp >= snapshot_timestamp`, conflict! Visibility is
+///     strict (`commit_ts < snapshot_ts`), and a snapshot taken while a commit
+///     is in flight parks on that commit's stamp, so a version committed AT the
+///     snapshot stamp is one this transaction did not see.
 /// 4.  If the entity doesn't exist but we are updating it, it implies deletion by another transaction. Conflict!
 ///
 /// # Errors
@@ -150,7 +153,7 @@ pub(crate) fn detect_conflicts(tx: &WriteTransaction) -> Result<()> {
                     Ok(current_node) => {
                         // Node exists - check if it was modified after our snapshot
                         if let Some(commit_ts) = current_node.metadata.commit_timestamp
-                            && commit_ts > tx.snapshot.snapshot_timestamp
+                            && commit_ts >= tx.snapshot.snapshot_timestamp
                         {
                             return Err(TransactionError::SerializationFailure {
                                 entity: format!("{:?}", node_id),
@@ -184,7 +187,7 @@ pub(crate) fn detect_conflicts(tx: &WriteTransaction) -> Result<()> {
                     Ok(current_edge) => {
                         // Edge exists - check if it was modified after our snapshot
                         if let Some(commit_ts) = current_edge.metadata.commit_timestamp
-                            && commit_ts > tx.snapshot.snapshot_timestamp
+                            && commit_ts >= tx.snapshot.snapshot_timestamp
                         {
                             return Err(TransactionError::SerializationFailure {
                                 entity: format!("{:?}", edge_id),
@@ -215,7 +218,7 @@ pub(crate) fn detect_conflicts(tx: &WriteTransaction) -> Result<()> {
                 // Get current version from storage
                 if let Ok(current_node) = tx.current.get_node(*node_id)
                     && let Some(commit_ts) = current_node.metadata.commit_timestamp
-                    && commit_ts > tx.snapshot.snapshot_timestamp
+                    && commit_ts >= tx.snapshot.snapshot_timestamp
                 {
                     return Err(TransactionError::SerializationFailure {
                         entity: format!("{:?}", node_id),
@@ -236,7 +239,7 @@ pub(crate) fn detect_conflicts(tx: &WriteTransaction) -> Result<()> {
                 // Get current version from storage
                 if let Ok(current_edge) = tx.current.get_edge(*edge_id)
                     && let Some(commit_ts) = current_edge.metadata.commit_timestamp
-                    && commit_ts > tx.snapshot.snapshot_timestamp
+                    && commit_ts >= tx.snapshot.snapshot_timestamp
                 {
                     return Err(TransactionError::SerializationFailure {
                         entity: format!("{:?}", edge_id),
@@ -260,7 +263,7 @@ pub(crate) fn detect_conflicts(tx: &WriteTransaction) -> Result<()> {
                 match tx.current.get_node(*node_id) {
                     Ok(current_node) => {
                         if let Some(commit_ts) = current_node.metadata.commit_timestamp
-                            && commit_ts > tx.snapshot.snapshot_timestamp
+                            && commit_ts >= tx.snapshot.snapshot_timestamp
                         {
                             return Err(TransactionError::SerializationFailure {
                                 entity: format!("{:?}", node_id),
@@ -290,7 +293,7 @@ pub(crate) fn detect_conflicts(tx: &WriteTransaction) -> Result<()> {
                 match tx.current.get_edge(*edge_id) {
                     Ok(current_edge) => {
                         if let Some(commit_ts) = current_edge.metadata.commit_timestamp
-                            && commit_ts > tx.snapshot.snapshot_timestamp
+                            && commit_ts >= tx.snapshot.snapshot_timestamp
                         {
                             return Err(TransactionError::SerializationFailure {
                                 entity: format!("{:?}", edge_id),
