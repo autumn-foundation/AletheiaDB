@@ -339,6 +339,65 @@ impl ReadOps for ReadTransaction {
     }
 }
 
+/// The version of node `id` visible at `snapshot`, reconstructed from
+/// historical storage.
+///
+/// Snapshot reads use this when current storage holds a version committed
+/// after the snapshot, or no longer holds the node. Shared by read and write
+/// transactions so both see the same snapshot.
+pub(super) fn node_at_snapshot(
+    historical: &RwLock<HistoricalStorage>,
+    id: NodeId,
+    snapshot: &TransactionSnapshot,
+) -> Result<Node> {
+    let historical = historical.read();
+    let ts = snapshot.snapshot_timestamp;
+    let Some(vid) = historical.find_node_version_at_time(id, ts, ts) else {
+        return Err(StorageError::NodeNotFound(id).into());
+    };
+    let version = historical
+        .get_node_version(vid)
+        .ok_or(StorageError::VersionNotFound(vid))?;
+    let properties = historical.reconstruct_node_properties(vid)?;
+    // Historical versions do not record the creating transaction, so TxId(0);
+    // the commit timestamp is the start of the transaction-time interval.
+    let metadata = VersionMetadata::new(TxId::new(0), version.temporal.transaction_time().start());
+    Ok(Node::with_metadata(
+        id,
+        version.label,
+        properties,
+        vid,
+        metadata,
+    ))
+}
+
+/// Edge counterpart of [`node_at_snapshot`].
+pub(super) fn edge_at_snapshot(
+    historical: &RwLock<HistoricalStorage>,
+    id: EdgeId,
+    snapshot: &TransactionSnapshot,
+) -> Result<Edge> {
+    let historical = historical.read();
+    let ts = snapshot.snapshot_timestamp;
+    let Some(vid) = historical.find_edge_version_at_time(id, ts, ts) else {
+        return Err(StorageError::EdgeNotFound(id).into());
+    };
+    let version = historical
+        .get_edge_version(vid)
+        .ok_or(StorageError::VersionNotFound(vid))?;
+    let properties = historical.reconstruct_edge_properties(vid)?;
+    let metadata = VersionMetadata::new(TxId::new(0), version.temporal.transaction_time().start());
+    Ok(Edge::with_metadata(
+        id,
+        version.label,
+        version.source,
+        version.target,
+        properties,
+        vid,
+        metadata,
+    ))
+}
+
 // No `Drop` impl on purpose.
 //
 // This used to call `register_abort` to take the transaction back out of the
@@ -694,63 +753,4 @@ mod tests {
         );
         assert!(results.is_empty());
     }
-}
-
-/// The version of node `id` visible at `snapshot`, reconstructed from
-/// historical storage.
-///
-/// Snapshot reads use this when current storage holds a version committed
-/// after the snapshot, or no longer holds the node. Shared by read and write
-/// transactions so both see the same snapshot.
-pub(super) fn node_at_snapshot(
-    historical: &RwLock<HistoricalStorage>,
-    id: NodeId,
-    snapshot: &TransactionSnapshot,
-) -> Result<Node> {
-    let historical = historical.read();
-    let ts = snapshot.snapshot_timestamp;
-    let Some(vid) = historical.find_node_version_at_time(id, ts, ts) else {
-        return Err(StorageError::NodeNotFound(id).into());
-    };
-    let version = historical
-        .get_node_version(vid)
-        .ok_or(StorageError::VersionNotFound(vid))?;
-    let properties = historical.reconstruct_node_properties(vid)?;
-    // Historical versions do not record the creating transaction, so TxId(0);
-    // the commit timestamp is the start of the transaction-time interval.
-    let metadata = VersionMetadata::new(TxId::new(0), version.temporal.transaction_time().start());
-    Ok(Node::with_metadata(
-        id,
-        version.label,
-        properties,
-        vid,
-        metadata,
-    ))
-}
-
-/// Edge counterpart of [`node_at_snapshot`].
-pub(super) fn edge_at_snapshot(
-    historical: &RwLock<HistoricalStorage>,
-    id: EdgeId,
-    snapshot: &TransactionSnapshot,
-) -> Result<Edge> {
-    let historical = historical.read();
-    let ts = snapshot.snapshot_timestamp;
-    let Some(vid) = historical.find_edge_version_at_time(id, ts, ts) else {
-        return Err(StorageError::EdgeNotFound(id).into());
-    };
-    let version = historical
-        .get_edge_version(vid)
-        .ok_or(StorageError::VersionNotFound(vid))?;
-    let properties = historical.reconstruct_edge_properties(vid)?;
-    let metadata = VersionMetadata::new(TxId::new(0), version.temporal.transaction_time().start());
-    Ok(Edge::with_metadata(
-        id,
-        version.label,
-        version.source,
-        version.target,
-        properties,
-        vid,
-        metadata,
-    ))
 }
