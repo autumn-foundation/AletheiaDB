@@ -823,6 +823,12 @@ impl WriteTransaction {
         // previously-post-WAL rejection paths: the #3416 delete-orphan /
         // dangling-endpoint write-skew re-checks and the #3577/#3755
         // CAS/lease/fence precondition re-check.
+        //
+        // The snapshot-isolation check runs again here. The pre-lock pass only
+        // fails early: a transaction that commits between that pass and this
+        // lock is invisible to it, and without this re-check the later
+        // committer would overwrite it (a lost update).
+        self.detect_conflicts()?;
         apply::detect_delete_orphan_write_skew(self)?;
         apply::detect_create_edge_dangling_endpoint(self)?;
         cas::detect_cas_precondition_violations(self, commit_timestamp)?;
@@ -1645,21 +1651,23 @@ impl ReadOps for WriteTransaction {
         let result = if let Some(result) = buffered_result {
             result
         } else {
-            // Fall back to snapshot-isolated read from storage
+            // Fall back to a snapshot-isolated read from storage. When the
+            // current version was committed after our snapshot, or the node
+            // was deleted since, read the version our snapshot sees from
+            // historical storage, as a read transaction does. Returning
+            // NodeNotFound there made a read-modify-write fail with a
+            // non-retriable error whenever another writer committed first.
             match self.current.get_node(id) {
-                Ok(node) => {
-                    // Use embedded commit_timestamp for visibility check (Issue #238).
-                    if !self.visibility_manager.is_visible_with_embedded_ts(
+                Ok(node)
+                    if self.visibility_manager.is_visible_with_embedded_ts(
                         &self.snapshot,
                         node.metadata.created_by_tx,
                         node.metadata.commit_timestamp,
-                    ) {
-                        Err(StorageError::NodeNotFound(id).into())
-                    } else {
-                        Ok(node)
-                    }
+                    ) =>
+                {
+                    Ok(node)
                 }
-                Err(err) => Err(err),
+                _ => super::read_tx::node_at_snapshot(&self.historical, id, &self.snapshot),
             }
         };
 
@@ -1672,21 +1680,18 @@ impl ReadOps for WriteTransaction {
         let result = if let Some(result) = buffered_result {
             result
         } else {
-            // Fall back to snapshot-isolated read from storage
+            // Snapshot read; see `get_node`.
             match self.current.get_edge(id) {
-                Ok(edge) => {
-                    // Use embedded commit_timestamp for visibility check (Issue #238).
-                    if !self.visibility_manager.is_visible_with_embedded_ts(
+                Ok(edge)
+                    if self.visibility_manager.is_visible_with_embedded_ts(
                         &self.snapshot,
                         edge.metadata.created_by_tx,
                         edge.metadata.commit_timestamp,
-                    ) {
-                        Err(StorageError::EdgeNotFound(id).into())
-                    } else {
-                        Ok(edge)
-                    }
+                    ) =>
+                {
+                    Ok(edge)
                 }
-                Err(err) => Err(err),
+                _ => super::read_tx::edge_at_snapshot(&self.historical, id, &self.snapshot),
             }
         };
 
