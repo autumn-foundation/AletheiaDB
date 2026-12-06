@@ -68,7 +68,8 @@ The workspace is being reorganized in phases
 
 - A new module with children is `foo.rs` + `foo/`, not `foo/mod.rs`.
 - Unit tests go in `foo/tests.rs` (`#[cfg(test)] mod tests;`), not inline and
-  not through `#[path]`.
+  not through `#[path]`. `tests/module_layout.rs` fails on an inline test
+  module; `scripts/move_inline_tests.py <file>` moves it.
 - Moves land as a move-only commit (`git mv`) before any edit commit. A moved
   public item keeps its old path through `pub use`.
 - Docs that describe current code must name `src/` files that exist
