@@ -353,9 +353,11 @@ by area.
 
 ### Phase 3 — Tests out of production files (about 20 PRs, one per top-level module)
 
-- [ ] For each file with an inline `#[cfg(test)] mod tests { … }`, move the
+- [x] For each file with an inline `#[cfg(test)] mod tests { … }`, move the
       block to `foo/tests.rs` and leave `#[cfg(test)] mod tests;`. This
-      removes about 108,000 lines from production files.
+      removes about 108,000 lines from production files. (Done: 348 modules
+      in `src/` and `crates/*/src`, about 121,000 lines.
+      `tests/module_layout.rs` keeps new ones out.)
 - [ ] Split the large test files by subject: `mcp/tests.rs` (20,935) by tool
       category, `cypher/tests.rs` (10,080) by clause,
       `storage/historical/tests.rs` (6,564), `api/transaction/write/tests.rs`
@@ -368,7 +370,9 @@ by area.
       `src/` finds 337 inline test modules (about 120,000 lines). A trial run
       over all of `src/` kept the lib test list identical; one test that scans
       its own module's source (`flush_coordinator`) needs its boundary moved.
-- Progress: `observability`, `audit`, `provenance_chain`, `encryption` (PR 1).
+- Progress: `observability`, `audit`, `provenance_chain`, `encryption`
+  (#3944); `core`, `index`, `query`, `cypher` (#3945); `storage`, `db`
+  (#3946); the rest of `src/` and the member crates.
 
 ### Phase 4 — One integration binary (about 6 PRs)
 
