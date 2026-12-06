@@ -641,7 +641,7 @@ impl AletheiaDB {
 
     /// Replays `entries` into storage, rebuilds the unique-constraint
     /// reservations, and moves the id generators past the replayed ids.
-    fn replay_startup_entries(&self, entries: Vec<WalEntry>) -> Result<()> {
+    pub(super) fn replay_startup_entries(&self, entries: Vec<WalEntry>) -> Result<()> {
         // Issue #3746: refuse a pre-v13 (0.1.x) tail before it can corrupt
         // interned labels.
         refuse_pre_v13_wal_tail(&entries)?;

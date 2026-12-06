@@ -584,14 +584,29 @@ impl AletheiaDB {
         )))
     }
 
-    /// Create a new database with custom anchor configuration.
+    /// Create a new ephemeral database with custom anchor configuration.
+    ///
+    /// Like [`Self::new`], the WAL lives in a temporary directory that is
+    /// removed when the database is dropped. (It used to be the relative
+    /// `aletheiadb/wal` of [`WalConfig::default`](crate::config::WalConfig),
+    /// shared by every caller in the same working directory.)
     ///
     /// # Errors
     ///
-    /// Returns an error if WAL initialization fails (e.g., cannot create WAL directory).
+    /// Returns an error if the temporary directory cannot be created or WAL
+    /// initialization fails inside it.
     #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
     pub fn with_config(config: AnchorConfig) -> Result<Self> {
-        Self::with_full_config(config, crate::config::WalConfig::default())
+        let tempdir = tempfile::Builder::new()
+            .prefix("aletheiadb-")
+            .tempdir()
+            .map_err(crate::core::error::Error::Io)?;
+        let wal_config = crate::config::WalConfigBuilder::new()
+            .wal_dir(tempdir.path().join("wal"))
+            .build();
+        let mut db = Self::with_full_config(config, wal_config)?;
+        db._tempdir = Some(tempdir);
+        Ok(db)
     }
 
     /// Create a new database with custom WAL configuration.
@@ -724,6 +739,10 @@ impl AletheiaDB {
     /// This maintains backward compatibility with the old API.
     /// For new code, prefer using [`with_unified_config`](Self::with_unified_config).
     ///
+    /// Entries already in the WAL directory are replayed, so reopening the
+    /// same directory recovers its state. Index persistence is off on this
+    /// path, so recovery always replays the whole WAL.
+    ///
     /// Background adjacency maintenance (Issue #3810) uses the default policy
     /// here, since this signature carries no place to configure it; use
     /// [`with_unified_config`](Self::with_unified_config) with
@@ -829,6 +848,20 @@ impl AletheiaDB {
                 replication_server: None,
                 _tempdir: None,
             };
+            // Recover what the WAL directory already holds, as the unified
+            // open does for a WAL-only config. Without this, reopening a
+            // directory through this constructor started empty, handed out
+            // ids the WAL had already used, and the next recovering open
+            // dropped the acknowledged writes that reused them.
+            let entries = db.wal.read_from(crate::storage::wal::LSN::initial())?;
+            if !entries.is_empty() {
+                let recovery_hold = db.current.hold_adjacency_maintenance();
+                db.replay_startup_entries(entries)?;
+                db.current.settle_adjacency(
+                    &crate::index::adjacency_maintenance::AdjacencyMaintenanceConfig::default(),
+                );
+                drop(recovery_hold);
+            }
             seed_startup_current_timestamp(&db)?;
             wire_temporal_indexes(&db);
             reconcile_namespace_registry(&db);
