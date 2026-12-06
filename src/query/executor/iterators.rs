@@ -2637,35 +2637,41 @@ impl FilterIterator {
     }
 
     fn compare_gt(&self, prop: &PropertyValue, value: &PredicateValue) -> bool {
-        match (prop, value) {
-            (PropertyValue::Int(a), PredicateValue::Int(b)) => a > b,
-            (PropertyValue::Float(a), PredicateValue::Float(b)) => a > b,
-            _ => false,
-        }
+        ordering(prop, value) == Some(std::cmp::Ordering::Greater)
     }
 
     fn compare_lt(&self, prop: &PropertyValue, value: &PredicateValue) -> bool {
-        match (prop, value) {
-            (PropertyValue::Int(a), PredicateValue::Int(b)) => a < b,
-            (PropertyValue::Float(a), PredicateValue::Float(b)) => a < b,
-            _ => false,
-        }
+        ordering(prop, value) == Some(std::cmp::Ordering::Less)
     }
 
     fn compare_gte(&self, prop: &PropertyValue, value: &PredicateValue) -> bool {
-        match (prop, value) {
-            (PropertyValue::Int(a), PredicateValue::Int(b)) => a >= b,
-            (PropertyValue::Float(a), PredicateValue::Float(b)) => a >= b,
-            _ => false,
-        }
+        matches!(
+            ordering(prop, value),
+            Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+        )
     }
 
     fn compare_lte(&self, prop: &PropertyValue, value: &PredicateValue) -> bool {
-        match (prop, value) {
-            (PropertyValue::Int(a), PredicateValue::Int(b)) => a <= b,
-            (PropertyValue::Float(a), PredicateValue::Float(b)) => a <= b,
-            _ => false,
-        }
+        matches!(
+            ordering(prop, value),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        )
+    }
+}
+/// Order a stored value against a predicate literal for `<`, `<=`, `>`,
+/// `>=`. Integers and floats compare numerically with each other (as the
+/// multi-pattern Cypher evaluator does), strings compare lexicographically.
+/// Any other pair, and NaN, is unordered, so every range comparison on it is
+/// false.
+#[allow(clippy::cast_precision_loss)] // i64 -> f64 is the openCypher numeric widening
+fn ordering(prop: &PropertyValue, value: &PredicateValue) -> Option<std::cmp::Ordering> {
+    match (prop, value) {
+        (PropertyValue::Int(a), PredicateValue::Int(b)) => Some(a.cmp(b)),
+        (PropertyValue::Float(a), PredicateValue::Float(b)) => a.partial_cmp(b),
+        (PropertyValue::Int(a), PredicateValue::Float(b)) => (*a as f64).partial_cmp(b),
+        (PropertyValue::Float(a), PredicateValue::Int(b)) => a.partial_cmp(&(*b as f64)),
+        (PropertyValue::String(a), PredicateValue::String(b)) => Some(a.as_ref().cmp(b.as_str())),
+        _ => None,
     }
 }
 
