@@ -185,3 +185,46 @@ fn write_transaction_reads_its_snapshot_after_a_concurrent_update() {
     assert!(err.is_retriable(), "conflict is retriable: {err}");
     assert_eq!(read_n(&db.get_node(a).expect("node")), 5);
 }
+
+/// Regression: a cascade whose snapshot precedes a concurrently committed
+/// edge onto the node used to read that edge from the latest adjacency and
+/// fail with `ValidTimeBeforeEntityCreation` (its tombstone would predate the
+/// edge). It is the Issue #3416 write-skew and must report as one, so the
+/// caller can retry from a fresh snapshot.
+#[test]
+fn cascade_over_edge_committed_after_snapshot_is_write_skew() {
+    use aletheiadb::core::error::{Error, TransactionError};
+
+    let db = AletheiaDB::new().expect("db");
+    let a = db
+        .create_node("H", PropertyMapBuilder::new().build())
+        .expect("a");
+    let b = db
+        .create_node("H", PropertyMapBuilder::new().build())
+        .expect("b");
+
+    // Open the cascade first so its snapshot precedes the edge.
+    let mut cascade = db.write_transaction().expect("cascade tx");
+    // Let the wall clock move so the edge's creation time is strictly later
+    // than the cascade's start (the case CI hit on macOS).
+    thread::sleep(std::time::Duration::from_millis(2));
+    db.write(|tx| tx.create_edge(a, b, "E", PropertyMapBuilder::new().build()))
+        .expect("concurrent edge");
+
+    let err = cascade
+        .delete_node_cascade(b)
+        .expect_err("the cascade's snapshot does not include the edge");
+    assert!(
+        matches!(
+            err,
+            Error::Transaction(TransactionError::ValidationFailed { ref reason })
+                if reason.contains("Write-skew")
+        ),
+        "expected a write-skew ValidationFailed, got {err:?}"
+    );
+    drop(cascade);
+
+    // A fresh cascade sees the edge and removes both.
+    db.write(|tx| tx.delete_node_cascade(b)).expect("retry");
+    assert!(db.get_outgoing_edges(a).is_empty());
+}

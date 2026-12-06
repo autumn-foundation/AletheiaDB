@@ -2501,6 +2501,37 @@ impl WriteOps for WriteTransaction {
         // transaction can no longer read.
         edge_ids.retain(|edge_id| self.read_own_edge(*edge_id).is_ok());
 
+        // The committed adjacency is the latest state, not this transaction's
+        // snapshot, so it can list an edge a concurrent transaction committed
+        // after the snapshot. Deleting that edge would stamp a tombstone
+        // earlier than its creation (ValidTimeBeforeEntityCreation). It is
+        // the same write-skew the commit-time check reports (Issue #3416), so
+        // report it here, and the caller retries from a fresh snapshot.
+        let snapshot_ts = self.snapshot.snapshot_timestamp;
+        for &edge_id in &edge_ids {
+            if self.buffered_edge(edge_id).is_some() {
+                continue;
+            }
+            if let Ok(edge) = self.current.get_edge(edge_id)
+                && let Some(commit_ts) = edge.metadata.commit_timestamp
+                && commit_ts >= snapshot_ts
+            {
+                return Err(TransactionError::ValidationFailed {
+                    reason: format!(
+                        "Write-skew detected: cascade delete of node {} found edge {}, \
+                         created by a concurrent transaction (committed at {} after this \
+                         transaction's snapshot at {}). Retry the cascade from a fresh \
+                         snapshot.",
+                        node_id.as_u64(),
+                        edge_id.as_u64(),
+                        commit_ts,
+                        snapshot_ts
+                    ),
+                }
+                .into());
+            }
+        }
+
         // Delete all connected edges first to maintain referential integrity.
         // This prevents orphaned edges that reference a deleted node.
         // Performance: O(degree) where degree is the number of connected edges.
