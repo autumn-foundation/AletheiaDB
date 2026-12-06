@@ -318,6 +318,31 @@ fn report_shutdown_persist(result: crate::core::error::Result<()>) -> Option<Str
 /// - The database continues running but future persistence attempts will fail with warnings
 ///
 /// This prevents data corruption while alerting users to the failure.
+/// Wait up to `interval`, returning early once `tracker` is shut down.
+///
+/// [`stop_background_persistence_thread`] unparks the worker after it
+/// signals shutdown, so closing a database does not wait out the rest of a
+/// one-second sleep. Spurious wakeups just park again until the deadline.
+fn park_until_shutdown_or(tracker: &PersistenceTracker, interval: std::time::Duration) {
+    let deadline = std::time::Instant::now() + interval;
+    while !tracker.is_shutdown() {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return;
+        }
+        std::thread::park_timeout(deadline - now);
+    }
+}
+
+/// Wake a background persistence worker whose tracker has been told to shut
+/// down, and wait for it to exit.
+pub(crate) fn stop_background_persistence_thread(handle: std::thread::JoinHandle<()>) {
+    handle.thread().unpark();
+    // The worker catches its own panics and reports them; a join error
+    // carries nothing more to act on here.
+    let _ = handle.join();
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_background_persistence_thread(
     current: Arc<CurrentStorage>,
@@ -346,7 +371,7 @@ pub(crate) fn spawn_background_persistence_thread(
             let string_suspension = PersistSuspension::default();
 
             while !tracker.is_shutdown() {
-                std::thread::sleep(check_interval);
+                park_until_shutdown_or(&tracker, check_interval);
 
                 // Skip if shutdown signaled
                 if tracker.is_shutdown() {

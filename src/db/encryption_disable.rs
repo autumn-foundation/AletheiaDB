@@ -234,7 +234,7 @@ impl AletheiaDB {
             tracker.signal_shutdown();
         }
         if let Some(handle) = self.persistence_thread_handle.take() {
-            let _ = handle.join();
+            crate::storage::index_persistence::worker::stop_background_persistence_thread(handle);
         }
 
         // === Step 1b: synchronous full persist while STILL ENCRYPTED =================
