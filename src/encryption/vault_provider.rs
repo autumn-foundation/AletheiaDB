@@ -2,7 +2,8 @@
 //!
 //! Reads the Master Encryption Key (MEK) from a Vault **KV v2** secret. Because
 //! the [`KeyProvider`] trait is synchronous, this provider uses
-//! `reqwest::blocking` -- no async runtime bridge is required.
+//! `reqwest::blocking` -- no async runtime bridge is required. HTTPS uses
+//! post-quantum TLS from [`crate::crypto_profile::tls`] (ADR-0073).
 //!
 //! # Model
 //!
@@ -138,19 +139,24 @@ impl VaultKeyProvider {
     /// Returns [`KeyProviderError::Unavailable`] if the HTTP client (including
     /// optional custom CA loading) cannot be constructed.
     pub fn new(config: &VaultConfig) -> Result<Self, KeyProviderError> {
-        let mut builder = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .connect_timeout(Duration::from_secs(5));
-
+        // Post-quantum TLS (ADR-0073): aws-lc-rs with X25519MLKEM768 first.
+        // A custom CA is trusted in addition to the Mozilla roots.
+        let mut roots = crate::crypto_profile::tls::mozilla_roots();
         if let Some(ca_path) = &config.ca_cert {
-            let pem = std::fs::read(ca_path).map_err(|e| {
-                KeyProviderError::Unavailable(format!("failed to read Vault CA cert: {e}"))
-            })?;
-            let cert = reqwest::Certificate::from_pem(&pem).map_err(|e| {
-                KeyProviderError::Unavailable(format!("invalid Vault CA cert: {e}"))
-            })?;
-            builder = builder.add_root_certificate(cert);
+            roots =
+                crate::crypto_profile::tls::add_roots_from_file(roots, ca_path).map_err(|e| {
+                    KeyProviderError::Unavailable(format!("invalid Vault CA cert: {e}"))
+                })?;
         }
+        let tls = crate::crypto_profile::tls::client_config(
+            crate::crypto_profile::CryptoProfile::Default,
+            roots,
+        )
+        .map_err(|e| KeyProviderError::Unavailable(format!("Vault TLS config: {e}")))?;
+        let builder = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(5))
+            .use_preconfigured_tls(tls);
 
         let client = builder.build().map_err(|e| {
             KeyProviderError::Unavailable(format!("failed to build Vault HTTP client: {e}"))

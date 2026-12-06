@@ -328,6 +328,18 @@ impl AletheiaDB {
     /// [`resume_pending_enable`] on the next `open()` — never a silently
     /// half-encrypted state that reads as plaintext.
     pub fn enable_encryption(&mut self, key_source: KeyProviderConfig) -> Result<EnableReport> {
+        // The crypto profile applies after open too (ADR-0073): refuse a
+        // cipher, key derivation or key provider it does not permit, before
+        // anything changes.
+        self.crypto_profile
+            .check_encryption(&crate::encryption::config::EncryptionConfig {
+                enabled: true,
+                algorithm: self.configured_encryption_algorithm,
+                key_provider: key_source.clone(),
+                ..crate::encryption::config::EncryptionConfig::default()
+            })
+            .into_result()?;
+
         // Drive the whole migration off per-field `LayerStatus` checks in the
         // rotation ledger — NEVER off a positional index or a count of layers.
 

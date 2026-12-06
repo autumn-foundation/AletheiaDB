@@ -83,6 +83,11 @@ pub struct RpcConfig {
     pub pool_size: usize,
     /// Idle connection timeout.
     pub idle_timeout: Duration,
+    /// Cryptographic policy for the connection (ADR-0073). Every HTTPS
+    /// connection uses post-quantum TLS. Under
+    /// [`CryptoProfile::Cnsa2`](crate::crypto_profile::CryptoProfile::Cnsa2)
+    /// the client offers only ML-KEM-1024 and refuses an `http://` endpoint.
+    pub crypto_profile: crate::crypto_profile::CryptoProfile,
 }
 
 impl Default for RpcConfig {
@@ -96,6 +101,7 @@ impl Default for RpcConfig {
             use_tls: false,
             pool_size: 10,
             idle_timeout: Duration::from_secs(90),
+            crypto_profile: crate::crypto_profile::CryptoProfile::Default,
         }
     }
 }
@@ -187,7 +193,27 @@ impl HttpShardClient {
     /// A new client instance, or an error if initialization fails.
     #[cfg(feature = "sharding-rpc")]
     pub fn new(shard_id: ShardId, config: RpcConfig) -> NetworkResult<Self> {
+        if !config.crypto_profile.permits_unencrypted_transport()
+            && !config.endpoint.starts_with("https://")
+        {
+            return Err(NetworkError::ConnectionFailed {
+                shard_id,
+                reason: format!(
+                    "crypto_profile = \"{}\" requires an https:// shard endpoint, got {}",
+                    config.crypto_profile, config.endpoint
+                ),
+            });
+        }
+        let tls = crate::crypto_profile::tls::client_config(
+            config.crypto_profile,
+            crate::crypto_profile::tls::mozilla_roots(),
+        )
+        .map_err(|e| NetworkError::ConnectionFailed {
+            shard_id,
+            reason: format!("Failed to build TLS config: {e}"),
+        })?;
         let http_client = reqwest::blocking::Client::builder()
+            .use_preconfigured_tls(tls)
             .timeout(config.timeout)
             .pool_max_idle_per_host(config.pool_size)
             .pool_idle_timeout(config.idle_timeout)
@@ -851,6 +877,39 @@ mod tests {
         assert!(client.health_check().is_err());
     }
 
+    #[test]
+    #[cfg(feature = "sharding-rpc")]
+    fn cnsa2_refuses_a_plaintext_shard_endpoint() {
+        use crate::crypto_profile::CryptoProfile;
+        let shard_id = ShardId::new(0).unwrap();
+        let config = RpcConfig {
+            endpoint: "http://shard0:9000".to_string(),
+            crypto_profile: CryptoProfile::Cnsa2,
+            ..RpcConfig::default()
+        };
+        match HttpShardClient::new(shard_id, config) {
+            Err(NetworkError::ConnectionFailed { reason, .. }) => {
+                assert!(reason.contains("https://"), "{reason}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        for (endpoint, profile) in [
+            ("https://shard0:9000", CryptoProfile::Cnsa2),
+            ("http://shard0:9000", CryptoProfile::Default),
+            ("https://shard0:9000", CryptoProfile::Default),
+        ] {
+            let config = RpcConfig {
+                endpoint: endpoint.to_string(),
+                crypto_profile: profile,
+                ..RpcConfig::default()
+            };
+            assert!(
+                HttpShardClient::new(shard_id, config).is_ok(),
+                "{endpoint} {profile}"
+            );
+        }
+    }
+
     // ==================== RpcConfig Tests ====================
 
     #[test]
@@ -864,6 +923,7 @@ mod tests {
             use_tls: true,
             pool_size: 20,
             idle_timeout: Duration::from_secs(120),
+            crypto_profile: crate::crypto_profile::CryptoProfile::Default,
         };
 
         assert_eq!(config.endpoint, "http://custom:8080");

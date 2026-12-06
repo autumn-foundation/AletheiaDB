@@ -15,6 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FailedPrecondition` that lists each component. `default` changes nothing.
   New: `aletheiadb::crypto_profile`, `AletheiaDBConfigBuilder::crypto_profile`.
   See [ADR-0073](docs/adr/0073-post-quantum-crypto-profile.md).
+- Post-quantum TLS (`pq-tls` feature, ADR-0073 Phase 1). The Vault client, the
+  MCP daemon relay and the sharding RPC client now use rustls on `aws-lc-rs`
+  and offer `X25519MLKEM768` first (they used `ring`, with classical groups
+  only). The replication feed gets TLS with `[replication.tls]`
+  (`ReplicationTlsConfig`), with the groups of the database's
+  `crypto_profile`. Under `cnsa2`, connections offer only `MLKEM1024` over
+  TLS 1.3, the sharding client refuses `http://`, and replication is
+  permitted with TLS. New: `aletheiadb::crypto_profile::tls`,
+  `RpcConfig::crypto_profile`, `ReplicationServer::start_with_tls`,
+  `TcpSource::with_tls`, `CryptoProfile::check_encryption`,
+  `CryptoProfile::check_key_provider`.
 
 ### Changed
 
@@ -35,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `crypto_profile = "cnsa2"`: `enable_encryption` and `rotate_index_keys` did
+  not run the profile check, so a database could turn on at runtime what
+  open refuses. Both now return the same `FailedPrecondition`.
 - WAL: `ConcurrentWalSystem::flush()` could return `Ok` before an earlier
   append was on disk. The background flusher drained the ring outside the
   segment writer lock, so a `flush()` that ran between that drain and the

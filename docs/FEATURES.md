@@ -1217,6 +1217,12 @@ encryption code or write-path overhead.
   features): envelope encryption with an external key-management service —
   AWS KMS (`src/encryption/kms_provider.rs`) or HashiCorp Vault
   (`src/encryption/vault_provider.rs`).
+- **Crypto profile and post-quantum TLS** (ADR-0073): `crypto_profile =
+  "default" | "cnsa2"` (`src/crypto_profile.rs`) names the algorithms the
+  database may use and is checked at open, `enable_encryption` and key
+  rotation. The `pq-tls` feature (`src/crypto_profile/tls.rs`) puts the
+  Vault client, the MCP daemon relay, sharding RPC and replication
+  (`[replication.tls]`) on rustls with ML-KEM key exchange.
 - **Key rotation** (`src/encryption/rotation.rs`): rotate the data-encryption
   key without re-encrypting the whole dataset.
 - **Hot-live enable** (`src/db/encryption_enable.rs`,

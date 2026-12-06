@@ -449,6 +449,7 @@ pub(super) fn assemble(
         // Kept also when encryption is off, so `enable_encryption` pins the
         // configured algorithm (Issue #3616 PR3).
         configured_encryption_algorithm: config.encryption.algorithm,
+        crypto_profile: config.crypto_profile,
         constraint_registry: Arc::new(crate::core::constraint::ConstraintRegistry::new()),
         schema_constraint_path: config
             .persistence
@@ -896,15 +897,30 @@ impl AletheiaDB {
         &mut self,
         config: &ReplicationConfig,
         token: Option<String>,
+        profile: crate::crypto_profile::CryptoProfile,
     ) -> Result<()> {
+        use crate::storage::replication::tcp;
         let Some(token) = token else {
             return Ok(());
         };
+        // Build both TLS configs before starting anything, so a bad
+        // certificate fails the open with nothing running (ADR-0073).
+        let client_tls = match &config.primary_addr {
+            Some(addr) => tcp::client_tls_from_config(&config.tls, addr, profile)?,
+            None => None,
+        };
+        let server_tls = match &config.listen_addr {
+            Some(_) => tcp::server_tls_from_config(&config.tls, profile)?,
+            None => None,
+        };
         if let Some(ref primary_addr) = config.primary_addr {
-            let source = Box::new(crate::storage::replication::tcp::TcpSource::new(
-                primary_addr.clone(),
-                token.clone(),
-            ));
+            let source = Box::new(match client_tls {
+                None => tcp::TcpSource::new(primary_addr.clone(), token.clone()),
+                #[cfg(feature = "pq-tls")]
+                Some(tls) => tcp::TcpSource::with_tls(primary_addr.clone(), token.clone(), tls),
+                #[cfg(not(feature = "pq-tls"))]
+                Some(never) => match never {},
+            });
             let opts = crate::storage::replication::ReplicationOptions {
                 poll_interval: std::time::Duration::from_millis(config.poll_interval_ms.max(1)),
                 batch_max_entries: config.batch_max_entries.max(1),
@@ -913,10 +929,11 @@ impl AletheiaDB {
             self.start_replication(source, opts)?;
         }
         if let Some(ref listen_addr) = config.listen_addr {
-            let handle = crate::storage::replication::tcp::ReplicationServer::start_entries_only(
+            let handle = tcp::ReplicationServer::start_entries_only(
                 Arc::clone(&self.wal),
                 listen_addr,
                 token,
+                server_tls,
             )?;
             self.replication_server = Some(handle);
         }

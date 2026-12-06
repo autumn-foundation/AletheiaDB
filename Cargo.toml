@@ -306,7 +306,16 @@ candle-nn = { version = "0.11.1", optional = true }
 candle-transformers = { version = "0.11.1", optional = true }
 
 # HTTP client for sharding RPC and optional integrations
-reqwest = { version = "0.12", features = ["json", "blocking", "rustls-tls"], default-features = false, optional = true }
+# `rustls-tls-no-provider`: reqwest brings no crypto provider (no `ring`).
+# Every client is built with `use_preconfigured_tls` from
+# `crypto_profile::tls`, which uses aws-lc-rs with post-quantum key exchange
+# (ADR-0073).
+reqwest = { version = "0.12", features = ["json", "blocking", "rustls-tls-no-provider"], default-features = false, optional = true }
+# Post-quantum TLS (ADR-0073, `pq-tls` feature): rustls on aws-lc-rs, with
+# the key-exchange groups the crypto profile permits. Mozilla roots for
+# clients that verify public certificates.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"], optional = true }
+webpki-roots = { version = "1", optional = true }
 serde_json.workspace = true
 
 # SQL parser for SQL:2011 temporal syntax support (optional)
@@ -416,6 +425,8 @@ getrandom_03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] 
 criterion = "0.8"
 proptest = "1.11"
 serial_test = "3.4"
+# Self-signed certificates for the post-quantum TLS tests (ADR-0073).
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # Tokio for async tests
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
 # Mutex for serializing env var tests
@@ -584,10 +595,17 @@ mcp-server = [
     "audit-export",
     "dep:reqwest",
     "dep:futures-util",
+    "pq-tls",
 ]
 
+# Post-quantum TLS (ADR-0073): `crypto_profile::tls` builds rustls configs on
+# aws-lc-rs with the profile's key-exchange groups, and the replication feed
+# can run over TLS. Builds aws-lc-sys (needs a C compiler). Every feature that
+# makes a TLS connection enables it.
+pq-tls = ["dep:rustls", "dep:webpki-roots"]
+
 # Sharding RPC client support (uses blocking reqwest)
-sharding-rpc = ["dep:reqwest", "serde", "dep:native-tls"]
+sharding-rpc = ["dep:reqwest", "serde", "dep:native-tls", "pq-tls"]
 
 # SQL:2011 temporal syntax support
 sql = ["dep:sqlparser"]
@@ -643,7 +661,7 @@ encryption-aws-kms = [
 # runtime bridge (and no `dep:tokio`) is required. The vault path is TLS-backend
 # agnostic — reqwest's `rustls-tls` plus `reqwest::Certificate::from_pem` — so no
 # `native-tls`/OpenSSL dependency is pulled in.
-encryption-vault = ["encryption", "dep:reqwest", "dep:base64"]
+encryption-vault = ["encryption", "dep:reqwest", "dep:base64", "pq-tls"]
 aws-sdk-kms = ["dep:aws-sdk-kms"]
 
 [profile.dev]

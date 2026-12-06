@@ -905,6 +905,8 @@ pub struct ReplicationConfig {
     pub poll_interval_ms: u64,
     /// Maximum WAL entries requested per replica `fetch_entries` call.
     pub batch_max_entries: usize,
+    /// TLS for the replication feed (ADR-0073). Off by default.
+    pub tls: ReplicationTlsConfig,
 }
 
 impl Default for ReplicationConfig {
@@ -916,7 +918,68 @@ impl Default for ReplicationConfig {
             auth_token_env: None,
             poll_interval_ms: 50,
             batch_max_entries: 500,
+            tls: ReplicationTlsConfig::default(),
         }
+    }
+}
+
+/// TLS for the replication feed (`[replication.tls]`, ADR-0073).
+///
+/// With `enabled`, the listen server and the replica connection use TLS with
+/// the key-exchange groups of the database's
+/// [`crypto_profile`](AletheiaDBConfig::crypto_profile): post-quantum first
+/// under `default`, ML-KEM-1024 only under `cnsa2`. Needs the `pq-tls` cargo
+/// feature. Both ends must agree: a plaintext replica can't read from a TLS
+/// primary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
+pub struct ReplicationTlsConfig {
+    /// Use TLS for the listen server and the replica connection.
+    pub enabled: bool,
+    /// Listen server: PEM certificate chain to present. Required with
+    /// `listen_addr`.
+    pub cert_path: Option<std::path::PathBuf>,
+    /// Listen server: PEM private key for `cert_path`. Required with
+    /// `listen_addr`.
+    pub key_path: Option<std::path::PathBuf>,
+    /// Replica: PEM CA bundle that verifies the primary. When unset, the
+    /// Mozilla roots.
+    pub ca_path: Option<std::path::PathBuf>,
+    /// Replica: the name to verify in the primary's certificate. When unset,
+    /// the host part of `primary_addr`.
+    pub server_name: Option<String>,
+}
+
+impl ReplicationTlsConfig {
+    /// TLS on, with the listen server's certificate and key.
+    pub fn server(
+        cert_path: impl Into<std::path::PathBuf>,
+        key_path: impl Into<std::path::PathBuf>,
+    ) -> Self {
+        Self {
+            enabled: true,
+            cert_path: Some(cert_path.into()),
+            key_path: Some(key_path.into()),
+            ..Self::default()
+        }
+    }
+
+    /// TLS on, for a replica that verifies the primary with `ca_path`.
+    pub fn client(ca_path: impl Into<std::path::PathBuf>) -> Self {
+        Self {
+            enabled: true,
+            ca_path: Some(ca_path.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Set the name to verify in the primary's certificate.
+    #[must_use]
+    pub fn with_server_name(mut self, name: impl Into<String>) -> Self {
+        self.server_name = Some(name.into());
+        self
     }
 }
 
@@ -1019,6 +1082,12 @@ impl ReplicationConfigBuilder {
     /// Set the maximum WAL entries requested per replica fetch call.
     pub fn batch_max_entries(mut self, n: usize) -> Self {
         self.config.batch_max_entries = n;
+        self
+    }
+
+    /// Set the TLS settings of the replication feed (ADR-0073).
+    pub fn tls(mut self, tls: ReplicationTlsConfig) -> Self {
+        self.config.tls = tls;
         self
     }
 

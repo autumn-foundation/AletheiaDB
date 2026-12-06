@@ -214,7 +214,8 @@ batch_max_entries = 500
 
 These are the exact fields of `ReplicationConfig` (`src/config.rs`):
 `listen_addr`, `primary_addr`, `auth_token`, `auth_token_env`,
-`poll_interval_ms` (default `50`), `batch_max_entries` (default `500`). Both
+`poll_interval_ms` (default `50`), `batch_max_entries` (default `500`), and
+`tls` (`[replication.tls]`, see [Security](#security)). Both
 `listen_addr` and `primary_addr` may be set at once (a replica that also
 serves further downstream readers). Setting either without a resolvable
 token (`auth_token_env` takes precedence over the inline `auth_token`) fails
@@ -345,16 +346,25 @@ before failing over (see the [Promotion Runbook](promotion-runbook.md)).
 
 ## Security
 
-- **Token authentication only, no TLS in v1.** Every connection performs a
+- **TLS with post-quantum key exchange (`[replication.tls]`, ADR-0073).**
+  With `enabled = true` the listen server presents `cert_path` / `key_path`
+  and the replica verifies it against `ca_path` (the Mozilla roots when
+  unset) under `server_name` (the host of `primary_addr` when unset). The
+  key-exchange groups come from the database's `crypto_profile`:
+  `X25519MLKEM768` first under `default`, `MLKEM1024` only under `cnsa2`.
+  Both ends must agree: a plaintext replica can't read from a TLS primary,
+  and a TLS replica can't read from a plaintext one. Bad certificate or key
+  files fail `with_unified_config` at startup. Needs the `pq-tls` cargo
+  feature. `crypto_profile = "cnsa2"` refuses replication without TLS.
+- **Token authentication on every connection.** Every connection performs a
   handshake (`MSG_HELLO {token, protocol_version}`) that the primary
   verifies with a **constant-time** SHA-256 digest comparison
   (`subtle::ConstantTimeEq`, mirroring the API-key verification in
   `src/auth/store.rs`) before serving any request; a mismatched token gets
-  `MSG_AUTH_FAILED` and the connection is closed. **The wire protocol itself
-  is plaintext** — there is no encryption of the TCP link in v1. Run
-  replication only over a trusted network segment (a private VPC/subnet,
-  a VPN, or an SSH/stunnel tunnel you manage yourself); do not expose
-  `listen_addr` to an untrusted network.
+  `MSG_AUTH_FAILED` and the connection is closed. With TLS off the link is
+  **plaintext**: run it only over a trusted network segment (a private
+  VPC/subnet or a VPN), and do not expose `listen_addr` to an untrusted
+  network.
 - **Prefer `auth_token_env` over the inline `auth_token`.** `auth_token_env`
   names an environment variable resolved at startup and takes precedence
   over `auth_token` when both are set — the token itself never has to touch

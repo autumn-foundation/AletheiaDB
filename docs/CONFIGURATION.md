@@ -422,9 +422,48 @@ crypto_profile = "cnsa2"
 
 Opening a database checks the configuration against the profile and returns
 `FailedPrecondition` that lists each component the profile does not permit.
+`enable_encryption` and `rotate_index_keys` run the same check at runtime.
 Today `cnsa2` refuses encryption at rest (HKDF-SHA256), the provenance chain
-(SHA-256), the passphrase, KMS and Vault key providers, and replication (no
-TLS). Later phases of ADR-0073 remove these.
+(SHA-256), the passphrase, KMS and Vault key providers, and replication
+without `[replication.tls]`. Later phases of ADR-0073 remove these.
+
+#### Post-quantum TLS (`pq-tls` feature)
+
+The `pq-tls` cargo feature (on with `sharding-rpc`, `encryption-vault` and
+`mcp-server`) builds every outgoing and served TLS connection on rustls with
+the `aws-lc-rs` provider:
+
+| Connection | Groups offered |
+|------------|----------------|
+| Vault client, MCP daemon relay | `X25519MLKEM768`, `MLKEM1024`, `SECP256R1MLKEM768`, then X25519 / P-256 / P-384 |
+| Sharding RPC client | The groups of `RpcConfig::crypto_profile` |
+| Replication feed (`[replication.tls]`) | The groups of the database's `crypto_profile` |
+
+Under `cnsa2` a connection offers only `MLKEM1024`, TLS 1.3 and
+`TLS13_AES_256_GCM_SHA384`, so a peer without ML-KEM-1024 can't connect.
+Certificates stay RSA or ECDSA.
+
+Replication TLS:
+
+```toml
+# Primary
+[replication]
+listen_addr = "0.0.0.0:4460"
+auth_token_env = "ALETHEIADB_REPLICATION_TOKEN"
+[replication.tls]
+enabled = true
+cert_path = "/etc/aletheiadb/replication.crt"
+key_path = "/etc/aletheiadb/replication.key"
+
+# Replica
+[replication]
+primary_addr = "primary.internal:4460"
+auth_token_env = "ALETHEIADB_REPLICATION_TOKEN"
+[replication.tls]
+enabled = true
+ca_path = "/etc/aletheiadb/replication-ca.crt" # default: Mozilla roots
+server_name = "primary.internal"               # default: host of primary_addr
+```
 
 ## Configuration Presets
 
