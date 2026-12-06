@@ -405,6 +405,27 @@ pushdown (see the tiered-storage guide).
 | `prefetch_depth` | usize | 5 | Maximum versions prefetched along a version chain |
 | `cold_change_directory_max_entries` | usize | 1,000,000 | Memory budget (entry count) for the in-memory cold changefeed directory (each entry ≈ one `ChangeCursor`, ~5 machine words → ~40-50 MB at the default); `0` disables it so every cold `list_changes` scan degrades to the full scan (Issue #3677) |
 
+### Crypto Profile
+
+`crypto_profile` (top level, `AletheiaDBConfigBuilder::crypto_profile`)
+names the algorithms the database may use
+([ADR-0073](adr/0073-post-quantum-crypto-profile.md)).
+
+| Value | Permits |
+|-------|---------|
+| `"default"` (default) | Everything in use today. Prefers hybrid post-quantum algorithms (`X25519MLKEM768` first for TLS). |
+| `"cnsa2"` | NSA CNSA 2.0 only: ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384/512, no unencrypted transport. |
+
+```toml
+crypto_profile = "cnsa2"
+```
+
+Opening a database checks the configuration against the profile and returns
+`FailedPrecondition` that lists each component the profile does not permit.
+Today `cnsa2` refuses encryption at rest (HKDF-SHA256), the provenance chain
+(SHA-256), the passphrase, KMS and Vault key providers, and replication (no
+TLS). Later phases of ADR-0073 remove these.
+
 ## Configuration Presets
 
 ### Development (Default)

@@ -1671,6 +1671,9 @@ mod tests {
             &[1.0, 0.0, 0.0, 0.0],
             (current_time.wallclock() - 10_000_000).into(),
         )?;
+        // A snapshot at the same microsecond as the newest one is skipped,
+        // so let the clock move first (it has microsecond resolution).
+        std::thread::sleep(Duration::from_millis(2));
         index.create_manual_snapshot()?;
 
         index.add(
@@ -1678,6 +1681,9 @@ mod tests {
             &[0.0, 1.0, 0.0, 0.0],
             (current_time.wallclock() - 7_000_000).into(),
         )?;
+        // A snapshot at the same microsecond as the newest one is skipped,
+        // so let the clock move first (it has microsecond resolution).
+        std::thread::sleep(Duration::from_millis(2));
         index.create_manual_snapshot()?;
 
         index.add(
@@ -1685,6 +1691,9 @@ mod tests {
             &[0.0, 0.0, 1.0, 0.0],
             (current_time.wallclock() - 3_000_000).into(),
         )?;
+        // A snapshot at the same microsecond as the newest one is skipped,
+        // so let the clock move first (it has microsecond resolution).
+        std::thread::sleep(Duration::from_millis(2));
         index.create_manual_snapshot()?;
 
         let count_before = index.snapshot_count();

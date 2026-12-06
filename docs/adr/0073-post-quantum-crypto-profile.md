@@ -1,0 +1,78 @@
+# ADR-0073: Crypto Profile and the Post-Quantum Migration
+
+**Status:** Accepted
+**Date:** 2026-12-04
+**Deciders:** AletheiaDB Core Team
+**Categories:** security, crypto, configuration
+**Related:** ADR-0028 (encryption at rest), autumn ADR 0056 (post-quantum TLS)
+
+## Context
+
+On 2026-12-02 NSA advised a move to post-quantum cryptography, with the CNSA
+2.0 suite first: ML-KEM-1024, ML-DSA-87, AES-256 and SHA-384/512.
+
+An audit of AletheiaDB found:
+
+| Component | Uses | Quantum risk |
+|-----------|------|--------------|
+| Encryption at rest | AES-256-GCM or ChaCha20-Poly1305, 256-bit keys, HKDF-SHA256 | None. HKDF-SHA256 and ChaCha20 are outside CNSA 2.0 |
+| Passphrase key file | Argon2id or PBKDF2-SHA256 | None. Outside CNSA 2.0 |
+| AWS KMS client | rustls + aws-lc-rs, `X25519MLKEM768` first | None (hybrid) |
+| Vault client, sharding RPC | reqwest + rustls `ring`: X25519 / ECDHE only | Record now, decrypt later |
+| Replication feed | Plain TCP, token auth | No encryption at all |
+| HTTP / MCP server | TLS at a reverse proxy | Depends on the proxy |
+| Audit exports, erasure attestations | Ed25519 | Forgeable by a future quantum computer |
+| Provenance chain | SHA-256 | None. Outside CNSA 2.0 |
+| Cursors, API keys | HMAC-SHA256, SHA-256 | None |
+
+autumn ADR 0056 moved every autumn-web TLS connection to the rustls
+`aws-lc-rs` provider with `X25519MLKEM768` first (`autumn_web::tls_provider`,
+after autumn-web 0.11).
+
+## Decision
+
+1. **A crypto profile.** `AletheiaDBConfig::crypto_profile`
+   (`crypto_profile = "default" | "cnsa2"` in TOML) names the algorithms the
+   database may use. The policy lives in `src/crypto_profile.rs`.
+   - `default` permits everything AletheiaDB uses today and prefers hybrid
+     post-quantum algorithms. TLS offers the groups of autumn's
+     `tls_provider::KX_GROUPS`, in the same order: `X25519MLKEM768`,
+     `MLKEM1024`, `SECP256R1MLKEM768`, then the classical groups. New signed
+     artifacts use an Ed25519 + ML-DSA-87 composite.
+   - `cnsa2` permits only ML-KEM-1024, ML-DSA-87, AES-256-GCM, SHA-384 and
+     SHA-512, and no unencrypted transport.
+2. **Fail closed at open.** `with_unified_config` runs
+   `CryptoProfile::check_config` after the durable encryption authority is
+   applied and before any key is read. Any violation is a
+   `FailedPrecondition` that lists every component. A `cnsa2` database with
+   no encryption, no chain and no replication opens today. Each later phase
+   removes violations.
+3. **Every TLS endpoint offers a post-quantum group.**
+   `CryptoProfile::select_key_exchange` filters the profile's preference by
+   what a provider supports, and fails when no post-quantum group is left.
+   rustls with `ring` fails under both profiles, so it can't be used for a
+   new endpoint.
+4. **Phases.** One PR each.
+   - Phase 0 (this ADR): the profile and the open-time check.
+   - Phase 1, transport: the Vault and sharding clients move to aws-lc-rs
+     with the profile's groups. Replication gets TLS. The server takes
+     autumn-web's `tls_provider` when the crate upgrades past 0.11.
+   - Phase 2, signatures: versioned signatures for audit exports and
+     erasure attestations: Ed25519 (verify only), ML-DSA-87, and the
+     composite. A verifier requires the scheme its policy names, so a
+     stripped ML-DSA signature can't downgrade an artifact to Ed25519.
+   - Phase 3, CNSA hygiene: HKDF-SHA384 for new keys behind a versioned
+     header, SHA-384 for new provenance chains, AES-256-GCM under `cnsa2`.
+   - Phase 4, guardrails: a test that fails on a `ring` TLS provider, and
+     benchmarks for ML-DSA and hybrid handshakes.
+
+## Consequences
+
+- `default` changes nothing. A config without `crypto_profile` behaves as
+  before.
+- Until Phases 1 to 3 land, `cnsa2` refuses encryption at rest, the chain,
+  remote key providers and replication. The error names each one.
+- `cnsa2` uses pure ML-KEM-1024 and no hybrid. rustls 0.23 has no
+  `SecP384r1MLKEM1024` (RFC 10024) yet. When it does, a CNSA hybrid can be
+  added to `cnsa2` without a format change.
+- Signed artifacts already written stay Ed25519 and keep verifying.
