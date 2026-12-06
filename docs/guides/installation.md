@@ -19,7 +19,7 @@ Add AletheiaDB to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aletheiadb = "0.3"
+aletheiadb = "0.4"
 ```
 
 This gives you the core database with TOML config support. Feature flags are additive — enable only what you need.
@@ -42,14 +42,14 @@ This gives you the core database with TOML config support. Feature flags are add
 
 ```toml
 [dependencies]
-aletheiadb = { version = "0.3", features = ["mcp-server", "observability", "embeddings"] }
+aletheiadb = { version = "0.4", features = ["mcp-server", "observability", "embeddings"] }
 ```
 
 **Example: Minimal — core database only, no extras**
 
 ```toml
 [dependencies]
-aletheiadb = { version = "0.3", default-features = false }
+aletheiadb = { version = "0.4", default-features = false }
 ```
 
 ### Experimental Features
@@ -59,7 +59,7 @@ The `nova` umbrella enables every `semantic-*` experimental module. The stable
 all modules:
 
 ```toml
-aletheiadb = { version = "0.3", features = ["nova", "semantic-search"] }
+aletheiadb = { version = "0.4", features = ["nova", "semantic-search"] }
 ```
 
 If you see a compiler error like `unresolved import` or `item is gated behind the 'nova' feature`, add `features = ["nova"]` to your dependency.

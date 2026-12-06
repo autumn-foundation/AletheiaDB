@@ -175,3 +175,21 @@ fn package_does_not_ship_placeholder_default_binary() {
         );
     }
 }
+
+/// The release body comes from this version's `CHANGELOG.md` section.
+/// `git-cliff --current` failed the v0.3.0 release because `python-v0.3.0`
+/// tags the same commit, and it drops every non-conventional commit title.
+#[test]
+fn release_notes_come_from_the_changelog_section() {
+    let workflow = fs::read_to_string(".github/workflows/release.yml")
+        .expect("release workflow should be readable");
+
+    assert!(
+        !workflow.contains("git-cliff --config") && !workflow.contains("tool: git-cliff"),
+        "the release body must not depend on git-cliff resolving the tag"
+    );
+    assert!(
+        workflow.contains("Extract the release notes from CHANGELOG.md"),
+        "the release body should be the CHANGELOG.md section the preflight checked"
+    );
+}

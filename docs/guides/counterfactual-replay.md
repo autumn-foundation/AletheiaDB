@@ -1,7 +1,7 @@
 # Counterfactual Exclusion Replay
 
 > **Experimental feature.** Gated on the `semantic-temporal` cohort flag
-> (`aletheiadb = { version = "0.3", features = ["semantic-temporal"] }`).
+> (`aletheiadb = { version = "0.4", features = ["semantic-temporal"] }`).
 > APIs in this cohort are still evolving. The MCP surface is a deferred
 > follow-up — this is a **Rust-API** feature today.
 

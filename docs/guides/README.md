@@ -81,6 +81,7 @@ Also handy on day one:
 - [Neo4j Import](neo4j-import.md) — Migrate a Neo4j CSV export with a fidelity report
 - [Migrating from XTDB](migrating-from-xtdb.md) — History-preserving concept mapping and query translation
 - [Migrating from Datomic](migrating-from-datomic.md) — Datomic's single-axis history mapped onto the bi-temporal model
+- [0.3 → 0.4 Migration](migration-0.3-to-0.4.md) — Upgrading a 0.3.x deployment to 0.4.0
 - [0.2 → 0.3 Migration](migration-0.2-to-0.3.md) — Upgrading a 0.2.x deployment to 0.3.0
 - [0.1 → 0.2 Migration](migration-0.1-to-0.2.md) — Upgrading an embedded 0.1.x deployment to 0.2.0
 ### Durable Execution

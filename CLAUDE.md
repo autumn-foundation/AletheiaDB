@@ -440,7 +440,8 @@ unless `detach: true` / `retract_node_detach` co-retracts the connected edges.
 - **[docs/guides/provenance-hash-chain.md](docs/guides/provenance-hash-chain.md)** - Tamper-evident provenance hash chain: `aletheia verify`, `verify_chain`/`export_chain_head` MCP tools, external anchoring (Issue #3351)
 
 ### Release & Upgrade
-- **[CHANGELOG.md](CHANGELOG.md)** - Release notes (current release: 0.3.0)
+- **[CHANGELOG.md](CHANGELOG.md)** - Release notes (current release: 0.4.0)
+- **[docs/guides/migration-0.3-to-0.4.md](docs/guides/migration-0.3-to-0.4.md)** - Upgrading a 0.3.x deployment to 0.4.0 (openCypher null rules in `WHERE`, `with_config` is ephemeral)
 - **[docs/guides/migration-0.2-to-0.3.md](docs/guides/migration-0.2-to-0.3.md)** - Upgrading a 0.2.x deployment to 0.3.0 (replicas before primary, no downgrade, new default caps)
 - **[docs/guides/migration-0.1-to-0.2.md](docs/guides/migration-0.1-to-0.2.md)** - Upgrading a 0.1.x deployment to 0.2.0
 
