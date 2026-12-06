@@ -67,6 +67,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cascading the other endpoint).
 - Dropping a database opened with index persistence blocked for up to a
   second while the persistence worker finished its poll sleep.
+- Cypher rejected negative number literals (`WHERE n.k = -1`,
+  `CREATE (n {k: -1})`, `SET n.k = -1`, a negative similarity threshold) with
+  a parse error.
+- AQL, SQL and single-pattern Cypher range comparisons (`<`, `<=`, `>`, `>=`)
+  were always false between an integer and a float, and between strings.
+  They now compare numerically and lexicographically, as multi-pattern
+  Cypher already did.
 - `crypto_profile = "cnsa2"`: `enable_encryption` and `rotate_index_keys` did
   not run the profile check, so a database could turn on at runtime what
   open refuses. Both now return the same `FailedPrecondition`.
