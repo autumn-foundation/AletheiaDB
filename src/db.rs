@@ -343,6 +343,9 @@ pub struct AletheiaDB {
     // Read only by the native-only encryption-enable/disable engines.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) configured_encryption_algorithm: crate::encryption::factory::Algorithm,
+    /// The cryptographic policy the database opened with (ADR-0073). Runtime
+    /// changes to encryption are checked against it too.
+    pub(crate) crypto_profile: crate::crypto_profile::CryptoProfile,
     /// Uniqueness constraint registry (declarations + reservation index) plus
     /// property-type / required-key schema constraints (Issue #3378).
     pub(crate) constraint_registry: Arc<crate::core::constraint::ConstraintRegistry>,

@@ -342,11 +342,183 @@ impl ControlMsg for SnapshotUnavailableMsg {
 // Frame I/O
 // ---------------------------------------------------------------------------
 
+/// A replication connection: plain TCP, or TLS over TCP (ADR-0073).
+enum Conn {
+    Plain(TcpStream),
+    #[cfg(feature = "pq-tls")]
+    TlsServer(Box<rustls::StreamOwned<rustls::ServerConnection, TcpStream>>),
+    #[cfg(feature = "pq-tls")]
+    TlsClient(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl Conn {
+    /// The key-exchange group of a finished TLS handshake. `None` for plain
+    /// TCP.
+    fn negotiated_group(&self) -> Option<crate::crypto_profile::KeyExchangeGroup> {
+        match self {
+            Self::Plain(_) => None,
+            #[cfg(feature = "pq-tls")]
+            Self::TlsServer(tls) => crate::crypto_profile::tls::negotiated_group(&tls.conn),
+            #[cfg(feature = "pq-tls")]
+            Self::TlsClient(tls) => crate::crypto_profile::tls::negotiated_group(&tls.conn),
+        }
+    }
+}
+
+impl Read for Conn {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.read(buf),
+            #[cfg(feature = "pq-tls")]
+            Self::TlsServer(s) => s.read(buf),
+            #[cfg(feature = "pq-tls")]
+            Self::TlsClient(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Conn {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.write(buf),
+            #[cfg(feature = "pq-tls")]
+            Self::TlsServer(s) => s.write(buf),
+            #[cfg(feature = "pq-tls")]
+            Self::TlsClient(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(s) => s.flush(),
+            #[cfg(feature = "pq-tls")]
+            Self::TlsServer(s) => s.flush(),
+            #[cfg(feature = "pq-tls")]
+            Self::TlsClient(s) => s.flush(),
+        }
+    }
+}
+
+/// TLS settings for a [`ReplicationServer`]. Without the `pq-tls` feature
+/// there is no TLS, and this type has no values.
+#[cfg(feature = "pq-tls")]
+pub type ServerTls = Arc<rustls::ServerConfig>;
+/// TLS settings for a [`ReplicationServer`]. Without the `pq-tls` feature
+/// there is no TLS, and this type has no values.
+#[cfg(not(feature = "pq-tls"))]
+pub type ServerTls = std::convert::Infallible;
+
+/// TLS settings for a [`TcpSource`]: the client config and the name to
+/// verify in the primary's certificate.
+#[cfg(feature = "pq-tls")]
+pub type ClientTls = (
+    Arc<rustls::ClientConfig>,
+    rustls::pki_types::ServerName<'static>,
+);
+/// TLS settings for a [`TcpSource`]. Without the `pq-tls` feature there is
+/// no TLS, and this type has no values.
+#[cfg(not(feature = "pq-tls"))]
+pub type ClientTls = std::convert::Infallible;
+
+fn tls_config_error(msg: impl std::fmt::Display) -> Error {
+    Error::Other(format!("replication TLS config error: {msg}"))
+}
+
+/// The listen server's TLS from `config` (ADR-0073). `None` when TLS is off.
+///
+/// # Errors
+///
+/// An error when TLS is on and the certificate or key is missing or bad, or
+/// the build has no `pq-tls` feature.
+pub(crate) fn server_tls_from_config(
+    config: &crate::config::ReplicationTlsConfig,
+    profile: crate::crypto_profile::CryptoProfile,
+) -> Result<Option<ServerTls>> {
+    if !config.enabled {
+        return Ok(None);
+    }
+    #[cfg(feature = "pq-tls")]
+    {
+        use crate::crypto_profile::tls;
+        let (Some(cert), Some(key)) = (&config.cert_path, &config.key_path) else {
+            return Err(tls_config_error(
+                "replication.tls.enabled with listen_addr needs cert_path and key_path",
+            ));
+        };
+        let chain = tls::load_certificates(cert).map_err(tls_config_error)?;
+        let key = tls::load_private_key(key).map_err(tls_config_error)?;
+        let server = tls::server_config(profile, chain, key).map_err(tls_config_error)?;
+        Ok(Some(Arc::new(server)))
+    }
+    #[cfg(not(feature = "pq-tls"))]
+    {
+        let _ = profile;
+        Err(tls_config_error(
+            "replication.tls.enabled needs a build with the pq-tls feature",
+        ))
+    }
+}
+
+/// The replica's TLS from `config`, for a primary at `primary_addr`
+/// (ADR-0073). `None` when TLS is off.
+///
+/// # Errors
+///
+/// An error when TLS is on and the CA file or server name is bad, or the
+/// build has no `pq-tls` feature.
+pub(crate) fn client_tls_from_config(
+    config: &crate::config::ReplicationTlsConfig,
+    primary_addr: &str,
+    profile: crate::crypto_profile::CryptoProfile,
+) -> Result<Option<ClientTls>> {
+    if !config.enabled {
+        return Ok(None);
+    }
+    #[cfg(feature = "pq-tls")]
+    {
+        use crate::crypto_profile::tls;
+        let roots = match &config.ca_path {
+            Some(path) => tls::add_roots_from_file(rustls::RootCertStore::empty(), path)
+                .map_err(tls_config_error)?,
+            None => tls::mozilla_roots(),
+        };
+        let client = tls::client_config(profile, roots).map_err(tls_config_error)?;
+        let name = config
+            .server_name
+            .clone()
+            .unwrap_or_else(|| host_of(primary_addr).to_owned());
+        let name = rustls::pki_types::ServerName::try_from(name.clone())
+            .map_err(|e| tls_config_error(format!("server name '{name}': {e}")))?;
+        Ok(Some((Arc::new(client), name)))
+    }
+    #[cfg(not(feature = "pq-tls"))]
+    {
+        let _ = (primary_addr, profile);
+        Err(tls_config_error(
+            "replication.tls.enabled needs a build with the pq-tls feature",
+        ))
+    }
+}
+
+/// The host part of `host:port`, `[v6]:port` or a bare host.
+#[cfg(any(feature = "pq-tls", test))]
+fn host_of(addr: &str) -> &str {
+    if let Some(rest) = addr.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(rest);
+    }
+    match addr.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') && port.chars().all(|c| c.is_ascii_digit()) => {
+            host
+        }
+        _ => addr,
+    }
+}
+
 fn protocol_error(msg: impl Into<String>) -> Error {
     Error::Storage(StorageError::CorruptedData(msg.into()))
 }
 
-fn write_frame(stream: &mut TcpStream, msg_type: u8, payload: &[u8]) -> io::Result<()> {
+fn write_frame<S: Write + ?Sized>(stream: &mut S, msg_type: u8, payload: &[u8]) -> io::Result<()> {
     if payload.len() > MAX_FRAME_SIZE as usize {
         return Err(io::Error::other(format!(
             "replication frame payload of {} bytes exceeds MAX_FRAME_SIZE ({} bytes)",
@@ -360,14 +532,14 @@ fn write_frame(stream: &mut TcpStream, msg_type: u8, payload: &[u8]) -> io::Resu
     stream.flush()
 }
 
-fn read_frame(stream: &mut TcpStream) -> io::Result<(u8, Vec<u8>)> {
+fn read_frame<S: Read + ?Sized>(stream: &mut S) -> io::Result<(u8, Vec<u8>)> {
     read_frame_capped(stream, MAX_FRAME_SIZE)
 }
 
 /// [`read_frame`] with an explicit payload cap, so pre-authentication reads
 /// (which only ever legitimately carry a tiny `MSG_HELLO`) can refuse large
 /// claimed lengths outright instead of allocating for them.
-fn read_frame_capped(stream: &mut TcpStream, max_len: u32) -> io::Result<(u8, Vec<u8>)> {
+fn read_frame_capped<S: Read + ?Sized>(stream: &mut S, max_len: u32) -> io::Result<(u8, Vec<u8>)> {
     let mut len_buf = [0u8; 4];
     stream.read_exact(&mut len_buf)?;
     let len = u32::from_le_bytes(len_buf);
@@ -626,6 +798,30 @@ impl ReplicationServer {
             FeedBackend::Full(ReplicationFeed::new(db)),
             listen_addr,
             token,
+            None,
+        )
+    }
+
+    /// [`Self::start`] over TLS (ADR-0073). Build `tls` with
+    /// [`crate::crypto_profile::tls::server_config`], so a replica negotiates
+    /// a post-quantum key exchange. A replica that connects without TLS
+    /// fails the handshake.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if binding `listen_addr` fails.
+    #[cfg(feature = "pq-tls")]
+    pub fn start_with_tls(
+        db: Arc<AletheiaDB>,
+        listen_addr: &str,
+        token: String,
+        tls: ServerTls,
+    ) -> Result<ReplicationServerHandle> {
+        Self::start_with_backend(
+            FeedBackend::Full(ReplicationFeed::new(db)),
+            listen_addr,
+            token,
+            Some(tls),
         )
     }
 
@@ -637,14 +833,16 @@ impl ReplicationServer {
         wal: Arc<ConcurrentWalSystem>,
         listen_addr: &str,
         token: String,
+        tls: Option<ServerTls>,
     ) -> Result<ReplicationServerHandle> {
-        Self::start_with_backend(FeedBackend::EntriesOnly(wal), listen_addr, token)
+        Self::start_with_backend(FeedBackend::EntriesOnly(wal), listen_addr, token, tls)
     }
 
     fn start_with_backend(
         backend: FeedBackend,
         listen_addr: &str,
         token: String,
+        tls: Option<ServerTls>,
     ) -> Result<ReplicationServerHandle> {
         let listener = TcpListener::bind(listen_addr)?;
         listener.set_nonblocking(true)?;
@@ -664,6 +862,7 @@ impl ReplicationServer {
                 listener,
                 backend,
                 token_hash,
+                tls,
                 shutdown_for_thread,
                 connections_for_thread,
             );
@@ -682,6 +881,7 @@ fn accept_loop(
     listener: TcpListener,
     backend: Arc<FeedBackend>,
     token_hash: [u8; 32],
+    tls: Option<ServerTls>,
     shutdown: Arc<AtomicBool>,
     connections: Arc<Mutex<HashMap<u64, TcpStream>>>,
 ) {
@@ -715,8 +915,9 @@ fn accept_loop(
                 let backend = Arc::clone(&backend);
                 let shutdown_for_conn = Arc::clone(&shutdown);
                 let connections_for_conn = Arc::clone(&connections);
+                let tls = tls.clone();
                 thread::spawn(move || {
-                    handle_connection(stream, &backend, token_hash, &shutdown_for_conn);
+                    handle_connection(stream, &backend, token_hash, tls, &shutdown_for_conn);
                     if let Ok(mut conns) = connections_for_conn.lock() {
                         conns.remove(&conn_id);
                     }
@@ -738,9 +939,10 @@ fn accept_loop(
 const SERVER_IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn handle_connection(
-    mut stream: TcpStream,
+    stream: TcpStream,
     backend: &FeedBackend,
     token_hash: [u8; 32],
+    tls: Option<ServerTls>,
     shutdown: &AtomicBool,
 ) {
     // The listener is non-blocking (so the accept loop can poll shutdown).
@@ -752,6 +954,19 @@ fn handle_connection(
     let _ = stream.set_read_timeout(Some(SERVER_IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(SERVER_IO_TIMEOUT));
     let _ = stream.set_nodelay(true);
+
+    // With TLS, the handshake runs on the first read, under the timeouts
+    // above. A failed handshake is a read error, which closes the connection.
+    let mut stream = match tls {
+        None => Conn::Plain(stream),
+        #[cfg(feature = "pq-tls")]
+        Some(config) => match rustls::ServerConnection::new(config) {
+            Ok(conn) => Conn::TlsServer(Box::new(rustls::StreamOwned::new(conn, stream))),
+            Err(_) => return,
+        },
+        #[cfg(not(feature = "pq-tls"))]
+        Some(never) => match never {},
+    };
 
     let Some(peer_version) = perform_handshake(&mut stream, token_hash) else {
         return;
@@ -781,7 +996,7 @@ fn handle_connection(
 
 /// Returns the agreed protocol version if the handshake succeeded, or `None`
 /// if the connection should be closed.
-fn perform_handshake(stream: &mut TcpStream, token_hash: [u8; 32]) -> Option<u32> {
+fn perform_handshake(stream: &mut Conn, token_hash: [u8; 32]) -> Option<u32> {
     // Pre-auth: cap the allocation at the hello-sized limit.
     let (msg_type, payload) = read_frame_capped(stream, MAX_HELLO_FRAME_SIZE).ok()?;
     if msg_type != MSG_HELLO {
@@ -816,7 +1031,7 @@ fn dense_prefix_for_old_client(entries: &mut Vec<WalEntry>, skipped: &mut Vec<Ls
 }
 
 fn serve_fetch_entries(
-    stream: &mut TcpStream,
+    stream: &mut Conn,
     backend: &FeedBackend,
     payload: &[u8],
     peer_version: u32,
@@ -858,7 +1073,7 @@ fn serve_fetch_entries(
     }
 }
 
-fn serve_fetch_snapshot(stream: &mut TcpStream, backend: &FeedBackend) -> bool {
+fn serve_fetch_snapshot(stream: &mut Conn, backend: &FeedBackend) -> bool {
     let tmp_path = std::env::temp_dir().join(format!(
         "aletheia_replication_snapshot_{}_{}.albk",
         std::process::id(),
@@ -886,7 +1101,7 @@ fn serve_fetch_snapshot(stream: &mut TcpStream, backend: &FeedBackend) -> bool {
     outcome
 }
 
-fn stream_snapshot_file(stream: &mut TcpStream, path: &Path, source_lsn: u64) -> bool {
+fn stream_snapshot_file(stream: &mut Conn, path: &Path, source_lsn: u64) -> bool {
     let len = match std::fs::metadata(path) {
         Ok(m) => m.len(),
         Err(_) => return false,
@@ -945,7 +1160,8 @@ const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct TcpSource {
     addr: String,
     token: String,
-    stream: Option<TcpStream>,
+    tls: Option<ClientTls>,
+    stream: Option<Conn>,
 }
 
 impl TcpSource {
@@ -957,8 +1173,29 @@ impl TcpSource {
         Self {
             addr: addr.into(),
             token: token.into(),
+            tls: None,
             stream: None,
         }
+    }
+
+    /// [`Self::new`] over TLS (ADR-0073). Build the client config with
+    /// [`crate::crypto_profile::tls::client_config`] so the connection
+    /// negotiates a post-quantum key exchange, and pass the name to verify
+    /// in the primary's certificate.
+    #[cfg(feature = "pq-tls")]
+    #[must_use]
+    pub fn with_tls(addr: impl Into<String>, token: impl Into<String>, tls: ClientTls) -> Self {
+        Self {
+            tls: Some(tls),
+            ..Self::new(addr, token)
+        }
+    }
+
+    /// The key-exchange group of the current TLS connection. `None` when not
+    /// connected, or connected without TLS.
+    #[must_use]
+    pub fn negotiated_group(&self) -> Option<crate::crypto_profile::KeyExchangeGroup> {
+        self.stream.as_ref().and_then(Conn::negotiated_group)
     }
 
     fn ensure_connected(&mut self) -> Result<()> {
@@ -983,10 +1220,25 @@ impl TcpSource {
                     self.addr
                 )))
             })?;
-        let mut stream = TcpStream::connect_timeout(&socket_addr, CLIENT_CONNECT_TIMEOUT)?;
-        stream.set_nodelay(true).ok();
-        stream.set_read_timeout(Some(CLIENT_IO_TIMEOUT))?;
-        stream.set_write_timeout(Some(CLIENT_IO_TIMEOUT))?;
+        let tcp = TcpStream::connect_timeout(&socket_addr, CLIENT_CONNECT_TIMEOUT)?;
+        tcp.set_nodelay(true).ok();
+        tcp.set_read_timeout(Some(CLIENT_IO_TIMEOUT))?;
+        tcp.set_write_timeout(Some(CLIENT_IO_TIMEOUT))?;
+        let mut stream = match &self.tls {
+            None => Conn::Plain(tcp),
+            #[cfg(feature = "pq-tls")]
+            Some((config, name)) => {
+                let conn = rustls::ClientConnection::new(Arc::clone(config), name.clone())
+                    .map_err(|e| {
+                        Error::Storage(StorageError::io_error(format!(
+                            "replication TLS setup failed: {e}"
+                        )))
+                    })?;
+                Conn::TlsClient(Box::new(rustls::StreamOwned::new(conn, tcp)))
+            }
+            #[cfg(not(feature = "pq-tls"))]
+            Some(never) => match *never {},
+        };
 
         let hello = HelloMsg {
             token: self.token.clone(),
@@ -1013,7 +1265,7 @@ impl TcpSource {
     /// Run `body` against the connected stream; on ANY error, drop the
     /// connection so the next call reconnects and re-handshakes from
     /// scratch.
-    fn with_connection<T>(&mut self, body: impl FnOnce(&mut TcpStream) -> Result<T>) -> Result<T> {
+    fn with_connection<T>(&mut self, body: impl FnOnce(&mut Conn) -> Result<T>) -> Result<T> {
         let result = self.ensure_connected().and_then(|()| {
             let stream = self.stream.as_mut().expect("ensure_connected succeeded");
             body(stream)
@@ -1096,6 +1348,27 @@ impl ReplicationSource for TcpSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_of_strips_the_port() {
+        assert_eq!(host_of("primary:4460"), "primary");
+        assert_eq!(host_of("127.0.0.1:4460"), "127.0.0.1");
+        assert_eq!(host_of("[::1]:4460"), "::1");
+        assert_eq!(host_of("primary"), "primary");
+        assert_eq!(host_of("::1"), "::1");
+    }
+
+    #[test]
+    fn tls_off_builds_no_config() {
+        let off = crate::config::ReplicationTlsConfig::default();
+        let profile = crate::crypto_profile::CryptoProfile::Cnsa2;
+        assert!(server_tls_from_config(&off, profile).unwrap().is_none());
+        assert!(
+            client_tls_from_config(&off, "p:1", profile)
+                .unwrap()
+                .is_none()
+        );
+    }
     use crate::core::hlc::HybridTimestamp;
     use crate::core::id::NodeId;
     use crate::core::interning::GLOBAL_INTERNER;

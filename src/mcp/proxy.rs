@@ -337,7 +337,14 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    // An `https://` daemon URL gets post-quantum TLS (ADR-0073).
+    let tls = crate::crypto_profile::tls::client_config(
+        crate::crypto_profile::CryptoProfile::Default,
+        crate::crypto_profile::tls::mozilla_roots(),
+    )
+    .map_err(|e| ProxyError::Client(e.to_string()))?;
     let client = reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
         .connect_timeout(config.connect_timeout)
         .timeout(config.request_timeout)
         .build()

@@ -26,6 +26,8 @@ use crate::encryption::factory::Algorithm;
 
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "pq-tls")]
+pub mod tls;
 
 /// The cryptographic policy for a database (`crypto_profile` in TOML).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -218,7 +220,7 @@ impl CryptoProfile {
     #[must_use]
     pub fn check_config(self, config: &AletheiaDBConfig) -> ComplianceReport {
         let mut violations = Vec::new();
-        self.check_encryption(config, &mut violations);
+        violations.extend(self.check_encryption(&config.encryption).violations);
         if config.chain.enabled && !self.permits_digest(DigestAlgorithm::Sha256) {
             violations.push(Violation {
                 component: Component::ProvenanceChain,
@@ -227,12 +229,12 @@ impl CryptoProfile {
         }
         let replication = &config.replication;
         if (replication.listen_addr.is_some() || replication.primary_addr.is_some())
+            && !replication.tls.enabled
             && !self.permits_unencrypted_transport()
         {
             violations.push(Violation {
                 component: Component::Replication,
-                detail: "the replication feed has no TLS, so it has no permitted key exchange"
-                    .to_owned(),
+                detail: "the replication feed has no TLS; set replication.tls".to_owned(),
             });
         }
         ComplianceReport {
@@ -241,11 +243,44 @@ impl CryptoProfile {
         }
     }
 
-    fn check_encryption(self, config: &AletheiaDBConfig, violations: &mut Vec<Violation>) {
-        let encryption = &config.encryption;
-        if !encryption.enabled {
-            return;
+    /// Report what an encryption-at-rest config uses that this profile does
+    /// not permit. A disabled config is never a violation.
+    ///
+    /// [`AletheiaDB::enable_encryption`](crate::db::AletheiaDB::enable_encryption)
+    /// runs this too, so a database can't turn on a non-compliant cipher
+    /// after it opened.
+    #[must_use]
+    pub fn check_encryption(
+        self,
+        encryption: &crate::encryption::config::EncryptionConfig,
+    ) -> ComplianceReport {
+        let mut violations = Vec::new();
+        if encryption.enabled {
+            self.check_enabled_encryption(encryption, &mut violations);
         }
+        ComplianceReport {
+            profile: self,
+            violations,
+        }
+    }
+
+    /// Report what a key provider uses that this profile does not permit.
+    /// Key rotation runs this on the new key source.
+    #[must_use]
+    pub fn check_key_provider(self, key_provider: &KeyProviderConfig) -> ComplianceReport {
+        let mut violations = Vec::new();
+        self.check_provider(key_provider, &mut violations);
+        ComplianceReport {
+            profile: self,
+            violations,
+        }
+    }
+
+    fn check_enabled_encryption(
+        self,
+        encryption: &crate::encryption::config::EncryptionConfig,
+        violations: &mut Vec<Violation>,
+    ) {
         match encryption.algorithm {
             Algorithm::Aes256Gcm => {}
             Algorithm::ChaCha20Poly1305 => {
@@ -274,8 +309,12 @@ impl CryptoProfile {
                 detail: "data keys are derived with HKDF-SHA256".to_owned(),
             });
         }
+        self.check_provider(&encryption.key_provider, violations);
+    }
+
+    fn check_provider(self, key_provider: &KeyProviderConfig, violations: &mut Vec<Violation>) {
         // (what the provider uses, whether this profile permits it)
-        let provider = match &encryption.key_provider {
+        let provider = match key_provider {
             KeyProviderConfig::Env { .. } | KeyProviderConfig::File { .. } => None,
             KeyProviderConfig::PassphraseFile { .. } => Some((
                 "the passphrase key file is wrapped with Argon2id or PBKDF2-SHA256",
@@ -286,7 +325,7 @@ impl CryptoProfile {
                 self.permits_key_exchange(KeyExchangeGroup::X25519MlKem768),
             )),
             KeyProviderConfig::Vault { .. } => Some((
-                "the Vault client uses rustls with ring, which has no ML-KEM",
+                "the Vault client offers X25519MLKEM768 and classical groups, not ML-KEM-1024 only",
                 self.permits_key_exchange(KeyExchangeGroup::X25519),
             )),
         };

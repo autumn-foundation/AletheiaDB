@@ -713,7 +713,11 @@ impl AletheiaDB {
         // can skip them before the first new write.
         db.wal.seal_lsn_holes();
         #[cfg(not(target_arch = "wasm32"))]
-        db.start_replication_transport(&config.replication, replication_token)?;
+        db.start_replication_transport(
+            &config.replication,
+            replication_token,
+            config.crypto_profile,
+        )?;
         #[cfg(target_arch = "wasm32")]
         let _ = replication_token;
         Ok(db)
@@ -780,6 +784,7 @@ impl AletheiaDB {
                 // Ephemeral (in-memory) DB: no encryption config and cannot be
                 // enabled; default algorithm (Issue #3616 PR3).
                 configured_encryption_algorithm: crate::encryption::factory::Algorithm::default(),
+                crypto_profile: crate::crypto_profile::CryptoProfile::Default,
                 constraint_registry: Arc::new(crate::core::constraint::ConstraintRegistry::new()),
                 // `with_full_config` has no index-persistence data dir; schema
                 // constraints are in-memory only (ephemeral `new()` path).

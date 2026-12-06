@@ -262,7 +262,10 @@ fn cnsa2_flags_chacha_auto_and_hkdf_sha256() {
 
 #[test]
 fn cnsa2_flags_remote_key_providers() {
-    for (key, needle) in [(vault_key(), "ring"), (kms_key(), "X25519MLKEM768")] {
+    for (key, needle) in [
+        (vault_key(), "X25519MLKEM768"),
+        (kms_key(), "X25519MLKEM768"),
+    ] {
         let report = CryptoProfile::Cnsa2.check_config(&encrypted(Algorithm::Aes256Gcm, key));
         let provider: Vec<_> = report
             .violations
@@ -369,4 +372,79 @@ fn toml_selects_the_profile() {
     let config = AletheiaDBConfig::from_toml_str("").unwrap();
     assert_eq!(config.crypto_profile, CryptoProfile::Default);
     assert!(AletheiaDBConfig::from_toml_str("crypto_profile = \"fips\"\n").is_err());
+}
+
+#[test]
+fn replication_with_tls_complies_with_cnsa2() {
+    let mut config = AletheiaDBConfig::default();
+    config.replication = ReplicationConfig::builder()
+        .primary_addr("10.0.0.1:7000")
+        .tls(crate::config::ReplicationTlsConfig::client("/ca.pem"))
+        .build();
+    assert!(CryptoProfile::Cnsa2.check_config(&config).is_compliant());
+}
+
+#[test]
+fn component_checks_match_check_config() {
+    let config = encrypted(Algorithm::ChaCha20Poly1305, vault_key());
+    let whole = CryptoProfile::Cnsa2.check_config(&config);
+    let encryption = CryptoProfile::Cnsa2.check_encryption(&config.encryption);
+    assert_eq!(whole.violations, encryption.violations);
+    let provider = CryptoProfile::Cnsa2.check_key_provider(&vault_key());
+    assert_eq!(components(&provider), [Component::KeyProvider]);
+    assert!(
+        CryptoProfile::Cnsa2
+            .check_key_provider(&env_key())
+            .is_compliant()
+    );
+    assert!(
+        CryptoProfile::Default
+            .check_key_provider(&vault_key())
+            .is_compliant()
+    );
+}
+
+#[test]
+fn enable_encryption_is_checked_against_the_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = AletheiaDBConfig::builder()
+        .wal(
+            crate::config::WalConfigBuilder::new()
+                .wal_dir(dir.path().join("wal"))
+                .build(),
+        )
+        .crypto_profile(CryptoProfile::Cnsa2)
+        .build();
+    let mut db = crate::AletheiaDB::with_unified_config(config).unwrap();
+    match db.enable_encryption(env_key()) {
+        Err(crate::core::error::Error::FailedPrecondition(msg)) => {
+            assert!(
+                msg.contains("cnsa2") && msg.contains("HKDF-SHA256"),
+                "{msg}"
+            );
+        }
+        Err(other) => panic!("wrong error: {other}"),
+        Ok(_) => panic!("a cnsa2 database enabled HKDF-SHA256 encryption"),
+    }
+}
+
+#[test]
+fn key_rotation_is_checked_against_the_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = AletheiaDBConfig::builder()
+        .wal(
+            crate::config::WalConfigBuilder::new()
+                .wal_dir(dir.path().join("wal"))
+                .build(),
+        )
+        .crypto_profile(CryptoProfile::Cnsa2)
+        .build();
+    let db = crate::AletheiaDB::with_unified_config(config).unwrap();
+    match db.rotate_index_keys(vault_key()) {
+        Err(crate::core::error::Error::FailedPrecondition(msg)) => {
+            assert!(msg.contains("encryption.key_provider"), "{msg}");
+        }
+        Err(other) => panic!("wrong error: {other}"),
+        Ok(_) => panic!("a cnsa2 database rotated to a Vault key"),
+    }
 }

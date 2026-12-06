@@ -54,9 +54,17 @@ after autumn-web 0.11).
    new endpoint.
 4. **Phases.** One PR each.
    - Phase 0 (this ADR): the profile and the open-time check.
-   - Phase 1, transport: the Vault and sharding clients move to aws-lc-rs
-     with the profile's groups. Replication gets TLS. The server takes
-     autumn-web's `tls_provider` when the crate upgrades past 0.11.
+   - Phase 1, transport (done): the `pq-tls` feature and
+     `src/crypto_profile/tls.rs` build every rustls config from the
+     profile, on aws-lc-rs. The Vault client and the MCP daemon relay use
+     the `default` groups. The sharding RPC client takes
+     `RpcConfig::crypto_profile` and, under `cnsa2`, refuses an `http://`
+     endpoint. The replication feed gets TLS (`[replication.tls]`) with the
+     database's profile, and `cnsa2` permits replication only with it.
+     `enable_encryption` and `rotate_index_keys` now run the profile check
+     too, so a `cnsa2` database can't turn on at runtime what open refuses.
+     The server takes autumn-web's `tls_provider` when the crate upgrades
+     past 0.11.
    - Phase 2, signatures: versioned signatures for audit exports and
      erasure attestations: Ed25519 (verify only), ML-DSA-87, and the
      composite. A verifier requires the scheme its policy names, so a
@@ -70,8 +78,10 @@ after autumn-web 0.11).
 
 - `default` changes nothing. A config without `crypto_profile` behaves as
   before.
-- Until Phases 1 to 3 land, `cnsa2` refuses encryption at rest, the chain,
-  remote key providers and replication. The error names each one.
+- Until Phases 2 and 3 land, `cnsa2` refuses encryption at rest, the chain
+  and remote key providers. The Vault client stays on the `default` groups,
+  which offer classical groups too. The error names each one.
+- Replication without TLS is still permitted under `default`.
 - `cnsa2` uses pure ML-KEM-1024 and no hybrid. rustls 0.23 has no
   `SecP384r1MLKEM1024` (RFC 10024) yet. When it does, a CNSA hybrid can be
   added to `cnsa2` without a format change.

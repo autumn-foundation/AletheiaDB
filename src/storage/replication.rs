@@ -43,6 +43,8 @@ pub mod feed;
 mod hole_tests;
 pub mod source;
 pub mod tcp;
+#[cfg(all(test, feature = "pq-tls"))]
+mod tls_tests;
 
 pub use applier::ReplicationOptions;
 pub use feed::{FetchOutcome, LsnRange, ReplicationFeed};

@@ -787,6 +787,10 @@ impl AletheiaDB {
     /// * a key provider cannot source an MEK;
     /// * a filesystem or decryption error occurs during re-encryption.
     pub fn rotate_index_keys(&self, new_key_source: KeyProviderConfig) -> Result<RotationReport> {
+        // The new key source must meet the crypto profile (ADR-0073).
+        self.crypto_profile
+            .check_key_provider(&new_key_source)
+            .into_result()?;
         let manager = self.require_rotation_prereqs()?;
         let enc_cfg = self
             .encryption_config
