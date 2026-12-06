@@ -82,7 +82,9 @@ fn inline_test_modules(source: &str) -> Vec<(usize, String)> {
             .iter()
             .rev()
             .take_while(|l| l.starts_with("#[") || l.starts_with("///"));
-        if attrs.clone().any(|a| is_test_cfg(a)) {
+        // Doc comments are walked over but never decide: a doc line that
+        // mentions `cfg(test)` does not gate the module.
+        if attrs.clone().any(|a| a.starts_with("#[") && is_test_cfg(a)) {
             found.push((i + 1, name.to_string()));
         }
     }
@@ -135,6 +137,11 @@ fn ignores_declarations_and_non_test_modules() {
     let not_test =
         "#[cfg(not(test))]\nmod real {\n}\n#[cfg(feature = \"testing\")]\nmod hooks {\n}\n";
     assert!(inline_test_modules(not_test).is_empty());
+
+    // Regression: `race_seam` in api/transaction/write.rs is production code
+    // whose doc comment quotes a test cfg.
+    let documented = "/// only compiled under\n/// `#[cfg(any(test, feature = \"testing\"))]`.\n#[doc(hidden)]\npub mod race_seam {\n}\n";
+    assert!(inline_test_modules(documented).is_empty());
 
     let nested = "mod outer {\n    #[cfg(test)]\n    mod tests {\n    }\n}\n";
     assert!(inline_test_modules(nested).is_empty());
