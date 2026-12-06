@@ -43,9 +43,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [ADR-0072](docs/adr/0072-temporal-vector-snapshot-tiers.md).
 - `MemoryStats::changes_accumulated_size` now counts the changes since the
   last snapshot, and `snapshots_since_full` counts the snapshots in memory.
+- **Breaking:** `WHERE` in AQL, single-pattern Cypher and SQL now uses
+  openCypher three-valued logic, as multi-pattern Cypher already did. A
+  missing or null property is null, so `n.k <> 1`, `NOT n.k = 1` and
+  `NOT n.k IN [...]` no longer match a node without `k`, and a range or
+  string comparison between incompatible types is null rather than false
+  (so `NOT` no longer turns it into a match). Use `IS NULL` to select missing
+  properties. See `docs/query-language-design.md`.
 
 ### Fixed
 
+- Snapshot isolation lost updates under concurrent read-modify-write. The
+  first-committer-wins check ran only before the commit lock, so a
+  transaction that committed in between was not seen; it now runs again under
+  the commit clock. It also treated a version committed at the reader's
+  snapshot stamp as visible, though reads treat it as invisible; such a
+  version is now a conflict. The delete-orphan write-skew check had the same
+  off-by-one and could orphan an edge.
+- `WriteTransaction::get_node` / `get_edge` returned `NotFound` for an
+  entity another transaction had updated since the snapshot. They now return
+  the snapshot version, as `ReadTransaction` does.
+- SQL `IS NULL` missed absent properties and `IS NOT NULL` matched them. AQL
+  `IS NULL` missed properties stored as null.
 - AS OF traversals (`get_outgoing_edges_at_time`,
   `get_incoming_edges_at_time` and the queries built on them) returned
   nothing for edges written before a restart. Startup replaced the temporal

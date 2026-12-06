@@ -438,10 +438,19 @@ RETURN n
 | `n.prop STARTS WITH str` | `Predicate::StartsWith { key, prefix }` |
 | `n.prop ENDS WITH str` | `Predicate::EndsWith { key, suffix }` |
 | `EXISTS(n.prop)` | `Predicate::Exists(key)` |
-| `n.prop IS NULL` | `Predicate::NotExists(key)` |
+| `n.prop IS NULL` | `Or[NotExists(key), Eq { key, Null }]` |
+| `n.prop IS NOT NULL` | `And[Exists(key), Ne { key, Null }]` |
 | `p1 AND p2` | `Predicate::And(vec![p1, p2])` |
 | `p1 OR p2` | `Predicate::Or(vec![p1, p2])` |
 | `NOT p` | `Predicate::Not(Box::new(p))` |
+
+`WHERE` uses openCypher three-valued logic in AQL, single-pattern Cypher and
+SQL alike. A missing or null property is null, so every comparison on it
+(`=`, `<>`, `<`, `IN`, `CONTAINS`, ...) is null, and so is a range comparison
+between values with no order (a string against a number). `NOT null` is null,
+`false AND null` is false, and `true OR null` is true. A row is kept only
+when the whole predicate is true. To match rows where a property is missing,
+use `IS NULL`.
 
 ## Parser Architecture
 

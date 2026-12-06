@@ -1,7 +1,8 @@
 //! Differential battle test: Cypher over a random graph vs. a direct model.
 //!
-//! The model encodes the engine's documented semantics: an absent property
-//! makes `<>` true and other comparisons false (single-pattern pipeline), and
+//! The model encodes the engine's documented semantics: openCypher
+//! three-valued logic (an absent property makes every comparison null, and
+//! `NOT null` is null), and
 //! a hop binds each distinct neighbor once per anchor, never the anchor
 //! itself (`TraversalIterator`'s node-distinct v1 semantics). It found the
 //! negative-literal parse failure (`tests/cypher_negative_literals.rs`).
@@ -84,10 +85,9 @@ fn run(db: &AletheiaDB, q: &str, var: &str) -> Result<Vec<NodeId>, TestCaseError
     Ok(out)
 }
 
-/// Single-pattern semantics today: an absent property makes `<>` true and
-/// every other comparison false; NOT negates that.
-fn cmp_opt(op: &str, a: Option<i64>, b: i64) -> bool {
-    a.map_or(op == "<>", |a| cmp(op, a, b))
+/// openCypher three-valued comparison: `None` is null.
+fn cmp_opt(op: &str, a: Option<i64>, b: i64) -> Option<bool> {
+    a.map(|a| cmp(op, a, b))
 }
 
 /// One hop as the traversal engine defines it (documented v1 semantics):
@@ -131,14 +131,14 @@ proptest! {
         // Property comparison.
         let q = format!("MATCH (n:L{label}) WHERE n.k {op} {v} RETURN n");
         let want = sorted(g.nodes.iter().enumerate()
-            .filter(|(_, (l, k))| *l == label && cmp_opt(op, *k, v))
+            .filter(|(_, (l, k))| *l == label && cmp_opt(op, *k, v) == Some(true))
             .map(|(i, _)| ids[i]).collect());
         prop_assert_eq!(run(&db, &q, "n")?, want, "{}", q);
 
         // NOT of the comparison.
         let q = format!("MATCH (n:L{label}) WHERE NOT (n.k {op} {v}) RETURN n");
         let want = sorted(g.nodes.iter().enumerate()
-            .filter(|(_, (l, k))| *l == label && !cmp_opt(op, *k, v))
+            .filter(|(_, (l, k))| *l == label && cmp_opt(op, *k, v) == Some(false))
             .map(|(i, _)| ids[i]).collect());
         prop_assert_eq!(run(&db, &q, "n")?, want, "{}", q);
 
@@ -155,7 +155,7 @@ proptest! {
         // Hop with a target filter.
         let q = format!("MATCH (a:L{label})-[:E{elabel}]->(b) WHERE b.k {op} {v} RETURN b");
         let want = sorted(hop(&g, label, elabel, true).into_iter()
-            .filter(|(_, t)| cmp_opt(op, g.nodes[*t].1, v))
+            .filter(|(_, t)| cmp_opt(op, g.nodes[*t].1, v) == Some(true))
             .map(|(_, t)| ids[t]).collect());
         prop_assert_eq!(run(&db, &q, "b")?, want, "{}", q);
 

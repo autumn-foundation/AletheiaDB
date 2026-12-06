@@ -165,14 +165,30 @@ mod phase1_basic_sql {
     }
 
     #[test]
+    fn test_parse_select_with_where_not() {
+        let query = parse_sql("SELECT * FROM nodes WHERE NOT age = 1").unwrap();
+        let filter_op = query.ops.iter().find(|op| matches!(op, QueryOp::Filter(_)));
+        assert!(matches!(
+            filter_op,
+            Some(QueryOp::Filter(Predicate::Not(inner)))
+                if matches!(inner.as_ref(), Predicate::Eq { key, .. } if key == "age")
+        ));
+    }
+
+    #[test]
     fn test_parse_select_with_where_is_null() {
         let query = parse_sql("SELECT * FROM nodes WHERE deleted_at IS NULL").unwrap();
         let filter_op = query.ops.iter().find(|op| matches!(op, QueryOp::Filter(_)));
         assert!(filter_op.is_some());
         if let Some(QueryOp::Filter(pred)) = filter_op {
+            // Absent or stored null.
             assert!(matches!(
                 pred,
-                Predicate::Eq { key, value: PredicateValue::Null } if key == "deleted_at"
+                Predicate::Or(arms) if matches!(
+                    arms.as_slice(),
+                    [Predicate::NotExists(k1), Predicate::Eq { key: k2, value: PredicateValue::Null }]
+                        if k1 == "deleted_at" && k2 == "deleted_at"
+                )
             ));
         }
     }
@@ -183,9 +199,14 @@ mod phase1_basic_sql {
         let filter_op = query.ops.iter().find(|op| matches!(op, QueryOp::Filter(_)));
         assert!(filter_op.is_some());
         if let Some(QueryOp::Filter(pred)) = filter_op {
+            // Present and not a stored null.
             assert!(matches!(
                 pred,
-                Predicate::Ne { key, value: PredicateValue::Null } if key == "email"
+                Predicate::And(arms) if matches!(
+                    arms.as_slice(),
+                    [Predicate::Exists(k1), Predicate::Ne { key: k2, value: PredicateValue::Null }]
+                        if k1 == "email" && k2 == "email"
+                )
             ));
         }
     }

@@ -810,35 +810,13 @@ impl MultiEval<'_> {
     fn eval_predicate(&self, expr: &CypherExpr, binding: &Binding) -> Result<Tri, CypherError> {
         match expr {
             CypherExpr::Comparison { left, op, right } => {
-                // Edge-property leaf (Issue #3622): when one side is a property
-                // access on a variable bound to an EDGE, evaluate with the shared
-                // openCypher **node**-semantics -- definite True/False (never the
-                // three-valued Null used for node leaves), `Ne` on an absent
-                // property includes, and reserved structural fields resolve
-                // against the edge struct. This makes SQL == AQL == Cypher for
-                // edge predicates. Node-variable leaves fall through unchanged.
-                if let Some((edge, prop)) = edge_property_operand(left, binding) {
-                    let rhs = self.eval_value(right, binding)?;
-                    return Ok(Tri::from_bool(edge_leaf_compare(
-                        edge,
-                        prop,
-                        rhs.as_ref(),
-                        *op,
-                    )));
-                }
-                if let Some((edge, prop)) = edge_property_operand(right, binding) {
-                    let lhs = self.eval_value(left, binding)?;
-                    return Ok(Tri::from_bool(edge_leaf_compare(
-                        edge,
-                        prop,
-                        lhs.as_ref(),
-                        super::converter::flip_cypher_comp_op(*op),
-                    )));
-                }
-                let l = self.eval_value(left, binding)?;
-                let r = self.eval_value(right, binding)?;
+                // An edge-property operand (Issue #3622) resolves reserved
+                // structural fields against the edge struct first. Edge and
+                // node leaves share the three-valued rules below.
+                let l = self.eval_operand(left, binding)?;
+                let r = self.eval_operand(right, binding)?;
                 match (l, r) {
-                    (Some(a), Some(b)) => Ok(Tri::from_bool(compare(&a, &b, *op))),
+                    (Some(a), Some(b)) => Ok(compare(&a, &b, *op)),
                     // A comparison with a null/absent operand is Null, not False.
                     _ => Ok(Tri::Null),
                 }
@@ -860,21 +838,8 @@ impl MultiEval<'_> {
                 Ok(Tri::from_bool(self.eval_value(inner, binding)?.is_some()))
             }
             CypherExpr::In { expr, values } => {
-                // Edge-property IN (Issue #3622): definite node-semantics bool
-                // so `NOT (r.<absent> IN [...])` includes, matching AQL / SQL.
-                if let Some((edge, prop)) = edge_property_operand(expr, binding) {
-                    let candidates: Vec<Option<PropertyValue>> = values
-                        .iter()
-                        .map(|c| self.eval_value(c, binding))
-                        .collect::<Result<_, _>>()?;
-                    let result = match edge_leaf_value(edge, prop) {
-                        Some(v) => edge_leaf_in(&v, &candidates),
-                        None => false,
-                    };
-                    return Ok(Tri::from_bool(result));
-                }
                 // A null subject makes IN Null.
-                let Some(needle) = self.eval_value(expr, binding)? else {
+                let Some(needle) = self.eval_operand(expr, binding)? else {
                     return Ok(Tri::Null);
                 };
                 // Three-valued IN (openCypher): a match short-circuits to True;
@@ -890,14 +855,13 @@ impl MultiEval<'_> {
                 }
                 Ok(if saw_null { Tri::Null } else { Tri::False })
             }
-            // String predicates with a null/non-string subject are Null -- unless
-            // the subject is an edge property, which uses definite node-semantics
-            // (Issue #3622) so `NOT (r.<absent> CONTAINS 'x')` includes.
+            // String predicates with a null/non-string subject are Null, for
+            // node and edge (Issue #3622) properties alike.
             CypherExpr::Contains { expr, substring } => {
                 if let Some((edge, prop)) = edge_property_operand(expr, binding) {
-                    return Ok(Tri::from_bool(edge_leaf_string_op(edge, prop, |s| {
+                    return Ok(edge_leaf_string_op(edge, prop, |s| {
                         s.contains(substring.as_str())
-                    })));
+                    }));
                 }
                 Ok(match self.eval_string(expr, binding)? {
                     Some(s) => Tri::from_bool(s.contains(substring)),
@@ -906,9 +870,9 @@ impl MultiEval<'_> {
             }
             CypherExpr::StartsWith { expr, prefix } => {
                 if let Some((edge, prop)) = edge_property_operand(expr, binding) {
-                    return Ok(Tri::from_bool(edge_leaf_string_op(edge, prop, |s| {
+                    return Ok(edge_leaf_string_op(edge, prop, |s| {
                         s.starts_with(prefix.as_str())
-                    })));
+                    }));
                 }
                 Ok(match self.eval_string(expr, binding)? {
                     Some(s) => Tri::from_bool(s.starts_with(prefix)),
@@ -917,9 +881,9 @@ impl MultiEval<'_> {
             }
             CypherExpr::EndsWith { expr, suffix } => {
                 if let Some((edge, prop)) = edge_property_operand(expr, binding) {
-                    return Ok(Tri::from_bool(edge_leaf_string_op(edge, prop, |s| {
+                    return Ok(edge_leaf_string_op(edge, prop, |s| {
                         s.ends_with(suffix.as_str())
-                    })));
+                    }));
                 }
                 Ok(match self.eval_string(expr, binding)? {
                     Some(s) => Tri::from_bool(s.ends_with(suffix)),
@@ -936,6 +900,23 @@ impl MultiEval<'_> {
                 ))),
             },
         }
+    }
+
+    /// Evaluate a comparison operand. A property of an edge-bound variable
+    /// (Issue #3622) resolves reserved structural fields (`type`, `source`,
+    /// ...) against the edge struct before its properties; anything else is
+    /// [`eval_value`](Self::eval_value). A stored null is `None`.
+    fn eval_operand(
+        &self,
+        expr: &CypherExpr,
+        binding: &Binding,
+    ) -> Result<Option<PropertyValue>, CypherError> {
+        if let Some((edge, prop)) = edge_property_operand(expr, binding) {
+            return Ok(edge_leaf_value(edge, prop)
+                .map(std::borrow::Cow::into_owned)
+                .filter(|v| !matches!(v, PropertyValue::Null)));
+        }
+        self.eval_value(expr, binding)
     }
 
     /// Evaluate an expression to an optional scalar value (`None` == null).
@@ -959,7 +940,8 @@ impl MultiEval<'_> {
                         "property access references unbound variable '{variable}'"
                     ))
                 })?;
-                Ok(entity_property(entity, property))
+                // A stored null is null, like an absent property.
+                Ok(entity_property(entity, property).filter(|v| !matches!(v, PropertyValue::Null)))
             }
             CypherExpr::Grouped(inner) => self.eval_value(inner, binding),
             CypherExpr::Variable(name) => Err(CypherError::UnsupportedFeature(format!(
@@ -1484,35 +1466,6 @@ fn edge_property_operand<'b>(
     }
 }
 
-/// Compare an edge property leaf `edge.prop <op> other` with openCypher
-/// **node**-semantics (Issue #3622): reserved structural fields shadow user
-/// props; an absent property makes `Ne` true and every other operator false
-/// (never the three-valued Null of the node-leaf path). A null right-hand
-/// operand makes the comparison not-true.
-///
-/// AQL/Cypher edge-predicate asymmetry: this Cypher multi-variable path rejects
-/// temporal `AS OF` for the *whole* clause (node and edge alike; see the module
-/// house rule), so an edge predicate here always evaluates the current-state
-/// edge. Point-in-time edge predicates (the edge reconstructed at an AS-OF
-/// coordinate) are an AQL capability via `Predicate::EdgeScoped`; the semantics
-/// on the edge value itself are identical across both languages and SQL.
-fn edge_leaf_compare(
-    edge: &Edge,
-    prop: &str,
-    other: Option<&PropertyValue>,
-    op: CypherCompOp,
-) -> bool {
-    let Some(other) = other else {
-        return false;
-    };
-    match edge_leaf_value(edge, prop) {
-        Some(v) => compare(&v, other, op),
-        // Absent property: openCypher node-semantics -- `Ne` includes, all else
-        // excludes.
-        None => matches!(op, CypherCompOp::Ne),
-    }
-}
-
 /// Resolve an edge leaf's value (Issue #3622): reserved structural fields
 /// (`type`/`label`/`source`/`target`/`id`) shadow user props, otherwise the
 /// edge's own properties. Shared by every edge-leaf evaluator so the
@@ -1527,32 +1480,29 @@ fn edge_leaf_value<'a>(edge: &'a Edge, prop: &str) -> Option<std::borrow::Cow<'a
     edge.get_property(prop).map(Cow::Borrowed)
 }
 
-/// Evaluate `edge.prop IN candidates` with openCypher **node**-semantics
-/// (Issue #3622): an absent property is definite `false` (never three-valued
-/// Null), a present value matches iff it loosely-equals any non-null candidate.
-/// This keeps `NOT (r.<absent> IN [...])` == `true`, matching AQL / SQL.
-fn edge_leaf_in(v: &PropertyValue, candidates: &[Option<PropertyValue>]) -> bool {
-    candidates.iter().flatten().any(|cv| loosely_equal(v, cv))
-}
-
-/// Evaluate a string edge-leaf op (`CONTAINS`/`STARTS WITH`/`ENDS WITH`) with
-/// node-semantics (Issue #3622): a missing or non-string edge value is definite
-/// `false`, so `NOT (r.<absent> CONTAINS 'x')` == `true`, matching AQL / SQL.
-fn edge_leaf_string_op(edge: &Edge, prop: &str, f: impl FnOnce(&str) -> bool) -> bool {
+/// Evaluate a string edge-leaf op (`CONTAINS`/`STARTS WITH`/`ENDS WITH`)
+/// (Issue #3622): a missing, null or non-string edge value is Null.
+fn edge_leaf_string_op(edge: &Edge, prop: &str, f: impl FnOnce(&str) -> bool) -> Tri {
     match edge_leaf_value(edge, prop).as_deref() {
-        Some(PropertyValue::String(s)) => f(s.as_ref()),
-        _ => false,
+        Some(PropertyValue::String(s)) => Tri::from_bool(f(s.as_ref())),
+        _ => Tri::Null,
     }
 }
 
-fn compare(a: &PropertyValue, b: &PropertyValue, op: CypherCompOp) -> bool {
+/// Compare two present, non-null values. Equality is definite; a range
+/// comparison between values with no order (a string and a number) is Null.
+fn compare(a: &PropertyValue, b: &PropertyValue, op: CypherCompOp) -> Tri {
+    let ordered = |accept: fn(Ordering) -> bool| match partial_cmp(a, b) {
+        Some(o) => Tri::from_bool(accept(o)),
+        None => Tri::Null,
+    };
     match op {
-        CypherCompOp::Eq => loosely_equal(a, b),
-        CypherCompOp::Ne => !loosely_equal(a, b),
-        CypherCompOp::Lt => partial_cmp(a, b) == Some(Ordering::Less),
-        CypherCompOp::Le => matches!(partial_cmp(a, b), Some(Ordering::Less | Ordering::Equal)),
-        CypherCompOp::Gt => partial_cmp(a, b) == Some(Ordering::Greater),
-        CypherCompOp::Ge => matches!(partial_cmp(a, b), Some(Ordering::Greater | Ordering::Equal)),
+        CypherCompOp::Eq => Tri::from_bool(loosely_equal(a, b)),
+        CypherCompOp::Ne => Tri::from_bool(!loosely_equal(a, b)),
+        CypherCompOp::Lt => ordered(|o| o == Ordering::Less),
+        CypherCompOp::Le => ordered(|o| o != Ordering::Greater),
+        CypherCompOp::Gt => ordered(|o| o == Ordering::Greater),
+        CypherCompOp::Ge => ordered(|o| o != Ordering::Less),
     }
 }
 

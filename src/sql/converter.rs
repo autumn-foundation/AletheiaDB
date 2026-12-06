@@ -360,19 +360,33 @@ impl SqlConverter {
         match expr {
             Expr::BinaryOp { left, op, right } => self.convert_binary_op(left, op, right),
             Expr::Nested(inner) => self.convert_expr_to_predicate(inner),
+            Expr::UnaryOp {
+                op: sqlparser::ast::UnaryOperator::Not,
+                expr: inner,
+            } => Ok(Predicate::Not(Box::new(
+                self.convert_expr_to_predicate(inner)?,
+            ))),
+            // A property is null when it is absent or stored as null, the same
+            // lowering Cypher uses.
             Expr::IsNull(inner) => {
                 let key = self.expr_to_property_key(inner)?;
-                Ok(Predicate::Eq {
-                    key,
-                    value: PredicateValue::Null,
-                })
+                Ok(Predicate::Or(vec![
+                    Predicate::NotExists(key.clone()),
+                    Predicate::Eq {
+                        key,
+                        value: PredicateValue::Null,
+                    },
+                ]))
             }
             Expr::IsNotNull(inner) => {
                 let key = self.expr_to_property_key(inner)?;
-                Ok(Predicate::Ne {
-                    key,
-                    value: PredicateValue::Null,
-                })
+                Ok(Predicate::And(vec![
+                    Predicate::Exists(key.clone()),
+                    Predicate::Ne {
+                        key,
+                        value: PredicateValue::Null,
+                    },
+                ]))
             }
             Expr::InList {
                 expr,
