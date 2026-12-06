@@ -53,6 +53,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An open could fail with `Temporal(InvalidTimeRange)` after a crash or a
+  hard stop. Background persistence reads the manifest LSN before it saves
+  the history, so the saved history can hold a create and a later delete or
+  retraction while WAL replay starts before the create. Replay then closed
+  the later head at an earlier transaction time. Replay now skips the
+  history side of an operation whose entity head was recorded after it, and
+  an edge update whose edge a later delete removed from current storage
+  takes its endpoints from history.
 - Snapshot isolation lost updates under concurrent read-modify-write. The
   first-committer-wins check ran only before the commit lock, so a
   transaction that committed in between was not seen; it now runs again under

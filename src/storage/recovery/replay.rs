@@ -6,6 +6,10 @@
 //! Each method is idempotent per store (Issues #3419, #3428). Background
 //! persistence can snapshot current and historical storage at different LSNs,
 //! so each store gets an effect only if it does not hold that effect yet.
+//! A store can also be ahead of the replay start: the manifest LSN is read
+//! before the stores are saved. A history head recorded after an operation
+//! means that the history holds the operation, so replay skips its history
+//! side.
 //!
 //! Each create, delete, and retract method closes the old head's transaction
 //! time before it adds a version. `apply_*_update` does this for an update.
@@ -20,7 +24,7 @@ use super::{
     mint_structural_version_id,
 };
 use crate::core::constraint::ConstraintRegistry;
-use crate::core::error::Result;
+use crate::core::error::{Result, StorageError};
 use crate::core::graph::{Edge, Node};
 use crate::core::id::{EdgeId, NodeId, TxId, VersionId};
 use crate::core::interning::InternedString;
@@ -206,6 +210,7 @@ impl<'a> Replayer<'a> {
         if current_node.is_some() && live.is_some() {
             return Ok(());
         }
+        let ahead = node_history_ahead(self.historical, head, ts);
 
         // Use the version id of the store that already holds this create, so
         // that current and historical stay aligned. Use a new id only when no
@@ -236,7 +241,8 @@ impl<'a> Replayer<'a> {
             self.current.insert_node_direct(node, ts)?;
         }
 
-        if live.is_none() {
+        // A history that is ahead holds this create and a later close.
+        if live.is_none() && !ahead {
             // A tombstone or retraction head: this entry re-creates the id.
             // Keep the explicit close (Issue #3407, see module doc).
             if let Some(prev) = head {
@@ -274,6 +280,7 @@ impl<'a> Replayer<'a> {
         if current_edge.is_some() && live.is_some() {
             return Ok(());
         }
+        let ahead = edge_history_ahead(self.historical, head, ts);
 
         let version_id = match (live, &current_edge) {
             (Some(vid), _) => vid,
@@ -303,7 +310,7 @@ impl<'a> Replayer<'a> {
             self.current.insert_edge_direct(edge)?;
         }
 
-        if live.is_none() {
+        if live.is_none() && !ahead {
             // Keep the explicit close (Issue #3407, see module doc).
             if let Some(prev) = head {
                 self.historical
@@ -390,8 +397,18 @@ impl<'a> Replayer<'a> {
         ts: Timestamp,
     ) -> Result<()> {
         self.next_version_id = bump_next_version_id(self.next_version_id, version_id);
-        let current_edge = self.current.get_edge(edge_id)?;
-        let (source, target) = (current_edge.source, current_edge.target);
+        // A current store that is ahead can hold a later delete of the
+        // edge. The history head then gives the endpoints.
+        let current_edge = self.current.get_edge(edge_id).ok();
+        let (source, target) = match &current_edge {
+            Some(edge) => (edge.source, edge.target),
+            None => self
+                .historical
+                .get_current_edge_version(edge_id)
+                .and_then(|vid| self.historical.get_edge_version(vid))
+                .map(|v| (v.source, v.target))
+                .ok_or(StorageError::EdgeNotFound(edge_id))?,
+        };
 
         let reasserted = if self.historical.get_edge_version(version_id).is_none() {
             let plan = self.historical.plan_edge_update(edge_id, logged.valid_from);
@@ -421,6 +438,10 @@ impl<'a> Replayer<'a> {
             Some(head) => head,
             None => (version_id, logged.label, logged.properties),
         };
+        if current_edge.is_none() {
+            // The current store is ahead and holds a later delete.
+            return Ok(());
+        }
         let edge = Edge::with_metadata(edge_id, label, source, target, properties, vid, metadata);
         self.current.update_edge_direct(edge)
     }
@@ -440,7 +461,11 @@ impl<'a> Replayer<'a> {
     ) -> Result<()> {
         let current_node = self.current.get_node(node_id).ok();
         let (head, live) = node_heads(self.historical, node_id);
-        let payload = node_close_payload(self.historical, current_node.as_ref(), head, live)?;
+        let payload = if node_history_ahead(self.historical, head, ts) {
+            None
+        } else {
+            node_close_payload(self.historical, current_node.as_ref(), head, live)?
+        };
 
         if let Some((label, properties)) = payload {
             // Close the head and every other recorded slice, like the live
@@ -477,7 +502,11 @@ impl<'a> Replayer<'a> {
     ) -> Result<()> {
         let current_edge = self.current.get_edge(edge_id).ok();
         let (head, live) = edge_heads(self.historical, edge_id);
-        let payload = edge_close_payload(self.historical, current_edge.as_ref(), head, live)?;
+        let payload = if edge_history_ahead(self.historical, head, ts) {
+            None
+        } else {
+            edge_close_payload(self.historical, current_edge.as_ref(), head, live)?
+        };
 
         if let Some((label, source, target, properties)) = payload {
             // Like the live `apply_edge_delete`. Keep this close (Issue #3407).
@@ -523,7 +552,11 @@ impl<'a> Replayer<'a> {
     ) -> Result<()> {
         let current_node = self.current.get_node(node_id).ok();
         let (head, live) = node_heads(self.historical, node_id);
-        let payload = node_close_payload(self.historical, current_node.as_ref(), head, live)?;
+        let payload = if node_history_ahead(self.historical, head, ts) {
+            None
+        } else {
+            node_close_payload(self.historical, current_node.as_ref(), head, live)?
+        };
 
         if let Some((label, properties)) = payload {
             let valid_from = head
@@ -563,7 +596,11 @@ impl<'a> Replayer<'a> {
     ) -> Result<()> {
         let current_edge = self.current.get_edge(edge_id).ok();
         let (head, live) = edge_heads(self.historical, edge_id);
-        let payload = edge_close_payload(self.historical, current_edge.as_ref(), head, live)?;
+        let payload = if edge_history_ahead(self.historical, head, ts) {
+            None
+        } else {
+            edge_close_payload(self.historical, current_edge.as_ref(), head, live)?
+        };
 
         if let Some((label, source, target, properties)) = payload {
             let valid_from = head
@@ -709,4 +746,31 @@ fn edge_close_payload(
         ))),
         None => Ok(None),
     }
+}
+
+/// Returns `true` when the node's history head was recorded after `ts`.
+///
+/// Background persistence takes the manifest LSN before it saves the
+/// history. So the saved history can hold writes past that LSN, and replay
+/// can meet an operation that the history holds with later ones. The
+/// history side of that operation is then already applied. A close of the
+/// later head at the earlier `ts` breaks the transaction-time order and
+/// fails the open.
+fn node_history_ahead(
+    historical: &HistoricalStorage,
+    head: Option<VersionId>,
+    ts: Timestamp,
+) -> bool {
+    head.and_then(|vid| historical.get_node_version(vid))
+        .is_some_and(|v| v.temporal.transaction_time().start() > ts)
+}
+
+/// Edge form of [`node_history_ahead`].
+fn edge_history_ahead(
+    historical: &HistoricalStorage,
+    head: Option<VersionId>,
+    ts: Timestamp,
+) -> bool {
+    head.and_then(|vid| historical.get_edge_version(vid))
+        .is_some_and(|v| v.temporal.transaction_time().start() > ts)
 }
