@@ -46,6 +46,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- AS OF traversals (`get_outgoing_edges_at_time`,
+  `get_incoming_edges_at_time` and the queries built on them) returned
+  nothing for edges written before a restart. Startup replaced the temporal
+  adjacency index with an empty one after it had loaded and replayed it. It
+  is now rebuilt from the edge versions, keeping loaded entries for versions
+  in the cold tier.
+- AS OF traversals missed an edge when another edge of the same node had a
+  closed valid time (any edge update leaves one). The scan stopped at the
+  first entry that ended before the query time, but entries are sorted by
+  `valid_from` only.
+- `AletheiaDB::with_wal_config` / `with_full_config` started empty on a WAL
+  directory that already held entries, handed out ids the WAL had used, and
+  the next recovering open dropped those acknowledged writes. They now replay
+  the WAL. `AletheiaDB::with_config` is ephemeral like `AletheiaDB::new`; it
+  used to write to `./aletheiadb/wal`, shared by every caller in the working
+  directory.
+- `delete_node_cascade` failed with `EdgeNotFound` when the same transaction
+  had already deleted one of the node's committed edges (for example by
+  cascading the other endpoint).
+- Dropping a database opened with index persistence blocked for up to a
+  second while the persistence worker finished its poll sleep.
 - `crypto_profile = "cnsa2"`: `enable_encryption` and `rotate_index_keys` did
   not run the profile check, so a database could turn on at runtime what
   open refuses. Both now return the same `FailedPrecondition`.
