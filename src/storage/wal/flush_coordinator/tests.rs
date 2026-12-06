@@ -1152,7 +1152,7 @@ fn test_replication_min_lsn_survives_full_sealed_truncation() {
 /// stall (Issue #3798 review round 3).
 ///
 /// Unlike the marker-scoped scan in `concurrent_system`, this one is
-/// file-wide up to the test module: every production path in this file is
+/// file-wide up to the test module declaration: every production path in this file is
 /// either the flush thread's own or background maintenance sharing its
 /// hazard, so there is no region here where a print macro would be safe.
 /// Route diagnostics through `super::log_wal_diagnostic` instead.
@@ -1162,7 +1162,9 @@ fn test_no_panicking_print_macros_in_flush_coordinator() {
 
     // The boundary and the needles are assembled at runtime so this
     // test's own source can never match itself.
-    let boundary = format!("{}{}", "mod te", "sts {");
+    // The tests live in `flush_coordinator/tests.rs`; the parent ends its
+    // production code at the `mod tests;` declaration.
+    let boundary = format!("{}{}", "mod te", "sts;");
     let production = match SOURCE.find(boundary.as_str()) {
         Some(at) => &SOURCE[..at],
         None => panic!("the test module declaration moved; this guard scans the wrong range"),
