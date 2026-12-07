@@ -2601,11 +2601,18 @@ impl FilterIterator {
         })
     }
 
+    /// `=` on a stored value and a literal. Floats compare with exact IEEE 754
+    /// equality, as openCypher, [`PropertyValue`]'s `==`, the fused
+    /// `PropertyScan` and the multi-pattern Cypher evaluator do: `NaN` equals
+    /// nothing and `-0.0 = 0.0`. An absolute tolerance such as `f64::EPSILON`
+    /// is wrong at both ends of the range: above 2.0 it is below one ULP, so
+    /// it is exact anyway, and near zero it is wider than the values
+    /// themselves, so `1e-300 = 2e-300` held.
     fn compare_eq(&self, prop: &PropertyValue, value: &PredicateValue) -> bool {
         match (prop, value) {
             (PropertyValue::Bool(a), PredicateValue::Bool(b)) => a == b,
             (PropertyValue::Int(a), PredicateValue::Int(b)) => a == b,
-            (PropertyValue::Float(a), PredicateValue::Float(b)) => (a - b).abs() < f64::EPSILON,
+            (PropertyValue::Float(a), PredicateValue::Float(b)) => a == b,
             (PropertyValue::String(a), PredicateValue::String(b)) => a.as_ref() == b.as_str(),
             (PropertyValue::Null, PredicateValue::Null) => true,
             _ => false,

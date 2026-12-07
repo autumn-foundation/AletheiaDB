@@ -283,3 +283,83 @@ fn test_commit_log_error_display() {
     };
     assert!(format!("{}", err).contains("Checksum"));
 }
+
+// ==================== Damaged Entry Tests ====================
+
+/// A one-participant commit entry with its checksum recomputed after `patch`
+/// rewrites the entry body, so only the damaged field fails validation.
+fn patched_entry(patch: impl FnOnce(&mut [u8])) -> Vec<u8> {
+    let ts = HybridTimestamp::new(1000, 0).ok();
+    let mut data = CommitLogEntry::commit(1, TxId::new(7), vec![make_shard_id(3)], ts).serialize();
+    let end = data.len() - 4;
+    patch(&mut data[4..end]);
+    let checksum = compute_checksum(&data[4..end]);
+    data[end..].copy_from_slice(&checksum.to_le_bytes());
+    data
+}
+
+// Body layout: type(1) lsn(8) tx(8) time(8) count(2) shard(2) ts_flag(1) ts(12).
+const SHARD_AT: usize = 27;
+const TS_AT: usize = 30;
+
+#[test]
+fn test_entry_rejects_out_of_range_shard_id() {
+    let data = patched_entry(|body| {
+        body[SHARD_AT..SHARD_AT + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+    });
+    let err = CommitLogEntry::deserialize(&data).unwrap_err();
+    assert!(
+        matches!(&err, CommitLogError::InvalidEntry(m) if m.contains("Invalid shard ID")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn test_entry_rejects_out_of_range_commit_timestamp() {
+    let data = patched_entry(|body| {
+        let wallclock = crate::core::temporal::MAX_VALID_TIMESTAMP + 1;
+        body[TS_AT..TS_AT + 8].copy_from_slice(&wallclock.to_le_bytes());
+    });
+    let err = CommitLogEntry::deserialize(&data).unwrap_err();
+    assert!(
+        matches!(&err, CommitLogError::InvalidEntry(m) if m.contains("MAX_VALID_TIMESTAMP")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn test_entry_serialized_size_matches_serialize() {
+    let with_ts = CommitLogEntry::commit(
+        5,
+        TxId::new(9),
+        vec![make_shard_id(0), make_shard_id(1), make_shard_id(2)],
+        HybridTimestamp::new(42, 1).ok(),
+    );
+    assert_eq!(with_ts.serialized_size(), with_ts.serialize().len());
+    let without_ts = CommitLogEntry::commit(5, TxId::new(9), vec![], None);
+    assert_eq!(without_ts.serialized_size(), without_ts.serialize().len());
+}
+
+#[test]
+fn test_persistent_log_reports_uncreatable_parent() {
+    let dir = TempDir::new().unwrap();
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"").unwrap();
+    let err = PersistentCommitLog::new(blocker.join("commit.log"), CommitLogConfig::default())
+        .expect_err("a file in place of the parent directory must fail");
+    assert!(
+        matches!(&err, CommitLogError::IoError(m) if m.contains("create directory")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn test_persistent_log_reports_unreadable_existing_log() {
+    let dir = TempDir::new().unwrap();
+    // The log path exists but is a directory, so recovery cannot read it.
+    let path = dir.path().join("commit.log");
+    std::fs::create_dir(&path).unwrap();
+    let err = PersistentCommitLog::new(&path, CommitLogConfig::default())
+        .expect_err("a directory in place of the log must fail");
+    assert!(matches!(err, CommitLogError::IoError(_)), "{err:?}");
+}

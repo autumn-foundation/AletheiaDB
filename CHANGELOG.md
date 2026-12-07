@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Float `=` is exact in `WHERE`.** AQL, single-pattern Cypher and SQL
+  compared floats with an absolute `f64::EPSILON` tolerance, so values near
+  zero that differ (`1e-300` and `2e-300`) matched each other, and `= Infinity`
+  matched nothing. `=`, `<>` and `IN` now use IEEE 754 equality, like
+  openCypher, multi-pattern Cypher and the label + equality scan: `NaN` equals
+  nothing and `-0.0 = 0.0`. Whether a row matches no longer depends on the
+  query plan. If you relied on the tolerance, compare a range instead
+  (`n.x >= a AND n.x <= b`).
 - The audit-export artifact is format 3. Format-2 (Ed25519) artifacts and
   attestations recorded before this change still verify. A format-3 artifact
   needs a verifier from this release.
@@ -33,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   field.
 - The default `audit-export` feature now builds aws-lc-rs (aws-lc-sys, a C
   library) for ML-DSA-87.
+
+### Fixed
+
+- Cypher reads float literals with an exponent (`1e-300`, `6.022E23`). Before,
+  the lexer stopped at the `e` and the query failed to parse.
 
 ## [0.4.0] - 2026-12-06
 

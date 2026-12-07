@@ -879,3 +879,92 @@ fn read_artifact_rejects_unassigned_version_zero() {
         BackupError::IncompatibleVersion { found: 0, .. }
     ));
 }
+
+/// Every version the reader knows routes a body that is not that version's
+/// payload shape to `Serialization`, never to another version's decoder.
+#[test]
+fn read_artifact_rejects_corrupt_payload_for_every_known_version() {
+    let dir = TempDir::new().unwrap();
+    let garbage = zstd::encode_all(&b"not a backup payload"[..], 3).unwrap();
+    for version in 1..=BACKUP_FORMAT_VERSION {
+        let path = dir.path().join(format!("corrupt_v{version}.albk"));
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&BACKUP_MAGIC);
+        bytes.extend_from_slice(&version.to_le_bytes());
+        bytes.extend_from_slice(&garbage);
+        std::fs::write(&path, &bytes).unwrap();
+
+        let err = read_artifact(&path).unwrap_err();
+        assert!(
+            matches!(err, BackupError::Serialization(_)),
+            "version {version}: unexpected error {err:?}"
+        );
+    }
+}
+
+#[test]
+fn read_artifact_missing_file_yields_io() {
+    let dir = TempDir::new().unwrap();
+    let err = read_artifact(&dir.path().join("absent.albk")).unwrap_err();
+    assert!(
+        matches!(err, BackupError::Io(_)),
+        "unexpected error {err:?}"
+    );
+}
+
+#[test]
+fn write_artifact_reports_unwritable_target() {
+    let dir = TempDir::new().unwrap();
+    // The parent of the target is a regular file, so the atomic write fails.
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"").unwrap();
+    let err = write_artifact(&empty_payload(), &blocker.join("out.albk")).unwrap_err();
+    assert!(
+        matches!(err, BackupError::Io(_)),
+        "unexpected error {err:?}"
+    );
+}
+
+/// A restore that cannot write one of its index files fails with `Io` and
+/// leaves the `.restore-in-progress` sentinel, so `check_target_empty`
+/// refuses a second restore over the half-written directory.
+#[test]
+fn materialize_failure_leaves_restore_sentinel() {
+    type Blocked = fn(&IndexPersistenceManager) -> std::path::PathBuf;
+    let cases: [(&str, Blocked); 4] = [
+        ("interner", |m| m.interner_path()),
+        ("graph", |m| m.graph_path().join("adjacency.idx")),
+        ("temporal", |m| m.temporal_path().join("versions.idx")),
+        ("manifest", |m| m.manifest_path()),
+    ];
+    for (name, blocked) in cases {
+        let dir = TempDir::new().unwrap();
+        let manager = IndexPersistenceManager::new(dir.path());
+        manager.ensure_directories().unwrap();
+        // A directory where the file must go makes that one write fail.
+        std::fs::create_dir_all(blocked(&manager)).unwrap();
+
+        let err = materialize_to_dir(&empty_payload(), dir.path()).unwrap_err();
+        assert!(matches!(err, BackupError::Io(_)), "{name}: {err:?}");
+        assert!(
+            manager.indexes_path().join(".restore-in-progress").exists(),
+            "{name}: sentinel must survive a failed restore"
+        );
+        assert!(
+            check_target_empty(dir.path()).is_err(),
+            "{name}: a second restore must be refused"
+        );
+    }
+}
+
+#[test]
+fn materialize_into_a_file_path_yields_io() {
+    let dir = TempDir::new().unwrap();
+    let file = dir.path().join("not_a_dir");
+    std::fs::write(&file, b"").unwrap();
+    let err = materialize_to_dir(&empty_payload(), &file).unwrap_err();
+    assert!(
+        matches!(err, BackupError::Io(_)),
+        "unexpected error {err:?}"
+    );
+}

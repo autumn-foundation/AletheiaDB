@@ -4228,3 +4228,6 @@ fn decode_property_value(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod corruption_tests;

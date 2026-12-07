@@ -608,6 +608,31 @@ impl<'a> CypherLexer<'a> {
             }
         }
 
+        // Exponent: `e` or `E`, an optional sign, then at least one digit
+        // (`1e-300`, `6.022E23`). A bare `e` is left for the next token.
+        if let Some(&(_, 'e' | 'E')) = self.chars.peek() {
+            let mut lookahead = self.chars.clone();
+            lookahead.next(); // skip the 'e'
+            let signed = matches!(lookahead.peek(), Some(&(_, '+' | '-')));
+            if signed {
+                lookahead.next();
+            }
+            if matches!(lookahead.peek(), Some(&(_, ch)) if ch.is_ascii_digit()) {
+                is_float = true;
+                self.advance(); // consume 'e'
+                if signed {
+                    self.advance();
+                }
+                while let Some(&(_, ch)) = self.chars.peek() {
+                    if ch.is_ascii_digit() {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+
         let end = self
             .chars
             .peek()
