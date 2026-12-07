@@ -921,3 +921,82 @@ fn test_backpressure_zero_initial_spins() {
     };
     let _ = WalRingBuffer::with_config(1024, config);
 }
+
+/// Poison a mutex by panicking on another thread while holding it.
+fn poison<T: Send>(mutex: &Mutex<T>) {
+    thread::scope(|s| {
+        let _ = s
+            .spawn(|| {
+                let _guard = mutex.lock().unwrap();
+                panic!("poison the notifier lock");
+            })
+            .join();
+    });
+    assert!(mutex.is_poisoned());
+}
+
+/// A thread that panicked while holding a notifier lock must not wedge the
+/// commit waiters: completion and its error message still get through.
+#[test]
+fn test_completion_notifier_survives_poisoned_locks() {
+    let notifier = CompletionNotifier::new();
+    poison(&notifier.wait_mutex);
+    poison(&notifier.error);
+
+    notifier.notify_error("disk full");
+    assert_eq!(notifier.wait(), Err("disk full".to_string()));
+    assert_eq!(
+        notifier.wait_timeout(std::time::Duration::from_millis(10)),
+        Err("disk full".to_string())
+    );
+
+    let ok = CompletionNotifier::new();
+    poison(&ok.wait_mutex);
+    ok.notify_success();
+    assert_eq!(ok.wait(), Ok(()));
+    assert_eq!(
+        ok.wait_timeout(std::time::Duration::from_millis(10)),
+        Ok(())
+    );
+}
+
+/// Same as above, but the error arrives while the waiter is parked, so the
+/// waiter reads it on the wake-up path rather than the early-return path.
+#[test]
+fn test_completion_notifier_parked_waiters_see_error_through_poisoned_locks() {
+    for timed in [false, true] {
+        let notifier = Arc::new(CompletionNotifier::new());
+        poison(&notifier.wait_mutex);
+        poison(&notifier.error);
+
+        let waiter = {
+            let notifier = Arc::clone(&notifier);
+            thread::spawn(move || {
+                if timed {
+                    notifier.wait_timeout(std::time::Duration::from_secs(30))
+                } else {
+                    notifier.wait()
+                }
+            })
+        };
+        thread::sleep(std::time::Duration::from_millis(20));
+        notifier.notify_error("fsync failed");
+        assert_eq!(waiter.join().unwrap(), Err("fsync failed".to_string()));
+    }
+}
+
+#[test]
+fn test_completion_notifier_wait_timeout_reports_unknown_durability() {
+    let notifier = CompletionNotifier::default();
+    let err = notifier
+        .wait_timeout(std::time::Duration::from_millis(5))
+        .unwrap_err();
+    assert!(err.contains("durability status UNKNOWN"), "{err}");
+    assert!(!notifier.is_complete());
+}
+
+#[test]
+fn test_with_default_capacity_uses_the_default() {
+    let buf = WalRingBuffer::with_default_capacity();
+    assert_eq!(buf.capacity(), DEFAULT_RING_BUFFER_CAPACITY);
+}

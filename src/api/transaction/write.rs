@@ -3038,13 +3038,33 @@ pub mod race_seam {
     static ARMED: AtomicBool = AtomicBool::new(false);
     #[cfg(any(test, feature = "testing"))]
     static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+    /// When set, only a commit on this thread fires the hook; commits on
+    /// other threads leave it armed. Parallel tests in one process commit
+    /// all the time, and without this one of them can take a hook armed for
+    /// another test.
+    #[cfg(any(test, feature = "testing"))]
+    static OWNER: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
 
     /// Arm a one-shot hook fired by the next commit at the durable-but-unapplied
     /// point. Intended for regression tests only; only compiled under
     /// `#[cfg(any(test, feature = "testing"))]`.
     #[cfg(any(test, feature = "testing"))]
     pub fn arm_pre_apply_once(hook: Box<dyn FnOnce() + Send>) {
+        arm(None, hook);
+    }
+
+    /// Like [`arm_pre_apply_once`], but only a commit on `owner` fires it.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn arm_pre_apply_once_on(owner: std::thread::ThreadId, hook: Box<dyn FnOnce() + Send>) {
+        arm(Some(owner), hook);
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    fn arm(owner: Option<std::thread::ThreadId>, hook: Box<dyn FnOnce() + Send>) {
         if let Ok(mut slot) = HOOK.lock() {
+            *OWNER
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = owner;
             *slot = Some(hook);
             ARMED.store(true, Ordering::Release);
         }
@@ -3058,6 +3078,9 @@ pub mod race_seam {
         if let Ok(mut slot) = HOOK.lock() {
             *slot = None;
         }
+        *OWNER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// Fire and consume the armed hook exactly once. Called on the commit hot
@@ -3073,10 +3096,18 @@ pub mod race_seam {
             // Disarm atomically so concurrent commits never double-fire. This
             // branch is unreachable without the arming surface (test/testing only).
             #[cfg(any(test, feature = "testing"))]
-            if ARMED.swap(false, Ordering::AcqRel) {
-                let hook = HOOK.lock().ok().and_then(|mut slot| slot.take());
-                if let Some(hook) = hook {
-                    hook();
+            {
+                let owner = *OWNER
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if owner.is_some_and(|o| o != std::thread::current().id()) {
+                    return;
+                }
+                if ARMED.swap(false, Ordering::AcqRel) {
+                    let hook = HOOK.lock().ok().and_then(|mut slot| slot.take());
+                    if let Some(hook) = hook {
+                        hook();
+                    }
                 }
             }
         }

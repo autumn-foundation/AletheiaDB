@@ -800,23 +800,18 @@ fn test_temporal_persist_keeps_interner_consistent_with_temporal_string_ids() {
     assert_eq!(resolved, &unique_value);
 }
 
-/// Issue #3387 availability fix, save-path variant: `persist_temporal_index`
-/// must materialize sparse vector deltas (node AND edge) against their
-/// reconstructed base state in the persisted copy -- succeeding instead of
-/// hard-failing -- while leaving the live in-memory delta sparse. The
-/// persisted file must reconstruct the updated vectors on restore.
-#[test]
-fn test_persist_temporal_index_materializes_sparse_vector_deltas() {
+/// History with one node and one edge whose second version stores its
+/// embedding change as a `VectorDelta::Sparse` delta (Issue #3387).
+fn sparse_delta_history() -> (
+    Arc<RwLock<HistoricalStorage>>,
+    NodeId,
+    crate::core::id::EdgeId,
+    Vec<f32>,
+) {
     use crate::core::id::EdgeId;
     use crate::core::version::{VectorDelta, VersionData};
-    use crate::storage::index_persistence::temporal::restore_into_historical_storage;
 
-    let temp_dir = tempfile::tempdir().unwrap();
-    let manager = Arc::new(IndexPersistenceManager::new(temp_dir.path()));
-    let tracker = Arc::new(PersistenceTracker::new());
-    let temporal_indexes = Arc::new(TemporalIndexes::new());
     let historical = Arc::new(RwLock::new(HistoricalStorage::new()));
-
     let node_label = GLOBAL_INTERNER.intern("SparseSaveNode").unwrap();
     let edge_label = GLOBAL_INTERNER.intern("SPARSE_SAVE_EDGE").unwrap();
     let node_id = NodeId::new(1).unwrap();
@@ -911,6 +906,25 @@ fn test_persist_temporal_index_materializes_sparse_vector_deltas() {
             "precondition: edge update must produce VectorDelta::Sparse"
         );
     }
+    (historical, node_id, edge_id, updated_vec)
+}
+
+/// Issue #3387 availability fix, save-path variant: `persist_temporal_index`
+/// must materialize sparse vector deltas (node AND edge) against their
+/// reconstructed base state in the persisted copy -- succeeding instead of
+/// hard-failing -- while leaving the live in-memory delta sparse. The
+/// persisted file must reconstruct the updated vectors on restore.
+#[test]
+fn test_persist_temporal_index_materializes_sparse_vector_deltas() {
+    use crate::core::version::{VectorDelta, VersionData};
+    use crate::storage::index_persistence::temporal::restore_into_historical_storage;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(IndexPersistenceManager::new(temp_dir.path()));
+    let tracker = Arc::new(PersistenceTracker::new());
+    let temporal_indexes = Arc::new(TemporalIndexes::new());
+
+    let (historical, node_id, edge_id, updated_vec) = sparse_delta_history();
 
     // The save must succeed (pre-fix: hard error demanding materialization).
     persist_temporal_index(&historical, &temporal_indexes, &manager, &tracker, 0)
@@ -953,6 +967,96 @@ fn test_persist_temporal_index_materializes_sparse_vector_deltas() {
         Some(updated_vec.as_slice()),
         "restored edge head must reconstruct the updated embedding"
     );
+}
+
+/// The snapshot persist path (`persist_temporal_index_from_snapshot`, used by
+/// the coherent background persist) materializes sparse vector deltas from
+/// the versions captured in the snapshot, the same as the locked path.
+#[test]
+fn test_persist_temporal_index_from_snapshot_materializes_sparse_vector_deltas() {
+    use crate::storage::index_persistence::temporal::restore_into_historical_storage;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(IndexPersistenceManager::new(temp_dir.path()));
+    let tracker = Arc::new(PersistenceTracker::new());
+    let (historical, node_id, edge_id, updated_vec) = sparse_delta_history();
+    let snapshot = historical
+        .read()
+        .create_snapshot(crate::storage::wal::LSN(0));
+
+    persist_temporal_index_from_snapshot(&snapshot, &manager, &tracker, 0)
+        .expect("snapshot persist must materialize sparse deltas, not fail");
+
+    let temporal_data = load_temporal_index(&manager.temporal_path().join("versions.idx"))
+        .expect("failed to load persisted temporal index");
+    let mut restored = HistoricalStorage::new();
+    restore_into_historical_storage(&temporal_data, &mut restored).unwrap();
+
+    let node_head = restored.get_current_node_version(node_id).unwrap();
+    let node_props = restored.reconstruct_node_properties(node_head).unwrap();
+    assert_eq!(
+        node_props.get("embedding").and_then(|v| v.as_vector()),
+        Some(updated_vec.as_slice())
+    );
+    let edge_head = restored.get_current_edge_version(edge_id).unwrap();
+    let edge_props = restored.reconstruct_edge_properties(edge_head).unwrap();
+    assert_eq!(
+        edge_props.get("embedding").and_then(|v| v.as_vector()),
+        Some(updated_vec.as_slice())
+    );
+}
+
+/// A sparse delta whose base version is not in the snapshot (for example,
+/// migrated to cold storage) fails the persist rather than writing an entry
+/// that cannot be reconstructed.
+#[test]
+fn test_reconstruct_base_from_snapshot_refuses_a_chain_that_leaves_the_snapshot() {
+    let (historical, node_id, edge_id, _) = sparse_delta_history();
+    let hist = historical.read();
+    let node_head = hist.get_current_node_version(node_id).unwrap();
+    let node = hist.get_node_version(node_head).unwrap();
+    let edge_head = hist.get_current_edge_version(edge_id).unwrap();
+    let edge = hist.get_edge_version(edge_head).unwrap();
+
+    let err = reconstruct_node_base_from_snapshot(&std::collections::HashMap::new(), node)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("is not in the persistence snapshot"), "{err}");
+    let err = reconstruct_edge_base_from_snapshot(&std::collections::HashMap::new(), edge)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("is not in the persistence snapshot"), "{err}");
+}
+
+/// A chain that ends without an anchor has no base state to apply the delta
+/// to, so reconstruction fails instead of guessing.
+#[test]
+fn test_reconstruct_base_from_snapshot_refuses_a_chain_without_an_anchor() {
+    let (historical, node_id, edge_id, _) = sparse_delta_history();
+    let hist = historical.read();
+    let node_head = hist.get_current_node_version(node_id).unwrap();
+    let node = hist.get_node_version(node_head).unwrap();
+    let edge_head = hist.get_current_edge_version(edge_id).unwrap();
+    let edge = hist.get_edge_version(edge_head).unwrap();
+
+    // Stand a delta with no predecessor in for the anchor the head points at.
+    let mut orphan_node = node.clone();
+    orphan_node.prev_version = None;
+    let node_map =
+        std::collections::HashMap::from([(node.prev_version.unwrap(), Arc::new(orphan_node))]);
+    let err = reconstruct_node_base_from_snapshot(&node_map, node)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no anchor in chain"), "{err}");
+
+    let mut orphan_edge = edge.clone();
+    orphan_edge.prev_version = None;
+    let edge_map =
+        std::collections::HashMap::from([(edge.prev_version.unwrap(), Arc::new(orphan_edge))]);
+    let err = reconstruct_edge_base_from_snapshot(&edge_map, edge)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no anchor in chain"), "{err}");
 }
 
 // ============================================================================

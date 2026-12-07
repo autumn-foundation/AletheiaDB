@@ -5383,22 +5383,74 @@ mod first_committer_wins_race {
     /// transaction while the winner's commit stamp is in flight. That
     /// transaction's snapshot parks on the winner's stamp, so the winner's
     /// version has `commit_ts == snapshot_ts`: invisible to the reader.
-    /// A commit on another thread re-arms the seam and passes through.
+    /// Commits on other threads (parallel tests) pass through and leave the
+    /// seam armed.
     fn arm_on(
         owner: std::thread::ThreadId,
         db: Arc<AletheiaDB>,
         slot: Slot,
         stage: Arc<dyn Fn(&mut crate::api::transaction::WriteTransaction) + Send + Sync>,
     ) {
-        crate::api::transaction::write::race_seam::arm_pre_apply_once(Box::new(move || {
-            if std::thread::current().id() != owner {
-                arm_on(owner, db, slot, stage);
-                return;
-            }
-            let mut tx = db.write_transaction().expect("begin loser");
-            stage(&mut tx);
-            *slot.lock().expect("slot") = Some(tx);
+        crate::api::transaction::write::race_seam::arm_pre_apply_once_on(
+            owner,
+            Box::new(move || {
+                let mut tx = db.write_transaction().expect("begin loser");
+                stage(&mut tx);
+                *slot.lock().expect("slot") = Some(tx);
+            }),
+        );
+    }
+
+    /// An owned seam ignores commits on other threads and stays armed for
+    /// its owner; an unowned seam fires on the first commit anywhere.
+    #[test]
+    fn owned_seam_fires_only_on_its_owner_thread() {
+        use crate::api::transaction::write::race_seam;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let _seam = SEAM
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = Arc::new(AletheiaDB::new().unwrap());
+        let fired = Arc::new(AtomicUsize::new(0));
+        let commit = |db: &AletheiaDB| {
+            db.create_node("N", PropertyMapBuilder::new().build())
+                .unwrap();
+        };
+
+        let hit = Arc::clone(&fired);
+        race_seam::arm_pre_apply_once_on(
+            std::thread::current().id(),
+            Box::new(move || {
+                hit.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        let other = Arc::clone(&db);
+        std::thread::spawn(move || commit(&other)).join().unwrap();
+        assert_eq!(fired.load(Ordering::SeqCst), 0, "another thread's commit");
+        commit(&db);
+        assert_eq!(fired.load(Ordering::SeqCst), 1, "the owner's commit");
+        commit(&db);
+        assert_eq!(fired.load(Ordering::SeqCst), 1, "the seam fires once");
+
+        let hit = Arc::clone(&fired);
+        race_seam::arm_pre_apply_once(Box::new(move || {
+            hit.fetch_add(1, Ordering::SeqCst);
         }));
+        let other = Arc::clone(&db);
+        std::thread::spawn(move || commit(&other)).join().unwrap();
+        assert_eq!(
+            fired.load(Ordering::SeqCst),
+            2,
+            "an unowned seam fires anywhere"
+        );
+
+        race_seam::arm_pre_apply_once_on(
+            std::thread::current().id(),
+            Box::new(|| panic!("cleared")),
+        );
+        race_seam::clear();
+        commit(&db);
     }
 
     fn take(slot: &Slot) -> crate::api::transaction::WriteTransaction {
