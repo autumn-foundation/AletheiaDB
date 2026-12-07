@@ -71,6 +71,15 @@ pub enum AuditError {
         profile: crate::crypto_profile::CryptoProfile,
     },
 
+    /// The crypto profile does not permit the hash-chain digest (ADR-0073).
+    #[error("crypto_profile = \"{profile}\" does not permit a {digest} hash chain")]
+    DigestNotPermitted {
+        /// The digest the artifact's chain uses.
+        digest: crate::crypto_profile::DigestAlgorithm,
+        /// The profile that refused it.
+        profile: crate::crypto_profile::CryptoProfile,
+    },
+
     /// The embedded public key did not match the caller-supplied trusted key.
     #[error("public key mismatch: artifact is signed by a different key than the trusted one")]
     KeyMismatch,

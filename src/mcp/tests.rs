@@ -11954,6 +11954,7 @@ mod database_stats_tests {
             vec![
                 "enabled",
                 "genesis_digest",
+                "hash_algorithm",
                 "head_digest",
                 "head_seq",
                 "last_verified",
@@ -17063,6 +17064,10 @@ mod audit_export_tool_tests {
         );
         assert!(!is_err, "audit_export failed: {resp}");
         assert_eq!(resp["version_count"].as_u64(), Some(1));
+        assert_eq!(
+            resp["hash_algorithm"],
+            serde_json::json!("sha256-linked-v1")
+        );
 
         let pubkey_hex = resp["public_key"].as_str().unwrap();
         let expected_pub = AuditSigningKey::from_seed_bytes(SEED).public_key();

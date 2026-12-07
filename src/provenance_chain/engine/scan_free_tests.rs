@@ -69,7 +69,15 @@ fn entity_verify_fetches_only_the_entity_versions() {
         fsync: ChainFsyncMode::Never,
         dir: None,
     };
-    let chain = ProvenanceChain::open(&config, dir.path(), 1, 0, source.clone() as Arc<_>).unwrap();
+    let chain = ProvenanceChain::open(
+        &config,
+        dir.path(),
+        1,
+        0,
+        crate::provenance_chain::ChainHashAlgorithm::Sha256,
+        source.clone() as Arc<_>,
+    )
+    .unwrap();
     for (commit_ts, logical, id, vid) in specs {
         chain
             .seal_pending_sync(PendingTx {

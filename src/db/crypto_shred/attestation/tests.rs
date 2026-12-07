@@ -16,7 +16,12 @@ fn legacy_record() -> AttestationRecord {
     use ed25519_dalek::Signer as _;
     let seed = [5u8; 32];
     let signer = ed25519_dalek::SigningKey::from_bytes(&seed);
-    let root = canonical_root("subject-1", 3, 1_700_000_000_000_000);
+    let root = canonical_root(
+        SignatureScheme::Ed25519,
+        "subject-1",
+        3,
+        1_700_000_000_000_000,
+    );
     AttestationRecord {
         subject_id: "subject-1".to_string(),
         entity_count: 3,
@@ -107,4 +112,36 @@ fn a_record_with_an_unknown_signature_length_is_corrupt() {
     record.signature.push(0);
     let err = ErasureAttestation::from_record(&record).unwrap_err();
     assert!(matches!(err, CryptoShredError::KeyringCorrupt(_)), "{err}");
+}
+
+#[test]
+fn the_cnsa2_scheme_signs_a_sha384_root() {
+    assert_eq!(
+        root_digest(SignatureScheme::MlDsa87),
+        DigestAlgorithm::Sha384
+    );
+    assert_eq!(
+        root_digest(SignatureScheme::Ed25519MlDsa87),
+        DigestAlgorithm::Sha256
+    );
+    assert_eq!(
+        root_digest(SignatureScheme::Ed25519),
+        DigestAlgorithm::Sha256
+    );
+    let root = canonical_root(SignatureScheme::MlDsa87, "subject-1", 3, 1);
+    assert_eq!(root.len(), 48);
+
+    // A signature over the SHA-256 root does not verify as an ml-dsa-87
+    // attestation, so the two digests can't be swapped.
+    let mut attestation = sign(SignatureScheme::MlDsa87);
+    let sha256_root = canonical_root(
+        SignatureScheme::Ed25519MlDsa87,
+        &attestation.subject_id,
+        attestation.entity_count,
+        attestation.timestamp_micros,
+    );
+    attestation.signature = key()
+        .sign_root(SignatureScheme::MlDsa87, &sha256_root)
+        .unwrap();
+    assert!(!attestation.verify());
 }

@@ -4,7 +4,7 @@
 //! [`super::store`], and (behind the `serde` feature) a JSON representation with
 //! digests rendered as lowercase hex for external export / anchoring.
 
-use super::canonical::EntityKind;
+use super::canonical::{ChainDigest, ChainHashAlgorithm, EntityKind};
 use super::error::{ChainError, ChainResult};
 
 /// A sealed record for one committed transaction.
@@ -32,12 +32,12 @@ pub struct ChainTxRecord {
     pub anchor_lsn: u64,
     /// Per-version leaf hashes, in the same order as `entity_refs`.
     #[cfg_attr(feature = "serde", serde(with = "hex_vec"))]
-    pub leaves: Vec<[u8; 32]>,
+    pub leaves: Vec<ChainDigest>,
     /// `(kind, entity_id, version_id)` for each leaf, in leaf order.
     pub entity_refs: Vec<(EntityKind, u64, u64)>,
     /// This record's chained digest.
     #[cfg_attr(feature = "serde", serde(with = "hex_digest"))]
-    pub digest: [u8; 32],
+    pub digest: ChainDigest,
 }
 
 /// An exported/checkpointed head of the chain — the external anchor used to
@@ -49,23 +49,24 @@ pub struct ChainHead {
     pub seq: u64,
     /// The head record's chained digest.
     #[cfg_attr(feature = "serde", serde(with = "hex_digest"))]
-    pub digest: [u8; 32],
+    pub digest: ChainDigest,
     /// Commit timestamp of the head record (micros).
     pub commit_ts: i64,
     /// WAL LSN the head is anchored at.
     pub anchor_lsn: u64,
     /// The genesis digest this chain was seeded with.
     #[cfg_attr(feature = "serde", serde(with = "hex_digest"))]
-    pub genesis_digest: [u8; 32],
+    pub genesis_digest: ChainDigest,
 }
 
 impl ChainHead {
     /// Construct the genesis head (seq 0) for a chain enabled at
-    /// `(enable_lsn, enable_ts)`. Its `digest` equals its `genesis_digest`, so it
-    /// seeds `chain_step` for the first real transaction.
+    /// `(enable_lsn, enable_ts)` that hashes with `digest`. Its `digest` equals
+    /// its `genesis_digest`, so it seeds `chain_step` for the first real
+    /// transaction.
     #[must_use]
-    pub fn genesis(enable_lsn: u64, enable_ts: i64) -> Self {
-        let g = super::canonical::genesis_digest(enable_lsn, enable_ts);
+    pub fn genesis(digest: ChainHashAlgorithm, enable_lsn: u64, enable_ts: i64) -> Self {
+        let g = super::canonical::genesis_digest(digest, enable_lsn, enable_ts);
         ChainHead {
             seq: 0,
             digest: g,
@@ -73,6 +74,12 @@ impl ChainHead {
             anchor_lsn: enable_lsn,
             genesis_digest: g,
         }
+    }
+
+    /// The hash this head's chain uses, from its genesis digest.
+    #[must_use]
+    pub fn hash_algorithm(&self) -> ChainHashAlgorithm {
+        self.genesis_digest.algorithm()
     }
 }
 
@@ -129,11 +136,10 @@ impl<'a> Reader<'a> {
         Ok(self.take(1)?[0])
     }
 
-    fn digest(&mut self) -> ChainResult<[u8; 32]> {
-        let b = self.take(32)?;
-        let mut arr = [0u8; 32];
-        arr.copy_from_slice(b);
-        Ok(arr)
+    fn digest(&mut self, hash: ChainHashAlgorithm) -> ChainResult<ChainDigest> {
+        let b = self.take(hash.output_len())?;
+        ChainDigest::from_slice(b)
+            .ok_or_else(|| ChainError::BadFraming(format!("invalid {hash} digest length")))
     }
 
     /// A `u64`-prefixed count, guarded against absurd values so a corrupt length
@@ -163,7 +169,10 @@ fn put_u32(out: &mut Vec<u8>, v: u32) {
 impl ChainTxRecord {
     /// Encode the record to its self-contained binary payload (no outer frame).
     pub(super) fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(64 + self.leaves.len() * 32 + self.entity_refs.len() * 17);
+        let digest_len = self.digest.as_bytes().len();
+        let mut out = Vec::with_capacity(
+            32 + (self.leaves.len() + 1) * digest_len + self.entity_refs.len() * 17,
+        );
         put_u64(&mut out, self.seq);
         put_u64(&mut out, self.commit_ts as u64);
         put_u32(&mut out, self.commit_ts_logical);
@@ -171,7 +180,7 @@ impl ChainTxRecord {
         put_u64(&mut out, self.anchor_lsn);
         put_u64(&mut out, self.leaves.len() as u64);
         for leaf in &self.leaves {
-            out.extend_from_slice(leaf);
+            out.extend_from_slice(leaf.as_bytes());
         }
         put_u64(&mut out, self.entity_refs.len() as u64);
         for (kind, id, vid) in &self.entity_refs {
@@ -179,15 +188,15 @@ impl ChainTxRecord {
             put_u64(&mut out, *id);
             put_u64(&mut out, *vid);
         }
-        out.extend_from_slice(&self.digest);
+        out.extend_from_slice(self.digest.as_bytes());
         out
     }
 
-    /// Decode a record from a binary payload (exactly one record; trailing bytes
-    /// are an error).
-    pub(super) fn decode(bytes: &[u8]) -> ChainResult<Self> {
+    /// Decode a record of a chain that hashes with `hash` from a binary
+    /// payload (exactly one record; trailing bytes are an error).
+    pub(super) fn decode(bytes: &[u8], hash: ChainHashAlgorithm) -> ChainResult<Self> {
         let mut r = Reader::new(bytes);
-        let rec = Self::read_from(&mut r)?;
+        let rec = Self::read_from(&mut r, hash)?;
         if r.pos != bytes.len() {
             return Err(ChainError::BadFraming(
                 "trailing bytes after record payload".into(),
@@ -196,16 +205,16 @@ impl ChainTxRecord {
         Ok(rec)
     }
 
-    fn read_from(r: &mut Reader<'_>) -> ChainResult<Self> {
+    fn read_from(r: &mut Reader<'_>, hash: ChainHashAlgorithm) -> ChainResult<Self> {
         let seq = r.u64()?;
         let commit_ts = r.i64()?;
         let commit_ts_logical = r.u32()?;
         let tx_id = r.u64()?;
         let anchor_lsn = r.u64()?;
-        let n_leaves = r.count(32)?;
+        let n_leaves = r.count(hash.output_len())?;
         let mut leaves = Vec::with_capacity(n_leaves);
         for _ in 0..n_leaves {
-            leaves.push(r.digest()?);
+            leaves.push(r.digest(hash)?);
         }
         let n_refs = r.count(17)?;
         let mut entity_refs = Vec::with_capacity(n_refs);
@@ -217,7 +226,7 @@ impl ChainTxRecord {
             let vid = r.u64()?;
             entity_refs.push((kind, id, vid));
         }
-        let digest = r.digest()?;
+        let digest = r.digest(hash)?;
         Ok(ChainTxRecord {
             seq,
             commit_ts,
@@ -234,23 +243,25 @@ impl ChainTxRecord {
 impl ChainHead {
     /// Encode the head to its self-contained binary payload (no outer frame).
     pub(super) fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(8 + 32 + 8 + 8 + 32);
+        let digest_len = self.digest.as_bytes().len();
+        let mut out = Vec::with_capacity(24 + 2 * digest_len);
         put_u64(&mut out, self.seq);
-        out.extend_from_slice(&self.digest);
+        out.extend_from_slice(self.digest.as_bytes());
         put_u64(&mut out, self.commit_ts as u64);
         put_u64(&mut out, self.anchor_lsn);
-        out.extend_from_slice(&self.genesis_digest);
+        out.extend_from_slice(self.genesis_digest.as_bytes());
         out
     }
 
-    /// Decode a head from a binary payload.
-    pub(super) fn decode(bytes: &[u8]) -> ChainResult<Self> {
+    /// Decode the head of a chain that hashes with `hash` from a binary
+    /// payload.
+    pub(super) fn decode(bytes: &[u8], hash: ChainHashAlgorithm) -> ChainResult<Self> {
         let mut r = Reader::new(bytes);
         let seq = r.u64()?;
-        let digest = r.digest()?;
+        let digest = r.digest(hash)?;
         let commit_ts = r.i64()?;
         let anchor_lsn = r.u64()?;
-        let genesis_digest = r.digest()?;
+        let genesis_digest = r.digest(hash)?;
         Ok(ChainHead {
             seq,
             digest,
@@ -267,35 +278,38 @@ impl ChainHead {
 
 #[cfg(feature = "serde")]
 mod hex_digest {
+    use super::ChainDigest;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub fn serialize<S: Serializer>(d: &[u8; 32], s: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer>(d: &ChainDigest, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&super::super::canonical::to_hex(d))
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<ChainDigest, D::Error> {
         let s = String::deserialize(d)?;
-        super::super::canonical::from_hex_32(&s)
-            .ok_or_else(|| serde::de::Error::custom("invalid 32-byte hex digest"))
+        super::super::canonical::from_hex(&s)
+            .ok_or_else(|| serde::de::Error::custom("invalid hex digest (expected 32 or 48 bytes)"))
     }
 }
 
 #[cfg(feature = "serde")]
 mod hex_vec {
+    use super::ChainDigest;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    pub fn serialize<S: Serializer>(v: &[[u8; 32]], s: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer>(v: &[ChainDigest], s: S) -> Result<S::Ok, S::Error> {
         let hexed: Vec<String> = v.iter().map(super::super::canonical::to_hex).collect();
         hexed.serialize(s)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<[u8; 32]>, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ChainDigest>, D::Error> {
         let hexed = Vec::<String>::deserialize(d)?;
         hexed
             .iter()
             .map(|s| {
-                super::super::canonical::from_hex_32(s)
-                    .ok_or_else(|| serde::de::Error::custom("invalid 32-byte hex digest"))
+                super::super::canonical::from_hex(s).ok_or_else(|| {
+                    serde::de::Error::custom("invalid hex digest (expected 32 or 48 bytes)")
+                })
             })
             .collect()
     }

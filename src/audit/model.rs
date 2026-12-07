@@ -25,8 +25,36 @@ pub const AUDIT_FORMAT_VERSION: u32 = 3;
 /// The last format version signed with Ed25519 alone. Still verified.
 pub const LEGACY_ED25519_FORMAT_VERSION: u32 = 2;
 
-/// Hash-chain algorithm identifier embedded in the artifact.
+/// The SHA-256 hash-chain identifier: every format-2 artifact, and format 3
+/// under the `default` crypto profile.
 pub const HASH_ALGORITHM: &str = "sha256-linked-v1";
+
+/// The SHA-384 hash-chain identifier: format 3 under the `cnsa2` crypto
+/// profile (ADR-0073 Phase 3).
+pub const HASH_ALGORITHM_SHA384: &str = "sha384-linked-v1";
+
+/// The hash-chain identifier for a digest, or `None` for a digest the
+/// artifact format does not use (SHA-512).
+#[must_use]
+pub fn hash_algorithm_id(digest: crate::crypto_profile::DigestAlgorithm) -> Option<&'static str> {
+    use crate::crypto_profile::DigestAlgorithm;
+    match digest {
+        DigestAlgorithm::Sha256 => Some(HASH_ALGORITHM),
+        DigestAlgorithm::Sha384 => Some(HASH_ALGORITHM_SHA384),
+        DigestAlgorithm::Sha512 => None,
+    }
+}
+
+/// The digest a hash-chain identifier names.
+#[must_use]
+pub fn hash_algorithm_digest(id: &str) -> Option<crate::crypto_profile::DigestAlgorithm> {
+    use crate::crypto_profile::DigestAlgorithm;
+    match id {
+        HASH_ALGORITHM => Some(DigestAlgorithm::Sha256),
+        HASH_ALGORITHM_SHA384 => Some(DigestAlgorithm::Sha384),
+        _ => None,
+    }
+}
 
 /// Canonical description of what a signature in `scheme` covers. Checked
 /// verbatim during verification so no descriptive field escapes tamper
@@ -301,7 +329,7 @@ pub enum ExportedValue {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChainProof {
-    /// Algorithm identifier (`sha256-linked-v1`).
+    /// Algorithm identifier: `sha256-linked-v1` or `sha384-linked-v1`.
     pub algorithm: String,
     /// Per-version leaf hashes (hex), in flattened entity→version order.
     pub leaves: Vec<String>,

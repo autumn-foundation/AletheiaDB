@@ -12,8 +12,8 @@ use crate::audit::error::{AuditError, AuditResult};
 use crate::audit::model::{
     AUDIT_FORMAT_VERSION, AuditExport, ChainAnchor, ChainProof, CoordinateRecord, EntityIdRecord,
     ExportMetadata, ExportedEntity, ExportedProperty, ExportedProvenance, ExportedValue,
-    ExportedVersion, HASH_ALGORITHM, NotIncludedRecord, ScopeRecord, SignatureBlock, f64_to_token,
-    signed_description,
+    ExportedVersion, HASH_ALGORITHM_SHA384, NotIncludedRecord, ScopeRecord, SignatureBlock,
+    f64_to_token, hash_algorithm_id, signed_description,
 };
 use crate::audit::signing::AuditSigningKey;
 use crate::core::history::{EntityHistory, VersionInfo};
@@ -21,7 +21,7 @@ use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::property::PropertyValue;
 use crate::core::temporal::{TIMESTAMP_MAX, Timestamp, time};
 use crate::core::{EdgeId, NodeId};
-use crate::crypto_profile::SignatureScheme;
+use crate::crypto_profile::{DigestAlgorithm, SignatureScheme};
 use crate::db::AletheiaDB;
 
 /// A reference to a single node or edge for export.
@@ -121,7 +121,9 @@ impl AletheiaDB {
     /// The artifact is signed with the database's
     /// [`crypto_profile`](crate::config::AletheiaDBConfig::crypto_profile)
     /// preferred scheme: `ed25519+ml-dsa-87` under `default`, `ml-dsa-87`
-    /// under `cnsa2` (ADR-0073).
+    /// under `cnsa2` (ADR-0073). Its hash chain uses the profile's preferred
+    /// digest: `sha256-linked-v1` under `default`, `sha384-linked-v1` under
+    /// `cnsa2`.
     ///
     /// # Errors
     /// Returns [`AuditError::NoHistory`] if a single requested entity has no
@@ -143,6 +145,12 @@ impl AletheiaDB {
             return Err(AuditError::SchemeNotPermitted { scheme, profile });
         }
         let public_key = signing_key.public_key().for_scheme(scheme)?;
+        // The format has SHA-256 and SHA-384 chains. A profile that preferred
+        // SHA-512 would get SHA-384, the other CNSA 2.0 digest.
+        let (digest, hash_algorithm) = match hash_algorithm_id(profile.preferred_digest()) {
+            Some(id) => (profile.preferred_digest(), id),
+            None => (DigestAlgorithm::Sha384, HASH_ALGORITHM_SHA384),
+        };
         let redact: BTreeSet<String> = options.redact_keys.iter().cloned().collect();
 
         let (kind_str, requested, entities, not_included, coordinate, hops) =
@@ -181,12 +189,12 @@ impl AletheiaDB {
             redacted_keys,
             entity_count: entities.len(),
             version_count,
-            hash_algorithm: HASH_ALGORITHM.to_string(),
+            hash_algorithm: hash_algorithm.to_string(),
             signature_algorithm: scheme.id().to_string(),
         };
 
         // Integrity: per-version leaves + folded chain root, then sign the root.
-        let (leaves, root) = canonical::compute_chain(&metadata, &entities);
+        let (leaves, root) = canonical::compute_chain(digest, &metadata, &entities);
         let signature = signing_key.sign_root(scheme, &root)?;
 
         Ok(AuditExport {
@@ -194,7 +202,7 @@ impl AletheiaDB {
             metadata,
             entities,
             chain: ChainProof {
-                algorithm: HASH_ALGORITHM.to_string(),
+                algorithm: hash_algorithm.to_string(),
                 leaves: leaves.iter().map(canonical::to_hex).collect(),
                 root: canonical::to_hex(&root),
             },

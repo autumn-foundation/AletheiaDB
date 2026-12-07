@@ -1,4 +1,17 @@
 use super::*;
+use crate::provenance_chain::canonical::{ChainDigest, ChainHashAlgorithm};
+
+/// A SHA-256-length digest of one repeated byte.
+fn d(byte: u8) -> ChainDigest {
+    ChainDigest::from_slice(&[byte; 32]).unwrap()
+}
+
+/// `digest` with its first byte flipped (a tamper).
+fn flipped(digest: ChainDigest) -> ChainDigest {
+    let mut bytes = digest.as_bytes().to_vec();
+    bytes[0] ^= 0xFF;
+    ChainDigest::from_slice(&bytes).unwrap()
+}
 use crate::core::property::PropertyValue;
 use std::collections::HashMap;
 
@@ -45,19 +58,24 @@ fn input(id: u64, vid: u64, name: &str) -> VersionHashInput {
 
 /// Build a clean chain of N single-version transactions plus a source and genesis.
 fn build_chain(specs: &[(u64, u64, &str)]) -> (Vec<ChainTxRecord>, MapSource, ChainHead) {
-    let genesis = ChainHead::genesis(1, 0);
+    let genesis = ChainHead::genesis(ChainHashAlgorithm::Sha256, 1, 0);
     let mut src = MapSource::default();
     let mut records = Vec::new();
     let mut prev = genesis.digest;
     for (i, (id, vid, name)) in specs.iter().enumerate() {
         let vi = input(*id, *vid, name);
         src.insert(vi.clone());
-        let leaf = version_leaf(&vi);
+        let leaf = version_leaf(ChainHashAlgorithm::Sha256, &vi);
         let seq = (i + 1) as u64;
         let commit_ts = 1000 + seq as i64;
         let commit_ts_logical = 0u32;
         let tx_id = seq;
-        let txd = tx_digest(commit_ts, commit_ts_logical, &[leaf]);
+        let txd = tx_digest(
+            ChainHashAlgorithm::Sha256,
+            commit_ts,
+            commit_ts_logical,
+            &[leaf],
+        );
         let digest = chain_step(&prev, &txd);
         records.push(ChainTxRecord {
             seq,
@@ -109,7 +127,7 @@ fn verify_full_detects_deleted_transaction() {
 fn verify_full_detects_single_mutated_leaf() {
     let (mut records, src, genesis) = build_chain(&[(1, 1, "a"), (2, 1, "b")]);
     // Flip a byte of a sealed leaf.
-    records[0].leaves[0][0] ^= 0xFF;
+    records[0].leaves[0] = flipped(records[0].leaves[0]);
     let v = verify_full(&records, &src, &genesis);
     assert!(!v.passed);
     assert_eq!(v.earliest_broken_seq, Some(1));
@@ -140,7 +158,7 @@ fn verify_full_detects_reordered_transactions() {
     // The reorder necessarily changes the canonical head digest.
     assert_ne!(
         v.head_digest_hex,
-        crate::provenance_chain::canonical::to_hex(&clean_head),
+        crate::provenance_chain::canonical::to_hex(clean_head),
         "reorder must change the folded head digest"
     );
 }
@@ -161,9 +179,9 @@ fn verify_full_detects_forged_inserted_transaction() {
         commit_ts_logical: 0,
         tx_id: 12345,
         anchor_lsn: 42,
-        leaves: vec![[0xAAu8; 32]],
+        leaves: vec![d(0xAA)],
         entity_refs: vec![(EntityKind::Node, 999, 999)],
-        digest: [0xBBu8; 32],
+        digest: d(0xBB),
     };
     records.insert(1, forged);
 
@@ -234,7 +252,7 @@ fn verify_against_anchor_detects_fork() {
     let anchor = ChainHead {
         seq: 2,
         // A digest that does not match the real record at seq 2.
-        digest: [0x11u8; 32],
+        digest: d(0x11),
         commit_ts: records[1].commit_ts,
         anchor_lsn: records[1].anchor_lsn,
         genesis_digest: genesis.genesis_digest,
@@ -261,7 +279,7 @@ fn verify_against_anchor_rejects_forged_digest_with_broken_fold() {
     // Forge a log: keep the anchor digest at seq 2, but corrupt the leaves so
     // the fold no longer produces that digest.
     let mut forged = records.clone();
-    forged[1].leaves[0][0] ^= 0xFF; // break the fold under the anchored digest
+    forged[1].leaves[0] = flipped(forged[1].leaves[0]); // break the fold under the anchored digest
     let v = verify_against_anchor(&forged, &genesis, &anchor);
     assert!(!v.passed, "forged log must be rejected");
     assert!(

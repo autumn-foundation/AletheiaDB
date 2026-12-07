@@ -1,7 +1,8 @@
 //! Tamper-evident provenance hash chain (Issue #3351).
 //!
 //! An opt-in, self-contained sidecar that binds every committed transaction into
-//! a domain-separated SHA-256 hash chain over the database's recorded history, so
+//! a domain-separated hash chain (SHA-256, or SHA-384 under the `cnsa2` crypto
+//! profile) over the database's recorded history, so
 //! that any post-hoc alteration of stored versions — editing a byte of a version,
 //! deleting/reordering/inserting a transaction, truncating the tail — is
 //! detectable, and (against an exported anchor) rollback and fork are provable.
@@ -34,9 +35,9 @@ pub mod store;
 pub mod verify;
 
 pub use canonical::{
-    CHAIN_GENESIS_DOMAIN, CHAIN_LEAF_DOMAIN, CHAIN_NODE_DOMAIN, CHAIN_TX_DOMAIN, EntityKind,
-    ProvenanceHashInput, VersionHashInput, chain_step, from_hex_32, genesis_digest, to_hex,
-    tx_digest, version_leaf,
+    CHAIN_GENESIS_DOMAIN, CHAIN_LEAF_DOMAIN, CHAIN_NODE_DOMAIN, CHAIN_TX_DOMAIN, ChainDigest,
+    ChainHashAlgorithm, EntityKind, ProvenanceHashInput, VersionHashInput, chain_step, from_hex,
+    genesis_digest, to_hex, tx_digest, version_leaf,
 };
 pub use config::{ChainConfig, ChainFsyncMode};
 pub use engine::{LastVerified, PendingTx, ProvenanceChain};

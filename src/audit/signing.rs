@@ -64,12 +64,12 @@ const SIGNED_MESSAGE_DOMAIN: &[u8] = b"aletheiadb-signature-v1";
 /// Ed25519 alone signs the bare root (the format before Phase 2). The other
 /// schemes sign the root behind a domain tag and the scheme id.
 #[must_use]
-pub fn signed_message(scheme: SignatureScheme, root: &[u8; 32]) -> Vec<u8> {
+pub fn signed_message(scheme: SignatureScheme, root: &[u8]) -> Vec<u8> {
     if scheme == SignatureScheme::Ed25519 {
         return root.to_vec();
     }
     let id = scheme.id().as_bytes();
-    let mut message = Vec::with_capacity(SIGNED_MESSAGE_DOMAIN.len() + id.len() + 2 + 32);
+    let mut message = Vec::with_capacity(SIGNED_MESSAGE_DOMAIN.len() + id.len() + 2 + root.len());
     message.extend_from_slice(SIGNED_MESSAGE_DOMAIN);
     message.push(0);
     message.extend_from_slice(id);
@@ -263,11 +263,7 @@ impl AuditSigningKey {
     /// # Errors
     /// [`AuditError::InvalidKey`] for [`SignatureScheme::Ed25519`] alone, which
     /// is verify-only, or if ML-DSA-87 signing fails.
-    pub(crate) fn sign_root(
-        &self,
-        scheme: SignatureScheme,
-        root: &[u8; 32],
-    ) -> AuditResult<Vec<u8>> {
+    pub(crate) fn sign_root(&self, scheme: SignatureScheme, root: &[u8]) -> AuditResult<Vec<u8>> {
         if scheme == SignatureScheme::Ed25519 {
             return Err(AuditError::InvalidKey(
                 "ed25519 alone is verify-only; sign with ml-dsa-87 or ed25519+ml-dsa-87"
@@ -442,7 +438,7 @@ impl AuditPublicKey {
         })
     }
 
-    /// Verify a signature over a 32-byte root under `scheme`. Every part of
+    /// Verify a signature over a root (a SHA-256 or SHA-384 digest) under `scheme`. Every part of
     /// the scheme must verify.
     ///
     /// # Errors
@@ -452,7 +448,7 @@ impl AuditPublicKey {
     pub(crate) fn verify_root(
         &self,
         scheme: SignatureScheme,
-        root: &[u8; 32],
+        root: &[u8],
         signature: &[u8],
     ) -> AuditResult<()> {
         if signature.len() != signature_len(scheme) {

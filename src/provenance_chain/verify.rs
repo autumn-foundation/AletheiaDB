@@ -138,11 +138,13 @@ fn verify_full_inner(
         let mut recomputed_leaves = Vec::with_capacity(rec.entity_refs.len());
         for (kind, id, vid) in &rec.entity_refs {
             match src.fetch(*kind, *id, *vid) {
-                Some(input) => recomputed_leaves.push(version_leaf(&input)),
+                Some(input) => {
+                    recomputed_leaves.push(version_leaf(genesis.hash_algorithm(), &input))
+                }
                 None => {
                     return ChainVerification::broken(
                         rec.seq.saturating_sub(1),
-                        super::canonical::to_hex(&prev),
+                        super::canonical::to_hex(prev),
                         rec.seq,
                         format!("version {vid} for entity {id} not found in source"),
                         checked,
@@ -156,7 +158,7 @@ fn verify_full_inner(
         if recomputed_leaves != rec.leaves {
             return ChainVerification::broken(
                 rec.seq.saturating_sub(1),
-                super::canonical::to_hex(&prev),
+                super::canonical::to_hex(prev),
                 rec.seq,
                 "recomputed leaf(s) differ from sealed leaves".to_string(),
                 checked,
@@ -164,12 +166,17 @@ fn verify_full_inner(
         }
 
         // Recompute the tx digest and fold; compare to the sealed digest.
-        let txd = tx_digest(rec.commit_ts, rec.commit_ts_logical, &recomputed_leaves);
+        let txd = tx_digest(
+            genesis.hash_algorithm(),
+            rec.commit_ts,
+            rec.commit_ts_logical,
+            &recomputed_leaves,
+        );
         let step = chain_step(&prev, &txd);
         if step != rec.digest {
             return ChainVerification::broken(
                 rec.seq.saturating_sub(1),
-                super::canonical::to_hex(&prev),
+                super::canonical::to_hex(prev),
                 rec.seq,
                 "recomputed chain digest differs from sealed digest".to_string(),
                 checked,
@@ -190,7 +197,7 @@ fn verify_full_inner(
     ChainVerification {
         passed: true,
         head_seq,
-        head_digest_hex: super::canonical::to_hex(&prev),
+        head_digest_hex: super::canonical::to_hex(prev),
         earliest_broken_seq: None,
         reason: None,
         transactions_checked: checked,
@@ -405,7 +412,7 @@ fn verify_entity_inner(
                 );
             }
         };
-        let recomputed_leaf = version_leaf(&input);
+        let recomputed_leaf = version_leaf(genesis.hash_algorithm(), &input);
         if recomputed_leaf != rec.leaves[occ.leaf_pos] {
             return ChainVerification::broken(
                 rec.seq.saturating_sub(1),
@@ -423,7 +430,12 @@ fn verify_entity_inner(
         } else {
             records[occ.record_idx - 1].digest
         };
-        let txd = tx_digest(rec.commit_ts, rec.commit_ts_logical, &rec.leaves);
+        let txd = tx_digest(
+            genesis.hash_algorithm(),
+            rec.commit_ts,
+            rec.commit_ts_logical,
+            &rec.leaves,
+        );
         if chain_step(&prev, &txd) != rec.digest {
             return ChainVerification::broken(
                 rec.seq.saturating_sub(1),
@@ -441,7 +453,7 @@ fn verify_entity_inner(
         passed: true,
         head_seq,
         head_digest_hex: super::canonical::to_hex(
-            &records.last().map(|r| r.digest).unwrap_or(genesis.digest),
+            records.last().map(|r| r.digest).unwrap_or(genesis.digest),
         ),
         earliest_broken_seq: None,
         reason: None,
@@ -487,7 +499,7 @@ pub fn verify_against_anchor(
 
     let head_seq = ordered.last().map(|r| r.seq).unwrap_or(0);
     let head_digest_hex =
-        super::canonical::to_hex(&ordered.last().map(|r| r.digest).unwrap_or(anchor.digest));
+        super::canonical::to_hex(ordered.last().map(|r| r.digest).unwrap_or(anchor.digest));
 
     // The anchor must descend from the same genesis this chain was seeded with;
     // otherwise the comparison below would be against an unrelated chain.
@@ -505,16 +517,21 @@ pub fn verify_against_anchor(
     // Re-fold from genesis, checking each record's stored digest against the
     // recomputed fold, and capture the recomputed digest at `anchor.seq`.
     let mut prev = genesis.digest;
-    let mut recomputed_at_anchor: Option<[u8; 32]> = None;
+    let mut recomputed_at_anchor: Option<super::canonical::ChainDigest> = None;
     let mut checked: u64 = 0;
     for rec in &ordered {
-        let txd = tx_digest(rec.commit_ts, rec.commit_ts_logical, &rec.leaves);
+        let txd = tx_digest(
+            genesis.hash_algorithm(),
+            rec.commit_ts,
+            rec.commit_ts_logical,
+            &rec.leaves,
+        );
         let step = chain_step(&prev, &txd);
         if step != rec.digest {
             // The log is internally inconsistent — a forged/tampered record.
             return ChainVerification::broken(
                 rec.seq.saturating_sub(1),
-                super::canonical::to_hex(&prev),
+                super::canonical::to_hex(prev),
                 rec.seq,
                 "recomputed chain digest differs from stored digest (forged/tampered log)"
                     .to_string(),

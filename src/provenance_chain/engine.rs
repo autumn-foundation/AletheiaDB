@@ -43,7 +43,9 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use super::canonical::{EntityKind, chain_step, tx_digest, version_leaf};
+use super::canonical::{
+    ChainDigest, ChainHashAlgorithm, EntityKind, chain_step, tx_digest, version_leaf,
+};
 use super::config::{ChainConfig, ChainFsyncMode};
 use super::error::{ChainError, ChainResult};
 use super::record::{ChainHead, ChainTxRecord};
@@ -138,10 +140,11 @@ impl Sealer {
         refs.sort_by_key(|a| (a.0.tag(), a.1, a.2));
 
         let mut kept_refs: Vec<(EntityKind, u64, u64)> = Vec::with_capacity(refs.len());
-        let mut leaves: Vec<[u8; 32]> = Vec::with_capacity(refs.len());
+        let hash = self.store.hash();
+        let mut leaves: Vec<ChainDigest> = Vec::with_capacity(refs.len());
         for (kind, id, vid) in refs {
             if let Some(input) = self.source.fetch(kind, id, vid) {
-                leaves.push(version_leaf(&input));
+                leaves.push(version_leaf(hash, &input));
                 kept_refs.push((kind, id, vid));
             }
         }
@@ -171,7 +174,7 @@ impl Sealer {
                 anchor_lsn: pending.anchor_lsn,
                 leaves,
                 entity_refs: kept_refs,
-                digest: [0u8; 32],
+                digest: ChainDigest::zero(hash),
             },
         );
 
@@ -217,7 +220,12 @@ impl Sealer {
             };
             let txd = {
                 let rec = &inner.records[i];
-                tx_digest(rec.commit_ts, rec.commit_ts_logical, &rec.leaves)
+                tx_digest(
+                    self.store.hash(),
+                    rec.commit_ts,
+                    rec.commit_ts_logical,
+                    &rec.leaves,
+                )
             };
             let digest = chain_step(&prev, &txd);
             let rec = &mut inner.records[i];
@@ -264,6 +272,10 @@ impl ProvenanceChain {
     /// when the store has no prior head checkpoint; an existing chain preserves
     /// its original genesis digest across restarts.
     ///
+    /// `new_hash` is the hash of a chain created here (ADR-0073 Phase 3). An
+    /// existing chain keeps the hash it was created with; see
+    /// [`hash_algorithm`](Self::hash_algorithm).
+    ///
     /// [`seal_pending_sync`]: Self::seal_pending_sync
     /// [`start`]: Self::start
     pub fn open(
@@ -271,10 +283,11 @@ impl ProvenanceChain {
         data_dir: &Path,
         genesis_lsn: u64,
         genesis_ts_micros: i64,
+        new_hash: ChainHashAlgorithm,
         source: Arc<dyn VersionSource + Send + Sync>,
     ) -> ChainResult<Arc<Self>> {
         let dir = config.resolve_dir(data_dir);
-        let store = Arc::new(ChainStore::open(&dir, config.fsync)?);
+        let store = Arc::new(ChainStore::open(&dir, config.fsync, new_hash)?);
         let mut records = store.load()?;
         // The digest chain is defined over records in canonical commit-timestamp
         // order (Issue #3351 finding 4). The store persists them so, but sort
@@ -301,7 +314,7 @@ impl ProvenanceChain {
                 genesis_digest: cp.genesis_digest,
             },
             None => {
-                let g = ChainHead::genesis(genesis_lsn, genesis_ts_micros);
+                let g = ChainHead::genesis(store.hash(), genesis_lsn, genesis_ts_micros);
                 store.write_head_checkpoint(&g)?;
                 g
             }
@@ -408,6 +421,13 @@ impl ProvenanceChain {
     #[must_use]
     pub fn export_head(&self) -> ChainHead {
         self.head()
+    }
+
+    /// The hash this chain uses: SHA-256, or SHA-384 for a chain created
+    /// under the `cnsa2` profile.
+    #[must_use]
+    pub fn hash_algorithm(&self) -> ChainHashAlgorithm {
+        self.sealer.store.hash()
     }
 
     /// The genesis head this chain was seeded with.

@@ -1,4 +1,4 @@
-//! Deterministic canonical encoding + SHA-256 hash chain (Issue #3358).
+//! Deterministic canonical encoding + SHA-256 or SHA-384 hash chain (Issue #3358).
 //!
 //! The signature is computed over a canonical *binary* encoding of the typed
 //! [`super::model`] values — NOT the JSON text — so that reformatting the JSON
@@ -14,10 +14,12 @@
 //! - length-prefixed byte strings: `u64` length then raw UTF-8/bytes,
 //! - `Option<T>`: a `0` byte for `None`, or a `1` byte then `T`.
 //!
-//! A version leaf is `SHA256("aletheiadb.audit.v1.leaf\0" || canon(version))`.
+//! `H` is the digest `metadata.hash_algorithm` names: SHA-256 for
+//! `sha256-linked-v1`, SHA-384 for `sha384-linked-v1` (ADR-0073 Phase 3).
+//! A version leaf is `H("aletheiadb.audit.v1.leaf\0" || canon(version))`.
 //! The root folds metadata then every leaf in flattened entity→version order:
-//! `acc = SHA256("aletheiadb.audit.v1.root\0" || canon(metadata))`, then for each
-//! leaf `acc = SHA256(acc || leaf)`; the final `acc` is the root the signature
+//! `acc = H("aletheiadb.audit.v1.root\0" || canon(metadata))`, then for each
+//! leaf `acc = H(acc || leaf)`; the final `acc` is the root the signature
 //! covers. The fold is order- and count-dependent, so reordering or truncating
 //! versions changes the root.
 
@@ -26,7 +28,7 @@ use crate::audit::model::{
     ExportedVersion,
 };
 use crate::core::hex;
-use sha2::{Digest, Sha256};
+use crate::crypto_profile::DigestAlgorithm;
 
 const LEAF_DOMAIN: &[u8] = b"aletheiadb.audit.v1.leaf\0";
 const ROOT_DOMAIN: &[u8] = b"aletheiadb.audit.v1.root\0";
@@ -307,61 +309,55 @@ fn entity_header_canonical(entity: &ExportedEntity) -> Vec<u8> {
     c.buf
 }
 
-/// SHA-256 of `domain || payload`.
-fn hash_domain(domain: &[u8], payload: &[u8]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(domain);
-    h.update(payload);
-    h.finalize().into()
+/// `H(domain || payload)`.
+fn hash_domain(digest: DigestAlgorithm, domain: &[u8], payload: &[u8]) -> Vec<u8> {
+    digest.digest(&[domain, payload])
 }
 
 /// Compute the per-version leaf hashes AND the folded chain root in one pass.
 ///
 /// Returns `(leaves, root)` where `leaves` are the per-version hashes in
 /// flattened entity→version order (stored in the artifact) and `root` is the
-/// 32-byte value the signature covers. The fold binds, in order: the metadata,
-/// then for each entity its header followed by each of its version leaves — so
-/// tampering an endpoint, reordering, or truncating any of them changes `root`.
+/// value the signature covers. `digest` is the chain's hash. The fold binds, in
+/// order: the metadata, then for each entity its header followed by each of
+/// its version leaves — so tampering an endpoint, reordering, or truncating any
+/// of them changes `root`.
 pub(crate) fn compute_chain(
+    digest: DigestAlgorithm,
     metadata: &ExportMetadata,
     entities: &[ExportedEntity],
-) -> (Vec<[u8; 32]>, [u8; 32]) {
-    let mut acc = hash_domain(ROOT_DOMAIN, &metadata_canonical(metadata));
+) -> (Vec<Vec<u8>>, Vec<u8>) {
+    let mut acc = hash_domain(digest, ROOT_DOMAIN, &metadata_canonical(metadata));
     let mut leaves = Vec::new();
     for entity in entities {
-        let header = hash_domain(HEADER_DOMAIN, &entity_header_canonical(entity));
-        acc = fold(acc, &header);
+        let header = hash_domain(digest, HEADER_DOMAIN, &entity_header_canonical(entity));
+        acc = fold(digest, &acc, &header);
         for v in &entity.versions {
-            let leaf = hash_domain(LEAF_DOMAIN, &version_canonical(&entity.kind, entity.id, v));
+            let leaf = hash_domain(
+                digest,
+                LEAF_DOMAIN,
+                &version_canonical(&entity.kind, entity.id, v),
+            );
+            acc = fold(digest, &acc, &leaf);
             leaves.push(leaf);
-            acc = fold(acc, &leaf);
         }
     }
     (leaves, acc)
 }
 
-/// `SHA256(acc || next)`.
-fn fold(acc: [u8; 32], next: &[u8; 32]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(acc);
-    h.update(next);
-    h.finalize().into()
+/// `H(acc || next)`.
+fn fold(digest: DigestAlgorithm, acc: &[u8], next: &[u8]) -> Vec<u8> {
+    digest.digest(&[acc, next])
 }
 
-/// Hex-encode a 32-byte hash.
-pub(crate) fn to_hex(bytes: &[u8; 32]) -> String {
-    hex::encode(bytes)
+/// Hex-encode a hash.
+pub(crate) fn to_hex(bytes: impl AsRef<[u8]>) -> String {
+    hex::encode(bytes.as_ref())
 }
 
-/// Decode a 32-byte hex hash.
-pub(crate) fn hex_to_32(s: &str) -> Option<[u8; 32]> {
-    let v = hex::decode(s)?;
-    if v.len() != 32 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&v);
-    Some(out)
+/// Decode a hex hash of exactly `len` bytes.
+pub(crate) fn hex_to_digest(s: &str, len: usize) -> Option<Vec<u8>> {
+    hex::decode(s).filter(|v| v.len() == len)
 }
 
 #[cfg(test)]

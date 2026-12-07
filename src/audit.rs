@@ -74,7 +74,10 @@ pub use model::{
     ExportMetadata, ExportedEntity, ExportedProperty, ExportedProvenance, ExportedValue,
     ExportedVersion, NotIncludedRecord, ScopeRecord, SignatureBlock,
 };
-pub use model::{LEGACY_ED25519_FORMAT_VERSION, signed_description};
+pub use model::{
+    HASH_ALGORITHM, HASH_ALGORITHM_SHA384, LEGACY_ED25519_FORMAT_VERSION, hash_algorithm_digest,
+    hash_algorithm_id, signed_description,
+};
 pub use signing::{
     AuditPublicKey, AuditSigningKey, ED25519_PUBLIC_KEY_LEN, ED25519_SIGNATURE_LEN,
     ML_DSA_87_PUBLIC_KEY_LEN, ML_DSA_87_SIGNATURE_LEN, SIGNING_KEY_ENV, scheme_for_signature_len,

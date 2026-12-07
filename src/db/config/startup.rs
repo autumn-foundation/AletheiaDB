@@ -852,16 +852,38 @@ impl AletheiaDB {
         let source: Arc<dyn crate::provenance_chain::VersionSource + Send + Sync> = Arc::new(
             crate::db::chain_source::DbVersionSource::new(Arc::clone(&self.historical)),
         );
+        // A new chain hashes with the profile's digest. An existing chain keeps
+        // its own, and the profile must permit it (ADR-0073 Phase 3).
+        let new_hash = crate::provenance_chain::ChainHashAlgorithm::for_digest(
+            self.crypto_profile.preferred_digest(),
+        );
         let chain = crate::provenance_chain::ProvenanceChain::open(
             config,
             data_root,
             self.wal.current_lsn().0,
             time::now().wallclock(),
+            new_hash,
             source,
         )
         .map_err(|e| {
             crate::core::error::Error::Other(format!("provenance hash chain open failed: {e}"))
         })?;
+        let hash = chain.hash_algorithm();
+        if !self.crypto_profile.permits_digest(hash.digest_algorithm()) {
+            chain.shutdown();
+            return Err(crate::crypto_profile::CryptoProfileError::NonCompliant(
+                crate::crypto_profile::ComplianceReport::single(
+                    self.crypto_profile,
+                    crate::crypto_profile::Component::ProvenanceChain,
+                    format!(
+                        "the provenance hash chain at {} was created with {hash}; move it \
+                         aside to start a new SHA-384 chain",
+                        config.resolve_dir(data_root).display()
+                    ),
+                ),
+            )
+            .into());
+        }
         self.rebuild_chain_tail(&chain);
         chain.start();
         self.chain = Some(chain);

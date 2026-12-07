@@ -278,7 +278,9 @@ fn cnsa2_flags_remote_key_providers() {
 }
 
 #[test]
-fn cnsa2_flags_the_provenance_chain_and_replication() {
+fn cnsa2_flags_replication_but_not_a_new_chain() {
+    // A new chain hashes with SHA-384 under cnsa2 (ADR-0073 Phase 3), so the
+    // config check passes it; open checks an existing chain's hash.
     let mut config = AletheiaDBConfig::default();
     config.chain.enabled = true;
     config.replication = ReplicationConfig {
@@ -286,10 +288,7 @@ fn cnsa2_flags_the_provenance_chain_and_replication() {
         ..ReplicationConfig::default()
     };
     let report = CryptoProfile::Cnsa2.check_config(&config);
-    assert_eq!(
-        components(&report),
-        [Component::ProvenanceChain, Component::Replication]
-    );
+    assert_eq!(components(&report), [Component::Replication]);
 }
 
 #[test]
@@ -302,18 +301,36 @@ fn disabled_encryption_is_never_a_violation() {
 #[test]
 fn report_message_names_profile_and_each_violation() {
     let mut config = AletheiaDBConfig::default();
-    config.chain.enabled = true;
+    config.replication = ReplicationConfig {
+        listen_addr: Some("127.0.0.1:0".to_owned()),
+        ..ReplicationConfig::default()
+    };
     let err = CryptoProfile::Cnsa2
         .check_config(&config)
         .into_result()
         .unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("crypto_profile = \"cnsa2\""), "{msg}");
-    assert!(msg.contains("[chain]"), "{msg}");
+    assert!(msg.contains("[replication]"), "{msg}");
     assert!(matches!(
         crate::core::error::Error::from(err),
         crate::core::error::Error::FailedPrecondition(_)
     ));
+}
+
+#[test]
+fn a_single_violation_report() {
+    let report = ComplianceReport::single(
+        CryptoProfile::Cnsa2,
+        Component::ProvenanceChain,
+        "the chain uses SHA-256".to_owned(),
+    );
+    assert!(!report.is_compliant());
+    assert!(
+        report
+            .to_string()
+            .contains("[chain] the chain uses SHA-256")
+    );
 }
 
 // ---- opening a database ----
@@ -323,13 +340,16 @@ fn open_refuses_a_non_compliant_cnsa2_config() {
     let mut config = AletheiaDBConfig::builder()
         .crypto_profile(CryptoProfile::Cnsa2)
         .build();
-    config.chain.enabled = true;
+    config.replication = ReplicationConfig {
+        primary_addr: Some("10.0.0.1:7000".to_owned()),
+        ..ReplicationConfig::default()
+    };
     match crate::AletheiaDB::with_unified_config(config) {
         Err(crate::core::error::Error::FailedPrecondition(msg)) => {
-            assert!(msg.contains("provenance hash chain"), "{msg}");
+            assert!(msg.contains("replication feed has no TLS"), "{msg}");
         }
         Err(other) => panic!("wrong error: {other}"),
-        Ok(_) => panic!("a cnsa2 database opened with a SHA-256 chain"),
+        Ok(_) => panic!("a cnsa2 database opened with plaintext replication"),
     }
 }
 
@@ -446,5 +466,46 @@ fn key_rotation_is_checked_against_the_profile() {
         }
         Err(other) => panic!("wrong error: {other}"),
         Ok(_) => panic!("a cnsa2 database rotated to a Vault key"),
+    }
+}
+
+#[test]
+fn digest_ids_and_lengths() {
+    for (digest, id, len) in [
+        (DigestAlgorithm::Sha256, "sha256", 32),
+        (DigestAlgorithm::Sha384, "sha384", 48),
+        (DigestAlgorithm::Sha512, "sha512", 64),
+    ] {
+        assert_eq!(digest.id(), id);
+        assert_eq!(digest.to_string(), id);
+        assert_eq!(DigestAlgorithm::from_id(id), Some(digest));
+        assert_eq!(digest.output_len(), len);
+        assert_eq!(digest.digest(&[b"abc"]).len(), len);
+    }
+    assert_eq!(DigestAlgorithm::from_id("md5"), None);
+}
+
+#[test]
+fn digest_hashes_the_concatenation() {
+    // FIPS 180-2 test vector for "abc".
+    assert_eq!(
+        crate::core::hex::encode(&DigestAlgorithm::Sha384.digest(&[b"a", b"", b"bc"])),
+        "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed\
+         8086072ba1e7cc2358baeca134c825a7"
+    );
+}
+
+#[test]
+fn preferred_digest_is_permitted() {
+    assert_eq!(
+        CryptoProfile::Default.preferred_digest(),
+        DigestAlgorithm::Sha256
+    );
+    assert_eq!(
+        CryptoProfile::Cnsa2.preferred_digest(),
+        DigestAlgorithm::Sha384
+    );
+    for profile in [CryptoProfile::Default, CryptoProfile::Cnsa2] {
+        assert!(profile.permits_digest(profile.preferred_digest()));
     }
 }
