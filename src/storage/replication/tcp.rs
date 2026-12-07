@@ -915,6 +915,8 @@ fn accept_loop(
                 let backend = Arc::clone(&backend);
                 let shutdown_for_conn = Arc::clone(&shutdown);
                 let connections_for_conn = Arc::clone(&connections);
+                // Without `pq-tls`, `ServerTls` is `Infallible` and `tls` is `Copy`.
+                #[cfg(feature = "pq-tls")]
                 let tls = tls.clone();
                 thread::spawn(move || {
                     handle_connection(stream, &backend, token_hash, tls, &shutdown_for_conn);
@@ -1224,7 +1226,7 @@ impl TcpSource {
         tcp.set_nodelay(true).ok();
         tcp.set_read_timeout(Some(CLIENT_IO_TIMEOUT))?;
         tcp.set_write_timeout(Some(CLIENT_IO_TIMEOUT))?;
-        let mut stream = match &self.tls {
+        let mut stream = match self.tls.as_ref() {
             None => Conn::Plain(tcp),
             #[cfg(feature = "pq-tls")]
             Some((config, name)) => {
@@ -1237,7 +1239,7 @@ impl TcpSource {
                 Conn::TlsClient(Box::new(rustls::StreamOwned::new(conn, tcp)))
             }
             #[cfg(not(feature = "pq-tls"))]
-            Some(never) => match *never {},
+            Some(&never) => match never {},
         };
 
         let hello = HelloMsg {

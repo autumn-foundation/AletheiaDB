@@ -3021,8 +3021,9 @@ impl Drop for WriteTransaction {
 /// # One-shot
 ///
 /// `arm_pre_apply_once` installs a hook fired by the **next** commit only; the
-/// fire path atomically disarms before running the hook, so under concurrency
-/// exactly one commit fires it. `clear` disarms without firing (test teardown).
+/// fire path disarms under the hook lock before running the hook, so under
+/// concurrency exactly one commit fires it. `arm_pre_apply_once_on` limits
+/// that to commits on one thread, so parallel tests can't steal the hook. `clear` disarms without firing (test teardown).
 #[doc(hidden)]
 pub mod race_seam {
     #[cfg(any(test, feature = "testing"))]
@@ -3032,20 +3033,38 @@ pub mod race_seam {
     #[cfg(any(test, feature = "testing"))]
     type Hook = Box<dyn FnOnce() + Send>;
 
+    /// The armed hook and the thread whose commit fires it (`None`: any).
+    #[cfg(any(test, feature = "testing"))]
+    type Armed = (Option<std::thread::ThreadId>, Hook);
+
     /// Fast-path guard: `true` only while a hook is armed. Kept separate from
     /// the `Mutex` so the unarmed fire path never touches the lock. In a default
     /// (non-`testing`) build nothing can ever set this to `true`.
     static ARMED: AtomicBool = AtomicBool::new(false);
     #[cfg(any(test, feature = "testing"))]
-    static HOOK: Mutex<Option<Hook>> = Mutex::new(None);
+    static HOOK: Mutex<Option<Armed>> = Mutex::new(None);
 
     /// Arm a one-shot hook fired by the next commit at the durable-but-unapplied
     /// point. Intended for regression tests only; only compiled under
     /// `#[cfg(any(test, feature = "testing"))]`.
     #[cfg(any(test, feature = "testing"))]
     pub fn arm_pre_apply_once(hook: Box<dyn FnOnce() + Send>) {
+        arm(None, hook);
+    }
+
+    /// Arm a one-shot hook fired by the next commit **on thread `owner`**.
+    /// Commits on other threads (other tests running in parallel) pass
+    /// through and leave it armed, so they can't steal it. Only compiled under
+    /// `#[cfg(any(test, feature = "testing"))]`.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn arm_pre_apply_once_on(owner: std::thread::ThreadId, hook: Box<dyn FnOnce() + Send>) {
+        arm(Some(owner), hook);
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    fn arm(owner: Option<std::thread::ThreadId>, hook: Hook) {
         if let Ok(mut slot) = HOOK.lock() {
-            *slot = Some(hook);
+            *slot = Some((owner, hook));
             ARMED.store(true, Ordering::Release);
         }
     }
@@ -3070,11 +3089,23 @@ pub mod race_seam {
         // surface is gated out of default builds, so `ARMED` is always `false`
         // and this whole body is inert by construction).
         if ARMED.load(Ordering::Acquire) {
-            // Disarm atomically so concurrent commits never double-fire. This
-            // branch is unreachable without the arming surface (test/testing only).
+            // Take the hook and disarm under the `HOOK` lock, so concurrent
+            // commits never double-fire, and a commit on a thread other than
+            // the hook's owner leaves it armed. This branch is unreachable
+            // without the arming surface (test/testing only).
             #[cfg(any(test, feature = "testing"))]
-            if ARMED.swap(false, Ordering::AcqRel) {
-                let hook = HOOK.lock().ok().and_then(|mut slot| slot.take());
+            {
+                let current = std::thread::current().id();
+                let hook = HOOK.lock().ok().and_then(|mut slot| {
+                    let fires = slot
+                        .as_ref()
+                        .is_some_and(|(owner, _)| owner.is_none_or(|owner| owner == current));
+                    if !fires {
+                        return None;
+                    }
+                    ARMED.store(false, Ordering::Release);
+                    slot.take().map(|(_, hook)| hook)
+                });
                 if let Some(hook) = hook {
                     hook();
                 }

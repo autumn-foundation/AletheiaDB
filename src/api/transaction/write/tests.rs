@@ -5383,22 +5383,22 @@ mod first_committer_wins_race {
     /// transaction while the winner's commit stamp is in flight. That
     /// transaction's snapshot parks on the winner's stamp, so the winner's
     /// version has `commit_ts == snapshot_ts`: invisible to the reader.
-    /// A commit on another thread re-arms the seam and passes through.
+    /// A commit on another thread (a test running in parallel) passes
+    /// through and leaves the seam armed.
     fn arm_on(
         owner: std::thread::ThreadId,
         db: Arc<AletheiaDB>,
         slot: Slot,
         stage: Arc<dyn Fn(&mut crate::api::transaction::WriteTransaction) + Send + Sync>,
     ) {
-        crate::api::transaction::write::race_seam::arm_pre_apply_once(Box::new(move || {
-            if std::thread::current().id() != owner {
-                arm_on(owner, db, slot, stage);
-                return;
-            }
-            let mut tx = db.write_transaction().expect("begin loser");
-            stage(&mut tx);
-            *slot.lock().expect("slot") = Some(tx);
-        }));
+        crate::api::transaction::write::race_seam::arm_pre_apply_once_on(
+            owner,
+            Box::new(move || {
+                let mut tx = db.write_transaction().expect("begin loser");
+                stage(&mut tx);
+                *slot.lock().expect("slot") = Some(tx);
+            }),
+        );
     }
 
     fn take(slot: &Slot) -> crate::api::transaction::WriteTransaction {
