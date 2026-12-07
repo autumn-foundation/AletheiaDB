@@ -2028,11 +2028,18 @@ fn test_refused_finish_on_foreground_flush_is_retried_by_the_flusher() {
 
     system.coordinator.break_fsync();
     gc.fail_next_acquisition_at_for_test(FINISH_FLUSH);
+    let beats_before = system.flush_heartbeat();
     assert!(system.flush().is_err(), "the injected fsync failure");
-    assert!(
-        gc.flushed_epoch().expect("frontier readable") < epoch,
-        "the refused finish_flush leaves the epoch open"
-    );
+    // The refused finish_flush leaves the epoch open. The failed flush wakes
+    // the system's own flusher, which can retry the queued finish before
+    // this check, so a closed epoch is fine only when a flusher cycle ran.
+    // The heartbeat moves when that cycle completes.
+    if gc.flushed_epoch().expect("frontier readable") >= epoch {
+        assert!(
+            poll_until(|| system.flush_heartbeat() > beats_before),
+            "the refused finish_flush closed the epoch without a flusher cycle"
+        );
+    }
 
     // The flusher retries the queued finish at the top of its cycle.
     flusher.perform_flush_cycle();
