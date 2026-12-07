@@ -65,10 +65,19 @@ after autumn-web 0.11).
      too, so a `cnsa2` database can't turn on at runtime what open refuses.
      The server takes autumn-web's `tls_provider` when the crate upgrades
      past 0.11.
-   - Phase 2, signatures: versioned signatures for audit exports and
-     erasure attestations: Ed25519 (verify only), ML-DSA-87, and the
-     composite. A verifier requires the scheme its policy names, so a
-     stripped ML-DSA signature can't downgrade an artifact to Ed25519.
+   - Phase 2, signatures (done): audit exports (format 3) and erasure
+     attestations are signed with the profile's preferred scheme,
+     `ed25519+ml-dsa-87` under `default` and `ml-dsa-87` under `cnsa2`,
+     using aws-lc-rs ML-DSA-87. Ed25519 alone is verify-only, so format-2
+     artifacts and old attestations still verify. The audit seed stays the
+     Ed25519 key; the ML-DSA-87 key comes from
+     `SHA-512(domain || seed)[..32]`, so key files keep working. Each scheme
+     signs `"aletheiadb-signature-v1" || 0 || scheme || 0 || root`, the
+     export folds the scheme into its root, and a trusted key with an
+     ML-DSA-87 part never anchors an artifact without one, so a stripped
+     ML-DSA signature can't downgrade an artifact to Ed25519.
+     `verify_for_profile` and `aletheia audit-verify --crypto-profile cnsa2`
+     pass only ML-DSA-87.
    - Phase 3, CNSA hygiene: HKDF-SHA384 for new keys behind a versioned
      header, SHA-384 for new provenance chains, AES-256-GCM under `cnsa2`.
    - Phase 4, guardrails: a test that fails on a `ring` TLS provider, and
@@ -86,3 +95,8 @@ after autumn-web 0.11).
   `SecP384r1MLKEM1024` (RFC 10024) yet. When it does, a CNSA hybrid can be
   added to `cnsa2` without a format change.
 - Signed artifacts already written stay Ed25519 and keep verifying.
+- `default` builds now compile aws-lc-sys (a C library) through the default
+  `audit-export` feature, for ML-DSA-87. `--no-default-features` builds
+  (wasm32, the Python bindings) don't.
+- The audit hash chain is still SHA-256 (`sha256-linked-v1`); Phase 3 moves
+  new chains to SHA-384.

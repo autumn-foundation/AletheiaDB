@@ -9,9 +9,10 @@ use crate::audit::canonical;
 use crate::audit::error::{AuditError, AuditResult};
 use crate::audit::model::{
     AUDIT_FORMAT_VERSION, AuditExport, ExportMetadata, ExportedValue, HASH_ALGORITHM,
-    SIGNATURE_ALGORITHM, SIGNED_DESCRIPTION,
+    LEGACY_ED25519_FORMAT_VERSION, signed_description,
 };
 use crate::audit::signing::AuditPublicKey;
+use crate::crypto_profile::{CryptoProfile, SignatureScheme};
 
 /// The outcome of a successful verification: a human-facing summary (AC3).
 ///
@@ -40,8 +41,11 @@ pub struct AuditVerification {
     pub redacted_keys: Vec<String>,
     /// One-line-per-entity summary (kind, id, label).
     pub entity_summary: String,
-    /// The signer's public key (hex).
+    /// The signer's public key (hex), as embedded in the artifact.
     pub public_key: String,
+    /// The signature scheme that verified. `ed25519` only for a format-2
+    /// artifact.
+    pub signature_scheme: SignatureScheme,
 }
 
 impl AuditVerification {
@@ -59,7 +63,8 @@ impl AuditVerification {
             "self-asserted-key"
         };
         format!(
-            "PASS [{trust}] db={} entities={} versions={} span={} anchor_lsn={} root={}…",
+            "PASS [{trust}] scheme={} db={} entities={} versions={} span={} anchor_lsn={} root={}…",
+            self.signature_scheme,
             self.database_id,
             self.entity_count,
             self.version_count,
@@ -114,11 +119,57 @@ impl AuditExport {
         AuditPublicKey::from_hex(&self.signature.public_key)
     }
 
+    /// The signature scheme the artifact declares, checked against its format
+    /// version: format 2 is `ed25519`, format 3 is `ml-dsa-87` or
+    /// `ed25519+ml-dsa-87`.
+    ///
+    /// # Errors
+    /// [`AuditError::UnsupportedFormat`] for any other format version, or
+    /// [`AuditError::ContentTampered`] for a scheme the format does not allow.
+    pub fn signature_scheme(&self) -> AuditResult<SignatureScheme> {
+        let scheme = SignatureScheme::from_id(&self.signature.algorithm);
+        let allowed = match self.format_version {
+            AUDIT_FORMAT_VERSION => scheme.filter(|s| s.has_ml_dsa()),
+            LEGACY_ED25519_FORMAT_VERSION => scheme.filter(|s| *s == SignatureScheme::Ed25519),
+            found => {
+                return Err(AuditError::UnsupportedFormat {
+                    found,
+                    expected: AUDIT_FORMAT_VERSION,
+                });
+            }
+        };
+        allowed.ok_or_else(|| {
+            AuditError::ContentTampered(format!(
+                "unexpected signature algorithm '{}' for format {}",
+                self.signature.algorithm, self.format_version
+            ))
+        })
+    }
+
+    /// [`verify`](Self::verify), and refuse a signature scheme `profile` does
+    /// not permit. Under `cnsa2` only an `ml-dsa-87` artifact passes.
+    ///
+    /// # Errors
+    /// [`AuditError::SchemeNotPermitted`], or any error of
+    /// [`verify`](Self::verify).
+    pub fn verify_for_profile(
+        &self,
+        expected: Option<&AuditPublicKey>,
+        profile: CryptoProfile,
+    ) -> AuditResult<AuditVerification> {
+        let scheme = self.signature_scheme()?;
+        if !profile.permits_signature(scheme) {
+            return Err(AuditError::SchemeNotPermitted { scheme, profile });
+        }
+        self.verify(expected)
+    }
+
     /// Verify this artifact offline (AC2/AC3/AC4).
     ///
-    /// If `expected` is supplied, the signature is checked against that trusted
-    /// key AND the embedded key must equal it (defeating public-key
-    /// substitution). If `expected` is `None`, the embedded key is used and the
+    /// Every part of the signature must verify against the embedded key. If
+    /// `expected` is supplied, every part of that trusted key must be in the
+    /// embedded key ([`AuditPublicKey::anchors`]), which defeats public-key
+    /// substitution and stripping the ML-DSA-87 signature. If `expected` is `None`, the embedded key is used and the
     /// result is marked `trusted_key = false` (trust is self-asserted).
     ///
     /// # Errors
@@ -126,31 +177,26 @@ impl AuditExport {
     /// content tamper, chain-root mismatch, completeness mismatch, key
     /// mismatch, or signature failure.
     pub fn verify(&self, expected: Option<&AuditPublicKey>) -> AuditResult<AuditVerification> {
-        if self.format_version != AUDIT_FORMAT_VERSION {
-            return Err(AuditError::UnsupportedFormat {
-                found: self.format_version,
-                expected: AUDIT_FORMAT_VERSION,
-            });
-        }
+        let scheme = self.signature_scheme()?;
 
-        // Descriptive/algorithm labels are not folded into the chain root, so
-        // pin them to the known constants here — otherwise a byte flipped in one
-        // of these fields would escape tamper detection. (An unknown algorithm
-        // is also a legitimate reason to refuse an artifact this build cannot
-        // interpret.)
+        // Descriptive/algorithm labels are not all folded into the chain root,
+        // so pin them to the known constants here — otherwise a byte flipped in
+        // one of these fields would escape tamper detection. (An unknown
+        // algorithm is also a legitimate reason to refuse an artifact this
+        // build cannot interpret.)
         if self.chain.algorithm != HASH_ALGORITHM {
             return Err(AuditError::ContentTampered(format!(
                 "unexpected chain algorithm '{}'",
                 self.chain.algorithm
             )));
         }
-        if self.signature.algorithm != SIGNATURE_ALGORITHM {
+        if self.metadata.signature_algorithm != self.signature.algorithm {
             return Err(AuditError::ContentTampered(format!(
-                "unexpected signature algorithm '{}'",
-                self.signature.algorithm
+                "metadata names signature algorithm '{}' but the signature is '{}'",
+                self.metadata.signature_algorithm, self.signature.algorithm
             )));
         }
-        if self.signature.signed != SIGNED_DESCRIPTION {
+        if self.signature.signed != signed_description(scheme) {
             return Err(AuditError::ContentTampered(
                 "unexpected signature description".to_string(),
             ));
@@ -203,30 +249,32 @@ impl AuditExport {
         }
 
         // 5. Resolve the key to verify against and defeat key substitution.
+        //    The embedded key must have exactly the scheme's parts, and every
+        //    part of a trusted key must match it, so a trusted key with an
+        //    ML-DSA-87 part refuses an artifact whose ML-DSA-87 part was
+        //    stripped.
         let embedded = self.embedded_public_key()?;
-        let (verifying_key, trusted_key) = match expected {
+        if embedded.scheme() != scheme {
+            return Err(AuditError::ContentTampered(format!(
+                "the embedded public key is {} but the signature is {scheme}",
+                embedded.scheme()
+            )));
+        }
+        let trusted_key = match expected {
             Some(trusted) => {
-                if trusted.to_hex() != embedded.to_hex() {
+                if !trusted.anchors(&embedded) {
                     return Err(AuditError::KeyMismatch);
                 }
-                (trusted.clone(), true)
+                true
             }
-            None => (embedded, false),
+            None => false,
         };
 
-        // 6. Verify the Ed25519 signature over the (recomputed) root.
+        // 6. Verify every part of the signature over the (recomputed) root.
         let sig_bytes = crate::core::hex::decode(&self.signature.signature).ok_or_else(|| {
             AuditError::SignatureInvalid("signature is not valid hex".to_string())
         })?;
-        if sig_bytes.len() != 64 {
-            return Err(AuditError::SignatureInvalid(format!(
-                "signature must be 64 bytes, got {}",
-                sig_bytes.len()
-            )));
-        }
-        let mut sig = [0u8; 64];
-        sig.copy_from_slice(&sig_bytes);
-        verifying_key.verify_root(&root, &sig)?;
+        embedded.verify_root(scheme, &root, &sig_bytes)?;
 
         Ok(AuditVerification {
             passed: true,
@@ -239,7 +287,8 @@ impl AuditExport {
             chain_anchor_lsn: self.metadata.chain_anchor.source_lsn,
             redacted_keys: self.metadata.redacted_keys.clone(),
             entity_summary: self.entity_summary(),
-            public_key: verifying_key.to_hex(),
+            public_key: embedded.to_hex(),
+            signature_scheme: scheme,
         })
     }
 
@@ -388,6 +437,20 @@ pub fn verify_json_bytes(
 ) -> AuditResult<AuditVerification> {
     let export = AuditExport::from_json_bytes(bytes)?;
     export.verify(expected)
+}
+
+/// [`verify_json_bytes`], and refuse a signature scheme `profile` does not
+/// permit ([`AuditExport::verify_for_profile`]).
+///
+/// # Errors
+/// Returns an [`AuditError`] if the bytes cannot be parsed, the scheme is not
+/// permitted, or verification fails.
+pub fn verify_json_bytes_for_profile(
+    bytes: &[u8],
+    expected: Option<&AuditPublicKey>,
+    profile: CryptoProfile,
+) -> AuditResult<AuditVerification> {
+    AuditExport::from_json_bytes(bytes)?.verify_for_profile(expected, profile)
 }
 
 /// Compact rendering of a value for the human chronology.

@@ -257,7 +257,7 @@ pub struct AuditExportBody {
 ///
 /// Forwards through `dispatch_tool_json("audit_export", ...)` (the only public
 /// entry — its `handle_audit_export` is private), so the full contract is
-/// preserved: the Ed25519 signing key is operator-provided out of band via
+/// preserved: the signing key is operator-provided out of band via
 /// `ALETHEIADB_AUDIT_SIGNING_KEY` (a missing key is a structured
 /// `FAILED_PRECONDITION`, never a silent unsigned export), the secret never
 /// leaves the process (only the public key travels in the artifact), and

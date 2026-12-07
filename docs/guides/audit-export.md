@@ -26,7 +26,8 @@ reviews, GDPR/CCPA subject-access requests, financial audits, and legal discover
 - [Rust API](#rust-api)
 - [MCP tool](#mcp-tool)
 - [Key management](#key-management)
-- [Why Ed25519 (not an HMAC)](#why-ed25519-not-an-hmac)
+- [Post-quantum signatures](#post-quantum-signatures)
+- [Why signatures (not an HMAC)](#why-signatures-not-an-hmac)
 - [Known limitation: delete/retract attribution (#3427)](#known-limitation-deleteretract-attribution-3427)
 - [Independently implementing a verifier](#independently-implementing-a-verifier)
 
@@ -36,7 +37,9 @@ reviews, GDPR/CCPA subject-access requests, financial audits, and legal discover
 # 1. Generate an operator signing key (written 0600). Prints the PUBLIC key —
 #    distribute that to auditors; keep the key file secret.
 aletheia audit-keygen ./audit-signing.key
-# {"ok":true,"key_file":"./audit-signing.key","public_key":"f80c…6215"}
+#    The public key is the Ed25519 key (32 bytes) then the ML-DSA-87 key
+#    (2592 bytes), 5248 hex characters.
+# {"ok":true,"key_file":"./audit-signing.key","public_key":"f80c…e9a1"}
 
 # 2. Export an entity's full bi-temporal history into a signed artifact.
 #    (Opens the database via ALETHEIADB_CONFIG or ALETHEIADB_DATA_DIR.)
@@ -48,8 +51,8 @@ aletheia audit-export node 42 \
 
 # 3. Verify OFFLINE with only the public key — no database, no network.
 aletheia audit-verify ./evidence-node-42.audit.json \
-    --public-key f80c55f0087b9f32f17d5ad89003a4b0fb68cc2812de7508c401ebd2ba736215
-# PASS [trusted-key] db=prod-cluster-1 entities=1 versions=4 span=… root=1a12fb0d…
+    --public-key "$PUBLIC_KEY"   # the public_key that step 1 printed
+# PASS [trusted-key] scheme=ed25519+ml-dsa-87 db=prod-cluster-1 entities=1 versions=4 span=… root=1a12fb0d…
 
 # 4. Render a human-readable chronology for the humans in the audit.
 aletheia audit-render ./evidence-node-42.audit.json
@@ -59,14 +62,14 @@ aletheia audit-render ./evidence-node-42.audit.json
 
 ## What's in the artifact
 
-The artifact is a single JSON file. Top-level shape (`format_version: 1`):
+The artifact is a single JSON file. Top-level shape (`format_version: 3`):
 
 | Field | Purpose |
 |-------|---------|
 | `metadata` | Database identity, export time, tool version, **scope** (what was/wasn't included), **chain anchor** (WAL LSN at export time), redacted keys, entity/version counts, algorithm identifiers. |
 | `entities[]` | Each exported node/edge with its **complete** version list (oldest first), including superseded versions and delete tombstones. Each version carries bi-temporal coordinates, provenance (source / confidence / note / correlation_id / **principal**), and properties. |
 | `chain` | The integrity proof: a per-version `leaves[]` array of SHA-256 hashes and the folded `root`. |
-| `signature` | The Ed25519 `public_key`, the detached `signature` over `chain.root`, and a description of what was signed. |
+| `signature` | The scheme (`algorithm`), the signer's `public_key`, the detached `signature` over `chain.root`, and a description of what was signed. See [Post-quantum signatures](#post-quantum-signatures). |
 
 Every version records `valid_from`/`valid_to` and `transaction_from`/`transaction_to`
 (microseconds + HLC logical counter; open-ended bounds are explicit `null`), plus
@@ -94,11 +97,13 @@ Construction:
    of its versions `acc = SHA256(acc || leaf)`. The final `acc` is `chain.root`.
    The fold is **order- and count-dependent**, which is how reordering and truncation
    are detected.
-3. **Signature** — `Ed25519.sign(private_key, chain.root)`.
+3. **Signature** — each part of the scheme signs
+   `"aletheiadb-signature-v1" || 0x00 || scheme || 0x00 || chain.root`, where
+   `scheme` is `ed25519+ml-dsa-87` or `ml-dsa-87`.
 
 Verification recomputes the leaves and root from the content, checks them against the
-stored values, cross-checks the declared counts, and verifies the Ed25519 signature
-over the recomputed root. Descriptive/algorithm labels not folded into the root are
+stored values, cross-checks the declared counts, and verifies every part of the
+signature over the recomputed root. Descriptive/algorithm labels not folded into the root are
 pinned to their known constants, and unknown JSON fields are rejected — so no byte
 of the artifact escapes detection.
 
@@ -111,18 +116,22 @@ is designed to accommodate that additively.
 
 ## Offline verification
 
-`aletheia audit-verify <file> [--public-key HEX]`:
+`aletheia audit-verify <file> [--public-key HEX] [--crypto-profile default|cnsa2]`:
 
-- With `--public-key`, the signature is checked against that **trusted** key **and**
-  the key embedded in the artifact must equal it — this defeats public-key
-  substitution (an attacker re-signing with their own key and swapping the embedded
-  key will fail against the trusted key).
+- With `--public-key`, every part of that **trusted** key must be in the key embedded
+  in the artifact, with the same value. This defeats public-key substitution (an
+  attacker re-signing with their own key and swapping the embedded key will fail
+  against the trusted key) and stripping the ML-DSA-87 signature (see
+  [Post-quantum signatures](#post-quantum-signatures)).
+- `--crypto-profile cnsa2` passes only an `ml-dsa-87` artifact. The default profile
+  passes all three schemes.
 - Without `--public-key`, the embedded key is used and the result is marked
   *self-asserted* with a prominent note — trust is only as good as the embedded key,
   which is why an auditor should always supply the signer's known public key.
 
 Verification requires **no database and no network**. The Rust entry point is
-`aletheiadb::audit::verify_json_bytes(bytes, Some(&public_key))`.
+`aletheiadb::audit::verify_json_bytes(bytes, Some(&public_key))`, or
+`verify_json_bytes_for_profile(bytes, Some(&public_key), profile)`.
 
 ## Scope options
 
@@ -172,10 +181,10 @@ println!("{}", export.render_chronology());
 
 The `audit_export` MCP tool lets an LLM/agent produce an evidence artifact in one
 call. Arguments: `entity_type` (`"node"`|`"edge"`), `entity_id`, optional
-`database_id`, optional `redact_keys`. It returns the artifact JSON plus `public_key`,
-`chain_root`, and entity/version counts. It is classified **read** in the
+`database_id`, optional `redact_keys`. It returns the artifact JSON plus `public_key`
+(the full key), `signature_scheme`, `chain_root`, and entity/version counts. It is classified **read** in the
 [access-control matrix](access-control-matrix.md) (it reads history and signs it; it
-never mutates). The Ed25519 signing key is operator-provided out of band via the
+never mutates). The signing key is operator-provided out of band via the
 `ALETHEIADB_AUDIT_SIGNING_KEY` environment variable (a 32-byte hex seed); a missing
 key is a `FAILED_PRECONDITION` — the server never emits a silent unsigned export, and
 the secret is never returned or logged.
@@ -202,14 +211,47 @@ audit signing key does not affect previously issued artifacts — each artifact 
 the public key it was signed with, and an auditor verifies against the public key that
 was current when the artifact was issued.
 
-## Why Ed25519 (not an HMAC)
+## Post-quantum signatures
+
+A quantum computer could forge an Ed25519 signature, so new artifacts also carry
+ML-DSA-87 (FIPS 204), the CNSA 2.0 signature ([ADR-0073](../adr/0073-post-quantum-crypto-profile.md)).
+The scheme comes from the database's `crypto_profile`:
+
+| `crypto_profile` | Scheme | Signature | Public key in the artifact |
+|------------------|--------|-----------|----------------------------|
+| `default` | `ed25519+ml-dsa-87`: both must verify | 64 + 4627 bytes | 32 + 2592 bytes |
+| `cnsa2` | `ml-dsa-87` | 4627 bytes | 2592 bytes |
+
+`ExportOptions::signature_scheme` picks another scheme the profile permits.
+Ed25519 alone is verify-only: format-2 artifacts, written before this change, carry
+an Ed25519 signature over the bare `chain.root`, and they still verify.
+
+**One seed, two keys.** The 32-byte seed in the key file is still the Ed25519 key.
+The ML-DSA-87 key is generated from `SHA-512("aletheiadb-audit-ml-dsa-87-seed-v1" ||
+seed)[..32]`, so an existing key file gains an ML-DSA-87 key and keeps its Ed25519
+public key. `audit-keygen` prints the full public key (Ed25519, then ML-DSA-87).
+
+**Stripping is caught.** Every scheme signs a message that names the scheme, and
+`metadata.signature_algorithm` is folded into `chain.root`. A quantum attacker who
+removes the ML-DSA-87 part and relabels the artifact gets a root mismatch, and an
+auditor who pins a key with an ML-DSA-87 part gets a key mismatch for any artifact
+without that part. A trusted key anchors an artifact when:
+
+- its ML-DSA-87 part, if any, is in the artifact's key;
+- its Ed25519 part, if any, is in the artifact's key, unless the trusted key has an
+  ML-DSA-87 part and the artifact (a `cnsa2` one) has no Ed25519 part.
+
+So an Ed25519-only key that an auditor pinned before this change still anchors a
+composite artifact signed by the same seed, but pin the full key to get the
+post-quantum guarantee.
+
+## Why signatures (not an HMAC)
 
 Verification must be possible for a party who holds **only the signer's public key**.
 A symmetric MAC (HMAC) would require the verifier to hold the same secret the signer
 holds — so the operator could forge artifacts and a third party could not
-independently trust them. Ed25519 detached signatures give offline, public-key-only
-verification; only the private-key holder can produce a valid signature, and RFC 8032
-determinism makes signatures reproducible.
+independently trust them. Detached signatures give offline, public-key-only
+verification; only the private-key holder can produce a valid signature.
 
 ## Known limitation: delete/retract attribution (#3427)
 
@@ -224,8 +266,8 @@ write, with no format change required.
 
 ## Independently implementing a verifier
 
-A third party can implement a verifier from this section alone (plus SHA-256 and
-Ed25519 libraries). Canonical primitive framing — **all integers big-endian**:
+A third party can implement a verifier from this section alone (plus SHA-256,
+Ed25519 and ML-DSA-87 libraries). Canonical primitive framing — **all integers big-endian**:
 
 - `u8` tag; `u32`/`u64`/`i64` fixed-width; `f64` as its IEEE-754 `to_bits()` `u64`.
 - `bool` as one byte (`0`/`1`).
@@ -256,6 +298,16 @@ algorithm strings.
 each entity `acc = SHA256(acc || header_hash)` and for each of its versions
 `acc = SHA256(acc || leaf)`. The final `acc` must equal `chain.root`.
 
-**Signature** — verify the 64-byte Ed25519 `signature` over the 32-byte root using the
-32-byte `public_key`. Also confirm `format_version == 1`, the algorithm labels, and
-the declared entity/version counts. Reject any unknown JSON fields.
+**Signature** — `signature.algorithm` names the scheme and must equal
+`metadata.signature_algorithm`. `public_key` and `signature` are hex of the Ed25519
+part (32-byte key, 64-byte signature) then the ML-DSA-87 part (2592-byte key,
+4627-byte signature), for the parts the scheme has.
+
+- Format 3, `ed25519+ml-dsa-87` or `ml-dsa-87`: let
+  `m = "aletheiadb-signature-v1" || 0x00 || algorithm || 0x00 || root`. Every part
+  must verify over `m` (ML-DSA-87 with an empty context string).
+- Format 2, `ed25519`: the 64-byte Ed25519 signature must verify over the bare
+  32-byte root.
+
+Also confirm `format_version` is 3 or 2, the `signed` description, and the declared
+entity/version counts. Reject any unknown JSON fields.

@@ -11,7 +11,9 @@ fn key() -> AuditSigningKey {
 #[test]
 fn signing_key_hex_roundtrip() {
     let k = AuditSigningKey::from_seed_hex(&crate::core::hex::encode(&[4u8; 32])).unwrap();
-    assert_eq!(k.public_key().to_hex().len(), 64);
+    // Ed25519 (32 bytes) then ML-DSA-87 (2592 bytes), hex.
+    assert_eq!(k.public_key().to_hex().len(), 2 * (32 + 2592));
+    assert_eq!(k.public_key().ed25519_hex().unwrap().len(), 64);
 }
 
 #[test]
@@ -216,4 +218,264 @@ fn render_chronology_contains_key_fields() {
     assert!(text.contains("Signed Audit Export"));
     assert!(text.contains("Chain root:"));
     assert!(text.contains("Version 1"));
+}
+
+// ==================== Post-quantum signatures (ADR-0073 Phase 2) ====================
+
+use crate::crypto_profile::{CryptoProfile, SignatureScheme};
+
+fn export_one(db: &AletheiaDB, options: &ExportOptions) -> AuditResult<AuditExport> {
+    let id = db
+        .create_node("Person", PropertyMapBuilder::new().insert("n", "A").build())
+        .unwrap();
+    db.audit_export(AuditScope::node(id), &key(), options)
+}
+
+fn cnsa2_db() -> (tempfile::TempDir, AletheiaDB) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = crate::config::AletheiaDBConfig::builder()
+        .wal(
+            crate::config::WalConfigBuilder::new()
+                .wal_dir(dir.path().join("wal"))
+                .build(),
+        )
+        .crypto_profile(CryptoProfile::Cnsa2)
+        .build();
+    let db = AletheiaDB::with_unified_config(config).unwrap();
+    (dir, db)
+}
+
+/// Rewrite `export` as a format-2 artifact signed the way every artifact was
+/// before Phase 2: Ed25519 alone, over the bare root.
+fn as_legacy_ed25519(mut export: AuditExport, seed: [u8; 32]) -> AuditExport {
+    use ed25519_dalek::Signer as _;
+    export.format_version = LEGACY_ED25519_FORMAT_VERSION;
+    export.metadata.signature_algorithm = "ed25519".to_string();
+    let (_, root) = canonical::compute_chain(&export.metadata, &export.entities);
+    export.chain.root = canonical::to_hex(&root);
+    let signer = ed25519_dalek::SigningKey::from_bytes(&seed);
+    export.signature = SignatureBlock {
+        algorithm: "ed25519".to_string(),
+        public_key: crate::core::hex::encode(signer.verifying_key().as_bytes()),
+        signature: crate::core::hex::encode(&signer.sign(&root).to_bytes()),
+        signed: signed_description(SignatureScheme::Ed25519),
+    };
+    export
+}
+
+#[test]
+fn default_profile_exports_a_composite_signature() {
+    let db = AletheiaDB::new().unwrap();
+    let export = export_one(&db, &ExportOptions::new("db")).unwrap();
+    assert_eq!(export.format_version, AUDIT_FORMAT_VERSION);
+    assert_eq!(export.signature.algorithm, "ed25519+ml-dsa-87");
+    assert_eq!(export.metadata().signature_algorithm, "ed25519+ml-dsa-87");
+    assert_eq!(export.signature.public_key, key().public_key().to_hex());
+    let report = export.verify(Some(&key().public_key())).unwrap();
+    assert!(report.trusted_key);
+    assert_eq!(report.signature_scheme, SignatureScheme::Ed25519MlDsa87);
+    assert!(report.summary().contains("scheme=ed25519+ml-dsa-87"));
+    // The JSON round trip verifies too.
+    let bytes = export.to_json_bytes().unwrap();
+    verify_json_bytes(&bytes, Some(&key().public_key())).unwrap();
+}
+
+#[test]
+fn cnsa2_profile_exports_ml_dsa_only() {
+    let (_dir, db) = cnsa2_db();
+    let export = export_one(&db, &ExportOptions::new("db")).unwrap();
+    assert_eq!(export.signature.algorithm, "ml-dsa-87");
+    let embedded = export.embedded_public_key().unwrap();
+    assert_eq!(embedded.scheme(), SignatureScheme::MlDsa87);
+    assert!(embedded.ed25519_hex().is_none());
+    let report = export
+        .verify_for_profile(Some(&key().public_key()), CryptoProfile::Cnsa2)
+        .unwrap();
+    assert_eq!(report.signature_scheme, SignatureScheme::MlDsa87);
+}
+
+#[test]
+fn cnsa2_refuses_a_composite_scheme_at_export() {
+    let (_dir, db) = cnsa2_db();
+    let options = ExportOptions::new("db").signature_scheme(SignatureScheme::Ed25519MlDsa87);
+    let err = export_one(&db, &options).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            AuditError::SchemeNotPermitted {
+                scheme: SignatureScheme::Ed25519MlDsa87,
+                profile: CryptoProfile::Cnsa2
+            }
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn ed25519_alone_is_refused_at_export() {
+    let db = AletheiaDB::new().unwrap();
+    let options = ExportOptions::new("db").signature_scheme(SignatureScheme::Ed25519);
+    let err = export_one(&db, &options).unwrap_err();
+    assert!(matches!(err, AuditError::InvalidKey(_)), "{err}");
+}
+
+#[test]
+fn an_explicit_ml_dsa_scheme_is_honoured_under_default() {
+    let db = AletheiaDB::new().unwrap();
+    let options = ExportOptions::new("db").signature_scheme(SignatureScheme::MlDsa87);
+    let export = export_one(&db, &options).unwrap();
+    assert_eq!(export.signature.algorithm, "ml-dsa-87");
+    export.verify(Some(&key().public_key())).unwrap();
+}
+
+#[test]
+fn a_cnsa2_verifier_refuses_composite_and_legacy_artifacts() {
+    let db = AletheiaDB::new().unwrap();
+    let composite = export_one(&db, &ExportOptions::new("db")).unwrap();
+    let err = composite
+        .verify_for_profile(None, CryptoProfile::Cnsa2)
+        .unwrap_err();
+    assert!(
+        matches!(err, AuditError::SchemeNotPermitted { .. }),
+        "{err}"
+    );
+    let legacy = as_legacy_ed25519(composite.clone(), [11u8; 32]);
+    let err = legacy
+        .verify_for_profile(None, CryptoProfile::Cnsa2)
+        .unwrap_err();
+    assert!(
+        matches!(err, AuditError::SchemeNotPermitted { .. }),
+        "{err}"
+    );
+    // The default verifier takes both.
+    composite
+        .verify_for_profile(None, CryptoProfile::Default)
+        .unwrap();
+    legacy
+        .verify_for_profile(None, CryptoProfile::Default)
+        .unwrap();
+}
+
+#[test]
+fn a_format_2_ed25519_artifact_still_verifies() {
+    let db = AletheiaDB::new().unwrap();
+    let legacy = as_legacy_ed25519(
+        export_one(&db, &ExportOptions::new("db")).unwrap(),
+        [11u8; 32],
+    );
+    let old_key = key()
+        .public_key()
+        .for_scheme(SignatureScheme::Ed25519)
+        .unwrap();
+    let report = legacy.verify(Some(&old_key)).unwrap();
+    assert_eq!(report.signature_scheme, SignatureScheme::Ed25519);
+    assert!(report.trusted_key);
+}
+
+#[test]
+fn a_trusted_composite_key_refuses_a_stripped_artifact() {
+    // An attacker with a quantum computer forges Ed25519 and rewrites a
+    // composite artifact as a format-2 Ed25519 one. An auditor who pins the
+    // composite key must refuse it.
+    let db = AletheiaDB::new().unwrap();
+    let stripped = as_legacy_ed25519(
+        export_one(&db, &ExportOptions::new("db")).unwrap(),
+        [11u8; 32],
+    );
+    let err = stripped.verify(Some(&key().public_key())).unwrap_err();
+    assert!(matches!(err, AuditError::KeyMismatch), "{err}");
+}
+
+#[test]
+fn a_pre_phase_2_trusted_key_anchors_a_composite_artifact() {
+    let db = AletheiaDB::new().unwrap();
+    let export = export_one(&db, &ExportOptions::new("db")).unwrap();
+    let old_key = key()
+        .public_key()
+        .for_scheme(SignatureScheme::Ed25519)
+        .unwrap();
+    assert!(export.verify(Some(&old_key)).unwrap().trusted_key);
+}
+
+#[test]
+fn an_ed25519_signature_in_a_format_3_artifact_is_refused() {
+    let db = AletheiaDB::new().unwrap();
+    let mut legacy = as_legacy_ed25519(
+        export_one(&db, &ExportOptions::new("db")).unwrap(),
+        [11u8; 32],
+    );
+    legacy.format_version = AUDIT_FORMAT_VERSION;
+    let err = legacy.verify(None).unwrap_err();
+    assert!(matches!(err, AuditError::ContentTampered(_)), "{err}");
+}
+
+#[test]
+fn relabelling_the_scheme_breaks_verification() {
+    let db = AletheiaDB::new().unwrap();
+    let export = export_one(&db, &ExportOptions::new("db")).unwrap();
+
+    // Signature block relabelled, metadata left alone.
+    let mut relabelled = export.clone();
+    relabelled.signature.algorithm = "ml-dsa-87".to_string();
+    assert!(relabelled.verify(None).is_err());
+
+    // Both relabelled, ML-DSA-87 part kept: the metadata is in the root.
+    let mut downgraded = export.clone();
+    downgraded.signature.algorithm = "ml-dsa-87".to_string();
+    downgraded.metadata.signature_algorithm = "ml-dsa-87".to_string();
+    downgraded.signature.signed = signed_description(SignatureScheme::MlDsa87);
+    let sig = crate::core::hex::decode(&export.signature.signature).unwrap();
+    downgraded.signature.signature = crate::core::hex::encode(&sig[ED25519_SIGNATURE_LEN..]);
+    downgraded.signature.public_key = key()
+        .public_key()
+        .for_scheme(SignatureScheme::MlDsa87)
+        .unwrap()
+        .to_hex();
+    let err = downgraded.verify(None).unwrap_err();
+    assert!(matches!(err, AuditError::ChainRootMismatch), "{err}");
+}
+
+#[test]
+fn an_embedded_key_that_does_not_match_the_scheme_is_refused() {
+    let db = AletheiaDB::new().unwrap();
+    let mut export = export_one(&db, &ExportOptions::new("db")).unwrap();
+    export.signature.public_key = key()
+        .public_key()
+        .for_scheme(SignatureScheme::MlDsa87)
+        .unwrap()
+        .to_hex();
+    let err = export.verify(None).unwrap_err();
+    assert!(matches!(err, AuditError::ContentTampered(_)), "{err}");
+}
+
+#[test]
+fn a_tampered_ml_dsa_signature_is_refused() {
+    let db = AletheiaDB::new().unwrap();
+    let mut export = export_one(&db, &ExportOptions::new("db")).unwrap();
+    let mut sig = crate::core::hex::decode(&export.signature.signature).unwrap();
+    let last = sig.len() - 1;
+    sig[last] ^= 1;
+    export.signature.signature = crate::core::hex::encode(&sig);
+    let err = export.verify(None).unwrap_err();
+    assert!(matches!(err, AuditError::SignatureInvalid(_)), "{err}");
+}
+
+#[test]
+fn a_different_signers_key_is_a_mismatch() {
+    let db = AletheiaDB::new().unwrap();
+    let export = export_one(&db, &ExportOptions::new("db")).unwrap();
+    let other = AuditSigningKey::from_seed_bytes([99u8; 32]).public_key();
+    let err = export.verify(Some(&other)).unwrap_err();
+    assert!(matches!(err, AuditError::KeyMismatch), "{err}");
+}
+
+#[test]
+fn verify_json_bytes_for_profile_applies_the_profile() {
+    let db = AletheiaDB::new().unwrap();
+    let bytes = export_one(&db, &ExportOptions::new("db"))
+        .unwrap()
+        .to_json_bytes()
+        .unwrap();
+    assert!(verify_json_bytes_for_profile(&bytes, None, CryptoProfile::Default).is_ok());
+    assert!(verify_json_bytes_for_profile(&bytes, None, CryptoProfile::Cnsa2).is_err());
 }

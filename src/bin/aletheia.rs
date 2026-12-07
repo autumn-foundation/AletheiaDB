@@ -284,7 +284,7 @@ Usage:\n\
         println!(
             "  aletheia audit-keygen <key_file>\n\
   aletheia audit-export <node|edge> <id> --key <key_file> --out <path> [--db-id ID] [--redact k1,k2]\n\
-  aletheia audit-verify <artifact_path> [--public-key HEX]\n\
+  aletheia audit-verify <artifact_path> [--public-key HEX] [--crypto-profile default|cnsa2]\n\
   aletheia audit-render <artifact_path>\n\
   aletheia designate-subject <subject_id> --target <kind>:<id>[:key1,key2] [--target ...]\n\
   aletheia erase-subject <subject_id>\n\
@@ -330,7 +330,7 @@ Usage:\n\
               --strict-types             reject unsupported type headers\n\
               --report <path>            also write the fidelity report JSON here\n\
 \nSigned audit export (Issue #3358):\n\
-  audit-keygen — Generate an Ed25519 signing key (0600) and print its public key.\n\
+  audit-keygen — Generate an audit signing key (0600) and print its public key (Ed25519 + ML-DSA-87).\n\
   audit-export — Sign an entity's full bi-temporal history into a portable artifact.\n\
   audit-verify — Verify an artifact OFFLINE (no database) with the signer's public key.\n\
   audit-render — Render an artifact as a human-readable chronology.\n\
@@ -604,7 +604,7 @@ Usage:\n\
             cli = cli
                 .subcommand(
                     Command::new("audit-keygen")
-                        .about("Generate an Ed25519 audit signing key")
+                        .about("Generate an audit signing key (Ed25519 + ML-DSA-87)")
                         .arg(Arg::new("key_file").required(true)),
                 )
                 .subcommand(
@@ -621,7 +621,8 @@ Usage:\n\
                     Command::new("audit-verify")
                         .about("Verify an audit artifact offline")
                         .arg(Arg::new("artifact_path").required(true))
-                        .arg(Arg::new("public-key").long("public-key")),
+                        .arg(Arg::new("public-key").long("public-key"))
+                        .arg(Arg::new("crypto-profile").long("crypto-profile")),
                 )
                 .subcommand(
                     Command::new("audit-render")
@@ -3618,7 +3619,8 @@ Usage:\n\
     mod audit {
         use super::{arg_value, open_db, parse_edge_id, parse_node_id};
         use aletheiadb::audit::{
-            AuditPublicKey, AuditScope, AuditSigningKey, ExportOptions, verify_json_bytes,
+            AuditPublicKey, AuditScope, AuditSigningKey, ExportOptions,
+            verify_json_bytes_for_profile,
         };
         use std::path::Path;
 
@@ -3691,7 +3693,8 @@ Usage:\n\
                 "artifact": out,
                 "entity_count": export.entity_count(),
                 "version_count": export.version_count(),
-                "public_key": key.public_key().to_hex(),
+                "public_key": export.signature.public_key,
+                "signature_scheme": export.signature.algorithm,
                 "chain_root": export.chain.root,
                 "anchor_lsn": export.metadata().chain_anchor.source_lsn,
             });
@@ -3701,11 +3704,15 @@ Usage:\n\
             Ok(())
         }
 
-        /// `aletheia audit-verify <artifact> [--public-key HEX]` — verify OFFLINE.
+        /// `aletheia audit-verify <artifact> [--public-key HEX]
+        /// [--crypto-profile default|cnsa2]` — verify OFFLINE. With
+        /// `--crypto-profile cnsa2` only an ML-DSA-87 artifact passes.
         /// Exits non-zero (via `Err`) when verification fails.
         pub(super) fn handle_verify(args: Vec<String>) -> Result<(), String> {
             let path = args.first().ok_or_else(|| {
-                "usage: aletheia audit-verify <artifact> [--public-key HEX]".to_string()
+                "usage: aletheia audit-verify <artifact> [--public-key HEX] \
+                 [--crypto-profile default|cnsa2]"
+                    .to_string()
             })?;
             let bytes = std::fs::read(path).map_err(|e| format!("failed to read artifact: {e}"))?;
 
@@ -3717,7 +3724,14 @@ Usage:\n\
                 None => None,
             };
 
-            match verify_json_bytes(&bytes, expected.as_ref()) {
+            let profile = match arg_value(&args, "--crypto-profile") {
+                Some(name) => name
+                    .parse::<aletheiadb::crypto_profile::CryptoProfile>()
+                    .map_err(|e| format!("invalid --crypto-profile: {e}"))?,
+                None => aletheiadb::crypto_profile::CryptoProfile::Default,
+            };
+
+            match verify_json_bytes_for_profile(&bytes, expected.as_ref(), profile) {
                 Ok(report) => {
                     println!("{}", report.summary());
                     println!("  entity summary: {}", report.entity_summary);
@@ -3908,6 +3922,7 @@ Usage:\n\
                 "timestamp_micros": att.timestamp_micros,
                 "timestamp": timestamp,
                 "signature": to_hex(&att.signature),
+                "signature_scheme": att.scheme.id(),
                 "signer_public_key": att.signer_public_key.to_hex(),
             });
             serde_json::to_string(&value).map_err(|e| format!("failed to render JSON output: {e}"))
@@ -4136,9 +4151,13 @@ Usage:\n\
             assert_eq!(parsed["ok"], serde_json::json!(true));
             assert_eq!(parsed["subject_id"], serde_json::json!("subject-cli-1"));
             assert_eq!(parsed["entity_count"], serde_json::json!(1));
-            // Signature is a 64-byte Ed25519 sig -> 128 lowercase hex chars.
+            // Default profile: Ed25519 (64 bytes) + ML-DSA-87 (4627 bytes), hex.
             let sig = parsed["signature"].as_str().unwrap();
-            assert_eq!(sig.len(), 128, "signature must be 64-byte hex");
+            assert_eq!(sig.len(), 2 * (64 + 4627), "composite signature hex");
+            assert_eq!(
+                parsed["signature_scheme"],
+                serde_json::json!("ed25519+ml-dsa-87")
+            );
             assert!(sig.chars().all(|c| c.is_ascii_hexdigit()));
             assert!(parsed["signer_public_key"].as_str().is_some());
             assert!(parsed["timestamp"].as_str().is_some());
@@ -4162,6 +4181,40 @@ Usage:\n\
             let db = AletheiaDB::new().unwrap();
             let err = db.erase_subject("never-designated").unwrap_err();
             assert_eq!(err.code(), "FAILED_PRECONDITION");
+        }
+
+        /// `audit-verify --crypto-profile cnsa2` refuses a composite artifact
+        /// that the default profile accepts (ADR-0073 Phase 2).
+        #[cfg(feature = "audit-export")]
+        #[test]
+        fn audit_verify_applies_the_crypto_profile() {
+            use aletheiadb::audit::{AuditScope, AuditSigningKey, ExportOptions};
+
+            let dir = tempfile::tempdir().unwrap();
+            let key = AuditSigningKey::from_seed_bytes([21u8; 32]);
+            let db = AletheiaDB::new().unwrap();
+            let node = db
+                .create_node("Person", aletheiadb::PropertyMap::new())
+                .unwrap();
+            let export = db
+                .audit_export(AuditScope::node(node), &key, &ExportOptions::new("db"))
+                .unwrap();
+            let path = dir.path().join("artifact.json");
+            std::fs::write(&path, export.to_json_bytes().unwrap()).unwrap();
+            let path = path.to_string_lossy().to_string();
+            let public = key.public_key().to_hex();
+
+            let args = |extra: &[&str]| {
+                let mut all = vec![path.clone(), "--public-key".to_string(), public.clone()];
+                all.extend(extra.iter().map(|s| (*s).to_string()));
+                all
+            };
+            audit::handle_verify(args(&[])).unwrap();
+            audit::handle_verify(args(&["--crypto-profile", "default"])).unwrap();
+            let err = audit::handle_verify(args(&["--crypto-profile", "cnsa2"])).unwrap_err();
+            assert!(err.contains("does not permit"), "{err}");
+            let err = audit::handle_verify(args(&["--crypto-profile", "fips"])).unwrap_err();
+            assert!(err.contains("invalid --crypto-profile"), "{err}");
         }
 
         #[test]

@@ -842,7 +842,12 @@ fn rewrap_keyring_skips_erased_subject_and_never_resurrects_key() {
             c_old.as_ref(),
         )
         .unwrap();
-    state.erase(&SubjectId::new("gone").unwrap()).unwrap();
+    state
+        .erase(
+            &SubjectId::new("gone").unwrap(),
+            crate::crypto_profile::SignatureScheme::Ed25519MlDsa87,
+        )
+        .unwrap();
     assert!(
         state.subject_wrapped_dek_for_test("gone").is_none(),
         "erased: wrapped key gone"

@@ -14,21 +14,35 @@ use serde::{Deserialize, Serialize};
 
 /// Format version of the artifact. Bumped only on breaking format changes.
 ///
-/// Bumped to `2` in Issue #3351: the canonical `Bytes` encoding gained a 1-byte
-/// discriminator (decoded-bytes vs raw-string fallback), so leaf/root hashes for
-/// any export containing byte-valued properties changed. Older `v1` artifacts are
-/// rejected by the verifier (their signatures cover the old canonical bytes).
-pub const AUDIT_FORMAT_VERSION: u32 = 2;
+/// - `2` (Issue #3351): the canonical `Bytes` encoding gained a 1-byte
+///   discriminator, so leaf/root hashes changed. `v1` artifacts are rejected.
+///   A `v2` artifact is signed with Ed25519 alone, over the bare root.
+/// - `3` (ADR-0073 Phase 2): the signature is `ml-dsa-87` or
+///   `ed25519+ml-dsa-87` over a domain-tagged message
+///   ([`crate::audit::signed_message`]). The verifier still accepts `v2`.
+pub const AUDIT_FORMAT_VERSION: u32 = 3;
+
+/// The last format version signed with Ed25519 alone. Still verified.
+pub const LEGACY_ED25519_FORMAT_VERSION: u32 = 2;
 
 /// Hash-chain algorithm identifier embedded in the artifact.
 pub const HASH_ALGORITHM: &str = "sha256-linked-v1";
 
-/// Signature algorithm identifier embedded in the artifact.
-pub const SIGNATURE_ALGORITHM: &str = "ed25519";
-
-/// Canonical description of what the signature covers. Checked verbatim during
-/// verification so no descriptive field escapes tamper detection.
-pub const SIGNED_DESCRIPTION: &str = "ed25519 detached signature over chain.root";
+/// Canonical description of what a signature in `scheme` covers. Checked
+/// verbatim during verification so no descriptive field escapes tamper
+/// detection.
+#[must_use]
+pub fn signed_description(scheme: crate::crypto_profile::SignatureScheme) -> String {
+    use crate::crypto_profile::SignatureScheme;
+    match scheme {
+        SignatureScheme::Ed25519 => "ed25519 detached signature over chain.root".to_string(),
+        other => format!(
+            "{id} detached signature over \"aletheiadb-signature-v1\" || 0x00 || \"{id}\" || 0x00 || chain.root; \
+             ed25519+ml-dsa-87 is the ed25519 signature then the ml-dsa-87 signature",
+            id = other.id()
+        ),
+    }
+}
 
 /// A complete signed audit export of one or more entities' bi-temporal history.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -299,11 +313,14 @@ pub struct ChainProof {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignatureBlock {
-    /// Algorithm identifier (`ed25519`).
+    /// Scheme identifier: `ed25519+ml-dsa-87` or `ml-dsa-87` (`ed25519` in a
+    /// format-2 artifact).
     pub algorithm: String,
-    /// Signer's Ed25519 public key (hex, 32 bytes).
+    /// Signer's public key (hex): the Ed25519 key (32 bytes), then the
+    /// ML-DSA-87 key (2592 bytes), for the parts the scheme uses.
     pub public_key: String,
-    /// Detached signature (hex, 64 bytes) over the chain root bytes.
+    /// Detached signature (hex): the Ed25519 signature (64 bytes), then the
+    /// ML-DSA-87 signature (4627 bytes), for the parts the scheme uses.
     pub signature: String,
     /// What was signed, for an independent implementer.
     pub signed: String,

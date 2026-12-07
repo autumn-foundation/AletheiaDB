@@ -81,6 +81,57 @@ pub enum SignatureScheme {
     Ed25519MlDsa87,
 }
 
+impl SignatureScheme {
+    /// Every scheme, in the order a verifier lists them.
+    pub const ALL: [Self; 3] = [Self::Ed25519, Self::MlDsa87, Self::Ed25519MlDsa87];
+
+    /// The identifier written into signed artifacts: `ed25519`, `ml-dsa-87`
+    /// or `ed25519+ml-dsa-87`.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Ed25519 => "ed25519",
+            Self::MlDsa87 => "ml-dsa-87",
+            Self::Ed25519MlDsa87 => "ed25519+ml-dsa-87",
+        }
+    }
+
+    /// The scheme with this [`id`](Self::id).
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|scheme| scheme.id() == id)
+    }
+
+    /// Whether the scheme has an Ed25519 part.
+    #[must_use]
+    pub const fn has_ed25519(self) -> bool {
+        matches!(self, Self::Ed25519 | Self::Ed25519MlDsa87)
+    }
+
+    /// Whether the scheme has an ML-DSA-87 part, so a quantum attacker can't
+    /// forge it.
+    #[must_use]
+    pub const fn has_ml_dsa(self) -> bool {
+        matches!(self, Self::MlDsa87 | Self::Ed25519MlDsa87)
+    }
+}
+
+impl fmt::Display for SignatureScheme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.id())
+    }
+}
+
+impl crate::db::AletheiaDB {
+    /// The crypto profile the database was opened with
+    /// ([`AletheiaDBConfig::crypto_profile`]). Signed artifacts use its
+    /// [preferred scheme](CryptoProfile::preferred_signature_scheme).
+    #[must_use]
+    pub fn crypto_profile(&self) -> CryptoProfile {
+        self.crypto_profile
+    }
+}
+
 /// A message digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DigestAlgorithm {
@@ -334,6 +385,21 @@ impl CryptoProfile {
                 component: Component::KeyProvider,
                 detail: detail.to_owned(),
             });
+        }
+    }
+}
+
+impl std::str::FromStr for CryptoProfile {
+    type Err = String;
+
+    /// Parse `default` or `cnsa2`.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "default" => Ok(Self::Default),
+            "cnsa2" => Ok(Self::Cnsa2),
+            other => Err(format!(
+                "unknown crypto profile '{other}' (expected default or cnsa2)"
+            )),
         }
     }
 }

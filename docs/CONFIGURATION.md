@@ -423,6 +423,9 @@ crypto_profile = "cnsa2"
 Opening a database checks the configuration against the profile and returns
 `FailedPrecondition` that lists each component the profile does not permit.
 `enable_encryption` and `rotate_index_keys` run the same check at runtime.
+Signed artifacts follow the profile: audit exports and erasure attestations use
+`ed25519+ml-dsa-87` under `default` and `ml-dsa-87` under `cnsa2`
+([audit-export guide](guides/audit-export.md#post-quantum-signatures)).
 Today `cnsa2` refuses encryption at rest (HKDF-SHA256), the provenance chain
 (SHA-256), the passphrase, KMS and Vault key providers, and replication
 without `[replication.tls]`. Later phases of ADR-0073 remove these.

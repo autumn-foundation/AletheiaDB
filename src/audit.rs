@@ -7,13 +7,20 @@
 //! operator — that (a) no content was altered after export and (b) the content
 //! is complete (nothing was added, removed, or reordered).
 //!
-//! # Why Ed25519 (asymmetric) rather than an HMAC
+//! # Post-quantum signatures (ADR-0073 Phase 2)
+//!
+//! A format-3 artifact is signed with `ed25519+ml-dsa-87` (both must verify)
+//! under the `default` crypto profile, or `ml-dsa-87` alone under `cnsa2`.
+//! ML-DSA-87 (FIPS 204) can't be forged by a quantum computer. Format-2
+//! artifacts (Ed25519 alone) still verify. See [`AuditSigningKey`].
+//!
+//! # Why asymmetric signatures rather than an HMAC
 //!
 //! Verification must be possible for a party who has *only the signer's public
 //! key*. A symmetric MAC would require the verifier to hold the same secret the
 //! signer holds — so the operator could forge artifacts and a third party could
-//! not independently trust them. Ed25519 detached signatures over a SHA-256 hash
-//! chain give offline, public-key-only verification with reproducible signatures.
+//! not independently trust them. Detached signatures over a SHA-256 hash chain
+//! give offline, public-key-only verification.
 //!
 //! # Artifact + verification contract
 //!
@@ -67,5 +74,10 @@ pub use model::{
     ExportMetadata, ExportedEntity, ExportedProperty, ExportedProvenance, ExportedValue,
     ExportedVersion, NotIncludedRecord, ScopeRecord, SignatureBlock,
 };
-pub use signing::{AuditPublicKey, AuditSigningKey, SIGNING_KEY_ENV};
-pub use verify::{AuditVerification, verify_json_bytes};
+pub use model::{LEGACY_ED25519_FORMAT_VERSION, signed_description};
+pub use signing::{
+    AuditPublicKey, AuditSigningKey, ED25519_PUBLIC_KEY_LEN, ED25519_SIGNATURE_LEN,
+    ML_DSA_87_PUBLIC_KEY_LEN, ML_DSA_87_SIGNATURE_LEN, SIGNING_KEY_ENV, scheme_for_signature_len,
+    signature_len, signed_message,
+};
+pub use verify::{AuditVerification, verify_json_bytes, verify_json_bytes_for_profile};

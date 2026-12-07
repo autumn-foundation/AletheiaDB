@@ -390,6 +390,10 @@ libc.workspace = true
 # Chosen over HMAC so third parties verify offline with ONLY the signer's public
 # key. Pure-Rust, RFC 8032 deterministic signatures → reproducible artifacts.
 ed25519-dalek = { version = "3", optional = true }
+# ML-DSA-87 (FIPS 204) for post-quantum audit-export and erasure-attestation
+# signatures (ADR-0073 Phase 2). The same aws-lc-rs that rustls uses for
+# post-quantum TLS. Builds aws-lc-sys (needs a C compiler).
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "alloc"], optional = true }
 
 # WASM compatibility (Issue: wasm Phase-1 dependency surgery).
 # These dependencies are wasm-hostile: usearch (C++/cxx FFI), zstd (zstd-sys C),
@@ -552,7 +556,7 @@ default = ["config-toml", "audit-export", "simsimd"]
 # Pulls Ed25519 (asymmetric offline-verifiable signatures) and serde (artifact
 # (de)serialization). On by default so the `aletheia` CLI ships audit-export /
 # audit-verify; cleanly excluded under --no-default-features.
-audit-export = ["dep:ed25519-dalek", "dep:serde"]
+audit-export = ["dep:ed25519-dalek", "dep:aws-lc-rs", "dep:serde"]
 
 # Async runtime support
 tokio = ["dep:tokio"]

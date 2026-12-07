@@ -90,15 +90,21 @@ Output (single JSON line) — the signed **erasure attestation**:
   "entity_count": 3,
   "timestamp_micros": 1752768000000000,
   "timestamp": "2026-07-17T18:40:00+00:00",
-  "signature": "…128 lowercase hex chars…",
+  "signature": "…hex…",
+  "signature_scheme": "ed25519+ml-dsa-87",
   "signer_public_key": "…hex…"
 }
 ```
 
 The attestation carries **only** the subject id, the number of designated
-entities, a timestamp, and an Ed25519 signature over those fields — **never any
+entities, a timestamp, and a signature over those fields — **never any
 property content**. The `signer_public_key` lets an auditor verify the
-signature independently. Re-erasing an already-erased subject is an idempotent
+signature independently. The scheme follows the database's `crypto_profile`
+([ADR-0073](../adr/0073-post-quantum-crypto-profile.md)): `ed25519+ml-dsa-87`
+(an Ed25519 and an ML-DSA-87 signature, both must verify) under `default`,
+`ml-dsa-87` under `cnsa2`. Attestations recorded before this change are Ed25519
+alone and still verify; the keyring tells the schemes apart by signature length,
+so its format did not change. Re-erasing an already-erased subject is an idempotent
 no-op that returns the same recorded attestation.
 
 Errors are printed to stderr as `error: <message>` and exit non-zero. For

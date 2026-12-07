@@ -3,16 +3,26 @@
 //! An [`ErasureAttestation`] is the auditor-facing proof that a subject was
 //! erased. It carries **only** the subject id, affected entity count, and a
 //! timestamp — **never any property content** — canonicalized deterministically,
-//! SHA-256'd, and signed with the audit Ed25519 key
-//! ([`crate::audit::AuditSigningKey::sign_root`]). The signer's public key is
-//! embedded so a third party can verify the signature independently.
+//! SHA-256'd, and signed with the audit key
+//! ([`crate::audit::AuditSigningKey`]). The signer's public key is embedded so a
+//! third party can verify the signature independently.
+//!
+//! The scheme is the database profile's preferred one (ADR-0073 Phase 2):
+//! `ed25519+ml-dsa-87` under `default`, `ml-dsa-87` under `cnsa2`. An
+//! attestation recorded before Phase 2 is Ed25519 over the bare root and still
+//! verifies. The durable record tells the schemes apart by signature length,
+//! so the keyring format did not change.
 
 use bitcode::{Decode, Encode};
 use sha2::{Digest, Sha256};
 
 use crate::audit::{AuditPublicKey, AuditSigningKey};
+use crate::crypto_profile::SignatureScheme;
 
 use super::error::CryptoShredError;
+
+#[cfg(test)]
+mod tests;
 
 /// Domain-separation tag for the attestation canonical root.
 const ATTESTATION_DOMAIN: &[u8] = b"aletheiadb-erasure-attestation-v1";
@@ -42,42 +52,64 @@ pub struct ErasureAttestation {
     pub entity_count: u32,
     /// Erasure timestamp, microseconds since epoch.
     pub timestamp_micros: i64,
-    /// Raw 64-byte Ed25519 signature over the canonical root.
-    pub signature: [u8; 64],
-    /// The signer's public key (for independent verification).
+    /// The signature scheme.
+    pub scheme: SignatureScheme,
+    /// The signature over the canonical root: the Ed25519 signature, then the
+    /// ML-DSA-87 signature, for the parts the scheme has.
+    pub signature: Vec<u8>,
+    /// The signer's public key, with the parts the scheme uses (for
+    /// independent verification).
     pub signer_public_key: AuditPublicKey,
 }
 
 impl ErasureAttestation {
-    /// Build and sign a fresh attestation.
+    /// Build and sign a fresh attestation under `scheme`.
+    ///
+    /// # Errors
+    /// [`CryptoShredError::Crypto`] if the key can't sign under `scheme`
+    /// (Ed25519 alone is verify-only).
     pub(crate) fn sign(
         signing_key: &AuditSigningKey,
+        scheme: SignatureScheme,
         subject_id: &str,
         entity_count: u32,
         timestamp_micros: i64,
-    ) -> Self {
+    ) -> Result<Self, CryptoShredError> {
         let root = canonical_root(subject_id, entity_count, timestamp_micros);
-        let signature = signing_key.sign_root(&root);
-        Self {
+        let attestation_error = |e: crate::audit::AuditError| {
+            CryptoShredError::Crypto(format!("signing the erasure attestation: {e}"))
+        };
+        let signature = signing_key
+            .sign_root(scheme, &root)
+            .map_err(attestation_error)?;
+        let signer_public_key = signing_key
+            .public_key()
+            .for_scheme(scheme)
+            .map_err(attestation_error)?;
+        Ok(Self {
             subject_id: subject_id.to_string(),
             entity_count,
             timestamp_micros,
+            scheme,
             signature,
-            signer_public_key: signing_key.public_key(),
-        }
+            signer_public_key,
+        })
     }
 
     /// Verify the embedded signature against the embedded public key.
     ///
-    /// Returns `true` iff the signature is valid for this attestation's
-    /// canonical root. (An auditor additionally compares `signer_public_key`
-    /// against a known-good key out of band.)
+    /// Returns `true` iff the embedded key has exactly the scheme's parts and
+    /// every part of the signature is valid for this attestation's canonical
+    /// root. (An auditor additionally checks `signer_public_key` against a
+    /// known-good key out of band, with [`AuditPublicKey::anchors`].)
     #[must_use]
     pub fn verify(&self) -> bool {
         let root = canonical_root(&self.subject_id, self.entity_count, self.timestamp_micros);
-        self.signer_public_key
-            .verify_root(&root, &self.signature)
-            .is_ok()
+        self.signer_public_key.scheme() == self.scheme
+            && self
+                .signer_public_key
+                .verify_root(self.scheme, &root, &self.signature)
+                .is_ok()
     }
 
     /// Convert to the durable (bitcode) record form.
@@ -87,7 +119,7 @@ impl ErasureAttestation {
             subject_id: self.subject_id.clone(),
             entity_count: self.entity_count,
             timestamp_micros: self.timestamp_micros,
-            signature: self.signature.to_vec(),
+            signature: self.signature.clone(),
             signer_public_key_hex: self.signer_public_key.to_hex(),
         }
     }
@@ -98,9 +130,13 @@ impl ErasureAttestation {
     /// [`CryptoShredError::KeyringCorrupt`] if the stored signature or public key
     /// is malformed (a corrupt keyring file).
     pub fn from_record(record: &AttestationRecord) -> Result<Self, CryptoShredError> {
-        let signature: [u8; 64] = record.signature.as_slice().try_into().map_err(|_| {
-            CryptoShredError::KeyringCorrupt("attestation signature is not 64 bytes".to_string())
-        })?;
+        let scheme =
+            crate::audit::scheme_for_signature_len(record.signature.len()).ok_or_else(|| {
+                CryptoShredError::KeyringCorrupt(format!(
+                    "attestation signature has an unknown length ({} bytes)",
+                    record.signature.len()
+                ))
+            })?;
         let signer_public_key =
             AuditPublicKey::from_hex(&record.signer_public_key_hex).map_err(|_| {
                 CryptoShredError::KeyringCorrupt(
@@ -111,7 +147,8 @@ impl ErasureAttestation {
             subject_id: record.subject_id.clone(),
             entity_count: record.entity_count,
             timestamp_micros: record.timestamp_micros,
-            signature,
+            scheme,
+            signature: record.signature.clone(),
             signer_public_key,
         })
     }
@@ -127,8 +164,9 @@ pub struct AttestationRecord {
     pub entity_count: u32,
     /// Erasure timestamp, microseconds since epoch.
     pub timestamp_micros: i64,
-    /// Raw 64-byte Ed25519 signature.
+    /// The signature. Its length gives the scheme: 64 bytes is Ed25519 (before
+    /// ADR-0073 Phase 2), 4627 is ML-DSA-87, 4691 is Ed25519 + ML-DSA-87.
     pub signature: Vec<u8>,
-    /// Lowercase-hex of the signer's 32-byte public key.
+    /// Lowercase hex of the signer's public key (the parts the scheme uses).
     pub signer_public_key_hex: String,
 }
