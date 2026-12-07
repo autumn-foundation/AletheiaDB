@@ -5401,6 +5401,58 @@ mod first_committer_wins_race {
         );
     }
 
+    /// An owned seam ignores commits on other threads and stays armed for
+    /// its owner; an unowned seam fires on the first commit anywhere.
+    #[test]
+    fn owned_seam_fires_only_on_its_owner_thread() {
+        use crate::api::transaction::write::race_seam;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let _seam = SEAM
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let db = Arc::new(AletheiaDB::new().unwrap());
+        let fired = Arc::new(AtomicUsize::new(0));
+        let commit = |db: &AletheiaDB| {
+            db.create_node("N", PropertyMapBuilder::new().build())
+                .unwrap();
+        };
+
+        let hit = Arc::clone(&fired);
+        race_seam::arm_pre_apply_once_on(
+            std::thread::current().id(),
+            Box::new(move || {
+                hit.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        let other = Arc::clone(&db);
+        std::thread::spawn(move || commit(&other)).join().unwrap();
+        assert_eq!(fired.load(Ordering::SeqCst), 0, "another thread's commit");
+        commit(&db);
+        assert_eq!(fired.load(Ordering::SeqCst), 1, "the owner's commit");
+        commit(&db);
+        assert_eq!(fired.load(Ordering::SeqCst), 1, "the seam fires once");
+
+        let hit = Arc::clone(&fired);
+        race_seam::arm_pre_apply_once(Box::new(move || {
+            hit.fetch_add(1, Ordering::SeqCst);
+        }));
+        let other = Arc::clone(&db);
+        std::thread::spawn(move || commit(&other)).join().unwrap();
+        assert_eq!(
+            fired.load(Ordering::SeqCst),
+            2,
+            "an unowned seam fires anywhere"
+        );
+
+        race_seam::arm_pre_apply_once_on(
+            std::thread::current().id(),
+            Box::new(|| panic!("cleared")),
+        );
+        race_seam::clear();
+        commit(&db);
+    }
+
     fn take(slot: &Slot) -> crate::api::transaction::WriteTransaction {
         slot.lock()
             .expect("slot")
