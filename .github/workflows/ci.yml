@@ -225,6 +225,11 @@ jobs:
           path: lcov.info
           retention-days: 14
 
+      # The same list in the job log, for readers who cannot download
+      # artifacts. Names are mangled; pipe a copy through `rustfilt`.
+      - name: List uncovered functions
+        run: python3 scripts/uncovered_functions.py lcov.info "$GITHUB_WORKSPACE"
+
       - name: Check coverage thresholds
         run: cargo llvm-cov -p aletheiadb -p aletheia-server --features "config-toml,mcp-server,sharding-rpc,sql,cypher" --fail-under-lines 85 --fail-under-functions 85 --fail-under-regions 85
 
