@@ -3405,6 +3405,9 @@ mod apply_gate_tests;
 #[cfg(test)]
 mod coverage_tests;
 
+#[cfg(test)]
+mod accessor_tests;
+
 /// Issue #3621: WAL replay reruns `update_node_direct`, so the corrected
 /// temporal de-indexing must reconstruct the right point-in-time state after a
 /// crash-recovery replay. These tests drive `insert_node_direct` /
