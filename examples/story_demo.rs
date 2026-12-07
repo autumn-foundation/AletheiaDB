@@ -19,14 +19,14 @@
 //!
 //! ```toml
 //! [dependencies]
-//! aletheiadb = { version = "0.3", features = ["nova"] }
+//! aletheiadb = { version = "0.4", features = ["nova"] }
 //! ```
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::WriteOps;
 // ⚠️ REQUIRES FEATURE 'NOVA' IN CARGO.TOML
 // [dependencies]
-// aletheiadb = { version = "0.3", features = ["nova"] }
+// aletheiadb = { version = "0.4", features = ["nova"] }
 use aletheiadb::experimental::temporal_narrative::NarrativeGenerator;
 use aletheiadb::properties;
 

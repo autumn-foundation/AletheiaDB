@@ -75,22 +75,32 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
-        with:
-          fetch-depth: 0  # Full history for changelog generation
 
-      - name: Install git-cliff
-        uses: taiki-e/install-action@v2
-        with:
-          tool: git-cliff
-
-      - name: Generate changelog for release
+      # The release body is this version's CHANGELOG.md section, which the
+      # preflight already proved exists. It used to be `git-cliff --current`,
+      # which failed the v0.3.0 release: `python-v0.3.0` tags the same commit,
+      # and git-cliff found no `v*` tag for HEAD ("No tag exists for the
+      # current commit"). git-cliff also skips every commit whose title is not
+      # a conventional commit, so its notes missed most of the release.
+      - name: Extract the release notes from CHANGELOG.md
         id: changelog
         run: |
-          # Generate changelog for this tag only
-          CHANGELOG=$(git-cliff --config cliff.toml --current --strip header)
-          echo "changelog<<EOF" >> $GITHUB_OUTPUT
-          echo "$CHANGELOG" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
+          TAG="${{ github.event.inputs.version || github.ref_name }}"
+          TAG_VERSION="${TAG#v}"
+          NOTES=$(awk -v heading="## [${TAG_VERSION}]" '
+            index($0, heading) == 1 { found = 1; next }
+            found && /^## \[/       { exit }
+            found                   { print }' CHANGELOG.md)
+          if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ]; then
+            echo "::error::The CHANGELOG.md section for ${TAG_VERSION} is empty."
+            exit 1
+          fi
+          DELIM="NOTES_$(openssl rand -hex 8)"
+          {
+            echo "changelog<<${DELIM}"
+            printf '%s\n' "$NOTES"
+            echo "${DELIM}"
+          } >> "$GITHUB_OUTPUT"
 
       # Note: CHANGELOG.md should be updated in the version-bump PR, not here
       # This avoids race conditions with pushing to trunk during release

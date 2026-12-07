@@ -28,7 +28,7 @@ Encryption is **off by default** and behind feature flags:
 | `encryption-vault` | HashiCorp Vault master-key provider (implies `encryption`) |
 
 ```toml
-aletheiadb = { version = "0.3", features = ["encryption-aws-kms"] }
+aletheiadb = { version = "0.4", features = ["encryption-aws-kms"] }
 ```
 
 ## Which doc do I need?

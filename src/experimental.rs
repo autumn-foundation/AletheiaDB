@@ -25,14 +25,14 @@
 //!
 //! ```toml
 //! [dependencies]
-//! aletheiadb = { version = "0.3", features = ["nova"] }
+//! aletheiadb = { version = "0.4", features = ["nova"] }
 //! ```
 //!
 //! Or pick a single category:
 //!
 //! ```toml
 //! [dependencies]
-//! aletheiadb = { version = "0.3", features = ["semantic-temporal"] }
+//! aletheiadb = { version = "0.4", features = ["semantic-temporal"] }
 //! ```
 //!
 //! > ⚠️ **Breaking change in 0.1:** the `nova` umbrella no longer enables the

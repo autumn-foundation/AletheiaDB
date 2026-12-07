@@ -49,11 +49,12 @@ timings: **[60-Second Quickstart guide →](docs/guides/quickstart.md)**
 
 ```toml
 [dependencies]
-aletheiadb = "0.3"
+aletheiadb = "0.4"
 ```
 
 Requires Rust 1.92+ (1.97+ with the `http-server` feature).
-Upgrading from 0.2.x? See the [0.2 → 0.3 migration guide](docs/guides/migration-0.2-to-0.3.md).
+Upgrading from 0.3.x? See the [0.3 → 0.4 migration guide](docs/guides/migration-0.3-to-0.4.md)
+(from 0.2.x: the [0.2 → 0.3 guide](docs/guides/migration-0.2-to-0.3.md) first).
 
 ---
 
@@ -228,7 +229,7 @@ All features are off by default except `config-toml`.
 
 `nova` does **not** include `semantic-search` — use both flags if you want everything:
 ```toml
-aletheiadb = { version = "0.3", features = ["nova", "semantic-search"] }
+aletheiadb = { version = "0.4", features = ["nova", "semantic-search"] }
 ```
 
 ---
@@ -241,6 +242,7 @@ aletheiadb = { version = "0.3", features = ["nova", "semantic-search"] }
 | [Why AletheiaDB](docs/guides/why-aletheiadb.md) | The problem it solves; when to use it |
 | [Core Concepts](docs/guides/core-concepts.md) | Bi-temporal model, nodes, edges, WAL, vector search |
 | [Installation](docs/guides/installation.md) | Prerequisites, feature flags, building from source |
+| [0.3 → 0.4 Migration](docs/guides/migration-0.3-to-0.4.md) | Upgrading a 0.3.x deployment to 0.4.0 |
 | [0.2 → 0.3 Migration](docs/guides/migration-0.2-to-0.3.md) | Upgrading a 0.2.x deployment to 0.3.0 |
 | [0.1 → 0.2 Migration](docs/guides/migration-0.1-to-0.2.md) | Upgrading an embedded 0.1.x deployment to 0.2.0 |
 | [Getting Started](docs/guides/getting-started.md) | First database, CRUD, time-travel, hybrid queries |

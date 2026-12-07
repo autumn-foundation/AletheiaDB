@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-06
+
+This is a correctness release. Its main fix: AS OF (time-travel) traversals
+returned no edges after a restart, because startup replaced the temporal
+adjacency index with an empty one. It also fixes lost updates under snapshot
+isolation, acknowledged writes that a WAL reopen could drop, a `flush()` that
+could return before the data was on disk, and an open that could fail after a
+crash. It has one breaking change (`WHERE` null semantics, below), so under
+0.x SemVer it is a minor bump. MSRV is unchanged: Rust 1.92 for the root
+crate, Rust 1.97 for `http-server` and `aletheia-server`.
+
+**Upgrading from 0.3.x?** Read the [0.3 → 0.4 migration guide](docs/guides/migration-0.3-to-0.4.md).
+In short:
+
+- A 0.3.0 data directory opens in place. The WAL, index-persistence,
+  cold-storage, `.albk` backup and replication formats are unchanged.
+- **`WHERE` follows openCypher null rules** in AQL, single-pattern Cypher and
+  SQL. `n.k <> 1`, `NOT n.k = 1` and `NOT n.k IN [...]` no longer match a node
+  without `k`. Add `OR n.k IS NULL` where you relied on the old result.
+- `AletheiaDB::with_config` no longer writes a WAL to `./aletheiadb/wal`. Use
+  a persistent constructor if you relied on that directory.
+
+Highlights:
+
+- **AS OF traversals survive a restart.** Restarts no longer empty the
+  temporal adjacency index, and AS OF scans no longer stop early after an
+  edge update.
+- **No lost updates.** The first-committer-wins check runs again under the
+  commit clock.
+- **No dropped acknowledged writes.** `with_wal_config` and `with_full_config`
+  replay an existing WAL, and every WAL drainer drains under the writer lock.
+- **Post-quantum groundwork.** `crypto_profile = "cnsa2"` and the `pq-tls`
+  feature ([ADR-0073](docs/adr/0073-post-quantum-crypto-profile.md)).
+- **Temporal vector snapshots on disk.** No HNSW build at commit or open
+  ([ADR-0072](docs/adr/0072-temporal-vector-snapshot-tiers.md)).
+
 ### Added
 
 - `crypto_profile` config (`"default"` or `"cnsa2"`), the first step of the
@@ -89,6 +125,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the WAL. `AletheiaDB::with_config` is ephemeral like `AletheiaDB::new`; it
   used to write to `./aletheiadb/wal`, shared by every caller in the working
   directory.
+- `delete_node_cascade` could fail with a non-retriable
+  `ValidTimeBeforeEntityCreation` when a concurrent transaction committed an
+  edge to the node after the cascade's snapshot. It now reports the Issue
+  #3416 write-skew (`ValidationFailed`), the same error the commit-time check
+  gives, so the caller can retry with a fresh snapshot (#3949).
 - `delete_node_cascade` failed with `EdgeNotFound` when the same transaction
   had already deleted one of the node's committed edges (for example by
   cascading the other endpoint).

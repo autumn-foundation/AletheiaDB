@@ -23,6 +23,8 @@ The SDK targets the **HTTP surface** described by `tests/parity/inventory.json` 
 
 **Package name:** the SDK is published as `@aletheiadatabase/client`. 0.2.1 changes only the documented name (0.2.0 docs said `@aletheiadb/client`, which does not exist on npm).
 
+**Server 0.4.0:** the `0.2.x` SDK works unchanged against an AletheiaDB 0.4.0 server. No route or envelope changed. Query results can differ: `WHERE` in AQL, single-pattern Cypher and SQL now follows openCypher null rules, so `<>`, `NOT =` and `NOT IN` no longer match a missing property (see the [0.3 → 0.4 migration guide](../../docs/guides/migration-0.3-to-0.4.md)).
+
 **Server 0.3.0:** the `0.2.x` SDK works unchanged against an AletheiaDB 0.3.0 server. In 0.3.0, errors that the web framework answers before a handler runs (404 unknown route, 405, 413, 400/415/422 body rejections, 429 rate limit, 503 deadline or load shed) use the same nested `{"error":{"code","message","retriable"}}` envelope as handler errors (Issue #3915). The SDK already parses that envelope, so these errors now arrive with the server's own `code` and `retriable` and not a code derived from the HTTP status. Rate limiting is opt-in on the server; a 429 is `RESOURCE_EXHAUSTED` with `retriable: true`.
 
 The remaining routes have merged: `findSimilar`, `hybridQuery`, `query`, `enableVectorIndex`, `listVectorIndexes`, `getSchema`, `databaseStats`, `temporalExtent`, `applyBatch`, `lineageUpstream`, and `lineageDownstream` are now real typed calls.
