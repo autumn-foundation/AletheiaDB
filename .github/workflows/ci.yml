@@ -215,6 +215,16 @@ jobs:
           name: codecov-umbrella
           verbose: true
 
+      # Keep the raw report so a contributor can list the uncovered functions
+      # (lcov FN/FNDA records) without access to Codecov or a 50-minute local
+      # instrumented run (Issue #3948).
+      - name: Upload lcov report
+        uses: actions/upload-artifact@v7
+        with:
+          name: lcov
+          path: lcov.info
+          retention-days: 14
+
       - name: Check coverage thresholds
         run: cargo llvm-cov -p aletheiadb -p aletheia-server --features "config-toml,mcp-server,sharding-rpc,sql,cypher" --fail-under-lines 85 --fail-under-functions 85 --fail-under-regions 85
 
