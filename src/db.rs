@@ -39,7 +39,7 @@ pub mod constraint_builder;
 /// GDPR crypto-shred: per-subject key axis + designation/erasure (Issue #3359).
 ///
 /// Gated on `audit-export` (a default feature): the signed erasure attestation
-/// reuses the audit Ed25519 signing key, so the module needs `crate::audit`.
+/// reuses the audit signing key, so the module needs `crate::audit`.
 #[cfg(feature = "audit-export")]
 pub mod crypto_shred;
 /// Crash-safe durable file write primitive (temp → fsync → rename → dir fsync).

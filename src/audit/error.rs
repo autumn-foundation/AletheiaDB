@@ -62,6 +62,15 @@ pub enum AuditError {
     #[error("signature verification failed: {0}")]
     SignatureInvalid(String),
 
+    /// The crypto profile does not permit the signature scheme (ADR-0073).
+    #[error("crypto_profile = \"{profile}\" does not permit {scheme} signatures")]
+    SchemeNotPermitted {
+        /// The scheme that was asked for or found.
+        scheme: crate::crypto_profile::SignatureScheme,
+        /// The profile that refused it.
+        profile: crate::crypto_profile::CryptoProfile,
+    },
+
     /// The embedded public key did not match the caller-supplied trusted key.
     #[error("public key mismatch: artifact is signed by a different key than the trusted one")]
     KeyMismatch,

@@ -201,7 +201,7 @@ pub struct CryptoShredState {
     keyring_path: Option<PathBuf>,
     /// In-flight-erase breadcrumb path (co-located with the keyring).
     breadcrumb_path: Option<PathBuf>,
-    /// Ed25519 key used to sign erasure attestations. Sourced from the audit
+    /// Key used to sign erasure attestations (Ed25519 + ML-DSA-87). Sourced from the audit
     /// signing-key env var when set, else freshly generated for this process.
     signing_key: AuditSigningKey,
     /// Lock-free fast-path gate (PR-1b): `true` iff at least one subject is
@@ -603,9 +603,12 @@ impl CryptoShredState {
     /// # Errors
     /// - [`CryptoShredError::NotDesignated`] if the subject is unknown (AC6).
     /// - [`CryptoShredError::Io`] on durable-write failure.
+    /// - [`CryptoShredError::Crypto`] if the attestation can't be signed under
+    ///   `scheme`. Nothing is erased then.
     pub(crate) fn erase(
         &self,
         subject_id: &SubjectId,
+        scheme: crate::crypto_profile::SignatureScheme,
     ) -> Result<ErasureAttestation, CryptoShredError> {
         use keyring::SubjectState;
 
@@ -627,8 +630,13 @@ impl CryptoShredState {
             let ts = existing
                 .erased_at_micros
                 .unwrap_or_else(|| crate::core::temporal::time::now().wallclock());
-            let attestation =
-                ErasureAttestation::sign(self.signing_key(), subject_id.as_str(), entity_count, ts);
+            let attestation = ErasureAttestation::sign(
+                self.signing_key(),
+                scheme,
+                subject_id.as_str(),
+                entity_count,
+                ts,
+            )?;
             let mut updated = existing.clone();
             updated.attestation = Some(attestation.to_record());
             guard.upsert(updated);
@@ -641,6 +649,16 @@ impl CryptoShredState {
         let entity_count = existing.designation.len() as u32;
         let now = crate::core::temporal::time::now().wallclock();
 
+        // Sign the attestation first: a signing failure then leaves the subject
+        // untouched instead of half-erased behind a breadcrumb.
+        let attestation = ErasureAttestation::sign(
+            self.signing_key(),
+            scheme,
+            subject_id.as_str(),
+            entity_count,
+            now,
+        )?;
+
         // (a) Durable breadcrumb BEFORE mutating the keyring, so an interrupted
         // erase resumes deterministically (fail-closed: a breadcrumbed subject
         // is treated as erased on restart no matter the keyring state).
@@ -648,10 +666,8 @@ impl CryptoShredState {
             keyring::write_breadcrumb(bc, subject_id.as_str())?;
         }
 
-        // (b/c/d) Build+sign the attestation, then physically remove the wrapped
-        // DEK, flip to Erased, and zeroize the cached key.
-        let attestation =
-            ErasureAttestation::sign(self.signing_key(), subject_id.as_str(), entity_count, now);
+        // (b/c/d) Physically remove the wrapped DEK, flip to Erased, and
+        // zeroize the cached key.
         guard.erase_in_memory(subject_id.as_str(), now, attestation.to_record());
         self.refresh_gates(&guard);
 

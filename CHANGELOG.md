@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Post-quantum signatures for audit exports and erasure attestations (ADR-0073
+  Phase 2). New artifacts are signed with `ed25519+ml-dsa-87` (both must
+  verify) under the `default` crypto profile, or `ml-dsa-87` (FIPS 204) alone
+  under `cnsa2`. The audit seed keeps its Ed25519 key and derives an ML-DSA-87
+  key, so existing key files keep working. New:
+  `ExportOptions::signature_scheme`, `AuditExport::verify_for_profile`,
+  `verify_json_bytes_for_profile`, `AuditPublicKey::anchors`,
+  `AletheiaDB::crypto_profile`, `aletheia audit-verify --crypto-profile`, and a
+  `signature_scheme` field in the `audit_export` and `erase_subject` results.
+
 ### Changed
 
 - **Float `=` is exact in `WHERE`.** AQL, single-pattern Cypher and SQL
@@ -17,6 +29,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nothing and `-0.0 = 0.0`. Whether a row matches no longer depends on the
   query plan. If you relied on the tolerance, compare a range instead
   (`n.x >= a AND n.x <= b`).
+- The audit-export artifact is format 3. Format-2 (Ed25519) artifacts and
+  attestations recorded before this change still verify. A format-3 artifact
+  needs a verifier from this release.
+- `AuditPublicKey::to_hex` returns the Ed25519 key then the ML-DSA-87 key
+  (5248 hex characters); `from_hex` also takes a 32-byte Ed25519 or a
+  2592-byte ML-DSA-87 key. A trusted key anchors an artifact when every part
+  it has is in the artifact's key (an ML-DSA-87-only artifact may omit the
+  Ed25519 part).
+- `ErasureAttestation::signature` is a `Vec<u8>` and the struct has a `scheme`
+  field.
+- The default `audit-export` feature now builds aws-lc-rs (aws-lc-sys, a C
+  library) for ML-DSA-87.
 
 ### Fixed
 

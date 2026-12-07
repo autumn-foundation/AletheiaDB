@@ -3510,6 +3510,78 @@ fn test_backup_never_captures_uncommitted_finalize_window_3425() {
     );
 }
 
+/// A cascade that lists an edge still inside its creator's finalize window
+/// (applied, `commit_timestamp: None`) must report the write-skew, not skip
+/// the edge. Skipping it let `delete_edge` stamp a tombstone before the
+/// edge's creation time (`ValidTimeBeforeEntityCreation`), a non-retriable
+/// error that `tests/battle_concurrency.rs` hit on CI.
+#[test]
+fn cascade_reports_write_skew_for_an_edge_in_its_finalize_window() {
+    use crate::api::transaction::write::commit_test_hooks;
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    const CREATOR: &str = "cascade-finalize-window-creator";
+
+    let _serial = FINALIZE_WINDOW_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+
+    let db = Arc::new(AletheiaDB::new().unwrap());
+    let hub = db
+        .create_node("H", PropertyMapBuilder::new().build())
+        .unwrap();
+    let other = db
+        .create_node("H", PropertyMapBuilder::new().build())
+        .unwrap();
+
+    // The deleter's snapshot predates the creator's commit.
+    let mut deleter_tx = db.write_transaction().unwrap();
+
+    // Parks the creator's commit in the finalize window (historical write
+    // guard held) until the cascade has returned, or for 2s at most.
+    let (in_window_tx, in_window_rx) = mpsc::channel::<()>();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let in_window_tx = std::sync::Mutex::new(in_window_tx);
+    let done_rx = std::sync::Mutex::new(done_rx);
+    commit_test_hooks::set_pre_finalize_hook(Arc::new(move || {
+        if std::thread::current().name() != Some(CREATOR) {
+            return;
+        }
+        if let Ok(tx) = in_window_tx.lock() {
+            let _ = tx.send(());
+        }
+        if let Ok(rx) = done_rx.lock() {
+            let _ = rx.recv_timeout(Duration::from_secs(2));
+        }
+    }));
+
+    let creator = {
+        let db = Arc::clone(&db);
+        std::thread::Builder::new()
+            .name(CREATOR.to_string())
+            .spawn(move || {
+                db.write(|tx| tx.create_edge(other, hub, "E", PropertyMapBuilder::new().build()))
+                    .map(|_| ())
+            })
+            .unwrap()
+    };
+
+    let entered = in_window_rx.recv_timeout(Duration::from_secs(5));
+    let result = deleter_tx.delete_node_cascade(hub);
+    let _ = done_tx.send(());
+    let created = creator.join().expect("creator panicked");
+    commit_test_hooks::clear_pre_finalize_hook();
+
+    entered.expect("creator never reached the finalize window");
+    created.expect("creator commit failed");
+    let err = result.expect_err("cascade must not delete a still-committing edge");
+    assert!(
+        err.to_string().contains("Write-skew") && err.to_string().contains("still committing"),
+        "{err}"
+    );
+}
+
 /// The temporal index cap follows the configured historical cap, with room for
 /// the structural versions that the historical cap does not count. Without
 /// this, a historical cap above a third of the fixed index cap let the index

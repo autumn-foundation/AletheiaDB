@@ -1223,6 +1223,9 @@ encryption code or write-path overhead.
   rotation. The `pq-tls` feature (`src/crypto_profile/tls.rs`) puts the
   Vault client, the MCP daemon relay, sharding RPC and replication
   (`[replication.tls]`) on rustls with ML-KEM key exchange.
+  Audit exports and erasure attestations are signed with
+  `ed25519+ml-dsa-87` (`default`) or `ml-dsa-87` (`cnsa2`)
+  (`src/audit/signing.rs`).
 - **Key rotation** (`src/encryption/rotation.rs`): rotate the data-encryption
   key without re-encrypting the whole dataset.
 - **Hot-live enable** (`src/db/encryption_enable.rs`,

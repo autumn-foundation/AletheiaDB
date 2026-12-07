@@ -1353,8 +1353,11 @@ fn crypto_shred_admin_can_designate_then_erase_with_verifiable_attestation() {
     let pk_hex = att["signer_public_key"]
         .as_str()
         .expect("signer_public_key hex");
-    let sig_bytes = crate::core::hex::decode(sig_hex).expect("valid signature hex");
-    let signature: [u8; 64] = sig_bytes.as_slice().try_into().expect("64-byte signature");
+    let signature = crate::core::hex::decode(sig_hex).expect("valid signature hex");
+    // Default profile: Ed25519 + ML-DSA-87 (ADR-0073 Phase 2).
+    assert_eq!(att["signature_scheme"], json!("ed25519+ml-dsa-87"));
+    let scheme = crate::crypto_profile::SignatureScheme::Ed25519MlDsa87;
+    assert_eq!(signature.len(), crate::audit::signature_len(scheme));
     let signer_public_key =
         crate::audit::AuditPublicKey::from_hex(pk_hex).expect("valid public key hex");
     // The returned signer key must match the db's attestation public key.
@@ -1367,6 +1370,7 @@ fn crypto_shred_admin_can_designate_then_erase_with_verifiable_attestation() {
         subject_id: att["subject_id"].as_str().unwrap().to_string(),
         entity_count: att["entity_count"].as_u64().unwrap() as u32,
         timestamp_micros: att["timestamp_micros"].as_i64().unwrap(),
+        scheme,
         signature,
         signer_public_key,
     };
@@ -1385,6 +1389,7 @@ fn crypto_shred_admin_can_designate_then_erase_with_verifiable_attestation() {
         "timestamp",
         "timestamp_micros",
         "signature",
+        "signature_scheme",
         "signer_public_key",
     ]
     .into_iter()

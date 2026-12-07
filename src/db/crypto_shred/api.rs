@@ -84,12 +84,19 @@ impl AletheiaDB {
     /// # Errors
     /// [`CryptoShredError::NotDesignated`] (`FAILED_PRECONDITION`) if the subject
     /// was never designated (AC6).
+    ///
+    /// The attestation is signed with the database profile's preferred scheme
+    /// (ADR-0073): `ed25519+ml-dsa-87` under `default`, `ml-dsa-87` under
+    /// `cnsa2`.
     pub fn erase_subject(
         &self,
         subject_id: impl Into<String>,
     ) -> Result<ErasureAttestation, CryptoShredError> {
         let subject_id = SubjectId::new(subject_id)?;
-        self.crypto_shred.erase(&subject_id)
+        self.crypto_shred.erase(
+            &subject_id,
+            self.crypto_profile.preferred_signature_scheme(),
+        )
     }
 
     /// Unwrap and return a subject's DEK (for the PR-1b seal/unseal path).

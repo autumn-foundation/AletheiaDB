@@ -12,8 +12,8 @@ use crate::audit::error::{AuditError, AuditResult};
 use crate::audit::model::{
     AUDIT_FORMAT_VERSION, AuditExport, ChainAnchor, ChainProof, CoordinateRecord, EntityIdRecord,
     ExportMetadata, ExportedEntity, ExportedProperty, ExportedProvenance, ExportedValue,
-    ExportedVersion, HASH_ALGORITHM, NotIncludedRecord, SIGNATURE_ALGORITHM, SIGNED_DESCRIPTION,
-    ScopeRecord, SignatureBlock, f64_to_token,
+    ExportedVersion, HASH_ALGORITHM, NotIncludedRecord, ScopeRecord, SignatureBlock, f64_to_token,
+    signed_description,
 };
 use crate::audit::signing::AuditSigningKey;
 use crate::core::history::{EntityHistory, VersionInfo};
@@ -21,6 +21,7 @@ use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::property::PropertyValue;
 use crate::core::temporal::{TIMESTAMP_MAX, Timestamp, time};
 use crate::core::{EdgeId, NodeId};
+use crate::crypto_profile::SignatureScheme;
 use crate::db::AletheiaDB;
 
 /// A reference to a single node or edge for export.
@@ -71,6 +72,7 @@ impl AuditScope {
 pub struct ExportOptions {
     database_id: String,
     redact_keys: Vec<String>,
+    signature_scheme: Option<SignatureScheme>,
 }
 
 impl ExportOptions {
@@ -80,7 +82,18 @@ impl ExportOptions {
         Self {
             database_id: database_id.into(),
             redact_keys: Vec::new(),
+            signature_scheme: None,
         }
+    }
+
+    /// Sign with `scheme` instead of the database profile's preferred scheme
+    /// ([`CryptoProfile::preferred_signature_scheme`](crate::crypto_profile::CryptoProfile::preferred_signature_scheme)).
+    /// The profile must permit it, and [`SignatureScheme::Ed25519`] alone is
+    /// verify-only.
+    #[must_use]
+    pub fn signature_scheme(mut self, scheme: SignatureScheme) -> Self {
+        self.signature_scheme = Some(scheme);
+        self
     }
 
     /// Redact the given property keys at export (their values are omitted, but
@@ -105,15 +118,31 @@ impl AletheiaDB {
     /// [`crate::audit`] module docs and `docs/guides/audit-export.md` for the
     /// artifact format and verification contract.
     ///
+    /// The artifact is signed with the database's
+    /// [`crypto_profile`](crate::config::AletheiaDBConfig::crypto_profile)
+    /// preferred scheme: `ed25519+ml-dsa-87` under `default`, `ml-dsa-87`
+    /// under `cnsa2` (ADR-0073).
+    ///
     /// # Errors
     /// Returns [`AuditError::NoHistory`] if a single requested entity has no
-    /// retrievable history, or [`AuditError::DatabaseRead`] on a read failure.
+    /// retrievable history, [`AuditError::DatabaseRead`] on a read failure,
+    /// [`AuditError::SchemeNotPermitted`] if
+    /// [`ExportOptions::signature_scheme`] names a scheme the profile does not
+    /// permit, or [`AuditError::InvalidKey`] if the scheme can't sign.
     pub fn audit_export(
         &self,
         scope: AuditScope,
         signing_key: &AuditSigningKey,
         options: &ExportOptions,
     ) -> AuditResult<AuditExport> {
+        let profile = self.crypto_profile;
+        let scheme = options
+            .signature_scheme
+            .unwrap_or_else(|| profile.preferred_signature_scheme());
+        if !profile.permits_signature(scheme) {
+            return Err(AuditError::SchemeNotPermitted { scheme, profile });
+        }
+        let public_key = signing_key.public_key().for_scheme(scheme)?;
         let redact: BTreeSet<String> = options.redact_keys.iter().cloned().collect();
 
         let (kind_str, requested, entities, not_included, coordinate, hops) =
@@ -153,13 +182,12 @@ impl AletheiaDB {
             entity_count: entities.len(),
             version_count,
             hash_algorithm: HASH_ALGORITHM.to_string(),
-            signature_algorithm: SIGNATURE_ALGORITHM.to_string(),
+            signature_algorithm: scheme.id().to_string(),
         };
 
         // Integrity: per-version leaves + folded chain root, then sign the root.
         let (leaves, root) = canonical::compute_chain(&metadata, &entities);
-        let signature = signing_key.sign_root(&root);
-        let public_key = signing_key.public_key();
+        let signature = signing_key.sign_root(scheme, &root)?;
 
         Ok(AuditExport {
             format_version: AUDIT_FORMAT_VERSION,
@@ -171,10 +199,10 @@ impl AletheiaDB {
                 root: canonical::to_hex(&root),
             },
             signature: SignatureBlock {
-                algorithm: SIGNATURE_ALGORITHM.to_string(),
+                algorithm: scheme.id().to_string(),
                 public_key: public_key.to_hex(),
                 signature: crate::core::hex::encode(&signature),
-                signed: SIGNED_DESCRIPTION.to_string(),
+                signed: signed_description(scheme),
             },
         })
     }

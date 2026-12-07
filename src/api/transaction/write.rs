@@ -2507,29 +2507,34 @@ impl WriteOps for WriteTransaction {
         // earlier than its creation (ValidTimeBeforeEntityCreation). It is
         // the same write-skew the commit-time check reports (Issue #3416), so
         // report it here, and the caller retries from a fresh snapshot.
+        //
+        // An edge whose `commit_timestamp` is still `None` is mid-commit: its
+        // transaction has applied it but not yet finalized it. That is a
+        // concurrent transaction too, and the same write-skew.
         let snapshot_ts = self.snapshot.snapshot_timestamp;
         for &edge_id in &edge_ids {
             if self.buffered_edge(edge_id).is_some() {
                 continue;
             }
-            if let Ok(edge) = self.current.get_edge(edge_id)
-                && let Some(commit_ts) = edge.metadata.commit_timestamp
-                && commit_ts >= snapshot_ts
-            {
-                return Err(TransactionError::ValidationFailed {
-                    reason: format!(
-                        "Write-skew detected: cascade delete of node {} found edge {}, \
-                         created by a concurrent transaction (committed at {} after this \
-                         transaction's snapshot at {}). Retry the cascade from a fresh \
-                         snapshot.",
-                        node_id.as_u64(),
-                        edge_id.as_u64(),
-                        commit_ts,
-                        snapshot_ts
-                    ),
-                }
-                .into());
+            let Ok(edge) = self.current.get_edge(edge_id) else {
+                continue;
+            };
+            let committed = match edge.metadata.commit_timestamp {
+                Some(commit_ts) if commit_ts < snapshot_ts => continue,
+                Some(commit_ts) => format!("committed at {commit_ts}"),
+                None => "still committing".to_string(),
+            };
+            return Err(TransactionError::ValidationFailed {
+                reason: format!(
+                    "Write-skew detected: cascade delete of node {} found edge {}, \
+                     created by a concurrent transaction ({committed}, after this \
+                     transaction's snapshot at {snapshot_ts}). Retry the cascade from a \
+                     fresh snapshot.",
+                    node_id.as_u64(),
+                    edge_id.as_u64(),
+                ),
             }
+            .into());
         }
 
         // Delete all connected edges first to maintain referential integrity.

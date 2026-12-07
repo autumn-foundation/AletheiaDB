@@ -3415,6 +3415,7 @@ impl AletheiaMcpServer {
                     "timestamp": timestamp,
                     "timestamp_micros": att.timestamp_micros,
                     "signature": crate::core::hex::encode(&att.signature),
+                    "signature_scheme": att.scheme.id(),
                     "signer_public_key": att.signer_public_key.to_hex(),
                 }))
             }
@@ -8986,7 +8987,7 @@ impl AletheiaMcpServer {
     /// Handle the `audit_export` tool (Issue #3358).
     ///
     /// Produces a signed, offline-verifiable evidence artifact of an entity's
-    /// complete bi-temporal history. The Ed25519 signing key is operator-
+    /// complete bi-temporal history. The signing key is operator-
     /// provided out of band via the `ALETHEIADB_AUDIT_SIGNING_KEY` environment
     /// variable (a 32-byte hex seed); the secret is never returned or logged —
     /// only the public key travels in the artifact.
@@ -9021,7 +9022,7 @@ impl AletheiaMcpServer {
             Ok(k) => k,
             Err(_) => {
                 return self.failed_precondition(&format!(
-                    "audit export requires an operator-provided Ed25519 signing key in the \
+                    "audit export requires an operator-provided signing key in the \
                      {SIGNING_KEY_ENV} environment variable (32-byte hex seed)"
                 ));
             }
@@ -9038,6 +9039,7 @@ impl AletheiaMcpServer {
                 Ok(artifact) => self.success_json(json!({
                     "artifact": artifact,
                     "public_key": signing_key.public_key().to_hex(),
+                    "signature_scheme": export.signature.algorithm,
                     "entity_count": export.entity_count(),
                     "version_count": export.version_count(),
                     "chain_root": export.chain.root,
@@ -9051,6 +9053,9 @@ impl AletheiaMcpServer {
                 McpErrorCode::NotFound,
                 format!("no exportable history: {msg}"),
             )),
+            Err(e @ crate::audit::AuditError::SchemeNotPermitted { .. }) => {
+                self.failed_precondition(&format!("audit export failed: {e}"))
+            }
             Err(e) => self.error_result(McpError::new(
                 McpErrorCode::Internal,
                 format!("audit export failed: {e}"),
@@ -11984,11 +11989,13 @@ fn tool_definitions() -> Vec<Tool> {
              VALUES are omitted while the redaction stays recorded and verifiable). The \
              artifact contains every version across both time dimensions (including superseded \
              versions and delete tombstones), per-version provenance/principal where recorded, \
-             a per-version SHA-256 hash chain, and an Ed25519 signature over the chain root. \
-             The Ed25519 signing key is operator-provided out of band via the \
+             a per-version SHA-256 hash chain, and a signature over the chain root: \
+             ed25519+ml-dsa-87 under the default crypto profile, ml-dsa-87 under cnsa2. \
+             The signing key is operator-provided out of band via the \
              ALETHEIADB_AUDIT_SIGNING_KEY environment variable (32-byte hex seed); the secret \
              is never returned — only the public key travels in the artifact. Returns the \
-             artifact JSON plus public_key, chain_root, and entity/version counts. Note: \
+             artifact JSON plus public_key, signature_scheme, chain_root, and entity/version \
+             counts. Note: \
              delete/retract operations do not yet stamp an authenticated principal (#3427); \
              the export surfaces provenance faithfully, including its absence, and never \
              fabricates attribution.",
@@ -12151,7 +12158,7 @@ fn tool_definitions() -> Vec<Tool> {
             "ADMIN. Irreversibly erase a designated GDPR subject: destroy its key material so \
              its sealed payload becomes permanently undecryptable, and return a signed erasure \
              attestation {subject_id, entity_count, timestamp, timestamp_micros, signature (hex), \
-             signer_public_key (hex)} — never any property content or key material. Pass \
+             signature_scheme, signer_public_key (hex)} — never any property content or key material. Pass \
              `subject_id`. Erasing an undesignated subject is FAILED_PRECONDITION; re-erasing is \
              an idempotent no-op returning the recorded attestation.",
             make_input_schema::<EraseSubjectRequest>(),
