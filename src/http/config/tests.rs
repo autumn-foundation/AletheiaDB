@@ -361,3 +361,26 @@ fn test_rate_limit_validation() {
     let invalid_burst = RateLimitConfig::new(10, 0);
     assert!(invalid_burst.validate().is_err());
 }
+
+/// Clone class `limits::merge_dimension`: this copy must give the result the
+/// shared case table gives for every case, and name the dimension it was
+/// called with when it rejects an override.
+#[test]
+fn merge_dimension_matches_shared_spec() {
+    for case in crate::query::limits::merge_spec::MERGE_DIMENSION_SPEC {
+        let got = merge_dimension(
+            case.default_v,
+            case.ceiling,
+            case.override_v,
+            LimitDimension::ResultBytes,
+        );
+        if let Err(e) = &got {
+            assert_eq!(e.dimension, LimitDimension::ResultBytes, "{case:?}");
+        }
+        assert_eq!(
+            got.map_err(|e| (e.requested, e.ceiling)),
+            case.expected,
+            "{case:?}"
+        );
+    }
+}

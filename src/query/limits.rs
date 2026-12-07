@@ -432,4 +432,6 @@ impl LimitCounters {
 }
 
 #[cfg(test)]
+pub(crate) mod merge_spec;
+#[cfg(test)]
 mod tests;
