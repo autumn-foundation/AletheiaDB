@@ -12444,3 +12444,6 @@ mod server_unit_tests;
 
 #[cfg(test)]
 mod protocol_tests;
+
+#[cfg(test)]
+mod tool_path_tests;

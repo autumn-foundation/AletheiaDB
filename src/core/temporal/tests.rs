@@ -5,10 +5,10 @@ fn to_iso8601_handles_pre_epoch_without_panicking() {
     // A pre-1970 (negative wallclock) timestamp must not panic during formatting.
     let pre_epoch = HybridTimestamp::new_unchecked(-1_000_000, 0);
     let s = time::to_iso8601(pre_epoch);
-    assert!(!s.is_empty());
+    assert_eq!(s, "1969-12-31T23:59:59.000000Z");
     // Extreme negative must also be total.
     let extreme = HybridTimestamp::new_unchecked(i64::MIN, 0);
-    let _ = time::to_iso8601(extreme);
+    assert_eq!(time::to_iso8601(extreme), format!("{}us", i64::MIN));
     // TIMESTAMP_MAX still renders as "current".
     assert_eq!(time::to_iso8601(TIMESTAMP_MAX), "current");
 }
