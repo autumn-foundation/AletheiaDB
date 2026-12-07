@@ -192,7 +192,7 @@ fn anchoring_requires_every_trusted_part() {
     let mixed = AuditPublicKey::from_hex(&format!(
         "{}{}",
         other.ed25519_hex().unwrap(),
-        &ml_only.to_hex()
+        ml_only.to_hex()
     ))
     .unwrap();
     assert!(!mixed.anchors(&full), "the Ed25519 part differs");
