@@ -797,3 +797,6 @@ impl ClientStats {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "sharding-rpc"))]
+mod http_tests;
