@@ -169,41 +169,11 @@ fn test_time_to_iso8601_exact_content() {
     use aletheiadb::core::temporal::time;
 
     let ts = time::from_secs(1609459200); // 2021-01-01 00:00:00 UTC
-    let output = time::to_iso8601(ts);
+    assert_eq!(time::to_iso8601(ts), "2021-01-01T00:00:00.000000Z");
 
-    // Assert exact behavior instead of anti-mutant shape.
-    // The exact internal representation for SystemTime debug differs per OS.
-    if cfg!(windows) {
-        assert!(
-            output.contains("132539328000000000"),
-            "Windows output did not match expected exact interval: {}",
-            output
-        );
-    } else {
-        assert!(
-            output.contains("1609459200"),
-            "Unix output did not match exact seconds timestamp: {}",
-            output
-        );
-    }
-
-    // Test with fractional seconds
+    // Microsecond precision survives the rendering on every platform.
     let ts_frac = HybridTimestamp::new(1_609_459_200_123_456, 0).unwrap();
-    let output_frac = time::to_iso8601(ts_frac);
-
-    if cfg!(windows) {
-        assert!(
-            output_frac.contains("1234560"),
-            "Windows output did not match exact sub-second interval: {}",
-            output_frac
-        );
-    } else {
-        assert!(
-            output_frac.contains("123456000"),
-            "Unix output did not match exact nanoseconds timestamp: {}",
-            output_frac
-        );
-    }
+    assert_eq!(time::to_iso8601(ts_frac), "2021-01-01T00:00:00.123456Z");
 }
 
 #[test]
@@ -1099,19 +1069,11 @@ fn test_time_to_iso8601_strict() {
     use aletheiadb::core::temporal::time;
 
     let default_ts = HybridTimestamp::new(0, 0).unwrap();
-    let default_str = time::to_iso8601(default_ts);
-    if cfg!(windows) {
-        assert!(
-            default_str.contains("116444736000000000"),
-            "to_iso8601 should output exact Windows epoch start"
-        );
-    } else {
-        assert!(
-            default_str.contains("1970-01-01T00:00:00Z") || default_str.contains("tv_sec: 0"),
-            "to_iso8601 should output exact Unix epoch start. Got: {}",
-            default_str
-        );
-    }
+    assert_eq!(
+        time::to_iso8601(default_ts),
+        "1970-01-01T00:00:00.000000Z",
+        "to_iso8601 should render the Unix epoch as RFC 3339 on every platform"
+    );
 }
 
 #[test]
