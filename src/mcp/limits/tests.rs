@@ -188,7 +188,7 @@ fn memory_default_above_ceiling_is_clamped_to_ceiling() {
 /// called with when it rejects an override.
 #[test]
 fn merge_dimension_matches_shared_spec() {
-    for case in crate::query::limits::merge_spec::MERGE_DIMENSION_SPEC {
+    for case in crate::query::limits::test_merge_spec::MERGE_DIMENSION_SPEC {
         let got = merge_dimension(
             case.default_v,
             case.ceiling,

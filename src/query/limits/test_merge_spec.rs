@@ -7,6 +7,9 @@
 //! separate because each module has its own `LimitDimension` and
 //! `LimitOverrideError`, and those types differ on purpose. Each copy's
 //! `tests.rs` runs this table, so a copy that drifts fails its own test.
+//!
+//! The `test_` prefix keeps this test-only file out of the coverage report
+//! (`codecov.yml` ignores `**/test_*.rs`).
 
 /// One input to `merge_dimension` and the result every copy must give.
 #[derive(Debug, Clone, Copy)]

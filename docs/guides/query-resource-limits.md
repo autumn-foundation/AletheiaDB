@@ -91,7 +91,7 @@ let db = AletheiaDB::with_unified_config(config)?;
 The fold is one rule written three times, as a private `merge_dimension` in
 `src/http/config.rs`, `src/mcp/limits.rs`, and `src/query/limits.rs`. Each
 module keeps its own copy because its dimension and error types differ. Each
-copy's tests run the shared case table in `src/query/limits/merge_spec.rs`, so
+copy's tests run the shared case table in `src/query/limits/test_merge_spec.rs`, so
 change the rule in all three places and in that table together.
 
 `EngineQueryLimitsConfig::default()` is the above (protective but generous, so no
