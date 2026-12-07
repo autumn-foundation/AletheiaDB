@@ -10073,3 +10073,22 @@ mod namespace_grammar {
         );
     }
 }
+
+/// Lowering a pattern with inline relationship properties directly is
+/// refused: a post-traversal filter would test the reached node, not the
+/// edge. `plan_cypher` sends such patterns to the multi-variable evaluator.
+#[test]
+fn converter_refuses_inline_relationship_properties() {
+    use crate::cypher::{CypherConverter, CypherParser};
+
+    let stmt = CypherParser::parse("MATCH (a)-[:R {w: 1}]->(b) RETURN b").expect("parse");
+    match CypherConverter::default().convert(stmt) {
+        Err(CypherError::UnsupportedFeature(message)) => {
+            assert!(
+                message.contains("inline relationship properties"),
+                "{message}"
+            );
+        }
+        other => panic!("expected UnsupportedFeature, got {other:?}"),
+    }
+}

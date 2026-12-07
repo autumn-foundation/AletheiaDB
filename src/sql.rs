@@ -68,3 +68,6 @@ pub use temporal::TemporalClause;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod rejection_tests;
