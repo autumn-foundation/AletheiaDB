@@ -4697,3 +4697,6 @@ impl HistoricalStats {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod accessor_tests;

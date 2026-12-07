@@ -182,3 +182,98 @@ fn the_owned_directory_comes_from_the_data_dir_when_set() {
     let config = DaemonConfig::new().with_data_dir(dir.path());
     assert_eq!(owned_data_dir(&config).as_deref(), Some(dir.path()));
 }
+
+#[test]
+fn builders_set_rate_limit_bootstrap_key_and_auth_mode() {
+    let config = DaemonConfig::default()
+        .with_rate_limit(Some(RateLimitSettings::new(50, 10)))
+        .with_auth_mode(AuthMode::Anonymous)
+        .with_bootstrap_admin_key(SecretString::new("bootstrap-secret"));
+    assert_eq!(config.rate_limit, Ok(Some(RateLimitSettings::new(50, 10))));
+    assert_eq!(config.auth_mode(), AuthMode::Anonymous);
+    assert_eq!(
+        config
+            .bootstrap_admin_key
+            .as_ref()
+            .map(SecretString::expose),
+        Some("bootstrap-secret")
+    );
+
+    let off = config.with_rate_limit(None);
+    assert_eq!(off.rate_limit, Ok(None));
+    assert_eq!(DaemonConfig::default().auth_mode(), AuthMode::Required);
+}
+
+#[test]
+fn auth_mode_labels_flag_anonymous_mode() {
+    assert_eq!(auth_mode_label(AuthMode::Required), "required");
+    assert!(auth_mode_label(AuthMode::Anonymous).contains("no authentication"));
+}
+
+/// A daemon with a data directory opens a durable database there, and a
+/// second open of the same directory reads what the first wrote.
+#[test]
+fn build_database_opens_the_configured_data_dir() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = DaemonConfig::new().with_data_dir(dir.path().join("db"));
+    let id = {
+        let db = build_database(&config).expect("open");
+        db.create_node("Doc", aletheiadb::PropertyMapBuilder::new().build())
+            .expect("create")
+    };
+    let reopened = build_database(&config).expect("reopen");
+    assert!(reopened.get_node(id).is_ok(), "node survives a reopen");
+}
+
+#[test]
+fn build_database_reports_an_unopenable_data_dir() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let blocker = dir.path().join("file");
+    std::fs::write(&blocker, b"not a directory").expect("write");
+    let Err(err) = build_database(&DaemonConfig::new().with_data_dir(&blocker)) else {
+        panic!("a file is not a data directory");
+    };
+    assert!(err.contains("failed to open database at"), "{err}");
+}
+
+/// The bootstrap key verifies as an admin; a store with an owned directory
+/// persists keys minted through it.
+#[test]
+fn build_auth_store_installs_the_bootstrap_key_and_persists_keys() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = DaemonConfig::new().with_bootstrap_admin_key(SecretString::new(
+        "daemon-bootstrap-admin-key-0123456789abcdef",
+    ));
+    let store = build_auth_store(&config, Some(dir.path())).expect("store");
+    let admin = store
+        .verify("daemon-bootstrap-admin-key-0123456789abcdef")
+        .expect("bootstrap key verifies");
+    assert_eq!(admin.role, Role::Admin);
+
+    let (_, minted) = store.create_key("reader", Role::Reader).expect("mint");
+    let reopened = build_auth_store(&DaemonConfig::new(), Some(dir.path())).expect("reopen");
+    assert_eq!(
+        reopened.verify(&minted).map(|p| p.role),
+        Some(Role::Reader),
+        "a minted key is persisted under the owned directory"
+    );
+    assert!(dir.path().join("auth").join("keys.json").is_file());
+
+    // Without an owned directory, the store is memory-only and empty.
+    assert!(
+        build_auth_store(&DaemonConfig::new(), None)
+            .expect("memory")
+            .is_empty()
+    );
+}
+
+#[test]
+fn build_auth_store_reports_an_unreadable_key_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("auth")).expect("mkdir");
+    std::fs::write(dir.path().join("auth").join("keys.json"), b"{not json").expect("write");
+    let Err(err) = build_auth_store(&DaemonConfig::new(), Some(dir.path())) else {
+        panic!("a corrupt key file is refused");
+    };
+    assert!(err.contains("failed to open auth key store"), "{err}");
+}

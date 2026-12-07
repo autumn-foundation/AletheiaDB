@@ -922,3 +922,36 @@ async fn recv_async_no_lost_wakeup_on_push_while_parked() {
         "the pushed record is delivered to the parked waiter"
     );
 }
+
+/// Each subscription gets a distinct id and keeps the filter it was created
+/// with; the debug forms name the live counts, not the buffered events.
+#[test]
+fn subscriptions_expose_their_id_filter_and_debug_summary() {
+    let b = Arc::new(ChangefeedBroadcaster::default());
+    let people = b
+        .subscribe(ChangeFilter::all().with_node_labels(["Person"]))
+        .expect("subscribe");
+    let everything = b.subscribe(ChangeFilter::all()).expect("subscribe");
+    assert_ne!(people.id(), everything.id());
+    assert_eq!(b.subscription_count(), 2);
+
+    let filter = format!("{:?}", people.filter());
+    assert!(filter.contains("Person"), "{filter}");
+    assert!(!format!("{:?}", everything.filter()).contains("Person"));
+
+    let debug = format!("{people:?}");
+    assert!(debug.starts_with("Subscription"), "{debug}");
+    assert!(debug.contains(&format!("id: {}", people.id())), "{debug}");
+    assert!(debug.contains("lagged: false"), "{debug}");
+
+    let broadcaster = format!("{b:?}");
+    assert!(broadcaster.contains("subscriber_count: 2"), "{broadcaster}");
+
+    let ticket = b.reserve_emit_ticket();
+    let ticket_debug = format!("{ticket:?}");
+    assert!(ticket_debug.contains("submitted: false"), "{ticket_debug}");
+    drop(ticket);
+
+    drop(people);
+    assert_eq!(b.subscription_count(), 1);
+}

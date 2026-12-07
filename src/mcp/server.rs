@@ -12441,3 +12441,6 @@ impl ServerHandler for AletheiaMcpServer {
 
 #[cfg(test)]
 mod server_unit_tests;
+
+#[cfg(test)]
+mod protocol_tests;
