@@ -3078,7 +3078,9 @@ pub mod race_seam {
         if let Ok(mut slot) = HOOK.lock() {
             *slot = None;
         }
-        *OWNER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *OWNER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// Fire and consume the armed hook exactly once. Called on the commit hot
