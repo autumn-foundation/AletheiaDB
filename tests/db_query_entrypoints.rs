@@ -290,3 +290,38 @@ fn hybrid_time_travel_helpers_rank_what_existed_at_the_time() {
     );
     assert_eq!(known_now, ["Bob", "Carol"]);
 }
+
+/// An `AS OF` traversal follows only the edges that existed at that time,
+/// in every direction, with and without a type.
+#[test]
+fn as_of_traversal_follows_edges_that_existed_then() {
+    let db = AletheiaDB::new().expect("db");
+    let a = db.create_node("Person", person("a")).expect("a");
+    let b = db.create_node("Person", person("b")).expect("b");
+    let c = db.create_node("Person", person("c")).expect("c");
+    db.create_edge(a, b, "KNOWS", PropertyMapBuilder::new().build())
+        .expect("a->b");
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let then = time::now().wallclock();
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    // Created after `then`: invisible to the AS OF traversal.
+    db.create_edge(c, b, "KNOWS", PropertyMapBuilder::new().build())
+        .expect("c->b");
+
+    for (pattern, past, now) in [
+        ("(n)<-[]-(m)", vec!["a"], vec!["a", "c"]),
+        ("(n)-[]-(m)", vec!["a", "b"], vec!["a", "b", "b", "c"]),
+        ("(n)<-[:KNOWS]-(m)", vec!["a"], vec!["a", "c"]),
+        ("(n)-[:KNOWS]-(m)", vec!["a", "b"], vec!["a", "b", "b", "c"]),
+    ] {
+        let rows = db
+            .execute_aql(&format!("AS OF {then} MATCH {pattern} RETURN m"))
+            .unwrap_or_else(|e| panic!("`{pattern}`: {e}"));
+        assert_eq!(names(rows), past, "`{pattern}` as of before c->b");
+
+        let rows = db
+            .execute_aql(&format!("MATCH {pattern} RETURN m"))
+            .unwrap_or_else(|e| panic!("`{pattern}`: {e}"));
+        assert_eq!(names(rows), now, "`{pattern}` now");
+    }
+}
