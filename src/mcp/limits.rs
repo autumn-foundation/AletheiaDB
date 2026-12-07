@@ -177,6 +177,13 @@ impl EffectiveQueryLimits {
     }
 }
 
+// Clone class `limits::merge_dimension` (linked copies): one rule, three
+// copies, in src/http/config.rs, src/mcp/limits.rs, and src/query/limits.rs.
+// Each module keeps its own copy because its `LimitDimension` and
+// `LimitOverrideError` differ on purpose. Change all three together: each
+// copy's tests.rs runs `crate::query::limits::merge_spec::MERGE_DIMENSION_SPEC`,
+// so a copy that drifts fails.
+
 /// Fold one dimension's server default, operator ceiling, and per-call override
 /// into a single effective value.
 ///
