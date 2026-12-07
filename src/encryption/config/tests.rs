@@ -132,6 +132,7 @@ fn key_provider_config_debug_does_not_leak_blob() {
     // The blob must also not leak through the enclosing EncryptionConfig's
     // (derived) Debug, which delegates to the manual impl above.
     let enclosing = EncryptionConfig {
+        key_derivation: crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         enabled: true,
         algorithm: Algorithm::default(),
         key_provider: cfg,

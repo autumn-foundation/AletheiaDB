@@ -2263,8 +2263,16 @@ fn rotation_derives_all_four_deks_and_refuses_identical_mek() {
     // constant-time MEK refusal: same MEK re-derives the same four keys).
     let mek_a = Zeroizing::new([7u8; 32]);
     let mek_a2 = Zeroizing::new([7u8; 32]);
-    let a = super::MekKeyset::derive(&mek_a).unwrap();
-    let a2 = super::MekKeyset::derive(&mek_a2).unwrap();
+    let a = super::MekKeyset::derive(
+        &mek_a,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+    )
+    .unwrap();
+    let a2 = super::MekKeyset::derive(
+        &mek_a2,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+    )
+    .unwrap();
     for layer in super::RotationLayer::ALL {
         assert_eq!(
             a.dek(layer).as_ref(),
@@ -2275,7 +2283,11 @@ fn rotation_derives_all_four_deks_and_refuses_identical_mek() {
 
     // Different MEK → all four DEKs change and stay pairwise domain-separated.
     let mek_b = Zeroizing::new([9u8; 32]);
-    let b = super::MekKeyset::derive(&mek_b).unwrap();
+    let b = super::MekKeyset::derive(
+        &mek_b,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+    )
+    .unwrap();
     let mut seen: HashSet<[u8; 32]> = HashSet::new();
     for layer in super::RotationLayer::ALL {
         assert_ne!(
@@ -2874,6 +2886,7 @@ fn post_checkpoint_write_snapshotted_before_wal_retirement() {
             path: new_key.clone(),
         })
         .unwrap(),
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
     )
     .unwrap();
     let new_wal_cipher: Arc<dyn Cipher> = Arc::from(create_cipher(algorithm, &new_wal_dek));
@@ -3048,7 +3061,11 @@ fn half_rotated_wal_needs_both_generations_installed_before_replay() {
     let algorithm = enc_cfg.algorithm;
     let old_wal_cipher: Arc<dyn Cipher> = Arc::from(create_cipher(
         algorithm,
-        &super::derive_wal_dek(super::load_mek(&enc_cfg.key_provider).unwrap()).unwrap(),
+        &super::derive_wal_dek(
+            super::load_mek(&enc_cfg.key_provider).unwrap(),
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+        )
+        .unwrap(),
     ));
     let new_wal_cipher: Arc<dyn Cipher> = Arc::from(create_cipher(
         algorithm,
@@ -3057,6 +3074,7 @@ fn half_rotated_wal_needs_both_generations_installed_before_replay() {
                 path: new_key.clone(),
             })
             .unwrap(),
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         )
         .unwrap(),
     ));
@@ -3541,9 +3559,21 @@ fn kcv_is_deterministic_and_key_dependent() {
     let mut b = [7u8; 32];
     b[0] = 8;
     let mek_b = Zeroizing::new(b);
-    let kcv_a1 = super::compute_mek_kcv(&mek_a).unwrap();
-    let kcv_a2 = super::compute_mek_kcv(&mek_a).unwrap();
-    let kcv_b = super::compute_mek_kcv(&mek_b).unwrap();
+    let kcv_a1 = super::compute_mek_kcv(
+        &mek_a,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+    )
+    .unwrap();
+    let kcv_a2 = super::compute_mek_kcv(
+        &mek_a,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+    )
+    .unwrap();
+    let kcv_b = super::compute_mek_kcv(
+        &mek_b,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+    )
+    .unwrap();
     assert_eq!(kcv_a1, kcv_a2, "KCV must be deterministic for one MEK");
     assert_ne!(kcv_a1, kcv_b, "different MEKs must yield different KCVs");
     assert_eq!(kcv_a1.len(), 16, "8-byte KCV rendered as 16 hex chars");
@@ -3615,7 +3645,13 @@ fn crash_resume_to_passphrase_source_reunwraps_aekf() {
 
     // Ledger carries the KCV of the new (passphrase) MEK.
     let mut ledger = RotationLedger::index_scope(RotationDirection::Forward, 2, pp_source.clone());
-    ledger.mek_kcv = Some(super::compute_mek_kcv(&mek_new).unwrap());
+    ledger.mek_kcv = Some(
+        super::compute_mek_kcv(
+            &mek_new,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+        )
+        .unwrap(),
+    );
     super::write_ledger(&manager, &ledger).unwrap();
 
     let engine = IndexKeyRotation::new(
@@ -3687,7 +3723,13 @@ fn resume_wrong_passphrase_fails_loud_keeps_ledger() {
     // used, so no gen-2 seeding is needed. Stamp the ledger, then set the wrong
     // passphrase.
     let mut ledger = RotationLedger::index_scope(RotationDirection::Forward, 2, pp_source);
-    ledger.mek_kcv = Some(super::compute_mek_kcv(&mek_new).unwrap());
+    ledger.mek_kcv = Some(
+        super::compute_mek_kcv(
+            &mek_new,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+        )
+        .unwrap(),
+    );
     super::write_ledger(&manager, &ledger).unwrap();
     // SAFETY: test-only — set the WRONG passphrase for the resume.
     unsafe { std::env::set_var(&var, "the-WRONG-one") };
@@ -3733,7 +3775,13 @@ fn resume_source_key_changed_kcv_mismatch_precise_error() {
     let keyring = manager.keyring().unwrap();
     keyring.add_generation(2, index_cipher_for_source(&pp_source));
     let mut ledger = RotationLedger::index_scope(RotationDirection::Forward, 2, pp_source.clone());
-    ledger.mek_kcv = Some(super::compute_mek_kcv(&mek_a).unwrap());
+    ledger.mek_kcv = Some(
+        super::compute_mek_kcv(
+            &mek_a,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+        )
+        .unwrap(),
+    );
     super::write_ledger(&manager, &ledger).unwrap();
 
     // Out-of-band: replace the AEKF with one wrapping a DIFFERENT MEK-B under
@@ -4008,7 +4056,11 @@ mod subject_keyring_rewrap {
             path: key.to_path_buf(),
         })
         .unwrap();
-        let dek = super::super::derive_subject_wrap_dek(mek).unwrap();
+        let dek = super::super::derive_subject_wrap_dek(
+            mek,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+        )
+        .unwrap();
         let cipher = create_cipher(alg, &dek);
         let fresh = CryptoShredState::open(Some(keyring_path(root))).unwrap();
         fresh
@@ -4393,7 +4445,11 @@ mod subject_keyring_rewrap {
             path: key.to_path_buf(),
         })
         .unwrap();
-        let dek = super::super::derive_subject_wrap_dek(mek).unwrap();
+        let dek = super::super::derive_subject_wrap_dek(
+            mek,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+        )
+        .unwrap();
         std::sync::Arc::from(create_cipher(alg, &dek))
     }
 

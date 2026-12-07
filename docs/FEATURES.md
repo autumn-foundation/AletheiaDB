@@ -1225,7 +1225,9 @@ encryption code or write-path overhead.
   (`[replication.tls]`) on rustls with ML-KEM key exchange.
   Audit exports and erasure attestations are signed with
   `ed25519+ml-dsa-87` (`default`) or `ml-dsa-87` (`cnsa2`)
-  (`src/audit/signing.rs`).
+  (`src/audit/signing.rs`). Under `cnsa2`, audit exports and new provenance
+  chains hash with SHA-384, and a new encrypted database derives its keys
+  with HKDF-SHA384 (`src/db/key_derivation_state.rs`).
 - **Key rotation** (`src/encryption/rotation.rs`): rotate the data-encryption
   key without re-encrypting the whole dataset.
 - **Hot-live enable** (`src/db/encryption_enable.rs`,

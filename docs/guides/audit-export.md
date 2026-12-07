@@ -68,7 +68,7 @@ The artifact is a single JSON file. Top-level shape (`format_version: 3`):
 |-------|---------|
 | `metadata` | Database identity, export time, tool version, **scope** (what was/wasn't included), **chain anchor** (WAL LSN at export time), redacted keys, entity/version counts, algorithm identifiers. |
 | `entities[]` | Each exported node/edge with its **complete** version list (oldest first), including superseded versions and delete tombstones. Each version carries bi-temporal coordinates, provenance (source / confidence / note / correlation_id / **principal**), and properties. |
-| `chain` | The integrity proof: a per-version `leaves[]` array of SHA-256 hashes and the folded `root`. |
+| `chain` | The integrity proof: the hash (`algorithm`), a per-version `leaves[]` array of hashes and the folded `root`. See [Hash algorithm](#hash-algorithm). |
 | `signature` | The scheme (`algorithm`), the signer's `public_key`, the detached `signature` over `chain.root`, and a description of what was signed. See [Post-quantum signatures](#post-quantum-signatures). |
 
 Every version records `valid_from`/`valid_to` and `transaction_from`/`transaction_to`
@@ -87,14 +87,17 @@ deterministic *canonical binary encoding* of the typed content, so that:
 
 Construction:
 
-1. **Leaf** — for each version, `leaf = SHA256("aletheiadb.audit.v1.leaf\0" ||
+`H` is the chain's hash: SHA-256 under the `default` profile, SHA-384 under `cnsa2`
+(see [Hash algorithm](#hash-algorithm)).
+
+1. **Leaf** — for each version, `leaf = H("aletheiadb.audit.v1.leaf\0" ||
    canon(version))`, where `canon` is the domain-separated, length-prefixed binary
    encoding described [below](#independently-implementing-a-verifier). Property keys
    are sorted; floats are hashed by their IEEE-754 bits.
 2. **Root** — fold, in order:
-   `acc = SHA256("aletheiadb.audit.v1.root\0" || canon(metadata))`; then for each
-   entity, `acc = SHA256(acc || SHA256("…header\0" || canon(header)))`, and for each
-   of its versions `acc = SHA256(acc || leaf)`. The final `acc` is `chain.root`.
+   `acc = H("aletheiadb.audit.v1.root\0" || canon(metadata))`; then for each
+   entity, `acc = H(acc || H("…header\0" || canon(header)))`, and for each
+   of its versions `acc = H(acc || leaf)`. The final `acc` is `chain.root`.
    The fold is **order- and count-dependent**, which is how reordering and truncation
    are detected.
 3. **Signature** — each part of the scheme signs
@@ -123,8 +126,8 @@ is designed to accommodate that additively.
   attacker re-signing with their own key and swapping the embedded key will fail
   against the trusted key) and stripping the ML-DSA-87 signature (see
   [Post-quantum signatures](#post-quantum-signatures)).
-- `--crypto-profile cnsa2` passes only an `ml-dsa-87` artifact. The default profile
-  passes all three schemes.
+- `--crypto-profile cnsa2` passes only an `ml-dsa-87` artifact with a SHA-384 chain.
+  The default profile passes all three schemes and both hashes.
 - Without `--public-key`, the embedded key is used and the result is marked
   *self-asserted* with a prominent note — trust is only as good as the embedded key,
   which is why an auditor should always supply the signer's known public key.
@@ -267,7 +270,8 @@ write, with no format change required.
 ## Independently implementing a verifier
 
 A third party can implement a verifier from this section alone (plus SHA-256,
-Ed25519 and ML-DSA-87 libraries). Canonical primitive framing — **all integers big-endian**:
+SHA-384, Ed25519 and ML-DSA-87 libraries). `H` below is the chain's hash: SHA-256
+for `sha256-linked-v1`, SHA-384 for `sha384-linked-v1`. Canonical primitive framing — **all integers big-endian**:
 
 - `u8` tag; `u32`/`u64`/`i64` fixed-width; `f64` as its IEEE-754 `to_bits()` `u64`.
 - `bool` as one byte (`0`/`1`).
@@ -282,11 +286,11 @@ is_current (bool), provenance (opt: source/confidence/note/correlation_id/princi
 each an `Option`), then the property count (`u64`) followed by each property **sorted
 by key**: key (str), redacted (bool), value (opt, tagged by type — `0` null, `1` bool,
 `2` i64, `3` f64-bits, `4` string, `5` bytes, `6` array, `7` dense vector of f64-bits,
-`8` sparse vector). `leaf = SHA256("aletheiadb.audit.v1.leaf\0" || canon(version))`.
+`8` sparse vector). `leaf = H("aletheiadb.audit.v1.leaf\0" || canon(version))`.
 
 **Entity header** `canon(header)` writes kind (str), id (`u64`), label (opt str),
 source (opt `u64`), target (opt `u64`);
-`header_hash = SHA256("aletheiadb.audit.v1.header\0" || canon(header))`.
+`header_hash = H("aletheiadb.audit.v1.header\0" || canon(header))`.
 
 **Metadata** `canon(metadata)` writes database_id, exported_at, tool_version,
 scope_description, scope.kind, then the requested/included/not_included lists, the
@@ -294,9 +298,11 @@ optional coordinate, hops (opt `u32`), chain_anchor.source_lsn (`u64`) + descrip
 the **sorted** redacted keys, entity_count (`u64`), version_count (`u64`), and the two
 algorithm strings.
 
-**Root** — `acc = SHA256("aletheiadb.audit.v1.root\0" || canon(metadata))`; then for
-each entity `acc = SHA256(acc || header_hash)` and for each of its versions
-`acc = SHA256(acc || leaf)`. The final `acc` must equal `chain.root`.
+**Root** — `acc = H("aletheiadb.audit.v1.root\0" || canon(metadata))`; then for
+each entity `acc = H(acc || header_hash)` and for each of its versions
+`acc = H(acc || leaf)`. The final `acc` must equal `chain.root`. `chain.algorithm`
+must equal `metadata.hash_algorithm` (one of the two algorithm strings folded into
+the root), and a format-2 artifact must use `sha256-linked-v1`.
 
 **Signature** — `signature.algorithm` names the scheme and must equal
 `metadata.signature_algorithm`. `public_key` and `signature` are hex of the Ed25519
@@ -308,6 +314,19 @@ part (32-byte key, 64-byte signature) then the ML-DSA-87 part (2592-byte key,
   must verify over `m` (ML-DSA-87 with an empty context string).
 - Format 2, `ed25519`: the 64-byte Ed25519 signature must verify over the bare
   32-byte root.
+
+## Hash algorithm
+
+The chain hash follows the database's `crypto_profile` (ADR-0073 Phase 3):
+
+| Profile | `chain.algorithm` | Hash | Root and leaf size |
+|---------|-------------------|------|--------------------|
+| `default` | `sha256-linked-v1` | SHA-256 | 32 bytes (64 hex characters) |
+| `cnsa2` | `sha384-linked-v1` | SHA-384 | 48 bytes (96 hex characters) |
+
+The algorithm is recorded in the artifact, so a verifier reads either one under any
+profile, except that `cnsa2` refuses a SHA-256 chain. The MCP `audit_export` result
+and `aletheia audit-export` report it as `hash_algorithm`.
 
 Also confirm `format_version` is 3 or 2, the `signed` description, and the declared
 entity/version counts. Reject any unknown JSON fields.

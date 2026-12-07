@@ -59,6 +59,28 @@ The temporal vector spill file is not encrypted. Thus a database with
 encryption at rest keeps all temporal vector snapshots in memory and writes no
 spill file ([ADR-0072](../adr/0072-temporal-vector-snapshot-tiers.md)).
 
+### Key derivation
+
+Each layer's data-encryption key is derived from the master key with HKDF
+(`aletheiadb-{component}-dek-v1`). The hash follows the `crypto_profile`
+when the database first becomes encrypted
+([ADR-0073](../adr/0073-post-quantum-crypto-profile.md) Phase 3):
+
+| Database | KDF | Record |
+|----------|-----|--------|
+| Encrypted under `default`, or before Phase 3 | HKDF-SHA256 | none, or `kdf=hkdf-sha256` after an enable |
+| Created encrypted, or enabled, under `cnsa2` | HKDF-SHA384 | `kdf=hkdf-sha384` |
+
+The record is `{persistence.data_dir}/key_derivation.state` (next to
+`encryption.state`). Open reads it before deriving any key, so the KDF stays
+with the database whatever the profile; back it up with the database. A
+database without a record derives with HKDF-SHA256. A database without index
+persistence has nowhere to record a KDF, so it stays HKDF-SHA256.
+
+`cnsa2` refuses an HKDF-SHA256 database. To move one: open it under
+`default`, disable encryption, then enable it again under `cnsa2`. Under
+`cnsa2`, `encryption.algorithm = "auto"` runs as AES-256-GCM on every host.
+
 ### 2. Key management & providers
 
 The master key can be sourced from a file, an environment variable, a

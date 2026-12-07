@@ -71,7 +71,7 @@ use crate::encryption::cipher::Cipher;
 use crate::encryption::config::{EncryptionConfig, KeyProviderConfig};
 use crate::encryption::factory::Algorithm;
 use crate::encryption::factory::create_cipher;
-use crate::encryption::key_derivation::KeyDerivation;
+use crate::encryption::key_derivation::{KeyDerivation, KeyDerivationAlgorithm};
 use crate::encryption::wal_encryption::WalKeyring;
 use crate::storage::index_persistence::common::{ENC_INDEX_KEY_VERSION_V1, IndexKeyring};
 use crate::storage::index_persistence::reencrypt::DecryptProbeReport;
@@ -210,8 +210,8 @@ fn refuse_unsupported_new_source(new_source: &KeyProviderConfig) -> Result<()> {
 /// loud AEAD failure that existed before this feature. The KCV's sole value is
 /// turning that cryptic downstream AEAD failure into an actionable, up-front
 /// "the source secret changed" message for the honest-operator case.
-fn compute_mek_kcv(mek: &Zeroizing<[u8; 32]>) -> Result<String> {
-    let subkey = KeyDerivation::new(mek.clone())
+fn compute_mek_kcv(mek: &Zeroizing<[u8; 32]>, kdf: KeyDerivationAlgorithm) -> Result<String> {
+    let subkey = KeyDerivation::new(mek.clone(), kdf)
         .derive_dek("rotation-kcv")
         .map_err(|e| rotation_err(RotationError::KeyProvider(e.to_string())))?;
     Ok(subkey.as_ref()[..8]
@@ -229,19 +229,27 @@ fn compute_mek_kcv(mek: &Zeroizing<[u8; 32]>) -> Result<String> {
 /// actionable fail-closed error. Because this runs before any `clear_rotation_state`,
 /// the ledger is retained: a later `open()` with the correct/restored secret
 /// resumes losslessly.
-fn verify_mek_kcv(ledger: &RotationLedger, mek: &Zeroizing<[u8; 32]>) -> Result<()> {
-    verify_mek_kcv_value(ledger.mek_kcv.as_deref(), mek)
+fn verify_mek_kcv(
+    ledger: &RotationLedger,
+    mek: &Zeroizing<[u8; 32]>,
+    kdf: KeyDerivationAlgorithm,
+) -> Result<()> {
+    verify_mek_kcv_value(ledger.mek_kcv.as_deref(), mek, kdf)
 }
 
 /// Constant-time compare an already-loaded MEK against an `expected` KCV string.
 /// A no-op (`Ok(())`) when `expected` is `None`, so callers holding a view that
 /// dropped its ledger (enable/disable resume) share the exact same fail-closed
 /// semantics as [`verify_mek_kcv`] without reconstructing a `RotationLedger`.
-fn verify_mek_kcv_value(expected: Option<&str>, mek: &Zeroizing<[u8; 32]>) -> Result<()> {
+fn verify_mek_kcv_value(
+    expected: Option<&str>,
+    mek: &Zeroizing<[u8; 32]>,
+    kdf: KeyDerivationAlgorithm,
+) -> Result<()> {
     let Some(expected) = expected else {
         return Ok(());
     };
-    let actual = compute_mek_kcv(mek)?;
+    let actual = compute_mek_kcv(mek, kdf)?;
     let matches =
         actual.len() == expected.len() && bool::from(actual.as_bytes().ct_eq(expected.as_bytes()));
     if !matches {
@@ -274,12 +282,13 @@ fn verify_mek_kcv_value(expected: Option<&str>, mek: &Zeroizing<[u8; 32]>) -> Re
 pub(crate) fn verify_resumed_source_kcv(
     source: &KeyProviderConfig,
     mek_kcv: Option<&str>,
+    kdf: KeyDerivationAlgorithm,
 ) -> Result<()> {
     if mek_kcv.is_none() {
         return Ok(());
     }
     let mek = load_mek(source).map_err(rotation_err)?;
-    verify_mek_kcv_value(mek_kcv, &mek)
+    verify_mek_kcv_value(mek_kcv, &mek, kdf)
 }
 
 /// Verify a resumed plaintext → encrypted **enable**'s configured algorithm still
@@ -343,22 +352,29 @@ pub(crate) fn verify_resumed_enable_algorithm(
 /// the first re-derivation — with the ledger retained (loud and resumable).
 /// Identical to a bare `load_mek(&ledger.new_source)` when the ledger has no KCV
 /// (legacy v1/v2 ledgers, index-scope/cancel markers), preserving prior behavior.
-fn load_mek_checked(ledger: &RotationLedger) -> Result<Zeroizing<[u8; 32]>> {
+fn load_mek_checked(
+    ledger: &RotationLedger,
+    kdf: KeyDerivationAlgorithm,
+) -> Result<Zeroizing<[u8; 32]>> {
     let mek = load_mek(&ledger.new_source).map_err(rotation_err)?;
-    verify_mek_kcv(ledger, &mek)?;
+    verify_mek_kcv(ledger, &mek, kdf)?;
     Ok(mek)
 }
 
 /// Attach a freshly-computed KCV to a ledger from an already-loaded MEK. A no-op
 /// on a non-serde build (the two-string v2 format has no KCV field).
-fn attach_kcv_from_mek(ledger: &mut RotationLedger, mek: &Zeroizing<[u8; 32]>) -> Result<()> {
+fn attach_kcv_from_mek(
+    ledger: &mut RotationLedger,
+    mek: &Zeroizing<[u8; 32]>,
+    kdf: KeyDerivationAlgorithm,
+) -> Result<()> {
     #[cfg(feature = "serde")]
     {
-        ledger.mek_kcv = Some(compute_mek_kcv(mek)?);
+        ledger.mek_kcv = Some(compute_mek_kcv(mek, kdf)?);
     }
     #[cfg(not(feature = "serde"))]
     {
-        let _ = (&mut *ledger, mek);
+        let _ = (&mut *ledger, mek, kdf);
     }
     Ok(())
 }
@@ -366,15 +382,19 @@ fn attach_kcv_from_mek(ledger: &mut RotationLedger, mek: &Zeroizing<[u8; 32]>) -
 /// Attach a KCV to a ledger by sourcing the MEK once from `source` (used by the
 /// enable/disable engines, which hold the source rather than a loaded MEK). A
 /// no-op on a non-serde build.
-fn attach_kcv_from_source(ledger: &mut RotationLedger, source: &KeyProviderConfig) -> Result<()> {
+fn attach_kcv_from_source(
+    ledger: &mut RotationLedger,
+    source: &KeyProviderConfig,
+    kdf: KeyDerivationAlgorithm,
+) -> Result<()> {
     #[cfg(feature = "serde")]
     {
         let mek = load_mek(source).map_err(rotation_err)?;
-        ledger.mek_kcv = Some(compute_mek_kcv(&mek)?);
+        ledger.mek_kcv = Some(compute_mek_kcv(&mek, kdf)?);
     }
     #[cfg(not(feature = "serde"))]
     {
-        let _ = (&mut *ledger, source);
+        let _ = (&mut *ledger, source, kdf);
     }
     Ok(())
 }
@@ -382,8 +402,9 @@ fn attach_kcv_from_source(ledger: &mut RotationLedger, source: &KeyProviderConfi
 /// Derive the index DEK for a MEK using the shared HKDF context.
 fn derive_index_dek(
     mek: Zeroizing<[u8; 32]>,
+    kdf: KeyDerivationAlgorithm,
 ) -> std::result::Result<Zeroizing<[u8; 32]>, RotationError> {
-    KeyDerivation::new(mek)
+    KeyDerivation::new(mek, kdf)
         .derive_index_dek()
         .map_err(|e| RotationError::KeyProvider(e.to_string()))
 }
@@ -391,8 +412,9 @@ fn derive_index_dek(
 /// Derive the WAL DEK for a MEK using the shared HKDF context (Issue #3617).
 fn derive_wal_dek(
     mek: Zeroizing<[u8; 32]>,
+    kdf: KeyDerivationAlgorithm,
 ) -> std::result::Result<Zeroizing<[u8; 32]>, RotationError> {
-    KeyDerivation::new(mek)
+    KeyDerivation::new(mek, kdf)
         .derive_wal_dek()
         .map_err(|e| RotationError::KeyProvider(e.to_string()))
 }
@@ -401,8 +423,9 @@ fn derive_wal_dek(
 /// #3617 PR3).
 fn derive_cold_dek(
     mek: Zeroizing<[u8; 32]>,
+    kdf: KeyDerivationAlgorithm,
 ) -> std::result::Result<Zeroizing<[u8; 32]>, RotationError> {
-    KeyDerivation::new(mek)
+    KeyDerivation::new(mek, kdf)
         .derive_cold_dek()
         .map_err(|e| RotationError::KeyProvider(e.to_string()))
 }
@@ -418,8 +441,9 @@ const SUBJECT_WRAP_COMPONENT: &str = "subject-wrap";
 #[cfg(feature = "audit-export")]
 fn derive_subject_wrap_dek(
     mek: Zeroizing<[u8; 32]>,
+    kdf: KeyDerivationAlgorithm,
 ) -> std::result::Result<Zeroizing<[u8; 32]>, RotationError> {
-    KeyDerivation::new(mek)
+    KeyDerivation::new(mek, kdf)
         .derive_dek(SUBJECT_WRAP_COMPONENT)
         .map_err(|e| RotationError::KeyProvider(e.to_string()))
 }
@@ -583,8 +607,11 @@ impl MekKeyset {
     /// helpers ([`KeyDerivation`]). Foundation for full-MEK rotation: a new MEK
     /// re-derives *every* layer's DEK, which is exactly why an index-only
     /// rotation must eventually re-encrypt all layers.
-    fn derive(mek: &Zeroizing<[u8; 32]>) -> std::result::Result<Self, RotationError> {
-        let kd = KeyDerivation::new(mek.clone());
+    fn derive(
+        mek: &Zeroizing<[u8; 32]>,
+        kdf: KeyDerivationAlgorithm,
+    ) -> std::result::Result<Self, RotationError> {
+        let kd = KeyDerivation::new(mek.clone(), kdf);
         let map =
             |e: crate::encryption::KeyDerivationError| RotationError::KeyProvider(e.to_string());
         Ok(Self {
@@ -992,16 +1019,22 @@ impl AletheiaDB {
             .ok_or_else(|| rotation_err(RotationError::NotConfigured))?;
         // The keyring's current generation is the one written by the interrupted
         // forward pass; the *old* generation to roll back to is `enc_cfg`.
-        let old_dek = derive_index_dek(load_mek(&enc_cfg.key_provider).map_err(rotation_err)?)
-            .map_err(rotation_err)?;
+        let old_dek = derive_index_dek(
+            load_mek(&enc_cfg.key_provider).map_err(rotation_err)?,
+            enc_cfg.key_derivation,
+        )
+        .map_err(rotation_err)?;
         let old_cipher: Arc<dyn Cipher> = Arc::from(create_cipher(enc_cfg.algorithm, &old_dek));
         // Issue #3680: the generation being rolled back TO comes from the ledger,
         // never a hard-coded base version — a `vN → vN+1` rotation cancels back to
         // `vN` for any N, not just `v1`.
         let old_version = pending.rotation_old_version();
 
-        let new_dek = derive_index_dek(load_mek(&pending.new_source).map_err(rotation_err)?)
-            .map_err(rotation_err)?;
+        let new_dek = derive_index_dek(
+            load_mek(&pending.new_source).map_err(rotation_err)?,
+            enc_cfg.key_derivation,
+        )
+        .map_err(rotation_err)?;
         let new_cipher: Arc<dyn Cipher> = Arc::from(create_cipher(enc_cfg.algorithm, &new_dek));
         // Ensure BOTH generations are live so the reverse pass can read new-key
         // files and re-stamp them old (add_generation replaces if present).
@@ -1129,8 +1162,8 @@ impl AletheiaDB {
         // installed into the live keyring and driven below; the wal/cold DEKs
         // are derived so PR2/PR3 install them without re-plumbing derivation.
         // No DEK ever leaves `Zeroizing`.
-        let old_deks = MekKeyset::derive(&old_mek).map_err(rotation_err)?;
-        let new_deks = MekKeyset::derive(&new_mek).map_err(rotation_err)?;
+        let old_deks = MekKeyset::derive(&old_mek, enc_cfg.key_derivation).map_err(rotation_err)?;
+        let new_deks = MekKeyset::derive(&new_mek, enc_cfg.key_derivation).map_err(rotation_err)?;
         let layer_ciphers = build_layer_ciphers(enc_cfg.algorithm, &old_deks, &new_deks);
 
         // Begin: record the durable v2 ledger BEFORE switching the live keyring
@@ -1182,7 +1215,7 @@ impl AletheiaDB {
         );
         // Stamp the KCV of the new MEK (already loaded above) so a crash-resume
         // can detect a wrong/changed key at the source precisely (Issue #3620).
-        attach_kcv_from_mek(&mut forward_ledger, &new_mek)?;
+        attach_kcv_from_mek(&mut forward_ledger, &new_mek, enc_cfg.key_derivation)?;
         write_ledger(manager, &forward_ledger)?;
         self.emit_rotation_audit(&AuditEvent::RotationStarted {
             old_version,
@@ -1387,8 +1420,10 @@ impl AletheiaDB {
             .into());
         }
 
-        let old_dek = derive_subject_wrap_dek(old_mek.clone()).map_err(rotation_err)?;
-        let new_dek = derive_subject_wrap_dek(new_mek.clone()).map_err(rotation_err)?;
+        let old_dek = derive_subject_wrap_dek(old_mek.clone(), enc_cfg.key_derivation)
+            .map_err(rotation_err)?;
+        let new_dek = derive_subject_wrap_dek(new_mek.clone(), enc_cfg.key_derivation)
+            .map_err(rotation_err)?;
         let old_cipher: Arc<dyn Cipher> = Arc::from(create_cipher(enc_cfg.algorithm, &old_dek));
         let new_cipher: Arc<dyn Cipher> = Arc::from(create_cipher(enc_cfg.algorithm, &new_dek));
 
@@ -2334,7 +2369,11 @@ pub fn install_pending_wal_generations(
     let Some((old_cipher, old_version)) = wal_keyring.current() else {
         return Ok(());
     };
-    let new_wal_dek = derive_wal_dek(load_mek_checked(&ledger)?).map_err(rotation_err)?;
+    let new_wal_dek = derive_wal_dek(
+        load_mek_checked(&ledger, enc_cfg.key_derivation)?,
+        enc_cfg.key_derivation,
+    )
+    .map_err(rotation_err)?;
     let new_wal_cipher: Arc<dyn Cipher> = Arc::from(create_cipher(enc_cfg.algorithm, &new_wal_dek));
     // Re-assert the old generation (flips the keyring to strict per-version
     // dispatch) then add the new one, so legacy/old-kv segments resolve to the
@@ -2463,6 +2502,7 @@ pub(crate) fn write_enable_ledger(
     index_in_scope: bool,
     cold_in_scope: bool,
     algorithm: Algorithm,
+    kdf: KeyDerivationAlgorithm,
 ) -> Result<()> {
     let mut ledger = RotationLedger::enable_scope(
         ENABLE_KEY_VERSION,
@@ -2473,7 +2513,7 @@ pub(crate) fn write_enable_ledger(
     );
     // Stamp the KCV of the new MEK so a crash-resume can detect a wrong/changed
     // key at the source precisely (Issue #3620).
-    attach_kcv_from_source(&mut ledger, new_source)?;
+    attach_kcv_from_source(&mut ledger, new_source, kdf)?;
     write_ledger(manager, &ledger)
 }
 
@@ -2483,8 +2523,10 @@ pub(crate) fn write_enable_ledger(
 pub(crate) fn build_enable_wal_keyring(
     source: &KeyProviderConfig,
     algorithm: Algorithm,
+    kdf: KeyDerivationAlgorithm,
 ) -> Result<WalKeyring> {
-    let wal_dek = derive_wal_dek(load_mek(source).map_err(rotation_err)?).map_err(rotation_err)?;
+    let wal_dek =
+        derive_wal_dek(load_mek(source).map_err(rotation_err)?, kdf).map_err(rotation_err)?;
     let cipher: Arc<dyn Cipher> = Arc::from(create_cipher(algorithm, &wal_dek));
     Ok(WalKeyring::single_versioned(cipher, ENABLE_KEY_VERSION))
 }
@@ -2525,8 +2567,9 @@ pub(crate) fn install_pending_enable_wal_keyring(
     // the KCV check in `resume_pending_enable`, bricking the DB even with the correct
     // key restored.
     let algorithm = verify_resumed_enable_algorithm(view.algorithm, enc_cfg.algorithm)?;
-    verify_resumed_source_kcv(&view.new_source, view.mek_kcv.as_deref())?;
-    let keyring = build_enable_wal_keyring(&view.new_source, algorithm)?;
+    let kdf = enc_cfg.key_derivation;
+    verify_resumed_source_kcv(&view.new_source, view.mek_kcv.as_deref(), kdf)?;
+    let keyring = build_enable_wal_keyring(&view.new_source, algorithm, kdf)?;
     wal.install_wal_keyring(keyring)
 }
 
@@ -2536,9 +2579,10 @@ pub(crate) fn install_pending_enable_wal_keyring(
 pub(crate) fn build_enable_index_cipher(
     source: &KeyProviderConfig,
     algorithm: Algorithm,
+    kdf: KeyDerivationAlgorithm,
 ) -> Result<Arc<dyn Cipher>> {
     let index_dek =
-        derive_index_dek(load_mek(source).map_err(rotation_err)?).map_err(rotation_err)?;
+        derive_index_dek(load_mek(source).map_err(rotation_err)?, kdf).map_err(rotation_err)?;
     Ok(Arc::from(create_cipher(algorithm, &index_dek)))
 }
 
@@ -2547,9 +2591,10 @@ pub(crate) fn build_enable_index_cipher(
 pub(crate) fn build_enable_cold_cipher(
     source: &KeyProviderConfig,
     algorithm: Algorithm,
+    kdf: KeyDerivationAlgorithm,
 ) -> Result<Arc<dyn Cipher>> {
     let cold_dek =
-        derive_cold_dek(load_mek(source).map_err(rotation_err)?).map_err(rotation_err)?;
+        derive_cold_dek(load_mek(source).map_err(rotation_err)?, kdf).map_err(rotation_err)?;
     Ok(Arc::from(create_cipher(algorithm, &cold_dek)))
 }
 
@@ -2561,8 +2606,9 @@ pub(crate) fn wrap_enable_index_files(
     manager: &IndexPersistenceManager,
     source: &KeyProviderConfig,
     algorithm: Algorithm,
+    kdf: KeyDerivationAlgorithm,
 ) -> Result<()> {
-    let cipher = build_enable_index_cipher(source, algorithm)?;
+    let cipher = build_enable_index_cipher(source, algorithm, kdf)?;
     crate::storage::index_persistence::reencrypt::wrap_plaintext_index_dir(
         &manager.indexes_path(),
         &cipher,
@@ -2655,6 +2701,7 @@ pub(crate) struct EnableResumeCiphers {
 pub(crate) fn enable_resume_ciphers(
     data_dir: &std::path::Path,
     algorithm: Algorithm,
+    kdf: KeyDerivationAlgorithm,
 ) -> Result<Option<EnableResumeCiphers>> {
     let ledger_path = data_dir.join("rotation.state");
     let Some(view) = read_enable_ledger_at(&ledger_path)? else {
@@ -2667,8 +2714,8 @@ pub(crate) fn enable_resume_ciphers(
     // aborts) before any wrap can split the tier.
     let resolved = verify_resumed_enable_algorithm(view.algorithm, algorithm)?;
     Ok(Some(EnableResumeCiphers {
-        index: build_enable_index_cipher(&view.new_source, resolved)?,
-        cold: build_enable_cold_cipher(&view.new_source, resolved)?,
+        index: build_enable_index_cipher(&view.new_source, resolved, kdf)?,
+        cold: build_enable_cold_cipher(&view.new_source, resolved, kdf)?,
     }))
 }
 
@@ -2790,6 +2837,7 @@ pub(crate) fn write_disable_ledger(
     current_version: u32,
     index_in_scope: bool,
     cold_in_scope: bool,
+    kdf: KeyDerivationAlgorithm,
 ) -> Result<()> {
     let mut ledger = RotationLedger::disable_scope(
         current_version,
@@ -2800,7 +2848,7 @@ pub(crate) fn write_disable_ledger(
     // Stamp the KCV of the CURRENT (to-be-retired) MEK so a resumed disable that
     // re-derives the decrypt key from the recorded source can detect a changed
     // key precisely (Issue #3620).
-    attach_kcv_from_source(&mut ledger, current_source)?;
+    attach_kcv_from_source(&mut ledger, current_source, kdf)?;
     write_ledger(manager, &ledger)
 }
 
@@ -2814,8 +2862,10 @@ pub(crate) fn build_disable_wal_keyring(
     source: &KeyProviderConfig,
     algorithm: Algorithm,
     version: u32,
+    kdf: KeyDerivationAlgorithm,
 ) -> Result<WalKeyring> {
-    let wal_dek = derive_wal_dek(load_mek(source).map_err(rotation_err)?).map_err(rotation_err)?;
+    let wal_dek =
+        derive_wal_dek(load_mek(source).map_err(rotation_err)?, kdf).map_err(rotation_err)?;
     let cipher: Arc<dyn Cipher> = Arc::from(create_cipher(algorithm, &wal_dek));
     Ok(WalKeyring::single_versioned(cipher, version))
 }
@@ -2829,8 +2879,9 @@ pub(crate) fn build_disable_wal_keyring(
 pub(crate) fn build_disable_index_cipher(
     source: &KeyProviderConfig,
     algorithm: Algorithm,
+    kdf: KeyDerivationAlgorithm,
 ) -> Result<Arc<dyn Cipher>> {
-    build_enable_index_cipher(source, algorithm)
+    build_enable_index_cipher(source, algorithm, kdf)
 }
 
 /// Build the cold-storage DEK cipher for a disable, derived from the recorded key
@@ -2840,8 +2891,9 @@ pub(crate) fn build_disable_index_cipher(
 pub(crate) fn build_disable_cold_cipher(
     source: &KeyProviderConfig,
     algorithm: Algorithm,
+    kdf: KeyDerivationAlgorithm,
 ) -> Result<Arc<dyn Cipher>> {
-    build_enable_cold_cipher(source, algorithm)
+    build_enable_cold_cipher(source, algorithm, kdf)
 }
 
 /// Install the DECRYPT WAL keyring for an INTERRUPTED disable BEFORE the startup
@@ -2875,6 +2927,7 @@ pub(crate) fn install_pending_disable_wal_keyring(
         &view.current_source,
         enc_cfg.algorithm,
         view.current_version,
+        enc_cfg.key_derivation,
     )?;
     wal.install_wal_keyring(keyring)
 }
@@ -2910,8 +2963,9 @@ pub(crate) fn unwrap_disable_index_files(
     manager: &IndexPersistenceManager,
     source: &KeyProviderConfig,
     algorithm: Algorithm,
+    kdf: KeyDerivationAlgorithm,
 ) -> Result<()> {
-    let cipher = build_disable_index_cipher(source, algorithm)?;
+    let cipher = build_disable_index_cipher(source, algorithm, kdf)?;
     crate::storage::index_persistence::reencrypt::unwrap_encrypted_index_dir(
         &manager.indexes_path(),
         &cipher,
@@ -2951,13 +3005,14 @@ pub(crate) struct DisableResumeCiphers {
 pub(crate) fn disable_resume_ciphers(
     data_dir: &std::path::Path,
     algorithm: Algorithm,
+    kdf: KeyDerivationAlgorithm,
 ) -> Result<Option<DisableResumeCiphers>> {
     let ledger_path = data_dir.join("rotation.state");
     let Some(view) = read_disable_ledger_at(&ledger_path)? else {
         return Ok(None);
     };
     Ok(Some(DisableResumeCiphers {
-        cold: build_disable_cold_cipher(&view.current_source, algorithm)?,
+        cold: build_disable_cold_cipher(&view.current_source, algorithm, kdf)?,
         version: view.current_version,
     }))
 }
@@ -3036,7 +3091,11 @@ pub fn resume_pending_rotation(
     let old_version = keyring.current_version();
 
     // Index DEK (index + checkpoint ride it). PR3 will add the cold DEK here.
-    let new_dek = derive_index_dek(load_mek_checked(&ledger)?).map_err(rotation_err)?;
+    let new_dek = derive_index_dek(
+        load_mek_checked(&ledger, enc_cfg.key_derivation)?,
+        enc_cfg.key_derivation,
+    )
+    .map_err(rotation_err)?;
     let new_cipher: Arc<dyn Cipher> = Arc::from(create_cipher(enc_cfg.algorithm, &new_dek));
 
     keyring.add_generation(ledger.new_version, Arc::clone(&new_cipher));
@@ -3092,7 +3151,11 @@ pub fn resume_pending_rotation(
     {
         // Always install BOTH generations so a half-rotated directory replays
         // correctly regardless of which mode drives retirement.
-        let new_wal_dek = derive_wal_dek(load_mek_checked(&ledger)?).map_err(rotation_err)?;
+        let new_wal_dek = derive_wal_dek(
+            load_mek_checked(&ledger, enc_cfg.key_derivation)?,
+            enc_cfg.key_derivation,
+        )
+        .map_err(rotation_err)?;
         let new_wal_cipher: Arc<dyn Cipher> =
             Arc::from(create_cipher(enc_cfg.algorithm, &new_wal_dek));
         // The startup keyring is `single(old_wal_dek)`; adding the new generation
@@ -3275,7 +3338,11 @@ pub fn finalize_resumed_wal_rotation(
 
     // Re-derive + re-install the new WAL generation (idempotent: it was already
     // installed by `resume_pending_rotation` / `install_pending_wal_generations`).
-    let new_wal_dek = derive_wal_dek(load_mek_checked(&ledger)?).map_err(rotation_err)?;
+    let new_wal_dek = derive_wal_dek(
+        load_mek_checked(&ledger, enc_cfg.key_derivation)?,
+        enc_cfg.key_derivation,
+    )
+    .map_err(rotation_err)?;
     let new_wal_cipher: Arc<dyn Cipher> = Arc::from(create_cipher(enc_cfg.algorithm, &new_wal_dek));
     wal_keyring.add_generation(ledger.new_version, Arc::clone(&new_wal_cipher));
 
@@ -3378,7 +3445,11 @@ pub fn finalize_resumed_cold_rotation(
     // Re-derive + install the new cold generation (idempotent: a re-run replaces
     // the same-version generation). The old generation is the cold store's
     // provisioned single generation, still live for reading old-DEK values.
-    let new_cold_dek = derive_cold_dek(load_mek_checked(&ledger)?).map_err(rotation_err)?;
+    let new_cold_dek = derive_cold_dek(
+        load_mek_checked(&ledger, enc_cfg.key_derivation)?,
+        enc_cfg.key_derivation,
+    )
+    .map_err(rotation_err)?;
     let new_cold_cipher: Arc<dyn Cipher> =
         Arc::from(create_cipher(enc_cfg.algorithm, &new_cold_dek));
     cold.install_cold_generation(ledger.new_version, new_cold_cipher)?;
@@ -3454,10 +3525,16 @@ pub fn finalize_resumed_subject_keyring_rotation(
     }
 
     // OLD subject-wrap cipher from the live (old) MEK; NEW from the ledger source.
-    let old_dek = derive_subject_wrap_dek(load_mek(&enc_cfg.key_provider).map_err(rotation_err)?)
-        .map_err(rotation_err)?;
-    let new_dek = derive_subject_wrap_dek(load_mek(&ledger.new_source).map_err(rotation_err)?)
-        .map_err(rotation_err)?;
+    let old_dek = derive_subject_wrap_dek(
+        load_mek(&enc_cfg.key_provider).map_err(rotation_err)?,
+        enc_cfg.key_derivation,
+    )
+    .map_err(rotation_err)?;
+    let new_dek = derive_subject_wrap_dek(
+        load_mek(&ledger.new_source).map_err(rotation_err)?,
+        enc_cfg.key_derivation,
+    )
+    .map_err(rotation_err)?;
     let old_cipher: Arc<dyn Cipher> = Arc::from(create_cipher(enc_cfg.algorithm, &old_dek));
     let new_cipher: Arc<dyn Cipher> = Arc::from(create_cipher(enc_cfg.algorithm, &new_dek));
 

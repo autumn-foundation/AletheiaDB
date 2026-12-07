@@ -682,6 +682,10 @@ impl AletheiaDB {
         // Encryption: the durable authority wins, then a pending disable or
         // enable sets the at-rest ciphers (Issue #3616).
         startup::apply_encryption_authority(&mut config)?;
+        startup::resolve_key_derivation(&mut config)?;
+        config.encryption.algorithm = config
+            .crypto_profile
+            .resolve_encryption_algorithm(config.encryption.algorithm);
         // The crypto profile sees the final encryption settings, after the
         // durable authority applied, and before anything uses a key (ADR-0073).
         config.crypto_profile.check_config(&config).into_result()?;
@@ -799,6 +803,7 @@ impl AletheiaDB {
                 // Ephemeral (in-memory) DB: no encryption config and cannot be
                 // enabled; default algorithm (Issue #3616 PR3).
                 configured_encryption_algorithm: crate::encryption::factory::Algorithm::default(),
+                key_derivation: crate::encryption::KeyDerivationAlgorithm::default(),
                 crypto_profile: crate::crypto_profile::CryptoProfile::Default,
                 constraint_registry: Arc::new(crate::core::constraint::ConstraintRegistry::new()),
                 // `with_full_config` has no index-persistence data dir; schema

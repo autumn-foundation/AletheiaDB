@@ -18,8 +18,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `verify_json_bytes_for_profile`, `AuditPublicKey::anchors`,
   `AletheiaDB::crypto_profile`, `aletheia audit-verify --crypto-profile`, and a
   `signature_scheme` field in the `audit_export` and `erase_subject` results.
+- CNSA 2.0 hashing and key derivation under the `cnsa2` crypto profile
+  (ADR-0073 Phase 3). Each new artifact records its own algorithm and existing
+  ones keep theirs, so the `default` profile writes exactly what it did before.
+  - Audit exports hash with SHA-384 (`chain.algorithm = "sha384-linked-v1"`,
+    96-hex-character roots). `verify_for_profile(.., Cnsa2)` refuses a SHA-256
+    chain with `AuditError::DigestNotPermitted`. The `audit_export` result and
+    `aletheia audit-export` report `hash_algorithm`.
+  - An `ml-dsa-87` erasure attestation signs a SHA-384 root.
+  - A new provenance hash chain uses SHA-384 (store format version 2).
+    `database_stats` reports the chain's `hash_algorithm`.
+  - A new encrypted database derives its keys with HKDF-SHA384 and records it
+    in `{persistence.data_dir}/key_derivation.state`. `enable_encryption`
+    records the profile's KDF before its ledger, so a resumed enable derives
+    the same keys. Rotation, disable, resume and crypto-shred use the recorded
+    KDF.
+  - `encryption.algorithm = "auto"` runs as AES-256-GCM.
+  - New: `KeyDerivationAlgorithm`, `EncryptionConfig::key_derivation` (set by
+    open, not read from TOML), `CryptoProfile::preferred_digest`,
+    `CryptoProfile::resolve_encryption_algorithm`, `DigestAlgorithm::digest`,
+    `audit::HASH_ALGORITHM_SHA384`, `audit::hash_algorithm_id`,
+    `audit::hash_algorithm_digest`, `provenance_chain::ChainDigest` and
+    `ChainHashAlgorithm`.
 
 ### Changed
+
+- **`cnsa2` lifts its encryption-at-rest and provenance-chain refusals for new
+  databases** (ADR-0073 Phase 3). It still refuses an existing HKDF-SHA256
+  database (open it under `default`, disable encryption, and enable it again
+  under `cnsa2`), an existing SHA-256 chain (move it aside to start a SHA-384
+  one), ChaCha20-Poly1305, and the passphrase, KMS and Vault key providers. A
+  database without index persistence has nowhere to record its KDF, so `cnsa2`
+  refuses encryption on it. Releases before this one can't read a `cnsa2`
+  database's chain or keys.
+- Breaking (Rust API): `KeyDerivation::new` takes the KDF. Provenance-chain
+  digests are `ChainDigest` (32 or 48 bytes) instead of `[u8; 32]`:
+  `version_leaf`, `tx_digest` and `genesis_digest` take a `ChainHashAlgorithm`,
+  `from_hex` returns `Option<ChainDigest>`, `ChainHead::genesis` and
+  `ProvenanceChain::open` take the hash for a new chain, and
+  `ProvenanceChainStats` has `hash_algorithm`. `AuditVerification` has
+  `hash_digest`.
 
 - **Float `=` is exact in `WHERE`.** AQL, single-pattern Cypher and SQL
   compared floats with an absolute `f64::EPSILON` tolerance, so values near

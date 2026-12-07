@@ -320,6 +320,7 @@ fn disable_crash_after_ledger_before_work_resumes() {
         crate::db::rotation::ENABLE_KEY_VERSION,
         true,
         false,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
     )
     .unwrap();
     assert!(indexes.join("rotation.state").exists());
@@ -386,6 +387,7 @@ fn disable_crash_after_wal_before_index_resumes() {
             crate::db::rotation::ENABLE_KEY_VERSION,
             true,
             false,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         )
         .unwrap();
         mark_wal_complete(&mgr).unwrap();
@@ -433,6 +435,7 @@ fn disable_crash_after_authority_before_clear_resumes() {
             crate::db::rotation::ENABLE_KEY_VERSION,
             true,
             false,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         )
         .unwrap();
         mark_wal_complete(&mgr).unwrap();
@@ -524,7 +527,13 @@ fn disable_resume_passphrase_secret_changed_refused_by_kcv() {
     // Re-wrap the (now plaintext) index files to AEIX under MEK-A, so the
     // resume unwrap has real ciphertext to (fail to) decrypt.
     let mgr = manager_for(dir.path());
-    crate::db::rotation::wrap_enable_index_files(&mgr, &pp_source, Algorithm::Aes256Gcm).unwrap();
+    crate::db::rotation::wrap_enable_index_files(
+        &mgr,
+        &pp_source,
+        Algorithm::Aes256Gcm,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+    )
+    .unwrap();
     let (_t, _p, aeix_before) = classify_index_files(&idx_dir);
     assert!(aeix_before > 0, "index re-wrapped to AEIX under MEK-A");
 
@@ -538,6 +547,7 @@ fn disable_resume_passphrase_secret_changed_refused_by_kcv() {
         crate::db::rotation::ENABLE_KEY_VERSION,
         true,
         false,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
     )
     .unwrap();
     mark_wal_complete(&mgr).unwrap();
@@ -657,6 +667,7 @@ fn disable_cold_crash_after_ledger_resumes() {
         crate::db::rotation::ENABLE_KEY_VERSION,
         true, // index in scope
         true, // cold in scope
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
     )
     .unwrap();
     assert!(indexes.join("rotation.state").exists());
@@ -776,6 +787,7 @@ fn persist_on_failed_disable_authority_still_enabled_is_refused() {
         crate::db::rotation::ENABLE_KEY_VERSION,
         true, // index in scope
         true, // cold in scope, still Pending (mirrors a cold-unwrap failure)
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
     )
     .unwrap();
     assert!(
@@ -1031,6 +1043,7 @@ fn disable_pending_cold_without_tier_fails_loudly_not_wedged() {
         crate::db::rotation::ENABLE_KEY_VERSION,
         true, // index in scope
         true, // cold in scope → Pending
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
     )
     .unwrap();
     assert!(indexes.join("rotation.state").exists());

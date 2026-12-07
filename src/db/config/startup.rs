@@ -151,6 +151,32 @@ pub(super) fn apply_encryption_authority(config: &mut AletheiaDBConfig) -> Resul
     Ok(())
 }
 
+/// Resolves the KDF the database derives its keys with (ADR-0073 Phase 3).
+///
+/// Runs after the encryption authority applies and before any key is
+/// derived. A durable database reads `key_derivation.state` (see
+/// `crate::db::key_derivation_state`); a new encrypted database under `cnsa2`
+/// records HKDF-SHA384 there. A database without index persistence has
+/// nowhere to record a KDF, so it keeps HKDF-SHA256.
+pub(super) fn resolve_key_derivation(config: &mut AletheiaDBConfig) -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let kdf = if config.persistence.enabled {
+        crate::db::key_derivation_state::resolve_key_derivation(
+            &config.persistence.data_dir,
+            &config.wal.wal_dir,
+            config.crypto_profile,
+            config.encryption.enabled,
+        )?
+    } else {
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256
+    };
+    // The ephemeral wasm profile has no durable state, so nothing to match.
+    #[cfg(target_arch = "wasm32")]
+    let kdf = crate::encryption::KeyDerivationAlgorithm::for_profile(config.crypto_profile);
+    config.encryption.key_derivation = kdf;
+    Ok(())
+}
+
 /// Resolves the ciphers for an interrupted enable or disable (Issue #3616).
 ///
 /// Resolve disable first (PR4). A pending disable ledger turns encryption
@@ -166,6 +192,7 @@ pub(super) fn resolve_resume_ciphers(config: &mut AletheiaDBConfig) -> Result<Re
             crate::db::rotation::disable_resume_ciphers(
                 &config.persistence.data_dir,
                 config.encryption.algorithm,
+                config.encryption.key_derivation,
             )?
         } else {
             None
@@ -177,6 +204,7 @@ pub(super) fn resolve_resume_ciphers(config: &mut AletheiaDBConfig) -> Result<Re
             crate::db::rotation::enable_resume_ciphers(
                 &config.persistence.data_dir,
                 config.encryption.algorithm,
+                config.encryption.key_derivation,
             )?
         } else {
             None
@@ -449,6 +477,7 @@ pub(super) fn assemble(
         // Kept also when encryption is off, so `enable_encryption` pins the
         // configured algorithm (Issue #3616 PR3).
         configured_encryption_algorithm: config.encryption.algorithm,
+        key_derivation: config.encryption.key_derivation,
         crypto_profile: config.crypto_profile,
         constraint_registry: Arc::new(crate::core::constraint::ConstraintRegistry::new()),
         schema_constraint_path: config

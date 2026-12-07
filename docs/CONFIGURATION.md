@@ -426,9 +426,14 @@ Opening a database checks the configuration against the profile and returns
 Signed artifacts follow the profile: audit exports and erasure attestations use
 `ed25519+ml-dsa-87` under `default` and `ml-dsa-87` under `cnsa2`
 ([audit-export guide](guides/audit-export.md#post-quantum-signatures)).
-Today `cnsa2` refuses encryption at rest (HKDF-SHA256), the provenance chain
-(SHA-256), the passphrase, KMS and Vault key providers, and replication
-without `[replication.tls]`. Later phases of ADR-0073 remove these.
+New artifacts follow the profile too, and each records its own algorithm
+(ADR-0073 Phase 3): under `cnsa2`, audit exports hash with SHA-384, a new
+provenance chain uses SHA-384, a new encrypted database derives its keys with
+HKDF-SHA384 (recorded in `key_derivation.state`), and `encryption.algorithm =
+"auto"` runs as AES-256-GCM. `cnsa2` refuses an existing SHA-256 chain, an
+HKDF-SHA256 database, ChaCha20-Poly1305, the passphrase, KMS and Vault key
+providers, and replication without `[replication.tls]`
+([encryption guide](guides/encryption.md#key-derivation)).
 
 #### Post-quantum TLS (`pq-tls` feature)
 

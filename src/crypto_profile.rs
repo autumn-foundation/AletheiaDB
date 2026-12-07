@@ -318,6 +318,21 @@ impl CryptoProfile {
         }
     }
 
+    /// The encryption algorithm this profile runs `algorithm` as.
+    ///
+    /// Under a profile that does not permit ChaCha20-Poly1305, `auto` means
+    /// AES-256-GCM on every host, so CPU detection can't pick a cipher the
+    /// profile forbids (ADR-0073 Phase 3). Open applies this before any key is
+    /// used. Every other value is returned unchanged.
+    #[must_use]
+    pub fn resolve_encryption_algorithm(self, algorithm: Algorithm) -> Algorithm {
+        if algorithm == Algorithm::Auto && !self.permits_aead(AeadAlgorithm::ChaCha20Poly1305) {
+            Algorithm::Aes256Gcm
+        } else {
+            algorithm
+        }
+    }
+
     /// The signature scheme new signed artifacts should use.
     ///
     /// `Default` is the Ed25519 + ML-DSA-87 composite, so an artifact stays
@@ -407,21 +422,22 @@ impl CryptoProfile {
                     });
                 }
             }
-            Algorithm::Auto => {
-                if !self.permits_aead(AeadAlgorithm::ChaCha20Poly1305) {
-                    violations.push(Violation {
-                        component: Component::EncryptionAtRest,
-                        detail: "encryption.algorithm is auto, which picks ChaCha20-Poly1305 \
-                                 without AES-NI; set aes256_gcm"
-                            .to_owned(),
-                    });
-                }
-            }
+            // `resolve_encryption_algorithm` runs `auto` as AES-256-GCM
+            // under a profile that forbids ChaCha20-Poly1305.
+            Algorithm::Auto => {}
         }
-        if !self.permits_digest(DigestAlgorithm::Sha256) {
+        // Open sets `key_derivation` from the database's record before this
+        // check runs (ADR-0073 Phase 3).
+        if !self.permits_digest(encryption.key_derivation.digest()) {
             violations.push(Violation {
                 component: Component::EncryptionAtRest,
-                detail: "data keys are derived with HKDF-SHA256".to_owned(),
+                detail: format!(
+                    "this database derives its data keys with {}, because it was encrypted \
+                     before HKDF-SHA384 or without index persistence; to move it, open it \
+                     under the default profile, disable encryption, and enable it again \
+                     under {self}",
+                    encryption.key_derivation.id().to_uppercase()
+                ),
             });
         }
         self.check_provider(&encryption.key_provider, violations);

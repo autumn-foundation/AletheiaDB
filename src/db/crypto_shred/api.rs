@@ -39,7 +39,7 @@ impl AletheiaDB {
         let mek = provider
             .get_mek()
             .map_err(|e| CryptoShredError::Crypto(e.to_string()))?;
-        let wrap_dek = KeyDerivation::new(mek)
+        let wrap_dek = KeyDerivation::new(mek, cfg.key_derivation)
             .derive_dek(SUBJECT_WRAP_COMPONENT)
             .map_err(|e| CryptoShredError::Crypto(e.to_string()))?;
         Ok(create_cipher(cfg.algorithm, &wrap_dek))

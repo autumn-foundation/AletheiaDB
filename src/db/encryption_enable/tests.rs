@@ -406,6 +406,7 @@ fn enable_resume_passphrase_secret_changed_refused_by_kcv() {
         true,
         false,
         crate::encryption::factory::Algorithm::Auto,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
     )
     .unwrap();
     assert!(indexes.join("rotation.state").exists());
@@ -558,7 +559,12 @@ fn double_install_is_idempotent_on_reinvoke() {
     // First live install: None -> Some.
     super::install_enable_index_keyring(
         &manager,
-        crate::db::rotation::build_enable_index_cipher(&key, algorithm).unwrap(),
+        crate::db::rotation::build_enable_index_cipher(
+            &key,
+            algorithm,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+        )
+        .unwrap(),
     )
     .expect("first install succeeds");
     assert!(manager.keyring().is_some());
@@ -566,14 +572,24 @@ fn double_install_is_idempotent_on_reinvoke() {
     // Re-invoke: idempotent continue (no hard error).
     super::install_enable_index_keyring(
         &manager,
-        crate::db::rotation::build_enable_index_cipher(&key, algorithm).unwrap(),
+        crate::db::rotation::build_enable_index_cipher(
+            &key,
+            algorithm,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+        )
+        .unwrap(),
     )
     .expect("re-invoke of the live install is idempotent, not an error");
 
     // The raw seam still rejects the double-install with the distinguished error.
     let raw = manager.install_index_keyring(
         crate::storage::index_persistence::common::IndexKeyring::single(
-            crate::db::rotation::build_enable_index_cipher(&key, algorithm).unwrap(),
+            crate::db::rotation::build_enable_index_cipher(
+                &key,
+                algorithm,
+                crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+            )
+            .unwrap(),
         ),
     );
     assert!(
@@ -642,6 +658,7 @@ fn enable_crash_after_ledger_before_wal_resumes() {
         true,
         false,
         crate::encryption::factory::Algorithm::Auto,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
     )
     .unwrap();
     assert!(indexes.join("rotation.state").exists());
@@ -697,6 +714,7 @@ fn enable_crash_after_wal_before_authority_resumes() {
             true,
             false,
             crate::encryption::factory::Algorithm::Auto,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         )
         .unwrap();
         // Force wal=Complete to mirror the real crash point.
@@ -739,6 +757,7 @@ fn enable_crash_after_authority_before_clear_resumes() {
             true,
             false,
             crate::encryption::factory::Algorithm::Auto,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         )
         .unwrap();
         crate::db::rotation::mark_wal_complete(&mgr).unwrap();
@@ -1143,6 +1162,7 @@ fn enable_crash_mid_index_wrap_resumes() {
             true,
             false,
             crate::encryption::factory::Algorithm::Auto,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         )
         .unwrap();
         crate::db::rotation::mark_wal_complete(&mgr).unwrap();
@@ -1151,7 +1171,12 @@ fn enable_crash_mid_index_wrap_resumes() {
     {
         use crate::storage::index_persistence::common::{decrypt_index_bytes, is_encrypted_index};
         let algorithm = crate::encryption::factory::Algorithm::default();
-        let cipher = crate::db::rotation::build_enable_index_cipher(&key, algorithm).unwrap();
+        let cipher = crate::db::rotation::build_enable_index_cipher(
+            &key,
+            algorithm,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+        )
+        .unwrap();
         // Find one AEIX file and rewrite it as its decrypted plaintext body.
         let mut un_wrapped = false;
         fn first_file(dir: &Path, out: &mut Option<std::path::PathBuf>) {
@@ -1300,6 +1325,7 @@ fn enable_crash_mid_cold_wrap_resumes() {
             true,
             true,
             crate::encryption::factory::Algorithm::Auto,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         )
         .unwrap();
         crate::db::rotation::mark_wal_complete(&mgr).unwrap();
@@ -1307,7 +1333,12 @@ fn enable_crash_mid_cold_wrap_resumes() {
     }
     {
         use crate::core::version::EntityVersion;
-        let cold_cipher = crate::db::rotation::build_enable_cold_cipher(&key, algorithm).unwrap();
+        let cold_cipher = crate::db::rotation::build_enable_cold_cipher(
+            &key,
+            algorithm,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+        )
+        .unwrap();
         // Read B under the cipher (it is ACV1 on disk), then drop the handle.
         let node_b = {
             let cold = RedbColdStorage::new(&cold_path, RedbConfig::new())
@@ -1446,10 +1477,16 @@ fn enable_crash_mid_wal_retire_resumes() {
             true,
             false,
             crate::encryption::factory::Algorithm::Auto,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         )
         .unwrap();
         // Roll the WAL to encrypted: seal the plaintext v13 segment, open v16.
-        let keyring = crate::db::rotation::build_enable_wal_keyring(&key, algorithm).unwrap();
+        let keyring = crate::db::rotation::build_enable_wal_keyring(
+            &key,
+            algorithm,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+        )
+        .unwrap();
         db.wal.install_wal_keyring(keyring).unwrap();
         crate::db::rotation::mark_wal_complete(&mgr).unwrap();
         assert!(
@@ -1461,8 +1498,13 @@ fn enable_crash_mid_wal_retire_resumes() {
         // safe plaintext write, consistent with index=Pending).
     }
     // Wrap the index to AEIX standalone (no live worker to race), mark it complete.
-    crate::db::rotation::wrap_enable_index_files(&manager_for(dir.path()), &key, algorithm)
-        .unwrap();
+    crate::db::rotation::wrap_enable_index_files(
+        &manager_for(dir.path()),
+        &key,
+        algorithm,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+    )
+    .unwrap();
     crate::db::rotation::mark_index_complete(&manager_for(dir.path())).unwrap();
     // CRASH POINT: sealed plaintext v13 on disk, AEIX snapshot, ledger
     // {wal=Complete, index=Complete, wal_retire=Pending}, NO authority.
@@ -1578,6 +1620,7 @@ fn enable_resume_under_concrete_algorithm_writes_and_reads_consistently() {
         true,
         false,
         Algorithm::ChaCha20Poly1305,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
     )
     .unwrap();
 
@@ -1643,6 +1686,7 @@ fn enable_cold_pending_reopened_without_cold_tier_fails_loudly() {
             true,
             true,
             crate::encryption::factory::Algorithm::Auto,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         )
         .unwrap();
         crate::db::rotation::mark_wal_complete(&mgr).unwrap();
@@ -1715,6 +1759,7 @@ fn enable_crash_all_layers_complete_cold_authority_off_resumes() {
             true,
             true,
             crate::encryption::factory::Algorithm::Auto,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         )
         .unwrap();
         crate::db::rotation::mark_wal_complete(&mgr).unwrap();
@@ -1778,14 +1823,26 @@ fn enable_resume_refused_on_algorithm_change() {
     std::fs::remove_file(encryption_state_path(&indexes)).unwrap();
     {
         let mgr = manager_for(dir.path());
-        write_enable_ledger(&mgr, &key, true, false, Algorithm::Aes256Gcm).unwrap();
+        write_enable_ledger(
+            &mgr,
+            &key,
+            true,
+            false,
+            Algorithm::Aes256Gcm,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+        )
+        .unwrap();
         crate::db::rotation::mark_wal_complete(&mgr).unwrap();
     }
     // Roll ONE AEIX file back to plaintext (AES cipher) to fake a partial pass.
     {
         use crate::storage::index_persistence::common::{decrypt_index_bytes, is_encrypted_index};
-        let cipher =
-            crate::db::rotation::build_enable_index_cipher(&key, Algorithm::Aes256Gcm).unwrap();
+        let cipher = crate::db::rotation::build_enable_index_cipher(
+            &key,
+            Algorithm::Aes256Gcm,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
+        )
+        .unwrap();
         fn first_file(dir: &Path, out: &mut Option<std::path::PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap() {
                 let p = e.unwrap().path();
@@ -1870,6 +1927,7 @@ fn enable_resume_wrong_key_refuses_before_wal_seal_no_stray_segment() {
         true,
         false,
         crate::encryption::factory::Algorithm::Auto,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
     )
     .unwrap();
     assert!(indexes.join("rotation.state").exists(), "ledger laid");
@@ -2007,6 +2065,7 @@ fn resume_after_index_wrap_before_install() {
             true,
             false,
             crate::encryption::factory::Algorithm::Auto,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         )
         .unwrap();
         crate::db::rotation::mark_wal_complete(&mgr).unwrap();
@@ -2072,6 +2131,7 @@ fn resume_after_cold_wrap_before_install() {
             true,
             true,
             crate::encryption::factory::Algorithm::Auto,
+            crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         )
         .unwrap();
         crate::db::rotation::mark_wal_complete(&mgr).unwrap();
@@ -2097,4 +2157,79 @@ fn resume_after_cold_wrap_before_install() {
         "authority flipped by cold resume"
     );
     assert!(!indexes.join("rotation.state").exists(), "ledger cleared");
+}
+
+/// ADR-0073 Phase 3: an enable under `cnsa2` records HKDF-SHA384 before its
+/// ledger, so a crash after the ledger resumes with the same keys.
+#[test]
+fn cnsa2_enable_resume_derives_with_the_recorded_kdf() {
+    use crate::crypto_profile::CryptoProfile;
+    use crate::db::key_derivation_state::{read_key_derivation, write_key_derivation};
+    use crate::encryption::KeyDerivationAlgorithm;
+    use crate::encryption::factory::Algorithm;
+
+    let dir = tempfile::tempdir().unwrap();
+    let key = key_source_at(dir.path());
+    let indexes = dir.path().join("indexes");
+    let config = || {
+        let mut config = plaintext_durable_config_with_algorithm(dir.path(), Algorithm::Aes256Gcm);
+        config.crypto_profile = CryptoProfile::Cnsa2;
+        config
+    };
+    {
+        let db = AletheiaDB::with_unified_config(config()).unwrap();
+        db.create_node("N", PropertyMapBuilder::new().build())
+            .unwrap();
+        db.persist_indexes().unwrap();
+    }
+    // The enable's first two durable steps, then a crash.
+    write_key_derivation(&indexes, KeyDerivationAlgorithm::HkdfSha384).unwrap();
+    write_enable_ledger(
+        &manager_for(dir.path()),
+        &key,
+        true,
+        false,
+        Algorithm::Aes256Gcm,
+        KeyDerivationAlgorithm::HkdfSha384,
+    )
+    .unwrap();
+
+    {
+        let db = AletheiaDB::with_unified_config(config()).unwrap();
+        assert_eq!(db.key_derivation, KeyDerivationAlgorithm::HkdfSha384);
+        assert!(db.wal.is_encrypted(), "resume rolled the WAL");
+        assert_eq!(db.node_count(), 1);
+    }
+    assert!(!indexes.join("rotation.state").exists(), "ledger cleared");
+    assert_eq!(
+        read_key_derivation(&indexes).unwrap(),
+        Some(KeyDerivationAlgorithm::HkdfSha384)
+    );
+    let db = AletheiaDB::with_unified_config(config()).unwrap();
+    assert!(db.wal.is_encrypted());
+    assert_eq!(db.node_count(), 1);
+}
+
+/// The default profile's enable records HKDF-SHA256, which also replaces a
+/// record an earlier cnsa2 enable left behind.
+#[test]
+fn default_enable_records_hkdf_sha256() {
+    use crate::db::key_derivation_state::{read_key_derivation, write_key_derivation};
+    use crate::encryption::KeyDerivationAlgorithm;
+
+    let dir = tempfile::tempdir().unwrap();
+    let key = key_source_at(dir.path());
+    let indexes = dir.path().join("indexes");
+    let mut db = AletheiaDB::with_unified_config(plaintext_durable_config(dir.path())).unwrap();
+    db.create_node("N", PropertyMapBuilder::new().build())
+        .unwrap();
+    write_key_derivation(&indexes, KeyDerivationAlgorithm::HkdfSha384).unwrap();
+    db.enable_encryption(key).unwrap();
+    assert_eq!(db.key_derivation, KeyDerivationAlgorithm::HkdfSha256);
+    drop(db);
+    assert_eq!(
+        read_key_derivation(&indexes).unwrap(),
+        Some(KeyDerivationAlgorithm::HkdfSha256)
+    );
+    assert_eq!(node_count_after_reopen(dir.path()), 1);
 }
