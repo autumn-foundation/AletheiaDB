@@ -43,12 +43,12 @@ the primary cache too, before the anchor cache.
 
 - **White (facts):** the default `anchor_interval` is 10. The write path puts
   each new version in the primary cache. Properties do not change for a
-  `VersionId`, and no code removes cache entries (only test helpers clear
-  them).
+  `VersionId`. No code invalidates cache entries. TinyLFU only evicts
+  them, and test helpers clear them.
 - **Red (feeling):** the anchor cache comment says anchors are "base points
   for delta reconstruction", but the walk never uses it. Fix that gap.
 - **Black (risks):** (a) a cold chain pays one more cache lookup (option 6).
-  (b) If an ancestor below the cached base is gone, the read now succeeds,
+  (b) If an ancestor older than the cached base is gone, the read now succeeds,
   where before it gave `MissingAnchor`. This is the same contract as a cached
   target, and the cached value is correct. (c) `CacheMetrics` gets a new
   public field, which breaks struct literals outside the crate.
@@ -86,6 +86,27 @@ states. Unit tests check S2 and S3.
 - Node and edge: the anchor cache replaces an anchor that is not in the hot
   tier. A hot anchor does not count as a partial hit.
 - Property test (S1, S4): random chains, random warm subsets.
+
+## Review changes
+
+Four agent reviews (correctness, performance, tests, docs) gave these
+changes:
+
+- The walk uses `peek`, not `get`. `get` marks an entry as hot, so a long
+  scan can push out the hot entries.
+- The walk does not look up a predecessor that is a hot anchor. The next
+  step reads its record at the same cost.
+- The cold read goes to the tiered layer. Before, it looked in the hot map
+  again.
+- The start value comes out of the loop. The walk keeps only deltas, so the
+  three "corrupted chain" branches that could not run are gone.
+- `cache_metrics()` clamps `partial_cache_hits` to `full_reconstructions`.
+  A concurrent miss can add to both counters between the two loads.
+- New tests: a hot anchor predecessor, a key removal after a cached base,
+  and the `MaxDepthExceeded` entity. The property test also removes hot
+  versions, turns off the primary cache, and checks the counters per read.
+- Not done: a benchmark for a cold-tier chain, and a test for a failing cold
+  read. Both need a tiered-storage fixture.
 
 ## Benchmark
 

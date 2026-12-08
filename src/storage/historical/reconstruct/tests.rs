@@ -86,7 +86,7 @@ fn edge_read_starts_from_cached_predecessor() {
 }
 
 /// A cached ancestor is a correct start value. The walk does not read the
-/// versions below it, so a missing anchor below it is not an error.
+/// versions older than it, so a missing anchor is not an error.
 #[test]
 fn node_cached_ancestor_serves_read_when_anchor_is_gone() {
     let mut storage = HistoricalStorage::new();
@@ -225,6 +225,20 @@ fn hot_ancestor_past_predecessor_is_not_looked_up() {
     assert_eq!(storage.cache_metrics().partial_cache_hits, 0);
 }
 
+/// A hot anchor predecessor is not looked up: the walk reads its record in
+/// the next step, at the same cost.
+#[test]
+fn hot_anchor_predecessor_is_not_looked_up() {
+    let mut storage = HistoricalStorage::new();
+    add_node_chain(&mut storage, 2);
+    storage.__test_clear_property_cache();
+    storage.reconstruct_node_properties(vid(1)).unwrap();
+
+    let v2 = storage.reconstruct_node_properties(vid(2)).unwrap();
+    assert_eq!(n_of(&v2), Some(2));
+    assert_eq!(storage.cache_metrics().partial_cache_hits, 0);
+}
+
 /// An ancestor that is not in the hot tier is looked up in the primary
 /// cache before a cold read, also past the predecessor.
 #[test]
@@ -240,20 +254,88 @@ fn ancestor_not_in_hot_tier_is_looked_up() {
     assert_eq!(storage.cache_metrics().partial_cache_hits, 1);
 }
 
+/// A cached base, then a delta that removes a key: the key is gone.
+#[test]
+fn delta_after_cached_base_removes_key() {
+    let mut storage = HistoricalStorage::new();
+    let node = NodeId::new(1).unwrap();
+    let label = GLOBAL_INTERNER.intern("Item").unwrap();
+    let maps = [
+        PropertyMapBuilder::new().insert("a", 1i64).build(),
+        PropertyMapBuilder::new()
+            .insert("a", 1i64)
+            .insert("b", 2i64)
+            .build(),
+        PropertyMapBuilder::new().insert("b", 3i64).build(),
+    ];
+    for (k, map) in maps.iter().enumerate() {
+        let t = Timestamp::from(1000 * (k as i64 + 1));
+        storage
+            .add_node_version(node, vid(k as u64 + 1), t, t, label, map.clone(), false)
+            .unwrap();
+    }
+    storage.__test_clear_property_cache();
+    storage.reconstruct_node_properties(vid(2)).unwrap();
+
+    let v3 = storage.reconstruct_node_properties(vid(3)).unwrap();
+    assert_eq!(v3, maps[2]);
+    assert!(v3.get("a").is_none());
+    assert_eq!(storage.cache_metrics().partial_cache_hits, 1);
+}
+
+/// `MaxDepthExceeded` names the entity of a hot target, and the version of
+/// a target that is not in the hot tier.
+#[test]
+fn max_depth_error_names_the_entity() {
+    let depth_entity = |err: crate::core::error::Error| match err {
+        crate::core::error::Error::Temporal(TemporalError::MaxDepthExceeded {
+            entity_id, ..
+        }) => entity_id,
+        other => panic!("expected MaxDepthExceeded, got {other:?}"),
+    };
+
+    let mut nodes = HistoricalStorage::new();
+    add_node_chain(&mut nodes, 3);
+    nodes.__test_clear_property_cache();
+    nodes.max_reconstruction_depth = 0;
+    let err = nodes.reconstruct_node_properties(vid(3)).unwrap_err();
+    assert_eq!(depth_entity(err), NodeId::new(1).unwrap().to_string());
+
+    nodes.__test_remove_node_version(vid(3));
+    let err = nodes.reconstruct_node_properties(vid(3)).unwrap_err();
+    assert_eq!(depth_entity(err), format!("version {}", vid(3)));
+
+    let mut edges = HistoricalStorage::new();
+    add_edge_chain(&mut edges, 3);
+    edges.__test_clear_edge_property_cache();
+    edges.max_reconstruction_depth = 0;
+    let err = edges.reconstruct_edge_properties(vid(3)).unwrap_err();
+    assert_eq!(depth_entity(err), EdgeId::new(1).unwrap().to_string());
+}
+
 proptest! {
-    /// S1 and S4: for random chains and random cache states, each read
-    /// gives the written properties, and partial hits never exceed full
-    /// reconstructions.
+    /// S1, S2 and S4 for random chains, cache sizes, cache states, and
+    /// versions removed from the hot tier. Each read gives the written map,
+    /// or `MissingAnchor` / `VersionNotFound` when a version is gone. Each
+    /// read adds at most one partial hit, and only on a miss.
     #[test]
     fn reads_match_writes_for_each_cache_state(
         anchor_interval in 1u32..8,
+        no_primary_cache in any::<bool>(),
         changes in prop::collection::vec((0usize..4, any::<i64>(), any::<bool>()), 1..30),
         warm in prop::collection::vec(any::<prop::sample::Index>(), 0..10),
+        removed in prop::collection::vec(any::<prop::sample::Index>(), 0..4),
         order in prop::collection::vec(any::<prop::sample::Index>(), 1..40),
     ) {
         let config = AnchorConfig { anchor_interval, max_delta_chain: 100 };
-        let mut node_storage = HistoricalStorage::with_config(config.clone());
-        let mut edge_storage = HistoricalStorage::with_config(config);
+        let cache_size = if no_primary_cache { 0 } else { 10_000 };
+        let new_storage = || HistoricalStorage::with_config_retention_and_cache_size(
+            config.clone(),
+            RetentionPolicy::default(),
+            cache_size,
+        );
+        let mut node_storage = new_storage();
+        let mut edge_storage = new_storage();
         let node = NodeId::new(1).unwrap();
         let edge = EdgeId::new(1).unwrap();
         let label = GLOBAL_INTERNER.intern("Item").unwrap();
@@ -284,17 +366,43 @@ proptest! {
 
         node_storage.__test_clear_property_cache();
         edge_storage.__test_clear_edge_property_cache();
-        for i in warm.iter().chain(order.iter()) {
+        for i in &warm {
             let k = i.index(written.len());
-            let node_props = node_storage.reconstruct_node_properties(vid(k as u64 + 1)).unwrap();
-            let edge_props = edge_storage.reconstruct_edge_properties(vid(k as u64 + 1)).unwrap();
-            prop_assert_eq!(&node_props, &written[k]);
-            prop_assert_eq!(&edge_props, &written[k]);
+            node_storage.reconstruct_node_properties(vid(k as u64 + 1)).unwrap();
+            edge_storage.reconstruct_edge_properties(vid(k as u64 + 1)).unwrap();
+        }
+        for i in &removed {
+            let id = vid(i.index(written.len()) as u64 + 1);
+            node_storage.__test_remove_node_version(id);
+            edge_storage.__test_remove_edge_version(id);
         }
 
-        for storage in [&node_storage, &edge_storage] {
-            let m = storage.cache_metrics();
-            prop_assert!(m.partial_cache_hits <= m.full_reconstructions);
+        for i in &order {
+            let k = i.index(written.len());
+            let id = vid(k as u64 + 1);
+            for is_node in [true, false] {
+                let storage = if is_node { &node_storage } else { &edge_storage };
+                let before = storage.cache_metrics();
+                let result = if is_node {
+                    storage.reconstruct_node_properties(id)
+                } else {
+                    storage.reconstruct_edge_properties(id)
+                };
+                let after = storage.cache_metrics();
+                let partial = after.partial_cache_hits - before.partial_cache_hits;
+                let full = after.full_reconstructions - before.full_reconstructions;
+                prop_assert!(partial <= full && full <= 1);
+                match result {
+                    Ok(map) => prop_assert_eq!(&map, &written[k]),
+                    Err(crate::core::error::Error::Temporal(
+                        TemporalError::MissingAnchor { .. },
+                    ))
+                    | Err(crate::core::error::Error::Storage(
+                        StorageError::VersionNotFound(_),
+                    )) => prop_assert!(!removed.is_empty()),
+                    Err(other) => prop_assert!(false, "unexpected error {other:?}"),
+                }
+            }
         }
     }
 }

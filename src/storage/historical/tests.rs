@@ -5336,7 +5336,7 @@ fn test_missing_anchor_detected_after_anchor_deletion() {
             entity_id,
         }) => {
             // entity_id must come from the version's node_id field (via
-            // get_node_version_any_tier), not the generic "version V" fallback.
+            // `ChainVersion::chain_entity`), not the generic "version V" fallback.
             // This assertion kills the mutation that removes the .and_then() lookup.
             assert!(
                 entity_id.starts_with("Node("),
@@ -5424,7 +5424,7 @@ fn test_edge_missing_anchor_detected_after_anchor_deletion() {
             entity_id,
         }) => {
             // entity_id must come from the version's edge_id field (via
-            // get_edge_version_any_tier), not the generic "version V" fallback.
+            // `ChainVersion::chain_entity`), not the generic "version V" fallback.
             assert!(
                 entity_id.starts_with("Edge("),
                 "MissingAnchor entity_id must identify the edge, got: {entity_id}"

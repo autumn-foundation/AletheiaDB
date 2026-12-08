@@ -7,7 +7,8 @@
 //! The anchor+delta strategy minimizes storage overhead:
 //! - Anchors are created every N versions (configurable)
 //! - Deltas store only changed properties
-//! - Reconstruction walks backward to nearest anchor and applies deltas forward
+//! - Reconstruction walks back to the nearest anchor or a cached ancestor, then
+//!   applies deltas forward (`historical/reconstruct.rs`)
 //! - TinyLFU cache reduces redundant delta chain traversals for concurrent reads
 
 use crate::core::changefeed::{
@@ -206,14 +207,16 @@ pub struct HistoricalStorage {
     /// Improvement #1: Dedicated cache for node anchor properties.
     ///
     /// This separate cache ensures anchors are never evicted by delta cache pressure,
-    /// providing guaranteed O(1) access to anchors even under heavy load. Anchors are
-    /// frequently reused as base points for delta reconstruction, so keeping them cached
-    /// reduces average reconstruction cost from O(N) to O(M) where M << N.
+    /// providing guaranteed O(1) access to anchors even under heavy load. A miss
+    /// uses a cached anchor as its start value when the anchor is not in the hot
+    /// tier (Issue #3960).
     node_anchor_cache: Arc<Cache<VersionId, Arc<PropertyMap>>>,
     /// Improvement #1: Dedicated cache for edge anchor properties.
     ///
     /// This separate cache ensures anchors are never evicted by delta cache pressure,
-    /// providing guaranteed O(1) access to anchors even under heavy load.
+    /// providing guaranteed O(1) access to anchors even under heavy load. A miss
+    /// uses a cached anchor as its start value when the anchor is not in the hot
+    /// tier (Issue #3960).
     edge_anchor_cache: Arc<Cache<VersionId, Arc<PropertyMap>>>,
     /// Improvement #3: Primary cache hit counter for adaptive sizing.
     ///
@@ -1460,8 +1463,8 @@ impl HistoricalStorage {
 
     /// Reconstruct the properties of a node version.
     ///
-    /// This walks backward to find the nearest anchor, then applies all deltas
-    /// forward to reconstruct the full property state.
+    /// On a cache miss, this walks back to the nearest anchor or a cached
+    /// ancestor. Then it applies the deltas forward.
     ///
     /// **Cache Behavior**: Properties are cached by VersionId. Since properties are
     /// immutable per version and temporal visibility is checked separately in
@@ -1477,8 +1480,7 @@ impl HistoricalStorage {
 
     /// Get a node version from hot or cold storage.
     ///
-    /// This is a helper for reconstruction that checks hot storage first (fast path),
-    /// then falls back to tiered storage for cold data access.
+    /// Reads a version from the hot tier, then from the tiered layer.
     ///
     /// Returns `Err(VersionNotFound)` if the version doesn't exist in any tier.
     ///
@@ -1501,8 +1503,7 @@ impl HistoricalStorage {
 
     /// Get an edge version from hot or cold storage.
     ///
-    /// This is a helper for reconstruction that checks hot storage first (fast path),
-    /// then falls back to tiered storage for cold data access.
+    /// Reads a version from the hot tier, then from the tiered layer.
     ///
     /// Returns `Err(VersionNotFound)` if the version doesn't exist in any tier.
     ///
@@ -1525,8 +1526,8 @@ impl HistoricalStorage {
 
     /// Internal node property reconstruction with dual-cache lookup.
     ///
-    /// Checks primary cache, then anchor cache fallback, then reconstructs
-    /// iteratively from the delta chain.
+    /// Checks the primary cache, then the anchor cache, then calls
+    /// `reconstruct_iterative`, which can start from a cached ancestor.
     fn reconstruct_node_properties_with_depth(&self, version_id: VersionId) -> Result<PropertyMap> {
         if let Some(cached) = self.node_property_cache.get(&version_id) {
             self.primary_cache_hits.fetch_add(1, Ordering::Relaxed);
@@ -1565,8 +1566,8 @@ impl HistoricalStorage {
 
     /// Internal edge property reconstruction with dual-cache lookup.
     ///
-    /// Checks primary cache, then anchor cache fallback, then reconstructs
-    /// iteratively from the delta chain.
+    /// Checks the primary cache, then the anchor cache, then calls
+    /// `reconstruct_iterative`, which can start from a cached ancestor.
     fn reconstruct_edge_properties_with_depth(&self, version_id: VersionId) -> Result<PropertyMap> {
         if let Some(cached) = self.edge_property_cache.get(&version_id) {
             self.primary_cache_hits.fetch_add(1, Ordering::Relaxed);
@@ -3500,6 +3501,7 @@ impl HistoricalStorage {
     ///
     /// Returns granular cache performance metrics that show:
     /// - Primary cache hits (fast path)
+    /// - Partial cache hits (misses that started from a cached ancestor)
     /// - Anchor cache hits (fallback path)
     /// - Full reconstructions (slow path)
     ///
@@ -3533,11 +3535,15 @@ impl HistoricalStorage {
     /// }
     /// ```
     pub fn cache_metrics(&self) -> CacheMetrics {
+        // A concurrent miss can add to both counters between the two loads.
+        // Clamp, so the snapshot keeps `partial <= full`.
+        let partial = self.partial_cache_hits.load(Ordering::Relaxed);
+        let full = self.full_reconstructions.load(Ordering::Relaxed);
         CacheMetrics {
             primary_cache_hits: self.primary_cache_hits.load(Ordering::Relaxed),
             anchor_cache_hits: self.anchor_cache_hits.load(Ordering::Relaxed),
-            full_reconstructions: self.full_reconstructions.load(Ordering::Relaxed),
-            partial_cache_hits: self.partial_cache_hits.load(Ordering::Relaxed),
+            full_reconstructions: full,
+            partial_cache_hits: partial.min(full),
         }
     }
 
@@ -4302,6 +4308,8 @@ impl<T> std::ops::Deref for VersionRef<'_, T> {
 /// - `primary_cache_hits`: Fast path hits (most common)
 /// - `anchor_cache_hits`: Fallback hits (indicates primary cache pressure)
 /// - `full_reconstructions`: Slow path (indicates insufficient cache capacity)
+/// - `partial_cache_hits`: misses that started from a cached ancestor (a
+///   subset of `full_reconstructions`)
 ///
 /// # Interpretation
 /// - High `anchor_cache_hits` + low `primary_cache_hits` → increase primary cache size
@@ -4312,7 +4320,8 @@ pub struct CacheMetrics {
     pub primary_cache_hits: u64,
     /// Number of successful lookups in anchor cache fallback
     pub anchor_cache_hits: u64,
-    /// Number of full property reconstructions from deltas
+    /// Number of cache misses that reconstructed properties from deltas
+    /// (includes `partial_cache_hits`)
     pub full_reconstructions: u64,
     /// Reconstructions that started from a cached ancestor, not the anchor
     /// record (Issue #3960). A subset of `full_reconstructions`.

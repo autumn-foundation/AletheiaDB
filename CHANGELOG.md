@@ -44,11 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Property reconstruction starts from a cached ancestor** (Issue #3960). On
-  a cache miss, the walk looks in the caches for the predecessor and for each
-  ancestor that is not in the hot tier, and stops at the first hit. A scan in
-  version order applies one delta per read, not up to `anchor_interval - 1`
-  (-9% in `reconstruction_scan`). If an ancestor below the cached one is
-  gone, the read now succeeds, where before it gave `MissingAnchor`.
+  a cache miss, the walk looks in the caches for the predecessor. It also
+  looks for each ancestor that is not in the hot tier. It stops at the first
+  hit. A scan in version order applies one delta per read, not up to
+  `anchor_interval - 1` (-9% in `reconstruction_scan`). If an ancestor older
+  than the cached one is gone, the read now succeeds, where before it gave `MissingAnchor`.
   `CacheMetrics` has a new public field, `partial_cache_hits` (a subset of
   `full_reconstructions`). Code that makes a `CacheMetrics` with a struct
   literal must set it.

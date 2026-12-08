@@ -49,6 +49,7 @@ pub(super) struct ChainStores<'a, V, F> {
 }
 
 impl HistoricalStorage {
+    /// The node stores that the walk reads.
     pub(super) fn node_chain_stores(
         &self,
     ) -> ChainStores<'_, NodeVersion, impl Fn(VersionId) -> Result<Option<Arc<NodeVersion>>> + '_>
@@ -57,10 +58,18 @@ impl HistoricalStorage {
             hot: &self.node_versions,
             primary: &self.node_property_cache,
             anchors: &self.node_anchor_cache,
-            cold: |id| self.get_node_version_tiered(id),
+            cold: |id| {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(tiered) = self.tiered_storage.as_ref() {
+                    return tiered.get_node_version_cold(id);
+                }
+                let _ = id;
+                Ok(None)
+            },
         }
     }
 
+    /// The edge stores that the walk reads.
     pub(super) fn edge_chain_stores(
         &self,
     ) -> ChainStores<'_, EdgeVersion, impl Fn(VersionId) -> Result<Option<Arc<EdgeVersion>>> + '_>
@@ -69,15 +78,23 @@ impl HistoricalStorage {
             hot: &self.edge_versions,
             primary: &self.edge_property_cache,
             anchors: &self.edge_anchor_cache,
-            cold: |id| self.get_edge_version_tiered(id),
+            cold: |id| {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(tiered) = self.tiered_storage.as_ref() {
+                    return tiered.get_edge_version_cold(id);
+                }
+                let _ = id;
+                Ok(None)
+            },
         }
     }
 
     /// Reconstructs the properties of `version_id` on a cache miss.
     ///
     /// The caller looked in the caches for the target. The walk looks in the
-    /// caches for the predecessor and for each ancestor that is not in the
-    /// hot tier: the primary cache, then (not hot only) the anchor cache. It
+    /// caches for a predecessor that is a delta, and for each ancestor that
+    /// is not in the hot tier. It looks in the primary cache first. For a
+    /// version not in the hot tier, it then looks in the anchor cache. It
     /// stops at the first hit (Issue #3960). The depth check comes before
     /// the lookup.
     ///
@@ -86,9 +103,9 @@ impl HistoricalStorage {
     /// * `TemporalError::MaxDepthExceeded` - the chain is deeper than
     ///   `max_reconstruction_depth`.
     /// * `StorageError::VersionNotFound` - the target does not exist.
-    /// * `TemporalError::MissingAnchor` - an ancestor is gone and no
-    ///   cached ancestor comes before it.
-    /// * `TemporalError::CorruptedVersionChain` - the chain is not valid.
+    /// * `TemporalError::MissingAnchor` - an ancestor is gone, and the walk
+    ///   finds no cached version before it gets to the gap.
+    /// * `TemporalError::CorruptedVersionChain` - a delta has no predecessor.
     pub(super) fn reconstruct_iterative<V, F>(
         &self,
         version_id: VersionId,
@@ -98,15 +115,15 @@ impl HistoricalStorage {
         V: ChainVersion,
         F: Fn(VersionId) -> Result<Option<Arc<V>>>,
     {
-        // Keep each version, so the forward pass does not read it again.
-        // Hot versions are borrowed, not cloned (Issue #3883).
-        let mut versions: Vec<VersionRef<'_, V>> =
+        // The deltas from the target back to the start value. The forward
+        // pass does not read them again. The walk borrows hot versions and
+        // does not clone them (Issue #3883).
+        let mut deltas: Vec<VersionRef<'_, V>> =
             Vec::with_capacity(self.config.anchor_interval as usize);
         let mut current_id = version_id;
         let mut chain_length = 0;
-        let mut cached_base: Option<Arc<PropertyMap>> = None;
 
-        loop {
+        let mut properties = loop {
             // DoS limit for long or cyclic chains.
             if chain_length >= self.max_reconstruction_depth {
                 let entity_id = stores.hot.get(&version_id).map_or_else(
@@ -121,20 +138,25 @@ impl HistoricalStorage {
             }
 
             // A lookup costs about as much as one hot step. Do it only where a
-            // hit is likely (the predecessor, after a scan read it) or where
-            // a step is costly (a cold read). The caller looked for the target.
+            // hit is likely (a delta predecessor, after a scan read it) or
+            // where a step is costly (a cold read). For a hot anchor, the next
+            // step reads its record at the same cost. `peek` does not mark the
+            // entry as hot, so a long scan does not push out hot entries.
             let hot = stores.hot.get(&current_id);
-            if chain_length == 1 || (chain_length > 1 && hot.is_none()) {
-                if let Some(base) = stores.primary.get(&current_id) {
-                    cached_base = Some(base);
-                    break;
-                }
-                // An anchor in the anchor cache needs no cold read.
-                if hot.is_none()
-                    && let Some(base) = stores.anchors.get(&current_id)
-                {
-                    cached_base = Some(base);
-                    break;
+            let look_up = match hot {
+                Some(v) => chain_length == 1 && !v.chain_data().is_anchor(),
+                None => chain_length > 0,
+            };
+            if look_up {
+                let cached = stores.primary.peek(&current_id).or_else(|| {
+                    // An anchor in the anchor cache needs no cold read.
+                    hot.is_none()
+                        .then(|| stores.anchors.peek(&current_id))
+                        .flatten()
+                });
+                if let Some(base) = cached {
+                    self.partial_cache_hits.fetch_add(1, Ordering::Relaxed);
+                    break base.as_ref().clone();
                 }
             }
 
@@ -142,75 +164,44 @@ impl HistoricalStorage {
                 Some(v) => Ok(Some(VersionRef::Hot(v))),
                 None => (stores.cold)(current_id).map(|v| v.map(VersionRef::Cold)),
             };
-            let version = match fetched {
-                Ok(Some(v)) => v,
+            let version = match (fetched, deltas.first()) {
+                (Ok(Some(v)), _) => v,
                 // The target is there, so a missing ancestor is a broken
                 // chain, not an unknown version.
-                Ok(None) | Err(Error::Storage(StorageError::VersionNotFound(_)))
-                    if !versions.is_empty() =>
-                {
-                    let entity_id = versions
-                        .first()
-                        .map_or_else(|| format!("version {version_id}"), |v| v.chain_entity());
-                    return Err(TemporalError::MissingAnchor { entity_id }.into());
-                }
-                Ok(None) => return Err(StorageError::VersionNotFound(current_id).into()),
-                Err(e) => return Err(e),
-            };
-
-            let is_anchor = version.chain_data().is_anchor();
-            let prev_id = version.chain_prev();
-            if is_anchor {
-                versions.push(version);
-                break;
-            }
-            current_id = prev_id.ok_or_else(|| TemporalError::CorruptedVersionChain {
-                entity_id: version.chain_entity(),
-                reason: "Delta version has no previous version".to_string(),
-            })?;
-            versions.push(version);
-            chain_length += 1;
-        }
-
-        // With a cached base, `versions` holds only deltas. Else its last
-        // element is the anchor.
-        let (mut properties, deltas) = if let Some(base) = cached_base {
-            self.partial_cache_hits.fetch_add(1, Ordering::Relaxed);
-            (base.as_ref().clone(), versions.as_slice())
-        } else {
-            match versions.split_last() {
-                Some((anchor, deltas)) => match anchor.chain_data() {
-                    VersionData::Anchor { properties, .. } => (properties.clone(), deltas),
-                    VersionData::Delta { .. } => {
-                        return Err(TemporalError::CorruptedVersionChain {
-                            entity_id: anchor.chain_entity(),
-                            reason: "Expected anchor at base of version chain".to_string(),
-                        }
-                        .into());
-                    }
-                },
-                None => {
-                    return Err(TemporalError::CorruptedVersionChain {
-                        entity_id: format!("version {version_id}"),
-                        reason: "Empty version chain during reconstruction".to_string(),
+                (
+                    Ok(None) | Err(Error::Storage(StorageError::VersionNotFound(_))),
+                    Some(target),
+                ) => {
+                    return Err(TemporalError::MissingAnchor {
+                        entity_id: target.chain_entity(),
                     }
                     .into());
                 }
+                (Ok(None), None) => {
+                    return Err(StorageError::VersionNotFound(current_id).into());
+                }
+                (Err(e), _) => return Err(e),
+            };
+
+            if let VersionData::Anchor { properties, .. } = version.chain_data() {
+                break properties.clone();
             }
+            current_id =
+                version
+                    .chain_prev()
+                    .ok_or_else(|| TemporalError::CorruptedVersionChain {
+                        entity_id: version.chain_entity(),
+                        reason: "Delta version has no previous version".to_string(),
+                    })?;
+            deltas.push(version);
+            chain_length += 1;
         };
 
         // Apply the deltas oldest first. Edit one map in place. Only the
         // first edit copies the start map.
         for version in deltas.iter().rev() {
-            match version.chain_data() {
-                VersionData::Delta { delta } => delta.apply_in_place(&mut properties),
-                VersionData::Anchor { .. } => {
-                    return Err(TemporalError::CorruptedVersionChain {
-                        entity_id: version.chain_entity(),
-                        reason: "Found anchor in middle of delta chain".to_string(),
-                    }
-                    .into());
-                }
+            if let VersionData::Delta { delta } = version.chain_data() {
+                delta.apply_in_place(&mut properties);
             }
         }
 
