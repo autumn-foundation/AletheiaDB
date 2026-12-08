@@ -2895,6 +2895,20 @@ impl RedbColdStorage {
         Some(guard.value().to_vec())
     }
 
+    /// Test-only: write RAW bytes as the stored value of a node version, so a
+    /// test can make a cold read fail.
+    #[cfg(test)]
+    pub(crate) fn put_raw_node_value_for_test(&self, version_id: u64, bytes: &[u8]) {
+        let write_txn = self.db.begin_write().expect("begin write");
+        {
+            let mut table = write_txn
+                .open_table(NODE_VERSIONS_TABLE)
+                .expect("open table");
+            table.insert(version_id, bytes).expect("insert");
+        }
+        write_txn.commit().expect("commit");
+    }
+
     /// Test-only: is the raw stored value for `version_id` an `ACV1`-wrapped value?
     #[cfg(test)]
     pub(crate) fn raw_node_value_is_acv1_for_test(&self, version_id: u64) -> bool {

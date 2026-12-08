@@ -59,6 +59,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Property reconstruction starts from a cached ancestor** (Issue #3960). On
+  a cache miss, the walk looks in the caches for a predecessor that is a
+  delta. It also looks for each ancestor that is not in the hot tier. It
+  stops at the first hit. A scan in version order applies one delta per read,
+  not up to `anchor_interval - 1` (-13% in `reconstruction_scan/sequential`).
+  If an ancestor older than the cached one is gone, the read now succeeds,
+  where before it gave `MissingAnchor`. `CacheMetrics` has a new public field,
+  `partial_cache_hits` (a subset of `full_reconstructions`). Code that makes a
+  `CacheMetrics` with a struct literal must set it.
 - AQL `WHERE` filters are faster. A filter now looks up each property key in
   the global string interner once per query, not once per row. Results do not
   change. On the `bolt_aql_workload` example, instructions decrease by 13%.

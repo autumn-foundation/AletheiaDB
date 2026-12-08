@@ -5198,7 +5198,7 @@ fn test_corrupted_version_chain_delta_no_prev_version() {
     // Verifies that a delta version with a None prev_version link is detected
     // as a corrupted chain during property reconstruction.
     //
-    // This exercises the error path in reconstruct_node_properties_iterative
+    // This exercises the error path in reconstruct_iterative
     // at the "Delta version has no previous version" check.
     use crate::core::version::NodeVersion;
 
@@ -5336,7 +5336,7 @@ fn test_missing_anchor_detected_after_anchor_deletion() {
             entity_id,
         }) => {
             // entity_id must come from the version's node_id field (via
-            // get_node_version_any_tier), not the generic "version V" fallback.
+            // `ChainVersion::chain_entity`), not the generic "version V" fallback.
             // This assertion kills the mutation that removes the .and_then() lookup.
             assert!(
                 entity_id.starts_with("Node("),
@@ -5424,7 +5424,7 @@ fn test_edge_missing_anchor_detected_after_anchor_deletion() {
             entity_id,
         }) => {
             // entity_id must come from the version's edge_id field (via
-            // get_edge_version_any_tier), not the generic "version V" fallback.
+            // `ChainVersion::chain_entity`), not the generic "version V" fallback.
             assert!(
                 entity_id.starts_with("Edge("),
                 "MissingAnchor entity_id must identify the edge, got: {entity_id}"
@@ -5584,7 +5584,7 @@ fn test_reconstruct_nonexistent_edge_version_returns_version_not_found() {
     // for the edge reconstruction path.
     //
     // Kills the `!version_ids.is_empty()` guard mutation in
-    // reconstruct_edge_properties_iterative.
+    // reconstruct_iterative.
     let storage = HistoricalStorage::new();
     let nonexistent = VersionId::new(9998).unwrap();
     let result = storage.reconstruct_edge_properties(nonexistent);
