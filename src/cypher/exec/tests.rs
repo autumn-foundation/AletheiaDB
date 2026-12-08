@@ -943,3 +943,30 @@ fn needs_multi_binding_inline_relationship_properties_is_true() {
         "MATCH (a)-[:R]->(b {w: 1}) RETURN b"
     )));
 }
+
+/// Warden: `write_clause` is the parse-based read-only check the `query` tool
+/// applies after the text guard. It must name every write statement, including
+/// the shape the text guard used to miss, and stay `None` for reads.
+#[test]
+fn write_clause_names_every_mutation_and_no_read() {
+    let writes = [
+        ("CREATE (n:Pwned {x: 1})", "CREATE"),
+        ("MATCH (n:Secret) WHERE n.flag SET n.pwned = 1", "SET"),
+        ("MATCH (n:Secret) WHERE n.flag DELETE n", "DELETE"),
+        ("MATCH (n:Secret) WHERE n.flag DETACH DELETE n", "DETACH"),
+        ("MERGE (n:Pwned {x: 1})", "MERGE"),
+    ];
+    for (query, expected) in writes {
+        let plan = plan_cypher(query).unwrap_or_else(|e| panic!("`{query}` plans: {e}"));
+        assert_eq!(plan.write_clause(), Some(expected), "`{query}`");
+    }
+    for read in [
+        "MATCH (n:Secret) RETURN n",
+        "MATCH (n:Secret) WHERE n.flag = true RETURN n.name",
+        "UNWIND [1, 2] AS x RETURN x",
+        "EXPLAIN MATCH (n) RETURN n",
+    ] {
+        let plan = plan_cypher(read).unwrap_or_else(|e| panic!("`{read}` plans: {e}"));
+        assert_eq!(plan.write_clause(), None, "`{read}` is a read");
+    }
+}

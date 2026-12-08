@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The read-only `query` tool (MCP `query`, `POST /query` on `aletheia-server`
+  and the daemon) no longer runs a Cypher write for a `reader` key. A write
+  clause placed right after a property or label token, as in
+  `MATCH (n) WHERE n.flag DELETE n`, passed the text guard and ran as a
+  mutation. The tool now also checks the parsed plan and refuses any write
+  plan with `read_only_violation`.
+
 ### Added
 
 - Confidence tripwire (experimental, `semantic-reasoning`):

@@ -618,8 +618,8 @@ impl AletheiaDB {
     /// Historically the MCP / HTTP `query` tool's entry point (`Some(scope)`
     /// when the `namespace` request parameter is present, `None` when
     /// omitted); the MCP `query` tool now calls
-    /// [`execute_cypher_reconciled_limited`](Self::execute_cypher_reconciled_limited)
-    /// instead (Issue #3368), so this DB-config-resolved-limits sibling is
+    /// [`execute_cypher_execution_reconciled_limited`](Self::execute_cypher_execution_reconciled_limited)
+    /// on a plan it has checked for writes (Issue #3368), so this DB-config-resolved-limits sibling is
     /// kept `#[allow(dead_code)]` for API parity with
     /// [`execute_aql_reconciled`](Self::execute_aql_reconciled) (still reached
     /// via [`execute_aql_scoped`](Self::execute_aql_scoped) — Cypher's
@@ -667,59 +667,6 @@ impl AletheiaDB {
         self.execute_cypher_execution_reconciled(
             crate::cypher::plan_cypher_with_params(query_string, params)?,
             programmatic,
-        )
-    }
-
-    /// [`execute_cypher_reconciled`](Self::execute_cypher_reconciled), but
-    /// executed under already-resolved engine-lane resource `limits` (Issue
-    /// #3368). See
-    /// [`execute_aql_reconciled_limited`](Self::execute_aql_reconciled_limited)
-    /// for the rationale; this is its Cypher counterpart.
-    ///
-    /// `limits` is applied to the single-`Query` execution shape only (the
-    /// `EXPLAIN`/`PROFILE`/multi-variable/mutation shapes do not run through
-    /// [`execute_query`](Self::execute_query) at all, so there is nothing to
-    /// thread limits into for those — unchanged from
-    /// [`execute_cypher_reconciled`](Self::execute_cypher_reconciled)).
-    ///
-    /// # Errors
-    ///
-    /// As [`execute_cypher_scoped`](Self::execute_cypher_scoped).
-    #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
-    #[allow(dead_code)] // consumed by the MCP query tool (mcp-server) + tests
-    pub(crate) fn execute_cypher_reconciled_limited(
-        &self,
-        query_string: &str,
-        programmatic: Option<crate::core::namespace::NamespaceScope>,
-        limits: QueryResourceLimits,
-    ) -> Result<QueryResults> {
-        self.execute_cypher_execution_reconciled_limited(
-            crate::cypher::plan_cypher(query_string)?,
-            programmatic,
-            limits,
-        )
-    }
-
-    /// Parameterized counterpart to
-    /// [`execute_cypher_reconciled_limited`](Self::execute_cypher_reconciled_limited)
-    /// (Issue #3368 / #3349).
-    ///
-    /// # Errors
-    ///
-    /// As [`execute_cypher_scoped`](Self::execute_cypher_scoped).
-    #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
-    #[allow(dead_code)] // consumed by the MCP query tool (mcp-server) + tests
-    pub(crate) fn execute_cypher_with_params_reconciled_limited(
-        &self,
-        query_string: &str,
-        params: std::collections::HashMap<String, crate::cypher::CypherParameterValue>,
-        programmatic: Option<crate::core::namespace::NamespaceScope>,
-        limits: QueryResourceLimits,
-    ) -> Result<QueryResults> {
-        self.execute_cypher_execution_reconciled_limited(
-            crate::cypher::plan_cypher_with_params(query_string, params)?,
-            programmatic,
-            limits,
         )
     }
 
@@ -789,7 +736,12 @@ impl AletheiaDB {
     /// instead of `execute_query`. The other arms (`EXPLAIN`/`PROFILE`/
     /// multi-variable/mutation) never went through `execute_query`, so they
     /// are unaffected — unchanged from the non-limited sibling.
-    fn execute_cypher_execution_reconciled_limited(
+    ///
+    /// The MCP `query` tool plans the statement itself, refuses a write plan
+    /// ([`crate::cypher::CypherExecution::write_clause`]), and then runs the
+    /// plan through here (Issue #3368).
+    #[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
+    pub(crate) fn execute_cypher_execution_reconciled_limited(
         &self,
         execution: crate::cypher::CypherExecution,
         programmatic: Option<crate::core::namespace::NamespaceScope>,
