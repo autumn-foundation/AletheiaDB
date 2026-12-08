@@ -1708,12 +1708,16 @@ fn pipe_op_surfaces_its_input_build_error() {
 }
 
 #[test]
-fn every_pipe_op_over_empty_input_yields_no_rows() {
+fn pipe_ops_build_over_empty_input() {
+    use crate::query::ir::{Direction, Predicate, PredicateValue};
+    // The `build_op` input list and the `build_pipe` arms must match. A
+    // mismatch shows only at run time, as "Unsupported physical operator".
     let (current, historical) = create_test_storage();
     let executor = QueryExecutor::new(current, historical);
     let empty = || Box::new(PhysicalOp::Empty);
     let ops = vec![
         PhysicalOp::Distinct { input: empty() },
+        PhysicalOp::Count { input: empty() },
         PhysicalOp::Limit {
             input: empty(),
             count: 5,
@@ -1727,10 +1731,38 @@ fn every_pipe_op_over_empty_input_yields_no_rows() {
             input: empty(),
             keys: Vec::new(),
         },
+        PhysicalOp::Filter {
+            input: empty(),
+            predicate: Predicate::Eq {
+                key: "name".to_string(),
+                value: PredicateValue::Int(1),
+            },
+        },
+        PhysicalOp::Aggregate {
+            input: empty(),
+            group_keys: Vec::new(),
+            aggregates: Vec::new(),
+        },
+        PhysicalOp::OptionalApply {
+            input: empty(),
+            steps: Vec::new(),
+        },
+        PhysicalOp::IndexedTraversal {
+            input: empty(),
+            direction: Direction::Outgoing,
+            label: None,
+            min_depth: 1,
+            depth: 1,
+            temporal_context: None,
+        },
     ];
     for op in ops {
         let name = op.name();
-        let rows = executor.execute(plan_of(op)).unwrap().count_all().unwrap();
-        assert_eq!(rows, 0, "{name}");
+        let rows = executor
+            .execute(plan_of(op))
+            .unwrap()
+            .collect_all()
+            .unwrap();
+        assert!(rows.len() <= 1, "{name}");
     }
 }

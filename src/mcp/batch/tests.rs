@@ -85,3 +85,63 @@ fn earliest_updated_edge_skips_deleted_edges() {
     );
     assert_eq!(earliest_updated_edge(node(9), &updated, &deleted), None);
 }
+
+#[test]
+fn batch_edge_is_alive_at_its_own_delete_op() {
+    let edge = BatchEdge {
+        source: node(1),
+        target: node(2),
+        annihilated_by: Some(4),
+    };
+    assert!(edge.alive_at(3));
+    assert!(edge.alive_at(4));
+    assert!(!edge.alive_at(5));
+    assert!(edge.touches(node(2)));
+    assert!(!edge.touches(node(3)));
+}
+
+#[test]
+fn resolve_local_maps_committed_and_created_nodes() {
+    let created = vec![Some(node(7)), None];
+    assert_eq!(
+        resolve_local(2, ResolvedNode::Committed(node(9)), &created).ok(),
+        Some(node(9))
+    );
+    assert_eq!(
+        resolve_local(2, ResolvedNode::Local(0), &created).ok(),
+        Some(node(7))
+    );
+}
+
+#[test]
+fn resolve_local_missing_local_is_internal_error() {
+    let created = vec![None];
+    for local in [0, 5] {
+        match resolve_local(2, ResolvedNode::Local(local), &created) {
+            Err(BatchAbort::Internal { index, .. }) => assert_eq!(index, 2),
+            _ => panic!("expected BatchAbort::Internal"),
+        }
+    }
+}
+
+#[test]
+fn reject_batch_created_names_the_creating_op() {
+    let mut created = HashMap::new();
+    created.insert(42, 1);
+    assert!(reject_batch_created(3, &created, "node", 7, "update").is_ok());
+    match reject_batch_created(3, &created, "node", 42, "delete") {
+        Err(BatchAbort::BatchCreatedRefWrite {
+            index,
+            entity,
+            id,
+            created_at_index,
+            verb,
+        }) => {
+            assert_eq!(
+                (index, entity, id, created_at_index, verb),
+                (3, "node", 42, 1, "delete")
+            );
+        }
+        _ => panic!("expected BatchCreatedRefWrite"),
+    }
+}

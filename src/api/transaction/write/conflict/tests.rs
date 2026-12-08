@@ -203,3 +203,83 @@ fn detect_conflicts_runs_cas_check_first() {
         Err(Error::Transaction(TransactionError::CasMismatch { .. }))
     ));
 }
+
+/// A database with one committed node that has no edges.
+fn lone_node() -> (AletheiaDB, NodeId) {
+    let db = AletheiaDB::new().unwrap();
+    let n = db.create_node("T", props(0)).unwrap();
+    (db, n)
+}
+
+#[test]
+fn snapshot_check_rejects_retract_of_node_deleted_after_snapshot() {
+    let (db, n) = lone_node();
+    let mut tx = db.write_transaction().unwrap();
+    tx.retract_node(n, crate::core::temporal::time::now())
+        .unwrap();
+    db.write(|other| other.delete_node(n)).unwrap();
+    let reason = serialization_reason(check_snapshot_isolation(&tx).unwrap_err());
+    assert_eq!(reason, "Node was deleted by another transaction");
+}
+
+#[test]
+fn snapshot_check_rejects_retract_of_edge_updated_after_snapshot() {
+    let (db, _, _, e) = seeded();
+    let mut tx = db.write_transaction().unwrap();
+    tx.retract_edge(e, crate::core::temporal::time::now())
+        .unwrap();
+    db.write(|other| other.update_edge(e, props(2))).unwrap();
+    let reason = serialization_reason(check_snapshot_isolation(&tx).unwrap_err());
+    assert!(reason.contains("after snapshot"), "{reason}");
+}
+
+#[test]
+fn snapshot_check_does_not_skip_retract_of_cas_target() {
+    // The CAS skip covers updates only.
+    let (db, n) = lone_node();
+    let head = db.get_node(n).unwrap().current_version;
+    let mut tx = db.write_transaction().unwrap();
+    tx.retract_node(n, crate::core::temporal::time::now())
+        .unwrap();
+    tx.cas_preconditions
+        .push(pure_cas(CasTarget::Node(n), head));
+    db.write(|other| other.update_node(n, props(2))).unwrap();
+    let reason = serialization_reason(check_snapshot_isolation(&tx).unwrap_err());
+    assert!(reason.contains("after snapshot"), "{reason}");
+}
+
+#[test]
+fn snapshot_check_does_not_skip_delete_of_cas_target() {
+    let (db, n) = lone_node();
+    let head = db.get_node(n).unwrap().current_version;
+    let mut tx = db.write_transaction().unwrap();
+    tx.delete_node(n).unwrap();
+    tx.cas_preconditions
+        .push(pure_cas(CasTarget::Node(n), head));
+    db.write(|other| other.update_node(n, props(2))).unwrap();
+    let reason = serialization_reason(check_snapshot_isolation(&tx).unwrap_err());
+    assert!(reason.contains("after snapshot"), "{reason}");
+}
+
+#[test]
+fn snapshot_check_accepts_create_then_delete_in_one_tx() {
+    let (db, _) = lone_node();
+    let mut tx = db.write_transaction().unwrap();
+    let n = tx.create_node("T", props(1)).unwrap();
+    tx.delete_node(n).unwrap();
+    assert!(check_snapshot_isolation(&tx).is_ok());
+}
+
+#[test]
+fn snapshot_check_names_the_entity_in_the_error() {
+    let (db, _, _, e) = seeded();
+    let mut tx = db.write_transaction().unwrap();
+    tx.update_edge(e, props(1)).unwrap();
+    db.write(|other| other.update_edge(e, props(2))).unwrap();
+    match check_snapshot_isolation(&tx).unwrap_err() {
+        Error::Transaction(TransactionError::SerializationFailure { entity, .. }) => {
+            assert_eq!(entity, format!("{e:?}"));
+        }
+        other => panic!("expected SerializationFailure, got {other:?}"),
+    }
+}

@@ -23,18 +23,28 @@ the same file, so we split it with the same generic helper.
 
 ## Brainstorm
 
-- One helper for each concern in `detect_conflicts`: CAS fast path,
-  same-transaction creates, snapshot isolation.
-- One `plan_*` validator and one `exec_*` executor for each batch op kind.
-  A short `match` calls them.
-- Collect the batch state in two structs: `PlanState` and `BatchLedger`.
-- `build_op`: build the child first, then call `build_source` or
-  `build_pipe`. Some operators get their own `build_*` method.
-- `historical`: a pure `ChainSlot::pick` decides anchor or delta.
-  `ChainTables` stores a version for a node or an edge.
-  `rebuild_chain` rebuilds one chain for a node or an edge.
-- Add `#![warn(clippy::too_many_lines)]` to each file. CI runs clippy with
-  `-D warnings`, so a function that grows past 100 lines fails CI.
+- `detect_conflicts`: one helper for each concern.
+  `check_cas_preconditions` is the CAS fast path. `SameTxCreates` lists the
+  same-transaction creates. `check_snapshot_isolation` and `check_entity`
+  apply First-Committer-Wins. The issue also names `check_orphan_edges`.
+  The orphan-edge check is not in `detect_conflicts` on trunk, so there is
+  nothing to extract.
+- `batch.rs`: `BatchPlanner` holds the phase-1 state. Its `plan` method is a
+  short `match` over the op kinds. `BatchRun` holds the transaction and the
+  batch ledger. Its `apply` method calls one method for each op kind.
+  `WriteFields` holds the parsed properties, valid time, and provenance.
+- `build_op`: build the input first, then call `build_pipe`. Call
+  `build_source` for an operator with no input. Some operators get their own
+  `build_*` method.
+- `historical`: `chain.rs` holds the generic helpers. `ChainSlot::pick` and
+  `pick_slot` decide anchor or delta. `supersede` closes the old head.
+  `ChainTables::store` stores a version. `rebuild_chain` rebuilds one chain
+  after a restore.
+- Add a `clippy::too_many_lines` guard. CI runs clippy with `-D warnings`,
+  so a guarded function that grows past 100 lines fails CI.
+  `conflict.rs` and `batch.rs` get `#![warn]` on the module.
+  `executor.rs` and `historical.rs` get `#[warn]` on the `impl` block,
+  because their child modules have long functions that are out of scope.
 
 ## Reverse brainstorm: how can this refactor break things?
 

@@ -9,10 +9,10 @@ use std::sync::Arc;
 
 use quick_cache::sync::Cache;
 
-use crate::core::error::Result;
+use crate::core::error::{Result, StorageError};
 use crate::core::id::VersionId;
 use crate::core::property::PropertyMap;
-use crate::core::temporal::{BiTemporalInterval, TIMESTAMP_MAX};
+use crate::core::temporal::{BiTemporalInterval, TIMESTAMP_MAX, Timestamp};
 use crate::core::version::{EntityVersion, FastHashMap};
 
 /// The position of a new version in its entity's chain.
@@ -56,6 +56,31 @@ impl ChainSlot {
             Self::Anchor(prev) | Self::Delta(prev) => Some(prev),
         }
     }
+}
+
+/// Pick the chain slot for a new version of entity `id`.
+///
+/// Returns the slot and the new since-anchor count. The caller writes the
+/// count after it builds the version.
+///
+/// # Errors
+///
+/// Returns `VersionNotFound` if `prev` is set but not in `versions`.
+pub(super) fn pick_slot<K: Copy + Eq + Hash, V>(
+    versions: &FastHashMap<VersionId, V>,
+    since_anchor: &FastHashMap<K, usize>,
+    id: K,
+    prev: Option<VersionId>,
+    anchor_interval: usize,
+) -> Result<(ChainSlot, usize)> {
+    let since = since_anchor.get(&id).copied().unwrap_or(0);
+    let (slot, count) = ChainSlot::pick(prev, since, anchor_interval);
+    if let Some(prev_id) = slot.prev()
+        && !versions.contains_key(&prev_id)
+    {
+        return Err(StorageError::VersionNotFound(prev_id).into());
+    }
+    Ok((slot, count))
 }
 
 /// Mutable views of one entity kind's version tables.
@@ -107,6 +132,9 @@ impl<K: Copy + Eq + Hash, V: EntityVersion> ChainTables<'_, K, V> {
 /// Returns the previous head's interval before and after the change, or
 /// `None` if `prev_id` is not in `versions`.
 ///
+/// The transaction time stays open if the previous head is not currently
+/// recorded, or if the new start is not strictly later than its start.
+///
 /// The valid-time interval of the previous head stays open (#3504). The
 /// version chain partitions transaction time: each write closes the prior
 /// head's transaction time, so at most one version is visible at a
@@ -154,12 +182,12 @@ pub(super) fn group_by_entity<K: Copy + Eq + Hash, V>(
 /// tie-break makes the order deterministic (AC6 for counterfactual replay).
 ///
 /// A current-format file (Issue #3387) persists exact links and
-/// transaction-time closures. Then this only finds the head: it follows
-/// `next_version` from the last sorted version, because a structural version
-/// can sort after its same-transaction successor. A legacy file has no
-/// links and open transaction times. Then this fills the missing links,
-/// closes each transaction time at the next version's start, and makes the
-/// last sorted version the head.
+/// transaction-time closures. For such a file, this function only finds the
+/// head: it follows `next_version` from the last sorted version, because a
+/// structural version can sort after its same-transaction successor. A
+/// legacy file has no links and open transaction times. For such a file,
+/// this function sets the links, closes each transaction time at the next
+/// version's start, and makes the last sorted version the head.
 ///
 /// Also resets the since-anchor count of the entity (Issue #208).
 pub(super) fn rebuild_chain<K: Copy + Eq + Hash, V: EntityVersion>(
@@ -192,16 +220,16 @@ pub(super) fn rebuild_chain<K: Copy + Eq + Hash, V: EntityVersion>(
 }
 
 /// The transaction-time start of a version, or `TIMESTAMP_MAX` if missing.
-fn tx_start<V: EntityVersion>(
-    versions: &FastHashMap<VersionId, V>,
-    vid: VersionId,
-) -> crate::core::temporal::Timestamp {
+fn tx_start<V: EntityVersion>(versions: &FastHashMap<VersionId, V>, vid: VersionId) -> Timestamp {
     versions
         .get(&vid)
         .map_or(TIMESTAMP_MAX, |v| v.temporal().transaction_time().start())
 }
 
-/// Fill the missing prev/next links of a sorted legacy chain.
+/// Set the prev/next links of a sorted legacy chain.
+///
+/// The caller calls this only when no version has a link. The `is_none`
+/// checks are defensive: they never overwrite a restored link.
 fn link_legacy<V: EntityVersion>(versions: &mut FastHashMap<VersionId, V>, sorted: &[VersionId]) {
     for (i, vid) in sorted.iter().enumerate() {
         let prev = i.checked_sub(1).map(|p| sorted[p]);
@@ -257,7 +285,7 @@ fn follow_next<V: EntityVersion>(
 }
 
 /// Count the versions from `head` back to the nearest anchor.
-fn count_since_anchor<V: EntityVersion>(
+pub(super) fn count_since_anchor<V: EntityVersion>(
     versions: &FastHashMap<VersionId, V>,
     head: VersionId,
 ) -> usize {

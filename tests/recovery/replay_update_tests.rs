@@ -719,7 +719,7 @@ fn test_replay_mixed_creates_and_updates() -> Result<()> {
 /// `commit_timestamp` T (the CommitTx marker's authoritative time). The live
 /// write path closes the intermediate version's tx-time UNCONDITIONALLY,
 /// yielding the empty interval `[T, T)`. Replay's `add_node_version` path also
-/// closes the prior head, but via `close_previous_version_intervals`, whose
+/// closes the prior head, but via `chain::supersede`, whose
 /// tx-time close is guarded by a STRICT `new_tx_start > prev_tx_start` — and
 /// `T > T` is false, so that guard alone would SKIP the close and leave the
 /// intermediate version OPEN `[T, MAX)`. Two versions with overlapping open

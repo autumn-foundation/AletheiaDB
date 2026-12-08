@@ -366,6 +366,10 @@ enum PlannedOp {
     },
 }
 
+/// A phase-1 result. The error is boxed to keep the happy path small
+/// (clippy `result_large_err`).
+type PlanResult<T> = Result<T, Box<CallToolResult>>;
+
 /// The per-op results (input order) and the alias -> real-id map.
 type BatchOutput = (
     Vec<serde_json::Value>,
@@ -1332,10 +1336,6 @@ impl<'a> BatchPlanner<'a> {
     }
 }
 
-/// A phase-1 result. The error is boxed to keep the happy path small
-/// (clippy `result_large_err`).
-type PlanResult<T> = Result<T, Box<CallToolResult>>;
-
 // ============================================================================
 // Phase 2 — execution inside one write transaction
 // ============================================================================
@@ -1632,8 +1632,8 @@ impl<'t> BatchRun<'t> {
         node_id: NodeId,
         live_committed: &[EdgeId],
     ) -> Result<usize, BatchAbort> {
-        // The cascade would discard an edge update made earlier in this
-        // batch. Refuse, and name the earliest update.
+        // If the cascade would discard an edge update made earlier in this
+        // batch, refuse and name the earliest update.
         if let Some((edge_id, updated_at_index)) = earliest_updated_edge(
             node_id,
             &self.updated_committed_edges,
@@ -1646,8 +1646,8 @@ impl<'t> BatchRun<'t> {
                 updated_at_index,
             });
         }
-        // Manual cascade: `delete_node_cascade` reads committed adjacency
-        // again and deletes edges that this batch already removed.
+        // Do not use `delete_node_cascade`: it reads committed adjacency
+        // again and would delete edges that this batch already removed.
         for edge_id in live_committed {
             self.tx.delete_edge(*edge_id).map_err(op_err(index))?;
             self.deleted_committed_edges.insert(edge_id.as_u64(), index);

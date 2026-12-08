@@ -107,8 +107,9 @@ fn rebuild_legacy_chain_links_closes_and_heads() {
 
 #[test]
 fn rebuild_persisted_chain_keeps_links_and_follows_next() {
-    // Persisted links: 20 is a structural slice that sorts after its
-    // successor 15 by tx time tie, so the head is found by `next`.
+    // Persisted links. Version 20 stands in for a structural slice: with
+    // equal tx starts, the version-id tie-break sorts it after its successor
+    // 15, so the head is found by `next`.
     let mut a = node(10, 100, true);
     let mut b = node(20, 200, false);
     let mut c = node(15, 200, false);
@@ -172,4 +173,161 @@ fn group_by_entity_groups_version_ids() {
     first.sort_unstable();
     assert_eq!(first, vec![vid(10), vid(20)]);
     assert_eq!(groups[&NodeId::new(2).unwrap()], vec![vid(40)]);
+}
+
+#[test]
+fn pick_slot_rejects_missing_prev() {
+    let map = versions(vec![node(10, 100, true)]);
+    let since: FastHashMap<NodeId, usize> = FastHashMap::default();
+    let id = NodeId::new(1).unwrap();
+    assert!(pick_slot(&map, &since, id, Some(vid(99)), 10).is_err());
+    assert_eq!(
+        pick_slot(&map, &since, id, Some(vid(10)), 10).unwrap(),
+        (ChainSlot::Delta(vid(10)), 1)
+    );
+    assert_eq!(
+        pick_slot(&map, &since, id, None, 10).unwrap(),
+        (ChainSlot::First, 0)
+    );
+}
+
+#[test]
+fn supersede_missing_prev_is_none() {
+    let mut map = versions(vec![node(10, 100, true)]);
+    let new = BiTemporalInterval::current(200.into());
+    assert_eq!(supersede(&mut map, vid(99), vid(20), &new).unwrap(), None);
+}
+
+#[test]
+fn supersede_closes_tx_time_and_keeps_valid_time_open() {
+    let mut map = versions(vec![node(10, 100, true)]);
+    let new = BiTemporalInterval::current(200.into());
+    let (old, closed) = supersede(&mut map, vid(10), vid(20), &new)
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.transaction_time().end(), TIMESTAMP_MAX);
+    assert_eq!(closed.transaction_time().end(), 200.into());
+    assert_eq!(closed.valid_time().end(), old.valid_time().end());
+    let prev = &map[&vid(10)];
+    assert_eq!(prev.next_version(), Some(vid(20)));
+    assert_eq!(*prev.temporal(), closed);
+}
+
+#[test]
+fn supersede_same_tx_start_links_but_does_not_close() {
+    let mut map = versions(vec![node(10, 100, true)]);
+    let new = BiTemporalInterval::current(100.into());
+    let (old, closed) = supersede(&mut map, vid(10), vid(20), &new)
+        .unwrap()
+        .unwrap();
+    assert_eq!(old, closed);
+    assert_eq!(map[&vid(10)].next_version(), Some(vid(20)));
+}
+
+#[test]
+fn supersede_leaves_closed_prev_unchanged() {
+    let mut first = node(10, 100, true);
+    first.temporal = first.temporal.close_transaction_time(150.into()).unwrap();
+    let mut map = versions(vec![first]);
+    let new = BiTemporalInterval::current(200.into());
+    let (old, closed) = supersede(&mut map, vid(10), vid(20), &new)
+        .unwrap()
+        .unwrap();
+    assert_eq!(old, closed);
+    assert_eq!(closed.transaction_time().end(), 150.into());
+}
+
+struct Tables {
+    versions: FastHashMap<VersionId, NodeVersion>,
+    heads: FastHashMap<NodeId, VersionId>,
+    counts: FastHashMap<NodeId, usize>,
+    structural: FastHashMap<NodeId, usize>,
+    anchors: usize,
+    deltas: usize,
+    props: Cache<VersionId, Arc<PropertyMap>>,
+    anchor_props: Cache<VersionId, Arc<PropertyMap>>,
+}
+
+impl Tables {
+    fn new() -> Self {
+        Self {
+            versions: FastHashMap::default(),
+            heads: FastHashMap::default(),
+            counts: FastHashMap::default(),
+            structural: FastHashMap::default(),
+            anchors: 0,
+            deltas: 0,
+            props: Cache::new(16),
+            anchor_props: Cache::new(16),
+        }
+    }
+
+    fn store(&mut self, version: NodeVersion) -> bool {
+        let id = version.node_id;
+        let props = PropertyMapBuilder::new().insert("v", 1i64).build();
+        ChainTables {
+            versions: &mut self.versions,
+            heads: &mut self.heads,
+            counts: &mut self.counts,
+            structural_counts: &mut self.structural,
+            anchor_count: &mut self.anchors,
+            delta_count: &mut self.deltas,
+            property_cache: &self.props,
+            anchor_cache: &self.anchor_props,
+        }
+        .store(id, version, props)
+    }
+}
+
+#[test]
+fn store_updates_head_counts_and_caches() {
+    let mut t = Tables::new();
+    let id = NodeId::new(1).unwrap();
+
+    assert!(t.store(node(10, 100, true)));
+    assert!(!t.store(node(20, 200, false)));
+
+    assert_eq!(t.heads[&id], vid(20));
+    assert_eq!(t.counts[&id], 2);
+    assert!(!t.structural.contains_key(&id));
+    assert_eq!((t.anchors, t.deltas), (1, 1));
+    assert!(t.props.get(&vid(10)).is_some());
+    assert!(t.props.get(&vid(20)).is_some());
+    assert!(t.anchor_props.get(&vid(10)).is_some());
+    assert!(t.anchor_props.get(&vid(20)).is_none());
+}
+
+#[test]
+fn store_counts_structural_versions() {
+    let mut t = Tables::new();
+    let id = NodeId::new(1).unwrap();
+    let structural = VersionId::structural(30).unwrap();
+    let mut version = node(30, 300, false);
+    version.id = structural;
+
+    t.store(version);
+
+    assert_eq!(t.structural[&id], 1);
+    assert_eq!(t.counts[&id], 1);
+    assert_eq!(t.heads[&id], structural);
+}
+
+#[test]
+fn follow_next_stops_on_a_link_cycle() {
+    let mut a = node(10, 100, true);
+    let mut b = node(20, 200, false);
+    a.next_version = Some(vid(20));
+    b.next_version = Some(vid(10));
+    let map = versions(vec![a, b]);
+    // The limit bounds the walk; the result is wherever it stops.
+    let head = follow_next(&map, vid(10), 3);
+    assert!(head == vid(10) || head == vid(20));
+}
+
+#[test]
+fn follow_next_stops_at_a_missing_link() {
+    let mut a = node(10, 100, true);
+    a.next_version = Some(vid(99));
+    let map = versions(vec![a]);
+    assert_eq!(follow_next(&map, vid(10), 5), vid(10));
 }

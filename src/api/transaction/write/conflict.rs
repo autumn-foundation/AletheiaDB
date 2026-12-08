@@ -165,12 +165,12 @@ fn check_snapshot_isolation(tx: &WriteTransaction) -> Result<()> {
             EntityId::Node(id) if !created.nodes.contains(&id) => {
                 let found = tx.current.get_node(id).ok();
                 let commit_ts = found.map(|n| n.metadata.commit_timestamp);
-                check_entity(tx, &format!("{id:?}"), "Node", commit_ts, presence)?;
+                check_entity(tx, entity, commit_ts, presence)?;
             }
             EntityId::Edge(id) if !created.edges.contains(&id) => {
                 let found = tx.current.get_edge(id).ok();
                 let commit_ts = found.map(|e| e.metadata.commit_timestamp);
-                check_entity(tx, &format!("{id:?}"), "Edge", commit_ts, presence)?;
+                check_entity(tx, entity, commit_ts, presence)?;
             }
             _ => {}
         }
@@ -180,34 +180,35 @@ fn check_snapshot_isolation(tx: &WriteTransaction) -> Result<()> {
 
 /// Check one entity against the transaction snapshot.
 ///
-/// `found` is `None` if the entity is not in current storage, else its
-/// commit timestamp. Visibility is strict (`commit_ts < snapshot_ts`). A
-/// snapshot taken during a commit parks on that commit's stamp, so a version
-/// committed at the snapshot stamp is not visible: `commit_ts >= snapshot_ts`
-/// is a conflict.
+/// `found` is `None` if the entity is not in current storage. Else it is the
+/// commit timestamp; a missing timestamp is not a conflict. Visibility is
+/// strict (`commit_ts < snapshot_ts`). A snapshot taken during a commit
+/// parks on that commit's stamp, so a version committed at the snapshot
+/// stamp is not visible: `commit_ts >= snapshot_ts` is a conflict.
+///
+/// The error text is built only on a conflict: this runs on every commit.
 fn check_entity(
     tx: &WriteTransaction,
-    entity: &str,
-    kind: &str,
+    entity: EntityId,
     found: Option<Option<Timestamp>>,
     presence: Presence,
 ) -> Result<()> {
     let snapshot_ts = tx.snapshot.snapshot_timestamp;
-    match found {
+    let reason = match found {
         Some(Some(commit_ts)) if commit_ts >= snapshot_ts => {
-            Err(TransactionError::SerializationFailure {
-                entity: entity.to_string(),
-                reason: format!("Version committed at {commit_ts} after snapshot at {snapshot_ts}"),
-            }
-            .into())
+            format!("Version committed at {commit_ts} after snapshot at {snapshot_ts}")
         }
-        None if presence == Presence::Required => Err(TransactionError::SerializationFailure {
-            entity: entity.to_string(),
-            reason: format!("{kind} was deleted by another transaction"),
+        None if presence == Presence::Required => {
+            let kind = if entity.is_node() { "Node" } else { "Edge" };
+            format!("{kind} was deleted by another transaction")
         }
-        .into()),
-        _ => Ok(()),
-    }
+        _ => return Ok(()),
+    };
+    let entity = match entity {
+        EntityId::Node(id) => format!("{id:?}"),
+        EntityId::Edge(id) => format!("{id:?}"),
+    };
+    Err(TransactionError::SerializationFailure { entity, reason }.into())
 }
 
 #[cfg(test)]

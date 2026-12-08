@@ -897,20 +897,8 @@ impl HistoricalStorage {
         if let Some(prev_id) = prev {
             if let Some((old, new)) =
                 chain::supersede(&mut self.node_versions, prev_id, version_id, &temporal)?
-                && let Some(ref indexes) = self.temporal_indexes
             {
-                // Issue #209: keep the temporal indexes in step with the
-                // closed intervals.
-                if old.valid_time().end() != new.valid_time().end() {
-                    indexes.update_node_valid_time_end(node_id, prev_id, new.valid_time().end());
-                }
-                if old.transaction_time().end() != new.transaction_time().end() {
-                    indexes.update_node_transaction_time_end(
-                        node_id,
-                        prev_id,
-                        new.transaction_time().end(),
-                    );
-                }
+                self.sync_superseded_node(node_id, prev_id, &old, &new);
             }
             // The old head is not the head now. If it is still a recorded
             // slice (a same-transaction predecessor of a structural
@@ -940,17 +928,13 @@ impl HistoricalStorage {
         properties: &PropertyMap,
         prev: Option<VersionId>,
     ) -> Result<NodeVersion> {
-        let since = self
-            .node_versions_since_anchor
-            .get(&node_id)
-            .copied()
-            .unwrap_or(0);
-        let (slot, count) = ChainSlot::pick(prev, since, self.config.anchor_interval as usize);
-        if let Some(prev_id) = slot.prev()
-            && !self.node_versions.contains_key(&prev_id)
-        {
-            return Err(StorageError::VersionNotFound(prev_id).into());
-        }
+        let (slot, count) = chain::pick_slot(
+            &self.node_versions,
+            &self.node_versions_since_anchor,
+            node_id,
+            prev,
+            self.config.anchor_interval as usize,
+        )?;
         let version = if let ChainSlot::Delta(prev_id) = slot {
             let old = self.reconstruct_node_properties(prev_id)?;
             NodeVersion::new_delta(
@@ -964,6 +948,32 @@ impl HistoricalStorage {
         };
         self.node_versions_since_anchor.insert(node_id, count);
         Ok(version)
+    }
+
+    /// Update the temporal indexes after a node head is superseded.
+    ///
+    /// `old` and `new` are the old head's interval before and after
+    /// [`chain::supersede`]. The indexes get the closed ends (Issue #209).
+    fn sync_superseded_node(
+        &self,
+        node_id: NodeId,
+        prev_id: VersionId,
+        old: &BiTemporalInterval,
+        new: &BiTemporalInterval,
+    ) {
+        let Some(ref indexes) = self.temporal_indexes else {
+            return;
+        };
+        if old.valid_time().end() != new.valid_time().end() {
+            indexes.update_node_valid_time_end(node_id, prev_id, new.valid_time().end());
+        }
+        if old.transaction_time().end() != new.transaction_time().end() {
+            indexes.update_node_transaction_time_end(
+                node_id,
+                prev_id,
+                new.transaction_time().end(),
+            );
+        }
     }
 
     /// Mutable views of the node version tables.
@@ -1239,17 +1249,13 @@ impl HistoricalStorage {
         properties: &PropertyMap,
         prev: Option<VersionId>,
     ) -> Result<EdgeVersion> {
-        let since = self
-            .edge_versions_since_anchor
-            .get(&edge_id)
-            .copied()
-            .unwrap_or(0);
-        let (slot, count) = ChainSlot::pick(prev, since, self.config.anchor_interval as usize);
-        if let Some(prev_id) = slot.prev()
-            && !self.edge_versions.contains_key(&prev_id)
-        {
-            return Err(StorageError::VersionNotFound(prev_id).into());
-        }
+        let (slot, count) = chain::pick_slot(
+            &self.edge_versions,
+            &self.edge_versions_since_anchor,
+            edge_id,
+            prev,
+            self.config.anchor_interval as usize,
+        )?;
         let EdgeEnds {
             label,
             source,
@@ -3409,64 +3415,12 @@ impl HistoricalStorage {
         ))
     }
 
-    /// Count versions since the last anchor using a generic version lookup function.
+    /// Count the node versions from `version_id` back to the nearest anchor.
     ///
-    /// This is a generic helper that works for both nodes and edges, reducing code duplication.
-    /// The `get_version` closure provides type-specific version lookup.
-    ///
-    /// # Note (Issue #208)
-    /// This method is no longer used in production code (replaced by cached counters for O(1) performance),
-    /// but is retained for testing purposes to verify cache correctness.
-    #[cfg(test)]
-    fn count_versions_since_anchor<'a, V: crate::core::version::EntityVersion + 'a>(
-        &'a self,
-        version_id: VersionId,
-        get_version: impl Fn(VersionId) -> Option<&'a V>,
-    ) -> usize {
-        let mut count = 0;
-        let mut current_id = version_id;
-
-        loop {
-            if let Some(version) = get_version(current_id) {
-                if version.is_anchor() {
-                    return count;
-                }
-                count += 1;
-
-                if let Some(prev_id) = version.prev_version() {
-                    current_id = prev_id;
-                } else {
-                    return count;
-                }
-            } else {
-                return count;
-            }
-        }
-    }
-
-    /// Count how many versions exist since the last anchor (for a node).
-    ///
-    /// Note: The closure overhead is negligible and typically optimized away by LLVM.
-    /// If profiling shows this is a hotspot, consider monomorphizing.
-    ///
-    /// # Note (Issue #208)
-    /// This method is no longer used in production code, retained for testing only.
+    /// Test only: production uses the cached counters (Issue #208).
     #[cfg(test)]
     fn count_versions_since_anchor_node(&self, version_id: VersionId) -> usize {
-        self.count_versions_since_anchor(version_id, |vid| self.node_versions.get(&vid))
-    }
-
-    /// Count how many versions exist since the last anchor (for an edge).
-    ///
-    /// Note: The closure overhead is negligible and typically optimized away by LLVM.
-    /// If profiling shows this is a hotspot, consider monomorphizing.
-    ///
-    /// # Note (Issue #208)
-    /// This method is no longer used in production code, retained for testing only.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    fn count_versions_since_anchor_edge(&self, version_id: VersionId) -> usize {
-        self.count_versions_since_anchor(version_id, |vid| self.edge_versions.get(&vid))
+        chain::count_since_anchor(&self.node_versions, version_id)
     }
 
     /// Run the given ordered pre-anchor hooks and, if any resolves a snapshot

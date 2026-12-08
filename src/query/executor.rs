@@ -379,7 +379,7 @@ impl QueryExecutor {
     ///
     /// `bind_edge` is computed once at the plan root: it is set when the plan
     /// reads an edge variable (`Predicate::EdgeScoped` / `SortKey::EdgeProperty`).
-    /// Then `IndexedTraversal` attaches the traversed edge to each row
+    /// When it is set, `IndexedTraversal` attaches the traversed edge to each row
     /// (Issue #3622).
     fn build_op(
         &self,
@@ -397,6 +397,9 @@ impl QueryExecutor {
         });
 
         let iter = match op {
+            // Single-input operators. This list must match the arms of
+            // `build_pipe`. An unsupported operator is not in it, so its
+            // input is not built.
             PhysicalOp::IndexedTraversal { input, .. }
             | PhysicalOp::Filter { input, .. }
             | PhysicalOp::VectorRerank { input, .. }
@@ -567,7 +570,7 @@ impl QueryExecutor {
             } => {
                 // Always name the property. The default-property rule picks
                 // the alphabetically first temporal index, which is wrong
-                // when there are many.
+                // when there are many temporal indexes.
                 let prop = property_key.as_deref().unwrap_or("embedding");
                 let results = self
                     .current
