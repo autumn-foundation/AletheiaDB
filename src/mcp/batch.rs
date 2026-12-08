@@ -42,6 +42,8 @@
 //!   record matches the batch's atomic net effect, and no history is written
 //!   for an edge that never existed outside the batch.
 
+#![warn(clippy::too_many_lines)]
+
 use std::collections::HashMap;
 
 use rmcp::model::CallToolResult;
@@ -309,22 +311,32 @@ enum ResolvedNode {
     Local(usize),
 }
 
+/// The parsed properties, valid time, and provenance of a write op.
+struct WriteFields {
+    properties: PropertyMap,
+    valid_from: Option<Timestamp>,
+    provenance: Option<Provenance>,
+}
+
+impl WriteFields {
+    /// The core write options for this op.
+    fn options(&self) -> WriteRequestOptions {
+        write_options(self.valid_from, self.provenance.clone())
+    }
+}
+
 /// A fully pre-validated operation, ready to execute inside the transaction.
 enum PlannedOp {
     CreateNode {
         label: String,
-        properties: PropertyMap,
-        valid_from: Option<Timestamp>,
-        provenance: Option<Provenance>,
+        fields: WriteFields,
         alias: Option<String>,
     },
     CreateEdge {
         source: ResolvedNode,
         target: ResolvedNode,
         label: String,
-        properties: PropertyMap,
-        valid_from: Option<Timestamp>,
-        provenance: Option<Provenance>,
+        fields: WriteFields,
         /// When set, a later `delete_node` + `detach: true` op (at this
         /// index) removes one of this edge's committed endpoints: the edge is
         /// elided from the transaction (see module docs).
@@ -332,15 +344,11 @@ enum PlannedOp {
     },
     UpdateNode {
         node_id: NodeId,
-        properties: PropertyMap,
-        valid_from: Option<Timestamp>,
-        provenance: Option<Provenance>,
+        fields: WriteFields,
     },
     UpdateEdge {
         edge_id: EdgeId,
-        properties: PropertyMap,
-        valid_from: Option<Timestamp>,
-        provenance: Option<Provenance>,
+        fields: WriteFields,
     },
     DeleteNode {
         node_id: NodeId,
@@ -354,11 +362,15 @@ enum PlannedOp {
     CompareAndSetNode {
         node_id: NodeId,
         expected_version: crate::core::id::VersionId,
-        properties: PropertyMap,
-        valid_from: Option<Timestamp>,
-        provenance: Option<Provenance>,
+        fields: WriteFields,
     },
 }
+
+/// The per-op results (input order) and the alias -> real-id map.
+type BatchOutput = (
+    Vec<serde_json::Value>,
+    serde_json::Map<String, serde_json::Value>,
+);
 
 // ============================================================================
 // Phase 2 — execution failure carrier
@@ -492,15 +504,9 @@ impl AletheiaMcpServer {
         // Phase 2: execute all operations in one write transaction. Any
         // error rolls the whole transaction back (drop-rollback): none of
         // the batch's writes are ever applied or visible.
-        let outcome = self.db().write(
-            |tx| -> Result<
-                (
-                    Vec<serde_json::Value>,
-                    serde_json::Map<String, serde_json::Value>,
-                ),
-                BatchAbort,
-            > { self.execute_batch(tx, &planned) },
-        );
+        let outcome = self.db().write(|tx| -> Result<BatchOutput, BatchAbort> {
+            BatchRun::new(tx, planned.len()).run(&planned)
+        });
 
         match outcome {
             Ok((results, ref_map)) => self.success_json(json!({
@@ -526,35 +532,52 @@ impl AletheiaMcpServer {
         &self,
         raw_ops: Vec<serde_json::Value>,
     ) -> Result<Vec<PlannedOp>, Box<CallToolResult>> {
-        // Batch cap first (Issue #3226 convention: echo the limit).
+        self.check_batch_size(raw_ops.len())?;
+        let ops = self.parse_batch_ops(raw_ops)?;
+        let aliases = self.collect_batch_aliases(&ops)?;
+        let mut planner = BatchPlanner::new(self, &ops, aliases);
+        let mut planned = Vec::with_capacity(ops.len());
+        for (index, op) in ops.iter().enumerate() {
+            planned.push(planner.plan(index, op)?);
+        }
+        planner.mark_annihilated_edges(&mut planned)?;
+        Ok(planned)
+    }
+
+    /// Reject a batch over the per-call cap (Issue #3226: echo the limit).
+    fn check_batch_size(&self, submitted: usize) -> Result<(), Box<CallToolResult>> {
         let limit = self.max_batch_operations;
-        if raw_ops.len() > limit {
-            return Err(Box::new(self.error_result(
+        if submitted <= limit {
+            return Ok(());
+        }
+        Err(Box::new(
+            self.error_result(
                 McpError::new(
                     McpErrorCode::InvalidArgument,
                     format!(
-                        "Batch of {} operations exceeds the maximum of {} per apply_batch call; \
-                         split it into smaller batches.",
-                        raw_ops.len(),
-                        limit
+                        "Batch of {submitted} operations exceeds the maximum of {limit} per \
+                     apply_batch call; split it into smaller batches."
                     ),
                 )
                 .details(json!({
                     "limit": limit,
-                    "submitted": raw_ops.len(),
+                    "submitted": submitted,
                     // No single op is at fault; null keeps the details shape
                     // uniform with every other apply_batch error.
                     "failed_op_index": serde_json::Value::Null
                 })),
-            )));
-        }
+            ),
+        ))
+    }
 
-        // Parse each op individually so a malformed element is rejected with
-        // its precise index (a wholesale Vec deserialization would lose it).
-        // `raw_ops` is owned and only ever consumed here, so each element is
-        // moved into `from_value` directly instead of being cloned first.
-        let op_count = raw_ops.len();
-        let mut ops = Vec::with_capacity(op_count);
+    /// Parse each op on its own, so a malformed op reports its index.
+    ///
+    /// `raw_ops` is owned, so each op moves into `from_value` with no clone.
+    fn parse_batch_ops(
+        &self,
+        raw_ops: Vec<serde_json::Value>,
+    ) -> Result<Vec<BatchOperation>, Box<CallToolResult>> {
+        let mut ops = Vec::with_capacity(raw_ops.len());
         for (index, raw) in raw_ops.into_iter().enumerate() {
             match serde_json::from_value::<BatchOperation>(raw) {
                 Ok(op) => ops.push(op),
@@ -567,263 +590,41 @@ impl AletheiaMcpServer {
                 }
             }
         }
+        Ok(ops)
+    }
 
-        // Collect alias definitions (create_node ops only) and validate them.
+    /// Collect the `ref` aliases of the `create_node` ops and validate them.
+    fn collect_batch_aliases<'o>(
+        &self,
+        ops: &'o [BatchOperation],
+    ) -> Result<HashMap<&'o str, usize>, Box<CallToolResult>> {
         let mut aliases: HashMap<&str, usize> = HashMap::new();
         for (index, op) in ops.iter().enumerate() {
-            if let BatchOperation::CreateNode {
+            let BatchOperation::CreateNode {
                 alias: Some(alias), ..
-            } = op
-            {
-                if alias.is_empty() {
-                    return Err(self.batch_invalid(
-                        index,
-                        format!("Operation {index}: `ref` must not be empty"),
-                        serde_json::Map::new(),
-                    ));
-                }
-                if alias.starts_with('$') {
-                    return Err(self.batch_invalid(
-                        index,
-                        format!(
-                            "Operation {index}: `ref` \"{alias}\" must not start with '$' \
-                             (the '$' prefix is used when referencing, not when defining)"
-                        ),
-                        serde_json::Map::new(),
-                    ));
-                }
-                if alias.chars().all(|c| c.is_ascii_digit()) {
-                    return Err(self.batch_invalid(
-                        index,
-                        format!(
-                            "Operation {index}: `ref` \"{alias}\" must not be purely numeric; \
-                             numeric references are reserved for positional '$<index>' refs"
-                        ),
-                        serde_json::Map::new(),
-                    ));
-                }
-                if let Some(&first) = aliases.get(alias.as_str()) {
-                    let mut details = serde_json::Map::new();
-                    details.insert("ref".to_string(), json!(alias));
-                    details.insert("first_defined_at_index".to_string(), json!(first));
-                    return Err(self.batch_invalid(
-                        index,
-                        format!(
-                            "Operation {index}: duplicate `ref` \"{alias}\" \
-                             (first defined at operation {first})"
-                        ),
-                        details,
-                    ));
-                }
-                aliases.insert(alias.as_str(), index);
-            }
-        }
-
-        // Main pass: resolve refs, parse timestamps/properties/provenance,
-        // and enforce the v1 scope rules.
-        let mut planned = Vec::with_capacity(ops.len());
-        // Committed node ids deleted by an earlier op -> that op's index.
-        let mut deleted_nodes: HashMap<u64, (usize, bool)> = HashMap::new(); // id -> (index, detach)
-        // Committed entity ids already written by an earlier op (one write
-        // per committed entity per batch).
-        let mut written_nodes: HashMap<u64, usize> = HashMap::new();
-        let mut written_edges: HashMap<u64, usize> = HashMap::new();
-
-        for (index, op) in ops.iter().enumerate() {
-            let planned_op = match op {
-                BatchOperation::CreateNode {
-                    label,
-                    properties,
-                    valid_time,
-                    provenance,
-                    alias,
-                } => PlannedOp::CreateNode {
-                    label: label.clone(),
-                    properties: self.batch_properties(index, properties.as_ref())?,
-                    valid_from: self.batch_valid_time(index, valid_time)?,
-                    provenance: self.batch_provenance(index, provenance.clone())?,
-                    alias: alias.clone(),
-                },
-                BatchOperation::CreateEdge {
-                    source_id,
-                    target_id,
-                    label,
-                    properties,
-                    valid_time,
-                    provenance,
-                } => {
-                    let source =
-                        self.batch_resolve_ref(index, source_id, &aliases, &ops, &deleted_nodes)?;
-                    let target =
-                        self.batch_resolve_ref(index, target_id, &aliases, &ops, &deleted_nodes)?;
-                    PlannedOp::CreateEdge {
-                        source,
-                        target,
-                        label: label.clone(),
-                        properties: self.batch_properties(index, properties.as_ref())?,
-                        valid_from: self.batch_valid_time(index, valid_time)?,
-                        provenance: self.batch_provenance(index, provenance.clone())?,
-                        annihilated_by: None, // filled below, after all deletes are known
-                    }
-                }
-                BatchOperation::UpdateNode {
-                    node_id,
-                    properties,
-                    valid_time,
-                    provenance,
-                } => {
-                    let node_id =
-                        self.batch_committed_node(index, node_id, "update", &mut written_nodes)?;
-                    PlannedOp::UpdateNode {
-                        node_id,
-                        properties: self.batch_properties(index, Some(properties))?,
-                        valid_from: self.batch_valid_time(index, valid_time)?,
-                        provenance: self.batch_provenance(index, provenance.clone())?,
-                    }
-                }
-                BatchOperation::UpdateEdge {
-                    edge_id,
-                    properties,
-                    valid_time,
-                    provenance,
-                } => {
-                    let edge_id = self.batch_committed_edge(index, *edge_id, &mut written_edges)?;
-                    PlannedOp::UpdateEdge {
-                        edge_id,
-                        properties: self.batch_properties(index, Some(properties))?,
-                        valid_from: self.batch_valid_time(index, valid_time)?,
-                        provenance: self.batch_provenance(index, provenance.clone())?,
-                    }
-                }
-                BatchOperation::DeleteNode {
-                    node_id,
-                    detach,
-                    valid_time,
-                } => {
-                    let detach = detach.unwrap_or(false);
-                    let valid_from = self.batch_valid_time(index, valid_time)?;
-                    if detach && valid_from.is_some() {
-                        return Err(self.batch_invalid(
-                            index,
-                            format!(
-                                "Operation {index}: valid_time is not supported together with \
-                                 detach:true; cascade delete does not support backdating. Delete \
-                                 the connected edges individually with valid_time, or omit \
-                                 valid_time to cascade-delete at now."
-                            ),
-                            serde_json::Map::new(),
-                        ));
-                    }
-                    let node_id =
-                        self.batch_committed_node(index, node_id, "delete", &mut written_nodes)?;
-                    deleted_nodes.insert(node_id.as_u64(), (index, detach));
-                    PlannedOp::DeleteNode {
-                        node_id,
-                        detach,
-                        valid_from,
-                    }
-                }
-                BatchOperation::DeleteEdge {
-                    edge_id,
-                    valid_time,
-                } => {
-                    let edge_id = self.batch_committed_edge(index, *edge_id, &mut written_edges)?;
-                    PlannedOp::DeleteEdge {
-                        edge_id,
-                        valid_from: self.batch_valid_time(index, valid_time)?,
-                    }
-                }
-                BatchOperation::CompareAndSetNode {
-                    node_id,
-                    expected_version,
-                    properties,
-                    valid_time,
-                    provenance,
-                } => {
-                    // Committed node id only (local refs rejected), one write
-                    // per committed entity per batch — same as update/delete.
-                    let node_id = self.batch_committed_node(
-                        index,
-                        node_id,
-                        "compare-and-set",
-                        &mut written_nodes,
-                    )?;
-                    let expected_version = crate::core::id::VersionId::new(*expected_version)
-                        .map_err(|e| {
-                            self.batch_invalid(
-                                index,
-                                format!("Operation {index}: invalid expected_version: {e}"),
-                                serde_json::Map::new(),
-                            )
-                        })?;
-                    PlannedOp::CompareAndSetNode {
-                        node_id,
-                        expected_version,
-                        properties: self.batch_properties(index, properties.as_ref())?,
-                        valid_from: self.batch_valid_time(index, valid_time)?,
-                        provenance: self.batch_provenance(index, provenance.clone())?,
-                    }
-                }
-            };
-            planned.push(planned_op);
-        }
-
-        // Annihilation pass: a batch-created edge whose committed endpoint is
-        // later removed by `delete_node` + `detach: true` is elided from the
-        // transaction — the cascade "removes" it (module docs). The earliest
-        // such delete wins. A to-be-elided edge carrying an explicit
-        // valid_time is REJECTED instead: eliding it would silently erase a
-        // backdated bi-temporal fact that single-op sequencing (create,
-        // commit, then delete) preserves in history.
-        let mut annihilators: Vec<Option<usize>> = vec![None; planned.len()];
-        for (index, op) in planned.iter().enumerate() {
-            let PlannedOp::CreateEdge {
-                source,
-                target,
-                valid_from,
-                ..
             } = op
             else {
                 continue;
             };
-            let mut annihilator: Option<usize> = None;
-            for endpoint in [source, target] {
-                if let ResolvedNode::Committed(node_id) = endpoint
-                    && let Some(&(k, detach)) = deleted_nodes.get(&node_id.as_u64())
-                    && detach
-                    && k > index
-                    && annihilator.is_none_or(|prev| k < prev)
-                {
-                    annihilator = Some(k);
-                }
+            if let Some(message) = alias_rule_violation(index, alias) {
+                return Err(self.batch_invalid(index, message, serde_json::Map::new()));
             }
-            if let Some(k) = annihilator {
-                if valid_from.is_some() {
-                    let mut details = serde_json::Map::new();
-                    details.insert("removed_by_delete_at_index".to_string(), json!(k));
-                    return Err(self.batch_invalid(
-                        index,
-                        format!(
-                            "Operation {index}: this create_edge carries an explicit valid_time, \
-                             but operation {k} detach-deletes one of its endpoints later in the \
-                             batch, which would elide the edge and silently erase the backdated \
-                             fact. Drop the create_edge from this batch, or commit it in a \
-                             separate call before the delete (single-op sequencing preserves the \
-                             fact in history)."
-                        ),
-                        details,
-                    ));
-                }
-                annihilators[index] = Some(k);
+            if let Some(&first) = aliases.get(alias.as_str()) {
+                let mut details = serde_json::Map::new();
+                details.insert("ref".to_string(), json!(alias));
+                details.insert("first_defined_at_index".to_string(), json!(first));
+                return Err(self.batch_invalid(
+                    index,
+                    format!(
+                        "Operation {index}: duplicate `ref` \"{alias}\" \
+                         (first defined at operation {first})"
+                    ),
+                    details,
+                ));
             }
+            aliases.insert(alias.as_str(), index);
         }
-        for (op, annihilator) in planned.iter_mut().zip(annihilators) {
-            if let (Some(k), PlannedOp::CreateEdge { annihilated_by, .. }) = (annihilator, op) {
-                *annihilated_by = Some(k);
-            }
-        }
-
-        Ok(planned)
+        Ok(aliases)
     }
 
     /// Build the structured `INVALID_ARGUMENT` rejection for a specific op.
@@ -1132,416 +933,6 @@ impl AletheiaMcpServer {
     }
 
     // ------------------------------------------------------------------
-    // Phase 2: execution inside one write transaction
-    // ------------------------------------------------------------------
-
-    /// Execute the pre-validated operations in order inside `tx`, returning
-    /// the per-op result objects (input order) and the alias -> real-id map.
-    #[allow(clippy::type_complexity)]
-    fn execute_batch(
-        &self,
-        tx: &mut crate::api::transaction::WriteTransaction,
-        planned: &[PlannedOp],
-    ) -> Result<
-        (
-            Vec<serde_json::Value>,
-            serde_json::Map<String, serde_json::Value>,
-        ),
-        BatchAbort,
-    > {
-        // Real NodeId for each create_node op, by op index (local-ref target).
-        let mut created_nodes: Vec<Option<NodeId>> = vec![None; planned.len()];
-        // Batch-local adjacency ledger: edges created in this batch, with
-        // resolved endpoints. `count_connected_edges`/`delete_node_cascade`
-        // only see committed storage, so the #3209 contract inside a batch
-        // is enforced from this ledger (Issue #3231).
-        let mut batch_edges: Vec<BatchEdge> = Vec::new();
-        // Committed edges deleted so far (explicitly or by cascade) -> op index.
-        let mut deleted_committed_edges: HashMap<u64, usize> = HashMap::new();
-        // Committed edges updated so far -> (endpoints, op index), to refuse
-        // a later cascade silently discarding the update.
-        let mut updated_committed_edges: HashMap<u64, (NodeId, NodeId, usize)> = HashMap::new();
-        // Integer ids of nodes/edges CREATED earlier in this batch, mapped to
-        // the op index that created them. An update/delete targeting one of
-        // these is a guessed-id write against an entity not yet committed —
-        // the v1-scope rejection the static `$alias` prevalidation
-        // (`batch_committed_node`) enforces for the ref SPELLING. Enforced
-        // explicitly here because buffer-aware transaction reads (Issue #3417)
-        // removed the incidental `NOT_FOUND` that used to catch the integer-id
-        // form (pinned by
-        // apply_batch_guessed_id_of_batch_created_node_aborts_whole_batch).
-        let mut created_node_ids: HashMap<u64, usize> = HashMap::new();
-        let mut created_edge_ids: HashMap<u64, usize> = HashMap::new();
-
-        let mut results = Vec::with_capacity(planned.len());
-        let mut ref_map = serde_json::Map::new();
-
-        let op_err = |index: usize| move |source: Error| BatchAbort::Op { index, source };
-
-        for (index, op) in planned.iter().enumerate() {
-            match op {
-                PlannedOp::CreateNode {
-                    label,
-                    properties,
-                    valid_from,
-                    provenance,
-                    alias,
-                } => {
-                    let options = write_options(*valid_from, provenance.clone());
-                    let node_id = tx
-                        .create_node_with_options(label, properties.clone(), options)
-                        .map_err(op_err(index))?;
-                    let version_id = tx.buffered_node_version(node_id).map(|v| v.as_u64());
-                    created_nodes[index] = Some(node_id);
-                    created_node_ids.insert(node_id.as_u64(), index);
-                    if let Some(alias) = alias {
-                        ref_map.insert(alias.clone(), json!(node_id.as_u64()));
-                    }
-                    results.push(json!({
-                        "op": "create_node",
-                        "index": index,
-                        "ref": alias,
-                        "node_id": node_id.as_u64(),
-                        "version_id": version_id
-                    }));
-                }
-                PlannedOp::CreateEdge {
-                    source,
-                    target,
-                    label,
-                    properties,
-                    valid_from,
-                    provenance,
-                    annihilated_by,
-                } => {
-                    let source = resolve_local(index, *source, &created_nodes)?;
-                    let target = resolve_local(index, *target, &created_nodes)?;
-                    if let Some(k) = annihilated_by {
-                        // Elided edge: a later detach-delete of an endpoint
-                        // removes it (see module docs). Never issued to the
-                        // transaction; recorded in the ledger for counting.
-                        batch_edges.push(BatchEdge {
-                            source,
-                            target,
-                            annihilated_by: Some(*k),
-                        });
-                        results.push(json!({
-                            "op": "create_edge",
-                            "index": index,
-                            "edge_id": serde_json::Value::Null,
-                            "version_id": serde_json::Value::Null,
-                            "source_id": source.as_u64(),
-                            "target_id": target.as_u64(),
-                            "removed_by_delete_at_index": k
-                        }));
-                        continue;
-                    }
-                    let options = write_options(*valid_from, provenance.clone());
-                    let edge_id = tx
-                        .create_edge_with_options(
-                            source,
-                            target,
-                            label,
-                            properties.clone(),
-                            options,
-                        )
-                        .map_err(op_err(index))?;
-                    let version_id = tx.buffered_edge_version(edge_id).map(|v| v.as_u64());
-                    created_edge_ids.insert(edge_id.as_u64(), index);
-                    batch_edges.push(BatchEdge {
-                        source,
-                        target,
-                        annihilated_by: None,
-                    });
-                    results.push(json!({
-                        "op": "create_edge",
-                        "index": index,
-                        "edge_id": edge_id.as_u64(),
-                        "version_id": version_id,
-                        "source_id": source.as_u64(),
-                        "target_id": target.as_u64()
-                    }));
-                }
-                PlannedOp::UpdateNode {
-                    node_id,
-                    properties,
-                    valid_from,
-                    provenance,
-                } => {
-                    if let Some(&created_at) = created_node_ids.get(&node_id.as_u64()) {
-                        return Err(BatchAbort::BatchCreatedRefWrite {
-                            index,
-                            entity: "node",
-                            id: node_id.as_u64(),
-                            created_at_index: created_at,
-                            verb: "update",
-                        });
-                    }
-                    let options = write_options(*valid_from, provenance.clone());
-                    tx.update_node_with_options(*node_id, properties.clone(), options)
-                        .map_err(op_err(index))?;
-                    let version_id = tx.buffered_node_version(*node_id).map(|v| v.as_u64());
-                    results.push(json!({
-                        "op": "update_node",
-                        "index": index,
-                        "node_id": node_id.as_u64(),
-                        "version_id": version_id
-                    }));
-                }
-                PlannedOp::UpdateEdge {
-                    edge_id,
-                    properties,
-                    valid_from,
-                    provenance,
-                } => {
-                    if let Some(&created_at) = created_edge_ids.get(&edge_id.as_u64()) {
-                        return Err(BatchAbort::BatchCreatedRefWrite {
-                            index,
-                            entity: "edge",
-                            id: edge_id.as_u64(),
-                            created_at_index: created_at,
-                            verb: "update",
-                        });
-                    }
-                    if let Some(&removed_at) = deleted_committed_edges.get(&edge_id.as_u64()) {
-                        return Err(BatchAbort::EdgeRemovedByCascade {
-                            index,
-                            edge_id: edge_id.as_u64(),
-                            removed_at_index: removed_at,
-                        });
-                    }
-                    // Endpoints recorded so a later detach-delete of either
-                    // endpoint refuses rather than discarding this update.
-                    let edge = tx.get_edge(*edge_id).map_err(op_err(index))?;
-                    let options = write_options(*valid_from, provenance.clone());
-                    tx.update_edge_with_options(*edge_id, properties.clone(), options)
-                        .map_err(op_err(index))?;
-                    let version_id = tx.buffered_edge_version(*edge_id).map(|v| v.as_u64());
-                    updated_committed_edges
-                        .insert(edge_id.as_u64(), (edge.source, edge.target, index));
-                    results.push(json!({
-                        "op": "update_edge",
-                        "index": index,
-                        "edge_id": edge_id.as_u64(),
-                        "version_id": version_id
-                    }));
-                }
-                PlannedOp::DeleteNode {
-                    node_id,
-                    detach,
-                    valid_from,
-                } => {
-                    if let Some(&created_at) = created_node_ids.get(&node_id.as_u64()) {
-                        return Err(BatchAbort::BatchCreatedRefWrite {
-                            index,
-                            entity: "node",
-                            id: node_id.as_u64(),
-                            created_at_index: created_at,
-                            verb: "delete",
-                        });
-                    }
-                    let edges_removed = self.batch_delete_node(
-                        tx,
-                        index,
-                        *node_id,
-                        *detach,
-                        *valid_from,
-                        &batch_edges,
-                        &mut deleted_committed_edges,
-                        &updated_committed_edges,
-                    )?;
-                    results.push(json!({
-                        "op": "delete_node",
-                        "index": index,
-                        "node_id": node_id.as_u64(),
-                        "detached": detach,
-                        "edges_removed": edges_removed
-                    }));
-                }
-                PlannedOp::DeleteEdge {
-                    edge_id,
-                    valid_from,
-                } => {
-                    if let Some(&created_at) = created_edge_ids.get(&edge_id.as_u64()) {
-                        return Err(BatchAbort::BatchCreatedRefWrite {
-                            index,
-                            entity: "edge",
-                            id: edge_id.as_u64(),
-                            created_at_index: created_at,
-                            verb: "delete",
-                        });
-                    }
-                    if let Some(&removed_at) = deleted_committed_edges.get(&edge_id.as_u64()) {
-                        return Err(BatchAbort::EdgeRemovedByCascade {
-                            index,
-                            edge_id: edge_id.as_u64(),
-                            removed_at_index: removed_at,
-                        });
-                    }
-                    tx.delete_edge_with_valid_time(*edge_id, *valid_from)
-                        .map_err(op_err(index))?;
-                    deleted_committed_edges.insert(edge_id.as_u64(), index);
-                    results.push(json!({
-                        "op": "delete_edge",
-                        "index": index,
-                        "edge_id": edge_id.as_u64()
-                    }));
-                }
-                PlannedOp::CompareAndSetNode {
-                    node_id,
-                    expected_version,
-                    properties,
-                    valid_from,
-                    provenance,
-                } => {
-                    // A CAS against a node CREATED earlier in this batch is a
-                    // guessed-id write against an uncommitted entity — the
-                    // documented v1-scope rejection (mirrors update/delete).
-                    if let Some(&created_at) = created_node_ids.get(&node_id.as_u64()) {
-                        return Err(BatchAbort::BatchCreatedRefWrite {
-                            index,
-                            entity: "node",
-                            id: node_id.as_u64(),
-                            created_at_index: created_at,
-                            verb: "compare-and-set",
-                        });
-                    }
-                    let options = write_options(*valid_from, provenance.clone());
-                    // A CasMismatch aborts the whole batch (all-or-nothing) via
-                    // op_err -> BatchAbort::Op -> FAILED_PRECONDITION.
-                    let version_id = tx
-                        .compare_and_set_node_with_options(
-                            *node_id,
-                            *expected_version,
-                            properties.clone(),
-                            options,
-                        )
-                        .map_err(op_err(index))?;
-                    results.push(json!({
-                        "op": "compare_and_set_node",
-                        "index": index,
-                        "node_id": node_id.as_u64(),
-                        "version_id": version_id.as_u64()
-                    }));
-                }
-            }
-        }
-
-        Ok((results, ref_map))
-    }
-
-    /// Execute a `delete_node` op under the #3209 safe-by-default contract,
-    /// counted against committed **and** batch-created adjacency.
-    ///
-    /// Returns the number of edges removed (committed edges cascaded now,
-    /// plus batch-created edges elided by this op).
-    #[allow(clippy::too_many_arguments)]
-    fn batch_delete_node(
-        &self,
-        tx: &mut crate::api::transaction::WriteTransaction,
-        index: usize,
-        node_id: NodeId,
-        detach: bool,
-        valid_from: Option<Timestamp>,
-        batch_edges: &[BatchEdge],
-        deleted_committed_edges: &mut HashMap<u64, usize>,
-        updated_committed_edges: &HashMap<u64, (NodeId, NodeId, usize)>,
-    ) -> Result<usize, BatchAbort> {
-        // Existence check through the transaction (same snapshot the delete
-        // will use), so a nonexistent node reports NOT_FOUND at this index.
-        // A guessed numeric id that a create earlier in this batch allocated
-        // is rejected BEFORE reaching here by the explicit batch-created-ref
-        // guard in `execute_batch` (Issue #3417) — this read only sees
-        // genuinely committed nodes.
-        tx.get_node(node_id)
-            .map_err(|source| BatchAbort::Op { index, source })?;
-
-        // DISTINCT committed edges (a self-loop appears in both adjacency
-        // directions but is one edge — mirrors the retract_node dedup),
-        // minus committed edges this batch already deleted.
-        let mut committed_edges = tx
-            .get_outgoing_edges(node_id)
-            .map_err(|source| BatchAbort::Op { index, source })?;
-        committed_edges.extend(
-            tx.get_incoming_edges(node_id)
-                .map_err(|source| BatchAbort::Op { index, source })?,
-        );
-        committed_edges.sort_unstable();
-        committed_edges.dedup();
-        let live_committed: Vec<EdgeId> = committed_edges
-            .into_iter()
-            .filter(|e| !deleted_committed_edges.contains_key(&e.as_u64()))
-            .collect();
-
-        // Batch-created edges still alive at this op (ledger; one entry per
-        // edge, so a batch self-loop naturally counts once).
-        let live_batch = batch_edges
-            .iter()
-            .filter(|e| e.touches(node_id) && e.alive_at(index))
-            .count();
-
-        let connected_edges = live_committed.len() + live_batch;
-
-        // Refuse-by-default: never orphan committed or batch-created edges.
-        if connected_edges > 0 && !detach {
-            return Err(BatchAbort::Refused {
-                index,
-                node_id: node_id.as_u64(),
-                connected_edges,
-            });
-        }
-
-        if detach {
-            // A cascade would silently discard an edge update made earlier
-            // in this batch; refuse with the precise indices instead (commit
-            // validation would abort the batch anyway, less precisely).
-            // Deterministic attribution: when several updated edges touch
-            // this node, report the EARLIEST update (minimum
-            // updated_at_index), never arbitrary HashMap iteration order.
-            let mut conflict: Option<(u64, usize)> = None;
-            for (edge_id, (source, target, updated_at)) in updated_committed_edges {
-                if (*source == node_id || *target == node_id)
-                    && !deleted_committed_edges.contains_key(edge_id)
-                    && conflict.is_none_or(|(_, prev)| *updated_at < prev)
-                {
-                    conflict = Some((*edge_id, *updated_at));
-                }
-            }
-            if let Some((edge_id, updated_at_index)) = conflict {
-                return Err(BatchAbort::UpdatedEdgeCascade {
-                    index,
-                    edge_id,
-                    node_id: node_id.as_u64(),
-                    updated_at_index,
-                });
-            }
-
-            // Manual cascade over committed edges (delete_node_cascade would
-            // re-enumerate committed adjacency and double-delete edges this
-            // batch already removed). Batch-created edges touching this node
-            // were elided at their create op (annihilated_by == index).
-            for edge_id in &live_committed {
-                tx.delete_edge(*edge_id)
-                    .map_err(|source| BatchAbort::Op { index, source })?;
-                deleted_committed_edges.insert(edge_id.as_u64(), index);
-            }
-            tx.delete_node_with_valid_time(node_id, None)
-                .map_err(|source| BatchAbort::Op { index, source })?;
-
-            let elided_batch = batch_edges
-                .iter()
-                .filter(|e| e.touches(node_id) && e.annihilated_by == Some(index))
-                .count();
-            Ok(live_committed.len() + elided_batch)
-        } else {
-            // No connected edges: a plain delete cannot orphan anything.
-            tx.delete_node_with_valid_time(node_id, valid_from)
-                .map_err(|source| BatchAbort::Op { index, source })?;
-            Ok(0)
-        }
-    }
-
-    // ------------------------------------------------------------------
     // Error mapping (#3234 contract)
     // ------------------------------------------------------------------
 
@@ -1697,6 +1088,674 @@ impl AletheiaMcpServer {
 }
 
 // ============================================================================
+// Phase 1 — per-op validation
+// ============================================================================
+
+/// Phase-1 state: the ops, their aliases, and what earlier ops write.
+struct BatchPlanner<'a> {
+    server: &'a AletheiaMcpServer,
+    ops: &'a [BatchOperation],
+    aliases: HashMap<&'a str, usize>,
+    /// Committed node id -> (op index, detach) of the op that deletes it.
+    deleted_nodes: HashMap<u64, (usize, bool)>,
+    /// Committed id -> index of the op that writes it. A batch writes a
+    /// committed entity at most once.
+    written_nodes: HashMap<u64, usize>,
+    written_edges: HashMap<u64, usize>,
+}
+
+impl<'a> BatchPlanner<'a> {
+    fn new(
+        server: &'a AletheiaMcpServer,
+        ops: &'a [BatchOperation],
+        aliases: HashMap<&'a str, usize>,
+    ) -> Self {
+        Self {
+            server,
+            ops,
+            aliases,
+            deleted_nodes: HashMap::new(),
+            written_nodes: HashMap::new(),
+            written_edges: HashMap::new(),
+        }
+    }
+
+    /// Validate the op at `index`. Resolves refs, parses timestamps,
+    /// properties, and provenance, and applies the v1 scope rules.
+    ///
+    /// Struct fields are evaluated in source order, so the first error is
+    /// the same as in a check-by-check sequence.
+    fn plan(&mut self, index: usize, op: &BatchOperation) -> PlanResult<PlannedOp> {
+        Ok(match op {
+            BatchOperation::CreateNode {
+                label,
+                properties,
+                valid_time,
+                provenance,
+                alias,
+            } => PlannedOp::CreateNode {
+                label: label.clone(),
+                fields: self.fields(index, properties.as_ref(), valid_time, provenance)?,
+                alias: alias.clone(),
+            },
+            BatchOperation::CreateEdge {
+                source_id,
+                target_id,
+                label,
+                properties,
+                valid_time,
+                provenance,
+            } => PlannedOp::CreateEdge {
+                source: self.resolve(index, source_id)?,
+                target: self.resolve(index, target_id)?,
+                label: label.clone(),
+                fields: self.fields(index, properties.as_ref(), valid_time, provenance)?,
+                // Set by `mark_annihilated_edges`, when all deletes are known.
+                annihilated_by: None,
+            },
+            BatchOperation::UpdateNode {
+                node_id,
+                properties,
+                valid_time,
+                provenance,
+            } => PlannedOp::UpdateNode {
+                node_id: self.committed_node(index, node_id, "update")?,
+                fields: self.fields(index, Some(properties), valid_time, provenance)?,
+            },
+            BatchOperation::UpdateEdge {
+                edge_id,
+                properties,
+                valid_time,
+                provenance,
+            } => PlannedOp::UpdateEdge {
+                edge_id: self.committed_edge(index, *edge_id)?,
+                fields: self.fields(index, Some(properties), valid_time, provenance)?,
+            },
+            BatchOperation::DeleteNode {
+                node_id,
+                detach,
+                valid_time,
+            } => self.plan_delete_node(index, node_id, detach.unwrap_or(false), valid_time)?,
+            BatchOperation::DeleteEdge {
+                edge_id,
+                valid_time,
+            } => PlannedOp::DeleteEdge {
+                edge_id: self.committed_edge(index, *edge_id)?,
+                valid_from: self.server.batch_valid_time(index, valid_time)?,
+            },
+            // Committed node id only, one write per committed entity: the
+            // same rules as update and delete.
+            BatchOperation::CompareAndSetNode {
+                node_id,
+                expected_version,
+                properties,
+                valid_time,
+                provenance,
+            } => PlannedOp::CompareAndSetNode {
+                node_id: self.committed_node(index, node_id, "compare-and-set")?,
+                expected_version: self.expected_version(index, *expected_version)?,
+                fields: self.fields(index, properties.as_ref(), valid_time, provenance)?,
+            },
+        })
+    }
+
+    /// Parse the properties, the valid time, and the provenance, in this
+    /// order.
+    fn fields(
+        &self,
+        index: usize,
+        properties: Option<&HashMap<String, serde_json::Value>>,
+        valid_time: &Option<String>,
+        provenance: &Option<ProvenanceRequest>,
+    ) -> PlanResult<WriteFields> {
+        Ok(WriteFields {
+            properties: self.server.batch_properties(index, properties)?,
+            valid_from: self.server.batch_valid_time(index, valid_time)?,
+            provenance: self.server.batch_provenance(index, provenance.clone())?,
+        })
+    }
+
+    fn resolve(&self, index: usize, node_ref: &BatchNodeRef) -> PlanResult<ResolvedNode> {
+        self.server.batch_resolve_ref(
+            index,
+            node_ref,
+            &self.aliases,
+            self.ops,
+            &self.deleted_nodes,
+        )
+    }
+
+    fn committed_node(
+        &mut self,
+        index: usize,
+        node_ref: &BatchNodeRef,
+        verb: &str,
+    ) -> PlanResult<NodeId> {
+        self.server
+            .batch_committed_node(index, node_ref, verb, &mut self.written_nodes)
+    }
+
+    fn committed_edge(&mut self, index: usize, id: u64) -> PlanResult<EdgeId> {
+        self.server
+            .batch_committed_edge(index, id, &mut self.written_edges)
+    }
+
+    fn expected_version(
+        &self,
+        index: usize,
+        version: u64,
+    ) -> PlanResult<crate::core::id::VersionId> {
+        crate::core::id::VersionId::new(version).map_err(|e| {
+            self.server.batch_invalid(
+                index,
+                format!("Operation {index}: invalid expected_version: {e}"),
+                serde_json::Map::new(),
+            )
+        })
+    }
+
+    /// Validate a `delete_node` op and record the delete for later ops.
+    ///
+    /// A cascade (`detach: true`) cannot be backdated, so `valid_time` with
+    /// `detach: true` is rejected.
+    fn plan_delete_node(
+        &mut self,
+        index: usize,
+        node_ref: &BatchNodeRef,
+        detach: bool,
+        valid_time: &Option<String>,
+    ) -> PlanResult<PlannedOp> {
+        let valid_from = self.server.batch_valid_time(index, valid_time)?;
+        if detach && valid_from.is_some() {
+            return Err(self.server.batch_invalid(
+                index,
+                format!(
+                    "Operation {index}: valid_time is not supported together with \
+                     detach:true; cascade delete does not support backdating. Delete \
+                     the connected edges individually with valid_time, or omit \
+                     valid_time to cascade-delete at now."
+                ),
+                serde_json::Map::new(),
+            ));
+        }
+        let node_id = self.committed_node(index, node_ref, "delete")?;
+        self.deleted_nodes.insert(node_id.as_u64(), (index, detach));
+        Ok(PlannedOp::DeleteNode {
+            node_id,
+            detach,
+            valid_from,
+        })
+    }
+
+    /// Annihilation pass, after all deletes are known.
+    ///
+    /// A batch-created edge whose committed endpoint a later `delete_node` +
+    /// `detach: true` removes is elided from the transaction (module docs).
+    /// The earliest such delete wins. An elided edge with an explicit
+    /// valid_time is rejected: the elision would erase a backdated fact that
+    /// single-op sequencing (create, commit, then delete) keeps in history.
+    fn mark_annihilated_edges(&self, planned: &mut [PlannedOp]) -> PlanResult<()> {
+        for (index, op) in planned.iter_mut().enumerate() {
+            let PlannedOp::CreateEdge {
+                source,
+                target,
+                fields,
+                annihilated_by,
+                ..
+            } = op
+            else {
+                continue;
+            };
+            let Some(k) = first_detach_delete(index, [*source, *target], &self.deleted_nodes)
+            else {
+                continue;
+            };
+            if fields.valid_from.is_some() {
+                let mut details = serde_json::Map::new();
+                details.insert("removed_by_delete_at_index".to_string(), json!(k));
+                return Err(self.server.batch_invalid(
+                    index,
+                    format!(
+                        "Operation {index}: this create_edge carries an explicit valid_time, \
+                         but operation {k} detach-deletes one of its endpoints later in the \
+                         batch, which would elide the edge and silently erase the backdated \
+                         fact. Drop the create_edge from this batch, or commit it in a \
+                         separate call before the delete (single-op sequencing preserves the \
+                         fact in history)."
+                    ),
+                    details,
+                ));
+            }
+            *annihilated_by = Some(k);
+        }
+        Ok(())
+    }
+}
+
+/// A phase-1 result. The error is boxed to keep the happy path small
+/// (clippy `result_large_err`).
+type PlanResult<T> = Result<T, Box<CallToolResult>>;
+
+// ============================================================================
+// Phase 2 — execution inside one write transaction
+// ============================================================================
+
+/// Phase-2 state: the transaction and the batch-local ledger.
+struct BatchRun<'t> {
+    tx: &'t mut crate::api::transaction::WriteTransaction,
+    /// Real `NodeId` of each `create_node` op, by op index (local-ref target).
+    created_nodes: Vec<Option<NodeId>>,
+    /// Edges created in this batch, with resolved endpoints.
+    /// `count_connected_edges` and `delete_node_cascade` see only committed
+    /// storage, so the #3209 contract in a batch uses this ledger
+    /// (Issue #3231).
+    batch_edges: Vec<BatchEdge>,
+    /// Committed edges deleted so far (explicitly or by cascade) -> op index.
+    deleted_committed_edges: HashMap<u64, usize>,
+    /// Committed edges updated so far -> (source, target, op index). A later
+    /// cascade over one of them is refused: it would discard the update.
+    updated_committed_edges: HashMap<u64, (NodeId, NodeId, usize)>,
+    /// Ids of entities created in this batch -> op index. An update or
+    /// delete of one of them is a guessed-id write to an uncommitted entity:
+    /// the v1-scope rejection that `batch_committed_node` applies to the
+    /// `$ref` spelling. Buffer-aware reads (Issue #3417) removed the
+    /// `NOT_FOUND` that used to catch the integer-id form.
+    created_node_ids: HashMap<u64, usize>,
+    created_edge_ids: HashMap<u64, usize>,
+    ref_map: serde_json::Map<String, serde_json::Value>,
+}
+
+impl<'t> BatchRun<'t> {
+    fn new(tx: &'t mut crate::api::transaction::WriteTransaction, op_count: usize) -> Self {
+        Self {
+            tx,
+            created_nodes: vec![None; op_count],
+            batch_edges: Vec::new(),
+            deleted_committed_edges: HashMap::new(),
+            updated_committed_edges: HashMap::new(),
+            created_node_ids: HashMap::new(),
+            created_edge_ids: HashMap::new(),
+            ref_map: serde_json::Map::new(),
+        }
+    }
+
+    /// Execute the planned ops in order.
+    fn run(mut self, planned: &[PlannedOp]) -> Result<BatchOutput, BatchAbort> {
+        let mut results = Vec::with_capacity(planned.len());
+        for (index, op) in planned.iter().enumerate() {
+            results.push(self.apply(index, op)?);
+        }
+        Ok((results, self.ref_map))
+    }
+
+    /// Execute the op at `index`. Returns its result object.
+    fn apply(&mut self, index: usize, op: &PlannedOp) -> Result<serde_json::Value, BatchAbort> {
+        match op {
+            PlannedOp::CreateNode {
+                label,
+                fields,
+                alias,
+            } => self.create_node(index, label, fields, alias.as_deref()),
+            PlannedOp::CreateEdge {
+                source,
+                target,
+                label,
+                fields,
+                annihilated_by,
+            } => {
+                let source = resolve_local(index, *source, &self.created_nodes)?;
+                let target = resolve_local(index, *target, &self.created_nodes)?;
+                match annihilated_by {
+                    Some(k) => Ok(self.elide_edge(index, source, target, *k)),
+                    None => self.create_edge(index, source, target, label, fields),
+                }
+            }
+            PlannedOp::UpdateNode { node_id, fields } => self.update_node(index, *node_id, fields),
+            PlannedOp::UpdateEdge { edge_id, fields } => self.update_edge(index, *edge_id, fields),
+            PlannedOp::DeleteNode {
+                node_id,
+                detach,
+                valid_from,
+            } => self.delete_node(index, *node_id, *detach, *valid_from),
+            PlannedOp::DeleteEdge {
+                edge_id,
+                valid_from,
+            } => self.delete_edge(index, *edge_id, *valid_from),
+            PlannedOp::CompareAndSetNode {
+                node_id,
+                expected_version,
+                fields,
+            } => self.compare_and_set_node(index, *node_id, *expected_version, fields),
+        }
+    }
+
+    fn create_node(
+        &mut self,
+        index: usize,
+        label: &str,
+        fields: &WriteFields,
+        alias: Option<&str>,
+    ) -> Result<serde_json::Value, BatchAbort> {
+        let node_id = self
+            .tx
+            .create_node_with_options(label, fields.properties.clone(), fields.options())
+            .map_err(op_err(index))?;
+        let version_id = self.tx.buffered_node_version(node_id).map(|v| v.as_u64());
+        self.created_nodes[index] = Some(node_id);
+        self.created_node_ids.insert(node_id.as_u64(), index);
+        if let Some(alias) = alias {
+            self.ref_map
+                .insert(alias.to_string(), json!(node_id.as_u64()));
+        }
+        Ok(json!({
+            "op": "create_node",
+            "index": index,
+            "ref": alias,
+            "node_id": node_id.as_u64(),
+            "version_id": version_id
+        }))
+    }
+
+    /// Record an elided edge: a later detach-delete of an endpoint removes
+    /// it (module docs). The edge never goes to the transaction. The ledger
+    /// keeps it for the edge counts.
+    fn elide_edge(
+        &mut self,
+        index: usize,
+        source: NodeId,
+        target: NodeId,
+        removed_at: usize,
+    ) -> serde_json::Value {
+        self.batch_edges.push(BatchEdge {
+            source,
+            target,
+            annihilated_by: Some(removed_at),
+        });
+        json!({
+            "op": "create_edge",
+            "index": index,
+            "edge_id": serde_json::Value::Null,
+            "version_id": serde_json::Value::Null,
+            "source_id": source.as_u64(),
+            "target_id": target.as_u64(),
+            "removed_by_delete_at_index": removed_at
+        })
+    }
+
+    fn create_edge(
+        &mut self,
+        index: usize,
+        source: NodeId,
+        target: NodeId,
+        label: &str,
+        fields: &WriteFields,
+    ) -> Result<serde_json::Value, BatchAbort> {
+        let edge_id = self
+            .tx
+            .create_edge_with_options(
+                source,
+                target,
+                label,
+                fields.properties.clone(),
+                fields.options(),
+            )
+            .map_err(op_err(index))?;
+        let version_id = self.tx.buffered_edge_version(edge_id).map(|v| v.as_u64());
+        self.created_edge_ids.insert(edge_id.as_u64(), index);
+        self.batch_edges.push(BatchEdge {
+            source,
+            target,
+            annihilated_by: None,
+        });
+        Ok(json!({
+            "op": "create_edge",
+            "index": index,
+            "edge_id": edge_id.as_u64(),
+            "version_id": version_id,
+            "source_id": source.as_u64(),
+            "target_id": target.as_u64()
+        }))
+    }
+
+    fn update_node(
+        &mut self,
+        index: usize,
+        node_id: NodeId,
+        fields: &WriteFields,
+    ) -> Result<serde_json::Value, BatchAbort> {
+        self.check_not_created_node(index, node_id, "update")?;
+        self.tx
+            .update_node_with_options(node_id, fields.properties.clone(), fields.options())
+            .map_err(op_err(index))?;
+        let version_id = self.tx.buffered_node_version(node_id).map(|v| v.as_u64());
+        Ok(json!({
+            "op": "update_node",
+            "index": index,
+            "node_id": node_id.as_u64(),
+            "version_id": version_id
+        }))
+    }
+
+    fn update_edge(
+        &mut self,
+        index: usize,
+        edge_id: EdgeId,
+        fields: &WriteFields,
+    ) -> Result<serde_json::Value, BatchAbort> {
+        self.check_not_created_edge(index, edge_id, "update")?;
+        self.check_not_cascaded(index, edge_id)?;
+        // Keep the endpoints: a later detach-delete of an endpoint is then
+        // refused, and does not discard this update.
+        let edge = self.tx.get_edge(edge_id).map_err(op_err(index))?;
+        self.tx
+            .update_edge_with_options(edge_id, fields.properties.clone(), fields.options())
+            .map_err(op_err(index))?;
+        let version_id = self.tx.buffered_edge_version(edge_id).map(|v| v.as_u64());
+        self.updated_committed_edges
+            .insert(edge_id.as_u64(), (edge.source, edge.target, index));
+        Ok(json!({
+            "op": "update_edge",
+            "index": index,
+            "edge_id": edge_id.as_u64(),
+            "version_id": version_id
+        }))
+    }
+
+    /// Execute a `delete_node` op under the #3209 safe-by-default contract,
+    /// counted against committed **and** batch-created adjacency.
+    fn delete_node(
+        &mut self,
+        index: usize,
+        node_id: NodeId,
+        detach: bool,
+        valid_from: Option<Timestamp>,
+    ) -> Result<serde_json::Value, BatchAbort> {
+        self.check_not_created_node(index, node_id, "delete")?;
+        // Existence check through the transaction (the same snapshot as the
+        // delete), so a missing node reports NOT_FOUND at this index.
+        self.tx.get_node(node_id).map_err(op_err(index))?;
+        let live_committed = self.live_committed_edges(index, node_id)?;
+        // Batch-created edges still alive at this op. The ledger has one
+        // entry for each edge, so a batch self-loop counts once.
+        let live_batch = self
+            .batch_edges
+            .iter()
+            .filter(|e| e.touches(node_id) && e.alive_at(index))
+            .count();
+        let connected_edges = live_committed.len() + live_batch;
+        let edges_removed = if detach {
+            self.cascade_delete(index, node_id, &live_committed)?
+        } else if connected_edges > 0 {
+            // Refuse by default: never orphan an edge.
+            return Err(BatchAbort::Refused {
+                index,
+                node_id: node_id.as_u64(),
+                connected_edges,
+            });
+        } else {
+            self.tx
+                .delete_node_with_valid_time(node_id, valid_from)
+                .map_err(op_err(index))?;
+            0
+        };
+        Ok(json!({
+            "op": "delete_node",
+            "index": index,
+            "node_id": node_id.as_u64(),
+            "detached": detach,
+            "edges_removed": edges_removed
+        }))
+    }
+
+    /// The distinct committed edges of `node_id` that this batch has not
+    /// deleted. A self-loop is in both directions but is one edge, as in the
+    /// `retract_node` count.
+    fn live_committed_edges(
+        &self,
+        index: usize,
+        node_id: NodeId,
+    ) -> Result<Vec<EdgeId>, BatchAbort> {
+        let mut edges = self.tx.get_outgoing_edges(node_id).map_err(op_err(index))?;
+        edges.extend(self.tx.get_incoming_edges(node_id).map_err(op_err(index))?);
+        edges.sort_unstable();
+        edges.dedup();
+        edges.retain(|e| !self.deleted_committed_edges.contains_key(&e.as_u64()));
+        Ok(edges)
+    }
+
+    /// Detach-delete `node_id`. Returns the number of edges removed: the
+    /// committed edges deleted now, plus the batch-created edges this op
+    /// elides.
+    fn cascade_delete(
+        &mut self,
+        index: usize,
+        node_id: NodeId,
+        live_committed: &[EdgeId],
+    ) -> Result<usize, BatchAbort> {
+        // The cascade would discard an edge update made earlier in this
+        // batch. Refuse, and name the earliest update.
+        if let Some((edge_id, updated_at_index)) = earliest_updated_edge(
+            node_id,
+            &self.updated_committed_edges,
+            &self.deleted_committed_edges,
+        ) {
+            return Err(BatchAbort::UpdatedEdgeCascade {
+                index,
+                edge_id,
+                node_id: node_id.as_u64(),
+                updated_at_index,
+            });
+        }
+        // Manual cascade: `delete_node_cascade` reads committed adjacency
+        // again and deletes edges that this batch already removed.
+        for edge_id in live_committed {
+            self.tx.delete_edge(*edge_id).map_err(op_err(index))?;
+            self.deleted_committed_edges.insert(edge_id.as_u64(), index);
+        }
+        self.tx
+            .delete_node_with_valid_time(node_id, None)
+            .map_err(op_err(index))?;
+        let elided = self
+            .batch_edges
+            .iter()
+            .filter(|e| e.touches(node_id) && e.annihilated_by == Some(index))
+            .count();
+        Ok(live_committed.len() + elided)
+    }
+
+    fn delete_edge(
+        &mut self,
+        index: usize,
+        edge_id: EdgeId,
+        valid_from: Option<Timestamp>,
+    ) -> Result<serde_json::Value, BatchAbort> {
+        self.check_not_created_edge(index, edge_id, "delete")?;
+        self.check_not_cascaded(index, edge_id)?;
+        self.tx
+            .delete_edge_with_valid_time(edge_id, valid_from)
+            .map_err(op_err(index))?;
+        self.deleted_committed_edges.insert(edge_id.as_u64(), index);
+        Ok(json!({
+            "op": "delete_edge",
+            "index": index,
+            "edge_id": edge_id.as_u64()
+        }))
+    }
+
+    /// A `CasMismatch` aborts the whole batch through `BatchAbort::Op`
+    /// (`FAILED_PRECONDITION`).
+    fn compare_and_set_node(
+        &mut self,
+        index: usize,
+        node_id: NodeId,
+        expected_version: crate::core::id::VersionId,
+        fields: &WriteFields,
+    ) -> Result<serde_json::Value, BatchAbort> {
+        self.check_not_created_node(index, node_id, "compare-and-set")?;
+        let version_id = self
+            .tx
+            .compare_and_set_node_with_options(
+                node_id,
+                expected_version,
+                fields.properties.clone(),
+                fields.options(),
+            )
+            .map_err(op_err(index))?;
+        Ok(json!({
+            "op": "compare_and_set_node",
+            "index": index,
+            "node_id": node_id.as_u64(),
+            "version_id": version_id.as_u64()
+        }))
+    }
+
+    /// Reject a write to a node that this batch created (see
+    /// `created_node_ids`).
+    fn check_not_created_node(
+        &self,
+        index: usize,
+        node_id: NodeId,
+        verb: &'static str,
+    ) -> Result<(), BatchAbort> {
+        reject_batch_created(
+            index,
+            &self.created_node_ids,
+            "node",
+            node_id.as_u64(),
+            verb,
+        )
+    }
+
+    /// Reject a write to an edge that this batch created.
+    fn check_not_created_edge(
+        &self,
+        index: usize,
+        edge_id: EdgeId,
+        verb: &'static str,
+    ) -> Result<(), BatchAbort> {
+        reject_batch_created(
+            index,
+            &self.created_edge_ids,
+            "edge",
+            edge_id.as_u64(),
+            verb,
+        )
+    }
+
+    /// Reject a write to a committed edge that an earlier cascade removed.
+    fn check_not_cascaded(&self, index: usize, edge_id: EdgeId) -> Result<(), BatchAbort> {
+        match self.deleted_committed_edges.get(&edge_id.as_u64()) {
+            Some(&removed_at_index) => Err(BatchAbort::EdgeRemovedByCascade {
+                index,
+                edge_id: edge_id.as_u64(),
+                removed_at_index,
+            }),
+            None => Ok(()),
+        }
+    }
+}
+
+// ============================================================================
 // Free helpers
 // ============================================================================
 
@@ -1739,3 +1798,86 @@ fn resolve_local(
             }),
     }
 }
+
+/// Map a database error to the abort for the op at `index`.
+fn op_err(index: usize) -> impl Fn(Error) -> BatchAbort {
+    move |source| BatchAbort::Op { index, source }
+}
+
+/// Reject a write to the entity `id` if this batch created it.
+fn reject_batch_created(
+    index: usize,
+    created: &HashMap<u64, usize>,
+    entity: &'static str,
+    id: u64,
+    verb: &'static str,
+) -> Result<(), BatchAbort> {
+    match created.get(&id) {
+        Some(&created_at_index) => Err(BatchAbort::BatchCreatedRefWrite {
+            index,
+            entity,
+            id,
+            created_at_index,
+            verb,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The rule that a `ref` alias breaks, if any. Duplicates are checked
+/// separately.
+fn alias_rule_violation(index: usize, alias: &str) -> Option<String> {
+    if alias.is_empty() {
+        return Some(format!("Operation {index}: `ref` must not be empty"));
+    }
+    if alias.starts_with('$') {
+        return Some(format!(
+            "Operation {index}: `ref` \"{alias}\" must not start with '$' \
+             (the '$' prefix is used when referencing, not when defining)"
+        ));
+    }
+    if alias.chars().all(|c| c.is_ascii_digit()) {
+        return Some(format!(
+            "Operation {index}: `ref` \"{alias}\" must not be purely numeric; \
+             numeric references are reserved for positional '$<index>' refs"
+        ));
+    }
+    None
+}
+
+/// The earliest op after `index` that detach-deletes a committed endpoint.
+fn first_detach_delete(
+    index: usize,
+    endpoints: [ResolvedNode; 2],
+    deleted_nodes: &HashMap<u64, (usize, bool)>,
+) -> Option<usize> {
+    endpoints
+        .iter()
+        .filter_map(|endpoint| match endpoint {
+            ResolvedNode::Committed(node_id) => deleted_nodes.get(&node_id.as_u64()),
+            ResolvedNode::Local(_) => None,
+        })
+        .filter(|&&(k, detach)| detach && k > index)
+        .map(|&(k, _)| k)
+        .min()
+}
+
+/// The earliest update in this batch of a live committed edge of `node_id`,
+/// as `(edge_id, updated_at_index)`. The minimum index makes the result
+/// independent of the `HashMap` order.
+fn earliest_updated_edge(
+    node_id: NodeId,
+    updated: &HashMap<u64, (NodeId, NodeId, usize)>,
+    deleted: &HashMap<u64, usize>,
+) -> Option<(u64, usize)> {
+    updated
+        .iter()
+        .filter(|(edge_id, (source, target, _))| {
+            (*source == node_id || *target == node_id) && !deleted.contains_key(*edge_id)
+        })
+        .map(|(edge_id, (_, _, updated_at))| (*edge_id, *updated_at))
+        .min_by_key(|&(_, updated_at)| updated_at)
+}
+
+#[cfg(test)]
+mod tests;
