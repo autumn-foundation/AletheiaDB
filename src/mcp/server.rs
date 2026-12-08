@@ -165,6 +165,7 @@ use super::error::{McpError, McpErrorCode, query_kind_classification};
 use super::limits::{
     EffectiveQueryLimits, LimitCounters, LimitCountsSnapshot, LimitDimension, QueryLimitsConfig,
 };
+use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::*;
 use crate::auth::{AccessClass, AuthMode, Principal};
 
@@ -650,9 +651,7 @@ impl AletheiaMcpServer {
     /// }
     /// ```
     pub fn get_node(&self, req: GetNodeRequest) -> String {
-        Self::extract_text(self.handle_get_node(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_get_node(req, None).into_call_result())
     }
 
     /// Create a new node.
@@ -692,9 +691,7 @@ impl AletheiaMcpServer {
     /// }
     /// ```
     pub fn create_node(&self, req: CreateNodeRequest) -> String {
-        Self::extract_text(self.handle_create_node(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_create_node(req).into_call_result())
     }
 
     /// Update a node's properties.
@@ -708,9 +705,7 @@ impl AletheiaMcpServer {
     ///
     /// Returns the updated node object.
     pub fn update_node(&self, req: UpdateNodeRequest) -> String {
-        Self::extract_text(self.handle_update_node(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_update_node(req).into_call_result())
     }
 
     /// Generate a single dense embedding from text (Issue #2906).
@@ -758,9 +753,7 @@ impl AletheiaMcpServer {
     /// the node together with all connected edges; the response then reports
     /// `edges_removed`. A node with no connected edges always deletes cleanly.
     pub fn delete_node(&self, req: DeleteNodeRequest) -> String {
-        Self::extract_text(self.handle_delete_node(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_delete_node(req).into_call_result())
     }
 
     /// Retract a node as of a valid time (Issue #3230).
@@ -778,9 +771,7 @@ impl AletheiaMcpServer {
     /// already-retracted node is an idempotent no-op returning the existing
     /// interval with `already_retracted: true`.
     pub fn retract_node(&self, req: RetractNodeRequest) -> String {
-        Self::extract_text(self.handle_retract_node(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_retract_node(req).into_call_result())
     }
 
     /// Retract an edge as of a valid time (Issue #3230).
@@ -797,9 +788,7 @@ impl AletheiaMcpServer {
     ///
     /// Removes the node and any edges connected to it, maintaining referential integrity.
     pub fn delete_node_cascade(&self, req: DeleteNodeCascadeRequest) -> String {
-        Self::extract_text(self.handle_delete_node_cascade(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_delete_node_cascade(req).into_call_result())
     }
 
     /// List nodes with optional filtering.
@@ -1702,21 +1691,19 @@ impl AletheiaMcpServer {
     ///
     /// Collapses the otherwise-duplicated "if present, parse, else None" handling for the
     /// changefeed's optional time bounds.
-    // clippy::result_large_err: the Err is rmcp's `CallToolResult` (~176B), the
-    // MCP error-response type carried across the whole tool surface; boxing it
-    // would ripple through the entire MCP `Result` API and every `?` call site.
-    // Cold error path. Allowed pending a deliberate Box refactor.
-    #[allow(clippy::result_large_err)]
     fn parse_opt_timestamp(
         &self,
         label: &str,
         value: &Option<String>,
-    ) -> std::result::Result<Option<Timestamp>, CallToolResult> {
+    ) -> ToolResult<Option<Timestamp>> {
         value
             .as_deref()
             .map(|s| self.parse_timestamp(s))
             .transpose()
-            .map_err(|e| self.invalid_argument(&format!("Invalid {label}: {e}")))
+            .map_err(|e| {
+                self.invalid_argument(&format!("Invalid {label}: {e}"))
+                    .into()
+            })
     }
 
     /// Parse an optional namespace **write** argument (Issue #3349, PR3a),
@@ -1724,18 +1711,17 @@ impl AletheiaMcpServer {
     /// name. `None`/absent ⇒ the default namespace (unchanged behavior). A
     /// supplied `"default"` resolves to the default namespace (equivalent to
     /// omitting it).
-    // clippy::result_large_err: Err is rmcp's `CallToolResult` (~176B); see
-    // `parse_opt_timestamp`.
-    #[allow(clippy::result_large_err)]
     fn parse_opt_namespace(
         &self,
         value: &Option<String>,
-    ) -> std::result::Result<Option<crate::core::namespace::Namespace>, CallToolResult> {
+    ) -> ToolResult<Option<crate::core::namespace::Namespace>> {
         match value.as_deref() {
             None => Ok(None),
             Some(s) => match crate::core::namespace::Namespace::new(s) {
                 Ok(ns) => Ok(Some(ns)),
-                Err(e) => Err(self.db_error(crate::core::error::Error::Namespace(e))),
+                Err(e) => Err(self
+                    .db_error(crate::core::error::Error::Namespace(e))
+                    .into()),
             },
         }
     }
@@ -1744,16 +1730,13 @@ impl AletheiaMcpServer {
     /// (update / delete — Issue #3349, PR3a): a namespace is immutable after
     /// creation, so supplying one is `INVALID_ARGUMENT`
     /// ([`NamespaceError::Immutable`]) rather than a silent no-op. `None` ⇒ OK.
-    // clippy::result_large_err: Err is rmcp's `CallToolResult`; see above.
-    #[allow(clippy::result_large_err)]
-    fn reject_namespace_on_write_update(
-        &self,
-        value: &Option<String>,
-    ) -> std::result::Result<(), CallToolResult> {
+    fn reject_namespace_on_write_update(&self, value: &Option<String>) -> ToolResult<()> {
         if value.is_some() {
-            return Err(self.db_error(crate::core::error::Error::Namespace(
-                crate::core::namespace::NamespaceError::Immutable,
-            )));
+            return Err(self
+                .db_error(crate::core::error::Error::Namespace(
+                    crate::core::namespace::NamespaceError::Immutable,
+                ))
+                .into());
         }
         Ok(())
     }
@@ -1780,12 +1763,10 @@ impl AletheiaMcpServer {
     /// with `details.namespace`. An unknown (unregistered) namespace is not
     /// rejected here — it surfaces as `NOT_FOUND` when the scoped read validates
     /// the scope against the registry (`details.namespace`).
-    // clippy::result_large_err: Err is rmcp's `CallToolResult`; see above.
-    #[allow(clippy::result_large_err)]
     fn parse_opt_scope(
         &self,
         value: &Option<serde_json::Value>,
-    ) -> std::result::Result<Option<crate::core::namespace::NamespaceScope>, CallToolResult> {
+    ) -> ToolResult<Option<crate::core::namespace::NamespaceScope>> {
         use crate::core::error::Error;
         use crate::core::namespace::{Namespace, NamespaceScope};
         let Some(value) = value else {
@@ -1799,31 +1780,31 @@ impl AletheiaMcpServer {
             serde_json::Value::String(s) if s == "all" => NamespaceScope::All,
             serde_json::Value::String(s) => match Namespace::new(s.as_str()) {
                 Ok(ns) => NamespaceScope::Single(ns),
-                Err(e) => return Err(self.db_error(Error::Namespace(e))),
+                Err(e) => return Err(self.db_error(Error::Namespace(e)).into()),
             },
             serde_json::Value::Array(arr) => {
                 let mut namespaces = Vec::with_capacity(arr.len());
                 for el in arr {
                     let Some(name) = el.as_str() else {
-                        return Err(
-                            self.invalid_argument("namespace scope array elements must be strings")
-                        );
+                        return Err(self
+                            .invalid_argument("namespace scope array elements must be strings")
+                            .into());
                     };
                     match Namespace::new(name) {
                         Ok(ns) => namespaces.push(ns),
-                        Err(e) => return Err(self.db_error(Error::Namespace(e))),
+                        Err(e) => return Err(self.db_error(Error::Namespace(e)).into()),
                     }
                 }
                 // Empty list ⇒ INVALID_ARGUMENT (never-silently-match-nothing).
                 match NamespaceScope::list(namespaces) {
                     Ok(scope) => scope,
-                    Err(e) => return Err(self.db_error(Error::Namespace(e))),
+                    Err(e) => return Err(self.db_error(Error::Namespace(e)).into()),
                 }
             }
             _ => {
-                return Err(self.invalid_argument(
-                    "namespace must be a string, an array of strings, or \"all\"",
-                ));
+                return Err(self
+                    .invalid_argument("namespace must be a string, an array of strings, or \"all\"")
+                    .into());
             }
         };
         Ok(Some(scope))
@@ -1835,16 +1816,14 @@ impl AletheiaMcpServer {
     /// narrowing scope with a structured `INVALID_ARGUMENT` — never a silently
     /// unscoped result (never-silently-wrong). A malformed / empty scope still
     /// surfaces its own `parse_opt_scope` error.
-    // clippy::result_large_err: Err is rmcp's `CallToolResult`; see above.
-    #[allow(clippy::result_large_err)]
     fn reject_unsupported_scope(
         &self,
         value: &Option<serde_json::Value>,
         message: &str,
-    ) -> std::result::Result<(), CallToolResult> {
+    ) -> ToolResult<()> {
         match self.parse_opt_scope(value)? {
             None | Some(crate::core::namespace::NamespaceScope::All) => Ok(()),
-            Some(_) => Err(self.invalid_argument(message)),
+            Some(_) => Err(self.invalid_argument(message).into()),
         }
     }
 
@@ -1860,14 +1839,11 @@ impl AletheiaMcpServer {
     /// (transaction_time defaults to now), matching the Rust API's
     /// `get_node_at_valid_time`/`get_node_at_transaction_time` convenience
     /// methods, which default the unspecified dimension the same way.
-    // clippy::result_large_err: Err is rmcp's `CallToolResult` (~176B); see
-    // `parse_opt_timestamp` — boxing would cascade through the MCP `Result` API.
-    #[allow(clippy::result_large_err)]
     fn resolve_bitemporal_as_of(
         &self,
         as_of_valid_time: &Option<String>,
         as_of_transaction_time: &Option<String>,
-    ) -> std::result::Result<Option<(Timestamp, Timestamp)>, CallToolResult> {
+    ) -> ToolResult<Option<(Timestamp, Timestamp)>> {
         let valid_time = self.parse_opt_timestamp("as_of_valid_time", as_of_valid_time)?;
         let transaction_time =
             self.parse_opt_timestamp("as_of_transaction_time", as_of_transaction_time)?;
@@ -1897,13 +1873,10 @@ impl AletheiaMcpServer {
     /// deliberately has no `principal` field, so callers cannot forge it.
     /// Anonymous-mode sessions (and the embedded `new()` constructor)
     /// record no principal -- the field is absent, not an empty string.
-    // clippy::result_large_err: Err is rmcp's `CallToolResult` (~176B); see
-    // `parse_opt_timestamp` — boxing would cascade through the MCP `Result` API.
-    #[allow(clippy::result_large_err)]
     pub(crate) fn parse_opt_provenance(
         &self,
         value: Option<crate::mcp::tools::ProvenanceRequest>,
-    ) -> std::result::Result<Option<Provenance>, CallToolResult> {
+    ) -> ToolResult<Option<Provenance>> {
         let principal = self.session_principal().map(|p| p.name);
         let supplied = match value {
             Some(req) => {
@@ -1956,13 +1929,10 @@ impl AletheiaMcpServer {
     /// Invalid values fail closed with a structured `INVALID_ARGUMENT` whose
     /// `details.field` names the offending parameter (AC5) — never a silent
     /// empty result.
-    // clippy::result_large_err: Err is rmcp's `CallToolResult` (~176B); see
-    // `parse_opt_timestamp` — boxing would cascade through the MCP `Result` API.
-    #[allow(clippy::result_large_err)]
     pub(crate) fn parse_provenance_filter(
         &self,
         args: &serde_json::Value,
-    ) -> std::result::Result<Option<ProvenanceFilter>, CallToolResult> {
+    ) -> ToolResult<Option<ProvenanceFilter>> {
         let Some(obj) = args.as_object() else {
             return Ok(None);
         };
@@ -1973,7 +1943,9 @@ impl AletheiaMcpServer {
             None | Some(serde_json::Value::Null) => None,
             Some(serde_json::Value::String(s)) => Some(s.clone()),
             Some(_) => {
-                return Err(self.provenance_filter_type_error("provenance_source", "a string"));
+                return Err(self
+                    .provenance_filter_type_error("provenance_source", "a string")
+                    .into());
             }
         };
 
@@ -1985,19 +1957,21 @@ impl AletheiaMcpServer {
                     match item {
                         serde_json::Value::String(s) => out.push(s.clone()),
                         _ => {
-                            return Err(self.provenance_filter_type_error(
-                                "provenance_sources",
-                                "an array of strings",
-                            ));
+                            return Err(self
+                                .provenance_filter_type_error(
+                                    "provenance_sources",
+                                    "an array of strings",
+                                )
+                                .into());
                         }
                     }
                 }
                 Some(out)
             }
             Some(_) => {
-                return Err(
-                    self.provenance_filter_type_error("provenance_sources", "an array of strings")
-                );
+                return Err(self
+                    .provenance_filter_type_error("provenance_sources", "an array of strings")
+                    .into());
             }
         };
 
@@ -2007,13 +1981,14 @@ impl AletheiaMcpServer {
                 Some(f) => Some(f),
                 None => {
                     return Err(self
-                        .provenance_filter_type_error("min_confidence", "a number in [0.0, 1.0]"));
+                        .provenance_filter_type_error("min_confidence", "a number in [0.0, 1.0]")
+                        .into());
                 }
             },
             Some(_) => {
-                return Err(
-                    self.provenance_filter_type_error("min_confidence", "a number in [0.0, 1.0]")
-                );
+                return Err(self
+                    .provenance_filter_type_error("min_confidence", "a number in [0.0, 1.0]")
+                    .into());
             }
         };
 
@@ -2021,7 +1996,9 @@ impl AletheiaMcpServer {
             None | Some(serde_json::Value::Null) => false,
             Some(serde_json::Value::Bool(b)) => *b,
             Some(_) => {
-                return Err(self.provenance_filter_type_error("include_unattributed", "a boolean"));
+                return Err(self
+                    .provenance_filter_type_error("include_unattributed", "a boolean")
+                    .into());
             }
         };
 
@@ -2036,6 +2013,7 @@ impl AletheiaMcpServer {
                 McpError::new(McpErrorCode::InvalidArgument, e.to_string())
                     .details(json!({ "field": e.field() })),
             )
+            .into()
         })
     }
 
@@ -2057,14 +2035,11 @@ impl AletheiaMcpServer {
     /// an invalid weight/parameter maps to `INVALID_ARGUMENT` (#3234,
     /// `retriable:false`) — `FusionPolicyError` is not a `db::Error`, so it is
     /// mapped directly here.
-    // clippy::result_large_err: Err is rmcp's `CallToolResult`; see
-    // `parse_provenance_filter`.
     #[cfg(feature = "semantic-retrieval-fusion")]
-    #[allow(clippy::result_large_err)]
     pub(crate) fn parse_fusion_policy(
         &self,
         args: &serde_json::Value,
-    ) -> std::result::Result<Option<crate::db::fusion::FusionPolicy>, CallToolResult> {
+    ) -> ToolResult<Option<crate::db::fusion::FusionPolicy>> {
         let Some(obj) = args.as_object() else {
             return Ok(None);
         };
@@ -2072,22 +2047,24 @@ impl AletheiaMcpServer {
             None | Some(serde_json::Value::Null) => return Ok(None),
             Some(serde_json::Value::Object(m)) => m,
             Some(_) => {
-                return Err(self.invalid_argument(
-                    "Invalid 'fusion_policy': expected an object with optional numeric weights",
-                ));
+                return Err(self
+                    .invalid_argument(
+                        "Invalid 'fusion_policy': expected an object with optional numeric weights",
+                    )
+                    .into());
             }
         };
 
         // Read an optional finite f64 field, rejecting a wrong JSON type here so
         // the caller gets a field-named INVALID_ARGUMENT rather than a silently
         // ignored setting.
-        let read_num = |key: &str| -> std::result::Result<Option<f64>, CallToolResult> {
+        let read_num = |key: &str| -> ToolResult<Option<f64>> {
             match policy_val.get(key) {
                 None | Some(serde_json::Value::Null) => Ok(None),
                 Some(serde_json::Value::Number(n)) => Ok(Some(n.as_f64().unwrap_or(f64::NAN))),
-                Some(_) => Err(self.invalid_argument(&format!(
-                    "Invalid 'fusion_policy.{key}': expected a number"
-                ))),
+                Some(_) => Err(self
+                    .invalid_argument(&format!("Invalid 'fusion_policy.{key}': expected a number"))
+                    .into()),
             }
         };
 
@@ -2113,6 +2090,7 @@ impl AletheiaMcpServer {
                 McpError::new(McpErrorCode::InvalidArgument, e.to_string())
                     .details(json!({ "param": "fusion_policy" })),
             )
+            .into()
         })
     }
 
@@ -2138,13 +2116,10 @@ impl AletheiaMcpServer {
     /// version actually *exists* is checked by the write path
     /// (`validate_sources`) so a dangling reference becomes a `NOT_FOUND`
     /// rather than an `INVALID_ARGUMENT`.
-    // clippy::result_large_err: Err is rmcp's `CallToolResult` (~176B); see
-    // `parse_opt_timestamp` — boxing would cascade through the MCP `Result` API.
-    #[allow(clippy::result_large_err)]
     fn parse_lineage_ref(
         &self,
         req: &crate::mcp::tools::LineageRefRequest,
-    ) -> std::result::Result<crate::core::lineage::LineageRef, CallToolResult> {
+    ) -> ToolResult<crate::core::lineage::LineageRef> {
         let version = VersionId::new(req.version)
             .map_err(|e| self.invalid_argument(&format!("Invalid derived_from version: {e}")))?;
         let entity = match req.entity_kind.trim().to_ascii_lowercase().as_str() {
@@ -2155,9 +2130,11 @@ impl AletheiaMcpServer {
                 self.invalid_argument(&format!("Invalid derived_from edge id: {e}"))
             })?),
             other => {
-                return Err(self.invalid_argument(&format!(
-                    "Invalid derived_from entity_kind '{other}': expected 'node' or 'edge'"
-                )));
+                return Err(self
+                    .invalid_argument(&format!(
+                        "Invalid derived_from entity_kind '{other}': expected 'node' or 'edge'"
+                    ))
+                    .into());
             }
         };
         Ok(crate::core::lineage::LineageRef { entity, version })
@@ -2166,14 +2143,10 @@ impl AletheiaMcpServer {
     /// Parse the optional `derived_from` list on a write request into core
     /// [`LineageRef`](crate::core::lineage::LineageRef)s (Issue #3371). `None`
     /// or an empty list yields an empty vec (no lineage recorded).
-    // clippy::result_large_err: Err is rmcp's `CallToolResult` (~176B); see
-    // `parse_opt_timestamp` — boxing would cascade through the MCP `Result` API.
-    // Also covers the inner `map(|r| self.parse_lineage_ref(r))` closure.
-    #[allow(clippy::result_large_err)]
     fn parse_derived_from(
         &self,
         value: &Option<Vec<crate::mcp::tools::LineageRefRequest>>,
-    ) -> std::result::Result<Vec<crate::core::lineage::LineageRef>, CallToolResult> {
+    ) -> ToolResult<Vec<crate::core::lineage::LineageRef>> {
         match value {
             None => Ok(Vec::new()),
             Some(list) => list.iter().map(|r| self.parse_lineage_ref(r)).collect(),
@@ -2330,6 +2303,65 @@ impl AletheiaMcpServer {
             );
         }
         self.error_result(McpError::from_db_error(&e))
+    }
+
+    /// Deserialize a tool's raw JSON arguments into its typed request.
+    fn parse_args<R: serde::de::DeserializeOwned>(&self, args: serde_json::Value) -> ToolResult<R> {
+        serde_json::from_value(args).map_err(|e| {
+            self.invalid_argument(&format!("Invalid arguments: {e}"))
+                .into()
+        })
+    }
+
+    /// Validate a caller-supplied node id.
+    ///
+    /// An out-of-range id is a caller fault, so the message is the bare
+    /// `StorageError` text: `db_error` would wrap it in `Error::Storage` and
+    /// prefix "Storage error: ", which clients before #3234 never saw.
+    fn node_id_arg(&self, raw: u64) -> ToolResult<NodeId> {
+        NodeId::new(raw).map_err(|e| self.invalid_argument(&e.to_string()).into())
+    }
+
+    /// Serialize a typed tool response into a success result.
+    fn success_response<T: serde::Serialize>(&self, response: &T) -> ToolResult<CallToolResult> {
+        let value = serde_json::to_value(response).map_err(|e| {
+            self.error_result(McpError::new(
+                McpErrorCode::Internal,
+                format!("Failed to serialize response: {e}"),
+            ))
+        })?;
+        Ok(self.success_json(value))
+    }
+
+    /// Read a node back after a write and render it with its full vectors.
+    fn written_node_response(&self, node_id: NodeId) -> ToolResult<CallToolResult> {
+        let node = self.db.get_node(node_id).map_err(|e| self.db_error(e))?;
+        self.success_response(&self.node_to_response(&node, true, time::now()))
+    }
+
+    /// The #3209 refusal to delete or retract a node that still has edges.
+    ///
+    /// `FAILED_PRECONDITION` with `details.connected_edges`, plus the legacy
+    /// top-level fields that clients before #3234 read.
+    fn connected_edges_refusal(
+        raw_node_id: u64,
+        connected_edges: usize,
+        message: String,
+    ) -> ToolError {
+        let mut top_level = serde_json::Map::new();
+        top_level.insert("success".to_string(), json!(false));
+        top_level.insert("node_id".to_string(), json!(raw_node_id));
+        top_level.insert("connected_edges".to_string(), json!(connected_edges));
+        top_level.insert("detach_required".to_string(), json!(true));
+        Self::error_result_with_top_level(
+            McpError::new(McpErrorCode::FailedPrecondition, message).details(json!({
+                "node_id": raw_node_id,
+                "connected_edges": connected_edges,
+                "detach_required": true
+            })),
+            top_level,
+        )
+        .into()
     }
 
     /// Attach result-completeness signals (Issue #3226) to a bounded read
@@ -2548,16 +2580,13 @@ impl AletheiaMcpServer {
     /// applying the same optional exact-property filter `list_nodes` /
     /// `find_nodes_at_time` support. Returns a structured error result on a
     /// bad property value.
-    // clippy::result_large_err: Err is rmcp's `CallToolResult` (~176B); see
-    // `parse_opt_timestamp` — boxing would cascade through the MCP `Result` API.
-    #[allow(clippy::result_large_err)]
     fn fetch_node_candidates(
         &self,
         label: &str,
         property_key: &Option<String>,
         property_value: &Option<serde_json::Value>,
         snapshot: (Timestamp, Timestamp),
-    ) -> Result<crate::db::ops::NodesAtTime, CallToolResult> {
+    ) -> ToolResult<crate::db::ops::NodesAtTime> {
         let (vt, tt) = snapshot;
         match (property_key, property_value) {
             (Some(key), Some(val)) => {
@@ -2566,17 +2595,17 @@ impl AletheiaMcpServer {
                     None => {
                         return Err(self.invalid_argument(
                             "Unsupported property_value type. Use strings, numbers, booleans, or null.",
-                        ));
+                        ).into());
                     }
                 };
                 self.db
                     .find_nodes_by_property_at(label, key, &pv, vt, tt)
-                    .map_err(|e| self.db_error(e))
+                    .map_err(|e| self.db_error(e).into())
             }
             _ => self
                 .db
                 .find_nodes_at_time(label, vt, tt)
-                .map_err(|e| self.db_error(e)),
+                .map_err(|e| self.db_error(e).into()),
         }
     }
 
@@ -2774,26 +2803,21 @@ impl AletheiaMcpServer {
     // ========================================================================
 
     fn handle_get_node(&self, args: serde_json::Value) -> CallToolResult {
-        // Issue #3348: parse the optional provenance filter off the raw args
-        // before consuming them into the typed request.
-        let prov_filter = match self.parse_provenance_filter(&args) {
-            Ok(f) => f,
-            Err(result) => return result,
+        let run = || {
+            // Issue #3348: the provenance filter is read off the raw args; it
+            // is not a field of the typed request.
+            let filter = self.parse_provenance_filter(&args)?;
+            self.run_get_node(self.parse_args(args)?, filter.as_ref())
         };
+        run().into_call_result()
+    }
 
-        let req: GetNodeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
+    fn run_get_node(
+        &self,
+        req: GetNodeRequest,
+        prov_filter: Option<&ProvenanceFilter>,
+    ) -> ToolResult<CallToolResult> {
+        let node_id = self.node_id_arg(req.node_id)?;
 
         // Issue #3349: a namespace scope narrows visibility (an out-of-scope
         // node is reported NOT_FOUND, indistinguishable from missing). Omitted ⇒
@@ -2801,83 +2825,58 @@ impl AletheiaMcpServer {
         // through the scoped read; `all` imposes no filter (byte-identical
         // unscoped fast path). For a pre-namespace database (all data is
         // `default`) an omitted read still returns all of it.
-        let scope = match self.parse_opt_scope(&req.namespace) {
-            Ok(s) => s,
-            Err(result) => return result,
-        }
-        .unwrap_or_default();
-        let node_result = match &scope {
+        let scope = self.parse_opt_scope(&req.namespace)?.unwrap_or_default();
+        let node = match &scope {
             crate::core::namespace::NamespaceScope::All => self.db.get_node(node_id),
             scope => self.db.get_node_scoped(node_id, scope),
-        };
-
-        match node_result {
-            Ok(node) => {
-                let now = time::now();
-                let response =
-                    self.node_to_response(&node, req.include_vectors.unwrap_or(false), now);
-                // Issue #3348: when a provenance filter is supplied, a node
-                // that exists but does not satisfy it is not in the filtered
-                // view. Surface an honest, non-retriable NOT_FOUND (never a
-                // fabricated node), naming the constraint via details.
-                if let Some(filter) = &prov_filter
-                    && !filter.matches(response.provenance.as_ref())
-                {
-                    return self.error_result(
-                        McpError::new(
-                            McpErrorCode::NotFound,
-                            format!(
-                                "Node {} exists but does not satisfy the provenance filter",
-                                node_id.as_u64()
-                            ),
-                        )
-                        .details(json!({
-                            "node_id": node_id.as_u64(),
-                            "reason": "provenance_filter_excluded"
-                        })),
-                    );
-                }
-                self.success_json(
-                    serde_json::to_value(&response)
-                        .expect("response serialization should not fail"),
-                )
-            }
-            Err(e) => self.db_error(e),
         }
+        .map_err(|e| self.db_error(e))?;
+
+        let response =
+            self.node_to_response(&node, req.include_vectors.unwrap_or(false), time::now());
+        // Issue #3348: when a provenance filter is supplied, a node that
+        // exists but does not satisfy it is not in the filtered view. Surface
+        // an honest, non-retriable NOT_FOUND (never a fabricated node), naming
+        // the constraint via details.
+        if let Some(filter) = prov_filter
+            && !filter.matches(response.provenance.as_ref())
+        {
+            return Err(self
+                .error_result(
+                    McpError::new(
+                        McpErrorCode::NotFound,
+                        format!(
+                            "Node {} exists but does not satisfy the provenance filter",
+                            node_id.as_u64()
+                        ),
+                    )
+                    .details(json!({
+                        "node_id": node_id.as_u64(),
+                        "reason": "provenance_filter_excluded"
+                    })),
+                )
+                .into());
+        }
+        self.success_response(&response)
     }
 
     fn handle_create_node(&self, args: serde_json::Value) -> CallToolResult {
-        let req: CreateNodeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_create_node(req))
+            .into_call_result()
+    }
 
-        let properties = match req.properties {
-            Some(p) => match self.json_to_property_map(&p) {
-                Ok(map) => map,
-                Err(e) => return self.property_map_error(e),
-            },
+    fn run_create_node(&self, req: CreateNodeRequest) -> ToolResult<CallToolResult> {
+        let properties = match &req.properties {
+            Some(p) => self
+                .json_to_property_map(p)
+                .map_err(|e| self.property_map_error(e))?,
             None => PropertyMap::default(),
         };
-
-        let valid_from = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
-            Ok(v) => v,
-            Err(result) => return result,
-        };
-        let provenance = match self.parse_opt_provenance(req.provenance) {
-            Ok(p) => p,
-            Err(result) => return result,
-        };
-
-        let derived_from = match self.parse_derived_from(&req.derived_from) {
-            Ok(refs) => refs,
-            Err(result) => return result,
-        };
-
-        let namespace = match self.parse_opt_namespace(&req.namespace) {
-            Ok(ns) => ns,
-            Err(result) => return result,
-        };
+        let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
+        let provenance = self.parse_opt_provenance(req.provenance)?;
+        let derived_from = self.parse_derived_from(&req.derived_from)?;
+        let namespace = self.parse_opt_namespace(&req.namespace)?;
 
         let mut options = crate::api::transaction::WriteRequestOptions::new();
         if let Some(valid_from) = valid_from {
@@ -2890,7 +2889,7 @@ impl AletheiaMcpServer {
             options = options.with_namespace(ns);
         }
 
-        let created = if derived_from.is_empty() {
+        let node_id = if derived_from.is_empty() {
             self.db
                 .create_node_with_options(&req.label, properties, options)
         } else {
@@ -2902,72 +2901,40 @@ impl AletheiaMcpServer {
                     &derived_from,
                 )
                 .map(|(node_id, _version)| node_id)
-        };
+        }
+        .map_err(|e| self.db_error(e))?;
 
         // Auto-register the (non-default) namespace only AFTER a successful
         // commit, mirroring `create_node_in_namespace` (a failed write must not
         // leave a durable phantom namespace).
-        if let (Ok(_), Some(ns)) = (&created, &namespace)
-            && let Err(e) = self.db.register_namespace_on_write(ns)
-        {
-            return self.db_error(e);
+        if let Some(ns) = &namespace {
+            self.db
+                .register_namespace_on_write(ns)
+                .map_err(|e| self.db_error(e))?;
         }
 
-        match created {
-            Ok(node_id) => match self.db.get_node(node_id) {
-                Ok(node) => {
-                    let now = time::now();
-                    let response = self.node_to_response(&node, true, now);
-                    self.success_json(
-                        serde_json::to_value(&response)
-                            .expect("response serialization should not fail"),
-                    )
-                }
-                Err(e) => self.db_error(e),
-            },
-            Err(e) => self.db_error(e),
-        }
+        self.written_node_response(node_id)
     }
 
     fn handle_update_node(&self, args: serde_json::Value) -> CallToolResult {
-        let req: UpdateNodeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_update_node(req))
+            .into_call_result()
+    }
 
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
+    fn run_update_node(&self, req: UpdateNodeRequest) -> ToolResult<CallToolResult> {
+        let node_id = self.node_id_arg(req.node_id)?;
 
         // A namespace is immutable after creation (Issue #3349): supplying one
         // on an update is INVALID_ARGUMENT, never a silent no-op.
-        if let Err(result) = self.reject_namespace_on_write_update(&req.namespace) {
-            return result;
-        }
+        self.reject_namespace_on_write_update(&req.namespace)?;
 
-        let properties = match self.json_to_property_map(&req.properties) {
-            Ok(map) => map,
-            Err(e) => return self.property_map_error(e),
-        };
-
-        let valid_from = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
-            Ok(v) => v,
-            Err(result) => return result,
-        };
-        let provenance = match self.parse_opt_provenance(req.provenance) {
-            Ok(p) => p,
-            Err(result) => return result,
-        };
-
-        let derived_from = match self.parse_derived_from(&req.derived_from) {
-            Ok(refs) => refs,
-            Err(result) => return result,
-        };
+        let properties = self
+            .json_to_property_map(&req.properties)
+            .map_err(|e| self.property_map_error(e))?;
+        let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
+        let provenance = self.parse_opt_provenance(req.provenance)?;
+        let derived_from = self.parse_derived_from(&req.derived_from)?;
 
         let mut options = crate::api::transaction::WriteRequestOptions::new();
         if let Some(valid_from) = valid_from {
@@ -2977,65 +2944,43 @@ impl AletheiaMcpServer {
             options = options.with_provenance(provenance);
         }
 
-        let updated = if derived_from.is_empty() {
+        if derived_from.is_empty() {
             self.db
                 .update_node_with_options(node_id, properties, options)
         } else {
             self.db
                 .update_node_with_options_and_lineage(node_id, properties, options, &derived_from)
                 .map(|_version| ())
-        };
-
-        match updated {
-            Ok(()) => match self.db.get_node(node_id) {
-                Ok(node) => {
-                    let now = time::now();
-                    let response = self.node_to_response(&node, true, now);
-                    self.success_json(
-                        serde_json::to_value(&response)
-                            .expect("response serialization should not fail"),
-                    )
-                }
-                Err(e) => self.db_error(e),
-            },
-            Err(e) => self.db_error(e),
         }
+        .map_err(|e| self.db_error(e))?;
+
+        self.written_node_response(node_id)
     }
 
     fn handle_delete_node(&self, args: serde_json::Value) -> CallToolResult {
-        let req: DeleteNodeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_delete_node(req))
+            .into_call_result()
+    }
 
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
+    fn run_delete_node(&self, req: DeleteNodeRequest) -> ToolResult<CallToolResult> {
+        let node_id = self.node_id_arg(req.node_id)?;
 
         // A namespace is immutable after creation (Issue #3349): supplying one
         // on a delete is INVALID_ARGUMENT, never a silent no-op.
-        if let Err(result) = self.reject_namespace_on_write_update(&req.namespace) {
-            return result;
-        }
+        self.reject_namespace_on_write_update(&req.namespace)?;
 
         let detach = req.detach.unwrap_or(false);
-
-        let valid_from = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
-            Ok(v) => v,
-            Err(result) => return result,
-        };
+        let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
 
         if detach && valid_from.is_some() {
-            return self.invalid_argument(
-                "valid_time is not supported together with detach:true; cascade delete does \
-                 not support backdating. Delete the connected edges individually with \
-                 valid_time, or omit valid_time to cascade-delete at now.",
-            );
+            return Err(self
+                .invalid_argument(
+                    "valid_time is not supported together with detach:true; cascade delete does \
+                     not support backdating. Delete the connected edges individually with \
+                     valid_time, or omit valid_time to cascade-delete at now.",
+                )
+                .into());
         }
 
         // Issue #3427: stamp the authenticated session principal onto the
@@ -3044,10 +2989,7 @@ impl AletheiaMcpServer {
         // principal-only and unforgeable from request fields — the principal
         // is server-derived by `parse_opt_provenance`, never read from the
         // request JSON. Anonymous sessions yield `None` (no principal field).
-        let provenance = match self.parse_opt_provenance(None) {
-            Ok(p) => p,
-            Err(result) => return result,
-        };
+        let provenance = self.parse_opt_provenance(None)?;
         let mut options = crate::api::transaction::WriteRequestOptions::new();
         if let Some(valid_from) = valid_from {
             options = options.with_valid_from(valid_from);
@@ -3067,199 +3009,160 @@ impl AletheiaMcpServer {
             Deleted { edges_removed: usize },
         }
 
-        let outcome = self.db.write(|tx| -> crate::core::error::Result<Outcome> {
-            // `count_connected_edges` reads the same `current` storage the
-            // transaction's edge traversal uses, and also verifies the node
-            // exists (errors propagate via `?`).
-            let connected_edges = self.db.count_connected_edges(node_id)?;
+        let outcome = self
+            .db
+            .write(|tx| -> crate::core::error::Result<Outcome> {
+                // `count_connected_edges` reads the same `current` storage the
+                // transaction's edge traversal uses, and also verifies the node
+                // exists (errors propagate via `?`).
+                let connected_edges = self.db.count_connected_edges(node_id)?;
 
-            // Refuse-by-default: never report a bare success while silently
-            // orphaning edges. The caller must opt into destruction via `detach`.
-            if connected_edges > 0 && !detach {
-                return Ok(Outcome::Refused { connected_edges });
-            }
+                // Refuse-by-default: never report a bare success while silently
+                // orphaning edges. The caller must opt into destruction via `detach`.
+                if connected_edges > 0 && !detach {
+                    return Ok(Outcome::Refused { connected_edges });
+                }
 
-            if detach {
-                // Cascade-equivalent delete: remove the node and all connected
-                // edges, reporting exactly how many edges were removed. The
-                // options (principal provenance) stamp every co-deleted edge
-                // tombstone too, not just the node (Issue #3427).
-                tx.delete_node_cascade_with_options(node_id, options.clone())?;
-                Ok(Outcome::Deleted {
-                    edges_removed: connected_edges,
-                })
-            } else {
-                // No connected edges: a plain delete cannot orphan anything.
-                // `options` carries the backdated valid_from (if any) and the
-                // acting principal's provenance (Issue #3427).
-                tx.delete_node_with_options(node_id, options.clone())?;
-                Ok(Outcome::Deleted { edges_removed: 0 })
-            }
-        });
-
-        let outcome = match outcome {
-            Ok(o) => o,
-            Err(e) => return self.db_error(e),
-        };
+                if detach {
+                    // Cascade-equivalent delete: remove the node and all connected
+                    // edges, reporting exactly how many edges were removed. The
+                    // options (principal provenance) stamp every co-deleted edge
+                    // tombstone too, not just the node (Issue #3427).
+                    tx.delete_node_cascade_with_options(node_id, options.clone())?;
+                    Ok(Outcome::Deleted {
+                        edges_removed: connected_edges,
+                    })
+                } else {
+                    // No connected edges: a plain delete cannot orphan anything.
+                    // `options` carries the backdated valid_from (if any) and the
+                    // acting principal's provenance (Issue #3427).
+                    tx.delete_node_with_options(node_id, options.clone())?;
+                    Ok(Outcome::Deleted { edges_removed: 0 })
+                }
+            })
+            .map_err(|e| self.db_error(e))?;
 
         match outcome {
-            // The #3209 refusal in the #3234 structured shape:
-            // `FAILED_PRECONDITION` with `details.connected_edges`, while the
-            // legacy top-level fields are preserved additively (no loss).
-            Outcome::Refused { connected_edges } => {
-                let message = format!(
+            Outcome::Refused { connected_edges } => Err(Self::connected_edges_refusal(
+                req.node_id,
+                connected_edges,
+                format!(
                     "Node {} has {} connected edge(s); refusing to delete. \
                      Pass `detach: true` to delete the node and its connected edges, \
                      or remove the edges first.",
                     req.node_id, connected_edges
-                );
-                let mut top_level = serde_json::Map::new();
-                top_level.insert("success".to_string(), json!(false));
-                top_level.insert("node_id".to_string(), json!(req.node_id));
-                top_level.insert("connected_edges".to_string(), json!(connected_edges));
-                top_level.insert("detach_required".to_string(), json!(true));
-                Self::error_result_with_top_level(
-                    McpError::new(McpErrorCode::FailedPrecondition, message).details(json!({
-                        "node_id": req.node_id,
-                        "connected_edges": connected_edges,
-                        "detach_required": true
-                    })),
-                    top_level,
-                )
-            }
-            Outcome::Deleted { edges_removed } => self.success_json(json!({
+                ),
+            )),
+            Outcome::Deleted { edges_removed } => Ok(self.success_json(json!({
                 "success": true,
                 "deleted_node_id": req.node_id,
                 "detached": detach,
                 "edges_removed": edges_removed
-            })),
+            }))),
         }
     }
 
     fn handle_retract_node(&self, args: serde_json::Value) -> CallToolResult {
-        let req: RetractNodeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_retract_node(req))
+            .into_call_result()
+    }
 
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (see handle_delete_node).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
+    fn run_retract_node(&self, req: RetractNodeRequest) -> ToolResult<CallToolResult> {
+        let node_id = self.node_id_arg(req.node_id)?;
         let detach = req.detach.unwrap_or(false);
 
         // Matching the #3221 convention: valid_time defaults to now.
-        let valid_to = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
-            Ok(v) => v.unwrap_or_else(time::now),
-            Err(result) => return result,
-        };
+        let valid_to = self
+            .parse_opt_timestamp("valid_time", &req.valid_time)?
+            .unwrap_or_else(time::now);
 
         // Issue #3427: principal-only, unforgeable provenance (see
-        // handle_delete_node) stamped onto the retraction version — and onto
+        // run_delete_node) stamped onto the retraction version — and onto
         // every co-retracted edge in the detach branch below.
-        let provenance = match self.parse_opt_provenance(None) {
-            Ok(p) => p,
-            Err(result) => return result,
-        };
+        let provenance = self.parse_opt_provenance(None)?;
 
         // Perform the connected-edge check and the retraction inside a single
         // write transaction so they observe the same storage state — no
         // check-then-act gap for a concurrent writer to slip an edge into
-        // (same rationale as handle_delete_node, Issue #3209).
+        // (same rationale as run_delete_node, Issue #3209).
         enum Outcome {
             Refused { connected_edges: usize },
             Retracted(crate::api::transaction::RetractionResult),
         }
 
-        let outcome = self.db.write(|tx| -> crate::core::error::Result<Outcome> {
-            use crate::api::transaction::ReadOps;
+        let outcome = self
+            .db
+            .write(|tx| -> crate::core::error::Result<Outcome> {
+                use crate::api::transaction::ReadOps;
 
-            // The connected-edge contract only applies to a currently-present
-            // node; an already-retracted node short-circuits below to the
-            // idempotent result (and a nonexistent one to NOT_FOUND). All
-            // reads go through the transaction itself (buffer-aware,
-            // snapshot-isolated) rather than back through `self.db`.
-            if tx.get_node(node_id).is_ok() {
-                // Enumerate DISTINCT connected edges once — the refusal
-                // count and the detach co-retraction share the same
-                // sort/dedup list, so `connected_edges` always equals what
-                // `detach: true` would retract (a self-loop appears in both
-                // adjacency directions but is one edge).
-                let mut edge_ids = tx.get_outgoing_edges(node_id)?;
-                edge_ids.extend(tx.get_incoming_edges(node_id)?);
-                edge_ids.sort_unstable();
-                edge_ids.dedup();
-                let connected_edges = edge_ids.len();
+                // The connected-edge contract only applies to a currently-present
+                // node; an already-retracted node short-circuits below to the
+                // idempotent result (and a nonexistent one to NOT_FOUND). All
+                // reads go through the transaction itself (buffer-aware,
+                // snapshot-isolated) rather than back through `self.db`.
+                if tx.get_node(node_id).is_ok() {
+                    // Enumerate DISTINCT connected edges once — the refusal
+                    // count and the detach co-retraction share the same
+                    // sort/dedup list, so `connected_edges` always equals what
+                    // `detach: true` would retract (a self-loop appears in both
+                    // adjacency directions but is one edge).
+                    let mut edge_ids = tx.get_outgoing_edges(node_id)?;
+                    edge_ids.extend(tx.get_incoming_edges(node_id)?);
+                    edge_ids.sort_unstable();
+                    edge_ids.dedup();
+                    let connected_edges = edge_ids.len();
 
-                // Refuse-by-default: never report a bare success that leaves
-                // edges pointing at a retracted node. The caller must opt
-                // into co-retraction via `detach`.
-                if connected_edges > 0 && !detach {
-                    return Ok(Outcome::Refused { connected_edges });
-                }
-
-                if detach && connected_edges > 0 {
-                    // Co-retract every connected edge at the same valid time,
-                    // stamping the SAME acting principal onto each edge's
-                    // retraction version as the node's (Issue #3427).
-                    let mut edges_retracted = 0;
-                    for edge_id in edge_ids {
-                        let edge_result =
-                            tx.retract_edge_with_provenance(edge_id, valid_to, provenance.clone())?;
-                        if !edge_result.already_retracted {
-                            edges_retracted += 1;
-                        }
+                    // Refuse-by-default: never report a bare success that leaves
+                    // edges pointing at a retracted node. The caller must opt
+                    // into co-retraction via `detach`.
+                    if connected_edges > 0 && !detach {
+                        return Ok(Outcome::Refused { connected_edges });
                     }
 
-                    let mut result =
-                        tx.retract_node_with_provenance(node_id, valid_to, provenance.clone())?;
-                    result.edges_retracted = edges_retracted;
-                    return Ok(Outcome::Retracted(result));
+                    if detach && connected_edges > 0 {
+                        // Co-retract every connected edge at the same valid time,
+                        // stamping the SAME acting principal onto each edge's
+                        // retraction version as the node's (Issue #3427).
+                        let mut edges_retracted = 0;
+                        for edge_id in edge_ids {
+                            let edge_result = tx.retract_edge_with_provenance(
+                                edge_id,
+                                valid_to,
+                                provenance.clone(),
+                            )?;
+                            if !edge_result.already_retracted {
+                                edges_retracted += 1;
+                            }
+                        }
+
+                        let mut result =
+                            tx.retract_node_with_provenance(node_id, valid_to, provenance.clone())?;
+                        result.edges_retracted = edges_retracted;
+                        return Ok(Outcome::Retracted(result));
+                    }
                 }
-            }
 
-            Ok(Outcome::Retracted(tx.retract_node_with_provenance(
-                node_id,
-                valid_to,
-                provenance.clone(),
-            )?))
-        });
-
-        let outcome = match outcome {
-            Ok(o) => o,
-            Err(e) => return self.db_error(e),
-        };
+                Ok(Outcome::Retracted(tx.retract_node_with_provenance(
+                    node_id,
+                    valid_to,
+                    provenance.clone(),
+                )?))
+            })
+            .map_err(|e| self.db_error(e))?;
 
         match outcome {
-            // The refusal in the #3234 structured shape: FAILED_PRECONDITION
-            // with `details.connected_edges`, legacy top-level fields
-            // preserved additively (byte-for-byte parallel to the
-            // handle_delete_node refusal).
-            Outcome::Refused { connected_edges } => {
-                let message = format!(
+            Outcome::Refused { connected_edges } => Err(Self::connected_edges_refusal(
+                req.node_id,
+                connected_edges,
+                format!(
                     "Node {} has {} connected edge(s); refusing to retract. \
                      Pass `detach: true` to retract the node and its connected edges \
                      at the same valid time, or retract the edges first.",
                     req.node_id, connected_edges
-                );
-                let mut top_level = serde_json::Map::new();
-                top_level.insert("success".to_string(), json!(false));
-                top_level.insert("node_id".to_string(), json!(req.node_id));
-                top_level.insert("connected_edges".to_string(), json!(connected_edges));
-                top_level.insert("detach_required".to_string(), json!(true));
-                Self::error_result_with_top_level(
-                    McpError::new(McpErrorCode::FailedPrecondition, message).details(json!({
-                        "node_id": req.node_id,
-                        "connected_edges": connected_edges,
-                        "detach_required": true
-                    })),
-                    top_level,
-                )
-            }
-            Outcome::Retracted(result) => self.success_json(json!({
+                ),
+            )),
+            Outcome::Retracted(result) => Ok(self.success_json(json!({
                 "success": true,
                 "node_id": req.node_id,
                 "retracted": true,
@@ -3267,7 +3170,7 @@ impl AletheiaMcpServer {
                 "valid_from": Self::timestamp_to_rfc3339_micros(result.valid_from),
                 "valid_to": Self::timestamp_to_rfc3339_micros(result.valid_to),
                 "edges_retracted": result.edges_retracted
-            })),
+            }))),
         }
     }
 
@@ -3287,14 +3190,14 @@ impl AletheiaMcpServer {
         // Matching the #3221 convention: valid_time defaults to now.
         let valid_to = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
             Ok(v) => v.unwrap_or_else(time::now),
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         // Issue #3427: principal-only, unforgeable provenance (see
         // handle_delete_node) stamped onto the retraction version.
         let provenance = match self.parse_opt_provenance(None) {
             Ok(p) => p,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         match self
@@ -3424,43 +3327,31 @@ impl AletheiaMcpServer {
     }
 
     fn handle_delete_node_cascade(&self, args: serde_json::Value) -> CallToolResult {
-        let req: DeleteNodeCascadeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_delete_node_cascade(req))
+            .into_call_result()
+    }
 
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
+    fn run_delete_node_cascade(&self, req: DeleteNodeCascadeRequest) -> ToolResult<CallToolResult> {
+        let node_id = self.node_id_arg(req.node_id)?;
 
         // Issue #3427: principal-only, unforgeable provenance (see
-        // handle_delete_node) stamped onto the node's tombstone AND every
+        // run_delete_node) stamped onto the node's tombstone AND every
         // co-deleted edge's tombstone.
-        let provenance = match self.parse_opt_provenance(None) {
-            Ok(p) => p,
-            Err(result) => return result,
-        };
+        let provenance = self.parse_opt_provenance(None)?;
         let mut options = crate::api::transaction::WriteRequestOptions::new();
         if let Some(provenance) = provenance {
             options = options.with_provenance(provenance);
         }
 
-        match self
-            .db
+        self.db
             .write(|tx| tx.delete_node_cascade_with_options(node_id, options.clone()))
-        {
-            Ok(()) => self.success_json(json!({
-                "success": true,
-                "deleted_node_id": req.node_id,
-                "cascade": true
-            })),
-            Err(e) => self.db_error(e),
-        }
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(json!({
+            "success": true,
+            "deleted_node_id": req.node_id,
+            "cascade": true
+        })))
     }
 
     /// Cursor-mode `list_nodes` (Issue #3360): snapshot-anchored keyset paging.
@@ -3497,7 +3388,7 @@ impl AletheiaMcpServer {
                 snapshot,
             ) {
                 Ok(c) => c,
-                Err(result) => return result,
+                Err(result) => return result.into(),
             };
             return self.emit_node_cursor_page(
                 "list_nodes",
@@ -3538,7 +3429,7 @@ impl AletheiaMcpServer {
         let candidates =
             match self.fetch_node_candidates(&label, &property_key, &property_value, snapshot) {
                 Ok(c) => c,
-                Err(result) => return result,
+                Err(result) => return result.into(),
             };
         let filters =
             Self::node_scan_filters(&label, &property_key, &property_value, include_vectors);
@@ -3574,7 +3465,7 @@ impl AletheiaMcpServer {
                 "namespace scope does not compose with cursor paging (use_cursor) in v1; page the \
                  scoped scan with offset/limit instead, or use \"all\".",
             ) {
-                return result;
+                return result.into();
             }
             return self.handle_list_nodes_cursor(&args);
         }
@@ -3583,7 +3474,7 @@ impl AletheiaMcpServer {
         // the raw args into the typed request.
         let prov_filter = match self.parse_provenance_filter(&args) {
             Ok(f) => f,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let req: ListNodesRequest = match serde_json::from_value(args) {
@@ -3619,7 +3510,7 @@ impl AletheiaMcpServer {
         // unscoped path below (byte-identical to the current unscoped behavior).
         let scope = match self.parse_opt_scope(&req.namespace) {
             Ok(s) => s,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         }
         .unwrap_or_default();
         if !matches!(scope, crate::core::namespace::NamespaceScope::All) {
@@ -4008,7 +3899,7 @@ impl AletheiaMcpServer {
         // imposes no filter (unscoped fast path).
         let scope = match self.parse_opt_scope(&req.namespace) {
             Ok(s) => s,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         }
         .unwrap_or_default();
         let edge_result = match &scope {
@@ -4056,21 +3947,21 @@ impl AletheiaMcpServer {
 
         let valid_from = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
             Ok(v) => v,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
         let provenance = match self.parse_opt_provenance(req.provenance) {
             Ok(p) => p,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let derived_from = match self.parse_derived_from(&req.derived_from) {
             Ok(refs) => refs,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let namespace = match self.parse_opt_namespace(&req.namespace) {
             Ok(ns) => ns,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let mut options = crate::api::transaction::WriteRequestOptions::new();
@@ -4142,7 +4033,7 @@ impl AletheiaMcpServer {
         // A namespace is immutable after creation (Issue #3349): supplying one
         // on an update is INVALID_ARGUMENT, never a silent no-op.
         if let Err(result) = self.reject_namespace_on_write_update(&req.namespace) {
-            return result;
+            return result.into();
         }
 
         let properties = match self.json_to_property_map(&req.properties) {
@@ -4152,16 +4043,16 @@ impl AletheiaMcpServer {
 
         let valid_from = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
             Ok(v) => v,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
         let provenance = match self.parse_opt_provenance(req.provenance) {
             Ok(p) => p,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let derived_from = match self.parse_derived_from(&req.derived_from) {
             Ok(refs) => refs,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let mut options = crate::api::transaction::WriteRequestOptions::new();
@@ -4215,19 +4106,19 @@ impl AletheiaMcpServer {
         // A namespace is immutable after creation (Issue #3349): supplying one
         // on a delete is INVALID_ARGUMENT, never a silent no-op.
         if let Err(result) = self.reject_namespace_on_write_update(&req.namespace) {
-            return result;
+            return result.into();
         }
 
         let valid_from = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
             Ok(v) => v,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         // Issue #3427: principal-only, unforgeable provenance (see
         // handle_delete_node) stamped onto the tombstone version.
         let provenance = match self.parse_opt_provenance(None) {
             Ok(p) => p,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
         let mut options = crate::api::transaction::WriteRequestOptions::new();
         if let Some(valid_from) = valid_from {
@@ -4273,7 +4164,7 @@ impl AletheiaMcpServer {
             "list_edges does not enumerate edges by namespace in v1; a namespace scope is not \
              supported here. Use the scoped adjacency/traversal reads instead, or \"all\".",
         ) {
-            return result;
+            return result.into();
         }
 
         let req: ListEdgesRequest = match serde_json::from_value(args) {
@@ -4335,7 +4226,7 @@ impl AletheiaMcpServer {
         // Issue #3348: parse the optional provenance filter before consuming args.
         let prov_filter = match self.parse_provenance_filter(&args) {
             Ok(f) => f,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let req: GetOutgoingEdgesRequest = match serde_json::from_value(args) {
@@ -4399,7 +4290,7 @@ impl AletheiaMcpServer {
         // Issue #3348: parse the optional provenance filter before consuming args.
         let prov_filter = match self.parse_provenance_filter(&args) {
             Ok(f) => f,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let req: GetIncomingEdgesRequest = match serde_json::from_value(args) {
@@ -4577,7 +4468,7 @@ impl AletheiaMcpServer {
                 "namespace scope does not compose with cursor paging (use_cursor) in v1; use \
                  offset/limit paging with the scope instead, or \"all\".",
             ) {
-                return result;
+                return result.into();
             }
             return self.handle_traverse_cursor(&args);
         }
@@ -4585,7 +4476,7 @@ impl AletheiaMcpServer {
         // Issue #3348: parse the optional provenance filter before consuming args.
         let prov_filter = match self.parse_provenance_filter(&args) {
             Ok(f) => f,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let req: TraverseRequest = match serde_json::from_value(args) {
@@ -4606,7 +4497,7 @@ impl AletheiaMcpServer {
             .resolve_bitemporal_as_of(&req.as_of_valid_time, &req.as_of_transaction_time)
         {
             Ok(t) => t,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         // Apply resource limits to prevent DoS. A page must be able to carry a
@@ -4638,7 +4529,7 @@ impl AletheiaMcpServer {
         // `default`, so nothing is dropped and the result is byte-identical).
         let scope = match self.parse_opt_scope(&req.namespace) {
             Ok(s) => s,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         }
         .unwrap_or_default();
         let default_only = match &scope {
@@ -4985,7 +4876,7 @@ impl AletheiaMcpServer {
                 &Self::arg_str(args, "as_of_transaction_time"),
             ) {
                 Ok(t) => t,
-                Err(result) => return result,
+                Err(result) => return result.into(),
             };
             let snapshot = temporal.unwrap_or((now, now));
             (
@@ -5469,7 +5360,7 @@ impl AletheiaMcpServer {
         // Issue #3348: parse the optional provenance filter before consuming args.
         let prov_filter = match self.parse_provenance_filter(&args) {
             Ok(f) => f,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         // Issue #3372: when a `fusion_policy` is supplied, re-rank by the fused
@@ -5483,7 +5374,7 @@ impl AletheiaMcpServer {
                     return self.handle_find_similar_fused(&args, &policy, prov_filter.as_ref());
                 }
                 Ok(None) => {}
-                Err(result) => return result,
+                Err(result) => return result.into(),
             }
         }
 
@@ -5530,7 +5421,7 @@ impl AletheiaMcpServer {
         // the full unscoped search below.
         let scope = match self.parse_opt_scope(&req.namespace) {
             Ok(s) => s,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         }
         .unwrap_or_default();
         if !matches!(scope, crate::core::namespace::NamespaceScope::All) {
@@ -5723,7 +5614,7 @@ impl AletheiaMcpServer {
 
         let scope = match self.parse_opt_scope(&req.namespace) {
             Ok(s) => s,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         }
         .unwrap_or_default();
 
@@ -5862,8 +5753,7 @@ impl AletheiaMcpServer {
     /// `aletheia-server` both run on a multi-thread runtime, so the happy path
     /// always applies there.
     #[cfg(feature = "embeddings")]
-    #[allow(clippy::result_large_err)]
-    fn block_on_embedding<F>(&self, fut: F) -> std::result::Result<F::Output, CallToolResult>
+    fn block_on_embedding<F>(&self, fut: F) -> ToolResult<F::Output>
     where
         F: std::future::Future,
     {
@@ -5871,27 +5761,27 @@ impl AletheiaMcpServer {
             Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
                 Ok(tokio::task::block_in_place(move || handle.block_on(fut)))
             }
-            _ => Err(self.error_result(McpError::new(
-                McpErrorCode::Unavailable,
-                "No multi-threaded async runtime is available to run embedding generation. \
+            _ => Err(self
+                .error_result(McpError::new(
+                    McpErrorCode::Unavailable,
+                    "No multi-threaded async runtime is available to run embedding generation. \
                  Serve the MCP/HTTP surface on a multi-threaded Tokio runtime.",
-            ))),
+                ))
+                .into()),
         }
     }
 
     /// The configured embedder, or a structured `FAILED_PRECONDITION` result
     /// when none has been set (Issue #2906).
     #[cfg(feature = "embeddings")]
-    #[allow(clippy::result_large_err)]
-    fn require_embedder(
-        &self,
-    ) -> std::result::Result<Arc<crate::embeddings::Embedder>, CallToolResult> {
+    fn require_embedder(&self) -> ToolResult<Arc<crate::embeddings::Embedder>> {
         self.embedder.as_ref().map(Arc::clone).ok_or_else(|| {
             self.failed_precondition(
                 "No embedding model is configured on this server. Configure one via \
                  AletheiaMcpServer::with_embedder (or the server's embedding-model option) \
                  before using the embedding tools.",
             )
+            .into()
         })
     }
 
@@ -5911,7 +5801,7 @@ impl AletheiaMcpServer {
         }
         let embedder = match self.require_embedder() {
             Ok(e) => e,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let text = req.text;
@@ -5919,7 +5809,7 @@ impl AletheiaMcpServer {
             crate::embeddings::embed_query(&[text.as_str()], embedder.as_ref(), None).await
         }) {
             Ok(r) => r,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
         let data = match embedded {
             Ok(d) => d,
@@ -5990,7 +5880,7 @@ impl AletheiaMcpServer {
             .map_or(MAX_EMBED_CHUNKS, |m| m.min(MAX_EMBED_CHUNKS));
         let embedder = match self.require_embedder() {
             Ok(e) => e,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         // Chunk-expand each input document into contiguous character windows,
@@ -6025,7 +5915,7 @@ impl AletheiaMcpServer {
                 .await
         }) {
             Ok(r) => r,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
         let data = match embedded {
             Ok(d) => d,
@@ -6090,7 +5980,7 @@ impl AletheiaMcpServer {
         }
         let embedder = match self.require_embedder() {
             Ok(e) => e,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let query_text = req.query_text;
@@ -6098,7 +5988,7 @@ impl AletheiaMcpServer {
             crate::embeddings::embed_query(&[query_text.as_str()], embedder.as_ref(), None).await
         }) {
             Ok(r) => r,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
         let data = match embedded {
             Ok(d) => d,
@@ -6168,21 +6058,21 @@ impl AletheiaMcpServer {
         }
         let embedder = match self.require_embedder() {
             Ok(e) => e,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let valid_from = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
             Ok(v) => v,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
         let provenance = match self.parse_opt_provenance(req.provenance) {
             Ok(p) => p,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let embedding = match self.embed_one(&req.text, embedder) {
             Ok(v) => v,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         // Build the property map (non-embedding props) then attach the
@@ -6262,25 +6152,25 @@ impl AletheiaMcpServer {
         };
         let embedder = match self.require_embedder() {
             Ok(e) => e,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let valid_from = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
             Ok(v) => v,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         // Embed FIRST (slow, network/CPU-bound), holding no snapshot or lock,
         // so the transaction window below stays as short as possible.
         let embedding = match self.embed_one(&req.text, embedder) {
             Ok(v) => v,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         // Stamp the authenticated principal (if any) onto the version.
         let provenance = match self.parse_opt_provenance(None) {
             Ok(p) => p,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         // Read + merge + write inside ONE transaction so the merge sees the
@@ -6344,12 +6234,11 @@ impl AletheiaMcpServer {
     /// Embed one text into a single dense vector, mapping upstream/non-dense
     /// failures to structured error results (Issue #2906 shared helper).
     #[cfg(feature = "embeddings")]
-    #[allow(clippy::result_large_err)]
     fn embed_one(
         &self,
         text: &str,
         embedder: Arc<crate::embeddings::Embedder>,
-    ) -> std::result::Result<Vec<f32>, CallToolResult> {
+    ) -> ToolResult<Vec<f32>> {
         let owned = text.to_string();
         let embedded = self.block_on_embedding(async move {
             crate::embeddings::embed_query(&[owned.as_str()], embedder.as_ref(), None).await
@@ -6366,13 +6255,17 @@ impl AletheiaMcpServer {
             .next()
         {
             Some(Ok(v)) => Ok(v),
-            Some(Err(e)) => Err(self.failed_precondition(&format!(
-                "Configured embedding model produced an unsupported (non-dense) result: {e}"
-            ))),
-            None => Err(self.error_result(McpError::new(
-                McpErrorCode::Internal,
-                "Embedding model returned no result",
-            ))),
+            Some(Err(e)) => Err(self
+                .failed_precondition(&format!(
+                    "Configured embedding model produced an unsupported (non-dense) result: {e}"
+                ))
+                .into()),
+            None => Err(self
+                .error_result(McpError::new(
+                    McpErrorCode::Internal,
+                    "Embedding model returned no result",
+                ))
+                .into()),
         }
     }
 
@@ -6509,7 +6402,7 @@ impl AletheiaMcpServer {
         // imposes no filter.
         let scope = match self.parse_opt_scope(&req.namespace) {
             Ok(s) => s,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         }
         .unwrap_or_default();
         let node_result = match &scope {
@@ -6565,7 +6458,7 @@ impl AletheiaMcpServer {
         // #3349 FIX2); `all` imposes no filter.
         let scope = match self.parse_opt_scope(&req.namespace) {
             Ok(s) => s,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         }
         .unwrap_or_default();
         let edge_result = match &scope {
@@ -6620,7 +6513,7 @@ impl AletheiaMcpServer {
                 snapshot,
             ) {
                 Ok(c) => c,
-                Err(result) => return result,
+                Err(result) => return result.into(),
             };
             return self.emit_node_cursor_page(
                 "find_nodes_at_time",
@@ -6664,7 +6557,7 @@ impl AletheiaMcpServer {
         let candidates =
             match self.fetch_node_candidates(&label, &property_key, &property_value, snapshot) {
                 Ok(c) => c,
-                Err(result) => return result,
+                Err(result) => return result.into(),
             };
         let filters =
             Self::node_scan_filters(&label, &property_key, &property_value, include_vectors);
@@ -6706,7 +6599,7 @@ impl AletheiaMcpServer {
                 "namespace scope does not compose with cursor paging (use_cursor) in v1; use \
                  offset/limit paging with the scope instead, or \"all\".",
             ) {
-                return result;
+                return result.into();
             }
             return self.handle_find_nodes_at_time_cursor(&args);
         }
@@ -6724,7 +6617,7 @@ impl AletheiaMcpServer {
         // the `all` selector falls through unscoped.
         let scope = match self.parse_opt_scope(&req.namespace) {
             Ok(s) => s,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         }
         .unwrap_or_default();
         let scope = if matches!(scope, crate::core::namespace::NamespaceScope::All) {
@@ -6858,11 +6751,11 @@ impl AletheiaMcpServer {
 
         let valid_from = match self.parse_opt_timestamp("valid_from", &req.valid_from) {
             Ok(v) => v,
-            Err(resp) => return resp,
+            Err(resp) => return resp.into(),
         };
         let valid_to = match self.parse_opt_timestamp("valid_to", &req.valid_to) {
             Ok(v) => v,
-            Err(resp) => return resp,
+            Err(resp) => return resp.into(),
         };
 
         // A page must be able to carry a continuation cursor, so the limit is at least 1.
@@ -7087,7 +6980,7 @@ impl AletheiaMcpServer {
         // silently-unscoped subscription).
         let scope = match self.parse_opt_scope(&req.namespace) {
             Ok(opt) => opt.unwrap_or_default(),
-            Err(result) => return AwaitChangesStep::Immediate(Box::new(result)),
+            Err(result) => return AwaitChangesStep::Immediate(Box::new(result.into_result())),
         };
         filter = filter.with_namespace_scope(scope);
 
@@ -7679,7 +7572,7 @@ impl AletheiaMcpServer {
             .resolve_bitemporal_as_of(&req.as_of_valid_time, &req.as_of_transaction_time)
         {
             Ok(t) => t,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let result = match temporal {
@@ -7820,13 +7713,13 @@ impl AletheiaMcpServer {
         };
         let root = match self.parse_lineage_ref(&root_req) {
             Ok(r) => r,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let as_of =
             match self.parse_opt_timestamp("as_of_transaction_time", &req.as_of_transaction_time) {
                 Ok(v) => v,
-                Err(result) => return result,
+                Err(result) => return result.into(),
             };
 
         let page_limit = req.limit.unwrap_or(100);
@@ -8545,27 +8438,21 @@ impl AletheiaMcpServer {
 
     /// Parse an `entity_kind` + id into an [`EntityId`], returning a structured
     /// `INVALID_ARGUMENT` `CallToolResult` on a bad kind or out-of-range id.
-    // clippy::result_large_err: Err is rmcp's `CallToolResult` (~176B); this is
-    // the established pattern for the MCP arg-parsing helpers (see the
-    // `parse_lineage_ref` cluster above).
     #[cfg(feature = "semantic-temporal")]
-    #[allow(clippy::result_large_err)]
-    fn parse_entity_kind_ct(
-        &self,
-        kind: &str,
-        id: u64,
-    ) -> std::result::Result<crate::core::id::EntityId, CallToolResult> {
+    fn parse_entity_kind_ct(&self, kind: &str, id: u64) -> ToolResult<crate::core::id::EntityId> {
         use crate::core::id::EntityId;
         match kind.trim().to_ascii_lowercase().as_str() {
             "node" => NodeId::new(id)
                 .map(EntityId::Node)
-                .map_err(|e| self.invalid_argument(&e.to_string())),
+                .map_err(|e| self.invalid_argument(&e.to_string()).into()),
             "edge" => EdgeId::new(id)
                 .map(EntityId::Edge)
-                .map_err(|e| self.invalid_argument(&e.to_string())),
-            other => Err(self.invalid_argument(&format!(
-                "entity_kind must be 'node' or 'edge', got '{other}'"
-            ))),
+                .map_err(|e| self.invalid_argument(&e.to_string()).into()),
+            other => Err(self
+                .invalid_argument(&format!(
+                    "entity_kind must be 'node' or 'edge', got '{other}'"
+                ))
+                .into()),
         }
     }
 
@@ -8586,7 +8473,7 @@ impl AletheiaMcpServer {
             for c in &claims {
                 let entity = match self.parse_entity_kind_ct(&c.entity_kind, c.id) {
                     Ok(e) => e,
-                    Err(r) => return r,
+                    Err(r) => return r.into(),
                 };
                 let version = match VersionId::new(c.version) {
                     Ok(v) => v,
@@ -8620,7 +8507,7 @@ impl AletheiaMcpServer {
             };
             let entity = match self.parse_entity_kind_ct(kind, id) {
                 Ok(e) => e,
-                Err(r) => return r,
+                Err(r) => return r.into(),
             };
             ContradictionTarget::EntityProperty { entity, property }
         };
@@ -8794,11 +8681,11 @@ impl AletheiaMcpServer {
         let from =
             match self.parse_opt_timestamp("within_transaction_from", &within_transaction_from) {
                 Ok(v) => v,
-                Err(r) => return r,
+                Err(r) => return r.into(),
             };
         let to = match self.parse_opt_timestamp("within_transaction_to", &within_transaction_to) {
             Ok(v) => v,
-            Err(r) => return r,
+            Err(r) => return r.into(),
         };
         if from.is_some() || to.is_some() {
             predicate = predicate.within_transaction_time(from, to);
@@ -9295,7 +9182,7 @@ impl AletheiaMcpServer {
         // route through the scope-validating executor.
         let scope = match self.parse_opt_scope(&args.get("namespace").cloned()) {
             Ok(s) => s,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         }
         .unwrap_or_default();
         if let Err(e) = self.db.validate_scope(&scope) {
@@ -9306,7 +9193,7 @@ impl AletheiaMcpServer {
         // Issue #3348: parse the optional provenance filter before consuming args.
         let prov_filter = match self.parse_provenance_filter(&args) {
             Ok(f) => f,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         // Issue #3372: parse the optional fusion policy (feature-gated) before
@@ -9315,7 +9202,7 @@ impl AletheiaMcpServer {
         #[cfg(feature = "semantic-retrieval-fusion")]
         let fusion_policy = match self.parse_fusion_policy(&args) {
             Ok(p) => p,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let req: HybridQueryRequest = match serde_json::from_value(args) {
@@ -10149,7 +10036,7 @@ impl AletheiaMcpServer {
         // inside the scoped executor.
         let scope = match self.parse_opt_scope(&args.get("namespace").cloned()) {
             Ok(s) => s,
-            Err(result) => return result,
+            Err(result) => return result.into(),
         };
 
         let req: QueryRequest = match serde_json::from_value(args) {

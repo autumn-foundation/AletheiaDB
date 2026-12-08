@@ -720,7 +720,7 @@ impl AletheiaMcpServer {
         provenance: Option<ProvenanceRequest>,
     ) -> Result<Option<Provenance>, Box<CallToolResult>> {
         self.parse_opt_provenance(provenance).map_err(|result| {
-            let text = Self::extract_text(result);
+            let text = Self::extract_text(result.into_result());
             let detail = serde_json::from_str::<serde_json::Value>(&text)
                 .ok()
                 .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
