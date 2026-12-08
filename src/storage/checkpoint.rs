@@ -47,7 +47,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::core::GLOBAL_INTERNER;
 use crate::core::error::{Result, StorageError};
 use crate::core::graph::{Edge, Node};
-use crate::core::id::{EdgeId, NodeId, VersionId};
+use crate::core::id::{EdgeId, NodeId, VersionId, strip_structural_tag};
 use crate::core::interning::InternedString;
 use crate::core::version::VersionData;
 use crate::index::adjacency_maintenance::AdjacencyMaintenanceConfig;
@@ -645,28 +645,12 @@ impl CheckpointManager {
         // Load graph index
         let current = self.load_current_storage(&manifest, &remap)?;
 
-        // Load temporal index
-        let (historical, historical_max_version_id) =
+        // Load temporal index. Historical storage can hold a version sequence
+        // above every current version, so seed from it too.
+        let (historical, historical_max_sequence) =
             self.load_historical_storage(&manifest, &remap)?;
-
-        // Ensure version ID generator accounts for historical versions
-        // The current storage's generator was initialized from the count of restored entities,
-        // but historical storage may have higher version IDs that we need to account for
-        if historical_max_version_id > 0 {
-            use crate::core::id::MAX_VALID_ID;
-
-            // Use saturating_add to prevent overflow, then validate against MAX_VALID_ID
-            let next_version_id = historical_max_version_id.saturating_add(1);
-            if next_version_id > MAX_VALID_ID {
-                return Err(StorageError::CheckpointError {
-                    reason: format!(
-                        "Historical max version ID {} would overflow MAX_VALID_ID on recovery",
-                        historical_max_version_id
-                    ),
-                }
-                .into());
-            }
-            current.ensure_version_id_generator_at_least(next_version_id);
+        if let Some(max) = historical_max_sequence {
+            current.ensure_version_id_generator_at_least(max + 1);
         }
 
         // Replay WAL entries after checkpoint LSN.
@@ -780,25 +764,11 @@ impl CheckpointManager {
         // Load graph index
         let current = self.load_current_storage(&manifest, &remap)?;
 
-        // Load temporal index
-        let (historical, historical_max_version_id) =
+        // Load temporal index. Seed the version generator from it too.
+        let (historical, historical_max_sequence) =
             self.load_historical_storage(&manifest, &remap)?;
-
-        // Ensure version ID generator accounts for historical versions
-        if historical_max_version_id > 0 {
-            use crate::core::id::MAX_VALID_ID;
-
-            let next_version_id = historical_max_version_id.saturating_add(1);
-            if next_version_id > MAX_VALID_ID {
-                return Err(StorageError::CheckpointError {
-                    reason: format!(
-                        "Historical max version ID {} would overflow MAX_VALID_ID on recovery",
-                        historical_max_version_id
-                    ),
-                }
-                .into());
-            }
-            current.ensure_version_id_generator_at_least(next_version_id);
+        if let Some(max) = historical_max_sequence {
+            current.ensure_version_id_generator_at_least(max + 1);
         }
 
         // Determine the effective recovery point
@@ -1047,7 +1017,10 @@ impl CheckpointManager {
                 .map_err(persistence_err)?;
             remap.remap_graph_index_data(&mut graph_data);
 
-            // Track maximum version ID to initialize generator
+            // Track the maximum version sequence to seed the generator.
+            // Strip the structural tag from each ID before you take the
+            // maximum. A raw structural ID is larger than every ordinary ID,
+            // but its sequence can be lower (Issue #3967).
             let mut max_version_id: u64 = 0;
 
             // Restore nodes
@@ -1057,7 +1030,8 @@ impl CheckpointManager {
                 let properties =
                     restore_property_map(&persisted_node.properties).map_err(persistence_err)?;
                 let version_id = VersionId::new(persisted_node.version_id)?;
-                max_version_id = max_version_id.max(persisted_node.version_id);
+                max_version_id =
+                    max_version_id.max(strip_structural_tag(persisted_node.version_id));
 
                 let node = Node::new(node_id, label, properties, version_id);
                 current.insert_node_direct(node, crate::core::temporal::time::now())?;
@@ -1072,7 +1046,8 @@ impl CheckpointManager {
                 let properties =
                     restore_property_map(&persisted_edge.properties).map_err(persistence_err)?;
                 let version_id = VersionId::new(persisted_edge.version_id)?;
-                max_version_id = max_version_id.max(persisted_edge.version_id);
+                max_version_id =
+                    max_version_id.max(strip_structural_tag(persisted_edge.version_id));
 
                 let edge = Edge::new(edge_id, label, source, target, properties, version_id);
                 current.insert_edge_direct(edge)?;
@@ -1095,15 +1070,15 @@ impl CheckpointManager {
 
     /// Load HistoricalStorage from persisted temporal index.
     ///
-    /// Returns the loaded HistoricalStorage and the maximum version ID found,
-    /// which is needed to properly initialize the version ID generator.
+    /// Returns the loaded HistoricalStorage and the maximum version sequence
+    /// (the ID without the structural tag), or `None` if it has no versions.
     fn load_historical_storage(
         &self,
         manifest: &IndexManifest,
         remap: &crate::storage::index_persistence::strings::InternerRemap,
-    ) -> Result<(HistoricalStorage, u64)> {
+    ) -> Result<(HistoricalStorage, Option<u64>)> {
         let mut historical = HistoricalStorage::new();
-        let mut max_version_id: u64 = 0;
+        let mut max_sequence = None;
 
         if let Some(ref temporal_entry) = manifest.temporal_index {
             let temporal_path = self
@@ -1124,13 +1099,17 @@ impl CheckpointManager {
                 .map_err(persistence_err)?;
             remap.remap_temporal_index_data(&mut temporal_data);
 
-            max_version_id = temporal_data
+            max_sequence = temporal_data
                 .node_versions
                 .iter()
-                .map(|e| e.version_id)
-                .chain(temporal_data.edge_versions.iter().map(|e| e.version_id))
-                .max()
-                .unwrap_or(0);
+                .map(|e| strip_structural_tag(e.version_id))
+                .chain(
+                    temporal_data
+                        .edge_versions
+                        .iter()
+                        .map(|e| strip_structural_tag(e.version_id)),
+                )
+                .max();
 
             // Restore via the canonical index-persistence path (Issue #3387):
             // it restores the persisted tx-time closures and version chain
@@ -1144,7 +1123,7 @@ impl CheckpointManager {
             .map_err(persistence_err)?;
         }
 
-        Ok((historical, max_version_id))
+        Ok((historical, max_sequence))
     }
 
     /// Recover from WAL only (no persisted state).

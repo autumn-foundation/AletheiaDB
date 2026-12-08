@@ -252,10 +252,12 @@ impl VersionId {
 /// Reserved bit marking a *structural* (carry-forward / re-assertion)
 /// [`VersionId`]. See [`VersionId::structural`].
 ///
-/// Sequential generators never reach this bit in practice (2^62 ids), and
-/// [`IdGenerator::reset_to`] / [`IdGenerator::ensure_at_least`] strip it, so a
-/// structural id observed while re-seeding a generator from persisted data can
-/// never push the generator into the tagged range.
+/// Sequential generators never reach this bit in practice (2^62 ids).
+///
+/// A structural id is larger than every ordinary id. To seed a generator
+/// from persisted ids, apply [`strip_structural_tag`] to each id before you
+/// take the maximum. If you strip only the maximum, the seed can go below an
+/// ordinary id in use, and a new version overwrites it (Issue #3967).
 pub const STRUCTURAL_VERSION_TAG: u64 = 1 << 62;
 
 /// Strip the [`STRUCTURAL_VERSION_TAG`] bit, yielding the generator sequence
@@ -504,12 +506,13 @@ impl IdGenerator {
 
     /// Reset the generator to a specific value.
     ///
-    /// This is used during recovery to initialize the ID generator from the maximum ID
-    /// found in the WAL, ensuring continued ID generation without conflicts.
+    /// Recovery uses this to seed the generator from the maximum ID in the WAL
+    /// or in the persisted indexes.
     ///
     /// # Arguments
     ///
-    /// * `value` - The next ID to generate (typically max_id + 1)
+    /// * `value` - The next ID to generate (the maximum ID + 1). A value in
+    ///   the structural tag range moves up. See [`untagged_seed`].
     ///
     /// # Memory Ordering
     ///
@@ -518,10 +521,7 @@ impl IdGenerator {
     #[inline]
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn reset_to(&self, value: u64) {
-        // Never seed into the structural-version tag range: a re-seed computed
-        // as `max(persisted ids) + 1` may have observed a structural id.
-        self.next_id
-            .store(strip_structural_tag(value), Ordering::SeqCst);
+        self.next_id.store(untagged_seed(value), Ordering::SeqCst);
     }
 
     /// Ensure the generator's next value is at least the specified minimum.
@@ -538,7 +538,8 @@ impl IdGenerator {
     ///
     /// # Arguments
     ///
-    /// * `min_value` - The minimum next ID to generate
+    /// * `min_value` - The minimum next ID to generate. A value in the
+    ///   structural tag range moves up. See [`untagged_seed`].
     ///
     /// # Memory Ordering
     ///
@@ -546,8 +547,7 @@ impl IdGenerator {
     /// a globally consistent order of operations.
     #[inline]
     pub(crate) fn ensure_at_least(&self, min_value: u64) {
-        // See `reset_to`: strip the structural-version tag before seeding.
-        let min_value = strip_structural_tag(min_value);
+        let min_value = untagged_seed(min_value);
         let mut current = self.next_id.load(Ordering::SeqCst);
         while min_value > current {
             match self.next_id.compare_exchange(
@@ -560,6 +560,22 @@ impl IdGenerator {
                 Err(actual) => current = actual, // Retry with actual current value
             }
         }
+    }
+}
+
+/// Returns the lowest value at or above `seed` that has no
+/// [`STRUCTURAL_VERSION_TAG`] bit.
+///
+/// A seed must not go down: if it does, the generator gives an ID that is in
+/// use (Issue #3967). If no such value is below [`MAX_VALID_ID`], the result
+/// is `MAX_VALID_ID + 1`, and [`IdGenerator::next`] returns an error.
+const fn untagged_seed(seed: u64) -> u64 {
+    if seed & STRUCTURAL_VERSION_TAG == 0 {
+        return seed;
+    }
+    match (seed | (STRUCTURAL_VERSION_TAG - 1)).checked_add(1) {
+        Some(next) if next <= MAX_VALID_ID => next,
+        _ => MAX_VALID_ID + 1,
     }
 }
 

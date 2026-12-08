@@ -82,6 +82,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A reopen no longer reuses a version id (Issue #3967). At startup, index
+  persistence and checkpoint recovery seeded the version id generator from
+  the maximum raw id. A structural id has bit 62 set, so it was the maximum.
+  The seed removed the tag and went below a later ordinary id. The next write
+  overwrote that version, for example an edge retraction. A debug build
+  panicked with "Edge counter invariant violated". The seed now strips the tag
+  from each id before it takes the maximum. WAL replay was already correct.
+  Also, `IdGenerator` moves a seed in the tag range up, never down to a low
+  id.
 - Cypher reads float literals with an exponent (`1e-300`, `6.022E23`). Before,
   the lexer stopped at the `e` and the query failed to parse.
 - Cypher inline relationship properties (`MATCH (a)-[:R {w: 1}]->(b) RETURN b`)
