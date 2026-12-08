@@ -1635,3 +1635,102 @@ fn test_execute_project() {
     // Embedding should be filtered out
     assert!(node.properties.get("embedding").is_none());
 }
+
+// ---------------------------------------------------------------------------
+// Operator dispatch (Issue #3927)
+// ---------------------------------------------------------------------------
+
+fn plan_of(root: PhysicalOp) -> PhysicalPlan {
+    PhysicalPlan {
+        root,
+        estimated_cost: Default::default(),
+        temporal_context: None,
+        parallel: false,
+        include_provenance: false,
+    }
+}
+
+/// A source that fails at build time: no vector index is enabled.
+fn failing_source() -> PhysicalOp {
+    PhysicalOp::SimilarToNode {
+        source_node: NodeId::new(1).unwrap(),
+        property_key: "embedding".to_string(),
+        k: 1,
+        label_filter: None,
+    }
+}
+
+fn error_message(result: Result<QueryResults>) -> String {
+    match result {
+        Ok(_) => panic!("expected an error"),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[test]
+fn unsupported_op_error_names_the_operator() {
+    let op = PhysicalOp::Materialize {
+        input: Box::new(PhysicalOp::Empty),
+    };
+    let message = unsupported_op_error(&op).to_string();
+    assert!(
+        message.contains("Unsupported physical operator"),
+        "{message}"
+    );
+    assert!(message.contains(op.name()), "{message}");
+}
+
+#[test]
+fn unsupported_op_is_rejected_before_its_input_is_built() {
+    let (current, historical) = create_test_storage();
+    let executor = QueryExecutor::new(current, historical);
+    let plan = plan_of(PhysicalOp::Materialize {
+        input: Box::new(failing_source()),
+    });
+    let message = error_message(executor.execute(plan));
+    assert!(
+        message.contains("Unsupported physical operator"),
+        "{message}"
+    );
+}
+
+#[test]
+fn pipe_op_surfaces_its_input_build_error() {
+    let (current, historical) = create_test_storage();
+    let executor = QueryExecutor::new(current, historical);
+    let plan = plan_of(PhysicalOp::Limit {
+        input: Box::new(failing_source()),
+        count: 1,
+        offset: 0,
+    });
+    let message = error_message(executor.execute(plan));
+    assert!(message.contains("No vector index"), "{message}");
+}
+
+#[test]
+fn every_pipe_op_over_empty_input_yields_no_rows() {
+    let (current, historical) = create_test_storage();
+    let executor = QueryExecutor::new(current, historical);
+    let empty = || Box::new(PhysicalOp::Empty);
+    let ops = vec![
+        PhysicalOp::Distinct { input: empty() },
+        PhysicalOp::Limit {
+            input: empty(),
+            count: 5,
+            offset: 0,
+        },
+        PhysicalOp::Project {
+            input: empty(),
+            properties: vec!["name".to_string()],
+        },
+        PhysicalOp::Sort {
+            input: empty(),
+            keys: Vec::new(),
+        },
+    ];
+    for op in ops {
+        let name = op.name();
+        let rows = executor.execute(plan_of(op)).unwrap().count_all().unwrap();
+        assert_eq!(rows, 0, "{name}");
+    }
+}

@@ -160,6 +160,7 @@ pub struct QueryExecutor {
     resolved_scope: ResolvedScope,
 }
 
+#[warn(clippy::too_many_lines)]
 impl QueryExecutor {
     /// Create a new query executor
     pub fn new(current: Arc<CurrentStorage>, historical: Arc<RwLock<HistoricalStorage>>) -> Self {
@@ -375,399 +376,385 @@ impl QueryExecutor {
     /// operator's iterator is wrapped in a [`ProfilingIterator`]. When `profile`
     /// is `None` (the ordinary [`Self::execute`] path) no wrapping occurs and
     /// there is no measurable overhead.
+    ///
+    /// `bind_edge` is computed once at the plan root: it is set when the plan
+    /// reads an edge variable (`Predicate::EdgeScoped` / `SortKey::EdgeProperty`).
+    /// Then `IndexedTraversal` attaches the traversed edge to each row
+    /// (Issue #3622).
     fn build_op(
         &self,
         op: &PhysicalOp,
         profile: &mut Option<ProfileRegistry>,
         depth: usize,
-        // Whether the overall physical plan references an edge variable (a
-        // `Predicate::EdgeScoped` / `SortKey::EdgeProperty`), computed once at
-        // the plan root. When set, `IndexedTraversal` attaches the traversed
-        // edge to each row for edge-property WHERE / ORDER BY (Issue #3622).
         bind_edge: bool,
     ) -> Result<Box<dyn ResultIterator>> {
-        // Reserve this operator's profile slot *before* building its children so
-        // the registry is in pre-order (the closure's mutable borrow of the
-        // registry ends before the match reborrows `profile` for recursion).
+        // Reserve this slot before the children are built: the registry
+        // stays in pre-order.
         let handle = profile.as_mut().map(|registry| {
             let h = Arc::new(OpProfile::new(op.name(), depth));
             registry.push(Arc::clone(&h));
             h
         });
 
-        let child_depth = depth + 1;
-        let iter: Box<dyn ResultIterator> =
-            match op {
-                PhysicalOp::NodeLookup { node_ids } => Box::new(
-                    iterators::NodeLookupIterator::new(node_ids.clone(), Arc::clone(&self.current)),
-                ),
+        let iter = match op {
+            PhysicalOp::IndexedTraversal { input, .. }
+            | PhysicalOp::Filter { input, .. }
+            | PhysicalOp::VectorRerank { input, .. }
+            | PhysicalOp::Limit { input, .. }
+            | PhysicalOp::Project { input, .. }
+            | PhysicalOp::OptionalApply { input, .. }
+            | PhysicalOp::Aggregate { input, .. }
+            | PhysicalOp::TemporalWindowAggregate { input, .. }
+            | PhysicalOp::TemporalAlign { input, .. }
+            | PhysicalOp::Distinct { input }
+            | PhysicalOp::Sort { input, .. }
+            | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::Count { input } => {
+                let input_iter = self.build_op(input, profile, depth + 1, bind_edge)?;
+                self.build_pipe(op, input_iter, bind_edge)?
+            }
+            _ => self.build_source(op)?,
+        };
 
-                PhysicalOp::NodeScan { label, .. } => Box::new(iterators::NodeScanIterator::new(
-                    label.clone(),
-                    Arc::clone(&self.current),
-                )),
-
-                // Full edge scan (SQL `SELECT * FROM edges`). Mirrors `NodeScan`.
-                // Yields `EntityResult::Edge` rows; these survive `collect_all` /
-                // `count_all` / direct iteration and the edge-shaped structured
-                // projection `collect_structured_edges`/`collect_edges` (Issue
-                // #3626). The node-centric `collect_structured`/`collect_nodes`
-                // helpers remain node-only by design and drop edge rows (see
-                // `results.rs`).
-                PhysicalOp::EdgeScan { edge_type, .. } => Box::new(
-                    iterators::EdgeScanIterator::new(edge_type.clone(), Arc::clone(&self.current)),
-                ),
-
-                PhysicalOp::HnswSearch {
-                    embedding,
-                    k,
-                    label_filter,
-                    property_key,
-                } => self.execute_hnsw_search(
-                    embedding,
-                    *k,
-                    label_filter.as_deref(),
-                    property_key.as_deref(),
-                )?,
-
-                PhysicalOp::TemporalNodeLookup {
-                    node_ids,
-                    valid_time,
-                    transaction_time,
-                    use_batch,
-                } => {
-                    if *use_batch {
-                        // Use batch iterator for large queries (holds lock across all iterations)
-                        Box::new(iterators::BatchTemporalNodeIterator::new(
-                            node_ids.clone(),
-                            *valid_time,
-                            *transaction_time,
-                            Arc::clone(&self.historical),
-                        )?)
-                    } else {
-                        // Use per-node iterator for small queries (lock per node)
-                        Box::new(iterators::TemporalNodeIterator::new(
-                            node_ids.clone(),
-                            *valid_time,
-                            *transaction_time,
-                            Arc::clone(&self.historical),
-                        ))
-                    }
-                }
-
-                PhysicalOp::TemporalNodeScan {
-                    label,
-                    valid_time,
-                    transaction_time,
-                } => {
-                    // Point-in-time label scan (`AS OF`, Issues #550/#551). Enumerate
-                    // every ever-versioned node (mirroring the AS OF node-find oracle
-                    // `AletheiaDB::find_nodes_at_time`) and reconstruct each at the
-                    // requested bi-temporal point, filtering by label; candidates that
-                    // did not exist at that instant are skipped, not errors.
-                    let node_ids = self.temporal_scan_candidates();
-                    Box::new(
-                        iterators::TemporalNodeScanIterator::new(
-                            node_ids,
-                            *valid_time,
-                            *transaction_time,
-                            Arc::clone(&self.historical),
-                            label.clone(),
-                        )
-                        .skipping_missing(),
-                    )
-                }
-
-                PhysicalOp::TemporalNodeRangeScan {
-                    label,
-                    valid_from,
-                    valid_to,
-                    transaction_time,
-                } => {
-                    // Valid-time range label scan (`BETWEEN`, Issue #552). Same
-                    // candidate enumeration; the iterator emits each node's
-                    // believed-at-`transaction_time` version whose valid interval
-                    // overlaps the range (at most one row per node -- multiple rows
-                    // only across distinct nodes).
-                    let node_ids = self.temporal_scan_candidates();
-                    Box::new(iterators::TemporalNodeRangeScanIterator::new(
-                        node_ids,
-                        *valid_from,
-                        *valid_to,
-                        *transaction_time,
-                        Arc::clone(&self.historical),
-                        label.clone(),
-                    ))
-                }
-
-                PhysicalOp::TemporalVectorSearch {
-                    embedding,
-                    k,
-                    timestamp,
-                    property_key,
-                } => {
-                    // Always use the multi-property-aware method with explicit property name.
-                    // This ensures correctness in multi-property setups instead of relying on
-                    // the default-property resolution (alphabetically first temporal index).
-                    let prop = property_key.as_deref().unwrap_or("embedding");
-                    let results = self
-                        .current
-                        .find_similar_as_of_in(prop, embedding, *k, *timestamp)?;
-
-                    Box::new(iterators::VectorResultIterator::new(
-                        results,
-                        Arc::clone(&self.current),
-                    ))
-                }
-
-                PhysicalOp::IndexedTraversal {
-                    input,
-                    direction,
-                    label,
-                    min_depth,
-                    depth: traversal_depth,
-                    temporal_context,
-                } => {
-                    let input_iter = self.build_op(input, profile, child_depth, bind_edge)?;
-                    let mut traversal = iterators::TraversalIterator::new(
-                        input_iter,
-                        *direction,
-                        label.clone(),
-                        *min_depth,
-                        *traversal_depth,
-                        Arc::clone(&self.current),
-                        Arc::clone(&self.historical),
-                        *temporal_context,
-                    )
-                    .bind_edges(bind_edge);
-                    // Namespace boundary (Issue #3349, PR2): when a restricting
-                    // scope is attached, the traversal never crosses an
-                    // out-of-scope edge nor bridges through an out-of-scope node.
-                    if self.scope_is_restricting()
-                        && let Some(scope) = &self.scope
-                    {
-                        traversal = traversal
-                            .with_namespace_scope(Arc::clone(scope), self.resolved_scope.clone());
-                    }
-                    Box::new(traversal)
-                }
-
-                PhysicalOp::PropertyScan {
-                    label, key, value, ..
-                } => Box::new(iterators::PropertyScanIterator::new(
-                    label.clone(),
-                    key.clone(),
-                    value,
-                    Arc::clone(&self.current),
-                )),
-
-                PhysicalOp::Filter { input, predicate } => {
-                    // Real edge-property WHERE (Issue #3622): when the filter's
-                    // input stream is rooted at an `EdgeScan` (the SQL `FROM
-                    // edges` lane), the stream is pure edges, so property leaves
-                    // are evaluated against each edge's own properties instead of
-                    // the AQL/Cypher single-entity pass-through. AQL/Cypher never
-                    // emit `EdgeScan`, so this stays `false` there.
-                    let edge_mode = subtree_yields_edges(input);
-                    let input_iter = self.build_op(input, profile, child_depth, bind_edge)?;
-                    // Pass historical storage so a `Predicate::Provenance` leaf
-                    // (Issue #3354a) can resolve each row entity's write-time
-                    // provenance; property-only filters never touch it.
-                    Box::new(
-                        iterators::FilterIterator::with_historical(
-                            input_iter,
-                            predicate.clone(),
-                            Arc::clone(&self.historical),
-                        )
-                        .evaluate_edge_properties(edge_mode),
-                    )
-                }
-
-                PhysicalOp::VectorRerank {
-                    input,
-                    embedding,
-                    k,
-                    property_key,
-                    metric,
-                    threshold,
-                    score_alias,
-                } => {
-                    let input_iter = self.build_op(input, profile, child_depth, bind_edge)?;
-                    Box::new(iterators::VectorRerankIterator::with_options(
-                        input_iter,
-                        embedding.clone(),
-                        *k,
-                        Arc::clone(&self.current),
-                        property_key.clone(),
-                        *metric,
-                        *threshold,
-                        score_alias.clone(),
-                    ))
-                }
-
-                PhysicalOp::Limit {
-                    input,
-                    count,
-                    offset,
-                } => {
-                    let input_iter = self.build_op(input, profile, child_depth, bind_edge)?;
-                    Box::new(iterators::LimitIterator::new(input_iter, *offset, *count))
-                }
-
-                PhysicalOp::Project { input, properties } => {
-                    let input_iter = self.build_op(input, profile, child_depth, bind_edge)?;
-                    Box::new(iterators::ProjectIterator::new(
-                        input_iter,
-                        properties.clone(),
-                    ))
-                }
-
-                PhysicalOp::OptionalApply { input, steps } => {
-                    let input_iter = self.build_op(input, profile, child_depth, bind_edge)?;
-                    // Namespace scope (Issue #3349, PR2): thread the scope into the
-                    // OPTIONAL MATCH sub-pipeline so its source leaf and traversal
-                    // hops are scope-bounded, matching the main pipeline (defense
-                    // in depth — unreachable until PR3 wires Cypher/AQL scope to
-                    // OPTIONAL MATCH, but never silently wrong). The unscoped path
-                    // uses the plain constructor and pays nothing.
-                    match (self.scope_is_restricting(), &self.scope) {
-                        (true, Some(scope)) => {
-                            Box::new(iterators::OptionalApplyIterator::with_namespace_scope(
-                                input_iter,
-                                steps.clone(),
-                                Arc::clone(&self.current),
-                                Arc::clone(&self.historical),
-                                Some(Arc::clone(scope)),
-                                self.resolved_scope.clone(),
-                            ))
-                        }
-                        _ => Box::new(iterators::OptionalApplyIterator::new(
-                            input_iter,
-                            steps.clone(),
-                            Arc::clone(&self.current),
-                            Arc::clone(&self.historical),
-                        )),
-                    }
-                }
-
-                PhysicalOp::Aggregate {
-                    input,
-                    group_keys,
-                    aggregates,
-                } => {
-                    let input_iter = self.build_op(input, profile, child_depth, bind_edge)?;
-                    Box::new(iterators::AggregateIterator::new(
-                        input_iter,
-                        group_keys.clone(),
-                        aggregates.clone(),
-                    ))
-                }
-
-                PhysicalOp::TemporalWindowAggregate { input, spec } => {
-                    let input_iter = self.build_op(input, profile, child_depth, bind_edge)?;
-                    // Historical storage is required to reconstruct each matched
-                    // entity's valid-time history per window (Issue #3363).
-                    Box::new(iterators::TemporalWindowAggregateIterator::new(
-                        input_iter,
-                        spec.clone(),
-                        Arc::clone(&self.historical),
-                    ))
-                }
-
-                PhysicalOp::TemporalAlign { input, spec } => {
-                    let input_iter = self.build_op(input, profile, child_depth, bind_edge)?;
-                    // Historical storage is required to reconstruct each matched
-                    // participant's valid-time history (and gating edge validity)
-                    // at the alignment coordinates (Issue #3379).
-                    Box::new(iterators::TemporalJoinIterator::new(
-                        input_iter,
-                        spec.clone(),
-                        Arc::clone(&self.historical),
-                    ))
-                }
-
-                PhysicalOp::Distinct { input } => {
-                    let input_iter = self.build_op(input, profile, child_depth, bind_edge)?;
-                    Box::new(iterators::DistinctIterator::new(input_iter))
-                }
-
-                PhysicalOp::Sort { input, keys } => {
-                    // Real edge-property ORDER BY (Issue #3622): a property sort
-                    // key over an `EdgeScan`-rooted (SQL `FROM edges`) stream
-                    // reads each edge's own properties instead of resolving to
-                    // null. AQL/Cypher never emit `EdgeScan`, so this is `false`
-                    // there and node-only sort-key extraction is unchanged.
-                    let edge_mode = subtree_yields_edges(input);
-                    let input_iter = self.build_op(input, profile, child_depth, bind_edge)?;
-                    // Pass historical storage so a `SortKey::Provenance` key
-                    // (Issue #3354) can resolve each row entity's write-time
-                    // provenance; property/score sorts never touch it.
-                    Box::new(
-                        iterators::SortIterator::with_historical(
-                            input_iter,
-                            keys.clone(),
-                            Arc::clone(&self.historical),
-                        )
-                        .order_by_edge_properties(edge_mode),
-                    )
-                }
-
-                PhysicalOp::ProjectProvenance { input, projection } => {
-                    let input_iter = self.build_op(input, profile, child_depth, bind_edge)?;
-                    Box::new(iterators::ProvenanceProjectIterator::new(
-                        input_iter,
-                        projection.clone(),
-                        Arc::clone(&self.historical),
-                    ))
-                }
-
-                PhysicalOp::Count { input } => {
-                    let input_iter = self.build_op(input, profile, child_depth, bind_edge)?;
-                    Box::new(iterators::CountIterator::new(input_iter))
-                }
-
-                PhysicalOp::Empty => Box::new(iterators::EmptyIterator),
-                PhysicalOp::SimilarToNode {
-                    source_node,
-                    property_key,
-                    k,
-                    label_filter,
-                } => self.execute_similar_to_node(
-                    *source_node,
-                    property_key,
-                    *k,
-                    label_filter.as_deref(),
-                )?,
-
-                // For unsupported operations, return error
-                _ => {
-                    return Err(crate::core::error::Error::Query(
-                        crate::core::error::QueryError::SyntaxError {
-                            message: format!("Unsupported physical operator: {:?}", op.name()),
-                        },
-                    ));
-                }
-            };
-
-        // Namespace scope (Issue #3349, PR2): push the scope filter down onto the
-        // SOURCE operators (scans, lookups, property/vector sources) rather than
-        // applying it as an outermost post-filter. Wrapping the leaf that produces
-        // entities guarantees every downstream operator -- LIMIT/SKIP, ORDER BY,
-        // DISTINCT, aggregation, and COUNT -- sees only in-scope rows, so a scoped
-        // `count()` reports the scoped cardinality (not the global one) and a
-        // scoped `LIMIT n` returns up to `n` *in-scope* rows (not `n` pre-filter
-        // rows of which some are then dropped). Graph traversal is deliberately
-        // NOT wrapped here: `IndexedTraversal` enforces the boundary at build time
-        // (never bridging an out-of-scope edge/node) and its own input source is
-        // wrapped by this same recursion, so its start node is scope-checked
-        // (Issue #3349 A4) and its emitted targets are already in-scope.
+        // Namespace scope (Issue #3349, PR2): the scope filter wraps the
+        // SOURCE operators (scans, lookups, property and vector sources), not
+        // the plan root. Thus LIMIT/SKIP, ORDER BY, DISTINCT, aggregation, and
+        // COUNT see only in-scope rows. `IndexedTraversal` is not wrapped: it
+        // enforces the boundary itself, and its input source is wrapped by
+        // this recursion (Issue #3349 A4).
         let iter = self.maybe_scope_source(op, iter);
 
-        // Instrument this operator when profiling.
         Ok(match handle {
             Some(h) => Box::new(ProfilingIterator::new(iter, h)),
             None => iter,
         })
+    }
+
+    /// Build a source operator: an operator with no input.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `SyntaxError` for an operator the executor does not support.
+    /// The caller sends every single-input operator to [`Self::build_pipe`],
+    /// so an unsupported operator gets here before its input is built.
+    fn build_source(&self, op: &PhysicalOp) -> Result<Box<dyn ResultIterator>> {
+        Ok(match op {
+            PhysicalOp::NodeLookup { node_ids } => Box::new(iterators::NodeLookupIterator::new(
+                node_ids.clone(),
+                Arc::clone(&self.current),
+            )),
+            PhysicalOp::NodeScan { label, .. } => Box::new(iterators::NodeScanIterator::new(
+                label.clone(),
+                Arc::clone(&self.current),
+            )),
+            // Full edge scan (SQL `FROM edges`). It yields `EntityResult::Edge`
+            // rows. The node-only `collect_structured` / `collect_nodes`
+            // helpers drop them (Issue #3626).
+            PhysicalOp::EdgeScan { edge_type, .. } => Box::new(iterators::EdgeScanIterator::new(
+                edge_type.clone(),
+                Arc::clone(&self.current),
+            )),
+            PhysicalOp::PropertyScan {
+                label, key, value, ..
+            } => Box::new(iterators::PropertyScanIterator::new(
+                label.clone(),
+                key.clone(),
+                value,
+                Arc::clone(&self.current),
+            )),
+            PhysicalOp::HnswSearch {
+                embedding,
+                k,
+                label_filter,
+                property_key,
+            } => self.execute_hnsw_search(
+                embedding,
+                *k,
+                label_filter.as_deref(),
+                property_key.as_deref(),
+            )?,
+            PhysicalOp::SimilarToNode {
+                source_node,
+                property_key,
+                k,
+                label_filter,
+            } => self.execute_similar_to_node(
+                *source_node,
+                property_key,
+                *k,
+                label_filter.as_deref(),
+            )?,
+            PhysicalOp::TemporalNodeLookup { .. }
+            | PhysicalOp::TemporalNodeScan { .. }
+            | PhysicalOp::TemporalNodeRangeScan { .. }
+            | PhysicalOp::TemporalVectorSearch { .. } => self.build_temporal_source(op)?,
+            PhysicalOp::Empty => Box::new(iterators::EmptyIterator),
+            _ => return Err(unsupported_op_error(op)),
+        })
+    }
+
+    /// Build a temporal source operator (`AS OF`, `BETWEEN`, temporal
+    /// lookups, and temporal vector search).
+    fn build_temporal_source(&self, op: &PhysicalOp) -> Result<Box<dyn ResultIterator>> {
+        Ok(match op {
+            PhysicalOp::TemporalNodeLookup {
+                node_ids,
+                valid_time,
+                transaction_time,
+                use_batch: true,
+            } => {
+                // Large lookups: one lock for all nodes.
+                Box::new(iterators::BatchTemporalNodeIterator::new(
+                    node_ids.clone(),
+                    *valid_time,
+                    *transaction_time,
+                    Arc::clone(&self.historical),
+                )?)
+            }
+            PhysicalOp::TemporalNodeLookup {
+                node_ids,
+                valid_time,
+                transaction_time,
+                use_batch: false,
+            } => {
+                // Small lookups: one lock for each node.
+                Box::new(iterators::TemporalNodeIterator::new(
+                    node_ids.clone(),
+                    *valid_time,
+                    *transaction_time,
+                    Arc::clone(&self.historical),
+                ))
+            }
+            // Point-in-time label scan (`AS OF`, Issues #550/#551). The scan
+            // reads every node that has a version, like the AS OF oracle
+            // `AletheiaDB::find_nodes_at_time`. It skips a node that did not
+            // exist at that instant.
+            PhysicalOp::TemporalNodeScan {
+                label,
+                valid_time,
+                transaction_time,
+            } => Box::new(
+                iterators::TemporalNodeScanIterator::new(
+                    self.temporal_scan_candidates(),
+                    *valid_time,
+                    *transaction_time,
+                    Arc::clone(&self.historical),
+                    label.clone(),
+                )
+                .skipping_missing(),
+            ),
+            // Valid-time range label scan (`BETWEEN`, Issue #552). It gives at
+            // most one row for each node: the version known at
+            // `transaction_time` whose valid interval overlaps the range.
+            PhysicalOp::TemporalNodeRangeScan {
+                label,
+                valid_from,
+                valid_to,
+                transaction_time,
+            } => Box::new(iterators::TemporalNodeRangeScanIterator::new(
+                self.temporal_scan_candidates(),
+                *valid_from,
+                *valid_to,
+                *transaction_time,
+                Arc::clone(&self.historical),
+                label.clone(),
+            )),
+            PhysicalOp::TemporalVectorSearch {
+                embedding,
+                k,
+                timestamp,
+                property_key,
+            } => {
+                // Always name the property. The default-property rule picks
+                // the alphabetically first temporal index, which is wrong
+                // when there are many.
+                let prop = property_key.as_deref().unwrap_or("embedding");
+                let results = self
+                    .current
+                    .find_similar_as_of_in(prop, embedding, *k, *timestamp)?;
+                Box::new(iterators::VectorResultIterator::new(
+                    results,
+                    Arc::clone(&self.current),
+                ))
+            }
+            _ => return Err(unsupported_op_error(op)),
+        })
+    }
+
+    /// Build a single-input operator over its built input `input_iter`.
+    fn build_pipe(
+        &self,
+        op: &PhysicalOp,
+        input_iter: Box<dyn ResultIterator>,
+        bind_edge: bool,
+    ) -> Result<Box<dyn ResultIterator>> {
+        Ok(match op {
+            PhysicalOp::IndexedTraversal { .. } => {
+                self.build_traversal(op, input_iter, bind_edge)?
+            }
+            PhysicalOp::OptionalApply { steps, .. } => self.build_optional_apply(input_iter, steps),
+            PhysicalOp::Filter { input, predicate } => {
+                // Edge-property WHERE (Issue #3622): over an `EdgeScan`
+                // stream (SQL `FROM edges`), property leaves read each edge's
+                // own properties. AQL/Cypher never emit `EdgeScan`. The
+                // historical storage resolves `Predicate::Provenance`
+                // (Issue #3354a).
+                Box::new(
+                    iterators::FilterIterator::with_historical(
+                        input_iter,
+                        predicate.clone(),
+                        Arc::clone(&self.historical),
+                    )
+                    .evaluate_edge_properties(subtree_yields_edges(input)),
+                )
+            }
+            PhysicalOp::Sort { input, keys } => {
+                // Edge-property ORDER BY (Issue #3622): same rule as `Filter`.
+                // The historical storage resolves `SortKey::Provenance`
+                // (Issue #3354).
+                Box::new(
+                    iterators::SortIterator::with_historical(
+                        input_iter,
+                        keys.clone(),
+                        Arc::clone(&self.historical),
+                    )
+                    .order_by_edge_properties(subtree_yields_edges(input)),
+                )
+            }
+            PhysicalOp::VectorRerank {
+                embedding,
+                k,
+                property_key,
+                metric,
+                threshold,
+                score_alias,
+                ..
+            } => Box::new(iterators::VectorRerankIterator::with_options(
+                input_iter,
+                embedding.clone(),
+                *k,
+                Arc::clone(&self.current),
+                property_key.clone(),
+                *metric,
+                *threshold,
+                score_alias.clone(),
+            )),
+            PhysicalOp::Limit { count, offset, .. } => {
+                Box::new(iterators::LimitIterator::new(input_iter, *offset, *count))
+            }
+            PhysicalOp::Project { properties, .. } => Box::new(iterators::ProjectIterator::new(
+                input_iter,
+                properties.clone(),
+            )),
+            PhysicalOp::Aggregate {
+                group_keys,
+                aggregates,
+                ..
+            } => Box::new(iterators::AggregateIterator::new(
+                input_iter,
+                group_keys.clone(),
+                aggregates.clone(),
+            )),
+            // The historical storage gives each entity's valid-time history
+            // for each window (Issue #3363).
+            PhysicalOp::TemporalWindowAggregate { spec, .. } => {
+                Box::new(iterators::TemporalWindowAggregateIterator::new(
+                    input_iter,
+                    spec.clone(),
+                    Arc::clone(&self.historical),
+                ))
+            }
+            // The historical storage gives each participant's valid-time
+            // history and edge validity at the alignment points (Issue #3379).
+            PhysicalOp::TemporalAlign { spec, .. } => {
+                Box::new(iterators::TemporalJoinIterator::new(
+                    input_iter,
+                    spec.clone(),
+                    Arc::clone(&self.historical),
+                ))
+            }
+            PhysicalOp::Distinct { .. } => Box::new(iterators::DistinctIterator::new(input_iter)),
+            PhysicalOp::ProjectProvenance { projection, .. } => {
+                Box::new(iterators::ProvenanceProjectIterator::new(
+                    input_iter,
+                    projection.clone(),
+                    Arc::clone(&self.historical),
+                ))
+            }
+            PhysicalOp::Count { .. } => Box::new(iterators::CountIterator::new(input_iter)),
+            _ => return Err(unsupported_op_error(op)),
+        })
+    }
+
+    /// Build an `IndexedTraversal` over its built input.
+    ///
+    /// With a restricting namespace scope (Issue #3349, PR2), the traversal
+    /// does not cross an out-of-scope edge or node.
+    fn build_traversal(
+        &self,
+        op: &PhysicalOp,
+        input_iter: Box<dyn ResultIterator>,
+        bind_edge: bool,
+    ) -> Result<Box<dyn ResultIterator>> {
+        let PhysicalOp::IndexedTraversal {
+            direction,
+            label,
+            min_depth,
+            depth,
+            temporal_context,
+            ..
+        } = op
+        else {
+            return Err(unsupported_op_error(op));
+        };
+        let mut traversal = iterators::TraversalIterator::new(
+            input_iter,
+            *direction,
+            label.clone(),
+            *min_depth,
+            *depth,
+            Arc::clone(&self.current),
+            Arc::clone(&self.historical),
+            *temporal_context,
+        )
+        .bind_edges(bind_edge);
+        if self.scope_is_restricting()
+            && let Some(scope) = &self.scope
+        {
+            traversal =
+                traversal.with_namespace_scope(Arc::clone(scope), self.resolved_scope.clone());
+        }
+        Ok(Box::new(traversal))
+    }
+
+    /// Build an `OptionalApply` (OPTIONAL MATCH) over its built input.
+    ///
+    /// With a restricting namespace scope (Issue #3349, PR2), the
+    /// sub-pipeline's source and hops are scope-bounded, as in the main
+    /// pipeline. The unscoped path uses the plain constructor.
+    fn build_optional_apply(
+        &self,
+        input_iter: Box<dyn ResultIterator>,
+        steps: &[crate::query::planner::physical::OptionalPhysicalStep],
+    ) -> Box<dyn ResultIterator> {
+        match (self.scope_is_restricting(), &self.scope) {
+            (true, Some(scope)) => {
+                Box::new(iterators::OptionalApplyIterator::with_namespace_scope(
+                    input_iter,
+                    steps.to_vec(),
+                    Arc::clone(&self.current),
+                    Arc::clone(&self.historical),
+                    Some(Arc::clone(scope)),
+                    self.resolved_scope.clone(),
+                ))
+            }
+            _ => Box::new(iterators::OptionalApplyIterator::new(
+                input_iter,
+                steps.to_vec(),
+                Arc::clone(&self.current),
+                Arc::clone(&self.historical),
+            )),
+        }
     }
 
     /// Wrap a **source-leaf** operator's iterator in the namespace-scope entity
@@ -900,6 +887,13 @@ impl QueryExecutor {
             Arc::clone(&self.current),
         )))
     }
+}
+
+/// The error for an operator the executor does not support.
+fn unsupported_op_error(op: &PhysicalOp) -> crate::core::error::Error {
+    crate::core::error::Error::Query(crate::core::error::QueryError::SyntaxError {
+        message: format!("Unsupported physical operator: {:?}", op.name()),
+    })
 }
 
 /// Returns `true` when the row stream produced by `op` is composed of edge rows,
