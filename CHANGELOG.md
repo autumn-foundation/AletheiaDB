@@ -92,6 +92,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Getting Started guide: section 8 (vector search) no longer re-creates `db`,
+  so a reader who runs the guide top to bottom no longer fails at section 10
+  with `EdgeNotFound` when deleting the edge from section 3. The first-use
+  Rust snippets of `README.md`, `quickstart.md` and `getting-started.md` are now
+  built and run in a clean-room project by the Quickstart workflow
+  (`just onramp-snippets`).
+
 - Cypher reads float literals with an exponent (`1e-300`, `6.022E23`). Before,
   the lexer stopped at the `e` and the query failed to parse.
 - Cypher inline relationship properties (`MATCH (a)-[:R {w: 1}]->(b) RETURN b`)

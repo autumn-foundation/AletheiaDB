@@ -479,3 +479,10 @@ py-examples:
     cd $(mktemp -d) && python {{justfile_directory()}}/python/examples/quick_start.py
     cd $(mktemp -d) && python {{justfile_directory()}}/python/examples/vector_quick_start.py
     cd $(mktemp -d) && python {{justfile_directory()}}/python/examples/time_travel.py
+
+# Onramp clean-room: copy the Rust snippets of README.md, quickstart.md and
+# getting-started.md into a fresh `cargo new` project outside the repo, build
+# and run them, and attribute every failure to its doc block. Exits non-zero
+# while any first-use snippet fails to compile or run. Log: <work>/clean-room.log.
+onramp-snippets work="":
+    python3 scripts/onramp/clean_room_snippets.py {{ if work != "" { "--work " + work } else { "" } }}
