@@ -2353,4 +2353,6 @@ pub fn parse_query_with_params(
 mod tests;
 
 #[cfg(test)]
+mod refusal_tests;
+#[cfg(test)]
 mod sentry_tests;

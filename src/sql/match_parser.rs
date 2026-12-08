@@ -484,4 +484,6 @@ fn parse_depth_spec(spec: &str) -> Result<TraversalDepth, SqlError> {
 }
 
 #[cfg(test)]
+mod rejection_tests;
+#[cfg(test)]
 mod tests;

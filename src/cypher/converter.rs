@@ -2484,3 +2484,5 @@ pub fn parse_cypher_with_params(
     let stmt = CypherParser::parse(input)?;
     CypherConverter::with_params(params).convert(stmt)
 }
+#[cfg(test)]
+mod refusal_tests;
