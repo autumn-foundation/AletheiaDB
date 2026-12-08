@@ -121,10 +121,13 @@ criterion's estimate. Each scan is 100 reads.
 
 | Benchmark | Before | After | Change |
 |-----------|-------:|------:|-------:|
-| `reconstruction_scan/sequential` | 65.7 µs | 60.7 µs | -9.2% |
-| `reconstruction_scan/random` | 71.3 µs | 65.9 µs | -8.3% |
-| `cache_miss_reconstruction/props/10` | 884 ns | 938-951 ns | +3% to +8% |
-| `cache_miss_reconstruction/props/100` | 2.12 µs | 2.02-2.07 µs | -4% to +3% |
+| `reconstruction_scan/sequential` | 65.7 µs | 57.3 µs | -12.8% |
+| `reconstruction_scan/random` | 71.3 µs | 65.4 µs | -8.3% |
+| `cache_miss_reconstruction/props/10` | 884 ns | 936 ns | +5.9% |
+| `cache_miss_reconstruction/props/100` | 2.12 µs | 2.04 µs | -3.8% |
+
+"After" is the code after the review changes. Between runs, the
+`cache_miss_reconstruction` results change by about 5%.
 
 The gain is smaller than the 3-5x in the issue. A hot step (map read and a
 one-key delta) costs about 20 ns, near the cost of one cache lookup. Most of
