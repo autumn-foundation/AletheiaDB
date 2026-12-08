@@ -171,12 +171,12 @@ transaction time.
 ## 8. Vector Search (Optional)
 
 AletheiaDB stores dense vector embeddings as node properties and indexes them
-with HNSW for fast k-NN search. Enable the index before inserting nodes.
+with HNSW for fast k-NN search. Enable the index before inserting the nodes
+that carry embeddings. This section keeps using the same `db`, so the
+`alice_id` and `edge_id` from earlier sections stay valid for sections 9 and 10.
 
 ```rust
-use aletheiadb::{AletheiaDB, HnswConfig, DistanceMetric};
-
-let db = AletheiaDB::new()?;
+use aletheiadb::{HnswConfig, DistanceMetric};
 
 // Enable HNSW indexing on the "embedding" property
 db.vector_index("embedding")
