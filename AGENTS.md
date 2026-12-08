@@ -30,7 +30,7 @@ that every change must follow, for tools that read `AGENTS.md` and not
    new modules are `foo.rs` + `foo/`, unit tests go in `foo/tests.rs`, moves
    land as a move-only commit first, and the lint ratchet in the root
    `Cargo.toml` may only shrink.
-7. **Coverage stays at or above** 85% lines, 85% functions, 85% regions
+7. **Coverage stays at or above** 88% lines, 88% functions, 88% regions
    (`just coverage-check`). Performance-critical changes need a benchmark.
 
 ## Where things are

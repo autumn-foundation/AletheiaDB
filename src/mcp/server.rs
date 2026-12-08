@@ -12450,3 +12450,5 @@ mod protocol_tests;
 
 #[cfg(test)]
 mod tool_path_tests;
+#[cfg(test)]
+mod unscoped_path_tests;

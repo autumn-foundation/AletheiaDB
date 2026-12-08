@@ -1,0 +1,18 @@
+{
+  "format": ["rust"],
+  "minTokens": 70,
+  "maxSize": "10mb",
+  "maxLines": 100000,
+  "path": ["src", "crates"],
+  "ignore": [
+    "**/tests.rs",
+    "**/*_tests.rs",
+    "**/tests/**",
+    "**/target/**",
+    "**/benches/**",
+    "**/examples/**"
+  ],
+  "reporters": ["console", "json"],
+  "output": "target/jscpd",
+  "silent": true
+}

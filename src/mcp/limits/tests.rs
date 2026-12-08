@@ -182,3 +182,26 @@ fn memory_default_above_ceiling_is_clamped_to_ceiling() {
     };
     assert_eq!(cfg.effective(None).unwrap().max_query_memory_bytes, 4096);
 }
+
+/// Clone class `limits::merge_dimension`: this copy must give the result the
+/// shared case table gives for every case, and name the dimension it was
+/// called with when it rejects an override.
+#[test]
+fn merge_dimension_matches_shared_spec() {
+    for case in crate::query::limits::test_merge_spec::MERGE_DIMENSION_SPEC {
+        let got = merge_dimension(
+            case.default_v,
+            case.ceiling,
+            case.override_v,
+            LimitDimension::Memory,
+        );
+        if let Err(e) = &got {
+            assert_eq!(e.dimension, LimitDimension::Memory, "{case:?}");
+        }
+        assert_eq!(
+            got.map_err(|e| (e.requested, e.ceiling)),
+            case.expected,
+            "{case:?}"
+        );
+    }
+}

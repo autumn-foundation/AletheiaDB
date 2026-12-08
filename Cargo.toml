@@ -468,7 +468,7 @@ fuzzing = ["dep:arbitrary", "simulation"]
 
 # Experimental: prediction, synthesis, counterfactual simulation.
 # Modules: prophet, dreamer, omen, oracle, hindsight, muse, luna, metaphor,
-# synergy, chimera, alchemy.
+# synergy, chimera, alchemy, trust_propagation, confidence_tripwire.
 # Depends on semantic-diagnostics (alchemy uses wormhole).
 semantic-reasoning = ["semantic-diagnostics"]
 
@@ -701,8 +701,9 @@ debug = true  # Enable debug symbols for profiling
 # Coverage configuration for llvm-cov
 [package.metadata.llvm-cov]
 # Fail if coverage drops below these thresholds
-fail-under-lines = 80.0
-fail-under-functions = 75.0
+fail-under-lines = 88.0
+fail-under-functions = 88.0
+fail-under-regions = 88.0
 
 # Exclude certain files from coverage
 exclude = [

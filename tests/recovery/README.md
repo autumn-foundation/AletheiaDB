@@ -172,9 +172,11 @@ cargo test --test recovery -- --test-threads=1
 ## Coverage Requirements
 
 These tests contribute to the overall project coverage requirements:
-- **Line Coverage:** ≥85% (currently 86.45%)
-- **Function Coverage:** ≥88% (currently 89.10%)
-- **Region Coverage:** ≥88% (currently 88.91%)
+- **Line Coverage:** ≥88%
+- **Function Coverage:** ≥88%
+- **Region Coverage:** ≥88%
+
+See [CLAUDE.md](../../CLAUDE.md#coverage-requirements) for the current numbers.
 
 ## Key Concepts
 

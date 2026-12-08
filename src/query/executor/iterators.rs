@@ -5481,4 +5481,6 @@ impl ResultIterator for CountIterator {
 }
 
 #[cfg(test)]
+mod count_tests;
+#[cfg(test)]
 mod tests;
