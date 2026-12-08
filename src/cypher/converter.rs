@@ -503,6 +503,7 @@ impl CypherConverter {
                     // override (Issue #3368 is a Rust `QueryBuilder`-only API
                     // in v1).
                     limits: None,
+                    time_range_error: None,
                 })
             }
             // A standalone `UNWIND` produces scalar rows, not stored entities,

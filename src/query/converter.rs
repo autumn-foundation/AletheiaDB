@@ -768,6 +768,7 @@ impl AstConverter {
                 // override (Issue #3368 is a Rust `QueryBuilder`-only API in
                 // v1); the database's configured defaults apply.
                 limits: None,
+                time_range_error: None,
             });
         }
 
@@ -786,6 +787,7 @@ impl AstConverter {
                 // terminal op still honors a `USE / IN NAMESPACE` prefix.
                 scope: scope.clone(),
                 limits: None,
+                time_range_error: None,
             });
         }
 
@@ -835,6 +837,7 @@ impl AstConverter {
             // `USE / IN NAMESPACE` prefix clause; `None` when omitted.
             scope,
             limits: None,
+            time_range_error: None,
         })
     }
 

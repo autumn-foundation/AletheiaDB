@@ -638,3 +638,212 @@ fn test_find_by_property_with_int_value() {
             if key == "age" && matches!(value, super::super::ir::PredicateValue::Int(30))
     ));
 }
+
+// ==================== Invalid time ranges (Issue #3961) ====================
+
+mod invalid_time_range {
+    use super::*;
+    use crate::core::error::{Error, TemporalError};
+    use crate::core::error_code::ErrorCode;
+    use crate::core::hlc::HybridTimestamp;
+    use crate::query::planner::{QueryPlanner, Statistics};
+    use crate::storage::CurrentStorage;
+    use proptest::prelude::*;
+
+    fn ts(wallclock: i64) -> Timestamp {
+        HybridTimestamp::new(wallclock, 0).unwrap()
+    }
+
+    /// A timestamp above `MAX_VALID_TIMESTAMP` that is not `TIMESTAMP_MAX`.
+    fn over_max() -> Timestamp {
+        HybridTimestamp::new_unchecked(i64::MAX - 1, 0)
+    }
+
+    fn plan(query: Query) -> crate::core::error::Result<crate::query::PhysicalPlan> {
+        let planner = QueryPlanner::new(
+            Arc::new(Statistics::default()),
+            Arc::new(CurrentStorage::new()),
+        );
+        planner.plan(query)
+    }
+
+    fn assert_inverted(err: &Error, start: Timestamp, end: Timestamp) {
+        assert!(
+            matches!(
+                err,
+                Error::Temporal(TemporalError::InvalidTimeRange { start: s, end: e })
+                    if *s == start && *e == end
+            ),
+            "expected InvalidTimeRange {{ {start}, {end} }}, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn test_inverted_valid_time_range_is_a_plan_error() {
+        let query = QueryBuilder::new()
+            .valid_time_between(ts(2000), ts(1000))
+            .start(test_node_id())
+            .build();
+
+        let err = plan(query).unwrap_err();
+        assert_inverted(&err, ts(2000), ts(1000));
+    }
+
+    #[test]
+    fn test_inverted_transaction_time_range_is_a_plan_error() {
+        let query = QueryBuilder::new()
+            .transaction_time_between(ts(2000), ts(1000))
+            .start(test_node_id())
+            .build();
+
+        let err = plan(query).unwrap_err();
+        assert_inverted(&err, ts(2000), ts(1000));
+    }
+
+    #[test]
+    fn test_between_alias_with_inverted_range_is_a_plan_error() {
+        let query = QueryBuilder::new()
+            .start(test_node_id())
+            .between(ts(5), ts(4))
+            .build();
+
+        let err = plan(query).unwrap_err();
+        assert_inverted(&err, ts(5), ts(4));
+    }
+
+    #[test]
+    fn test_over_max_end_is_a_plan_error() {
+        let query = QueryBuilder::new()
+            .valid_time_between(ts(1000), over_max())
+            .start(test_node_id())
+            .build();
+
+        let err = plan(query).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Temporal(TemporalError::InvalidTimestamp { timestamp, .. })
+                    if timestamp == over_max()
+            ),
+            "expected InvalidTimestamp, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn test_over_max_start_is_a_plan_error() {
+        let query = QueryBuilder::new()
+            .start(test_node_id())
+            .transaction_time_between(over_max(), crate::core::temporal::TIMESTAMP_MAX)
+            .build();
+
+        let err = plan(query).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Temporal(TemporalError::InvalidTimestamp { timestamp, .. })
+                    if timestamp == over_max()
+            ),
+            "expected InvalidTimestamp, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn test_zero_width_range_is_valid() {
+        let query = QueryBuilder::new()
+            .valid_time_between(ts(1000), ts(1000))
+            .start(test_node_id())
+            .build();
+
+        assert!(plan(query).is_ok());
+    }
+
+    #[test]
+    fn test_first_error_is_kept() {
+        // A later valid range does not hide the first error.
+        let query = QueryBuilder::new()
+            .valid_time_between(ts(9), ts(1))
+            .transaction_time_between(ts(8), ts(2))
+            .valid_time_between(ts(1), ts(9))
+            .start(test_node_id())
+            .build();
+
+        let err = plan(query).unwrap_err();
+        assert_inverted(&err, ts(9), ts(1));
+    }
+
+    #[test]
+    fn test_as_of_does_not_clear_the_error() {
+        let query = QueryBuilder::new()
+            .valid_time_between(ts(9), ts(1))
+            .as_of(ts(1), ts(1))
+            .start(test_node_id())
+            .build();
+
+        let err = plan(query).unwrap_err();
+        assert_inverted(&err, ts(9), ts(1));
+    }
+
+    #[test]
+    fn test_execute_returns_invalid_argument() {
+        let db = crate::AletheiaDB::new().unwrap();
+        let err = db
+            .query()
+            .valid_time_between(ts(2000), ts(1000))
+            .start(test_node_id())
+            .execute(&db)
+            .err()
+            .expect("an inverted range must fail");
+
+        assert_inverted(&err, ts(2000), ts(1000));
+        assert_eq!(err.classify(), (ErrorCode::InvalidArgument, false));
+    }
+
+    #[test]
+    fn test_execute_query_returns_the_error() {
+        let db = crate::AletheiaDB::new().unwrap();
+        let query = QueryBuilder::new()
+            .start(test_node_id())
+            .transaction_time_between(ts(2000), ts(1000))
+            .build();
+
+        let err = db
+            .execute_query(query)
+            .err()
+            .expect("an inverted range must fail");
+        assert_inverted(&err, ts(2000), ts(1000));
+    }
+
+    proptest! {
+        /// The builder never panics. The plan fails with the same error as
+        /// `TimeRange::between`, on both time dimensions.
+        #[test]
+        fn test_range_error_matches_time_range(
+            a in any::<i64>(),
+            b in any::<i64>(),
+            valid_time in any::<bool>(),
+        ) {
+            let start = HybridTimestamp::new_unchecked(a, 0);
+            let end = HybridTimestamp::new_unchecked(b, 0);
+            let builder = QueryBuilder::new().start(test_node_id());
+            let query = if valid_time {
+                builder.valid_time_between(start, end)
+            } else {
+                builder.transaction_time_between(start, end)
+            }
+            .build();
+
+            match (TimeRange::between(start, end), plan(query)) {
+                (Ok(_), Ok(_)) => {}
+                (Err(expected), Err(Error::Temporal(actual))) => {
+                    prop_assert_eq!(actual, expected);
+                }
+                (expected, actual) => prop_assert!(
+                    false,
+                    "TimeRange::between gave {:?}, plan gave {:?}",
+                    expected,
+                    actual.map(|_| ())
+                ),
+            }
+        }
+    }
+}

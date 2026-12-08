@@ -93,6 +93,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`SystemTime { tv_sec: …, tv_nsec: … }`), which reached the MCP `traverse`
   `as_of_*` fields, `list_changes` time ranges, namespace `created_at` and
   the experimental temporal narratives.
+- `QueryBuilder::valid_time_between`, `transaction_time_between` and `between`
+  do not panic on an invalid range (start after end, or a timestamp above
+  `MAX_VALID_TIMESTAMP`). `execute` and `AletheiaDB::execute_query` return
+  `Error::Temporal` (`INVALID_ARGUMENT`). Before, the builder called
+  `unwrap()` and the process panicked.
 
 ## [0.4.0] - 2026-12-06
 
