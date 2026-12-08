@@ -245,9 +245,9 @@ See [TESTING.md](../TESTING.md) for detailed testing instructions.
 ### Coverage Requirements
 
 AletheiaDB enforces strict code coverage thresholds:
-- **Minimum 85% line coverage** (current: 87.86%)
-- **Minimum 85% function coverage** (current: 85.73%; back to 88% in Issue #3948)
-- **Minimum 85% region coverage** (current: 85.55%; back to 88% in Issue #3948)
+- **Minimum 88% line coverage** (current: 90.44%)
+- **Minimum 88% function coverage** (current: 88.65%)
+- **Minimum 88% region coverage** (current: 88.13%)
 
 Coverage counts production code only: cargo-llvm-cov does not count
 `tests.rs` and `*_tests.rs` files, so test functions are not counted as

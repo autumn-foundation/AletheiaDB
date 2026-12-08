@@ -167,7 +167,7 @@ coverage:
 
 # Run coverage and check against thresholds
 coverage-check:
-    cargo llvm-cov --all-features --fail-under-lines 85 --fail-under-functions 85 --fail-under-regions 85
+    cargo llvm-cov --all-features --fail-under-lines 88 --fail-under-functions 88 --fail-under-regions 88
 
 # Generate coverage report in lcov format (for CI)
 coverage-ci:
