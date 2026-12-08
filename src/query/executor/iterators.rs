@@ -1734,9 +1734,9 @@ impl TraversalIterator {
     /// The candidates are the edges in the temporal adjacency index and the
     /// edges in the current adjacency. The index finds an edge that was deleted
     /// after the coordinate. The current adjacency finds an edge that has no
-    /// index entry (no index, or a full node). The edge version that is visible
-    /// at the coordinate gives the label and the endpoints. In each direction,
-    /// edges come in ascending id order.
+    /// index entry (no index, or a full node). Both sources filter on the label.
+    /// The edge version that is visible at the coordinate gives the endpoints.
+    /// In each direction, edges come in ascending id order.
     fn temporal_neighbors(
         &self,
         node_id: NodeId,
@@ -1757,9 +1757,6 @@ impl TraversalIterator {
         let hop = |edge_id: EdgeId, outgoing: bool| -> Option<(NodeId, EdgeId)> {
             let version_id = historical.find_edge_version_at_time(edge_id, valid_time, tx_time)?;
             let version = historical.get_edge_version(version_id)?;
-            if label.is_some_and(|(_, id)| id != version.label) {
-                return None;
-            }
             let far = if outgoing {
                 version.target
             } else {
