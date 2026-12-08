@@ -8,6 +8,8 @@
 
 pub mod alchemy;
 pub mod chimera;
+/// Confidence tripwire: changefeed + lineage + trust propagation.
+pub mod confidence_tripwire;
 pub mod dreamer;
 pub mod hindsight;
 pub mod luna;

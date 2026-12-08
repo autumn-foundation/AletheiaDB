@@ -219,6 +219,36 @@ Computed confidence is also exposed as a fusion signal for provenance-weighted
 retrieval (Issue #3372, behind both feature flags); #3372 owns the fusion
 mechanics — this only supplies the signal.
 
+## Confidence tripwire: who crossed the line, and why
+
+Computed confidence is never stored, so nothing announces when it moves.
+`AletheiaDB::confidence_tripwire`
+([`confidence_tripwire.rs`](../../src/experimental/reasoning/confidence_tripwire.rs))
+answers "between T1 and T2, which facts' computed confidence crossed θ, and which
+upstream changes moved them?" It reads one changefeed page, follows the
+downstream lineage of every changed fact, and compares each reached fact's
+computed confidence just before and at the change:
+
+```rust
+use aletheiadb::experimental::reasoning::confidence_tripwire::{TripwireQuery, TripwireWatch};
+
+let report = db.confidence_tripwire(
+    &TripwireQuery::new(0.5, since, time::now()).with_watch(TripwireWatch::Falling),
+)?;
+for c in &report.crossings {
+    // c.fact fell from c.before to c.after at c.at;
+    // c.causes[i].change is the changefeed row, c.causes[i].depth its lineage hops.
+}
+// Resume with report.next_cursor.
+```
+
+Falling means `before >= θ > after`; rising means `before < θ <= after`. A fact
+that did not exist before the change never trips, a fact citing an *old*
+version of a changed source still trips (trust follows the visible head), and
+one transaction that moves several sources of the same fact gives one crossing
+with several causes. It is read-only and stateless: poll it with the cursor.
+Design: [plan](../plans/2026-12-08-confidence-tripwire.md).
+
 ## Performance
 
 Computed confidence for a fact with a ≤100-node lineage closure completes well

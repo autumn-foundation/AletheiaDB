@@ -3600,3 +3600,90 @@ fn test_filter_iterator_null_row_semantics() {
     let mut dropped = FilterIterator::new(input, Predicate::eq("x", 1i64));
     assert!(dropped.next().is_none());
 }
+
+// ==================== FilterIterator resolved-key cache ====================
+
+/// A key the interner has not seen when the filter is built is not cached, so
+/// a row that carries it (written, and the key interned, after the filter was
+/// built) still matches through the `PropertyMap::get` fallback.
+#[test]
+fn filter_key_interned_after_construction_still_matches() {
+    let key = "bolt_resolved_keys_late_interned_key";
+    assert!(GLOBAL_INTERNER.get_id(key).is_none());
+    let filter = FilterIterator::new(Box::new(EmptyIterator), Predicate::eq(key, 7i64));
+    assert!(filter.keys.0.is_empty());
+
+    let props = PropertyMapBuilder::new().insert(key, 7i64).build();
+    let node = Node::new(
+        NodeId::new(1).unwrap(),
+        GLOBAL_INTERNER.intern("Person").unwrap(),
+        props,
+        VersionId::new(1).unwrap(),
+    );
+    assert!(filter.evaluate(&node, None));
+}
+
+/// Keys are collected once each from every leaf kind and through every
+/// combinator, including the edge-scoped wrapper.
+#[test]
+fn resolved_keys_collect_dedup_through_combinators() {
+    for k in ["rk_a", "rk_b", "rk_c", "rk_d"] {
+        GLOBAL_INTERNER.intern(k).unwrap();
+    }
+    let predicate = Predicate::And(vec![
+        Predicate::eq("rk_a", 1i64),
+        Predicate::Or(vec![
+            Predicate::Exists("rk_b".to_string()),
+            Predicate::Not(Box::new(Predicate::NotExists("rk_a".to_string()))),
+        ]),
+        Predicate::EdgeScoped(Box::new(Predicate::gt("rk_c", 2i64))),
+        Predicate::ne("rk_d", 3i64),
+        Predicate::True,
+    ]);
+    let keys = ResolvedKeys::new(&predicate);
+    let names: Vec<&str> = keys.0.iter().map(|(k, _)| &**k).collect();
+    assert_eq!(names, ["rk_a", "rk_b", "rk_c", "rk_d"]);
+    for (k, id) in &keys.0 {
+        assert_eq!(GLOBAL_INTERNER.get_id(&**k), Some(*id));
+    }
+}
+
+/// Past `MAX_KEYS`, the remaining keys are not cached and still evaluate
+/// through the fallback lookup.
+#[test]
+fn resolved_keys_cap_falls_back_for_extra_keys() {
+    let n = ResolvedKeys::MAX_KEYS + 2;
+    let names: Vec<String> = (0..n).map(|i| format!("rk_cap_{i}")).collect();
+    let mut builder = PropertyMapBuilder::new();
+    for (i, k) in names.iter().enumerate() {
+        builder = builder.insert(k.as_str(), i as i64);
+    }
+    let props = builder.build();
+    let predicate = Predicate::And(
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, k)| Predicate::eq(k.as_str(), i as i64))
+            .collect(),
+    );
+    let filter = FilterIterator::new(Box::new(EmptyIterator), predicate);
+    assert_eq!(filter.keys.0.len(), ResolvedKeys::MAX_KEYS);
+
+    let node = Node::new(
+        NodeId::new(1).unwrap(),
+        GLOBAL_INTERNER.intern("Person").unwrap(),
+        props,
+        VersionId::new(1).unwrap(),
+    );
+    assert!(filter.evaluate(&node, None));
+
+    let last = names.last().unwrap().as_str();
+    let wrong = FilterIterator::new(
+        Box::new(EmptyIterator),
+        Predicate::And(vec![
+            Predicate::eq(names[0].as_str(), 0i64),
+            Predicate::eq(last, -1i64),
+        ]),
+    );
+    assert!(!wrong.evaluate(&node, None));
+}
