@@ -3600,3 +3600,170 @@ fn test_filter_iterator_null_row_semantics() {
     let mut dropped = FilterIterator::new(input, Predicate::eq("x", 1i64));
     assert!(dropped.next().is_none());
 }
+
+// ==================== Temporal traversal candidates (Issue #3964) ====================
+
+/// Nodes 1 -> 2 over edge 10 (`KNOWS`), all written at t=1000, in historical
+/// storage only. The current adjacency has no edge.
+fn temporal_traversal_storages(
+    with_adjacency_index: bool,
+) -> (Arc<CurrentStorage>, Arc<RwLock<HistoricalStorage>>) {
+    use crate::index::temporal_adjacency::{TemporalAdjacencyConfig, TemporalAdjacencyIndex};
+
+    let mut hist = HistoricalStorage::new();
+    if with_adjacency_index {
+        hist.set_temporal_adjacency_index(Arc::new(TemporalAdjacencyIndex::new(
+            TemporalAdjacencyConfig::default(),
+        )));
+    }
+    let person = GLOBAL_INTERNER.intern("Person").unwrap();
+    for (id, version) in [(1, 1), (2, 2)] {
+        hist.add_node_version(
+            NodeId::new(id).unwrap(),
+            VersionId::new(version).unwrap(),
+            1000.into(),
+            1000.into(),
+            person,
+            PropertyMapBuilder::new().build(),
+            false,
+        )
+        .unwrap();
+    }
+    hist.add_edge_version(
+        EdgeId::new(10).unwrap(),
+        VersionId::new(3).unwrap(),
+        1000.into(),
+        1000.into(),
+        GLOBAL_INTERNER.intern("KNOWS").unwrap(),
+        NodeId::new(1).unwrap(),
+        NodeId::new(2).unwrap(),
+        PropertyMapBuilder::new().build(),
+        false,
+    )
+    .unwrap();
+    (Arc::new(CurrentStorage::new()), Arc::new(RwLock::new(hist)))
+}
+
+/// The node ids that a one-hop traversal from `start` reaches at `at`.
+fn temporal_hop_at(
+    storages: &(Arc<CurrentStorage>, Arc<RwLock<HistoricalStorage>>),
+    at: i64,
+    start: u64,
+    direction: Direction,
+    label: Option<&str>,
+) -> Vec<NodeId> {
+    let seed = Node::new(
+        NodeId::new(start).unwrap(),
+        GLOBAL_INTERNER.intern("Person").unwrap(),
+        PropertyMapBuilder::new().build(),
+        VersionId::new(start).unwrap(),
+    );
+    let input = Box::new(MockIterator::from_results(vec![Ok(QueryRow::from_entity(
+        EntityResult::Node(seed),
+    ))]));
+    let mut iter = TraversalIterator::new(
+        input,
+        direction,
+        label.map(str::to_string),
+        1,
+        1,
+        Arc::clone(&storages.0),
+        Arc::clone(&storages.1),
+        Some((at.into(), at.into())),
+    );
+    let mut ids = Vec::new();
+    while let Some(row) = iter.next() {
+        ids.push(row.unwrap().entity.node_id().unwrap());
+    }
+    ids
+}
+
+/// [`temporal_hop_at`] at t=1500.
+fn temporal_hop(
+    storages: &(Arc<CurrentStorage>, Arc<RwLock<HistoricalStorage>>),
+    start: u64,
+    direction: Direction,
+    label: Option<&str>,
+) -> Vec<NodeId> {
+    temporal_hop_at(storages, 1500, start, direction, label)
+}
+
+#[test]
+fn temporal_traversal_uses_temporal_adjacency_index() {
+    let s = temporal_traversal_storages(true);
+    let (n1, n2) = (NodeId::new(1).unwrap(), NodeId::new(2).unwrap());
+    assert_eq!(temporal_hop(&s, 1, Direction::Outgoing, None), [n2]);
+    assert_eq!(
+        temporal_hop(&s, 1, Direction::Outgoing, Some("KNOWS")),
+        [n2]
+    );
+    assert_eq!(temporal_hop(&s, 2, Direction::Incoming, None), [n1]);
+    assert_eq!(
+        temporal_hop(&s, 2, Direction::Incoming, Some("KNOWS")),
+        [n1]
+    );
+    assert_eq!(temporal_hop(&s, 2, Direction::Both, Some("KNOWS")), [n1]);
+    assert_eq!(temporal_hop(&s, 1, Direction::Both, None), [n2]);
+}
+
+#[test]
+fn temporal_traversal_filters_label_from_edge_version() {
+    let s = temporal_traversal_storages(true);
+    GLOBAL_INTERNER.intern("LIKES").unwrap();
+    assert!(temporal_hop(&s, 1, Direction::Outgoing, Some("LIKES")).is_empty());
+    assert!(temporal_hop(&s, 2, Direction::Incoming, Some("LIKES")).is_empty());
+    let never = "label_never_interned_issue_3964";
+    assert!(temporal_hop(&s, 1, Direction::Both, Some(never)).is_empty());
+}
+
+#[test]
+fn temporal_traversal_without_index_reads_current_adjacency() {
+    // No temporal adjacency index and no current edge: nothing is found.
+    let s = temporal_traversal_storages(false);
+    assert!(temporal_hop(&s, 1, Direction::Outgoing, None).is_empty());
+
+    // The current edge is a candidate. Its history decides if it is visible.
+    let current = Arc::new(CurrentStorage::new());
+    let a = current
+        .create_node("Person", PropertyMapBuilder::new().build())
+        .unwrap();
+    let b = current
+        .create_node("Person", PropertyMapBuilder::new().build())
+        .unwrap();
+    let edge = current
+        .create_edge(a, b, "KNOWS", PropertyMapBuilder::new().build())
+        .unwrap();
+    let mut hist = HistoricalStorage::new();
+    let person = GLOBAL_INTERNER.intern("Person").unwrap();
+    for (node, version) in [(a, 1), (b, 2)] {
+        hist.add_node_version(
+            node,
+            VersionId::new(version).unwrap(),
+            1000.into(),
+            1000.into(),
+            person,
+            PropertyMapBuilder::new().build(),
+            false,
+        )
+        .unwrap();
+    }
+    hist.add_edge_version(
+        edge,
+        VersionId::new(3).unwrap(),
+        2000.into(),
+        2000.into(),
+        GLOBAL_INTERNER.intern("KNOWS").unwrap(),
+        a,
+        b,
+        PropertyMapBuilder::new().build(),
+        false,
+    )
+    .unwrap();
+    let s = (current, Arc::new(RwLock::new(hist)));
+    // At t=1500 the edge is not yet visible. At t=2500 it is.
+    assert!(temporal_hop(&s, a.as_u64(), Direction::Outgoing, None).is_empty());
+    assert_eq!(
+        temporal_hop_at(&s, 2500, a.as_u64(), Direction::Outgoing, None),
+        [b]
+    );
+}
