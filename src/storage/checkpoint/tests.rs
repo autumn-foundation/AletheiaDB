@@ -2368,7 +2368,8 @@ fn test_reconstruct_node_base_applies_intermediate_deltas() {
 // A structural id (bit 62) is larger than every ordinary id.
 
 /// Writes a checkpoint of `current` and `historical`, then recovers it and
-/// returns the next version id of the recovered generator.
+/// returns the next version id of the recovered generator. It recovers twice,
+/// with `recover` and with `recover_with_cold_storage`, and the two must agree.
 fn recovered_next_version_id(
     current: &CurrentStorage,
     historical: &HistoricalStorage,
@@ -2382,7 +2383,16 @@ fn recovered_next_version_id(
     let wal =
         ConcurrentWalSystem::new(ConcurrentWalSystemConfig::new(temp_dir.path().join("wal")))?;
     let (recovered, _historical, _lsn) = manager.recover(&wal)?;
-    Ok(recovered.get_version_id_generator_current())
+    let next = recovered.get_version_id_generator_current();
+
+    let mut manager = CheckpointManager::new(CheckpointConfig::with_data_dir(&data_dir))?;
+    let cold = manager.recover_with_cold_storage(&wal, None)?;
+    assert_eq!(
+        cold.current.get_version_id_generator_current(),
+        next,
+        "both recovery paths must give the same seed"
+    );
+    Ok(next)
 }
 
 fn seed_label() -> crate::core::InternedString {
