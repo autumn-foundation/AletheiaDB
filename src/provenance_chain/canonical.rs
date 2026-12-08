@@ -142,7 +142,7 @@ pub struct VersionHashInput {
     /// normalized out of the leaf (see `db::chain_source::normalize_immutable`).
     /// A **born-closed terminal** version (delete tombstone or retraction) has an
     /// immutable valid end (never re-closed by supersession because
-    /// `close_previous_version_intervals` only closes *open* valid intervals), so
+    /// `chain::supersede` only closes *open* valid intervals), so
     /// for those it is retained and bound — closing the un-retract / re-validate
     /// tamper hole (Issue #3351 finding 2).
     pub valid_to: Option<i64>,

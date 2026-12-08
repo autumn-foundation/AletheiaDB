@@ -1220,7 +1220,7 @@ fn replay_create_aligns_current_with_historical_only_snapshot() {
 /// (`Replayer::update_edge`, Issue #3407/#3492). Two UpdateEdge ops on the SAME
 /// edge in ONE framed transaction share a single `commit_timestamp` T, so
 /// the successor's tx-start EQUALS the intermediate version's tx-start and
-/// `close_previous_version_intervals`' STRICT `>` guard SKIPS the close.
+/// `chain::supersede`'s STRICT `>` guard SKIPS the close.
 /// The explicit unconditional close in the arm is what closes the
 /// intermediate (first-update) version's transaction time to the empty
 /// `[T, T)` interval, matching the live write path. Removing the close
@@ -1432,7 +1432,7 @@ fn replay_framed_update_then_delete_same_edge_closes_superseded_tx_time() {
 /// after-tombstone) replay method (`Replayer::create_node`, Issue #3407/#3492).
 /// Within ONE framed transaction, create → delete → re-create the SAME
 /// node id: the delete tombstone and the re-creation share
-/// `commit_timestamp` T, so `close_previous_version_intervals`' STRICT `>`
+/// `commit_timestamp` T, so `chain::supersede`'s STRICT `>`
 /// guard SKIPS closing the tombstone head. The explicit unconditional
 /// close in the recreate branch closes the tombstone's transaction time to
 /// the empty `[T, T)` interval, so `AS OF SYSTEM_TIME = T` yields only the

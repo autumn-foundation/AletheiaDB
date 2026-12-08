@@ -14,7 +14,7 @@
 //! - its transaction-time END, its **valid-time END**, and its `is_current`
 //!   flag are all closed/flipped when a newer version supersedes it (an update
 //!   closes the prior version's open intervals at the successor's start — see
-//!   `close_previous_version_intervals`), and
+//!   `chain::supersede`), and
 //! - its anchor/delta **encoding** changes: AletheiaDB re-encodes a prior
 //!   anchor as a reverse delta when a new version arrives, so the raw
 //!   `VersionData` for a fixed version id is not stable over time.
@@ -161,7 +161,7 @@ fn resolve_properties(
 ///
 /// The valid-time **end** (`valid_to`) is handled per finding 2c:
 /// - For a *live* version it starts open and is closed by a later supersession
-///   (`close_previous_version_intervals` only closes **open** valid intervals),
+///   (`chain::supersede` only closes **open** valid intervals),
 ///   so it is mutable and MUST be normalized out — otherwise a legitimately
 ///   superseded version would fail verification.
 /// - For a **born-closed terminal** version (a delete tombstone, or a
