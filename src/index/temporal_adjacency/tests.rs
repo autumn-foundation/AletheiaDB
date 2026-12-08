@@ -412,6 +412,14 @@ fn test_get_outgoing_with_label() {
     let res2 = index.get_outgoing_with_label_at_time(source, label2, ts(15), ts(10));
     assert_eq!(res2.len(), 1);
     assert_eq!(res2[0], EdgeId::new(2).unwrap());
+
+    // Issue #3964: the incoming twin filters on the same label.
+    let in1 = index.get_incoming_with_label_at_time(target, label1, ts(15), ts(10));
+    assert_eq!(in1, [EdgeId::new(1).unwrap()]);
+    let in2 = index.get_incoming_with_label_at_time(target, label2, ts(15), ts(10));
+    assert_eq!(in2, [EdgeId::new(2).unwrap()]);
+    let none = index.get_incoming_with_label_at_time(target, label1, ts(25), ts(10));
+    assert!(none.is_empty());
 }
 
 /// Two edges from `source` to `target`: edge 1 open since t=10, then edge 2

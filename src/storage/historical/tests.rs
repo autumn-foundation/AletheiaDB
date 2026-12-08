@@ -3898,7 +3898,7 @@ fn test_independent_node_edge_anchor_intervals() {
 
 #[test]
 fn test_count_versions_since_anchor_generic() {
-    // Direct test of the generic count_versions_since_anchor helper
+    // Direct test of the shared `chain::count_since_anchor` helper
     let mut storage = HistoricalStorage::with_config(AnchorConfig {
         anchor_interval: 3,
         max_delta_chain: 10,

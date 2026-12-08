@@ -5,6 +5,7 @@
 //! - Time-point and time-range queries
 //! - Concurrent read/write patterns
 //! - Cache effectiveness
+//! - AS OF traversal of a hub node (Issue #3964)
 
 mod common;
 
@@ -668,6 +669,79 @@ fn setup_database_with_versions(count: usize) -> AletheiaDB {
     db
 }
 
+/// A hub with `degree` outgoing `KNOWS` edges. `updates` updates each edge.
+/// Then the hub loses every fifth edge. Returns the database and a time
+/// before the deletes.
+fn setup_hub(degree: usize, updates: usize) -> (AletheiaDB, i64) {
+    let db = AletheiaDB::new().unwrap();
+    let hub = db
+        .create_node("Hub", PropertyMapBuilder::new().build())
+        .unwrap();
+    let mut edges = Vec::with_capacity(degree);
+    for _ in 0..degree {
+        let leaf = db
+            .create_node("Leaf", PropertyMapBuilder::new().build())
+            .unwrap();
+        let props = PropertyMapBuilder::new().insert("w", 0i64).build();
+        edges.push(db.create_edge(hub, leaf, "KNOWS", props).unwrap());
+    }
+    for round in 1..=updates {
+        for &edge in &edges {
+            let props = PropertyMapBuilder::new().insert("w", round as i64).build();
+            db.write(|tx| {
+                tx.update_edge(edge, props)?;
+                Ok::<_, Error>(())
+            })
+            .unwrap();
+        }
+    }
+    let then = aletheiadb::core::temporal::time::now().wallclock();
+    thread::sleep(std::time::Duration::from_millis(2));
+    for &edge in edges.iter().step_by(5) {
+        db.delete_edge_with_valid_time(edge, None).unwrap();
+    }
+    (db, then)
+}
+
+/// AS OF one-hop traversal from a hub. The current-state hop is the baseline.
+fn bench_as_of_traversal(c: &mut Criterion) {
+    let mut group = c.benchmark_group("as_of_traversal");
+    for updates in [0usize, 10] {
+        let (db, then) = setup_hub(1_000, updates);
+        let queries = [
+            (
+                "current_typed",
+                "MATCH (n:Hub)-[:KNOWS]->(m) RETURN m".to_string(),
+            ),
+            (
+                "as_of_typed",
+                format!("AS OF {then}, {then} MATCH (n:Hub)-[:KNOWS]->(m) RETURN m"),
+            ),
+            (
+                "as_of_untyped",
+                format!("AS OF {then}, {then} MATCH (n:Hub)-[]->(m) RETURN m"),
+            ),
+            (
+                "as_of_incoming",
+                format!("AS OF {then}, {then} MATCH (n:Leaf)<-[:KNOWS]-(m) RETURN m"),
+            ),
+        ];
+        for (name, query) in &queries {
+            group.bench_with_input(
+                BenchmarkId::new(*name, format!("updates_{updates}")),
+                query,
+                |b, query| {
+                    b.iter(|| {
+                        let rows = db.execute_aql(query).unwrap().collect_all().unwrap();
+                        black_box(rows.len())
+                    });
+                },
+            );
+        }
+    }
+    group.finish();
+}
+
 criterion_group!(
     name = benches;
     config = common::configure_criterion();
@@ -679,6 +753,7 @@ criterion_group!(
     bench_mixed_read_write_same_entity,
     bench_concurrent_time_travel_reads,
     bench_cache_hit_rate,
-    bench_cache_miss
+    bench_cache_miss,
+    bench_as_of_traversal
 );
 criterion_main!(benches);

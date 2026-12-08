@@ -453,6 +453,23 @@ impl TemporalAdjacencyIndex {
             .map(|entries| collect_valid_at(&entries, valid_time, tx_time, |e| e.label == label))
             .unwrap_or_default()
     }
+
+    /// Get incoming edges with a specific label to a node at a specific time.
+    ///
+    /// The incoming twin of [`Self::get_outgoing_with_label_at_time`]
+    /// (Issue #3964). Each edge is returned once.
+    pub fn get_incoming_with_label_at_time(
+        &self,
+        node_id: NodeId,
+        label: InternedString,
+        valid_time: Timestamp,
+        tx_time: Timestamp,
+    ) -> Vec<EdgeId> {
+        self.incoming
+            .get(&node_id)
+            .map(|entries| collect_valid_at(&entries, valid_time, tx_time, |e| e.label == label))
+            .unwrap_or_default()
+    }
 }
 
 /// Edge ids of the entries visible at `(valid_time, tx_time)` that pass

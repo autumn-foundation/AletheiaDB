@@ -145,18 +145,16 @@ difference between one `< 30ms` response and 100+ sequential calls.
   single-hop traversal (`MATCH (a)-[:R]->(b)`, both directions). Multi-hop,
   variable-length, and comma-separated patterns return a structured
   `UnsupportedFeature` error. Every node in the pattern must be named.
-- **Fully retracted / deleted edges (and nodes) cannot be re-bound by a
-  `MATCH`.** Like `#3225` AS OF traversal, candidate entities are enumerated from
-  the *current* adjacency / label index, so an edge or node whose validity is
-  entirely in the past (retracted / deleted) is not found by the pattern — anchor
-  the binding with an outer `AS OF` at a point where it still held (both
-  dimensions, per `#3225`). This is a **candidate-discovery** limitation only:
-  once an entity *is* bound, the alignment fully honors **closed valid intervals**
-  on both the participant node timeline (a mid-range retraction / delete / gap
-  makes it absent from the close instant) and the gating edge — so a participant
-  that is retracted *within* the range while still bindable is correctly nulled
-  (event mode) or ends its co-hold sub-interval (overlap mode) at the retraction
-  instant.
+- **A `MATCH` at the current state does not bind a deleted or retracted
+  entity.** It finds candidates in the current adjacency and label index. To
+  bind such an entity, put an outer `AS OF` at a point where the entity was
+  valid. For a deleted entity, set the valid time and the transaction time
+  before the delete (`#3225`). Under `AS OF`, the
+  traversal gets its candidate edges from the temporal adjacency index
+  (`#3964`). After the bind, the alignment applies **closed valid intervals**
+  to the participant nodes and to the gating edge. Thus a participant that is
+  retracted in the range is `null` from that instant (event mode), or its
+  co-hold sub-interval ends there (overlap mode).
 - **Range cap.** A range that would generate more than `MAX_ALIGN_INSTANTS`
   (100,000) alignment instants / boundaries is rejected with a structured
   `InvalidParameter` error.

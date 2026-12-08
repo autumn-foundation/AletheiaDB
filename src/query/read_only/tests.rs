@@ -96,3 +96,36 @@ fn issue_560_guard_false_positive_and_case_hardening() {
     assert_eq!(detect_mutating_clause("CrEaTe (n)"), Some("CREATE"));
     assert_eq!(detect_mutating_clause("match (n) DeLeTe n"), Some("DELETE"));
 }
+
+/// Warden: a write clause right after a `.prop` or `:Label` token was skipped,
+/// because the "preceded by `.`/`:`" check looked at the last punctuation
+/// character and never reset after a token. Only the token directly after the
+/// `.` or `:` is a property key or label; the next one is a clause.
+#[test]
+fn write_clause_after_property_or_label_token_is_detected() {
+    let cases = [
+        ("MATCH (n:Secret) WHERE n.flag DELETE n", "DELETE"),
+        ("MATCH (n:Secret) WHERE n.flag DETACH DELETE n", "DETACH"),
+        ("MATCH (n:Secret) WHERE n.flag SET n.pwned = 1", "SET"),
+        ("MATCH (n:Secret) WHERE n.flag CREATE (m:Pwned)", "CREATE"),
+        ("MATCH (n:Secret) WHERE n.flag MERGE (m:Pwned)", "MERGE"),
+        ("MATCH (n:Secret) WHERE n.flag REMOVE n.name", "REMOVE"),
+        ("MATCH (n) WHERE n:Secret DELETE n", "DELETE"),
+    ];
+    for (query, expected) in cases {
+        assert_eq!(
+            detect_mutating_clause(query),
+            Some(expected),
+            "read-only guard must reject `{query}`"
+        );
+    }
+    // The label / property key itself is still not a clause.
+    assert_eq!(
+        detect_mutating_clause("MATCH (n:Set) RETURN n.delete"),
+        None
+    );
+    assert_eq!(
+        detect_mutating_clause("MATCH (n) WHERE n.create = 1 RETURN n"),
+        None
+    );
+}

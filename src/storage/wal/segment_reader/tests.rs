@@ -231,7 +231,7 @@ fn read_label_v13_rejects_invalid_utf8() {
 }
 
 /// Issue #3506 — crash-recovery corruption path: a v13+ label whose declared
-/// length overruns the remaining buffer must fail `require_bytes` with a
+/// length overruns the remaining buffer must fail the bounds check with a
 /// `CorruptedData` error naming the read context, rather than slicing out of
 /// bounds or allocating on a crafted length.
 #[test]
@@ -258,7 +258,7 @@ fn read_label_v13_rejects_length_overrun() {
 
 /// Issue #3506 — crash-recovery corruption path: a v13+ segment truncated
 /// mid-way through the 4-byte label length prefix must fail the initial
-/// `require_bytes` guard rather than reading past the buffer end.
+/// bounds check rather than reading past the buffer end.
 #[test]
 fn read_label_v13_rejects_truncated_length_prefix() {
     // Only 2 of the 4 length-prefix bytes are present.
@@ -895,6 +895,41 @@ fn test_replay_hard_errors_encrypted_undecodable_then_valid() {
         read_entries_from_dir_with_cipher(dir.path(), LSN(1), Some(&cipher)).is_err(),
         "an undecodable encrypted frame followed by a valid frame is mid-log corruption"
     );
+}
+
+/// Issue #3963: an encrypted segment that ends inside a frame stops at the
+/// last whole frame. A nonzero partial length prefix and a truncated body are
+/// torn tails: recovery keeps the prefix, a strict read fails. An all-zero
+/// partial prefix is padding and never fails.
+#[test]
+fn encrypted_segment_cut_inside_a_frame() {
+    let cipher = aes_cipher();
+    let cases: [(&[u8], bool); 3] = [
+        (&[1, 0], true),                  // nonzero partial length prefix
+        (&[0, 0], false),                 // zero padding
+        (&[100, 0, 0, 0, 1, 2, 3], true), // length past the end
+    ];
+    for (tail, torn) in cases {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("0.log");
+        write_encrypted_header(&path);
+        append_bytes(&path, &encrypted_frame(5, &cipher));
+        append_bytes(&path, tail);
+
+        let entries = read_entries_from_dir_with_cipher(dir.path(), LSN(1), Some(&cipher))
+            .expect("recovery keeps the decodable prefix");
+        let lsns: Vec<u64> = entries.iter().map(|e| e.lsn.0).collect();
+        assert_eq!(lsns, vec![5], "tail {tail:?}");
+
+        let strict = read_segment_with_cipher(&path, LSN(1), Some(&cipher));
+        assert_eq!(strict.is_err(), torn, "tail {tail:?}: {strict:?}");
+
+        assert_eq!(
+            max_lsn_in_dir(dir.path(), Some(&cipher)).unwrap(),
+            Some(LSN(5)),
+            "tail {tail:?}"
+        );
+    }
 }
 
 // ---- Issue #3617: keyversioned (v16) segments & dual-generation replay ----
