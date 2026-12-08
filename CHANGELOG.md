@@ -90,7 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   panicked with "Edge counter invariant violated". The seed now strips the tag
   from each id before it takes the maximum. WAL replay was already correct.
   Also, `IdGenerator` moves a seed in the tag range up, never down to a low
-  id.
+  id. An exhausted `IdGenerator` stays exhausted. Before, after 1000 failed
+  calls it wrapped to 0.
 - Cypher reads float literals with an exponent (`1e-300`, `6.022E23`). Before,
   the lexer stopped at the `e` and the query failed to parse.
 - Cypher inline relationship properties (`MATCH (a)-[:R {w: 1}]->(b) RETURN b`)

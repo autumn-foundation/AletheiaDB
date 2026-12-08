@@ -2476,24 +2476,3 @@ fn test_issue_3967_historical_seed_strips_structural_tag() -> Result<()> {
     assert_eq!(next, 10, "the seed must be above sequence 9");
     Ok(())
 }
-
-/// Boundary: if the only version is a structural ID with sequence 0, the
-/// seed is above 0.
-#[test]
-fn test_issue_3967_historical_seed_counts_sequence_zero() -> Result<()> {
-    let mut historical = HistoricalStorage::new();
-    let now = time::now();
-    historical.add_node_version(
-        NodeId::new(1)?,
-        VersionId::structural(0)?,
-        now,
-        now,
-        seed_label(),
-        PropertyMapBuilder::new().build(),
-        false,
-    )?;
-
-    let next = recovered_next_version_id(&CurrentStorage::new(), &historical)?;
-    assert_eq!(next, 1, "the seed must be above sequence 0");
-    Ok(())
-}

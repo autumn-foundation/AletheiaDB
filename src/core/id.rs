@@ -399,6 +399,9 @@ impl IdGenerator {
     pub fn next(&self) -> Result<u64, StorageError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         if id > MAX_VALID_ID {
+            // Put the counter back. Each failed call adds 1, so without this
+            // the counter wraps to 0 and gives IDs that are in use.
+            self.next_id.store(MAX_VALID_ID + 1, Ordering::SeqCst);
             return Err(StorageError::InvalidId {
                 id,
                 id_type: "generated",

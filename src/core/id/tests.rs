@@ -60,6 +60,16 @@ fn id_generator_tagged_seed_at_top_is_exhausted() {
     assert!(generator.next().is_err());
 }
 
+/// An exhausted generator stays exhausted. It must not wrap to 0.
+#[test]
+fn id_generator_exhausted_never_wraps() {
+    let generator = IdGenerator::new();
+    generator.reset_to(MAX_VALID_ID + 1);
+    for _ in 0..2_000 {
+        assert!(generator.next().is_err());
+    }
+}
+
 #[test]
 fn test_node_id_creation() {
     let id = NodeId::new(42).unwrap();
