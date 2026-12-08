@@ -1660,3 +1660,206 @@ fn test_lsn_invariant_maintained() {
     // Final verification: cold storage has the highest LSN
     assert_eq!(cold.get_flushed_lsn().unwrap(), Some(LSN(500)));
 }
+
+// ========================================================================
+// Issue #3962: lifecycle must survive a panic while a lock is held
+// ========================================================================
+
+/// Run `f` on a new thread. Fail if it panics or does not end in 5 s.
+fn run_bounded(name: &str, f: impl FnOnce() + Send + 'static) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = thread::spawn(move || {
+        f();
+        let _ = tx.send(());
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "{name} panicked or did not end in 5 s"
+    );
+    assert!(handle.join().is_ok(), "{name} panicked");
+}
+
+/// Panic on a scoped thread while it holds the `worker_handle` lock.
+fn panic_holding_worker_handle(service: &MigrationService) {
+    thread::scope(|s| {
+        let result = s
+            .spawn(|| {
+                let _guard = service.worker_handle.lock();
+                panic!("injected panic while worker_handle is held");
+            })
+            .join();
+        assert!(result.is_err());
+    });
+}
+
+/// Panic on a scoped thread while it holds the shutdown-state lock.
+fn panic_holding_shutdown_state(service: &MigrationService) {
+    thread::scope(|s| {
+        let result = s
+            .spawn(|| {
+                let _guard = service.shutdown_complete.0.lock();
+                panic!("injected panic while shutdown state is held");
+            })
+            .join();
+        assert!(result.is_err());
+    });
+}
+
+#[test]
+fn start_and_stop_survive_panic_holding_worker_handle() {
+    let service = Arc::new(MigrationService::new(
+        create_cold_storage(),
+        MigrationPolicy::default(),
+    ));
+    panic_holding_worker_handle(&service);
+
+    let s = Arc::clone(&service);
+    run_bounded("start/stop", move || {
+        s.start();
+        assert!(s.is_running());
+        s.stop();
+        assert!(!s.is_running());
+    });
+}
+
+#[test]
+fn start_and_stop_survive_panic_holding_shutdown_state() {
+    let service = Arc::new(MigrationService::new(
+        create_cold_storage(),
+        MigrationPolicy::default(),
+    ));
+    panic_holding_shutdown_state(&service);
+
+    let s = Arc::clone(&service);
+    run_bounded("start/stop", move || {
+        s.start();
+        assert!(s.is_running());
+        s.stop();
+        assert!(!s.is_running());
+    });
+}
+
+#[test]
+fn stop_survives_panic_while_worker_runs() {
+    let service = Arc::new(MigrationService::new(
+        create_cold_storage(),
+        MigrationPolicy::default(),
+    ));
+    service.start();
+    panic_holding_worker_handle(&service);
+    panic_holding_shutdown_state(&service);
+
+    let s = Arc::clone(&service);
+    run_bounded("stop", move || {
+        s.stop();
+        assert!(!s.is_running());
+    });
+}
+
+#[test]
+fn drop_survives_panic_while_worker_runs() {
+    let service = MigrationService::new(create_cold_storage(), MigrationPolicy::default());
+    service.start();
+    panic_holding_worker_handle(&service);
+    panic_holding_shutdown_state(&service);
+
+    run_bounded("drop", move || {
+        let started = Instant::now();
+        drop(service);
+        // Less than the limit: the worker signaled and drop joined it.
+        assert!(started.elapsed() < DROP_TIMEOUT);
+    });
+}
+
+#[test]
+fn start_rolls_back_when_spawn_fails() {
+    let service = Arc::new(MigrationService::new(
+        create_cold_storage(),
+        MigrationPolicy::default(),
+    ));
+
+    let s = Arc::clone(&service);
+    run_bounded("failed start", move || {
+        test_hooks::fail_next_spawn_on_this_thread();
+        s.start();
+        assert!(!s.is_running(), "a failed spawn must not stay running");
+        // The rollback marks this generation as stopped.
+        let generation = s.generation.load(Ordering::SeqCst);
+        assert_eq!(*s.shutdown_complete.0.lock(), (true, generation));
+        s.stop();
+        assert!(!s.is_running());
+    });
+
+    // The next start must work.
+    let s = Arc::clone(&service);
+    run_bounded("start after failed spawn", move || {
+        s.start();
+        assert!(s.is_running());
+        s.stop();
+        assert!(!s.is_running());
+    });
+}
+
+#[test]
+fn stop_and_restart_after_worker_panic() {
+    let service = Arc::new(MigrationService::new(
+        create_cold_storage(),
+        MigrationPolicy::default(),
+    ));
+
+    let s = Arc::clone(&service);
+    run_bounded("start with panicking worker", move || {
+        test_hooks::set_next_worker_hook_on_this_thread(Box::new(|| {
+            panic!("injected worker panic");
+        }));
+        s.start();
+        // The worker signals, then sets `running` to false.
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while s.is_running() {
+            assert!(
+                Instant::now() < deadline,
+                "worker panic did not stop the service"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        s.stop();
+    });
+
+    let s = Arc::clone(&service);
+    run_bounded("restart after worker panic", move || {
+        s.start();
+        assert!(s.is_running());
+        s.stop();
+        assert!(!s.is_running());
+    });
+}
+
+#[test]
+fn drop_does_not_join_worker_that_does_not_signal() {
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let (exited_tx, exited_rx) = std::sync::mpsc::channel::<()>();
+    let service = MigrationService::new(create_cold_storage(), MigrationPolicy::default());
+
+    test_hooks::set_next_worker_hook_on_this_thread(Box::new(move || {
+        // Block until the test releases the worker.
+        let _ = release_rx.recv();
+        let _ = exited_tx.send(());
+    }));
+    service.start();
+
+    let started = Instant::now();
+    drop(service);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= DROP_TIMEOUT,
+        "drop returned before the time limit"
+    );
+    assert!(
+        elapsed < DROP_TIMEOUT + Duration::from_secs(2),
+        "drop joined a worker that did not signal"
+    );
+
+    // Release the worker. It sees `running == false` and exits.
+    release_tx.send(()).unwrap();
+    assert!(exited_rx.recv_timeout(Duration::from_secs(5)).is_ok());
+}

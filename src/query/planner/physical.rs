@@ -1103,4 +1103,6 @@ impl PhysicalOp {
 }
 
 #[cfg(test)]
+mod explain_tests;
+#[cfg(test)]
 mod tests;

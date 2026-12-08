@@ -178,6 +178,9 @@ Add time-travel capabilities:
 .between(start_timestamp, end_timestamp)
 ```
 
+If `start_timestamp` is after `end_timestamp`, `execute` returns
+`Error::Temporal`.
+
 ### Filter Operations
 
 Refine your results:

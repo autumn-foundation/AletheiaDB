@@ -67,12 +67,12 @@ use crate::core::version::{EdgeVersion, FastHashMap, NodeVersion};
 use crate::storage::redb_cold_storage::RedbColdStorage;
 use crate::storage::wal::LSN;
 use crate::storage::wal::flush_coordinator::FlushCoordinator;
+use parking_lot::{Condvar, Mutex};
 use quick_cache::sync::Cache;
 use std::collections::HashMap;
 use std::panic;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -88,9 +88,13 @@ const SHUTDOWN_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 /// Uses LRU eviction - oldest accessed entries are automatically evicted.
 const MAX_ACCESS_ENTRIES: usize = 1_000_000;
 
-/// Timeout for waiting during Drop to prevent deadlock.
-/// If the worker doesn't stop within this time, we give up waiting.
+/// Time limit for the Drop wait. After this time, Drop stops the wait and
+/// does not join the worker.
+#[cfg(not(test))]
 const DROP_TIMEOUT: Duration = Duration::from_secs(5);
+/// Shorter in tests, so a test of the timeout path is fast.
+#[cfg(test)]
+const DROP_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Policy for determining when to migrate versions from hot to cold tier.
 ///
@@ -548,8 +552,10 @@ impl MigrationCallback for DefaultMigrationCallback {}
 /// 2. Waits for any in-flight batch to complete
 /// 3. Returns only when fully stopped
 ///
-/// The service also implements `Drop` to ensure the worker thread is stopped
-/// when the service is dropped.
+/// `Drop` tells the worker to stop and waits up to `DROP_TIMEOUT` for it.
+///
+/// The locks are `parking_lot` locks. They do not poison, so a panic on a
+/// different thread does not stop `start`, `stop` or `Drop` (Issue #3962).
 pub struct MigrationService {
     cold_storage: Arc<RedbColdStorage>,
     policy: MigrationPolicy,
@@ -562,7 +568,7 @@ pub struct MigrationService {
     /// when MAX_ACCESS_ENTRIES is reached. Thread-safe without explicit locking.
     access_times: Arc<Cache<VersionId, Instant>>,
 
-    /// Handle to the background worker thread
+    /// Handle to the background worker thread.
     worker_handle: Mutex<Option<JoinHandle<()>>>,
 
     /// Condvar for signaling worker shutdown completion.
@@ -659,6 +665,9 @@ impl MigrationService {
     /// This method is thread-safe and idempotent. Calling it multiple times
     /// has no effect if the service is already running.
     ///
+    /// If the OS cannot spawn the worker thread, the service stays stopped.
+    /// With the `observability` feature, it also logs an error.
+    ///
     /// # Example
     ///
     /// ```ignore
@@ -670,10 +679,7 @@ impl MigrationService {
     pub fn start(&self) {
         // Acquire the worker handle lock first to serialize start/stop operations
         // and prevent race conditions (like stop joining a newly spawned thread).
-        let mut handle_guard = self
-            .worker_handle
-            .lock()
-            .expect("MigrationService worker_handle lock poisoned in start()");
+        let mut handle_guard = self.worker_handle.lock();
 
         // Check if already running (atomic compare-and-swap)
         if self
@@ -687,26 +693,44 @@ impl MigrationService {
 
         // Increment generation and mark as not shutdown complete
         let current_gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        {
-            let (lock, _) = &*self.shutdown_complete;
-            let mut state = lock
-                .lock()
-                .expect("MigrationService shutdown lock poisoned in start()");
-            *state = (false, current_gen);
-        }
+        *self.shutdown_complete.0.lock() = (false, current_gen);
 
         // Clone what we need for the worker thread
         let running = self.running.clone();
         let policy = self.policy.clone();
         let shutdown_complete = self.shutdown_complete.clone();
 
-        // Spawn the background worker with panic safety
-        let handle = thread::spawn(move || {
-            Self::worker_loop(running, policy, shutdown_complete, current_gen);
-        });
+        #[cfg(test)]
+        let hook = test_hooks::take_next_worker_hook();
 
-        // Store the handle
-        *handle_guard = Some(handle);
+        // `thread::spawn` panics on an OS error. `Builder::spawn` returns the error.
+        match Self::spawn_worker(move || {
+            #[cfg(test)]
+            test_hooks::install_worker_hook(hook);
+            Self::worker_loop(running, policy, shutdown_complete, current_gen);
+        }) {
+            Ok(handle) => *handle_guard = Some(handle),
+            Err(_error) => {
+                // No worker will signal. Undo the start so stop() does not wait.
+                self.running.store(false, Ordering::SeqCst);
+                let (lock, cvar) = &*self.shutdown_complete;
+                *lock.lock() = (true, current_gen);
+                cvar.notify_all();
+                #[cfg(feature = "observability")]
+                tracing::error!(error = %_error, "MigrationService could not spawn its worker thread");
+            }
+        }
+    }
+
+    /// Spawn the worker thread.
+    fn spawn_worker(f: impl FnOnce() + Send + 'static) -> std::io::Result<JoinHandle<()>> {
+        #[cfg(test)]
+        if test_hooks::take_spawn_failure() {
+            return Err(std::io::Error::other("injected spawn failure"));
+        }
+        thread::Builder::new()
+            .name("aletheia-migration".into())
+            .spawn(f)
     }
 
     /// Background worker loop with panic safety.
@@ -719,7 +743,7 @@ impl MigrationService {
         shutdown_complete: Arc<(Mutex<(bool, u64)>, Condvar)>,
         generation: u64,
     ) {
-        // SAFETY: AssertUnwindSafe is used here because:
+        // Unwind safety: AssertUnwindSafe is used here because:
         // 1. `running` is an Arc<AtomicBool> which has no interior mutability concerns
         // 2. `policy` is Clone and owned, so unwinding won't leave it in invalid state
         // 3. The closure only reads from these values and calls worker_loop_inner
@@ -731,19 +755,18 @@ impl MigrationService {
 
         // Always signal shutdown complete, even on panic
         let (lock, cvar) = &*shutdown_complete;
-        let mut state = lock
-            .lock()
-            .expect("MigrationService shutdown lock poisoned in worker_loop");
+        let mut state = lock.lock();
 
         // Only signal if this is the current generation (prevents stale signals)
         if state.1 == generation {
             state.0 = true;
             cvar.notify_all();
         }
+        drop(state);
 
         // Re-panic after signaling if there was a panic
         if let Err(panic_payload) = result {
-            // Mark as not running so stop() doesn't try to join again
+            // Mark as not running. Then stop() returns at once and does not wait.
             running.store(false, Ordering::SeqCst);
             panic::resume_unwind(panic_payload);
         }
@@ -751,6 +774,9 @@ impl MigrationService {
 
     /// Inner worker loop logic.
     fn worker_loop_inner(running: &AtomicBool, policy: &MigrationPolicy) {
+        #[cfg(test)]
+        test_hooks::run_worker_hook();
+
         while running.load(Ordering::SeqCst) {
             // Sleep for the configured interval, checking for shutdown periodically
             let mut remaining = policy.run_interval;
@@ -786,10 +812,7 @@ impl MigrationService {
     /// If the service is not running, this is a no-op and returns immediately.
     pub fn stop(&self) {
         // Acquire the worker handle lock first to serialize start/stop operations.
-        let mut handle_guard = self
-            .worker_handle
-            .lock()
-            .expect("MigrationService worker_handle lock poisoned in stop()");
+        let mut handle_guard = self.worker_handle.lock();
 
         // Signal the worker to stop
         if !self.running.swap(false, Ordering::SeqCst) {
@@ -802,18 +825,15 @@ impl MigrationService {
 
         // Wait for the worker to complete (check generation to avoid stale signals)
         let (lock, cvar) = &*self.shutdown_complete;
-        let mut state = lock
-            .lock()
-            .expect("MigrationService shutdown lock poisoned in stop()");
+        let mut state = lock.lock();
         while !state.0 || state.1 != current_gen {
             // If generation changed, a new worker started - don't wait for old one
             if state.1 > current_gen {
                 break;
             }
-            state = cvar
-                .wait(state)
-                .expect("MigrationService shutdown condvar wait failed");
+            cvar.wait(&mut state);
         }
+        drop(state);
 
         if let Some(handle) = handle_guard.take() {
             let _ = handle.join();
@@ -1442,21 +1462,13 @@ impl MigrationService {
 }
 
 impl Drop for MigrationService {
-    /// Ensure the background worker is stopped when the service is dropped.
+    /// Stop the background worker when the service is dropped.
     ///
-    /// This prevents orphaned worker threads that would continue running
-    /// after the service is no longer accessible. Uses a timeout to prevent
-    /// deadlock if the worker thread is stuck.
+    /// The wait has a limit of `DROP_TIMEOUT`. If the worker does not signal
+    /// in that time, Drop does not join it.
     fn drop(&mut self) {
-        // Take handle early to serialize with any concurrent start/stop,
-        // though drop usually means we have exclusive access.
-        let handle_to_join = {
-            if let Ok(mut handle_guard) = self.worker_handle.lock() {
-                handle_guard.take()
-            } else {
-                None
-            }
-        };
+        // `&mut self` gives exclusive access, so no lock is necessary.
+        let handle_to_join = self.worker_handle.get_mut().take();
 
         // Only attempt stop if running
         if !self.running.swap(false, Ordering::SeqCst) {
@@ -1464,51 +1476,31 @@ impl Drop for MigrationService {
             return;
         }
 
-        // Get current generation to wait for
         let current_gen = self.generation.load(Ordering::SeqCst);
+        let deadline = Instant::now() + DROP_TIMEOUT;
 
-        // Wait for the worker to complete with timeout to prevent deadlock
         let (lock, cvar) = &*self.shutdown_complete;
-        if let Ok(mut state) = lock.lock() {
-            let deadline = Instant::now() + DROP_TIMEOUT;
-            while !state.0 || state.1 != current_gen {
-                // If generation changed, a new worker started - don't wait for old one
-                if state.1 > current_gen {
-                    break;
-                }
-
-                let now = Instant::now();
-                if now >= deadline {
-                    // Timeout reached - give up waiting to prevent deadlock
-                    // Worker thread will eventually clean itself up
-                    break;
-                }
-
-                let timeout = deadline - now;
-                let result = cvar.wait_timeout(state, timeout);
-                match result {
-                    Ok((new_state, timeout_result)) => {
-                        state = new_state;
-                        if timeout_result.timed_out() {
-                            // Timeout reached - give up waiting
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        // Lock poisoned - give up
-                        break;
-                    }
-                }
+        let mut state = lock.lock();
+        let mut signaled = true;
+        // A higher generation means a newer worker; do not wait for the old one.
+        while (!state.0 || state.1 != current_gen) && state.1 <= current_gen {
+            if cvar.wait_until(&mut state, deadline).timed_out() {
+                signaled = state.0 && state.1 == current_gen;
+                break;
             }
         }
+        drop(state);
 
-        // Try to join the thread if we have a handle
-        if let Some(handle) = handle_to_join {
-            // Don't block indefinitely - the thread will terminate on its own
+        // Join only a worker that signaled. A join on a worker that did not
+        // signal can block for an unknown time.
+        if signaled && let Some(handle) = handle_to_join {
             let _ = handle.join();
         }
     }
 }
+
+#[cfg(test)]
+mod test_hooks;
 
 #[cfg(test)]
 mod tests;

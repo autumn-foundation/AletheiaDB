@@ -43,12 +43,26 @@
 //! - **Reduced recovery memory**: With 10 segments, peak memory drops from 640MB+ to O(working set)
 //!
 //! See issue #216 for details.
+//!
+//! # Panic Safety
+//!
+//! Recovery reads untrusted bytes. Decode them through the checked readers in
+//! `bytes` (Issue #3963). Non-test builds deny `unwrap` and `expect` in this
+//! module and its submodules.
+
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
 use crate::core::error::{Error, Result, StorageError};
+
+mod bytes;
+
+use bytes::{
+    peek_u32, read_f64, read_id_u64, read_len_prefixed, read_u8, read_u32, read_u64, rest, slice_at,
+};
 
 /// Read a WAL segment file's bytes for parsing.
 ///
@@ -395,13 +409,11 @@ pub(crate) const WAL_KEYVERSIONED_HEADER_SIZE: usize = WAL_HEADER_SIZE + WAL_KEY
 /// `key_version`.
 fn decode_header_layout(version: u8, buffer: &[u8]) -> Result<(usize, Option<u32>)> {
     if version == WAL_VERSION_ENCRYPTED_KEYVERSIONED {
-        if buffer.len() < WAL_KEYVERSIONED_HEADER_SIZE {
-            return Err(StorageError::CorruptedData(
+        let kv = peek_u32(buffer, WAL_HEADER_SIZE).ok_or_else(|| {
+            StorageError::CorruptedData(
                 "Keyversioned WAL segment header truncated before key_version".to_string(),
             )
-            .into());
-        }
-        let kv = u32::from_le_bytes([buffer[5], buffer[6], buffer[7], buffer[8]]);
+        })?;
         Ok((WAL_KEYVERSIONED_HEADER_SIZE, Some(kv)))
     } else {
         Ok((WAL_HEADER_SIZE, None))
@@ -974,21 +986,17 @@ fn scan_encrypted_max_lsn(
     while offset < buffer.len() {
         // Partial length prefix at EOF, zero-length end marker, or truncated
         // frame: same benign stops as parse_encrypted_entries.
-        if offset + 4 > buffer.len() {
+        let Some(entry_len) = peek_u32(buffer, offset) else {
             break;
-        }
-        let len_bytes: [u8; 4] = buffer[offset..offset + 4]
-            .try_into()
-            .expect("slice length verified above");
-        let entry_len = u32::from_le_bytes(len_bytes) as usize;
+        };
+        let entry_len = entry_len as usize;
         if entry_len == 0 {
             break;
         }
         offset += 4;
-        if offset + entry_len > buffer.len() {
+        let Some(encrypted_entry) = slice_at(buffer, offset, entry_len) else {
             break;
-        }
-        let encrypted_entry = &buffer[offset..offset + entry_len];
+        };
         offset += entry_len;
 
         let decrypted =
@@ -1254,11 +1262,9 @@ fn read_segment_with_cipher_tolerant_flagged(
     };
 
     // Dispatch to the appropriate parsing loop based on version.
-    if is_encrypted_version(version) {
+    // `resolved_cipher` is `Some` only for an encrypted version.
+    if let Some(cipher) = resolved_cipher.as_ref() {
         // Encrypted: length-prefixed encrypted entries.
-        let cipher = resolved_cipher
-            .as_ref()
-            .expect("cipher presence checked above");
         parse_encrypted_entries(
             buffer,
             &mut offset,
@@ -1496,14 +1502,13 @@ fn parse_encrypted_entries(
         // Byte offset of this frame's length prefix, for torn-tail warnings.
         let frame_start = *offset;
         // Need at least 4 bytes for the length prefix
-        if *offset + 4 > buffer.len() {
+        let Some(entry_len) = peek_u32(buffer, *offset) else {
             // Partial length prefix at EOF -- a torn write. An all-zero
             // remainder is benign pre-allocation padding (always end-of-log);
             // a nonzero partial prefix is a torn tail: tolerated under the flag,
             // fail-stop when opted out (Issue #3433 / PR #3461 config fix —
             // this used to `break` unconditionally, ignoring the flag).
-            let remainder = &buffer[*offset..];
-            if remainder.iter().all(|&b| b == 0) {
+            if rest(buffer, *offset).iter().all(|&b| b == 0) {
                 break;
             }
             let err = Error::Storage(StorageError::CorruptedData(format!(
@@ -1517,14 +1522,11 @@ fn parse_encrypted_entries(
                 break;
             }
             return Err(err);
-        }
+        };
+
+        let entry_len = entry_len as usize;
 
         // Check for zeroed length prefix (indicates end of data in pre-allocated files)
-        let len_bytes: [u8; 4] = buffer[*offset..*offset + 4]
-            .try_into()
-            .expect("slice length verified above");
-        let entry_len = u32::from_le_bytes(len_bytes) as usize;
-
         if entry_len == 0 {
             // Zero-length entry marks end of valid data (pre-allocation
             // padding). Always benign — never gated on the flag.
@@ -1534,7 +1536,7 @@ fn parse_encrypted_entries(
         *offset += 4;
 
         // Validate entry length
-        if *offset + entry_len > buffer.len() {
+        let Some(encrypted_entry) = slice_at(buffer, *offset, entry_len) else {
             // Truncated encrypted entry at EOF -- a torn write. A length-prefix
             // that points past the end of the buffer means the frame body was
             // never fully written, so nothing valid can follow: a genuine torn
@@ -1553,9 +1555,7 @@ fn parse_encrypted_entries(
                 break;
             }
             return Err(err);
-        }
-
-        let encrypted_entry = &buffer[*offset..*offset + entry_len];
+        };
         *offset += entry_len;
 
         // Decrypt the entry. A crash-torn tail can leave a length-complete but
@@ -1646,22 +1646,17 @@ fn encrypted_valid_frame_follows(
     entry_version: u8,
 ) -> bool {
     while offset < buffer.len() {
-        if offset + 4 > buffer.len() {
+        let Some(entry_len) = peek_u32(buffer, offset) else {
             return false;
-        }
-        let entry_len = u32::from_le_bytes(
-            buffer[offset..offset + 4]
-                .try_into()
-                .expect("slice length verified above"),
-        ) as usize;
+        };
+        let entry_len = entry_len as usize;
         if entry_len == 0 {
             return false;
         }
         offset += 4;
-        if offset + entry_len > buffer.len() {
+        let Some(frame) = slice_at(buffer, offset, entry_len) else {
             return false;
-        }
-        let frame = &buffer[offset..offset + entry_len];
+        };
         offset += entry_len;
         if let Ok(decrypted) = crate::encryption::wal_encryption::decrypt_wal_payload(frame, cipher)
             && parse_entry_at(&decrypted, 0, entry_version).is_ok()
@@ -1710,35 +1705,22 @@ fn require_bytes(buffer: &[u8], offset: usize, n: usize, context: &str) -> Resul
 ///
 /// The length and bytes are only present when the presence byte is nonzero.
 fn read_opt_string(buffer: &[u8], offset: &mut usize, context: &str) -> Result<Option<String>> {
-    require_bytes(buffer, *offset, 1, context)?;
-    let present = buffer[*offset];
-    advance(offset, 1)?;
-    if present == 0 {
+    if read_u8(buffer, offset, context)? == 0 {
         return Ok(None);
     }
-    require_bytes(buffer, *offset, 4, context)?;
-    let len = u32::from_le_bytes(buffer[*offset..*offset + 4].try_into().unwrap()) as usize;
-    advance(offset, 4)?;
-    require_bytes(buffer, *offset, len, context)?;
-    let s = std::str::from_utf8(&buffer[*offset..*offset + len])
+    let bytes = read_len_prefixed(buffer, offset, context)?;
+    let s = std::str::from_utf8(bytes)
         .map_err(|e| StorageError::CorruptedData(format!("Invalid UTF-8 in {}: {}", context, e)))?
         .to_string();
-    advance(offset, len)?;
     Ok(Some(s))
 }
 
 /// Read an optional `f64` field: `[1-byte presence][8-byte LE value]`.
 fn read_opt_f64(buffer: &[u8], offset: &mut usize, context: &str) -> Result<Option<f64>> {
-    require_bytes(buffer, *offset, 1, context)?;
-    let present = buffer[*offset];
-    advance(offset, 1)?;
-    if present == 0 {
+    if read_u8(buffer, offset, context)? == 0 {
         return Ok(None);
     }
-    require_bytes(buffer, *offset, 8, context)?;
-    let v = f64::from_le_bytes(buffer[*offset..*offset + 8].try_into().unwrap());
-    advance(offset, 8)?;
-    Ok(Some(v))
+    read_f64(buffer, offset, context).map(Some)
 }
 
 /// Read an optional [`Provenance`] bundle written by `serialize_provenance_into`.
@@ -1749,10 +1731,7 @@ fn read_provenance(buffer: &[u8], offset: &mut usize, version: u8) -> Result<Opt
     if version < WAL_VERSION_PROVENANCE {
         return Ok(None);
     }
-    require_bytes(buffer, *offset, 1, "provenance presence")?;
-    let present = buffer[*offset];
-    advance(offset, 1)?;
-    if present == 0 {
+    if read_u8(buffer, offset, "provenance presence")? == 0 {
         return Ok(None);
     }
 
@@ -1809,20 +1788,13 @@ fn read_label(
     context: &str,
 ) -> Result<crate::core::interning::InternedString> {
     if carries_string_labels(version) {
-        require_bytes(buffer, *offset, 4, context)?;
-        let len = u32::from_le_bytes(buffer[*offset..*offset + 4].try_into().unwrap()) as usize;
-        advance(offset, 4)?;
-        require_bytes(buffer, *offset, len, context)?;
-        let s = std::str::from_utf8(&buffer[*offset..*offset + len]).map_err(|e| {
+        let bytes = read_len_prefixed(buffer, offset, context)?;
+        let s = std::str::from_utf8(bytes).map_err(|e| {
             StorageError::CorruptedData(format!("Invalid UTF-8 in WAL label ({context}): {e}"))
         })?;
-        let interned = crate::core::interning::GLOBAL_INTERNER.intern(s)?;
-        advance(offset, len)?;
-        Ok(interned)
+        Ok(crate::core::interning::GLOBAL_INTERNER.intern(s)?)
     } else {
-        require_bytes(buffer, *offset, 4, context)?;
-        let label_id = u32::from_le_bytes(buffer[*offset..*offset + 4].try_into().unwrap());
-        advance(offset, 4)?;
+        let label_id = read_u32(buffer, offset, context)?;
         Ok(crate::core::interning::InternedString::from_raw(label_id))
     }
 }
@@ -1838,9 +1810,9 @@ fn read_props_and_valid_from(
     tx_timestamp: HybridTimestamp,
 ) -> Result<(PropertyMap, HybridTimestamp)> {
     if version >= WAL_VERSION {
-        let (props, props_len) = PropertyMap::deserialize(&buffer[*offset..])?;
+        let (props, props_len) = PropertyMap::deserialize(rest(buffer, *offset))?;
         advance(offset, props_len)?;
-        let (valid_from, ts_len) = HybridTimestamp::deserialize(&buffer[*offset..])?;
+        let (valid_from, ts_len) = HybridTimestamp::deserialize(rest(buffer, *offset))?;
         advance(offset, ts_len)?;
         Ok((props, valid_from))
     } else {
@@ -1854,8 +1826,7 @@ fn parse_create_node_op(
     version: u8,
     tx_timestamp: HybridTimestamp,
 ) -> Result<WalOperation> {
-    let node_id = deserialize_node_id(buffer, *offset, "CreateNode")?;
-    advance(offset, 8)?;
+    let node_id = read_node_id(buffer, offset, "CreateNode")?;
     let label = read_label(buffer, offset, version, "CreateNode label")?;
     let (properties, valid_from) =
         read_props_and_valid_from(buffer, offset, version, tx_timestamp)?;
@@ -1875,12 +1846,9 @@ fn parse_create_edge_op(
     version: u8,
     tx_timestamp: HybridTimestamp,
 ) -> Result<WalOperation> {
-    let edge_id = deserialize_edge_id(buffer, *offset, "CreateEdge")?;
-    advance(offset, 8)?;
-    let source = deserialize_node_id(buffer, *offset, "CreateEdge source")?;
-    advance(offset, 8)?;
-    let target = deserialize_node_id(buffer, *offset, "CreateEdge target")?;
-    advance(offset, 8)?;
+    let edge_id = read_edge_id(buffer, offset, "CreateEdge")?;
+    let source = read_node_id(buffer, offset, "CreateEdge source")?;
+    let target = read_node_id(buffer, offset, "CreateEdge target")?;
     let label = read_label(buffer, offset, version, "CreateEdge label")?;
     let (properties, valid_from) =
         read_props_and_valid_from(buffer, offset, version, tx_timestamp)?;
@@ -1902,10 +1870,8 @@ fn parse_update_node_op(
     version: u8,
     tx_timestamp: HybridTimestamp,
 ) -> Result<WalOperation> {
-    let node_id = deserialize_node_id(buffer, *offset, "UpdateNode")?;
-    advance(offset, 8)?;
-    let version_id = deserialize_version_id(buffer, *offset, "UpdateNode")?;
-    advance(offset, 8)?;
+    let node_id = read_node_id(buffer, offset, "UpdateNode")?;
+    let version_id = read_version_id(buffer, offset, "UpdateNode")?;
     let (label, properties, valid_from) = if version >= WAL_VERSION {
         let label = read_label(buffer, offset, version, "UpdateNode label")?;
         let (props, valid_from) = read_props_and_valid_from(buffer, offset, version, tx_timestamp)?;
@@ -1946,10 +1912,8 @@ fn parse_update_edge_op(
         16
     };
     require_bytes(buffer, *offset, required, "UpdateEdge")?;
-    let edge_id = deserialize_edge_id(buffer, *offset, "UpdateEdge")?;
-    advance(offset, 8)?;
-    let version_id = deserialize_version_id(buffer, *offset, "UpdateEdge")?;
-    advance(offset, 8)?;
+    let edge_id = read_edge_id(buffer, offset, "UpdateEdge")?;
+    let version_id = read_version_id(buffer, offset, "UpdateEdge")?;
     let (label, properties, valid_from) = if version >= WAL_VERSION {
         let label = read_label(buffer, offset, version, "UpdateEdge label")?;
         let (props, valid_from) = read_props_and_valid_from(buffer, offset, version, tx_timestamp)?;
@@ -1988,9 +1952,7 @@ fn parse_opt_tombstone_version_id(
     if !carries_delete_version_id(version) {
         return Ok(None);
     }
-    require_bytes(buffer, *offset, 8, context)?;
-    let raw = u64::from_le_bytes(buffer[*offset..*offset + 8].try_into().unwrap());
-    advance(offset, 8)?;
+    let raw = read_u64(buffer, offset, context)?;
     if raw == TOMBSTONE_VERSION_ID_ABSENT {
         return Ok(None);
     }
@@ -2009,10 +1971,9 @@ fn parse_delete_node_op(
     version: u8,
     tx_timestamp: HybridTimestamp,
 ) -> Result<WalOperation> {
-    let node_id = deserialize_node_id(buffer, *offset, "DeleteNode")?;
-    advance(offset, 8)?;
+    let node_id = read_node_id(buffer, offset, "DeleteNode")?;
     let valid_from = if version >= WAL_VERSION {
-        let (ts, ts_len) = HybridTimestamp::deserialize(&buffer[*offset..])?;
+        let (ts, ts_len) = HybridTimestamp::deserialize(rest(buffer, *offset))?;
         advance(offset, ts_len)?;
         ts
     } else {
@@ -2041,10 +2002,9 @@ fn parse_delete_edge_op(
     version: u8,
     tx_timestamp: HybridTimestamp,
 ) -> Result<WalOperation> {
-    let edge_id = deserialize_edge_id(buffer, *offset, "DeleteEdge")?;
-    advance(offset, 8)?;
+    let edge_id = read_edge_id(buffer, offset, "DeleteEdge")?;
     let valid_from = if version >= WAL_VERSION {
-        let (ts, ts_len) = HybridTimestamp::deserialize(&buffer[*offset..])?;
+        let (ts, ts_len) = HybridTimestamp::deserialize(rest(buffer, *offset))?;
         advance(offset, ts_len)?;
         ts
     } else {
@@ -2073,9 +2033,8 @@ fn parse_delete_edge_op(
 /// `valid_to`. The trailing `version_id` is gated on
 /// [`WAL_VERSION_DELETE_VERSION_ID`].
 fn parse_retract_node_op(buffer: &[u8], offset: &mut usize, version: u8) -> Result<WalOperation> {
-    let node_id = deserialize_node_id(buffer, *offset, "RetractNode")?;
-    advance(offset, 8)?;
-    let (valid_to, ts_len) = HybridTimestamp::deserialize(&buffer[*offset..])?;
+    let node_id = read_node_id(buffer, offset, "RetractNode")?;
+    let (valid_to, ts_len) = HybridTimestamp::deserialize(rest(buffer, *offset))?;
     advance(offset, ts_len)?;
     let version_id = parse_opt_tombstone_version_id(buffer, offset, version, "RetractNode")?;
     // Issue #3427: version-gated trailing provenance blob (see parse_delete_node_op).
@@ -2097,9 +2056,8 @@ fn parse_retract_node_op(buffer: &[u8], offset: &mut usize, version: u8) -> Resu
 ///
 /// See [`parse_retract_node_op`] for version-gating details.
 fn parse_retract_edge_op(buffer: &[u8], offset: &mut usize, version: u8) -> Result<WalOperation> {
-    let edge_id = deserialize_edge_id(buffer, *offset, "RetractEdge")?;
-    advance(offset, 8)?;
-    let (valid_to, ts_len) = HybridTimestamp::deserialize(&buffer[*offset..])?;
+    let edge_id = read_edge_id(buffer, offset, "RetractEdge")?;
+    let (valid_to, ts_len) = HybridTimestamp::deserialize(rest(buffer, *offset))?;
     advance(offset, ts_len)?;
     let version_id = parse_opt_tombstone_version_id(buffer, offset, version, "RetractEdge")?;
     // Issue #3427: version-gated trailing provenance blob (see parse_delete_node_op).
@@ -2119,11 +2077,8 @@ fn parse_retract_edge_op(buffer: &[u8], offset: &mut usize, version: u8) -> Resu
 fn parse_checkpoint_op(buffer: &[u8], offset: &mut usize) -> Result<WalOperation> {
     // LSN (8 bytes) + HybridTimestamp (12 bytes) = 20 bytes
     require_bytes(buffer, *offset, 20, "Checkpoint")?;
-    let cp_lsn = LSN(u64::from_le_bytes(
-        buffer[*offset..*offset + 8].try_into().unwrap(),
-    ));
-    advance(offset, 8)?;
-    let (cp_timestamp, consumed) = HybridTimestamp::deserialize(&buffer[*offset..])?;
+    let cp_lsn = LSN(read_u64(buffer, offset, "Checkpoint")?);
+    let (cp_timestamp, consumed) = HybridTimestamp::deserialize(rest(buffer, *offset))?;
     advance(offset, consumed)?;
     Ok(WalOperation::Checkpoint {
         lsn: cp_lsn,
@@ -2136,21 +2091,16 @@ fn parse_checkpoint_op(buffer: &[u8], offset: &mut usize) -> Result<WalOperation
 /// No version gating is needed: the `OP_BEGIN_TX` tag only ever appears in
 /// segments at or above [`WAL_VERSION_TX_FRAMING`].
 fn parse_begin_tx_op(buffer: &[u8], offset: &mut usize) -> Result<WalOperation> {
-    require_bytes(buffer, *offset, 8, "BeginTx")?;
-    let tx_id = u64::from_le_bytes(buffer[*offset..*offset + 8].try_into().unwrap());
-    advance(offset, 8)?;
+    let tx_id = read_u64(buffer, offset, "BeginTx")?;
     Ok(WalOperation::BeginTx { tx_id })
 }
 
 /// Parse a `CommitTx` payload: `[tx_id: 8][entry_count: 4][commit_timestamp: 12]`
 /// (Issue #3413). See [`parse_begin_tx_op`] for why no version gating is needed.
 fn parse_commit_tx_op(buffer: &[u8], offset: &mut usize) -> Result<WalOperation> {
-    require_bytes(buffer, *offset, 12, "CommitTx header")?;
-    let tx_id = u64::from_le_bytes(buffer[*offset..*offset + 8].try_into().unwrap());
-    advance(offset, 8)?;
-    let entry_count = u32::from_le_bytes(buffer[*offset..*offset + 4].try_into().unwrap());
-    advance(offset, 4)?;
-    let (commit_timestamp, ts_len) = HybridTimestamp::deserialize(&buffer[*offset..])?;
+    let tx_id = read_u64(buffer, offset, "CommitTx header")?;
+    let entry_count = read_u32(buffer, offset, "CommitTx header")?;
+    let (commit_timestamp, ts_len) = HybridTimestamp::deserialize(rest(buffer, *offset))?;
     advance(offset, ts_len)?;
     Ok(WalOperation::CommitTx {
         tx_id,
@@ -2164,13 +2114,8 @@ fn parse_commit_tx_op(buffer: &[u8], offset: &mut usize) -> Result<WalOperation>
 /// The caller accepts the tag only in a framed (v7+) segment. A pre-v7 segment
 /// with tag 14 is corrupt.
 fn parse_abort_tx_op(buffer: &[u8], offset: &mut usize) -> Result<WalOperation> {
-    require_bytes(buffer, *offset, 16, "AbortTx")?;
-    let tx_id = u64::from_le_bytes(buffer[*offset..*offset + 8].try_into().unwrap());
-    advance(offset, 8)?;
-    let begin_lsn = LSN(u64::from_le_bytes(
-        buffer[*offset..*offset + 8].try_into().unwrap(),
-    ));
-    advance(offset, 8)?;
+    let tx_id = read_u64(buffer, offset, "AbortTx")?;
+    let begin_lsn = LSN(read_u64(buffer, offset, "AbortTx")?);
     Ok(WalOperation::AbortTx { tx_id, begin_lsn })
 }
 
@@ -2210,29 +2155,15 @@ pub(crate) fn parse_entry_at(
     // Need at least 24 bytes for LSN (8) + HybridTimestamp (12) + checksum (4)
     require_bytes(buffer, cur, 24, "WAL entry header")?;
 
-    let lsn = LSN(u64::from_le_bytes(
-        buffer[cur..cur + 8].try_into().unwrap(), // Safe: require_bytes verified 24 bytes
-    ));
-    advance(&mut cur, 8)?;
+    let lsn = LSN(read_u64(buffer, &mut cur, "WAL entry header")?);
 
-    let (timestamp, _) = HybridTimestamp::deserialize(&buffer[cur..]).map_err(|e| {
+    let (timestamp, _) = HybridTimestamp::deserialize(rest(buffer, cur)).map_err(|e| {
         StorageError::CorruptedData(format!("Failed to deserialize timestamp: {}", e))
     })?;
     advance(&mut cur, 12)?;
 
-    let checksum = u32::from_le_bytes(
-        buffer[cur..cur + 4].try_into().unwrap(), // Safe: require_bytes verified 24 bytes
-    );
-    advance(&mut cur, 4)?;
-
-    if cur >= buffer.len() {
-        return Err(StorageError::CorruptedData(
-            "Insufficient buffer size for operation type".to_string(),
-        )
-        .into());
-    }
-    let op_type = buffer[cur];
-    advance(&mut cur, 1)?;
+    let checksum = read_u32(buffer, &mut cur, "WAL entry header")?;
+    let op_type = read_u8(buffer, &mut cur, "operation type")?;
 
     let operation = match op_type {
         OP_CREATE_NODE => parse_create_node_op(buffer, &mut cur, version, timestamp)?,
@@ -2272,11 +2203,15 @@ pub(crate) fn parse_entry_at(
     };
 
     // Verify checksum to ensure data integrity (critical for WAL correctness)
+    // The entry is `bytes_consumed` bytes from `start_offset`. An out-of-range
+    // span hashes as empty, so the checksum fails. It does not panic.
+    let bytes_consumed = cur - start_offset;
+    let span = slice_at(buffer, start_offset, bytes_consumed).unwrap_or_default();
     let mut hasher = crc32fast::Hasher::new();
     // Hash LSN (8 bytes) + timestamp (12 bytes) = bytes 0..20
-    hasher.update(&buffer[start_offset..start_offset + 20]);
+    hasher.update(span.get(..20).unwrap_or_default());
     // Hash operation data (from after checksum field to end of entry)
-    hasher.update(&buffer[start_offset + 24..cur]);
+    hasher.update(span.get(24..).unwrap_or_default());
     let computed_checksum = hasher.finalize();
 
     if checksum != computed_checksum {
@@ -2305,62 +2240,50 @@ pub(crate) fn parse_entry_at(
         // labels would resolve to the wrong strings under a rebuilt interner.
         segment_version: Some(version),
     };
-    let bytes_consumed = cur - start_offset;
     Ok((entry, bytes_consumed))
 }
 
-/// Helper to deserialize and validate a NodeId from WAL buffer
+/// Read and validate a [`NodeId`], then advance `offset` past it.
+///
+/// On error, `offset` does not change.
 #[inline]
-fn deserialize_node_id(buffer: &[u8], offset: usize, context: &str) -> Result<NodeId> {
-    let bytes = buffer.get(offset..offset + 8).ok_or_else(|| {
-        Error::Storage(StorageError::CorruptedData(format!(
-            "Insufficient buffer size for NodeId in {}",
-            context
-        )))
-    })?;
-    let raw_id = u64::from_le_bytes(bytes.try_into().unwrap());
-    NodeId::new(raw_id).map_err(|e| {
-        Error::Storage(StorageError::CorruptedData(format!(
-            "Invalid node ID in WAL {}: {}",
-            context, e
-        )))
-    })
+fn read_node_id(buffer: &[u8], offset: &mut usize, context: &str) -> Result<NodeId> {
+    let mut at = *offset;
+    let raw = read_id_u64(buffer, &mut at, "NodeId", context)?;
+    let id = NodeId::new(raw).map_err(|e| invalid_id("node", context, &e))?;
+    *offset = at;
+    Ok(id)
 }
 
-/// Helper to deserialize and validate an EdgeId from WAL buffer
+/// Read and validate an [`EdgeId`], then advance `offset` past it.
+///
+/// On error, `offset` does not change.
 #[inline]
-fn deserialize_edge_id(buffer: &[u8], offset: usize, context: &str) -> Result<EdgeId> {
-    let bytes = buffer.get(offset..offset + 8).ok_or_else(|| {
-        Error::Storage(StorageError::CorruptedData(format!(
-            "Insufficient buffer size for EdgeId in {}",
-            context
-        )))
-    })?;
-    let raw_id = u64::from_le_bytes(bytes.try_into().unwrap());
-    EdgeId::new(raw_id).map_err(|e| {
-        Error::Storage(StorageError::CorruptedData(format!(
-            "Invalid edge ID in WAL {}: {}",
-            context, e
-        )))
-    })
+fn read_edge_id(buffer: &[u8], offset: &mut usize, context: &str) -> Result<EdgeId> {
+    let mut at = *offset;
+    let raw = read_id_u64(buffer, &mut at, "EdgeId", context)?;
+    let id = EdgeId::new(raw).map_err(|e| invalid_id("edge", context, &e))?;
+    *offset = at;
+    Ok(id)
 }
 
-/// Helper to deserialize and validate a VersionId from WAL buffer
+/// Read and validate a [`VersionId`], then advance `offset` past it.
+///
+/// On error, `offset` does not change.
 #[inline]
-fn deserialize_version_id(buffer: &[u8], offset: usize, context: &str) -> Result<VersionId> {
-    let bytes = buffer.get(offset..offset + 8).ok_or_else(|| {
-        Error::Storage(StorageError::CorruptedData(format!(
-            "Insufficient buffer size for VersionId in {}",
-            context
-        )))
-    })?;
-    let raw_id = u64::from_le_bytes(bytes.try_into().unwrap());
-    VersionId::new(raw_id).map_err(|e| {
-        Error::Storage(StorageError::CorruptedData(format!(
-            "Invalid version ID in WAL {}: {}",
-            context, e
-        )))
-    })
+fn read_version_id(buffer: &[u8], offset: &mut usize, context: &str) -> Result<VersionId> {
+    let mut at = *offset;
+    let raw = read_id_u64(buffer, &mut at, "VersionId", context)?;
+    let id = VersionId::new(raw).map_err(|e| invalid_id("version", context, &e))?;
+    *offset = at;
+    Ok(id)
+}
+
+/// Build the error for an ID that fails validation.
+#[cold]
+#[inline(never)]
+fn invalid_id(kind: &str, context: &str, e: &dyn std::fmt::Display) -> Error {
+    StorageError::CorruptedData(format!("Invalid {kind} ID in WAL {context}: {e}")).into()
 }
 
 #[cfg(test)]

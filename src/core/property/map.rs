@@ -279,14 +279,16 @@ impl PropertyMap {
                 u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
             offset += 4;
 
-            // Read key
-            if bytes.len() < offset + key_len {
-                return Err(StorageError::CorruptedData(
-                    "Buffer too short for property key data".to_string(),
-                )
-                .into());
-            }
-            let key_str = std::str::from_utf8(&bytes[offset..offset + key_len]).map_err(|e| {
+            // Read key. Checked add: `offset + key_len` can overflow on 32-bit.
+            let key_bytes = offset
+                .checked_add(key_len)
+                .and_then(|end| bytes.get(offset..end))
+                .ok_or_else(|| {
+                    StorageError::CorruptedData(
+                        "Buffer too short for property key data".to_string(),
+                    )
+                })?;
+            let key_str = std::str::from_utf8(key_bytes).map_err(|e| {
                 StorageError::CorruptedData(format!("Invalid UTF-8 in property key: {}", e))
             })?;
             // Intern the key for efficient storage and comparison
