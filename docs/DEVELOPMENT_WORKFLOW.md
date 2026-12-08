@@ -359,6 +359,7 @@ just lint              # Run clippy
 just fmt               # Format code
 just pre-commit        # Quick pre-commit checks
 just check-all         # Full quality check
+just clones            # Report copy-pasted code (jscpd, config in .jscpd.json)
 ```
 
 ### Worktree Management

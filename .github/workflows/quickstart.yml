@@ -40,13 +40,13 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo registry
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/registry
           key: ${{ runner.os }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Cache cargo build
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: target
           key: ${{ runner.os }}-v2-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
@@ -92,3 +92,20 @@ jobs:
           grep -q '"Engineer" then vs "CTO" now' demo_output.txt
           grep -q "v3: title = CTO" demo_output.txt
           echo "All guided queries produced their expected output."
+
+      # Onramp clean-room: the first-use Rust snippets in README.md,
+      # docs/guides/quickstart.md and docs/guides/getting-started.md are copied
+      # into a fresh project outside the repo, built against this checkout, and
+      # run. Fails if any block stops compiling or exits non-zero.
+      - name: Build and run the first-use doc snippets in a clean-room project
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/onramp
+        run: python3 scripts/onramp/clean_room_snippets.py --work "${RUNNER_TEMP}/onramp" --log "${RUNNER_TEMP}/onramp-clean-room.log"
+
+      - name: Upload the clean-room log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: onramp-clean-room-log
+          path: ${{ runner.temp }}/onramp-clean-room.log
+          if-no-files-found: ignore
