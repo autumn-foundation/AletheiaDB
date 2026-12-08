@@ -204,6 +204,7 @@ impl SqlConverter {
             // SQL-parsed queries carry no per-call resource-limit override
             // (Issue #3368 is a Rust `QueryBuilder`-only API in v1).
             limits: None,
+            time_range_error: None,
         })
     }
 

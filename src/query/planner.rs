@@ -232,8 +232,13 @@ impl QueryPlanner {
     /// Returns an error if:
     /// - The query is invalid (e.g., empty, syntax error).
     /// - A required index is missing (e.g., vector search without enabled index).
+    /// - The query has an invalid time range (`Error::Temporal`, Issue #3961).
     /// - An internal planning error occurs.
     pub fn plan(&self, query: Query) -> Result<PhysicalPlan> {
+        if let Some(e) = query.time_range_error {
+            return Err(Error::Temporal(e));
+        }
+
         // 1. Convert query to logical plan
         let logical = self.to_logical_plan(&query)?;
 

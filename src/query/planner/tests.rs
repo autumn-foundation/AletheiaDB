@@ -188,6 +188,7 @@ fn test_traverse_without_source_error() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     assert!(planner.plan(query).is_err());
@@ -216,6 +217,7 @@ fn test_filter_without_source_error() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     assert!(planner.plan(query).is_err());
@@ -274,6 +276,7 @@ fn test_limit_without_source_error() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     assert!(planner.plan(query).is_err());
@@ -344,6 +347,7 @@ fn test_count_planning() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -359,6 +363,7 @@ fn test_count_without_source_error() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     assert!(planner.plan(query).is_err());
@@ -374,6 +379,7 @@ fn test_distinct_planning() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -393,6 +399,7 @@ fn test_project_planning() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -448,6 +455,7 @@ fn test_empty_query_error() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     assert!(planner.plan(query).is_err());
@@ -470,6 +478,7 @@ fn test_rank_without_source_error() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     assert!(planner.plan(query).is_err());
@@ -484,6 +493,7 @@ fn test_distinct_without_source_error() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     assert!(planner.plan(query).is_err());
@@ -498,6 +508,7 @@ fn test_project_without_source_error() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     assert!(planner.plan(query).is_err());
@@ -590,6 +601,7 @@ fn test_filter_label_operation() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -628,6 +640,7 @@ fn test_count_operation() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -646,6 +659,7 @@ fn test_get_edges_requires_source() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let result = planner.plan(query);
@@ -667,6 +681,7 @@ fn test_temporal_as_of_without_source() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let result = planner.plan(query);
@@ -685,6 +700,7 @@ fn test_temporal_between_without_source() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let result = planner.plan(query);
@@ -703,6 +719,7 @@ fn test_track_changes_without_source() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let result = planner.plan(query);
@@ -739,6 +756,7 @@ fn test_temporal_node_scan_with_context() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -764,6 +782,7 @@ fn test_temporal_node_scan_single_dimension_context() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -784,6 +803,7 @@ fn test_temporal_node_range_scan_with_between_context() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -807,6 +827,7 @@ fn test_node_scan_without_temporal_context_unchanged() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -828,6 +849,7 @@ fn test_transaction_time_between_label_scan_rejected() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let err = planner.plan(query).unwrap_err();
@@ -854,6 +876,7 @@ fn test_temporal_vector_search_with_context() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     // Add temporal context
@@ -873,6 +896,7 @@ fn test_filter_label_without_source_error() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let result = planner.plan(query);
@@ -890,6 +914,7 @@ fn test_skip_without_source_error() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let result = planner.plan(query);
@@ -929,6 +954,7 @@ fn test_similar_to_node_parameters() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -960,6 +986,7 @@ fn test_similar_to_with_property_key() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -1220,6 +1247,7 @@ fn test_plan_edge_scan() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -1241,6 +1269,7 @@ fn test_plan_edge_scan_no_type() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -1278,6 +1307,7 @@ fn test_optional_apply_planning_after_scan() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -1335,6 +1365,7 @@ fn test_optional_apply_traverse_directions_and_default_depth() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -1384,6 +1415,7 @@ fn test_leading_optional_match_planning() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
@@ -1418,6 +1450,7 @@ fn test_optional_unsupported_op_rejected() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let err = planner.plan(query).unwrap_err();
@@ -1444,6 +1477,7 @@ fn test_leading_optional_without_scan_rejected() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let err = planner.plan(query).unwrap_err();
@@ -1471,6 +1505,7 @@ fn test_optional_scan_rejected_in_apply_position() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let err = planner.plan(query).unwrap_err();
@@ -1501,6 +1536,7 @@ fn test_leading_optional_second_scan_rejected() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let err = planner.plan(query).unwrap_err();
@@ -1530,6 +1566,7 @@ fn test_optional_traverse_inherits_temporal_context() {
         hints: QueryHints::default(),
         scope: None,
         limits: None,
+        time_range_error: None,
     };
 
     let plan = planner.plan(query).unwrap();
