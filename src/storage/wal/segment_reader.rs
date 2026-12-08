@@ -47,7 +47,8 @@
 //! # Panic Safety
 //!
 //! Recovery reads untrusted bytes. Decode them through the checked readers in
-//! `bytes` (Issue #3963). Non-test builds deny `unwrap` and `expect` here.
+//! `bytes` (Issue #3963). Non-test builds deny `unwrap` and `expect` in this
+//! module and its submodules.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
@@ -408,14 +409,11 @@ pub(crate) const WAL_KEYVERSIONED_HEADER_SIZE: usize = WAL_HEADER_SIZE + WAL_KEY
 /// `key_version`.
 fn decode_header_layout(version: u8, buffer: &[u8]) -> Result<(usize, Option<u32>)> {
     if version == WAL_VERSION_ENCRYPTED_KEYVERSIONED {
-        if buffer.len() < WAL_KEYVERSIONED_HEADER_SIZE {
-            return Err(StorageError::CorruptedData(
+        let kv = peek_u32(buffer, WAL_HEADER_SIZE).ok_or_else(|| {
+            StorageError::CorruptedData(
                 "Keyversioned WAL segment header truncated before key_version".to_string(),
             )
-            .into());
-        }
-        let mut offset = WAL_HEADER_SIZE;
-        let kv = read_u32(buffer, &mut offset, "WAL segment key_version")?;
+        })?;
         Ok((WAL_KEYVERSIONED_HEADER_SIZE, Some(kv)))
     } else {
         Ok((WAL_HEADER_SIZE, None))
@@ -1510,8 +1508,7 @@ fn parse_encrypted_entries(
             // a nonzero partial prefix is a torn tail: tolerated under the flag,
             // fail-stop when opted out (Issue #3433 / PR #3461 config fix —
             // this used to `break` unconditionally, ignoring the flag).
-            let remainder = &buffer[*offset..];
-            if remainder.iter().all(|&b| b == 0) {
+            if rest(buffer, *offset).iter().all(|&b| b == 0) {
                 break;
             }
             let err = Error::Storage(StorageError::CorruptedData(format!(
@@ -1527,9 +1524,9 @@ fn parse_encrypted_entries(
             return Err(err);
         };
 
-        // Check for zeroed length prefix (indicates end of data in pre-allocated files)
         let entry_len = entry_len as usize;
 
+        // Check for zeroed length prefix (indicates end of data in pre-allocated files)
         if entry_len == 0 {
             // Zero-length entry marks end of valid data (pre-allocation
             // padding). Always benign — never gated on the flag.
@@ -2206,11 +2203,15 @@ pub(crate) fn parse_entry_at(
     };
 
     // Verify checksum to ensure data integrity (critical for WAL correctness)
+    // The entry is `bytes_consumed` bytes from `start_offset`. An out-of-range
+    // span hashes as empty, so the checksum fails. It does not panic.
+    let bytes_consumed = cur - start_offset;
+    let span = slice_at(buffer, start_offset, bytes_consumed).unwrap_or_default();
     let mut hasher = crc32fast::Hasher::new();
     // Hash LSN (8 bytes) + timestamp (12 bytes) = bytes 0..20
-    hasher.update(&buffer[start_offset..start_offset + 20]);
+    hasher.update(span.get(..20).unwrap_or_default());
     // Hash operation data (from after checksum field to end of entry)
-    hasher.update(&buffer[start_offset + 24..cur]);
+    hasher.update(span.get(24..).unwrap_or_default());
     let computed_checksum = hasher.finalize();
 
     if checksum != computed_checksum {
@@ -2239,7 +2240,6 @@ pub(crate) fn parse_entry_at(
         // labels would resolve to the wrong strings under a rebuilt interner.
         segment_version: Some(version),
     };
-    let bytes_consumed = cur - start_offset;
     Ok((entry, bytes_consumed))
 }
 
@@ -2280,6 +2280,8 @@ fn read_version_id(buffer: &[u8], offset: &mut usize, context: &str) -> Result<V
 }
 
 /// Build the error for an ID that fails validation.
+#[cold]
+#[inline(never)]
 fn invalid_id(kind: &str, context: &str, e: &dyn std::fmt::Display) -> Error {
     StorageError::CorruptedData(format!("Invalid {kind} ID in WAL {context}: {e}")).into()
 }

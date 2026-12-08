@@ -82,11 +82,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- WAL recovery cannot panic on a corrupt segment (Issue #3963). The segment
-  decoder reads fields through checked readers, and non-test builds deny
-  `unwrap` and `expect` in it. Before, 16 reads used `unwrap` behind a separate
-  length check, and a corrupt encrypted frame length could overflow the offset
-  on 32-bit targets.
+- The WAL segment decoder does not call `unwrap` or `expect` on segment bytes
+  (Issue #3963). Checked readers read each field and return `CorruptedData`
+  for a short buffer. Non-test builds deny `unwrap` and `expect` in the
+  decoder. Before, a corrupt encrypted frame length could overflow the offset
+  on 32-bit targets and cause a panic during recovery.
 - Cypher reads float literals with an exponent (`1e-300`, `6.022E23`). Before,
   the lexer stopped at the `e` and the query failed to parse.
 - Cypher inline relationship properties (`MATCH (a)-[:R {w: 1}]->(b) RETURN b`)

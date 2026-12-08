@@ -60,4 +60,27 @@ fn id_readers_decode_validate_and_advance() {
     let err = read_edge_id(&buffer, &mut offset, "CreateEdge").unwrap_err();
     assert!(err.to_string().contains("Invalid edge ID"), "{err}");
     assert_eq!(offset, 8, "a rejected ID must not advance offset");
+    let err = read_node_id(&buffer, &mut offset, "CreateNode").unwrap_err();
+    assert!(err.to_string().contains("Invalid node ID"), "{err}");
+    let err = read_version_id(&buffer, &mut offset, "UpdateNode").unwrap_err();
+    assert!(err.to_string().contains("Invalid version ID"), "{err}");
+    assert_eq!(offset, 8, "a rejected ID must not advance offset");
+}
+
+/// Issue #3963: a keyversioned header cut before its `key_version` is
+/// `CorruptedData`, not a panic.
+#[test]
+fn truncated_keyversioned_header_is_error() {
+    let mut buffer = WAL_MAGIC.to_vec();
+    buffer.push(WAL_VERSION_ENCRYPTED_KEYVERSIONED);
+    buffer.extend_from_slice(&[1, 2, 3]);
+    let err = decode_header_layout(WAL_VERSION_ENCRYPTED_KEYVERSIONED, &buffer).unwrap_err();
+    assert!(
+        err.to_string().contains("truncated before key_version"),
+        "{err}"
+    );
+
+    buffer.push(4);
+    let (len, kv) = decode_header_layout(WAL_VERSION_ENCRYPTED_KEYVERSIONED, &buffer).unwrap();
+    assert_eq!((len, kv), (WAL_KEYVERSIONED_HEADER_SIZE, Some(0x0403_0201)));
 }

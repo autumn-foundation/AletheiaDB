@@ -1,7 +1,7 @@
 //! Checked little-endian readers for the WAL entry decoder (Issue #3963).
 //!
-//! A reader returns an error or `None` for a short buffer. No reader panics.
-//! A reader that fails does not change `offset`.
+//! A reader returns an error, `None`, or an empty slice for a short buffer.
+//! No reader panics. A reader that fails does not change `offset`.
 
 use crate::core::error::{Error, Result, StorageError};
 
@@ -31,9 +31,9 @@ pub(super) fn rest(buffer: &[u8], offset: usize) -> &[u8] {
 /// Read `N` bytes at `offset` and advance `offset` past them.
 #[inline]
 fn take_array<const N: usize>(buffer: &[u8], offset: &mut usize) -> Option<[u8; N]> {
-    let mut at = *offset;
-    let bytes = take(buffer, &mut at, N)?.try_into().ok()?;
-    *offset = at;
+    let bytes = *rest(buffer, *offset).first_chunk::<N>()?;
+    // `first_chunk` found `N` bytes, so `offset + N <= buffer.len()`.
+    *offset += N;
     Some(bytes)
 }
 
@@ -43,7 +43,10 @@ pub(super) fn peek_u32(buffer: &[u8], offset: usize) -> Option<u32> {
     take_array(buffer, &mut { offset }).map(u32::from_le_bytes)
 }
 
-fn insufficient(context: &str) -> Error {
+/// Build the `CorruptedData` error for a short buffer.
+#[cold]
+#[inline(never)]
+fn insufficient(context: impl std::fmt::Display) -> Error {
     StorageError::CorruptedData(format!("Insufficient buffer size for {context}")).into()
 }
 
@@ -87,7 +90,7 @@ pub(super) fn read_id_u64(
 ) -> Result<u64> {
     take_array(buffer, offset)
         .map(u64::from_le_bytes)
-        .ok_or_else(|| insufficient(&format!("{kind} in {context}")))
+        .ok_or_else(|| insufficient(format_args!("{kind} in {context}")))
 }
 
 /// Read a `[len: u32 LE][len bytes]` field and return the bytes.

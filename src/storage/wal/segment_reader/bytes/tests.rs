@@ -41,7 +41,7 @@ fn read_f64_reads_little_endian_and_advances() {
     let buffer = 0.875_f64.to_le_bytes();
     let mut offset = 0;
     let value = read_f64(&buffer, &mut offset, "f64").unwrap();
-    assert!((value - 0.875).abs() < f64::EPSILON);
+    assert_eq!(value.to_bits(), 0.875_f64.to_bits());
     assert_eq!(offset, 8);
 }
 
@@ -59,6 +59,9 @@ fn short_read_fails_with_context_and_keeps_offset() {
 #[test]
 fn offset_past_end_fails_without_panic() {
     let buffer = [0u8; 8];
+    let mut offset = 8;
+    assert!(read_u8(&buffer, &mut offset, "at end").is_err());
+    assert_eq!(offset, 8);
     let mut offset = 9;
     assert!(read_u8(&buffer, &mut offset, "past end").is_err());
     assert!(read_u64(&buffer, &mut offset, "past end").is_err());
@@ -173,7 +176,29 @@ proptest! {
         }
     }
 
-    /// `read_len_prefixed` never panics and keeps `offset` on failure.
+    /// `read_len_prefixed` succeeds if and only if `len` bytes follow the
+    /// prefix. On success it returns them and advances past them.
+    #[test]
+    fn read_len_prefixed_matches_bounds_model(
+        len in 0u32..40,
+        payload in prop::collection::vec(any::<u8>(), 0..32),
+    ) {
+        let mut buffer = len.to_le_bytes().to_vec();
+        buffer.extend_from_slice(&payload);
+        let len = len as usize;
+        let mut offset = 0;
+        let result = read_len_prefixed(&buffer, &mut offset, "prop");
+        prop_assert_eq!(result.is_ok(), len <= payload.len());
+        match result {
+            Ok(bytes) => {
+                prop_assert_eq!(bytes, &payload[..len]);
+                prop_assert_eq!(offset, 4 + len);
+            }
+            Err(_) => prop_assert_eq!(offset, 0),
+        }
+    }
+
+    /// `read_len_prefixed` never panics on any bytes at any offset.
     #[test]
     fn read_len_prefixed_never_panics(
         buffer in prop::collection::vec(any::<u8>(), 0..32),
