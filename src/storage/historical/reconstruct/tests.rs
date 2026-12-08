@@ -1,0 +1,300 @@
+//! Tests for reconstruction from a cached ancestor (Issue #3960).
+//!
+//! Invariants S1 to S4 are in
+//! `docs/plans/2026-12-08-3960-reconstruct-cached-base.md`.
+
+use super::*;
+use crate::core::interning::GLOBAL_INTERNER;
+use crate::core::property::PropertyMapBuilder;
+use proptest::prelude::*;
+
+fn vid(n: u64) -> VersionId {
+    VersionId::new(n).unwrap()
+}
+
+fn props(n: i64) -> PropertyMap {
+    PropertyMapBuilder::new()
+        .insert("n", n)
+        .insert("fixed", "same")
+        .build()
+}
+
+fn n_of(map: &PropertyMap) -> Option<i64> {
+    map.get("n").and_then(|v| v.as_int())
+}
+
+/// Adds versions `1..=count` of one node. Version `k` has `n = k`.
+fn add_node_chain(storage: &mut HistoricalStorage, count: u64) {
+    let node = NodeId::new(1).unwrap();
+    let label = GLOBAL_INTERNER.intern("Item").unwrap();
+    for k in 1..=count {
+        let t = Timestamp::from(1000 * k as i64);
+        storage
+            .add_node_version(node, vid(k), t, t, label, props(k as i64), false)
+            .unwrap();
+    }
+}
+
+/// Adds versions `1..=count` of one edge. Version `k` has `n = k`.
+fn add_edge_chain(storage: &mut HistoricalStorage, count: u64) {
+    let edge = EdgeId::new(1).unwrap();
+    let label = GLOBAL_INTERNER.intern("LINKS").unwrap();
+    let (src, dst) = (NodeId::new(1).unwrap(), NodeId::new(2).unwrap());
+    for k in 1..=count {
+        let t = Timestamp::from(1000 * k as i64);
+        storage
+            .add_edge_version(edge, vid(k), t, t, label, src, dst, props(k as i64), false)
+            .unwrap();
+    }
+}
+
+#[test]
+fn node_read_starts_from_cached_predecessor() {
+    let mut storage = HistoricalStorage::new();
+    add_node_chain(&mut storage, 5);
+    storage.__test_clear_property_cache();
+
+    // v3 is not cached, so the walk goes to the anchor.
+    let v3 = storage.reconstruct_node_properties(vid(3)).unwrap();
+    assert_eq!(n_of(&v3), Some(3));
+    assert_eq!(storage.cache_metrics().partial_cache_hits, 0);
+
+    // v4 starts from the cached v3.
+    let v4 = storage.reconstruct_node_properties(vid(4)).unwrap();
+    assert_eq!(n_of(&v4), Some(4));
+    assert_eq!(v4.get("fixed").and_then(|v| v.as_str()), Some("same"));
+    let metrics = storage.cache_metrics();
+    assert_eq!(metrics.partial_cache_hits, 1);
+    assert_eq!(metrics.full_reconstructions, 2);
+}
+
+#[test]
+fn edge_read_starts_from_cached_predecessor() {
+    let mut storage = HistoricalStorage::new();
+    add_edge_chain(&mut storage, 5);
+    storage.__test_clear_edge_property_cache();
+
+    let v3 = storage.reconstruct_edge_properties(vid(3)).unwrap();
+    assert_eq!(n_of(&v3), Some(3));
+    assert_eq!(storage.cache_metrics().partial_cache_hits, 0);
+
+    let v4 = storage.reconstruct_edge_properties(vid(4)).unwrap();
+    assert_eq!(n_of(&v4), Some(4));
+    let metrics = storage.cache_metrics();
+    assert_eq!(metrics.partial_cache_hits, 1);
+    assert_eq!(metrics.full_reconstructions, 2);
+}
+
+/// A cached ancestor is a correct start value. The walk does not read the
+/// versions below it, so a missing anchor below it is not an error.
+#[test]
+fn node_cached_ancestor_serves_read_when_anchor_is_gone() {
+    let mut storage = HistoricalStorage::new();
+    add_node_chain(&mut storage, 3);
+    storage.__test_clear_property_cache();
+    storage.reconstruct_node_properties(vid(2)).unwrap();
+    storage.__test_remove_node_version(vid(1));
+
+    let v3 = storage.reconstruct_node_properties(vid(3)).unwrap();
+    assert_eq!(n_of(&v3), Some(3));
+}
+
+#[test]
+fn edge_cached_ancestor_serves_read_when_anchor_is_gone() {
+    let mut storage = HistoricalStorage::new();
+    add_edge_chain(&mut storage, 3);
+    storage.__test_clear_edge_property_cache();
+    storage.reconstruct_edge_properties(vid(2)).unwrap();
+    storage.__test_remove_edge_version(vid(1));
+
+    let v3 = storage.reconstruct_edge_properties(vid(3)).unwrap();
+    assert_eq!(n_of(&v3), Some(3));
+}
+
+/// S2: with no cached ancestor, a missing anchor is still `MissingAnchor`.
+#[test]
+fn missing_anchor_kept_when_no_ancestor_is_cached() {
+    let mut storage = HistoricalStorage::new();
+    add_node_chain(&mut storage, 3);
+    storage.__test_remove_node_version(vid(1));
+    storage.__test_clear_property_cache();
+
+    let err = storage.reconstruct_node_properties(vid(3)).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            crate::core::error::Error::Temporal(TemporalError::MissingAnchor { .. })
+        ),
+        "expected MissingAnchor, got {err:?}"
+    );
+    assert_eq!(storage.cache_metrics().partial_cache_hits, 0);
+}
+
+/// The anchor cache is read when the hot tier misses, before the cold tier.
+/// The primary cache is disabled (capacity 0), so only the anchor cache
+/// holds the anchor.
+#[test]
+fn node_anchor_cache_replaces_missing_hot_anchor() {
+    let mut storage = HistoricalStorage::with_config_retention_and_cache_size(
+        AnchorConfig::default(),
+        RetentionPolicy::default(),
+        0,
+    );
+    add_node_chain(&mut storage, 3);
+    storage.__test_remove_node_version(vid(1));
+
+    let v3 = storage.reconstruct_node_properties(vid(3)).unwrap();
+    assert_eq!(n_of(&v3), Some(3));
+    assert_eq!(storage.cache_metrics().partial_cache_hits, 1);
+}
+
+#[test]
+fn edge_anchor_cache_replaces_missing_hot_anchor() {
+    let mut storage = HistoricalStorage::with_config_retention_and_cache_size(
+        AnchorConfig::default(),
+        RetentionPolicy::default(),
+        0,
+    );
+    add_edge_chain(&mut storage, 3);
+    storage.__test_remove_edge_version(vid(1));
+
+    let v3 = storage.reconstruct_edge_properties(vid(3)).unwrap();
+    assert_eq!(n_of(&v3), Some(3));
+    assert_eq!(storage.cache_metrics().partial_cache_hits, 1);
+}
+
+/// With the anchor in the hot tier, the anchor cache is not used as a base:
+/// a disabled primary cache gives no partial hit.
+#[test]
+fn hot_anchor_does_not_count_as_partial_hit() {
+    let mut storage = HistoricalStorage::with_config_retention_and_cache_size(
+        AnchorConfig::default(),
+        RetentionPolicy::default(),
+        0,
+    );
+    add_node_chain(&mut storage, 3);
+
+    let v3 = storage.reconstruct_node_properties(vid(3)).unwrap();
+    assert_eq!(n_of(&v3), Some(3));
+    assert_eq!(storage.cache_metrics().partial_cache_hits, 0);
+}
+
+/// S3: the depth check comes before the cache lookup. With a limit of 2,
+/// the walk looks at the cached predecessor. With a limit of 1, it stops
+/// before the lookup.
+#[test]
+fn depth_limit_applies_before_cache_lookup() {
+    let config = AnchorConfig {
+        anchor_interval: 50,
+        max_delta_chain: 100,
+    };
+    for (limit, expect_ok) in [(2, true), (1, false)] {
+        let mut storage = HistoricalStorage::with_config(config.clone());
+        add_node_chain(&mut storage, 10);
+        storage.__test_clear_property_cache();
+        storage.reconstruct_node_properties(vid(9)).unwrap();
+        storage.max_reconstruction_depth = limit;
+
+        let result = storage.reconstruct_node_properties(vid(10));
+        if expect_ok {
+            assert_eq!(n_of(&result.unwrap()), Some(10));
+        } else {
+            let err = result.unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    crate::core::error::Error::Temporal(TemporalError::MaxDepthExceeded { .. })
+                ),
+                "expected MaxDepthExceeded, got {err:?}"
+            );
+        }
+    }
+}
+
+/// A hot ancestor that is not the predecessor is not looked up: the lookup
+/// costs about as much as the step it saves.
+#[test]
+fn hot_ancestor_past_predecessor_is_not_looked_up() {
+    let mut storage = HistoricalStorage::new();
+    add_node_chain(&mut storage, 5);
+    storage.__test_clear_property_cache();
+    storage.reconstruct_node_properties(vid(3)).unwrap();
+
+    let v5 = storage.reconstruct_node_properties(vid(5)).unwrap();
+    assert_eq!(n_of(&v5), Some(5));
+    assert_eq!(storage.cache_metrics().partial_cache_hits, 0);
+}
+
+/// An ancestor that is not in the hot tier is looked up in the primary
+/// cache before a cold read, also past the predecessor.
+#[test]
+fn ancestor_not_in_hot_tier_is_looked_up() {
+    let mut storage = HistoricalStorage::new();
+    add_node_chain(&mut storage, 5);
+    storage.__test_clear_property_cache();
+    storage.reconstruct_node_properties(vid(3)).unwrap();
+    storage.__test_remove_node_version(vid(3));
+
+    let v5 = storage.reconstruct_node_properties(vid(5)).unwrap();
+    assert_eq!(n_of(&v5), Some(5));
+    assert_eq!(storage.cache_metrics().partial_cache_hits, 1);
+}
+
+proptest! {
+    /// S1 and S4: for random chains and random cache states, each read
+    /// gives the written properties, and partial hits never exceed full
+    /// reconstructions.
+    #[test]
+    fn reads_match_writes_for_each_cache_state(
+        anchor_interval in 1u32..8,
+        changes in prop::collection::vec((0usize..4, any::<i64>(), any::<bool>()), 1..30),
+        warm in prop::collection::vec(any::<prop::sample::Index>(), 0..10),
+        order in prop::collection::vec(any::<prop::sample::Index>(), 1..40),
+    ) {
+        let config = AnchorConfig { anchor_interval, max_delta_chain: 100 };
+        let mut node_storage = HistoricalStorage::with_config(config.clone());
+        let mut edge_storage = HistoricalStorage::with_config(config);
+        let node = NodeId::new(1).unwrap();
+        let edge = EdgeId::new(1).unwrap();
+        let label = GLOBAL_INTERNER.intern("Item").unwrap();
+        let (src, dst) = (NodeId::new(1).unwrap(), NodeId::new(2).unwrap());
+
+        // Each change sets or removes one of four keys.
+        let mut state: Vec<Option<i64>> = vec![None; 4];
+        let mut written = Vec::with_capacity(changes.len());
+        for (k, (key, value, remove)) in changes.iter().enumerate() {
+            state[*key] = if *remove { None } else { Some(*value) };
+            let mut builder = PropertyMapBuilder::new();
+            for (i, v) in state.iter().enumerate() {
+                if let Some(v) = v {
+                    builder = builder.insert(&format!("k{i}"), *v);
+                }
+            }
+            let map = builder.build();
+            let id = vid(k as u64 + 1);
+            let t = Timestamp::from(1000 * (k as i64 + 1));
+            node_storage
+                .add_node_version(node, id, t, t, label, map.clone(), false)
+                .unwrap();
+            edge_storage
+                .add_edge_version(edge, id, t, t, label, src, dst, map.clone(), false)
+                .unwrap();
+            written.push(map);
+        }
+
+        node_storage.__test_clear_property_cache();
+        edge_storage.__test_clear_edge_property_cache();
+        for i in warm.iter().chain(order.iter()) {
+            let k = i.index(written.len());
+            let node_props = node_storage.reconstruct_node_properties(vid(k as u64 + 1)).unwrap();
+            let edge_props = edge_storage.reconstruct_edge_properties(vid(k as u64 + 1)).unwrap();
+            prop_assert_eq!(&node_props, &written[k]);
+            prop_assert_eq!(&edge_props, &written[k]);
+        }
+
+        for storage in [&node_storage, &edge_storage] {
+            let m = storage.cache_metrics();
+            prop_assert!(m.partial_cache_hits <= m.full_reconstructions);
+        }
+    }
+}

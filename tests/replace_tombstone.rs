@@ -135,7 +135,7 @@ fn replace_removal_survives_delta_reconstruction() {
     // Clear the property reconstruction cache FIRST. `HistoricalStorage`
     // populates `node_property_cache` with the fully-materialized map for every
     // version at write time, so a cached `get_node_at_version` would return
-    // that map WITHOUT ever running `reconstruct_node_properties_iterative` /
+    // that map WITHOUT ever running `reconstruct_iterative` /
     // `PropertyDelta::apply`'s removed-set subtraction — a broken delta
     // encoding would still pass. Clearing forces genuine reconstruction from
     // the anchor+delta chain.

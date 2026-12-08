@@ -142,6 +142,7 @@ fn cache_metric_rates_split_the_total() {
         primary_cache_hits: 0,
         anchor_cache_hits: 0,
         full_reconstructions: 0,
+        partial_cache_hits: 0,
     };
     assert_eq!(none.primary_hit_rate(), None);
     assert_eq!(none.anchor_fallback_rate(), None);
@@ -151,6 +152,7 @@ fn cache_metric_rates_split_the_total() {
         primary_cache_hits: 6,
         anchor_cache_hits: 3,
         full_reconstructions: 1,
+        partial_cache_hits: 1,
     };
     assert_eq!(some.primary_hit_rate(), Some(0.6));
     assert_eq!(some.anchor_fallback_rate(), Some(0.3));
