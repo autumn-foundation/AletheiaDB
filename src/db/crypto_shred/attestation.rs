@@ -3,7 +3,7 @@
 //! An [`ErasureAttestation`] is the auditor-facing proof that a subject was
 //! erased. It carries **only** the subject id, affected entity count, and a
 //! timestamp — **never any property content** — canonicalized deterministically,
-//! SHA-256'd, and signed with the audit key
+//! hashed, and signed with the audit key
 //! ([`crate::audit::AuditSigningKey`]). The signer's public key is embedded so a
 //! third party can verify the signature independently.
 //!
@@ -12,12 +12,16 @@
 //! attestation recorded before Phase 2 is Ed25519 over the bare root and still
 //! verifies. The durable record tells the schemes apart by signature length,
 //! so the keyring format did not change.
+//!
+//! The root is SHA-256 for the Ed25519 and composite schemes, and SHA-384 for
+//! `ml-dsa-87` alone (ADR-0073 Phase 3), so a `cnsa2` attestation uses only
+//! CNSA 2.0 algorithms. The scheme names the digest, so the record needs no
+//! digest field.
 
 use bitcode::{Decode, Encode};
-use sha2::{Digest, Sha256};
 
 use crate::audit::{AuditPublicKey, AuditSigningKey};
-use crate::crypto_profile::SignatureScheme;
+use crate::crypto_profile::{DigestAlgorithm, SignatureScheme};
 
 use super::error::CryptoShredError;
 
@@ -27,20 +31,35 @@ mod tests;
 /// Domain-separation tag for the attestation canonical root.
 const ATTESTATION_DOMAIN: &[u8] = b"aletheiadb-erasure-attestation-v1";
 
-/// Deterministically canonicalize the attestation fields and SHA-256 them into a
-/// 32-byte signing root.
+/// The digest of the attestation root for `scheme`: SHA-384 for `ml-dsa-87`
+/// alone (the `cnsa2` scheme), SHA-256 otherwise.
+#[must_use]
+pub const fn root_digest(scheme: SignatureScheme) -> DigestAlgorithm {
+    match scheme {
+        SignatureScheme::MlDsa87 => DigestAlgorithm::Sha384,
+        SignatureScheme::Ed25519 | SignatureScheme::Ed25519MlDsa87 => DigestAlgorithm::Sha256,
+    }
+}
+
+/// Deterministically canonicalize the attestation fields and hash them into
+/// the signing root, with [`root_digest`] of `scheme`.
 ///
 /// The variable-length `subject_id` is length-prefixed (injective encoding) so
 /// distinct field tuples never collide.
-fn canonical_root(subject_id: &str, entity_count: u32, timestamp_micros: i64) -> [u8; 32] {
+fn canonical_root(
+    scheme: SignatureScheme,
+    subject_id: &str,
+    entity_count: u32,
+    timestamp_micros: i64,
+) -> Vec<u8> {
     let subj = subject_id.as_bytes();
-    let mut h = Sha256::new();
-    h.update(ATTESTATION_DOMAIN);
-    h.update((subj.len() as u64).to_le_bytes());
-    h.update(subj);
-    h.update(entity_count.to_le_bytes());
-    h.update(timestamp_micros.to_le_bytes());
-    h.finalize().into()
+    root_digest(scheme).digest(&[
+        ATTESTATION_DOMAIN,
+        &(subj.len() as u64).to_le_bytes(),
+        subj,
+        &entity_count.to_le_bytes(),
+        &timestamp_micros.to_le_bytes(),
+    ])
 }
 
 /// A signed proof that a subject's key was destroyed.
@@ -75,7 +94,7 @@ impl ErasureAttestation {
         entity_count: u32,
         timestamp_micros: i64,
     ) -> Result<Self, CryptoShredError> {
-        let root = canonical_root(subject_id, entity_count, timestamp_micros);
+        let root = canonical_root(scheme, subject_id, entity_count, timestamp_micros);
         let attestation_error = |e: crate::audit::AuditError| {
             CryptoShredError::Crypto(format!("signing the erasure attestation: {e}"))
         };
@@ -104,7 +123,12 @@ impl ErasureAttestation {
     /// known-good key out of band, with [`AuditPublicKey::anchors`].)
     #[must_use]
     pub fn verify(&self) -> bool {
-        let root = canonical_root(&self.subject_id, self.entity_count, self.timestamp_micros);
+        let root = canonical_root(
+            self.scheme,
+            &self.subject_id,
+            self.entity_count,
+            self.timestamp_micros,
+        );
         self.signer_public_key.scheme() == self.scheme
             && self
                 .signer_public_key

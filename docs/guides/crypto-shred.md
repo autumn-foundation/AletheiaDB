@@ -102,9 +102,10 @@ property content**. The `signer_public_key` lets an auditor verify the
 signature independently. The scheme follows the database's `crypto_profile`
 ([ADR-0073](../adr/0073-post-quantum-crypto-profile.md)): `ed25519+ml-dsa-87`
 (an Ed25519 and an ML-DSA-87 signature, both must verify) under `default`,
-`ml-dsa-87` under `cnsa2`. Attestations recorded before this change are Ed25519
-alone and still verify; the keyring tells the schemes apart by signature length,
-so its format did not change. Re-erasing an already-erased subject is an idempotent
+`ml-dsa-87` under `cnsa2`. An `ml-dsa-87` attestation signs a SHA-384 digest of
+those fields; the other schemes sign a SHA-256 digest (ADR-0073 Phase 3).
+Attestations recorded before this change are Ed25519 alone and still verify; the
+keyring tells the schemes apart by signature length, so its format did not change. Re-erasing an already-erased subject is an idempotent
 no-op that returns the same recorded attestation.
 
 Errors are printed to stderr as `error: <message>` and exit non-zero. For
@@ -213,7 +214,9 @@ Understand these boundaries before relying on it for compliance.
 
 Each active subject's random DEK is stored **wrapped** in
 `subject_keyring.dat` under a `subject-wrap` cipher derived from the master
-encryption key (`HKDF(MEK, "subject-wrap")`). A **full-MEK rotation**
+encryption key (`HKDF(MEK, "subject-wrap")`, with the database's KDF:
+HKDF-SHA256, or HKDF-SHA384 for a database encrypted under `cnsa2`; see the
+[encryption guide](encryption.md#key-derivation)). A **full-MEK rotation**
 (`keys rotate` / `rotate_index_keys`) re-derives every per-component cipher,
 so those wrapped DEKs — the only durable copies of an active subject's key —
 must be **re-wrapped** under the new MEK, or the subjects (and every value

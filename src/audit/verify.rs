@@ -9,10 +9,10 @@ use crate::audit::canonical;
 use crate::audit::error::{AuditError, AuditResult};
 use crate::audit::model::{
     AUDIT_FORMAT_VERSION, AuditExport, ExportMetadata, ExportedValue, HASH_ALGORITHM,
-    LEGACY_ED25519_FORMAT_VERSION, signed_description,
+    LEGACY_ED25519_FORMAT_VERSION, hash_algorithm_digest, signed_description,
 };
 use crate::audit::signing::AuditPublicKey;
-use crate::crypto_profile::{CryptoProfile, SignatureScheme};
+use crate::crypto_profile::{CryptoProfile, DigestAlgorithm, SignatureScheme};
 
 /// The outcome of a successful verification: a human-facing summary (AC3).
 ///
@@ -46,6 +46,9 @@ pub struct AuditVerification {
     /// The signature scheme that verified. `ed25519` only for a format-2
     /// artifact.
     pub signature_scheme: SignatureScheme,
+    /// The digest of the hash chain: SHA-256, or SHA-384 for a
+    /// `sha384-linked-v1` artifact.
+    pub hash_digest: DigestAlgorithm,
 }
 
 impl AuditVerification {
@@ -63,8 +66,9 @@ impl AuditVerification {
             "self-asserted-key"
         };
         format!(
-            "PASS [{trust}] scheme={} db={} entities={} versions={} span={} anchor_lsn={} root={}…",
+            "PASS [{trust}] scheme={} hash={} db={} entities={} versions={} span={} anchor_lsn={} root={}…",
             self.signature_scheme,
+            self.hash_digest,
             self.database_id,
             self.entity_count,
             self.version_count,
@@ -146,12 +150,41 @@ impl AuditExport {
         })
     }
 
-    /// [`verify`](Self::verify), and refuse a signature scheme `profile` does
-    /// not permit. Under `cnsa2` only an `ml-dsa-87` artifact passes.
+    /// The digest of the artifact's hash chain, checked against its format
+    /// version: format 2 is `sha256-linked-v1`, format 3 is
+    /// `sha256-linked-v1` or `sha384-linked-v1`. The chain and the metadata
+    /// must name the same algorithm; the metadata is folded into the root.
     ///
     /// # Errors
-    /// [`AuditError::SchemeNotPermitted`], or any error of
-    /// [`verify`](Self::verify).
+    /// [`AuditError::ContentTampered`] for an unknown or mismatched algorithm.
+    pub fn chain_digest(&self) -> AuditResult<DigestAlgorithm> {
+        if self.chain.algorithm != self.metadata.hash_algorithm {
+            return Err(AuditError::ContentTampered(format!(
+                "metadata names hash algorithm '{}' but the chain is '{}'",
+                self.metadata.hash_algorithm, self.chain.algorithm
+            )));
+        }
+        let digest = hash_algorithm_digest(&self.chain.algorithm)
+            .filter(|_| {
+                self.format_version != LEGACY_ED25519_FORMAT_VERSION
+                    || self.chain.algorithm == HASH_ALGORITHM
+            })
+            .ok_or_else(|| {
+                AuditError::ContentTampered(format!(
+                    "unexpected chain algorithm '{}' for format {}",
+                    self.chain.algorithm, self.format_version
+                ))
+            })?;
+        Ok(digest)
+    }
+
+    /// [`verify`](Self::verify), and refuse a signature scheme or a chain
+    /// digest `profile` does not permit. Under `cnsa2` only an `ml-dsa-87`
+    /// artifact with a `sha384-linked-v1` chain passes.
+    ///
+    /// # Errors
+    /// [`AuditError::SchemeNotPermitted`], [`AuditError::DigestNotPermitted`],
+    /// or any error of [`verify`](Self::verify).
     pub fn verify_for_profile(
         &self,
         expected: Option<&AuditPublicKey>,
@@ -160,6 +193,10 @@ impl AuditExport {
         let scheme = self.signature_scheme()?;
         if !profile.permits_signature(scheme) {
             return Err(AuditError::SchemeNotPermitted { scheme, profile });
+        }
+        let digest = self.chain_digest()?;
+        if !profile.permits_digest(digest) {
+            return Err(AuditError::DigestNotPermitted { digest, profile });
         }
         self.verify(expected)
     }
@@ -184,12 +221,7 @@ impl AuditExport {
         // one of these fields would escape tamper detection. (An unknown
         // algorithm is also a legitimate reason to refuse an artifact this
         // build cannot interpret.)
-        if self.chain.algorithm != HASH_ALGORITHM {
-            return Err(AuditError::ContentTampered(format!(
-                "unexpected chain algorithm '{}'",
-                self.chain.algorithm
-            )));
-        }
+        let digest = self.chain_digest()?;
         if self.metadata.signature_algorithm != self.signature.algorithm {
             return Err(AuditError::ContentTampered(format!(
                 "metadata names signature algorithm '{}' but the signature is '{}'",
@@ -203,7 +235,7 @@ impl AuditExport {
         }
 
         // 1. Recompute the per-version leaves and the chain root from content.
-        let (leaves, root) = canonical::compute_chain(&self.metadata, &self.entities);
+        let (leaves, root) = canonical::compute_chain(digest, &self.metadata, &self.entities);
 
         // 2. The stored per-version leaves must match exactly (precise per-version
         //    tamper detection, and detects added/removed leaves).
@@ -215,9 +247,10 @@ impl AuditExport {
             )));
         }
         for (i, (stored, computed)) in self.chain.leaves.iter().zip(leaves.iter()).enumerate() {
-            let stored = canonical::hex_to_32(stored).ok_or_else(|| {
-                AuditError::ContentTampered(format!("leaf {i} is not a valid hash"))
-            })?;
+            let stored =
+                canonical::hex_to_digest(stored, digest.output_len()).ok_or_else(|| {
+                    AuditError::ContentTampered(format!("leaf {i} is not a valid hash"))
+                })?;
             if &stored != computed {
                 return Err(AuditError::ContentTampered(format!(
                     "version leaf {i} does not match its content"
@@ -226,7 +259,7 @@ impl AuditExport {
         }
 
         // 3. The recomputed root must match the stored root.
-        let stored_root = canonical::hex_to_32(&self.chain.root)
+        let stored_root = canonical::hex_to_digest(&self.chain.root, digest.output_len())
             .ok_or_else(|| AuditError::ContentTampered("chain root is not a valid hash".into()))?;
         if stored_root != root {
             return Err(AuditError::ChainRootMismatch);
@@ -289,6 +322,7 @@ impl AuditExport {
             entity_summary: self.entity_summary(),
             public_key: embedded.to_hex(),
             signature_scheme: scheme,
+            hash_digest: digest,
         })
     }
 

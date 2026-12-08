@@ -153,7 +153,7 @@ impl EncryptionManager {
         // not wire the counter-only rotation now.
 
         // 3. Derive per-component DEKs.
-        let kd = KeyDerivation::new(mek);
+        let kd = KeyDerivation::new(mek, config.key_derivation);
         let wal_dek = kd
             .derive_dek(WAL_DEK_CONTEXT)
             .map_err(|e| KeyProviderError::Provider(Box::new(e)))?;

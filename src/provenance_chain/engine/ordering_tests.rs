@@ -35,7 +35,7 @@ fn vinput(id: u64, vid: u64) -> VersionHashInput {
 
 /// Seal `specs` (each `(commit_ts, logical, entity_id, version_id)`) into a
 /// fresh chain via the synchronous path and return the resulting head digest.
-fn head_after(specs: &[(i64, u32, u64, u64)]) -> [u8; 32] {
+fn head_after(specs: &[(i64, u32, u64, u64)]) -> crate::provenance_chain::ChainDigest {
     let dir = tempfile::tempdir().unwrap();
     let mut map = HashMap::new();
     for (_, _, id, vid) in specs {
@@ -48,7 +48,15 @@ fn head_after(specs: &[(i64, u32, u64, u64)]) -> [u8; 32] {
         fsync: ChainFsyncMode::Never,
         dir: None,
     };
-    let chain = ProvenanceChain::open(&config, dir.path(), 1, 0, source).unwrap();
+    let chain = ProvenanceChain::open(
+        &config,
+        dir.path(),
+        1,
+        0,
+        crate::provenance_chain::ChainHashAlgorithm::Sha256,
+        source,
+    )
+    .unwrap();
     for (commit_ts, logical, id, vid) in specs {
         chain
             .seal_pending_sync(PendingTx {
@@ -87,4 +95,71 @@ fn same_wallclock_distinct_logical_stays_ordered() {
     let a = [(100, 1, 1, 1), (100, 2, 2, 2)];
     let b = [(100, 2, 2, 2), (100, 1, 1, 1)];
     assert_eq!(head_after(&a), head_after(&b));
+}
+
+/// A SHA-384 chain seals, verifies, survives a reopen with its hash, and
+/// ignores the hash a reopen asks for (ADR-0073 Phase 3).
+#[test]
+fn a_sha384_chain_seals_verifies_and_reopens() {
+    use crate::provenance_chain::ChainHashAlgorithm;
+    let dir = tempfile::tempdir().unwrap();
+    let mut map = HashMap::new();
+    for (id, vid) in [(1, 1), (2, 2)] {
+        let vi = vinput(id, vid);
+        map.insert((vi.entity_kind, vi.entity_id, vi.version_id), vi);
+    }
+    let source: Arc<dyn VersionSource + Send + Sync> = Arc::new(MapSource(map));
+    let config = ChainConfig {
+        enabled: true,
+        fsync: ChainFsyncMode::PerTransaction,
+        dir: None,
+    };
+    let seal = |chain: &ProvenanceChain, ts: i64, id: u64| {
+        chain
+            .seal_pending_sync(PendingTx {
+                commit_ts_micros: ts,
+                commit_ts_logical: 0,
+                tx_id: id,
+                anchor_lsn: 1,
+                entity_refs: vec![(EntityKind::Node, id, id)],
+            })
+            .unwrap();
+    };
+
+    let head = {
+        let chain = ProvenanceChain::open(
+            &config,
+            dir.path(),
+            1,
+            0,
+            ChainHashAlgorithm::Sha384,
+            Arc::clone(&source),
+        )
+        .unwrap();
+        assert_eq!(chain.hash_algorithm(), ChainHashAlgorithm::Sha384);
+        seal(&chain, 100, 1);
+        let head = chain.head();
+        assert_eq!(head.digest.as_bytes().len(), 48);
+        assert_eq!(head.hash_algorithm(), ChainHashAlgorithm::Sha384);
+        assert!(chain.verify_full().passed);
+        chain.checkpoint().unwrap();
+        chain.shutdown();
+        head
+    };
+
+    let chain = ProvenanceChain::open(
+        &config,
+        dir.path(),
+        1,
+        0,
+        ChainHashAlgorithm::Sha256,
+        source,
+    )
+    .unwrap();
+    assert_eq!(chain.hash_algorithm(), ChainHashAlgorithm::Sha384);
+    assert_eq!(chain.head(), head);
+    seal(&chain, 200, 2);
+    assert!(chain.verify_full().passed);
+    assert!(chain.verify_against_anchor(&head).passed);
+    assert!(chain.verify_entity(EntityKind::Node, 2).passed);
 }

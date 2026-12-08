@@ -10,7 +10,7 @@
 //! ```
 //!
 //! - **KeyProvider**: Sources the Master Encryption Key (file, env, KMS)
-//! - **KeyDerivation**: Derives per-component DEKs via HKDF-SHA256
+//! - **KeyDerivation**: Derives per-component DEKs via HKDF-SHA256 or HKDF-SHA384
 //! - **Cipher**: AES-256-GCM or ChaCha20-Poly1305 AEAD encryption
 
 pub mod audit;
@@ -43,7 +43,8 @@ pub use config::{AuditConfig, AuditDestination, EncryptionConfig, KeyProviderCon
 pub use error::{EncryptionError, KeyDerivationError, KeyProviderError};
 pub use factory::{Algorithm, algorithm_from_id, create_cipher};
 pub use key_derivation::{
-    CHECKPOINT_DEK_CONTEXT, COLD_DEK_CONTEXT, INDEX_DEK_CONTEXT, KeyDerivation, WAL_DEK_CONTEXT,
+    CHECKPOINT_DEK_CONTEXT, COLD_DEK_CONTEXT, INDEX_DEK_CONTEXT, KeyDerivation,
+    KeyDerivationAlgorithm, WAL_DEK_CONTEXT,
 };
 pub use key_provider::{EnvKeyProvider, FileKeyProvider, KeyFormat, KeyProvider};
 #[cfg(feature = "encryption-aws-kms")]

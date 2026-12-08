@@ -151,6 +151,32 @@ pub(super) fn apply_encryption_authority(config: &mut AletheiaDBConfig) -> Resul
     Ok(())
 }
 
+/// Resolves the KDF the database derives its keys with (ADR-0073 Phase 3).
+///
+/// Runs after the encryption authority applies and before any key is
+/// derived. A durable database reads `key_derivation.state` (see
+/// `crate::db::key_derivation_state`); a new encrypted database under `cnsa2`
+/// records HKDF-SHA384 there. A database without index persistence has
+/// nowhere to record a KDF, so it keeps HKDF-SHA256.
+pub(super) fn resolve_key_derivation(config: &mut AletheiaDBConfig) -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let kdf = if config.persistence.enabled {
+        crate::db::key_derivation_state::resolve_key_derivation(
+            &config.persistence.data_dir,
+            &config.wal.wal_dir,
+            config.crypto_profile,
+            config.encryption.enabled,
+        )?
+    } else {
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256
+    };
+    // The ephemeral wasm profile has no durable state, so nothing to match.
+    #[cfg(target_arch = "wasm32")]
+    let kdf = crate::encryption::KeyDerivationAlgorithm::for_profile(config.crypto_profile);
+    config.encryption.key_derivation = kdf;
+    Ok(())
+}
+
 /// Resolves the ciphers for an interrupted enable or disable (Issue #3616).
 ///
 /// Resolve disable first (PR4). A pending disable ledger turns encryption
@@ -166,6 +192,7 @@ pub(super) fn resolve_resume_ciphers(config: &mut AletheiaDBConfig) -> Result<Re
             crate::db::rotation::disable_resume_ciphers(
                 &config.persistence.data_dir,
                 config.encryption.algorithm,
+                config.encryption.key_derivation,
             )?
         } else {
             None
@@ -177,6 +204,7 @@ pub(super) fn resolve_resume_ciphers(config: &mut AletheiaDBConfig) -> Result<Re
             crate::db::rotation::enable_resume_ciphers(
                 &config.persistence.data_dir,
                 config.encryption.algorithm,
+                config.encryption.key_derivation,
             )?
         } else {
             None
@@ -449,6 +477,7 @@ pub(super) fn assemble(
         // Kept also when encryption is off, so `enable_encryption` pins the
         // configured algorithm (Issue #3616 PR3).
         configured_encryption_algorithm: config.encryption.algorithm,
+        key_derivation: config.encryption.key_derivation,
         crypto_profile: config.crypto_profile,
         constraint_registry: Arc::new(crate::core::constraint::ConstraintRegistry::new()),
         schema_constraint_path: config
@@ -852,16 +881,38 @@ impl AletheiaDB {
         let source: Arc<dyn crate::provenance_chain::VersionSource + Send + Sync> = Arc::new(
             crate::db::chain_source::DbVersionSource::new(Arc::clone(&self.historical)),
         );
+        // A new chain hashes with the profile's digest. An existing chain keeps
+        // its own, and the profile must permit it (ADR-0073 Phase 3).
+        let new_hash = crate::provenance_chain::ChainHashAlgorithm::for_digest(
+            self.crypto_profile.preferred_digest(),
+        );
         let chain = crate::provenance_chain::ProvenanceChain::open(
             config,
             data_root,
             self.wal.current_lsn().0,
             time::now().wallclock(),
+            new_hash,
             source,
         )
         .map_err(|e| {
             crate::core::error::Error::Other(format!("provenance hash chain open failed: {e}"))
         })?;
+        let hash = chain.hash_algorithm();
+        if !self.crypto_profile.permits_digest(hash.digest_algorithm()) {
+            chain.shutdown();
+            return Err(crate::crypto_profile::CryptoProfileError::NonCompliant(
+                crate::crypto_profile::ComplianceReport::single(
+                    self.crypto_profile,
+                    crate::crypto_profile::Component::ProvenanceChain,
+                    format!(
+                        "the provenance hash chain at {} was created with {hash}; move it \
+                         aside to start a new SHA-384 chain",
+                        config.resolve_dir(data_root).display()
+                    ),
+                ),
+            )
+            .into());
+        }
         self.rebuild_chain_tail(&chain);
         chain.start();
         self.chain = Some(chain);

@@ -222,7 +222,7 @@ fn render_chronology_contains_key_fields() {
 
 // ==================== Post-quantum signatures (ADR-0073 Phase 2) ====================
 
-use crate::crypto_profile::{CryptoProfile, SignatureScheme};
+use crate::crypto_profile::{CryptoProfile, DigestAlgorithm, SignatureScheme};
 
 fn export_one(db: &AletheiaDB, options: &ExportOptions) -> AuditResult<AuditExport> {
     let id = db
@@ -251,7 +251,11 @@ fn as_legacy_ed25519(mut export: AuditExport, seed: [u8; 32]) -> AuditExport {
     use ed25519_dalek::Signer as _;
     export.format_version = LEGACY_ED25519_FORMAT_VERSION;
     export.metadata.signature_algorithm = "ed25519".to_string();
-    let (_, root) = canonical::compute_chain(&export.metadata, &export.entities);
+    let (_, root) = canonical::compute_chain(
+        crate::crypto_profile::DigestAlgorithm::Sha256,
+        &export.metadata,
+        &export.entities,
+    );
     export.chain.root = canonical::to_hex(&root);
     let signer = ed25519_dalek::SigningKey::from_bytes(&seed);
     export.signature = SignatureBlock {
@@ -292,6 +296,16 @@ fn cnsa2_profile_exports_ml_dsa_only() {
         .verify_for_profile(Some(&key().public_key()), CryptoProfile::Cnsa2)
         .unwrap();
     assert_eq!(report.signature_scheme, SignatureScheme::MlDsa87);
+    assert_eq!(report.hash_digest, DigestAlgorithm::Sha384);
+    assert_eq!(export.chain.algorithm, HASH_ALGORITHM_SHA384);
+    assert_eq!(export.metadata().hash_algorithm, HASH_ALGORITHM_SHA384);
+    assert_eq!(export.chain.root.len(), 96);
+    assert!(export.chain.leaves.iter().all(|leaf| leaf.len() == 96));
+    assert!(
+        report.summary().contains("hash=sha384"),
+        "{}",
+        report.summary()
+    );
 }
 
 #[test]
@@ -478,4 +492,86 @@ fn verify_json_bytes_for_profile_applies_the_profile() {
         .unwrap();
     assert!(verify_json_bytes_for_profile(&bytes, None, CryptoProfile::Default).is_ok());
     assert!(verify_json_bytes_for_profile(&bytes, None, CryptoProfile::Cnsa2).is_err());
+}
+
+#[test]
+fn default_profile_keeps_a_sha256_chain() {
+    let db = AletheiaDB::new().unwrap();
+    let export = export_one(&db, &ExportOptions::new("db")).unwrap();
+    assert_eq!(export.chain.algorithm, HASH_ALGORITHM);
+    assert_eq!(export.chain.root.len(), 64);
+    let report = export.verify(None).unwrap();
+    assert_eq!(report.hash_digest, DigestAlgorithm::Sha256);
+}
+
+#[test]
+fn a_cnsa2_verifier_refuses_a_sha256_chain() {
+    // ML-DSA-87 alone, but over a SHA-256 chain: the scheme passes, the
+    // digest does not.
+    let db = AletheiaDB::new().unwrap();
+    let options = ExportOptions::new("db").signature_scheme(SignatureScheme::MlDsa87);
+    let export = export_one(&db, &options).unwrap();
+    export.verify(None).unwrap();
+    let err = export
+        .verify_for_profile(None, CryptoProfile::Cnsa2)
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            AuditError::DigestNotPermitted {
+                digest: DigestAlgorithm::Sha256,
+                profile: CryptoProfile::Cnsa2
+            }
+        ),
+        "{err}"
+    );
+}
+
+#[test]
+fn relabelling_the_chain_algorithm_breaks_verification() {
+    let (_dir, db) = cnsa2_db();
+    let export = export_one(&db, &ExportOptions::new("db")).unwrap();
+
+    // The chain label alone: it no longer matches the signed metadata.
+    let mut relabelled = export.clone();
+    relabelled.chain.algorithm = HASH_ALGORITHM.to_string();
+    assert!(matches!(
+        relabelled.verify(None).unwrap_err(),
+        AuditError::ContentTampered(_)
+    ));
+
+    // Both labels: the metadata is folded into the root and the hashes are
+    // the wrong length, so it fails.
+    relabelled.metadata.hash_algorithm = HASH_ALGORITHM.to_string();
+    assert!(relabelled.verify(None).is_err());
+
+    // An unknown algorithm is refused.
+    let mut unknown = export;
+    unknown.chain.algorithm = "sha512-linked-v1".to_string();
+    unknown.metadata.hash_algorithm = "sha512-linked-v1".to_string();
+    assert!(matches!(
+        unknown.verify(None).unwrap_err(),
+        AuditError::ContentTampered(_)
+    ));
+}
+
+#[test]
+fn a_format_2_artifact_must_use_a_sha256_chain() {
+    let (_dir, db) = cnsa2_db();
+    let mut export = export_one(&db, &ExportOptions::new("db")).unwrap();
+    export.format_version = LEGACY_ED25519_FORMAT_VERSION;
+    assert!(matches!(
+        export.chain_digest().unwrap_err(),
+        AuditError::ContentTampered(_)
+    ));
+}
+
+#[test]
+fn hash_algorithm_ids_round_trip() {
+    for digest in [DigestAlgorithm::Sha256, DigestAlgorithm::Sha384] {
+        let id = hash_algorithm_id(digest).unwrap();
+        assert_eq!(hash_algorithm_digest(id), Some(digest));
+    }
+    assert_eq!(hash_algorithm_id(DigestAlgorithm::Sha512), None);
+    assert_eq!(hash_algorithm_digest("sha512-linked-v1"), None);
 }

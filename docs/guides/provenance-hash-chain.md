@@ -3,7 +3,8 @@
 AletheiaDB records bi-temporal history that is append-only *by convention*. The
 **provenance hash chain** upgrades that to a **cryptographic, tamper-evident**
 guarantee: an opt-in sidecar that binds every committed transaction into a
-domain-separated SHA-256 hash chain over recorded history, so that any post-hoc
+domain-separated hash chain (SHA-256, or SHA-384 under the `cnsa2` crypto
+profile; see [Hash algorithm](#hash-algorithm)) over recorded history, so that any post-hoc
 alteration — editing a byte of a stored version, deleting/reordering/inserting a
 transaction, truncating the tail — is **detectable**, and (against an
 externally held anchor) rollback and fork are **provable**.
@@ -191,6 +192,7 @@ a `chain` block — an O(1) read of the in-memory head, safe to call frequently:
     "head_seq": 128,
     "head_digest": "9f2c...a1",
     "genesis_digest": "0000...",
+    "hash_algorithm": "sha256",
     "last_verified": { "passed": true, "at_micros": 1752307200000000 }
   }
 }
@@ -198,6 +200,25 @@ a `chain` block — an O(1) read of the in-memory head, safe to call frequently:
 
 When the chain is disabled, every optional field is `null` and `enabled` is
 `false` — never a misleading zero.
+
+## Hash algorithm
+
+A chain hashes with one algorithm for its whole life (ADR-0073 Phase 3):
+
+| Chain | Hash | Digest size | Store format version |
+|-------|------|-------------|----------------------|
+| Created under the `default` profile, or before Phase 3 | SHA-256 | 32 bytes | 1 |
+| Created under `cnsa2` | SHA-384 | 48 bytes | 2 |
+
+The store records the hash in its `ALCHAIN1` / `ALCHEAD1` headers, so open
+reads an existing chain under any profile and keeps its hash. The genesis
+digest's length fixes the hash for `verify`, `export_chain_head` anchors and
+`database_stats`, which reports it as `hash_algorithm`.
+
+`cnsa2` refuses to open a SHA-256 chain. Move the chain directory aside (or
+set a new `chain.dir`) to start a SHA-384 chain; keep the old one and its
+anchors to verify the old history. Releases before Phase 3 can't read a
+SHA-384 chain.
 
 ## Durability semantics per WAL mode
 

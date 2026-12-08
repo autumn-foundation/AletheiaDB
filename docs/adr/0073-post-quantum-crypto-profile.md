@@ -78,8 +78,29 @@ after autumn-web 0.11).
      ML-DSA signature can't downgrade an artifact to Ed25519.
      `verify_for_profile` and `aletheia audit-verify --crypto-profile cnsa2`
      pass only ML-DSA-87.
-   - Phase 3, CNSA hygiene: HKDF-SHA384 for new keys behind a versioned
-     header, SHA-384 for new provenance chains, AES-256-GCM under `cnsa2`.
+   - Phase 3, CNSA hygiene (done): every new artifact records its own
+     digest, and an existing one keeps its digest, so a reader never needs
+     the profile.
+     - Audit exports hash with `CryptoProfile::preferred_digest`:
+       `sha256-linked-v1` under `default`, `sha384-linked-v1` under
+       `cnsa2`. `metadata.hash_algorithm` is folded into the root and must
+       equal `chain.algorithm`; format 2 stays SHA-256.
+     - Erasure attestations under `ml-dsa-87` sign a SHA-384 root. The
+       other schemes keep SHA-256, so the keyring format is unchanged.
+     - A new provenance chain under `cnsa2` uses SHA-384 (store format
+       version 2). An existing chain keeps its hash; `cnsa2` refuses a
+       SHA-256 chain at open, and the operator moves it aside to start a
+       new one.
+     - A new encrypted database under `cnsa2` derives its keys with
+       HKDF-SHA384 and records `kdf=hkdf-sha384` in
+       `{persistence.data_dir}/key_derivation.state`. No record means
+       HKDF-SHA256, so existing databases open unchanged. `enable_encryption`
+       records the profile's KDF before its ledger. `cnsa2` refuses an
+       HKDF-SHA256 database; disabling encryption under `default` and
+       enabling it again under `cnsa2` moves it. A database without index
+       persistence has nowhere to record a KDF, so it stays HKDF-SHA256.
+     - Under `cnsa2`, `encryption.algorithm = "auto"` runs as AES-256-GCM
+       on every host.
    - Phase 4, guardrails: a test that fails on a `ring` TLS provider, and
      benchmarks for ML-DSA and hybrid handshakes.
 
@@ -87,9 +108,20 @@ after autumn-web 0.11).
 
 - `default` changes nothing. A config without `crypto_profile` behaves as
   before.
-- Until Phases 2 and 3 land, `cnsa2` refuses encryption at rest, the chain
-  and remote key providers. The Vault client stays on the `default` groups,
-  which offer classical groups too. The error names each one.
+- `cnsa2` still refuses remote key providers (Vault, AWS KMS), the
+  passphrase key file (Argon2id or PBKDF2-SHA256), and ChaCha20-Poly1305.
+  The Vault client stays on the `default` groups, which offer classical
+  groups too. The error names each one.
+- `default` writes what earlier releases read: SHA-256 chains, HKDF-SHA256
+  keys and no `key_derivation.state`. An earlier release can't read a
+  `cnsa2` database: it rejects a format-2 chain and derives the wrong keys.
+  Downgrading a `cnsa2` database is not supported.
+- An encrypted database opened with keys that don't match its data comes
+  up empty instead of refusing (the index snapshot load is lenient). Losing
+  `key_derivation.state` has the same effect, so back it up with the
+  database. This predates Phase 3.
+- The crypto-shred keyring sidecar in an `.albk` backup is wrapped under
+  the source database's KDF. Restore it into a database with the same KDF.
 - Replication without TLS is still permitted under `default`.
 - `cnsa2` uses pure ML-KEM-1024 and no hybrid. rustls 0.23 has no
   `SecP384r1MLKEM1024` (RFC 10024) yet. When it does, a CNSA hybrid can be
@@ -98,5 +130,5 @@ after autumn-web 0.11).
 - `default` builds now compile aws-lc-sys (a C library) through the default
   `audit-export` feature, for ML-DSA-87. `--no-default-features` builds
   (wasm32, the Python bindings) don't.
-- The audit hash chain is still SHA-256 (`sha256-linked-v1`); Phase 3 moves
-  new chains to SHA-384.
+- Under `default` the audit hash chain is still SHA-256
+  (`sha256-linked-v1`).

@@ -9040,6 +9040,7 @@ impl AletheiaMcpServer {
                     "artifact": artifact,
                     "public_key": signing_key.public_key().to_hex(),
                     "signature_scheme": export.signature.algorithm,
+                    "hash_algorithm": export.chain.algorithm,
                     "entity_count": export.entity_count(),
                     "version_count": export.version_count(),
                     "chain_root": export.chain.root,
@@ -11989,12 +11990,14 @@ fn tool_definitions() -> Vec<Tool> {
              VALUES are omitted while the redaction stays recorded and verifiable). The \
              artifact contains every version across both time dimensions (including superseded \
              versions and delete tombstones), per-version provenance/principal where recorded, \
-             a per-version SHA-256 hash chain, and a signature over the chain root: \
-             ed25519+ml-dsa-87 under the default crypto profile, ml-dsa-87 under cnsa2. \
+             a per-version hash chain (SHA-256 under the default crypto profile, SHA-384 \
+             under cnsa2), and a signature over the chain root: ed25519+ml-dsa-87 under the \
+             default crypto profile, ml-dsa-87 under cnsa2. \
              The signing key is operator-provided out of band via the \
              ALETHEIADB_AUDIT_SIGNING_KEY environment variable (32-byte hex seed); the secret \
              is never returned — only the public key travels in the artifact. Returns the \
-             artifact JSON plus public_key, signature_scheme, chain_root, and entity/version \
+             artifact JSON plus public_key, signature_scheme, hash_algorithm, chain_root, and \
+             entity/version \
              counts. Note: \
              delete/retract operations do not yet stamp an authenticated principal (#3427); \
              the export surfaces provenance faithfully, including its absence, and never \

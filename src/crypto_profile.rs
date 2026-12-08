@@ -143,6 +143,59 @@ pub enum DigestAlgorithm {
     Sha512,
 }
 
+impl DigestAlgorithm {
+    /// The stable identifier: `sha256`, `sha384` or `sha512`.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Sha256 => "sha256",
+            Self::Sha384 => "sha384",
+            Self::Sha512 => "sha512",
+        }
+    }
+
+    /// Parse an identifier written by [`id`](Self::id).
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        [Self::Sha256, Self::Sha384, Self::Sha512]
+            .into_iter()
+            .find(|digest| digest.id() == id)
+    }
+
+    /// The digest length in bytes: 32, 48 or 64.
+    #[must_use]
+    pub const fn output_len(self) -> usize {
+        match self {
+            Self::Sha256 => 32,
+            Self::Sha384 => 48,
+            Self::Sha512 => 64,
+        }
+    }
+
+    /// Hash the concatenation of `parts`.
+    #[must_use]
+    pub fn digest(self, parts: &[&[u8]]) -> Vec<u8> {
+        fn run<D: sha2::Digest>(parts: &[&[u8]]) -> Vec<u8> {
+            let mut hasher = D::new();
+            for part in parts {
+                hasher.update(part);
+            }
+            hasher.finalize().to_vec()
+        }
+        match self {
+            Self::Sha256 => run::<sha2::Sha256>(parts),
+            Self::Sha384 => run::<sha2::Sha384>(parts),
+            Self::Sha512 => run::<sha2::Sha512>(parts),
+        }
+    }
+}
+
+impl fmt::Display for DigestAlgorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.id())
+    }
+}
+
 /// An authenticated cipher for data at rest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AeadAlgorithm {
@@ -251,6 +304,35 @@ impl CryptoProfile {
         }
     }
 
+    /// The digest for new hash chains, signing roots and derived keys.
+    ///
+    /// `Default` keeps SHA-256, so what it writes stays readable by earlier
+    /// releases. `Cnsa2` is SHA-384. A chain, an audit export or an encrypted
+    /// database records the digest it was made with, so a reader never
+    /// depends on the profile to read it.
+    #[must_use]
+    pub const fn preferred_digest(self) -> DigestAlgorithm {
+        match self {
+            Self::Default => DigestAlgorithm::Sha256,
+            Self::Cnsa2 => DigestAlgorithm::Sha384,
+        }
+    }
+
+    /// The encryption algorithm this profile runs `algorithm` as.
+    ///
+    /// Under a profile that does not permit ChaCha20-Poly1305, `auto` means
+    /// AES-256-GCM on every host, so CPU detection can't pick a cipher the
+    /// profile forbids (ADR-0073 Phase 3). Open applies this before any key is
+    /// used. Every other value is returned unchanged.
+    #[must_use]
+    pub fn resolve_encryption_algorithm(self, algorithm: Algorithm) -> Algorithm {
+        if algorithm == Algorithm::Auto && !self.permits_aead(AeadAlgorithm::ChaCha20Poly1305) {
+            Algorithm::Aes256Gcm
+        } else {
+            algorithm
+        }
+    }
+
     /// The signature scheme new signed artifacts should use.
     ///
     /// `Default` is the Ed25519 + ML-DSA-87 composite, so an artifact stays
@@ -272,12 +354,9 @@ impl CryptoProfile {
     pub fn check_config(self, config: &AletheiaDBConfig) -> ComplianceReport {
         let mut violations = Vec::new();
         violations.extend(self.check_encryption(&config.encryption).violations);
-        if config.chain.enabled && !self.permits_digest(DigestAlgorithm::Sha256) {
-            violations.push(Violation {
-                component: Component::ProvenanceChain,
-                detail: "the provenance hash chain uses SHA-256".to_owned(),
-            });
-        }
+        // The provenance chain is not checked here: a new chain hashes with
+        // the profile's digest, and open refuses an existing chain whose hash
+        // the profile does not permit (ADR-0073 Phase 3).
         let replication = &config.replication;
         if (replication.listen_addr.is_some() || replication.primary_addr.is_some())
             && !replication.tls.enabled
@@ -343,21 +422,22 @@ impl CryptoProfile {
                     });
                 }
             }
-            Algorithm::Auto => {
-                if !self.permits_aead(AeadAlgorithm::ChaCha20Poly1305) {
-                    violations.push(Violation {
-                        component: Component::EncryptionAtRest,
-                        detail: "encryption.algorithm is auto, which picks ChaCha20-Poly1305 \
-                                 without AES-NI; set aes256_gcm"
-                            .to_owned(),
-                    });
-                }
-            }
+            // `resolve_encryption_algorithm` runs `auto` as AES-256-GCM
+            // under a profile that forbids ChaCha20-Poly1305.
+            Algorithm::Auto => {}
         }
-        if !self.permits_digest(DigestAlgorithm::Sha256) {
+        // Open sets `key_derivation` from the database's record before this
+        // check runs (ADR-0073 Phase 3).
+        if !self.permits_digest(encryption.key_derivation.digest()) {
             violations.push(Violation {
                 component: Component::EncryptionAtRest,
-                detail: "data keys are derived with HKDF-SHA256".to_owned(),
+                detail: format!(
+                    "this database derives its data keys with {}, because it was encrypted \
+                     before HKDF-SHA384 or without index persistence; to move it, open it \
+                     under the default profile, disable encryption, and enable it again \
+                     under {self}",
+                    encryption.key_derivation.id().to_uppercase()
+                ),
             });
         }
         self.check_provider(&encryption.key_provider, violations);
@@ -456,6 +536,16 @@ pub struct ComplianceReport {
 }
 
 impl ComplianceReport {
+    /// A report with one violation, for a check that runs on what is on disk
+    /// rather than on the configuration.
+    #[must_use]
+    pub fn single(profile: CryptoProfile, component: Component, detail: String) -> Self {
+        Self {
+            profile,
+            violations: vec![Violation { component, detail }],
+        }
+    }
+
     /// Whether the configuration has no violations.
     #[must_use]
     pub fn is_compliant(&self) -> bool {

@@ -257,6 +257,7 @@ impl AletheiaDB {
             current_version,
             true,
             cold_in_scope,
+            self.key_derivation,
         )?;
 
         // WAL: uninstall the keyring (seal encrypted v16 → store None → reopen
@@ -276,7 +277,7 @@ impl AletheiaDB {
 
         // Index + checkpoint: unwrap every `AEIX` index file back to bare plaintext
         // under the index DEK, then record completion (breadcrumb #3).
-        unwrap_disable_index_files(&manager, &current_source, algorithm)?;
+        unwrap_disable_index_files(&manager, &current_source, algorithm, self.key_derivation)?;
         mark_index_complete(&manager)?;
 
         // Cold: unwrap every `ACV1` stored value back to bare on the live (encrypted)
@@ -344,7 +345,11 @@ impl AletheiaDB {
         // the KCV turns that into a precise, actionable error with the ledger
         // RETAINED so a later open() with the correct secret resumes. A no-op for
         // a legacy ledger without a KCV (preserves prior behavior).
-        verify_resumed_source_kcv(&view.current_source, view.mek_kcv.as_deref())?;
+        verify_resumed_source_kcv(
+            &view.current_source,
+            view.mek_kcv.as_deref(),
+            self.key_derivation,
+        )?;
 
         // WAL: ensure the live WAL is plaintext, then retire the encrypted tail.
         // The pre-read hook may have (re-)installed the decrypt keyring so the
@@ -374,7 +379,12 @@ impl AletheiaDB {
         // manager was built PLAINTEXT on this startup (the disable end state), so the
         // subsequent index load reads the now-bare files correctly.
         if view.index_pending || view.checkpoint_pending {
-            unwrap_disable_index_files(manager, &view.current_source, algorithm)?;
+            unwrap_disable_index_files(
+                manager,
+                &view.current_source,
+                algorithm,
+                self.key_derivation,
+            )?;
             mark_index_complete(manager)?;
         }
 

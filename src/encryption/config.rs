@@ -394,6 +394,14 @@ pub struct EncryptionConfig {
     pub key_provider: KeyProviderConfig,
     /// Audit-logging configuration (Issue #489). Disabled by default.
     pub audit: AuditConfig,
+    /// The KDF this database derives its DEKs with (ADR-0073 Phase 3).
+    ///
+    /// Not read from TOML: open sets it from the database's `encryption.kdf`
+    /// record, or from the crypto profile for a new database, before any key
+    /// is derived. A config built in code keeps HKDF-SHA256, the KDF of every
+    /// database before Phase 3.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub key_derivation: crate::encryption::KeyDerivationAlgorithm,
 }
 
 impl EncryptionConfig {
@@ -411,6 +419,7 @@ impl EncryptionConfig {
             algorithm: Algorithm::default(),
             key_provider: KeyProviderConfig::File { path: path.into() },
             audit: AuditConfig::default(),
+            key_derivation: crate::encryption::KeyDerivationAlgorithm::default(),
         }
     }
 
@@ -424,6 +433,7 @@ impl EncryptionConfig {
                 variable: var_name.into(),
             },
             audit: AuditConfig::default(),
+            key_derivation: crate::encryption::KeyDerivationAlgorithm::default(),
         }
     }
 }

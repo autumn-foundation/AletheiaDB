@@ -221,7 +221,7 @@ fn ac4_anchor_proves_extension_and_detects_rollback_fork() {
     // Rollback: an anchor at a seq the (truncated) chain no longer has.
     let rollback_anchor = ChainHead {
         seq: 99,
-        digest: [0x11u8; 32],
+        digest: aletheiadb::provenance_chain::ChainDigest::from_slice(&[0x11u8; 32]).unwrap(),
         commit_ts: anchor.commit_ts,
         anchor_lsn: anchor.anchor_lsn,
         genesis_digest: anchor.genesis_digest,
@@ -233,7 +233,7 @@ fn ac4_anchor_proves_extension_and_detects_rollback_fork() {
     // Fork: an anchor at an existing seq but with a divergent digest.
     let fork_anchor = ChainHead {
         seq: 2,
-        digest: [0xABu8; 32],
+        digest: aletheiadb::provenance_chain::ChainDigest::from_slice(&[0xABu8; 32]).unwrap(),
         commit_ts: anchor.commit_ts,
         anchor_lsn: anchor.anchor_lsn,
         genesis_digest: anchor.genesis_digest,
@@ -289,6 +289,7 @@ fn ac5_disabled_is_zero_behavior_change() {
     assert!(!stats.chain.enabled);
     assert!(stats.chain.head_seq.is_none());
     assert!(stats.chain.head_digest.is_none());
+    assert!(stats.chain.hash_algorithm.is_none());
 
     // The verify API returns a clear "not enabled" error (proving the field is
     // None).
@@ -503,6 +504,7 @@ fn ac7_stats_reports_chain_status() {
     assert_eq!(stats.chain.head_seq, Some(1));
     assert!(stats.chain.head_digest.is_some());
     assert!(stats.chain.genesis_digest.is_some());
+    assert_eq!(stats.chain.hash_algorithm.as_deref(), Some("sha256"));
     assert!(stats.chain.last_verified.is_none(), "no verify has run yet");
 
     // After a verify, stats carries the cached result.
@@ -511,4 +513,74 @@ fn ac7_stats_reports_chain_status() {
     let lv = stats.chain.last_verified.expect("verify recorded");
     assert!(lv.passed);
     assert!(lv.at_micros > 0);
+}
+
+// ---------------------------------------------------------------------------
+// ADR-0073 Phase 3: a cnsa2 database makes a SHA-384 chain, and refuses an
+// existing SHA-256 one.
+// ---------------------------------------------------------------------------
+fn with_profile(
+    data_dir: &Path,
+    profile: aletheiadb::crypto_profile::CryptoProfile,
+) -> AletheiaDBConfig {
+    let mut config = enabled_config(data_dir);
+    config.crypto_profile = profile;
+    config
+}
+
+#[test]
+fn cnsa2_creates_a_sha384_chain_that_keeps_its_hash() {
+    use aletheiadb::crypto_profile::CryptoProfile;
+    use aletheiadb::provenance_chain::ChainHashAlgorithm;
+    let dir = tempfile::tempdir().unwrap();
+    let head = {
+        let db = AletheiaDB::with_unified_config(with_profile(dir.path(), CryptoProfile::Cnsa2))
+            .unwrap();
+        db.create_node("Person", props("Alice")).unwrap();
+        wait_for_head_seq(&db, 1);
+        let head = db.export_chain_head().unwrap();
+        assert_eq!(head.hash_algorithm(), ChainHashAlgorithm::Sha384);
+        assert_eq!(db.stats().chain.hash_algorithm.as_deref(), Some("sha384"));
+        assert_eq!(head.digest.as_bytes().len(), 48);
+        let report = db.verify_chain().unwrap();
+        assert!(report.passed, "{:?}", report.reason);
+        assert_eq!(report.head_digest_hex.len(), 96);
+        head
+    };
+    // Reopened under default, the chain stays SHA-384 and still verifies.
+    let db =
+        AletheiaDB::with_unified_config(with_profile(dir.path(), CryptoProfile::Default)).unwrap();
+    db.create_node("Person", props("Bob")).unwrap();
+    wait_for_head_seq(&db, 2);
+    assert_eq!(
+        db.export_chain_head().unwrap().hash_algorithm(),
+        ChainHashAlgorithm::Sha384
+    );
+    assert!(db.verify_chain().unwrap().passed);
+    assert!(db.verify_chain_against(&head).unwrap().passed);
+}
+
+#[test]
+fn cnsa2_refuses_an_existing_sha256_chain() {
+    use aletheiadb::crypto_profile::CryptoProfile;
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let db = AletheiaDB::with_unified_config(with_profile(dir.path(), CryptoProfile::Default))
+            .unwrap();
+        db.create_node("Person", props("Alice")).unwrap();
+        wait_for_head_seq(&db, 1);
+        assert_eq!(db.export_chain_head().unwrap().digest.as_bytes().len(), 32);
+    }
+    match AletheiaDB::with_unified_config(with_profile(dir.path(), CryptoProfile::Cnsa2)) {
+        Err(aletheiadb::Error::FailedPrecondition(msg)) => {
+            assert!(msg.contains("[chain]"), "{msg}");
+            assert!(msg.contains("sha256"), "{msg}");
+        }
+        Err(other) => panic!("wrong error: {other}"),
+        Ok(_) => panic!("a cnsa2 database opened a SHA-256 chain"),
+    }
+    // The default profile still opens it.
+    let db =
+        AletheiaDB::with_unified_config(with_profile(dir.path(), CryptoProfile::Default)).unwrap();
+    assert!(db.verify_chain().unwrap().passed);
 }

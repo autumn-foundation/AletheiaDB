@@ -7,6 +7,11 @@
 //! - `head` — an atomically-rewritten [`ChainHead`] checkpoint (`ALCHEAD1` magic +
 //!   version + payload), enabling fast startup without replaying the whole log.
 //!
+//! The format version names the chain's hash (ADR-0073 Phase 3): `1` is
+//! SHA-256 (32-byte digests), `2` is SHA-384 (48-byte digests). A new store
+//! takes the hash it is opened with; an existing store keeps the hash its
+//! files record.
+//!
 //! Torn-tail tolerance: [`ChainStore::load`] returns the longest valid prefix of
 //! records. A partially-written trailing frame (crash mid-append) is dropped
 //! rather than failing the load, mirroring WAL recovery.
@@ -16,20 +21,41 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use super::canonical::ChainHashAlgorithm;
 use super::config::ChainFsyncMode;
 use super::error::{ChainError, ChainResult};
 use super::record::{ChainHead, ChainTxRecord};
 
 const LOG_MAGIC: &[u8; 8] = b"ALCHAIN1";
 const HEAD_MAGIC: &[u8; 8] = b"ALCHEAD1";
-const FORMAT_VERSION: u32 = 1;
+/// Format version of a SHA-256 chain (every chain before ADR-0073 Phase 3).
+const FORMAT_VERSION_SHA256: u32 = 1;
+/// Format version of a SHA-384 chain.
+const FORMAT_VERSION_SHA384: u32 = 2;
 const HEADER_LEN: usize = 12; // magic(8) + version(4)
+
+const fn format_version(hash: ChainHashAlgorithm) -> u32 {
+    match hash {
+        ChainHashAlgorithm::Sha256 => FORMAT_VERSION_SHA256,
+        ChainHashAlgorithm::Sha384 => FORMAT_VERSION_SHA384,
+    }
+}
+
+const fn hash_for_version(version: u32) -> Option<ChainHashAlgorithm> {
+    match version {
+        FORMAT_VERSION_SHA256 => Some(ChainHashAlgorithm::Sha256),
+        FORMAT_VERSION_SHA384 => Some(ChainHashAlgorithm::Sha384),
+        _ => None,
+    }
+}
 
 /// Append-only store for the sealed portion of a provenance hash chain.
 pub struct ChainStore {
     log_path: PathBuf,
     head_path: PathBuf,
     fsync: ChainFsyncMode,
+    /// The chain's hash, from its files (or the caller, for a new store).
+    hash: ChainHashAlgorithm,
     /// Append handle guarded for cross-thread appends.
     append: Mutex<File>,
 }
@@ -39,43 +65,65 @@ impl ChainStore {
     ///
     /// Creates the directory and writes a fresh log header if the log does not
     /// yet exist. If the log exists, its header is validated.
-    pub fn open(dir: impl AsRef<Path>, fsync: ChainFsyncMode) -> ChainResult<Self> {
+    ///
+    /// `new_hash` is the hash of a store created here. An existing store keeps
+    /// its own: the log header's, or the head checkpoint's when the log is
+    /// missing. [`hash`](Self::hash) reports which one the store uses.
+    pub fn open(
+        dir: impl AsRef<Path>,
+        fsync: ChainFsyncMode,
+        new_hash: ChainHashAlgorithm,
+    ) -> ChainResult<Self> {
         let dir = dir.as_ref();
         std::fs::create_dir_all(dir)?;
         let log_path = dir.join("chain.log");
         let head_path = dir.join("head");
 
-        if !log_path.exists() {
-            // Create with header.
+        let hash = if log_path.exists() {
+            // Validate the existing header eagerly.
+            let mut f = File::open(&log_path)?;
+            let mut header = [0u8; HEADER_LEN];
+            f.read_exact(&mut header)
+                .map_err(|_| ChainError::HeaderMismatch("chain log too short for header".into()))?;
+            validate_header(&header)?
+        } else {
+            // A head checkpoint without a log names the chain's hash; keep it.
+            let hash = match std::fs::read(&head_path) {
+                Ok(bytes) => head_header_hash(&bytes)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => new_hash,
+                Err(e) => return Err(e.into()),
+            };
             let mut f = OpenOptions::new()
                 .create_new(true)
                 .write(true)
                 .open(&log_path)?;
             let mut header = Vec::with_capacity(HEADER_LEN);
             header.extend_from_slice(LOG_MAGIC);
-            header.extend_from_slice(&FORMAT_VERSION.to_be_bytes());
+            header.extend_from_slice(&format_version(hash).to_be_bytes());
             f.write_all(&header)?;
             f.sync_all()?;
-        } else {
-            // Validate the existing header eagerly.
-            let mut f = File::open(&log_path)?;
-            let mut header = [0u8; HEADER_LEN];
-            f.read_exact(&mut header)
-                .map_err(|_| ChainError::HeaderMismatch("chain log too short for header".into()))?;
-            validate_header(&header)?;
-        }
+            hash
+        };
 
         let append = OpenOptions::new().append(true).open(&log_path)?;
         Ok(ChainStore {
             log_path,
             head_path,
             fsync,
+            hash,
             append: Mutex::new(append),
         })
     }
 
+    /// The hash this chain uses.
+    #[must_use]
+    pub fn hash(&self) -> ChainHashAlgorithm {
+        self.hash
+    }
+
     /// Append one sealed transaction record, flushing per the configured mode.
     pub fn append(&self, record: &ChainTxRecord) -> ChainResult<()> {
+        self.check_hash(record.digest.algorithm())?;
         let payload = record.encode();
         let len = u32::try_from(payload.len())
             .map_err(|_| ChainError::BadFraming("record too large to frame".into()))?;
@@ -107,8 +155,9 @@ impl ChainStore {
     pub fn rewrite(&self, records: &[ChainTxRecord]) -> ChainResult<()> {
         let mut payload = Vec::new();
         payload.extend_from_slice(LOG_MAGIC);
-        payload.extend_from_slice(&FORMAT_VERSION.to_be_bytes());
+        payload.extend_from_slice(&format_version(self.hash).to_be_bytes());
         for record in records {
+            self.check_hash(record.digest.algorithm())?;
             let body = record.encode();
             let len = u32::try_from(body.len())
                 .map_err(|_| ChainError::BadFraming("record too large to frame".into()))?;
@@ -161,7 +210,7 @@ impl ChainStore {
                 "chain log too short for header".into(),
             ));
         }
-        validate_header(&bytes[..HEADER_LEN])?;
+        let hash = validate_header(&bytes[..HEADER_LEN])?;
 
         let mut records = Vec::new();
         let mut pos = HEADER_LEN;
@@ -184,7 +233,7 @@ impl ChainStore {
                 break;
             }
             // A corrupt (non-tail) record is a hard error, not a torn tail.
-            let rec = ChainTxRecord::decode(&bytes[body_start..body_end])?;
+            let rec = ChainTxRecord::decode(&bytes[body_start..body_end], hash)?;
             records.push(rec);
             pos = body_end;
         }
@@ -194,9 +243,11 @@ impl ChainStore {
     /// Atomically write the head checkpoint (temp file + rename), fsyncing the
     /// temp file first.
     pub fn write_head_checkpoint(&self, head: &ChainHead) -> ChainResult<()> {
+        self.check_hash(head.hash_algorithm())?;
+        self.check_hash(head.digest.algorithm())?;
         let mut payload = Vec::new();
         payload.extend_from_slice(HEAD_MAGIC);
-        payload.extend_from_slice(&FORMAT_VERSION.to_be_bytes());
+        payload.extend_from_slice(&format_version(self.hash).to_be_bytes());
         payload.extend_from_slice(&head.encode());
 
         let tmp_path = self.head_path.with_extension("tmp");
@@ -220,24 +271,45 @@ impl ChainStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        if bytes.len() < HEADER_LEN {
-            return Err(ChainError::Corrupt("head checkpoint too short".into()));
-        }
-        if &bytes[..8] != HEAD_MAGIC {
-            return Err(ChainError::HeaderMismatch("bad head magic".into()));
-        }
-        let version = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
-        if version != FORMAT_VERSION {
+        let hash = head_header_hash(&bytes)?;
+        if hash != self.hash {
             return Err(ChainError::HeaderMismatch(format!(
-                "unsupported head version {version}"
+                "the head checkpoint is a {hash} chain but the log is {}",
+                self.hash
             )));
         }
-        let head = ChainHead::decode(&bytes[HEADER_LEN..])?;
+        let head = ChainHead::decode(&bytes[HEADER_LEN..], hash)?;
         Ok(Some(head))
+    }
+
+    /// Refuse a digest of another hash than the chain's.
+    fn check_hash(&self, hash: ChainHashAlgorithm) -> ChainResult<()> {
+        if hash == self.hash {
+            Ok(())
+        } else {
+            Err(ChainError::Corrupt(format!(
+                "a {hash} digest can't be written to a {} chain",
+                self.hash
+            )))
+        }
     }
 }
 
-fn validate_header(header: &[u8]) -> ChainResult<()> {
+/// Validate a head checkpoint's magic and version; return the hash it names.
+fn head_header_hash(bytes: &[u8]) -> ChainResult<ChainHashAlgorithm> {
+    if bytes.len() < HEADER_LEN {
+        return Err(ChainError::Corrupt("head checkpoint too short".into()));
+    }
+    if &bytes[..8] != HEAD_MAGIC {
+        return Err(ChainError::HeaderMismatch("bad head magic".into()));
+    }
+    let version = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    hash_for_version(version)
+        .ok_or_else(|| ChainError::HeaderMismatch(format!("unsupported head version {version}")))
+}
+
+/// Validate a chain log header; return the hash it names.
+fn validate_header(header: &[u8]) -> ChainResult<ChainHashAlgorithm> {
     if header.len() < HEADER_LEN {
         return Err(ChainError::HeaderMismatch("header too short".into()));
     }
@@ -245,12 +317,9 @@ fn validate_header(header: &[u8]) -> ChainResult<()> {
         return Err(ChainError::HeaderMismatch("bad chain log magic".into()));
     }
     let version = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
-    if version != FORMAT_VERSION {
-        return Err(ChainError::HeaderMismatch(format!(
-            "unsupported chain log version {version}"
-        )));
-    }
-    Ok(())
+    hash_for_version(version).ok_or_else(|| {
+        ChainError::HeaderMismatch(format!("unsupported chain log version {version}"))
+    })
 }
 
 #[cfg(test)]

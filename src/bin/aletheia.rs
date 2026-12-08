@@ -1751,7 +1751,7 @@ Usage:\n\
                 "ok": true,
                 "path": path,
                 "seq": head.seq,
-                "digest": aletheiadb::provenance_chain::to_hex(&head.digest),
+                "digest": aletheiadb::provenance_chain::to_hex(head.digest),
             });
             return serde_json::to_string(&value)
                 .map_err(|e| format!("failed to render JSON output: {e}"));
@@ -1759,7 +1759,7 @@ Usage:\n\
         Ok(format!(
             "Exported chain head anchor to {path}\n  seq:    {}\n  digest: {}",
             head.seq,
-            aletheiadb::provenance_chain::to_hex(&head.digest)
+            aletheiadb::provenance_chain::to_hex(head.digest)
         ))
     }
 
@@ -3695,6 +3695,7 @@ Usage:\n\
                 "version_count": export.version_count(),
                 "public_key": export.signature.public_key,
                 "signature_scheme": export.signature.algorithm,
+                "hash_algorithm": export.chain.algorithm,
                 "chain_root": export.chain.root,
                 "anchor_lsn": export.metadata().chain_anchor.source_lsn,
             });
@@ -4342,7 +4343,11 @@ Usage:\n\
         #[cfg(feature = "serde")]
         #[test]
         fn chain_head_round_trips_through_file() {
-            let head = ChainHead::genesis(5, 1234);
+            let head = ChainHead::genesis(
+                aletheiadb::provenance_chain::ChainHashAlgorithm::Sha256,
+                5,
+                1234,
+            );
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("head.json");
             let path_str = path.to_str().unwrap();
@@ -4367,7 +4372,11 @@ Usage:\n\
         #[cfg(feature = "serde")]
         #[test]
         fn render_head_export_human_and_json() {
-            let head = ChainHead::genesis(9, 42);
+            let head = ChainHead::genesis(
+                aletheiadb::provenance_chain::ChainHashAlgorithm::Sha256,
+                9,
+                42,
+            );
             let human = render_head_export(&head, "/tmp/x.json", false).unwrap();
             assert!(human.contains("Exported chain head anchor to /tmp/x.json"));
             assert!(human.contains("seq:    0"));

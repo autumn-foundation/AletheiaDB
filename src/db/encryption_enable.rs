@@ -90,6 +90,7 @@ use crate::db::AletheiaDB;
 use crate::db::encryption_state::{
     EncryptionState, read_encryption_state, write_encryption_state_durable,
 };
+use crate::db::key_derivation_state::write_key_derivation;
 use crate::db::rotation::{
     ENABLE_KEY_VERSION, build_enable_cold_cipher, build_enable_index_cipher,
     build_enable_wal_keyring, clear_rotation_state, mark_cold_complete, mark_index_complete,
@@ -97,6 +98,7 @@ use crate::db::rotation::{
     verify_resumed_enable_algorithm, verify_resumed_source_kcv, wrap_enable_index_files,
     write_enable_ledger,
 };
+use crate::encryption::KeyDerivationAlgorithm;
 use crate::encryption::config::KeyProviderConfig;
 use crate::encryption::factory::Algorithm;
 use crate::storage::index_persistence::common::IndexKeyring;
@@ -126,6 +128,14 @@ pub struct EnableReport {
     /// The non-secret key-source reference recorded into the authority
     /// (File path / Env var name — never key bytes).
     pub key_source: KeyProviderConfig,
+}
+
+/// What an enable migration encrypts under: the AEAD, the KDF, and the WAL
+/// keyring built from them before the background worker stopped.
+struct EnableCiphers {
+    algorithm: Algorithm,
+    kdf: KeyDerivationAlgorithm,
+    wal_keyring: crate::encryption::wal_encryption::WalKeyring,
 }
 
 /// Map the WAL seam's **double-install** rejection to a `FailedPrecondition` —
@@ -336,6 +346,7 @@ impl AletheiaDB {
                 enabled: true,
                 algorithm: self.configured_encryption_algorithm,
                 key_provider: key_source.clone(),
+                key_derivation: KeyDerivationAlgorithm::for_profile(self.crypto_profile),
                 ..crate::encryption::config::EncryptionConfig::default()
             })
             .into_result()?;
@@ -384,7 +395,10 @@ impl AletheiaDB {
         // Build the WAL keyring EARLY so an unreadable/short key fails fast, before
         // the background thread is stopped (no side effects if this errors).
         let algorithm = self.enable_algorithm();
-        let keyring = build_enable_wal_keyring(&key_source, algorithm)?;
+        // A newly encrypted database derives its keys with the profile's KDF
+        // (ADR-0073 Phase 3); the migration records it before the ledger.
+        let kdf = KeyDerivationAlgorithm::for_profile(self.crypto_profile);
+        let keyring = build_enable_wal_keyring(&key_source, algorithm, kdf)?;
 
         // === Step 1: quiesce the background index-persistence thread =================
         // Stop + join. The worker's shutdown final-persist runs while the whole DB
@@ -420,9 +434,17 @@ impl AletheiaDB {
         // concurrency): Step 1 joined the old worker, so a bare `?` early-return
         // would otherwise leave the live handle with a permanently dead persist
         // thread until the next reopen.
-        if let Err(e) =
-            self.enable_encryption_migrate(&manager, &key_source, algorithm, cold_in_scope, keyring)
-        {
+        self.key_derivation = kdf;
+        if let Err(e) = self.enable_encryption_migrate(
+            &manager,
+            &key_source,
+            EnableCiphers {
+                algorithm,
+                kdf,
+                wal_keyring: keyring,
+            },
+            cold_in_scope,
+        ) {
             // Respawn is safe on the error path: every tier is either still plaintext
             // (the worker persists plaintext) or WAL-encrypted-without-index-keyring
             // (the `admin.rs` fail-closed guard blocks the persist, so it can never
@@ -464,17 +486,23 @@ impl AletheiaDB {
         &self,
         manager: &crate::storage::index_persistence::IndexPersistenceManager,
         key_source: &KeyProviderConfig,
-        algorithm: Algorithm,
+        ciphers: EnableCiphers,
         cold_in_scope: bool,
-        keyring: crate::encryption::wal_encryption::WalKeyring,
     ) -> Result<()> {
+        let EnableCiphers {
+            algorithm,
+            kdf,
+            wal_keyring: keyring,
+        } = ciphers;
         // === Step 2: durable ledger (breadcrumb #1) then migrate every layer =====
         // WAL is always Pending; index + checkpoint are Pending (a durable database
         // always has an index dir to wrap); cold is Pending iff a cold tier exists.
         // The quiesce ran the worker's shutdown final-persist while the DB was still
         // plaintext, so the index dir now holds a fresh PLAINTEXT snapshot the wrap
         // pass converts. The ledger PINS the resolved concrete algorithm (#3708).
-        write_enable_ledger(manager, key_source, true, cold_in_scope, algorithm)?;
+        // The KDF record comes first, so a resumed enable derives the same keys.
+        write_key_derivation(manager.base_path(), kdf)?;
+        write_enable_ledger(manager, key_source, true, cold_in_scope, algorithm, kdf)?;
 
         // WAL: install the keyring (seal plaintext v13 → store → reopen encrypted
         // v16) via the PR2 seam, then record completion (breadcrumb #2).
@@ -490,8 +518,11 @@ impl AletheiaDB {
         // `admin.rs` fail-closed guard (`wal.is_encrypted() && keyring().is_none()`)
         // no longer fires. Leaf-lock only: no `historical`/`wal`/`current_timestamp`
         // is held across the install. Record completion (breadcrumb #3).
-        wrap_enable_index_files(manager, key_source, algorithm)?;
-        install_enable_index_keyring(manager, build_enable_index_cipher(key_source, algorithm)?)?;
+        wrap_enable_index_files(manager, key_source, algorithm, kdf)?;
+        install_enable_index_keyring(
+            manager,
+            build_enable_index_cipher(key_source, algorithm, kdf)?,
+        )?;
         mark_index_complete(manager)?;
 
         // WAL plaintext retire: now that the ENCRYPTED (`AEIX`) index snapshot durably
@@ -518,7 +549,7 @@ impl AletheiaDB {
                     "cold tier vanished between precondition check and migration".to_string(),
                 )
             })?;
-            let cold_cipher = build_enable_cold_cipher(key_source, algorithm)?;
+            let cold_cipher = build_enable_cold_cipher(key_source, algorithm, kdf)?;
             tiered
                 .cold_storage()
                 .wrap_plaintext_cold_values(&cold_cipher, ENABLE_KEY_VERSION)?;
@@ -641,7 +672,11 @@ impl AletheiaDB {
         // key-A files with NO error. On mismatch the ledger is RETAINED (no clear,
         // no wrap), so a later open() with the correct secret resumes losslessly.
         // A no-op for a legacy ledger without a KCV (preserves prior behavior).
-        verify_resumed_source_kcv(&view.new_source, view.mek_kcv.as_deref())?;
+        verify_resumed_source_kcv(
+            &view.new_source,
+            view.mek_kcv.as_deref(),
+            self.key_derivation,
+        )?;
 
         // WAL: ensure the keyring is installed + rolled, then record completion.
         // At startup the pre-read hook installs it when the WAL is already
@@ -649,7 +684,8 @@ impl AletheiaDB {
         // install now to seal -> roll -> encrypt.
         if view.wal_pending {
             if !self.wal.is_encrypted() {
-                let keyring = build_enable_wal_keyring(&view.new_source, algorithm)?;
+                let keyring =
+                    build_enable_wal_keyring(&view.new_source, algorithm, self.key_derivation)?;
                 self.wal
                     .install_wal_keyring(keyring)
                     .map_err(map_wal_install_err)?;
@@ -665,7 +701,7 @@ impl AletheiaDB {
         // startup (see `enable_resume_ciphers`), so both the wrap writes and the
         // subsequent index load read the encrypted bytes correctly.
         if view.index_pending || view.checkpoint_pending {
-            wrap_enable_index_files(manager, &view.new_source, algorithm)?;
+            wrap_enable_index_files(manager, &view.new_source, algorithm, self.key_derivation)?;
             mark_index_complete(manager)?;
         }
 
@@ -753,7 +789,11 @@ impl AletheiaDB {
         // On mismatch (or a legacy `None` pin / changed secret) the ledger is
         // RETAINED and the resume refused.
         let algorithm = verify_resumed_enable_algorithm(view.algorithm, self.enable_algorithm())?;
-        verify_resumed_source_kcv(&view.new_source, view.mek_kcv.as_deref())?;
+        verify_resumed_source_kcv(
+            &view.new_source,
+            view.mek_kcv.as_deref(),
+            self.key_derivation,
+        )?;
 
         // Cold is Pending but the store is not wired: the ledger claims a cold tier
         // that this open() did not construct. Fail closed rather than flip the
@@ -765,7 +805,8 @@ impl AletheiaDB {
                     .to_string(),
             )
         })?;
-        let cold_cipher = build_enable_cold_cipher(&view.new_source, algorithm)?;
+        let cold_cipher =
+            build_enable_cold_cipher(&view.new_source, algorithm, self.key_derivation)?;
         tiered
             .cold_storage()
             .wrap_plaintext_cold_values(&cold_cipher, ENABLE_KEY_VERSION)?;

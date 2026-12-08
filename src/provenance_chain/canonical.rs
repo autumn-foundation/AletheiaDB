@@ -1,6 +1,13 @@
-//! Injective, deterministic, domain-separated SHA-256 canonical encoder for a
+//! Injective, deterministic, domain-separated canonical encoder for a
 //! version, plus the folding primitives that build a transaction digest and
 //! chain step (Issue #3351).
+//!
+//! # Digest
+//!
+//! A chain hashes with SHA-256 or SHA-384 (ADR-0073 Phase 3). The chain picks
+//! one when it is created and keeps it: the store records it in its header,
+//! and a [`ChainDigest`] carries its own length, so every step of a chain uses
+//! the digest of its genesis.
 //!
 //! # Why a normalized [`VersionHashInput`]
 //!
@@ -27,7 +34,7 @@
 use crate::core::hex;
 use crate::core::property::PropertyValue;
 use crate::core::version::{EdgeVersion, NodeVersion, VersionData};
-use sha2::{Digest, Sha256};
+use crate::crypto_profile::DigestAlgorithm;
 
 /// Domain tag for a per-version leaf hash.
 pub const CHAIN_LEAF_DOMAIN: &[u8] = b"aletheiadb.chain.v1.leaf\0";
@@ -458,22 +465,142 @@ fn version_canonical(input: &VersionHashInput) -> Vec<u8> {
     c.buf
 }
 
-/// SHA-256 of `domain || payload`.
-fn hash_domain(domain: &[u8], payload: &[u8]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(domain);
-    h.update(payload);
-    h.finalize().into()
+/// The longest digest a chain uses: SHA-384.
+const MAX_CHAIN_DIGEST_LEN: usize = 48;
+
+/// One digest of a provenance chain: SHA-256 (32 bytes) or SHA-384 (48 bytes).
+///
+/// `Copy`, like the `[u8; 32]` it replaced. Digests of one chain all have the
+/// same length, so ordering them compares their bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ChainDigest {
+    len: u8,
+    bytes: [u8; MAX_CHAIN_DIGEST_LEN],
 }
 
-/// The per-version leaf hash: `SHA256(LEAF_DOMAIN || canon(version))`.
+impl ChainDigest {
+    /// A digest from its bytes: 32 bytes for SHA-256, 48 for SHA-384.
+    /// `None` for any other length.
+    #[must_use]
+    pub fn from_slice(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != 32 && bytes.len() != MAX_CHAIN_DIGEST_LEN {
+            return None;
+        }
+        let mut out = [0u8; MAX_CHAIN_DIGEST_LEN];
+        out[..bytes.len()].copy_from_slice(bytes);
+        Some(Self {
+            len: bytes.len() as u8,
+            bytes: out,
+        })
+    }
+
+    /// The all-zero digest of `digest`'s length (a placeholder before a fold).
+    #[must_use]
+    pub fn zero(digest: ChainHashAlgorithm) -> Self {
+        Self {
+            len: digest.output_len() as u8,
+            bytes: [0u8; MAX_CHAIN_DIGEST_LEN],
+        }
+    }
+
+    /// The digest bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
+
+    /// The algorithm that made this digest, from its length.
+    #[must_use]
+    pub fn algorithm(&self) -> ChainHashAlgorithm {
+        if usize::from(self.len) == MAX_CHAIN_DIGEST_LEN {
+            ChainHashAlgorithm::Sha384
+        } else {
+            ChainHashAlgorithm::Sha256
+        }
+    }
+
+    /// Hash `parts` with `digest`.
+    fn hash(digest: ChainHashAlgorithm, parts: &[&[u8]]) -> Self {
+        let out = digest.digest_algorithm().digest(parts);
+        let mut bytes = [0u8; MAX_CHAIN_DIGEST_LEN];
+        bytes[..out.len()].copy_from_slice(&out);
+        Self {
+            len: out.len() as u8,
+            bytes,
+        }
+    }
+}
+
+impl AsRef<[u8]> for ChainDigest {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl std::fmt::Debug for ChainDigest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ChainDigest({})", to_hex(self))
+    }
+}
+
+/// The hash a provenance chain uses. Chosen when the chain is created, from
+/// the database's crypto profile, and kept for the chain's life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ChainHashAlgorithm {
+    /// SHA-256. Every chain before ADR-0073 Phase 3, and new chains under the
+    /// `default` profile.
+    #[default]
+    Sha256,
+    /// SHA-384. New chains under the `cnsa2` profile.
+    Sha384,
+}
+
+impl ChainHashAlgorithm {
+    /// The chain hash for a profile's preferred digest. SHA-512, which no
+    /// profile prefers today, maps to SHA-384, the other CNSA 2.0 digest.
+    #[must_use]
+    pub const fn for_digest(digest: DigestAlgorithm) -> Self {
+        match digest {
+            DigestAlgorithm::Sha256 => Self::Sha256,
+            DigestAlgorithm::Sha384 | DigestAlgorithm::Sha512 => Self::Sha384,
+        }
+    }
+
+    /// The digest algorithm.
+    #[must_use]
+    pub const fn digest_algorithm(self) -> DigestAlgorithm {
+        match self {
+            Self::Sha256 => DigestAlgorithm::Sha256,
+            Self::Sha384 => DigestAlgorithm::Sha384,
+        }
+    }
+
+    /// The digest length in bytes.
+    #[must_use]
+    pub const fn output_len(self) -> usize {
+        self.digest_algorithm().output_len()
+    }
+}
+
+impl std::fmt::Display for ChainHashAlgorithm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.digest_algorithm().id())
+    }
+}
+
+/// `H(domain || payload)`.
+fn hash_domain(digest: ChainHashAlgorithm, domain: &[u8], payload: &[u8]) -> ChainDigest {
+    ChainDigest::hash(digest, &[domain, payload])
+}
+
+/// The per-version leaf hash: `H(LEAF_DOMAIN || canon(version))`.
 #[must_use]
-pub fn version_leaf(input: &VersionHashInput) -> [u8; 32] {
-    hash_domain(CHAIN_LEAF_DOMAIN, &version_canonical(input))
+pub fn version_leaf(digest: ChainHashAlgorithm, input: &VersionHashInput) -> ChainDigest {
+    hash_domain(digest, CHAIN_LEAF_DOMAIN, &version_canonical(input))
 }
 
 /// The per-transaction digest, order- and count-dependent over its leaves:
-/// `SHA256(TX_DOMAIN || commit_ts_micros || commit_ts_logical || len || leaf_0
+/// `H(TX_DOMAIN || commit_ts_micros || commit_ts_logical || len || leaf_0
 /// || .. || leaf_n)`.
 ///
 /// # Determinism across live-seal and post-crash rebuild (Issue #3351 finding 4)
@@ -489,55 +616,56 @@ pub fn version_leaf(input: &VersionHashInput) -> [u8; 32] {
 ///   share a wallclock microsecond distinct in *both* the live and rebuild
 ///   paths.
 #[must_use]
-pub fn tx_digest(commit_ts_micros: i64, commit_ts_logical: u32, leaves: &[[u8; 32]]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(CHAIN_TX_DOMAIN);
-    h.update(commit_ts_micros.to_be_bytes());
-    h.update(commit_ts_logical.to_be_bytes());
-    h.update((leaves.len() as u64).to_be_bytes());
-    for leaf in leaves {
-        h.update(leaf);
-    }
-    h.finalize().into()
+pub fn tx_digest(
+    digest: ChainHashAlgorithm,
+    commit_ts_micros: i64,
+    commit_ts_logical: u32,
+    leaves: &[ChainDigest],
+) -> ChainDigest {
+    let ts = commit_ts_micros.to_be_bytes();
+    let logical = commit_ts_logical.to_be_bytes();
+    let count = (leaves.len() as u64).to_be_bytes();
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(4 + leaves.len());
+    parts.extend_from_slice(&[CHAIN_TX_DOMAIN, &ts, &logical, &count]);
+    parts.extend(leaves.iter().map(ChainDigest::as_bytes));
+    ChainDigest::hash(digest, &parts)
 }
 
-/// One chain step: `SHA256(NODE_DOMAIN || prev || tx_digest)`.
+/// One chain step: `H(NODE_DOMAIN || prev || tx_digest)`, with the hash of
+/// `prev`.
 #[must_use]
-pub fn chain_step(prev: &[u8; 32], tx_digest: &[u8; 32]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(CHAIN_NODE_DOMAIN);
-    h.update(prev);
-    h.update(tx_digest);
-    h.finalize().into()
+pub fn chain_step(prev: &ChainDigest, tx_digest: &ChainDigest) -> ChainDigest {
+    ChainDigest::hash(
+        prev.algorithm(),
+        &[CHAIN_NODE_DOMAIN, prev.as_bytes(), tx_digest.as_bytes()],
+    )
 }
 
-/// The genesis digest seeding a chain: `SHA256(GENESIS_DOMAIN || enable_lsn ||
-/// enable_ts)`.
+/// The genesis digest seeding a chain: `H(GENESIS_DOMAIN || enable_lsn ||
+/// enable_ts)`. Its length fixes the chain's hash.
 #[must_use]
-pub fn genesis_digest(enable_lsn: u64, enable_ts: i64) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(CHAIN_GENESIS_DOMAIN);
-    h.update(enable_lsn.to_be_bytes());
-    h.update(enable_ts.to_be_bytes());
-    h.finalize().into()
+pub fn genesis_digest(digest: ChainHashAlgorithm, enable_lsn: u64, enable_ts: i64) -> ChainDigest {
+    ChainDigest::hash(
+        digest,
+        &[
+            CHAIN_GENESIS_DOMAIN,
+            &enable_lsn.to_be_bytes(),
+            &enable_ts.to_be_bytes(),
+        ],
+    )
 }
 
-/// Lowercase-hex encode a 32-byte digest.
+/// Lowercase-hex encode a digest.
 #[must_use]
-pub fn to_hex(bytes: &[u8; 32]) -> String {
-    hex::encode(bytes)
+pub fn to_hex(bytes: impl AsRef<[u8]>) -> String {
+    hex::encode(bytes.as_ref())
 }
 
-/// Decode a 64-char lowercase-hex string into a 32-byte digest.
+/// Decode a lowercase-hex SHA-256 (64 characters) or SHA-384 (96 characters)
+/// digest.
 #[must_use]
-pub fn from_hex_32(s: &str) -> Option<[u8; 32]> {
-    let v = hex::decode(s)?;
-    if v.len() != 32 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&v);
-    Some(out)
+pub fn from_hex(s: &str) -> Option<ChainDigest> {
+    ChainDigest::from_slice(&hex::decode(s)?)
 }
 
 #[cfg(test)]

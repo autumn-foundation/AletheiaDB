@@ -242,6 +242,8 @@ fn default_profile_accepts_every_component_in_use_today() {
 
 #[test]
 fn cnsa2_flags_chacha_auto_and_hkdf_sha256() {
+    // A config built in code keeps HKDF-SHA256 until open resolves the
+    // database's KDF, so the check flags it.
     let chacha =
         CryptoProfile::Cnsa2.check_config(&encrypted(Algorithm::ChaCha20Poly1305, env_key()));
     assert_eq!(
@@ -251,13 +253,22 @@ fn cnsa2_flags_chacha_auto_and_hkdf_sha256() {
     assert!(chacha.violations[0].detail.contains("chacha20_poly1305"));
     assert!(chacha.violations[1].detail.contains("HKDF-SHA256"));
 
+    // `auto` runs as AES-256-GCM under cnsa2, so only the KDF is flagged.
     let auto = CryptoProfile::Cnsa2.check_config(&encrypted(Algorithm::Auto, env_key()));
-    assert!(auto.violations[0].detail.contains("auto"));
+    assert_eq!(components(&auto), [Component::EncryptionAtRest]);
+    assert!(auto.violations[0].detail.contains("HKDF-SHA256"));
 
     // AES-256-GCM is permitted; only the SHA-256 key derivation is left.
     let aes = CryptoProfile::Cnsa2.check_config(&encrypted(Algorithm::Aes256Gcm, env_key()));
     assert_eq!(components(&aes), [Component::EncryptionAtRest]);
     assert!(aes.violations[0].detail.contains("HKDF-SHA256"));
+    assert!(aes.violations[0].detail.contains("disable encryption"));
+
+    // With HKDF-SHA384 and AES-256-GCM, cnsa2 encryption is compliant.
+    let mut config = encrypted(Algorithm::Aes256Gcm, env_key());
+    config.encryption.key_derivation = crate::encryption::KeyDerivationAlgorithm::HkdfSha384;
+    assert!(CryptoProfile::Cnsa2.check_config(&config).is_compliant());
+    assert!(CryptoProfile::Default.check_config(&config).is_compliant());
 }
 
 #[test]
@@ -278,7 +289,9 @@ fn cnsa2_flags_remote_key_providers() {
 }
 
 #[test]
-fn cnsa2_flags_the_provenance_chain_and_replication() {
+fn cnsa2_flags_replication_but_not_a_new_chain() {
+    // A new chain hashes with SHA-384 under cnsa2 (ADR-0073 Phase 3), so the
+    // config check passes it; open checks an existing chain's hash.
     let mut config = AletheiaDBConfig::default();
     config.chain.enabled = true;
     config.replication = ReplicationConfig {
@@ -286,10 +299,7 @@ fn cnsa2_flags_the_provenance_chain_and_replication() {
         ..ReplicationConfig::default()
     };
     let report = CryptoProfile::Cnsa2.check_config(&config);
-    assert_eq!(
-        components(&report),
-        [Component::ProvenanceChain, Component::Replication]
-    );
+    assert_eq!(components(&report), [Component::Replication]);
 }
 
 #[test]
@@ -301,19 +311,39 @@ fn disabled_encryption_is_never_a_violation() {
 
 #[test]
 fn report_message_names_profile_and_each_violation() {
-    let mut config = AletheiaDBConfig::default();
-    config.chain.enabled = true;
+    let config = AletheiaDBConfig {
+        replication: ReplicationConfig {
+            listen_addr: Some("127.0.0.1:0".to_owned()),
+            ..ReplicationConfig::default()
+        },
+        ..AletheiaDBConfig::default()
+    };
     let err = CryptoProfile::Cnsa2
         .check_config(&config)
         .into_result()
         .unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("crypto_profile = \"cnsa2\""), "{msg}");
-    assert!(msg.contains("[chain]"), "{msg}");
+    assert!(msg.contains("[replication]"), "{msg}");
     assert!(matches!(
         crate::core::error::Error::from(err),
         crate::core::error::Error::FailedPrecondition(_)
     ));
+}
+
+#[test]
+fn a_single_violation_report() {
+    let report = ComplianceReport::single(
+        CryptoProfile::Cnsa2,
+        Component::ProvenanceChain,
+        "the chain uses SHA-256".to_owned(),
+    );
+    assert!(!report.is_compliant());
+    assert!(
+        report
+            .to_string()
+            .contains("[chain] the chain uses SHA-256")
+    );
 }
 
 // ---- opening a database ----
@@ -323,13 +353,16 @@ fn open_refuses_a_non_compliant_cnsa2_config() {
     let mut config = AletheiaDBConfig::builder()
         .crypto_profile(CryptoProfile::Cnsa2)
         .build();
-    config.chain.enabled = true;
+    config.replication = ReplicationConfig {
+        primary_addr: Some("10.0.0.1:7000".to_owned()),
+        ..ReplicationConfig::default()
+    };
     match crate::AletheiaDB::with_unified_config(config) {
         Err(crate::core::error::Error::FailedPrecondition(msg)) => {
-            assert!(msg.contains("provenance hash chain"), "{msg}");
+            assert!(msg.contains("replication feed has no TLS"), "{msg}");
         }
         Err(other) => panic!("wrong error: {other}"),
-        Ok(_) => panic!("a cnsa2 database opened with a SHA-256 chain"),
+        Ok(_) => panic!("a cnsa2 database opened with plaintext replication"),
     }
 }
 
@@ -407,7 +440,7 @@ fn component_checks_match_check_config() {
 #[test]
 fn enable_encryption_is_checked_against_the_profile() {
     let dir = tempfile::tempdir().unwrap();
-    let config = AletheiaDBConfig::builder()
+    let mut config = AletheiaDBConfig::builder()
         .wal(
             crate::config::WalConfigBuilder::new()
                 .wal_dir(dir.path().join("wal"))
@@ -415,17 +448,155 @@ fn enable_encryption_is_checked_against_the_profile() {
         )
         .crypto_profile(CryptoProfile::Cnsa2)
         .build();
+    config.encryption.algorithm = Algorithm::ChaCha20Poly1305;
     let mut db = crate::AletheiaDB::with_unified_config(config).unwrap();
     match db.enable_encryption(env_key()) {
         Err(crate::core::error::Error::FailedPrecondition(msg)) => {
             assert!(
-                msg.contains("cnsa2") && msg.contains("HKDF-SHA256"),
+                msg.contains("cnsa2") && msg.contains("chacha20_poly1305"),
                 "{msg}"
             );
+            // The KDF the enable would use is HKDF-SHA384, which cnsa2 permits.
+            assert!(!msg.contains("HKDF"), "{msg}");
         }
         Err(other) => panic!("wrong error: {other}"),
-        Ok(_) => panic!("a cnsa2 database enabled HKDF-SHA256 encryption"),
+        Ok(_) => panic!("a cnsa2 database enabled ChaCha20-Poly1305 encryption"),
     }
+}
+
+/// A durable config under `profile`, encrypted with AES-256-GCM under the
+/// key file in `dir`.
+fn encrypted_durable(dir: &std::path::Path, profile: CryptoProfile) -> AletheiaDBConfig {
+    let key = dir.join("mek.key");
+    if !key.exists() {
+        crate::encryption::key_provider::FileKeyProvider::generate_key_file(&key).unwrap();
+    }
+    let mut config = crate::config::durable_config_for_data_dir(dir);
+    config.crypto_profile = profile;
+    config.encryption = EncryptionConfig {
+        enabled: true,
+        algorithm: Algorithm::Aes256Gcm,
+        key_provider: KeyProviderConfig::File { path: key },
+        ..EncryptionConfig::default()
+    };
+    config
+}
+
+fn recorded_kdf(dir: &std::path::Path) -> Option<crate::encryption::KeyDerivationAlgorithm> {
+    crate::db::key_derivation_state::read_key_derivation(&dir.join("indexes")).unwrap()
+}
+
+#[test]
+fn a_new_encrypted_cnsa2_database_derives_with_hkdf_sha384() {
+    use crate::encryption::KeyDerivationAlgorithm;
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let db = crate::AletheiaDB::with_unified_config(encrypted_durable(
+            dir.path(),
+            CryptoProfile::Cnsa2,
+        ))
+        .unwrap();
+        assert_eq!(db.key_derivation, KeyDerivationAlgorithm::HkdfSha384);
+        db.create_node("N", crate::PropertyMapBuilder::new().build())
+            .unwrap();
+        db.persist_indexes().unwrap();
+    }
+    assert_eq!(
+        recorded_kdf(dir.path()),
+        Some(KeyDerivationAlgorithm::HkdfSha384)
+    );
+    // The record wins over the profile: the default profile reads it too.
+    for profile in [CryptoProfile::Cnsa2, CryptoProfile::Default] {
+        let db =
+            crate::AletheiaDB::with_unified_config(encrypted_durable(dir.path(), profile)).unwrap();
+        assert_eq!(db.key_derivation, KeyDerivationAlgorithm::HkdfSha384);
+        assert_eq!(db.node_count(), 1, "{profile}");
+    }
+}
+
+#[test]
+fn a_new_encrypted_default_database_keeps_hkdf_sha256_and_writes_no_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::AletheiaDB::with_unified_config(encrypted_durable(
+        dir.path(),
+        CryptoProfile::Default,
+    ))
+    .unwrap();
+    assert_eq!(
+        db.key_derivation,
+        crate::encryption::KeyDerivationAlgorithm::HkdfSha256
+    );
+    drop(db);
+    assert_eq!(recorded_kdf(dir.path()), None);
+}
+
+#[test]
+fn cnsa2_refuses_an_existing_hkdf_sha256_database() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let db = crate::AletheiaDB::with_unified_config(encrypted_durable(
+            dir.path(),
+            CryptoProfile::Default,
+        ))
+        .unwrap();
+        db.create_node("N", crate::PropertyMapBuilder::new().build())
+            .unwrap();
+        db.persist_indexes().unwrap();
+    }
+    match crate::AletheiaDB::with_unified_config(encrypted_durable(
+        dir.path(),
+        CryptoProfile::Cnsa2,
+    )) {
+        Err(crate::core::error::Error::FailedPrecondition(msg)) => {
+            assert!(msg.contains("HKDF-SHA256"), "{msg}");
+            assert!(msg.contains("enable it again"), "{msg}");
+        }
+        Err(other) => panic!("wrong error: {other}"),
+        Ok(_) => panic!("cnsa2 opened an HKDF-SHA256 database"),
+    }
+    // The refusal changed nothing: the default profile still opens it.
+    let db = crate::AletheiaDB::with_unified_config(encrypted_durable(
+        dir.path(),
+        CryptoProfile::Default,
+    ))
+    .unwrap();
+    assert_eq!(db.node_count(), 1);
+    assert_eq!(recorded_kdf(dir.path()), None);
+}
+
+#[test]
+fn moving_a_database_to_hkdf_sha384_by_disabling_and_enabling() {
+    use crate::encryption::KeyDerivationAlgorithm;
+    let dir = tempfile::tempdir().unwrap();
+    let key = {
+        let config = encrypted_durable(dir.path(), CryptoProfile::Default);
+        let key = config.encryption.key_provider.clone();
+        let mut db = crate::AletheiaDB::with_unified_config(config).unwrap();
+        db.create_node("N", crate::PropertyMapBuilder::new().build())
+            .unwrap();
+        db.disable_encryption().unwrap();
+        key
+    };
+    {
+        // The authority now records encryption off, so this opens plaintext.
+        let mut db = crate::AletheiaDB::with_unified_config(encrypted_durable(
+            dir.path(),
+            CryptoProfile::Cnsa2,
+        ))
+        .unwrap();
+        assert!(!db.wal.is_encrypted());
+        db.enable_encryption(key).unwrap();
+        assert_eq!(db.key_derivation, KeyDerivationAlgorithm::HkdfSha384);
+    }
+    assert_eq!(
+        recorded_kdf(dir.path()),
+        Some(KeyDerivationAlgorithm::HkdfSha384)
+    );
+    let db =
+        crate::AletheiaDB::with_unified_config(encrypted_durable(dir.path(), CryptoProfile::Cnsa2))
+            .unwrap();
+    assert!(db.wal.is_encrypted());
+    assert_eq!(db.node_count(), 1);
 }
 
 #[test]
@@ -447,4 +618,81 @@ fn key_rotation_is_checked_against_the_profile() {
         Err(other) => panic!("wrong error: {other}"),
         Ok(_) => panic!("a cnsa2 database rotated to a Vault key"),
     }
+}
+
+#[test]
+fn digest_ids_and_lengths() {
+    for (digest, id, len) in [
+        (DigestAlgorithm::Sha256, "sha256", 32),
+        (DigestAlgorithm::Sha384, "sha384", 48),
+        (DigestAlgorithm::Sha512, "sha512", 64),
+    ] {
+        assert_eq!(digest.id(), id);
+        assert_eq!(digest.to_string(), id);
+        assert_eq!(DigestAlgorithm::from_id(id), Some(digest));
+        assert_eq!(digest.output_len(), len);
+        assert_eq!(digest.digest(&[b"abc"]).len(), len);
+    }
+    assert_eq!(DigestAlgorithm::from_id("md5"), None);
+}
+
+#[test]
+fn digest_hashes_the_concatenation() {
+    // FIPS 180-2 test vector for "abc".
+    assert_eq!(
+        crate::core::hex::encode(&DigestAlgorithm::Sha384.digest(&[b"a", b"", b"bc"])),
+        "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed\
+         8086072ba1e7cc2358baeca134c825a7"
+    );
+}
+
+#[test]
+fn preferred_digest_is_permitted() {
+    assert_eq!(
+        CryptoProfile::Default.preferred_digest(),
+        DigestAlgorithm::Sha256
+    );
+    assert_eq!(
+        CryptoProfile::Cnsa2.preferred_digest(),
+        DigestAlgorithm::Sha384
+    );
+    for profile in [CryptoProfile::Default, CryptoProfile::Cnsa2] {
+        assert!(profile.permits_digest(profile.preferred_digest()));
+    }
+}
+
+#[test]
+fn cnsa2_runs_auto_as_aes_256_gcm() {
+    for algorithm in [
+        Algorithm::Auto,
+        Algorithm::Aes256Gcm,
+        Algorithm::ChaCha20Poly1305,
+    ] {
+        assert_eq!(
+            CryptoProfile::Default.resolve_encryption_algorithm(algorithm),
+            algorithm
+        );
+    }
+    assert_eq!(
+        CryptoProfile::Cnsa2.resolve_encryption_algorithm(Algorithm::Auto),
+        Algorithm::Aes256Gcm
+    );
+    // An explicit ChaCha20-Poly1305 is not rewritten: the check refuses it.
+    assert_eq!(
+        CryptoProfile::Cnsa2.resolve_encryption_algorithm(Algorithm::ChaCha20Poly1305),
+        Algorithm::ChaCha20Poly1305
+    );
+}
+
+#[test]
+fn a_cnsa2_database_configured_auto_encrypts_with_aes_256_gcm() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = encrypted_durable(dir.path(), CryptoProfile::Cnsa2);
+    config.encryption.algorithm = Algorithm::Auto;
+    let db = crate::AletheiaDB::with_unified_config(config).unwrap();
+    assert_eq!(db.configured_encryption_algorithm, Algorithm::Aes256Gcm);
+    assert_eq!(
+        db.encryption_config.as_ref().map(|c| c.algorithm),
+        Some(Algorithm::Aes256Gcm)
+    );
 }

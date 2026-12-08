@@ -66,6 +66,8 @@ pub mod extent;
 pub mod fusion;
 /// GraphView implementation.
 pub mod graph_view;
+/// Durable record of the database's key derivation (ADR-0073 Phase 3).
+pub(crate) mod key_derivation_state;
 /// Fact-to-fact derivation lineage API (Issue #3371).
 pub mod lineage;
 /// Agent-scoped memory namespaces: registry + namespaced entity creation (Issue #3349).
@@ -343,6 +345,11 @@ pub struct AletheiaDB {
     // Read only by the native-only encryption-enable/disable engines.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) configured_encryption_algorithm: crate::encryption::factory::Algorithm,
+    /// The KDF this database derives its keys with (ADR-0073 Phase 3).
+    /// Open resolves it from `key_derivation.state`; `enable_encryption` sets
+    /// it to the crypto profile's KDF.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) key_derivation: crate::encryption::KeyDerivationAlgorithm,
     /// The cryptographic policy the database opened with (ADR-0073). Runtime
     /// changes to encryption are checked against it too.
     pub(crate) crypto_profile: crate::crypto_profile::CryptoProfile,

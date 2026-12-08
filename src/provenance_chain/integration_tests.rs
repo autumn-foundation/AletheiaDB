@@ -33,18 +33,23 @@ fn version(id: u64, vid: u64, name: &str) -> VersionHashInput {
 #[test]
 fn persist_reload_and_verify_full_chain() {
     let dir = tempfile::tempdir().unwrap();
-    let genesis = ChainHead::genesis(1, 0);
+    let genesis = ChainHead::genesis(ChainHashAlgorithm::Sha256, 1, 0);
     let mut src = MapSource(HashMap::new());
 
     // Seal three transactions.
-    let store = ChainStore::open(dir.path(), ChainFsyncMode::PerTransaction).unwrap();
+    let store = ChainStore::open(
+        dir.path(),
+        ChainFsyncMode::PerTransaction,
+        ChainHashAlgorithm::Sha256,
+    )
+    .unwrap();
     let mut prev = genesis.digest;
     for seq in 1..=3u64 {
         let v = version(seq, 1, &format!("n{seq}"));
         src.0
             .insert((v.entity_kind, v.entity_id, v.version_id), v.clone());
-        let leaf = version_leaf(&v);
-        let txd = tx_digest(1000 + seq as i64, 0, &[leaf]);
+        let leaf = version_leaf(ChainHashAlgorithm::Sha256, &v);
+        let txd = tx_digest(ChainHashAlgorithm::Sha256, 1000 + seq as i64, 0, &[leaf]);
         let digest = chain_step(&prev, &txd);
         let rec = ChainTxRecord {
             seq,
@@ -70,7 +75,12 @@ fn persist_reload_and_verify_full_chain() {
     store.write_head_checkpoint(&head).unwrap();
 
     // Reopen, reload, verify.
-    let store2 = ChainStore::open(dir.path(), ChainFsyncMode::PerTransaction).unwrap();
+    let store2 = ChainStore::open(
+        dir.path(),
+        ChainFsyncMode::PerTransaction,
+        ChainHashAlgorithm::Sha256,
+    )
+    .unwrap();
     let records = store2.load().unwrap();
     assert_eq!(records.len(), 3);
     let checkpoint = store2.read_head_checkpoint().unwrap().unwrap();
@@ -79,7 +89,7 @@ fn persist_reload_and_verify_full_chain() {
     let result = verify_full(&records, &src, &genesis);
     assert!(result.passed, "reason: {:?}", result.reason);
     assert_eq!(result.head_seq, 3);
-    assert_eq!(result.head_digest_hex, to_hex(&head.digest));
+    assert_eq!(result.head_digest_hex, to_hex(head.digest));
 
     // The reloaded head extends the exported anchor.
     assert!(verify_against_anchor(&records, &genesis, &checkpoint).passed);

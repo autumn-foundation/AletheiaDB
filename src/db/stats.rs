@@ -184,6 +184,9 @@ pub struct ProvenanceChainStats {
     pub head_digest: Option<String>,
     /// Lowercase-hex digest of the genesis seed. `None` when disabled.
     pub genesis_digest: Option<String>,
+    /// The chain's hash, `sha256` or `sha384` (ADR-0073 Phase 3). `None` when
+    /// disabled.
+    pub hash_algorithm: Option<String>,
     /// The most recent verification result, if a verify has run this session.
     pub last_verified: Option<LastVerifiedStats>,
 }
@@ -467,10 +470,11 @@ impl AletheiaDB {
                 ProvenanceChainStats {
                     enabled: true,
                     head_seq: Some(head.seq),
-                    head_digest: Some(crate::provenance_chain::to_hex(&head.digest)),
+                    head_digest: Some(crate::provenance_chain::to_hex(head.digest)),
                     genesis_digest: Some(crate::provenance_chain::to_hex(
-                        &chain.genesis().genesis_digest,
+                        chain.genesis().genesis_digest,
                     )),
+                    hash_algorithm: Some(chain.hash_algorithm().to_string()),
                     last_verified: chain.last_verified().map(|lv| LastVerifiedStats {
                         passed: lv.passed,
                         at_micros: lv.at_micros,
@@ -482,6 +486,7 @@ impl AletheiaDB {
                 head_seq: None,
                 head_digest: None,
                 genesis_digest: None,
+                hash_algorithm: None,
                 last_verified: None,
             },
         };

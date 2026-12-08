@@ -62,6 +62,7 @@ fn get_status_enabled_env() {
 fn get_status_algorithm_variants() {
     // Auto
     let config = EncryptionConfig {
+        key_derivation: crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         enabled: true,
         algorithm: Algorithm::Auto,
         key_provider: KeyProviderConfig::Env {
@@ -74,6 +75,7 @@ fn get_status_algorithm_variants() {
 
     // AES
     let config = EncryptionConfig {
+        key_derivation: crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         enabled: true,
         algorithm: Algorithm::Aes256Gcm,
         key_provider: KeyProviderConfig::Env {
@@ -86,6 +88,7 @@ fn get_status_algorithm_variants() {
 
     // ChaCha
     let config = EncryptionConfig {
+        key_derivation: crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
         enabled: true,
         algorithm: Algorithm::ChaCha20Poly1305,
         key_provider: KeyProviderConfig::Env {
