@@ -227,6 +227,24 @@ fn a_fact_derived_after_the_change_does_not_trip() {
 }
 
 #[test]
+fn a_fact_created_in_the_changing_transaction_does_not_trip() {
+    let db = AletheiaDB::new().unwrap();
+    // Created at 0.1 and raised to 0.9 in one transaction: there was no
+    // "before", so it must not be reported as rising from an absent 0.0.
+    db.write(|tx| {
+        let id = tx.create_node_with_options("Fact", PropertyMap::new(), opts(0.1))?;
+        tx.update_node_with_options(id, PropertyMap::new(), opts(0.9))
+    })
+    .unwrap();
+
+    let report = db
+        .confidence_tripwire(&whole_history(0.5).with_watch(TripwireWatch::Both))
+        .unwrap();
+    assert_eq!(report.changes_scanned, 2, "{report:#?}");
+    assert!(report.crossings.is_empty(), "{report:#?}");
+}
+
+#[test]
 fn one_transaction_moving_two_sources_is_one_crossing_with_two_causes() {
     let db = AletheiaDB::new().unwrap();
     let a = mk(&db, Some(0.9), &[]);

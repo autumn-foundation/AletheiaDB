@@ -367,13 +367,10 @@ impl AletheiaDB {
                 if key == entity {
                     continue;
                 }
-                best.entry(key)
-                    .and_modify(|slot| {
-                        if entry.depth < slot.1 {
-                            *slot = (entry.reference, entry.depth);
-                        }
-                    })
-                    .or_insert((entry.reference, entry.depth));
+                // Any reference to the fact evaluates the same (trust resolves
+                // it to the visible head), so only the depth needs the minimum.
+                let slot = best.entry(key).or_insert((entry.reference, entry.depth));
+                slot.1 = slot.1.min(entry.depth);
             }
         }
         let mut candidates: Vec<_> = best.into_values().collect();
