@@ -2509,6 +2509,42 @@ impl HistoricalStorage {
         }
     }
 
+    /// Get outgoing edges with `label` from a node at a specific point in time.
+    ///
+    /// The same as [`Self::get_outgoing_edges_at_time`], but the index also
+    /// filters on the label (Issue #3964). Returns an empty vector if no
+    /// temporal adjacency index is configured.
+    pub fn get_outgoing_edges_with_label_at_time(
+        &self,
+        source: NodeId,
+        label: InternedString,
+        valid_time: Timestamp,
+        tx_time: Timestamp,
+    ) -> Vec<EdgeId> {
+        self.temporal_adjacency_index
+            .as_ref()
+            .map(|index| index.get_outgoing_with_label_at_time(source, label, valid_time, tx_time))
+            .unwrap_or_default()
+    }
+
+    /// Get incoming edges with `label` to a node at a specific point in time.
+    ///
+    /// The same as [`Self::get_incoming_edges_at_time`], but the index also
+    /// filters on the label (Issue #3964). Returns an empty vector if no
+    /// temporal adjacency index is configured.
+    pub fn get_incoming_edges_with_label_at_time(
+        &self,
+        target: NodeId,
+        label: InternedString,
+        valid_time: Timestamp,
+        tx_time: Timestamp,
+    ) -> Vec<EdgeId> {
+        self.temporal_adjacency_index
+            .as_ref()
+            .map(|index| index.get_incoming_with_label_at_time(target, label, valid_time, tx_time))
+            .unwrap_or_default()
+    }
+
     /// Get a node version from any tier (hot or cold).
     ///
     /// This method first checks hot storage, then falls back to cold storage

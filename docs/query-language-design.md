@@ -213,6 +213,12 @@ MATCH (n:Person {name: "Alice"})
 RETURN n
 ```
 
+An `AS OF` traversal follows each edge that is visible at the given valid time
+and transaction time. This includes an edge that was deleted after that time.
+To see a deleted edge, set both times before the delete. An `AS OF` with only a
+valid time uses the current transaction time. Thus it does not see the edge
+(Issue #3964).
+
 ### Temporal Aggregation Windows (Issue #3363)
 
 Bucket a matched node's **valid-time history** into fixed, non-overlapping

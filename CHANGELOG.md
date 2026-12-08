@@ -124,6 +124,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MAX_VALID_TIMESTAMP`). `execute` and `AletheiaDB::execute_query` return
   `Error::Temporal` (`INVALID_ARGUMENT`). Before, the builder called
   `unwrap()` and the process panicked.
+- An AQL `AS OF` traversal now follows an edge that was deleted after the
+  `AS OF` time. Before, it read candidates from the current adjacency only, so
+  it did not find the edge. It now reads them from the temporal adjacency index, as
+  the MCP `traverse` tool does (#3964). Cypher `AS OF` traversals, Cypher
+  `OPTIONAL MATCH`, and `ALIGN` under an outer `AS OF` get the same fix.
 
 ## [0.4.0] - 2026-12-06
 
