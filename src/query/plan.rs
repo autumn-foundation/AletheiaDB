@@ -556,6 +556,21 @@ impl TemporalContext {
         (valid_time, transaction_time)
     }
 
+    /// Whether this context pins either time dimension to a point or a
+    /// range, so a scan under it must read history rather than current
+    /// storage.
+    ///
+    /// `include_history` alone does not pin a time. This is the same test
+    /// the planner applies before it lowers a label scan to
+    /// `TemporalNodeScan` or `TemporalNodeRangeScan`.
+    #[must_use]
+    pub fn pins_time(&self) -> bool {
+        self.valid_time_as_of.is_some()
+            || self.transaction_time_as_of.is_some()
+            || self.valid_time_between.is_some()
+            || self.transaction_time_between.is_some()
+    }
+
     // =========================================================================
     // Backward Compatibility Helpers
     // =========================================================================

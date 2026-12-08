@@ -110,6 +110,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- AQL and Cypher `AS OF` / `BETWEEN` queries with a property-equality `WHERE`
+  (`WHERE n.name = 'x'` or `MATCH (n:Label {name: 'x'})`) now match the
+  properties each node had at that time. The planner had fused the filter
+  into a current-state `PropertyScan`, which dropped the temporal clause and
+  answered from present-day data. These queries now plan as
+  `Filter` over `TemporalNodeScan` and cost a scan of the node history; see
+  `docs/performance/ledger/asof-property-scan.md`.
+
 - A reopen no longer reuses a version id (Issue #3967). At startup, index
   persistence and checkpoint recovery seeded the version id generator from
   the maximum raw id. A structural id has bit 62 set, so it was the maximum.

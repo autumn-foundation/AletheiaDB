@@ -2717,10 +2717,9 @@ fn test_e2e_leading_optional_match_where_eliminates_all() {
 #[test]
 fn test_e2e_optional_match_with_as_of_does_not_panic() {
     let db = optional_match_test_db();
-    // Temporal contexts are currently inert for label scans (pre-existing);
-    // this test documents that OPTIONAL MATCH combined with AS OF executes
-    // without panicking and preserves left-outer row semantics. The AS OF
-    // coordinate is in the future of all writes, so edges are visible.
+    // OPTIONAL MATCH combined with AS OF executes without panicking and
+    // preserves left-outer row semantics. The AS OF coordinate is in the
+    // future of all writes, so Dave and the edges are visible.
     let rows = collect_rows(
         db.execute_cypher(
             "MATCH (a:Person {name: 'Dave'}) AS OF VALID_TIME '2999-01-01T00:00:00Z' OPTIONAL MATCH (a)-[:KNOWS]->(x) RETURN x",
@@ -2730,19 +2729,19 @@ fn test_e2e_optional_match_with_as_of_does_not_panic() {
     assert_eq!(rows.len(), 1);
     assert!(rows[0].entity.is_null());
 
-    // An AS OF coordinate before any write excludes the edges: the optional
-    // traversal finds nothing, so the base row is preserved with a null.
+    // An AS OF coordinate before any write: Alice did not exist yet, so the
+    // leading (inner) MATCH binds nothing and there is no base row to keep.
+    // This used to return one row because the `{name: 'Alice'}` filter was
+    // fused into a current-state PropertyScan that ignored AS OF.
     let rows = collect_rows(
         db.execute_cypher(
             "MATCH (a:Person {name: 'Alice'}) AS OF VALID_TIME '1970-01-02T00:00:00Z' AS OF SYSTEM_TIME '1970-01-02T00:00:00Z' OPTIONAL MATCH (a)-[:KNOWS]->(x) RETURN x",
         )
         .unwrap(),
     );
-    assert_eq!(rows.len(), 1);
     assert!(
-        rows[0].entity.is_null(),
-        "edges created after the AS OF coordinate must not match, got {:?}",
-        rows[0].entity
+        rows.is_empty(),
+        "Alice did not exist at the AS OF coordinate, got {rows:?}"
     );
 }
 

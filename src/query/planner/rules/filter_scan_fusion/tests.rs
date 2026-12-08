@@ -89,3 +89,46 @@ fn test_preserves_temporal_context() {
     assert!(result.is_some());
     assert!(result.unwrap().temporal_context.is_some());
 }
+
+#[test]
+fn test_no_fusion_under_a_pinned_time() {
+    use crate::core::temporal::{TimeRange, time};
+    use crate::query::plan::TemporalContext;
+
+    let rule = FilterScanFusion;
+    let stats = test_stats();
+    let t = time::from_secs(1_577_836_800);
+    let range = TimeRange::new(t, time::from_secs(1_577_923_200)).unwrap();
+
+    for ctx in [
+        TemporalContext::as_of(t, t),
+        TemporalContext::as_of_valid_time(t),
+        TemporalContext::as_of_transaction_time(t),
+        TemporalContext::valid_time_between(range),
+        TemporalContext::transaction_time_between(range),
+    ] {
+        let plan = LogicalPlan::new(LogicalOp::unary(
+            UnaryOp::Filter(Predicate::eq("name", "Alice")),
+            LogicalOp::Scan(ScanOp::NodeScan {
+                label: Some("Person".to_string()),
+                estimated_rows: None,
+            }),
+        ))
+        .with_temporal_context(ctx.clone());
+
+        assert!(
+            rule.apply(&plan, &stats).unwrap().is_none(),
+            "fused a current-state PropertyScan under {ctx:?}"
+        );
+    }
+}
+
+#[test]
+fn test_pins_time() {
+    use crate::core::temporal::time;
+    use crate::query::plan::TemporalContext;
+
+    assert!(!TemporalContext::default().pins_time());
+    assert!(!TemporalContext::default().with_history(true).pins_time());
+    assert!(TemporalContext::as_of_valid_time(time::from_secs(1)).pins_time());
+}
