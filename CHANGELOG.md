@@ -92,6 +92,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `MigrationService::start` and `stop` do not panic when another thread
+  panicked while it held a lock (Issue #3962). The locks are now `parking_lot`
+  locks, which do not poison. If the OS cannot start the worker thread, `start`
+  leaves the service stopped. `Drop` does not join a worker that did not stop
+  in `DROP_TIMEOUT` (5 s). Before, `Drop` could block forever.
 - Getting Started guide: section 8 (vector search) no longer re-creates `db`,
   so a reader who runs the guide top to bottom no longer fails at section 10
   with `EdgeNotFound` when deleting the edge from section 3. The first-use
