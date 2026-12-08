@@ -13366,7 +13366,7 @@ mod apply_batch_tests {
             ]),
             "FAILED_PRECONDITION",
         );
-        // The CAS mismatch surfaces at commit (after execute_batch buffers the
+        // The CAS mismatch surfaces at commit (after `BatchRun` buffers the
         // ops), so it is a commit-phase failure: `failed_op_index` is present
         // but null, exactly like the unique-constraint abort.
         assert!(

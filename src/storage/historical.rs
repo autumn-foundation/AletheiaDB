@@ -24,10 +24,9 @@ use crate::core::namespace::{
 use crate::core::observer::{Observer, StorageEvent, notify_observers};
 use crate::core::property::PropertyMap;
 use crate::core::provenance::Provenance;
-use crate::core::temporal::{BiTemporalInterval, TIMESTAMP_MAX, TimeRange, Timestamp};
+use crate::core::temporal::{BiTemporalInterval, TimeRange, Timestamp};
 use crate::core::version::{
-    AnchorConfig, EdgeVersion, EntityVersion, FastHashMap, NodeVersion, TemporalVersion,
-    VersionData,
+    AnchorConfig, EdgeVersion, FastHashMap, NodeVersion, TemporalVersion, VersionData,
 };
 use quick_cache::sync::Cache;
 use std::sync::Arc;
@@ -37,11 +36,13 @@ use std::time::Duration;
 #[cfg(feature = "observability")]
 use tracing;
 
+mod chain;
 mod hooks;
 mod slices;
 mod snapshot_policy;
 mod vector_timeline;
 
+use chain::{ChainSlot, ChainTables};
 use hooks::{AnchorHookContext, HookMetrics};
 pub use hooks::{HookMetricsSnapshot, PreAnchorHook};
 pub(crate) use slices::UpdatePlan;
@@ -138,6 +139,14 @@ const MIN_ANCHOR_CACHE_SIZE: usize = 100;
 /// nine deltas), matching the query planner's fallback in
 /// [`Statistics::average_delta_chain_length`](crate::query::planner::Statistics::average_delta_chain_length).
 pub const DEFAULT_AVG_DELTA_CHAIN: f64 = 5.0;
+
+/// The label and the endpoints of an edge version.
+#[derive(Debug, Clone, Copy)]
+struct EdgeEnds {
+    label: InternedString,
+    source: NodeId,
+    target: NodeId,
+}
 
 /// Historical storage for versioned nodes and edges.
 ///
@@ -303,6 +312,7 @@ pub struct HistoricalStorage {
     temporal_adjacency_index: Option<Arc<crate::index::temporal_adjacency::TemporalAdjacencyIndex>>,
 }
 
+#[warn(clippy::too_many_lines)]
 impl HistoricalStorage {
     /// Create a new historical storage with default configuration.
     pub fn new() -> Self {
@@ -861,88 +871,16 @@ impl HistoricalStorage {
         properties: PropertyMap,
         provenance: Option<Arc<Provenance>>,
     ) -> Result<()> {
-        // Check capacity limit using cached count (O(1) operation, DoS protection).
-        // The cap bounds LOGICAL versions (writes): structural versions
-        // (ADR-0061) are exempt — each write appends at most two of them, so
-        // memory stays bounded by a constant factor of the cap, and an update
-        // must not halve the entity's write headroom.
-        let version_count = self.node_logical_version_count(node_id);
-        if !version_id.is_structural()
-            && version_count >= self.retention_policy.max_versions_per_entity
-        {
-            return Err(StorageError::CapacityExceeded {
-                resource: format!("node {} versions", node_id),
-                current: version_count,
-                limit: self.retention_policy.max_versions_per_entity,
-            }
-            .into());
-        }
-
-        // Check if this node already has versions
-        let prev_version_id = self.node_version_heads.get(&node_id).copied();
-
-        // Create version (anchor or delta based on chain length)
-        let mut version = if let Some(prev_id) = prev_version_id {
-            // Verify previous version exists (properties reconstructed later via reconstruct_node_properties)
-            if !self.node_versions.contains_key(&prev_id) {
-                return Err(StorageError::VersionNotFound(prev_id).into());
-            }
-
-            // Get cached counter and increment (O(1) instead of O(anchor_interval))
-            // Issue #208: Use cached counter to avoid walking version chain
-            let current_count = self
-                .node_versions_since_anchor
-                .get(&node_id)
-                .copied()
-                .unwrap_or(0);
-            let versions_since_anchor = current_count + 1;
-
-            if versions_since_anchor >= self.config.anchor_interval as usize {
-                // Create anchor with link to previous version
-                // Use properties.clone() here as we need original for caching later
-                let mut anchor = NodeVersion::new_anchor(
-                    version_id,
-                    node_id,
-                    temporal,
-                    label,
-                    properties.clone(),
-                );
-                anchor.prev_version = Some(prev_id);
-                // Reset counter to 0 after creating anchor
-                self.node_versions_since_anchor.insert(node_id, 0);
-                anchor
-            } else {
-                // Create delta from previous version
-                let old_properties = self.reconstruct_node_properties(prev_id)?;
-                // Update counter for next iteration
-                self.node_versions_since_anchor
-                    .insert(node_id, versions_since_anchor);
-                NodeVersion::new_delta(
-                    version_id,
-                    node_id,
-                    temporal,
-                    label,
-                    &old_properties,
-                    &properties,
-                    prev_id,
-                )
-            }
-        } else {
-            // First version is always an anchor
-            // Initialize counter to 0
-            self.node_versions_since_anchor.insert(node_id, 0);
-            NodeVersion::new_anchor(version_id, node_id, temporal, label, properties.clone())
-        };
+        let logical = self.node_logical_version_count(node_id);
+        self.check_version_cap("node", node_id, logical, version_id)?;
+        let prev = self.node_version_heads.get(&node_id).copied();
+        let mut version =
+            self.build_node_version(node_id, version_id, temporal, label, &properties, prev)?;
         version.provenance = provenance;
 
-        // Handle pre-anchor hooks (BEFORE storing).
-        //
-        // Issue #383: the per-entity snapshot policy gates whether this anchor
-        // triggers the (potentially whole-index) snapshot hooks. A `Skip` entity
-        // still forms the anchor above but runs no snapshot hooks, so no vector
-        // snapshot is captured for it — decoupling graph anchors from vector
-        // snapshots. The default policy is `Snapshot`, so absent any per-entity
-        // configuration this is identical to the pre-#383 behavior.
+        // Issue #383: the per-entity snapshot policy gates the pre-anchor
+        // hooks. A `Skip` node still gets the anchor, but no vector snapshot.
+        // The default policy is `Snapshot`.
         if version.is_anchor() && self.node_anchor_triggers_vector_snapshot(node_id) {
             self.run_pre_anchor_hooks_into(
                 &self.pre_node_anchor_hooks,
@@ -956,81 +894,114 @@ impl HistoricalStorage {
             );
         }
 
-        // Link previous version to this one and close its temporal intervals
-        if let Some(prev_id) = prev_version_id
-            && let Some(prev) = self.node_versions.get_mut(&prev_id)
-        {
-            // Capture the intervals before modification for temporal index update
-            let old_temporal = *prev.temporal();
-
-            Self::close_previous_version_intervals(prev, version_id, &temporal)?;
-
-            // Update temporal indexes to reflect the closed intervals (Issue #209)
-            if let Some(ref indexes) = self.temporal_indexes {
-                let new_temporal = *prev.temporal();
-
-                // Update valid time end if it was closed
-                if old_temporal.valid_time().end() != new_temporal.valid_time().end() {
-                    indexes.update_node_valid_time_end(
-                        node_id,
-                        prev_id,
-                        new_temporal.valid_time().end(),
-                    );
-                }
-
-                // Update transaction time end if it was closed
-                if old_temporal.transaction_time().end() != new_temporal.transaction_time().end() {
-                    indexes.update_node_transaction_time_end(
-                        node_id,
-                        prev_id,
-                        new_temporal.transaction_time().end(),
-                    );
-                }
+        if let Some(prev_id) = prev {
+            if let Some((old, new)) =
+                chain::supersede(&mut self.node_versions, prev_id, version_id, &temporal)?
+            {
+                self.sync_superseded_node(node_id, prev_id, &old, &new);
             }
-        }
-
-        // The superseded head stops being the head; if it is still a recorded
-        // valid-time slice (a same-transaction predecessor of a structural
-        // carry-forward), track it as an open slice.
-        if let Some(prev_id) = prev_version_id {
+            // The old head is not the head now. If it is still a recorded
+            // slice (a same-transaction predecessor of a structural
+            // carry-forward), track it as an open slice.
             self.track_node_slice_if_open(node_id, prev_id);
         }
 
-        // Check if anchor before storing (for notifications and caching)
-        let is_anchor = version.is_anchor();
+        let is_anchor = self.node_tables().store(node_id, version, properties);
+        self.notify_node_version(node_id, version_id, &temporal, is_anchor);
+        Ok(())
+    }
 
-        // Store the version and update indexes
-        self.node_versions.insert(version_id, version);
-        self.node_version_heads.insert(node_id, version_id);
-        *self.node_version_counts.entry(node_id).or_insert(0) += 1;
-        if version_id.is_structural() {
-            *self.node_structural_counts.entry(node_id).or_insert(0) += 1;
-        }
-
-        // Issue #212: Update cached stats counters for O(1) stats() retrieval
-        if is_anchor {
-            self.cached_node_anchor_count += 1;
+    /// Build a node version as an anchor or a delta from `prev`.
+    ///
+    /// Updates the since-anchor count only after the version is built.
+    ///
+    /// # Errors
+    ///
+    /// Returns `VersionNotFound` if `prev` is not stored, or an error if the
+    /// previous properties cannot be reconstructed.
+    fn build_node_version(
+        &mut self,
+        node_id: NodeId,
+        version_id: VersionId,
+        temporal: BiTemporalInterval,
+        label: InternedString,
+        properties: &PropertyMap,
+        prev: Option<VersionId>,
+    ) -> Result<NodeVersion> {
+        let (slot, count) = chain::pick_slot(
+            &self.node_versions,
+            &self.node_versions_since_anchor,
+            node_id,
+            prev,
+            self.config.anchor_interval as usize,
+        )?;
+        let version = if let ChainSlot::Delta(prev_id) = slot {
+            let old = self.reconstruct_node_properties(prev_id)?;
+            NodeVersion::new_delta(
+                version_id, node_id, temporal, label, &old, properties, prev_id,
+            )
         } else {
-            self.cached_node_delta_count += 1;
+            let mut anchor =
+                NodeVersion::new_anchor(version_id, node_id, temporal, label, properties.clone());
+            anchor.prev_version = slot.prev();
+            anchor
+        };
+        self.node_versions_since_anchor.insert(node_id, count);
+        Ok(version)
+    }
+
+    /// Update the temporal indexes after a node head is superseded.
+    ///
+    /// `old` and `new` are the old head's interval before and after
+    /// [`chain::supersede`]. The indexes get the closed ends (Issue #209).
+    fn sync_superseded_node(
+        &self,
+        node_id: NodeId,
+        prev_id: VersionId,
+        old: &BiTemporalInterval,
+        new: &BiTemporalInterval,
+    ) {
+        let Some(ref indexes) = self.temporal_indexes else {
+            return;
+        };
+        if old.valid_time().end() != new.valid_time().end() {
+            indexes.update_node_valid_time_end(node_id, prev_id, new.valid_time().end());
         }
-
-        // Issue #210: Cache properties for ALL versions (anchors and deltas) to avoid
-        // reconstructing properties we just added when creating the next delta.
-        //
-        // BEFORE: Only anchors were cached, causing delta creation to reconstruct
-        //         the previous delta's properties even though we just added them.
-        // AFTER:  All versions are cached in the main property cache, eliminating
-        //         unnecessary reconstructions during consecutive writes.
-        let props_arc = Arc::new(properties);
-        self.node_property_cache
-            .insert(version_id, props_arc.clone());
-
-        // Anchors are also cached in the dedicated anchor cache for fallback
-        if is_anchor {
-            self.node_anchor_cache.insert(version_id, props_arc);
+        if old.transaction_time().end() != new.transaction_time().end() {
+            indexes.update_node_transaction_time_end(
+                node_id,
+                prev_id,
+                new.transaction_time().end(),
+            );
         }
+    }
 
-        // Notify observers
+    /// Mutable views of the node version tables.
+    fn node_tables(&mut self) -> ChainTables<'_, NodeId, NodeVersion> {
+        ChainTables {
+            versions: &mut self.node_versions,
+            heads: &mut self.node_version_heads,
+            counts: &mut self.node_version_counts,
+            structural_counts: &mut self.node_structural_counts,
+            anchor_count: &mut self.cached_node_anchor_count,
+            delta_count: &mut self.cached_node_delta_count,
+            property_cache: &self.node_property_cache,
+            anchor_cache: &self.node_anchor_cache,
+        }
+    }
+
+    /// Send the events for a new node version.
+    ///
+    /// `NodeVersionCreated` always goes out. `NodeAnchorCreated` is the
+    /// second vector-snapshot trigger (`VectorIndexObserver`). The same
+    /// per-entity policy as the pre-anchor hooks gates it (Issue #383).
+    fn notify_node_version(
+        &self,
+        node_id: NodeId,
+        version_id: VersionId,
+        temporal: &BiTemporalInterval,
+        is_anchor: bool,
+    ) {
         let timestamp = temporal.transaction_time().start();
         notify_observers(
             &self.observers,
@@ -1041,13 +1012,6 @@ impl HistoricalStorage {
                 is_anchor,
             },
         );
-        // Issue #383: the `NodeAnchorCreated` event is the second temporal
-        // vector snapshot trigger (the `VectorIndexObserver` reacts to it by
-        // calling `create_snapshot_for_anchor`). Gate it on the SAME per-entity
-        // policy as the pre-anchor hook above so a `Skip` node captures no
-        // snapshot via EITHER path. The general `NodeVersionCreated` event
-        // (emitted unconditionally above) stays available for metrics/audit
-        // observers, so this never over-suppresses non-vector observers.
         if is_anchor && self.node_anchor_triggers_vector_snapshot(node_id) {
             notify_observers(
                 &self.observers,
@@ -1058,7 +1022,29 @@ impl HistoricalStorage {
                 },
             );
         }
+    }
 
+    /// Reject a logical version past the per-entity cap (DoS protection).
+    ///
+    /// The cap counts logical versions (writes) only. Structural versions
+    /// (ADR-0061) are exempt: each write adds at most two, so memory stays
+    /// in a constant factor of the cap.
+    fn check_version_cap(
+        &self,
+        kind: &str,
+        id: impl std::fmt::Display,
+        logical_count: usize,
+        version_id: VersionId,
+    ) -> Result<()> {
+        let limit = self.retention_policy.max_versions_per_entity;
+        if !version_id.is_structural() && logical_count >= limit {
+            return Err(StorageError::CapacityExceeded {
+                resource: format!("{kind} {id} versions"),
+                current: logical_count,
+                limit,
+            }
+            .into());
+        }
         Ok(())
     }
 
@@ -1205,97 +1191,20 @@ impl HistoricalStorage {
         is_tombstone: bool,
         provenance: Option<Arc<Provenance>>,
     ) -> Result<()> {
-        // Check capacity limit using cached count (O(1) operation, DoS protection).
-        // The cap bounds LOGICAL versions (writes): structural versions
-        // (ADR-0061) are exempt — each write appends at most two of them, so
-        // memory stays bounded by a constant factor of the cap, and an update
-        // must not halve the entity's write headroom.
-        let version_count = self.edge_logical_version_count(edge_id);
-        if !version_id.is_structural()
-            && version_count >= self.retention_policy.max_versions_per_entity
-        {
-            return Err(StorageError::CapacityExceeded {
-                resource: format!("edge {} versions", edge_id),
-                current: version_count,
-                limit: self.retention_policy.max_versions_per_entity,
-            }
-            .into());
-        }
-
-        // Check if this edge already has versions
-        let prev_version_id = self.edge_version_heads.get(&edge_id).copied();
-
-        // Create version (anchor or delta based on chain length)
-        let mut version = if let Some(prev_id) = prev_version_id {
-            // Verify previous version exists (properties reconstructed later via reconstruct_edge_properties)
-            if !self.edge_versions.contains_key(&prev_id) {
-                return Err(StorageError::VersionNotFound(prev_id).into());
-            }
-
-            // Get cached counter and increment (O(1) instead of O(anchor_interval))
-            // Issue #208: Use cached counter to avoid walking version chain
-            let current_count = self
-                .edge_versions_since_anchor
-                .get(&edge_id)
-                .copied()
-                .unwrap_or(0);
-            let versions_since_anchor = current_count + 1;
-
-            if versions_since_anchor >= self.config.anchor_interval as usize {
-                // Create anchor with link to previous version
-                // Use properties.clone() here as we need original for caching later
-                let mut anchor = EdgeVersion::new_anchor(
-                    version_id,
-                    edge_id,
-                    temporal,
-                    label,
-                    source,
-                    target,
-                    properties.clone(),
-                );
-                anchor.prev_version = Some(prev_id);
-                // Reset counter to 0 after creating anchor
-                self.edge_versions_since_anchor.insert(edge_id, 0);
-                anchor
-            } else {
-                // Create delta from previous version
-                let old_properties = self.reconstruct_edge_properties(prev_id)?;
-                // Update counter for next iteration
-                self.edge_versions_since_anchor
-                    .insert(edge_id, versions_since_anchor);
-                EdgeVersion::new_delta(
-                    version_id,
-                    edge_id,
-                    temporal,
-                    label,
-                    source,
-                    target,
-                    &old_properties,
-                    &properties,
-                    prev_id,
-                )
-            }
-        } else {
-            // First version is always an anchor
-            // Initialize counter to 0
-            self.edge_versions_since_anchor.insert(edge_id, 0);
-            EdgeVersion::new_anchor(
-                version_id,
-                edge_id,
-                temporal,
-                label,
-                source,
-                target,
-                properties.clone(),
-            )
+        let logical = self.edge_logical_version_count(edge_id);
+        self.check_version_cap("edge", edge_id, logical, version_id)?;
+        let prev = self.edge_version_heads.get(&edge_id).copied();
+        let ends = EdgeEnds {
+            label,
+            source,
+            target,
         };
+        let mut version =
+            self.build_edge_version(edge_id, version_id, temporal, ends, &properties, prev)?;
         version.provenance = provenance;
 
-        // Handle pre-anchor hooks (BEFORE storing).
-        //
-        // Issue #383: gated by the per-edge snapshot policy, symmetric with the
-        // node path above. See `snapshot_policy` for the rationale and the
-        // backward-compatible default (`Snapshot`).
+        // Issue #383: the per-edge snapshot policy gates the pre-anchor
+        // hooks, as for nodes.
         if version.is_anchor() && self.edge_anchor_triggers_vector_snapshot(edge_id) {
             self.run_pre_anchor_hooks_into(
                 &self.pre_edge_anchor_hooks,
@@ -1309,97 +1218,139 @@ impl HistoricalStorage {
             );
         }
 
-        // Link previous version to this one and close its temporal intervals
-        if let Some(prev_id) = prev_version_id
-            && let Some(prev) = self.edge_versions.get_mut(&prev_id)
-        {
-            // Capture the intervals before modification for temporal index update
-            let old_temporal = *prev.temporal();
-
-            Self::close_previous_version_intervals(prev, version_id, &temporal)?;
-
-            // Update temporal indexes to reflect the closed intervals (Issue #209)
-            if let Some(ref indexes) = self.temporal_indexes {
-                let new_temporal = *prev.temporal();
-
-                // Update valid time end if it was closed
-                if old_temporal.valid_time().end() != new_temporal.valid_time().end() {
-                    indexes.update_edge_valid_time_end(
-                        edge_id,
-                        prev_id,
-                        new_temporal.valid_time().end(),
-                    );
-                }
-
-                // Update transaction time end if it was closed
-                if old_temporal.transaction_time().end() != new_temporal.transaction_time().end() {
-                    indexes.update_edge_transaction_time_end(
-                        edge_id,
-                        prev_id,
-                        new_temporal.transaction_time().end(),
-                    );
-                }
+        if let Some(prev_id) = prev {
+            if let Some((old, new)) =
+                chain::supersede(&mut self.edge_versions, prev_id, version_id, &temporal)?
+            {
+                self.sync_superseded_edge(edge_id, prev_id, source, target, &old, &new);
             }
-
-            // #3504: the superseded version's OWN valid interval now stays open
-            // (append-only) -- close_previous_version_intervals no longer closes
-            // it. Mirror the version chain's masking in the denormalized temporal
-            // adjacency index by closing the prior entry's TRANSACTION time (the
-            // tx-close that still happens on supersession and that hides the
-            // superseded version from current-state reads) instead of its valid
-            // time. This keeps a deleted/updated edge from reappearing in
-            // traversals while preserving snapshot isolation for reads anchored
-            // before the supersession (an earlier-tx query still sees the entry).
-            if let Some(ref adj_index) = self.temporal_adjacency_index {
-                let new_temporal = *prev.temporal();
-                if old_temporal.transaction_time().end() != new_temporal.transaction_time().end() {
-                    adj_index.close_edge_transaction_time_of(
-                        edge_id,
-                        source,
-                        target,
-                        old_temporal.valid_time().start(),
-                        old_temporal.transaction_time().start(),
-                        new_temporal.transaction_time().end(),
-                    );
-                }
-            }
-        }
-
-        // See the node path: keep a still-recorded superseded head tracked.
-        if let Some(prev_id) = prev_version_id {
             self.track_edge_slice_if_open(edge_id, prev_id);
         }
 
-        // Check if anchor before storing (for notifications and caching)
-        let is_anchor = version.is_anchor();
+        let is_anchor = self.edge_tables().store(edge_id, version, properties);
+        self.notify_edge_version(edge_id, version_id, &temporal, is_anchor);
 
-        // Store the version and update indexes
-        self.edge_versions.insert(version_id, version);
-        self.edge_version_heads.insert(edge_id, version_id);
-        *self.edge_version_counts.entry(edge_id).or_insert(0) += 1;
-        if version_id.is_structural() {
-            *self.edge_structural_counts.entry(edge_id).or_insert(0) += 1;
+        // Tombstones are deletions: they do not go into the temporal
+        // adjacency index. Insert last, when the intervals are final.
+        if !is_tombstone {
+            self.index_edge_adjacency(edge_id, ends, &temporal);
         }
+        Ok(())
+    }
 
-        // Issue #212: Update cached stats counters for O(1) stats() retrieval
-        if is_anchor {
-            self.cached_edge_anchor_count += 1;
+    /// Build an edge version as an anchor or a delta from `prev`. See
+    /// [`build_node_version`](Self::build_node_version).
+    fn build_edge_version(
+        &mut self,
+        edge_id: EdgeId,
+        version_id: VersionId,
+        temporal: BiTemporalInterval,
+        ends: EdgeEnds,
+        properties: &PropertyMap,
+        prev: Option<VersionId>,
+    ) -> Result<EdgeVersion> {
+        let (slot, count) = chain::pick_slot(
+            &self.edge_versions,
+            &self.edge_versions_since_anchor,
+            edge_id,
+            prev,
+            self.config.anchor_interval as usize,
+        )?;
+        let EdgeEnds {
+            label,
+            source,
+            target,
+        } = ends;
+        let version = if let ChainSlot::Delta(prev_id) = slot {
+            let old = self.reconstruct_edge_properties(prev_id)?;
+            EdgeVersion::new_delta(
+                version_id, edge_id, temporal, label, source, target, &old, properties, prev_id,
+            )
         } else {
-            self.cached_edge_delta_count += 1;
+            let mut anchor = EdgeVersion::new_anchor(
+                version_id,
+                edge_id,
+                temporal,
+                label,
+                source,
+                target,
+                properties.clone(),
+            );
+            anchor.prev_version = slot.prev();
+            anchor
+        };
+        self.edge_versions_since_anchor.insert(edge_id, count);
+        Ok(version)
+    }
+
+    /// Mutable views of the edge version tables.
+    fn edge_tables(&mut self) -> ChainTables<'_, EdgeId, EdgeVersion> {
+        ChainTables {
+            versions: &mut self.edge_versions,
+            heads: &mut self.edge_version_heads,
+            counts: &mut self.edge_version_counts,
+            structural_counts: &mut self.edge_structural_counts,
+            anchor_count: &mut self.cached_edge_anchor_count,
+            delta_count: &mut self.cached_edge_delta_count,
+            property_cache: &self.edge_property_cache,
+            anchor_cache: &self.edge_anchor_cache,
         }
+    }
 
-        // Issue #210: Cache properties for ALL versions (anchors and deltas) to avoid
-        // reconstructing properties we just added when creating the next delta.
-        let props_arc = Arc::new(properties);
-        self.edge_property_cache
-            .insert(version_id, props_arc.clone());
-
-        // Anchors are also cached in the dedicated anchor cache for fallback
-        if is_anchor {
-            self.edge_anchor_cache.insert(version_id, props_arc);
+    /// Update the indexes after an edge head is superseded.
+    ///
+    /// `old` and `new` are the old head's interval before and after
+    /// [`chain::supersede`]. The temporal indexes get the closed ends
+    /// (Issue #209).
+    ///
+    /// #3504: the old head's valid interval stays open. The temporal
+    /// adjacency index closes the old entry's transaction time instead, as
+    /// the version chain does. Thus a deleted or updated edge does not come
+    /// back in traversals, and a read from an earlier transaction time still
+    /// sees the entry.
+    fn sync_superseded_edge(
+        &self,
+        edge_id: EdgeId,
+        prev_id: VersionId,
+        source: NodeId,
+        target: NodeId,
+        old: &BiTemporalInterval,
+        new: &BiTemporalInterval,
+    ) {
+        let tx_closed = old.transaction_time().end() != new.transaction_time().end();
+        if let Some(ref indexes) = self.temporal_indexes {
+            if old.valid_time().end() != new.valid_time().end() {
+                indexes.update_edge_valid_time_end(edge_id, prev_id, new.valid_time().end());
+            }
+            if tx_closed {
+                indexes.update_edge_transaction_time_end(
+                    edge_id,
+                    prev_id,
+                    new.transaction_time().end(),
+                );
+            }
         }
+        if tx_closed && let Some(ref adj_index) = self.temporal_adjacency_index {
+            adj_index.close_edge_transaction_time_of(
+                edge_id,
+                source,
+                target,
+                old.valid_time().start(),
+                old.transaction_time().start(),
+                new.transaction_time().end(),
+            );
+        }
+    }
 
-        // Notify observers
+    /// Send the events for a new edge version. See
+    /// [`notify_node_version`](Self::notify_node_version).
+    fn notify_edge_version(
+        &self,
+        edge_id: EdgeId,
+        version_id: VersionId,
+        temporal: &BiTemporalInterval,
+        is_anchor: bool,
+    ) {
         let timestamp = temporal.transaction_time().start();
         notify_observers(
             &self.observers,
@@ -1410,9 +1361,6 @@ impl HistoricalStorage {
                 is_anchor,
             },
         );
-        // Issue #383: symmetric with the node path — gate the second snapshot
-        // trigger (`EdgeAnchorCreated`, consumed by `VectorIndexObserver`) on
-        // the per-edge policy. `EdgeVersionCreated` above remains ungated.
         if is_anchor && self.edge_anchor_triggers_vector_snapshot(edge_id) {
             notify_observers(
                 &self.observers,
@@ -1423,34 +1371,33 @@ impl HistoricalStorage {
                 },
             );
         }
+    }
 
-        // Update temporal adjacency index if configured
-        // Insert after all operations complete so temporal intervals are finalized
-        // Skip tombstones - they represent deletions and shouldn't appear in traversal queries
-        if !is_tombstone
-            && let Some(ref adj_index) = self.temporal_adjacency_index
-            && let Err(_e) = adj_index.insert_edge(
-                edge_id,
-                source,
-                target,
-                label,
-                temporal.valid_time().start(),
-                temporal.valid_time().end(),
-                temporal.transaction_time().start(),
-                temporal.transaction_time().end(),
-            )
-        {
+    /// Insert an edge version into the temporal adjacency index, if one is
+    /// configured. A failed insert is logged, not returned.
+    fn index_edge_adjacency(&self, edge_id: EdgeId, ends: EdgeEnds, temporal: &BiTemporalInterval) {
+        let Some(ref adj_index) = self.temporal_adjacency_index else {
+            return;
+        };
+        if let Err(_e) = adj_index.insert_edge(
+            edge_id,
+            ends.source,
+            ends.target,
+            ends.label,
+            temporal.valid_time().start(),
+            temporal.valid_time().end(),
+            temporal.transaction_time().start(),
+            temporal.transaction_time().end(),
+        ) {
             #[cfg(feature = "observability")]
             tracing::warn!(
                 edge_id = %edge_id,
-                source = %source,
-                target = %target,
+                source = %ends.source,
+                target = %ends.target,
                 error = %_e,
                 "Failed to insert edge into temporal adjacency index"
             );
         }
-
-        Ok(())
     }
 
     /// Reconstruct the properties of a node version.
@@ -3504,64 +3451,12 @@ impl HistoricalStorage {
         ))
     }
 
-    /// Count versions since the last anchor using a generic version lookup function.
+    /// Count the node versions from `version_id` back to the nearest anchor.
     ///
-    /// This is a generic helper that works for both nodes and edges, reducing code duplication.
-    /// The `get_version` closure provides type-specific version lookup.
-    ///
-    /// # Note (Issue #208)
-    /// This method is no longer used in production code (replaced by cached counters for O(1) performance),
-    /// but is retained for testing purposes to verify cache correctness.
-    #[cfg(test)]
-    fn count_versions_since_anchor<'a, V: EntityVersion + 'a>(
-        &'a self,
-        version_id: VersionId,
-        get_version: impl Fn(VersionId) -> Option<&'a V>,
-    ) -> usize {
-        let mut count = 0;
-        let mut current_id = version_id;
-
-        loop {
-            if let Some(version) = get_version(current_id) {
-                if version.is_anchor() {
-                    return count;
-                }
-                count += 1;
-
-                if let Some(prev_id) = version.prev_version() {
-                    current_id = prev_id;
-                } else {
-                    return count;
-                }
-            } else {
-                return count;
-            }
-        }
-    }
-
-    /// Count how many versions exist since the last anchor (for a node).
-    ///
-    /// Note: The closure overhead is negligible and typically optimized away by LLVM.
-    /// If profiling shows this is a hotspot, consider monomorphizing.
-    ///
-    /// # Note (Issue #208)
-    /// This method is no longer used in production code, retained for testing only.
+    /// Test only: production uses the cached counters (Issue #208).
     #[cfg(test)]
     fn count_versions_since_anchor_node(&self, version_id: VersionId) -> usize {
-        self.count_versions_since_anchor(version_id, |vid| self.node_versions.get(&vid))
-    }
-
-    /// Count how many versions exist since the last anchor (for an edge).
-    ///
-    /// Note: The closure overhead is negligible and typically optimized away by LLVM.
-    /// If profiling shows this is a hotspot, consider monomorphizing.
-    ///
-    /// # Note (Issue #208)
-    /// This method is no longer used in production code, retained for testing only.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    fn count_versions_since_anchor_edge(&self, version_id: VersionId) -> usize {
-        self.count_versions_since_anchor(version_id, |vid| self.edge_versions.get(&vid))
+        chain::count_since_anchor(&self.node_versions, version_id)
     }
 
     /// Run the given ordered pre-anchor hooks and, if any resolves a snapshot
@@ -3587,44 +3482,6 @@ impl HistoricalStorage {
         {
             version_data.set_vector_snapshot_id(snapshot_id);
         }
-    }
-
-    /// Close the temporal intervals of a previous version when a new version is created.
-    ///
-    /// This helper handles the common logic of linking versions together and closing
-    /// the temporal intervals of the previous version at the new version's start time.
-    fn close_previous_version_intervals<V: EntityVersion>(
-        prev_version: &mut V,
-        new_version_id: VersionId,
-        new_temporal: &BiTemporalInterval,
-    ) -> Result<()> {
-        prev_version.set_next_version(Some(new_version_id));
-
-        // Work on a local copy, apply modifications, then write back
-        let mut prev_temporal = *prev_version.temporal();
-
-        // #3504: The superseded version's valid-time interval must stay
-        // append-only -- we deliberately do NOT close it here. The version
-        // chain is a transaction-time partition: every write/replay path
-        // unconditionally tx-closes the prior head (below), so at any tx
-        // coordinate at most one version is visible and current-state reads
-        // already skip the superseded version. Closing its valid_to in place at
-        // the successor's valid_from would retroactively shrink an interval that
-        // earlier-tx-time read snapshots still observe (the prior version's
-        // transaction-time window remains open to them), making a node that was
-        // alive at snapshot time disappear -- a snapshot-isolation violation on
-        // the valid dimension (residual of #3435; #3437 fixed the tx-time half).
-        // The tx-close alone is both necessary and sufficient.
-
-        if prev_temporal.is_currently_recorded()
-            && new_temporal.transaction_time().start() > prev_temporal.transaction_time().start()
-        {
-            prev_temporal =
-                prev_temporal.close_transaction_time(new_temporal.transaction_time().start())?;
-        }
-
-        *prev_version.temporal_mut() = prev_temporal;
-        Ok(())
     }
 
     /// Extract version metadata and data for copy-out reconstruction (nodes).
@@ -4027,302 +3884,26 @@ impl HistoricalStorage {
     /// cold-migrated versions absent from the hot map (the heuristic would
     /// rewire around them).
     pub(crate) fn rebuild_version_chains(&mut self) {
-        // === Rebuild node version chains ===
-
-        // Group versions by node ID
-        let mut node_versions_by_id: FastHashMap<NodeId, Vec<VersionId>> = FastHashMap::default();
-        for (vid, version) in &self.node_versions {
-            node_versions_by_id
-                .entry(version.node_id)
-                .or_default()
-                .push(*vid);
+        let groups = chain::group_by_entity(&self.node_versions, |v| v.node_id);
+        for (node_id, version_ids) in groups {
+            chain::rebuild_chain(
+                &mut self.node_versions,
+                &mut self.node_version_heads,
+                &mut self.node_versions_since_anchor,
+                node_id,
+                version_ids,
+            );
         }
-
-        // For each node, sort versions by tx_time and link them
-        for (node_id, mut version_ids) in node_versions_by_id {
-            // Sort by transaction time start (ascending order), tie-breaking on
-            // the unique `version_id`. The `version_id` tie-break makes the chain
-            // order deterministic when two versions share a `tx_start` (the input
-            // `version_ids` come from HashMap iteration, whose order is
-            // non-deterministic); without it the head and every reconstructed read
-            // would depend on iteration order (AC6 for counterfactual replay).
-            // Phase 2: Use TIMESTAMP_MAX instead of i64::MAX
-            use crate::core::temporal::TIMESTAMP_MAX;
-            version_ids.sort_by_key(|vid| {
-                (
-                    self.node_versions
-                        .get(vid)
-                        .map(|v| v.temporal.transaction_time().start())
-                        .unwrap_or(TIMESTAMP_MAX),
-                    *vid,
-                )
-            });
-
-            // An entity restored from a current-format (Issue #3387) file
-            // carries exact persisted chain links and tx-time closures; only a
-            // legacy file (every link `None`) needs the heuristic rebuild. The
-            // distinction matters for structural carry-forward versions: they
-            // are still-recorded slices that are NOT the latest version and
-            // share a transaction time with their successor, so the heuristic
-            // (sort by tx time, close every non-latest open interval, head =
-            // last) would mis-order, mis-close, and mis-head them. Legacy files
-            // predate structural versions.
-            let has_persisted_links = version_ids.iter().any(|vid| {
-                self.node_versions
-                    .get(vid)
-                    .is_some_and(|v| v.prev_version.is_some() || v.next_version.is_some())
-            });
-
-            // Link prev/next (legacy files only; persisted links are exact)
-            for i in 0..version_ids.len() {
-                if has_persisted_links {
-                    break;
-                }
-                let vid = version_ids[i];
-
-                // Link to previous version (earlier in time)
-                let prev = if i > 0 {
-                    Some(version_ids[i - 1])
-                } else {
-                    None
-                };
-
-                // Link to next version (later in time)
-                let next = if i < version_ids.len() - 1 {
-                    Some(version_ids[i + 1])
-                } else {
-                    None
-                };
-
-                if let Some(version) = self.node_versions.get_mut(&vid) {
-                    // Fill only missing links: restored links are exact
-                    // (Issue #3387) and must not be overwritten.
-                    if version.prev_version.is_none() {
-                        version.prev_version = prev;
-                    }
-                    if version.next_version.is_none() {
-                        version.next_version = next;
-                    }
-                }
-            }
-
-            // Fix transaction-time end for non-latest versions.
-            // Persistence only stores tx_start; after loading every version has
-            // tx_end = TIMESTAMP_MAX.  Reconstruct: version[i].tx_end = version[i+1].tx_start.
-            // Guard: skip if next_tx_start <= this version's tx_start to avoid zero-width [T,T) intervals.
-            let heuristic_len = if has_persisted_links {
-                0
-            } else {
-                version_ids.len()
-            };
-            for i in 0..heuristic_len.saturating_sub(1) {
-                let next_tx_start = self
-                    .node_versions
-                    .get(&version_ids[i + 1])
-                    .map(|v| v.temporal.transaction_time().start())
-                    .unwrap_or(TIMESTAMP_MAX);
-
-                if let Some(version) = self.node_versions.get_mut(&version_ids[i])
-                    && version.temporal.transaction_time().is_current()
-                    && next_tx_start > version.temporal.transaction_time().start()
-                    && let Ok(new_temporal) = version.temporal.close_transaction_time(next_tx_start)
-                {
-                    version.temporal = new_temporal;
-                }
-            }
-
-            // Set head to the latest version (last in sorted order)
-            if let Some(&last_sorted) = version_ids.last() {
-                // With persisted links, the head is the end of the chain:
-                // follow `next_version` from the tx-latest version (a
-                // structural version can sort after its same-transaction
-                // successor by id).
-                let mut latest_vid = last_sorted;
-                if has_persisted_links {
-                    for _ in 0..version_ids.len() {
-                        match self
-                            .node_versions
-                            .get(&latest_vid)
-                            .and_then(|v| v.next_version)
-                        {
-                            Some(next) if self.node_versions.contains_key(&next) => {
-                                latest_vid = next
-                            }
-                            _ => break,
-                        }
-                    }
-                }
-                self.node_version_heads.insert(node_id, latest_vid);
-
-                // Issue #208: Rebuild counter cache for anchor interval checks
-                // Count versions since last anchor by walking backwards from head
-                let mut count = 0;
-                let mut current_id = latest_vid;
-
-                while let Some(version) = self.node_versions.get(&current_id) {
-                    if version.is_anchor() {
-                        // Found anchor, counter is 0
-                        break;
-                    }
-                    // Delta version, increment counter and continue
-                    count += 1;
-                    if let Some(prev_id) = version.prev_version {
-                        current_id = prev_id;
-                    } else {
-                        // No more versions (shouldn't happen, first is always anchor)
-                        break;
-                    }
-                }
-
-                self.node_versions_since_anchor.insert(node_id, count);
-            }
+        let groups = chain::group_by_entity(&self.edge_versions, |v| v.edge_id);
+        for (edge_id, version_ids) in groups {
+            chain::rebuild_chain(
+                &mut self.edge_versions,
+                &mut self.edge_version_heads,
+                &mut self.edge_versions_since_anchor,
+                edge_id,
+                version_ids,
+            );
         }
-
-        // === Rebuild edge version chains ===
-
-        // Group versions by edge ID
-        let mut edge_versions_by_id: FastHashMap<EdgeId, Vec<VersionId>> = FastHashMap::default();
-        for (vid, version) in &self.edge_versions {
-            edge_versions_by_id
-                .entry(version.edge_id)
-                .or_default()
-                .push(*vid);
-        }
-
-        // For each edge, sort versions by tx_time and link them
-        for (edge_id, mut version_ids) in edge_versions_by_id {
-            // Sort by transaction time start (ascending order), tie-breaking on
-            // the unique `version_id` for deterministic chain order under equal
-            // `tx_start` (see the node-chain comment above).
-            // Phase 2: Use TIMESTAMP_MAX (already imported above)
-            version_ids.sort_by_key(|vid| {
-                (
-                    self.edge_versions
-                        .get(vid)
-                        .map(|v| v.temporal.transaction_time().start())
-                        .unwrap_or(TIMESTAMP_MAX),
-                    *vid,
-                )
-            });
-
-            // An entity restored from a current-format (Issue #3387) file
-            // carries exact persisted chain links and tx-time closures; only a
-            // legacy file (every link `None`) needs the heuristic rebuild. The
-            // distinction matters for structural carry-forward versions: they
-            // are still-recorded slices that are NOT the latest version and
-            // share a transaction time with their successor, so the heuristic
-            // (sort by tx time, close every non-latest open interval, head =
-            // last) would mis-order, mis-close, and mis-head them. Legacy files
-            // predate structural versions.
-            let has_persisted_links = version_ids.iter().any(|vid| {
-                self.edge_versions
-                    .get(vid)
-                    .is_some_and(|v| v.prev_version.is_some() || v.next_version.is_some())
-            });
-
-            // Link prev/next (legacy files only; persisted links are exact)
-            for i in 0..version_ids.len() {
-                if has_persisted_links {
-                    break;
-                }
-                let vid = version_ids[i];
-
-                // Link to previous version (earlier in time)
-                let prev = if i > 0 {
-                    Some(version_ids[i - 1])
-                } else {
-                    None
-                };
-
-                // Link to next version (later in time)
-                let next = if i < version_ids.len() - 1 {
-                    Some(version_ids[i + 1])
-                } else {
-                    None
-                };
-
-                if let Some(version) = self.edge_versions.get_mut(&vid) {
-                    // Fill only missing links: restored links are exact
-                    // (Issue #3387) and must not be overwritten.
-                    if version.prev_version.is_none() {
-                        version.prev_version = prev;
-                    }
-                    if version.next_version.is_none() {
-                        version.next_version = next;
-                    }
-                }
-            }
-
-            // Fix transaction-time end for non-latest edge versions (mirror node logic).
-            // Guard: skip if next_tx_start <= this version's tx_start to avoid zero-width [T,T) intervals.
-            let heuristic_len = if has_persisted_links {
-                0
-            } else {
-                version_ids.len()
-            };
-            for i in 0..heuristic_len.saturating_sub(1) {
-                let next_tx_start = self
-                    .edge_versions
-                    .get(&version_ids[i + 1])
-                    .map(|v| v.temporal.transaction_time().start())
-                    .unwrap_or(TIMESTAMP_MAX);
-
-                if let Some(version) = self.edge_versions.get_mut(&version_ids[i])
-                    && version.temporal.transaction_time().is_current()
-                    && next_tx_start > version.temporal.transaction_time().start()
-                    && let Ok(new_temporal) = version.temporal.close_transaction_time(next_tx_start)
-                {
-                    version.temporal = new_temporal;
-                }
-            }
-
-            // Set head to the latest version (last in sorted order)
-            if let Some(&last_sorted) = version_ids.last() {
-                // With persisted links, the head is the end of the chain:
-                // follow `next_version` from the tx-latest version (a
-                // structural version can sort after its same-transaction
-                // successor by id).
-                let mut latest_vid = last_sorted;
-                if has_persisted_links {
-                    for _ in 0..version_ids.len() {
-                        match self
-                            .edge_versions
-                            .get(&latest_vid)
-                            .and_then(|v| v.next_version)
-                        {
-                            Some(next) if self.edge_versions.contains_key(&next) => {
-                                latest_vid = next
-                            }
-                            _ => break,
-                        }
-                    }
-                }
-                self.edge_version_heads.insert(edge_id, latest_vid);
-
-                // Issue #208: Rebuild counter cache for anchor interval checks
-                // Count versions since last anchor by walking backwards from head
-                let mut count = 0;
-                let mut current_id = latest_vid;
-
-                while let Some(version) = self.edge_versions.get(&current_id) {
-                    if version.is_anchor() {
-                        // Found anchor, counter is 0
-                        break;
-                    }
-                    // Delta version, increment counter and continue
-                    count += 1;
-                    if let Some(prev_id) = version.prev_version {
-                        current_id = prev_id;
-                    } else {
-                        // No more versions (shouldn't happen, first is always anchor)
-                        break;
-                    }
-                }
-
-                self.edge_versions_since_anchor.insert(edge_id, count);
-            }
-        }
-
         // Heads are final: re-derive the still-recorded non-head slices.
         self.rebuild_open_slices();
     }
