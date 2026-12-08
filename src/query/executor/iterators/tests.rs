@@ -3767,3 +3767,86 @@ fn temporal_traversal_without_index_reads_current_adjacency() {
         [b]
     );
 }
+
+/// An edge without an index entry (the per-node capacity is full) is still a
+/// candidate through the current adjacency (Issue #3964).
+#[test]
+fn temporal_traversal_reads_current_adjacency_when_index_is_full() {
+    use crate::index::temporal_adjacency::{TemporalAdjacencyConfig, TemporalAdjacencyIndex};
+
+    let current = Arc::new(CurrentStorage::new());
+    let a = current
+        .create_node("Person", PropertyMapBuilder::new().build())
+        .unwrap();
+    let b = current
+        .create_node("Person", PropertyMapBuilder::new().build())
+        .unwrap();
+    let edge = current
+        .create_edge(a, b, "KNOWS", PropertyMapBuilder::new().build())
+        .unwrap();
+    let mut hist = HistoricalStorage::new();
+    // A capacity of zero refuses every entry.
+    hist.set_temporal_adjacency_index(Arc::new(TemporalAdjacencyIndex::new(
+        TemporalAdjacencyConfig {
+            max_entries_per_node: 0,
+        },
+    )));
+    let person = GLOBAL_INTERNER.intern("Person").unwrap();
+    for (node, version) in [(a, 1), (b, 2)] {
+        hist.add_node_version(
+            node,
+            VersionId::new(version).unwrap(),
+            1000.into(),
+            1000.into(),
+            person,
+            PropertyMapBuilder::new().build(),
+            false,
+        )
+        .unwrap();
+    }
+    hist.add_edge_version(
+        edge,
+        VersionId::new(3).unwrap(),
+        1000.into(),
+        1000.into(),
+        GLOBAL_INTERNER.intern("KNOWS").unwrap(),
+        a,
+        b,
+        PropertyMapBuilder::new().build(),
+        false,
+    )
+    .unwrap();
+    assert!(
+        hist.get_outgoing_edges_at_time(a, 1500.into(), 1500.into())
+            .is_empty()
+    );
+    let s = (current, Arc::new(RwLock::new(hist)));
+    assert_eq!(temporal_hop(&s, a.as_u64(), Direction::Outgoing, None), [b]);
+    assert_eq!(
+        temporal_hop(&s, b.as_u64(), Direction::Incoming, Some("KNOWS")),
+        [a]
+    );
+    assert_eq!(
+        temporal_hop(&s, a.as_u64(), Direction::Both, Some("KNOWS")),
+        [b]
+    );
+}
+
+/// The same traversal with the temporal version index set. Then
+/// `find_edge_version_at_time` uses the index, not the version chain.
+#[test]
+fn temporal_traversal_with_temporal_version_index() {
+    let s = temporal_traversal_storages(true);
+    {
+        let mut hist = s.1.write();
+        hist.set_temporal_indexes(Arc::new(crate::index::temporal::TemporalIndexes::new()));
+        hist.rebuild_temporal_index_from_versions();
+    }
+    let (n1, n2) = (NodeId::new(1).unwrap(), NodeId::new(2).unwrap());
+    assert_eq!(
+        temporal_hop(&s, 1, Direction::Outgoing, Some("KNOWS")),
+        [n2]
+    );
+    assert_eq!(temporal_hop(&s, 2, Direction::Incoming, None), [n1]);
+    assert!(temporal_hop_at(&s, 500, 1, Direction::Outgoing, None).is_empty());
+}

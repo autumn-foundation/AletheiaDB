@@ -1,16 +1,18 @@
 //! Issue #3964: an `AS OF` traversal follows an edge that existed at the
 //! `AS OF` time and was deleted later.
 //!
-//! The fixture is `a:Src -[:KNOWS]-> b:Dst -[:KNOWS]-> c:Far`. The test takes
-//! `then` after all writes, then deletes `a -> b`. Each query anchors both time
-//! dimensions at `then`, before the delete.
+//! The fixture is `a:Src -[:KNOWS]-> b:Dst -[:KNOWS]-> c:Far`. The fixture
+//! records `then` after all writes. Next, it deletes `a -> b`. Each query sets
+//! the valid time and the transaction time to `then`, unless it says otherwise.
 
 use std::thread;
 use std::time::Duration;
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::PropertyMapBuilder;
-use aletheiadb::core::id::EdgeId;
+use aletheiadb::api::transaction::WriteOps;
+use aletheiadb::core::id::{EdgeId, NodeId};
+use aletheiadb::core::namespace::{Namespace, NamespaceScope};
 use aletheiadb::core::property::PropertyValue;
 use aletheiadb::core::temporal::{Timestamp, time};
 
@@ -20,6 +22,8 @@ struct Fixture {
     then: i64,
     /// The deleted edge.
     edge_ab: EdgeId,
+    a: NodeId,
+    b: NodeId,
 }
 
 fn name(n: &str) -> aletheiadb::core::property::PropertyMap {
@@ -33,7 +37,8 @@ fn after(t: i64) {
     }
 }
 
-fn fixture() -> Fixture {
+/// The fixture before the delete.
+fn fixture_before_delete() -> Fixture {
     let db = AletheiaDB::new().expect("db");
     let a = db.create_node("Src", name("a")).expect("a");
     let b = db.create_node("Dst", name("b")).expect("b");
@@ -41,12 +46,27 @@ fn fixture() -> Fixture {
     let knows = || PropertyMapBuilder::new().insert("w", 1i64).build();
     let edge_ab = db.create_edge(a, b, "KNOWS", knows()).expect("a->b");
     db.create_edge(b, c, "KNOWS", knows()).expect("b->c");
+    // Two commits in one microsecond get one wall-clock time. Wait, so that
+    // `then` is after the logical time of the last write.
+    after(time::now().wallclock());
     let then = time::now().wallclock();
     after(then);
-    db.delete_edge_with_valid_time(edge_ab, None)
+    Fixture {
+        db,
+        then,
+        edge_ab,
+        a,
+        b,
+    }
+}
+
+fn fixture() -> Fixture {
+    let f = fixture_before_delete();
+    // The call from the issue.
+    f.db.delete_edge_with_valid_time(f.edge_ab, None)
         .expect("delete a->b");
     after(time::now().wallclock());
-    Fixture { db, then, edge_ab }
+    f
 }
 
 /// The sorted `name` values of the rows of an AQL query.
@@ -156,9 +176,8 @@ fn as_of_after_delete_does_not_follow_deleted_edge() {
     assert!(names(&f.db, &as_of(now, "(n:Dst)<-[:KNOWS]-(m)")).is_empty());
 }
 
-/// The edge history still holds the deleted edge at `then`.
 #[test]
-fn historical_read_agrees_at_then() {
+fn fixture_edge_visible_at_then() {
     let f = fixture();
     let then = Timestamp::from(f.then);
     let edge = f.db.get_edge_at_time(f.edge_ab, then, then).expect("edge");
@@ -169,21 +188,124 @@ fn historical_read_agrees_at_then() {
 #[test]
 fn edge_created_after_then_is_not_followed() {
     let f = fixture();
-    let a = names(&f.db, "MATCH (n:Src) RETURN n");
-    assert_eq!(a, ["a"]);
-    let src =
-        f.db.execute_aql("MATCH (n:Src) RETURN n")
-            .and_then(|r| r.collect_all())
-            .expect("src")[0]
-            .entity
-            .as_node()
-            .expect("node")
-            .id;
     let d = f.db.create_node("Dst", name("d")).expect("d");
-    f.db.create_edge(src, d, "KNOWS", PropertyMapBuilder::new().build())
+    f.db.create_edge(f.a, d, "KNOWS", PropertyMapBuilder::new().build())
         .expect("a->d");
     assert_eq!(names(&f.db, &as_of(f.then, "(n:Src)-[:KNOWS]->(m)")), ["b"]);
     assert_eq!(names(&f.db, "MATCH (n:Src)-[:KNOWS]->(m) RETURN m"), ["d"]);
+}
+
+/// The transaction time decides which record the query reads.
+#[test]
+fn mixed_times_follow_the_transaction_time() {
+    let f = fixture();
+    let now = time::now().wallclock();
+    // Valid time before the delete, transaction time after it: the delete is
+    // recorded, so the edge is gone.
+    let q = format!(
+        "AS OF {then}, {now} MATCH (n:Src)-[:KNOWS]->(m) RETURN m",
+        then = f.then
+    );
+    assert!(names(&f.db, &q).is_empty());
+    // Valid time after the delete, transaction time before it: the record at
+    // `then` has an open valid interval, so the edge is there.
+    let q = format!(
+        "AS OF {now}, {then} MATCH (n:Src)-[:KNOWS]->(m) RETURN m",
+        then = f.then
+    );
+    assert_eq!(names(&f.db, &q), ["b"]);
+}
+
+/// The query reads the edge version that is visible at its time.
+#[test]
+fn updated_then_deleted_edge_uses_version_at_time() {
+    let f = fixture_before_delete();
+    f.db.write(|tx| {
+        tx.update_edge(
+            f.edge_ab,
+            PropertyMapBuilder::new().insert("w", 2i64).build(),
+        )
+    })
+    .expect("update a->b");
+    after(time::now().wallclock());
+    let updated = time::now().wallclock();
+    after(updated);
+    f.db.delete_edge_with_valid_time(f.edge_ab, None)
+        .expect("delete a->b");
+    after(time::now().wallclock());
+
+    let at = |t: i64, w: i64| {
+        format!("AS OF {t}, {t} MATCH (n:Src)-[r:KNOWS]->(m) WHERE r.w = {w} RETURN m")
+    };
+    assert_eq!(names(&f.db, &at(f.then, 1)), ["b"]);
+    assert!(names(&f.db, &at(f.then, 2)).is_empty());
+    assert_eq!(names(&f.db, &at(updated, 2)), ["b"]);
+    assert!(names(&f.db, &at(updated, 1)).is_empty());
+    let q = as_of(updated, "(n:Src)-[:KNOWS]->(m)");
+    assert_eq!(names(&f.db, &q), ["b"], "one row per edge");
+}
+
+/// A deleted self-loop gives the same rows as the live self-loop did. Without
+/// an edge variable, the traversal does not bind its start node again. With
+/// an edge variable, it gives one row for each edge.
+#[test]
+fn deleted_self_loop_matches_live_self_loop() {
+    let db = AletheiaDB::new().expect("db");
+    let s = db.create_node("Loop", name("s")).expect("s");
+    let edge = db
+        .create_edge(
+            s,
+            s,
+            "KNOWS",
+            PropertyMapBuilder::new().insert("w", 1i64).build(),
+        )
+        .expect("s->s");
+    let patterns = [
+        "(n:Loop)-[]-(m)",
+        "(n:Loop)-[:KNOWS]->(m)",
+        "(n:Loop)<-[:KNOWS]-(m)",
+        "(n:Loop)-[r:KNOWS]->(m) WHERE r.w = 1",
+        "(n:Loop)<-[r:KNOWS]-(m) WHERE r.w = 1",
+        "(n:Loop)-[r:KNOWS]-(m) WHERE r.w = 1",
+    ];
+    let live: Vec<Vec<String>> = patterns
+        .iter()
+        .map(|p| names(&db, &format!("MATCH {p} RETURN m")))
+        .collect();
+    assert_eq!(live[3], ["s"], "a bound edge emits the start node");
+    after(time::now().wallclock());
+    let then = time::now().wallclock();
+    after(then);
+    db.delete_edge_with_valid_time(edge, None).expect("delete");
+    after(time::now().wallclock());
+    for (pattern, rows) in patterns.iter().zip(&live) {
+        assert_eq!(&names(&db, &as_of(then, pattern)), rows, "{pattern}");
+    }
+}
+
+/// A cascade delete of the target removes the node and the edge.
+#[test]
+fn cascade_deleted_target_is_followed() {
+    let f = fixture_before_delete();
+    f.db.write(|tx| tx.delete_node_cascade(f.b))
+        .expect("delete b");
+    after(time::now().wallclock());
+    assert_eq!(names(&f.db, &as_of(f.then, "(n:Src)-[:KNOWS]->(m)")), ["b"]);
+    assert!(names(&f.db, "MATCH (n:Src)-[:KNOWS]->(m) RETURN m").is_empty());
+}
+
+/// A namespace scope reads the edge and the target at the query time.
+#[test]
+fn scoped_traversal_follows_deleted_edge() {
+    let f = fixture();
+    let q = as_of(f.then, "(n:Src)-[:KNOWS]->(m)");
+    let default = NamespaceScope::Single(Namespace::new("default").expect("namespace"));
+    let rows =
+        f.db.execute_aql_scoped(&q, default)
+            .and_then(|r| r.collect_all())
+            .expect("scoped query");
+    let ids: Vec<NodeId> = rows.iter().filter_map(|r| r.entity.node_id()).collect();
+    assert_eq!(ids, [f.b]);
 }
 
 /// `ALIGN` binds its pattern under the outer `AS OF`. So it binds the deleted

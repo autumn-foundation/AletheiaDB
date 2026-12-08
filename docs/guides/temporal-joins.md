@@ -148,7 +148,8 @@ difference between one `< 30ms` response and 100+ sequential calls.
 - **A `MATCH` at the current state does not bind a deleted or retracted
   entity.** It finds candidates in the current adjacency and label index. To
   bind such an entity, put an outer `AS OF` at a point where the entity was
-  valid. Set both dimensions before the delete (`#3225`). Under `AS OF`, the
+  valid. For a deleted entity, set the valid time and the transaction time
+  before the delete (`#3225`). Under `AS OF`, the
   traversal gets its candidate edges from the temporal adjacency index
   (`#3964`). After the bind, the alignment applies **closed valid intervals**
   to the participant nodes and to the gating edge. Thus a participant that is
