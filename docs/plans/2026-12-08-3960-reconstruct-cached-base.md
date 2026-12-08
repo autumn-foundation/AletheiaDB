@@ -105,8 +105,9 @@ changes:
 - New tests: a hot anchor predecessor, a key removal after a cached base,
   and the `MaxDepthExceeded` entity. The property test also removes hot
   versions, turns off the primary cache, and checks the counters per read.
-- Not done: a benchmark for a cold-tier chain, and a test for a failing cold
-  read. Both need a tiered-storage fixture.
+- Tiered-storage tests: an edge chain with cold versions, a cold anchor from
+  the anchor cache (one cold read, not two), and a failed cold read.
+- Not done: a benchmark for a cold-tier chain.
 
 ## Benchmark
 

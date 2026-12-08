@@ -6,6 +6,7 @@
 use super::*;
 use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::property::PropertyMapBuilder;
+use crate::storage::tiered_storage::TieredStorage;
 use proptest::prelude::*;
 
 fn vid(n: u64) -> VersionId {
@@ -311,6 +312,87 @@ fn max_depth_error_names_the_entity() {
     edges.max_reconstruction_depth = 0;
     let err = edges.reconstruct_edge_properties(vid(3)).unwrap_err();
     assert_eq!(depth_entity(err), EdgeId::new(1).unwrap().to_string());
+}
+
+/// Historical storage with a cold tier in `dir`.
+fn tiered_storage(dir: &tempfile::TempDir) -> (HistoricalStorage, Arc<TieredStorage>) {
+    use crate::storage::redb_cold_storage::{RedbColdStorage, RedbConfig};
+    use crate::storage::tiered_storage::TieredStorageConfig;
+
+    let cold = RedbColdStorage::new(dir.path().join("cold.redb"), RedbConfig::new()).unwrap();
+    let tiered = Arc::new(TieredStorage::new(
+        TieredStorageConfig::default(),
+        Arc::new(cold),
+    ));
+    let mut storage = HistoricalStorage::with_config_retention_and_cache_size(
+        AnchorConfig::default(),
+        RetentionPolicy::default(),
+        0,
+    );
+    storage.set_tiered_storage(tiered.clone());
+    (storage, tiered)
+}
+
+/// An edge chain with versions in the cold tier reconstructs. The walk
+/// reads the cold versions from the tiered layer.
+#[test]
+fn edge_chain_reads_cold_versions() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (mut storage, tiered) = tiered_storage(&dir);
+    add_edge_chain(&mut storage, 4);
+    for k in [2, 3] {
+        let version = storage.get_edge_version(vid(k)).unwrap().clone();
+        tiered.cold_storage().store_edge_version(&version).unwrap();
+        storage.__test_remove_edge_version(vid(k));
+    }
+
+    let v4 = storage.reconstruct_edge_properties(vid(4)).unwrap();
+    assert_eq!(n_of(&v4), Some(4));
+}
+
+/// A cold anchor in the anchor cache needs no cold read. The walk reads
+/// only the cold delta.
+#[test]
+fn cold_anchor_in_anchor_cache_skips_cold_read() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (mut storage, tiered) = tiered_storage(&dir);
+    add_node_chain(&mut storage, 3);
+    for k in [1, 2] {
+        let version = storage.get_node_version(vid(k)).unwrap().clone();
+        tiered.cold_storage().store_node_version(&version).unwrap();
+        storage.__test_remove_node_version(vid(k));
+    }
+
+    let before = tiered.metrics().cold_hits;
+    let v3 = storage.reconstruct_node_properties(vid(3)).unwrap();
+    assert_eq!(n_of(&v3), Some(3));
+    assert_eq!(
+        tiered.metrics().cold_hits - before,
+        1,
+        "only v2 is read from the cold tier"
+    );
+    assert_eq!(storage.cache_metrics().partial_cache_hits, 1);
+}
+
+/// A failed cold read gives its own error, not `MissingAnchor`.
+#[test]
+fn cold_read_error_is_returned() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let (mut storage, tiered) = tiered_storage(&dir);
+    add_node_chain(&mut storage, 3);
+    storage.__test_remove_node_version(vid(2));
+    tiered
+        .cold_storage()
+        .put_raw_node_value_for_test(vid(2).as_u64(), b"not a version");
+
+    let err = storage.reconstruct_node_properties(vid(3)).unwrap_err();
+    assert!(
+        !matches!(
+            err,
+            crate::core::error::Error::Temporal(TemporalError::MissingAnchor { .. })
+        ),
+        "expected the cold read error, got {err:?}"
+    );
 }
 
 proptest! {
