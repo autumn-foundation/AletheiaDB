@@ -171,3 +171,26 @@ fn dimension_tokens_match_mcp_surface_tokens() {
     assert_eq!(LimitDimension::ResultRows.as_str(), "result_rows");
     assert_eq!(LimitDimension::MemoryBytes.as_str(), "memory_bytes");
 }
+
+/// Clone class `limits::merge_dimension`: this copy must give the result the
+/// shared case table gives for every case, and name the dimension it was
+/// called with when it rejects an override.
+#[test]
+fn merge_dimension_matches_shared_spec() {
+    for case in crate::query::limits::test_merge_spec::MERGE_DIMENSION_SPEC {
+        let got = merge_dimension(
+            case.default_v,
+            case.ceiling,
+            case.override_v,
+            LimitDimension::MemoryBytes,
+        );
+        if let Err(e) = &got {
+            assert_eq!(e.dimension, LimitDimension::MemoryBytes, "{case:?}");
+        }
+        assert_eq!(
+            got.map_err(|e| (e.requested, e.ceiling)),
+            case.expected,
+            "{case:?}"
+        );
+    }
+}

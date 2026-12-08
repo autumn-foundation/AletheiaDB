@@ -115,6 +115,14 @@ check:
 lint:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+# Report copy-pasted production code (clone classes) with jscpd.
+# Config: .jscpd.json (Rust under src/ and crates/, test files excluded).
+# The JSON report lands in target/jscpd/jscpd-report.json. Needs Node (npx).
+# Informational: it never fails the build. Read a clone class's history before
+# merging it (duplication is cheaper than the wrong abstraction).
+clones:
+    npx --yes jscpd@4 --config .jscpd.json
+
 # Verify each Nova/semantic-search category compiles standalone
 check-features:
     @echo "=== no default features ===" && cargo check --no-default-features --tests
