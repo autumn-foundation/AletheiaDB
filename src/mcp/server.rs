@@ -12352,3 +12352,6 @@ mod protocol_tests;
 mod tool_path_tests;
 #[cfg(test)]
 mod unscoped_path_tests;
+
+#[cfg(test)]
+mod node_tool_tests;
