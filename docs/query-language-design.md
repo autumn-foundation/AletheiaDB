@@ -213,6 +213,10 @@ MATCH (n:Person {name: "Alice"})
 RETURN n
 ```
 
+An `AS OF` traversal follows the edges that were valid at the coordinate. This
+includes an edge that was deleted after the coordinate. To see such an edge,
+set both dimensions before the delete (Issue #3964).
+
 ### Temporal Aggregation Windows (Issue #3363)
 
 Bucket a matched node's **valid-time history** into fixed, non-overlapping

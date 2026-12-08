@@ -240,16 +240,10 @@ fn overlap_two_entities_hand_computed() {
 // (`overlap_edge_appears_and_disappears_mid_range`,
 // `overlap_co_hold_ends_at_participant_retraction`,
 // `events_participant_nulled_after_retraction`,
-// `sample_index_absent_at_or_after_closed_valid_to`). A *fully* retracted /
-// deleted edge OR node is removed from the current adjacency / label index, so
-// — like #3225 AS OF traversal, which enumerates candidates from current state
-// — it can no longer be bound by a MATCH (verified: retract / future-retract /
-// detach all drop the entity from binding, and update-after-retract is
-// rejected, so no bindable closed-interval participant can be constructed
-// through the public API). The alignment math itself fully honors the closed
-// interval once an entity is bound; only candidate discovery is current-state.
-// This is a documented v1 limitation, so the closed-interval semantics are
-// unit-tested rather than e2e.)
+// `sample_index_absent_at_or_after_closed_valid_to`). A current-state MATCH
+// does not bind a fully retracted or deleted edge or node, so these tests are
+// unit tests. An outer `AS OF` before the delete binds a deleted edge (#3964,
+// `tests/aql_as_of_deleted_edge.rs`).)
 // ---------------------------------------------------------------------------
 
 #[test]

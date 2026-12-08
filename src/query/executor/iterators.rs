@@ -1690,27 +1690,6 @@ impl TraversalIterator {
         }
     }
 
-    /// Check if an edge existed at the specified temporal context using a pre-acquired lock guard.
-    /// Returns true if no temporal context is set (current state query).
-    #[inline]
-    fn edge_visible_at_time(
-        &self,
-        edge_id: crate::core::EdgeId,
-        historical_guard: &Option<parking_lot::RwLockReadGuard<'_, HistoricalStorage>>,
-    ) -> bool {
-        match self.temporal_context {
-            Some((valid_time, tx_time)) => {
-                // Use the pre-acquired guard to avoid per-edge lock acquisition
-                historical_guard
-                    .as_ref()
-                    .expect("historical_guard must be Some when temporal_context is Some")
-                    .find_edge_version_at_time(edge_id, valid_time, tx_time)
-                    .is_some()
-            }
-            None => true, // No temporal context, use current state
-        }
-    }
-
     /// Push one step onto the path arena, returning its index (Issue #3794).
     ///
     /// Amortized O(1): the arena grows geometrically, so enqueueing an edge
@@ -1739,11 +1718,85 @@ impl TraversalIterator {
         path
     }
 
-    fn get_neighbors(&self, node_id: NodeId) -> Vec<(NodeId, crate::core::EdgeId)> {
-        // Acquire historical lock ONCE for all edge checks in this call.
-        // This avoids the performance regression of acquiring per-edge locks.
-        let historical_guard = self.temporal_context.map(|_| self.historical.read());
+    /// List the `(neighbor, edge)` pairs of one hop from `node_id`.
+    ///
+    /// A temporal traversal gets its candidates from the temporal adjacency
+    /// index. Thus it finds an edge that was deleted after the coordinate
+    /// (Issue #3964). A current-state traversal uses the current adjacency.
+    fn get_neighbors(&self, node_id: NodeId) -> Vec<(NodeId, EdgeId)> {
+        let Some((valid_time, tx_time)) = self.temporal_context else {
+            return self.current_neighbors(node_id, |_| true);
+        };
+        // One read lock for all edges of this hop.
+        let historical = self.historical.read();
+        if historical.get_temporal_adjacency_index().is_some() {
+            return self.temporal_neighbors(&historical, node_id, valid_time, tx_time);
+        }
+        // A standalone `HistoricalStorage` can have no temporal adjacency
+        // index. Then filter the current adjacency. This path does not find
+        // an edge that was deleted after the coordinate.
+        self.current_neighbors(node_id, |edge_id| {
+            historical
+                .find_edge_version_at_time(edge_id, valid_time, tx_time)
+                .is_some()
+        })
+    }
 
+    /// List one hop from `node_id` at `(valid_time, tx_time)` (Issue #3964).
+    ///
+    /// The temporal adjacency index gives the candidate edges. The edge
+    /// version that is visible at the coordinate gives the label and the
+    /// endpoints. In each direction, edges come in ascending id order.
+    fn temporal_neighbors(
+        &self,
+        historical: &HistoricalStorage,
+        node_id: NodeId,
+        valid_time: Timestamp,
+        tx_time: Timestamp,
+    ) -> Vec<(NodeId, EdgeId)> {
+        // A label that is not interned matches no edge.
+        let label = match self.label.as_deref() {
+            Some(label) => match GLOBAL_INTERNER.get_id(label) {
+                Some(id) => Some(id),
+                None => return Vec::new(),
+            },
+            None => None,
+        };
+        // `outgoing` tells which endpoint of the edge is `node_id`.
+        let hop = |edge_id: EdgeId, outgoing: bool| -> Option<(NodeId, EdgeId)> {
+            let version_id = historical.find_edge_version_at_time(edge_id, valid_time, tx_time)?;
+            let version = historical.get_edge_version(version_id)?;
+            if label.is_some_and(|label| label != version.label) {
+                return None;
+            }
+            let (near, far) = if outgoing {
+                (version.source, version.target)
+            } else {
+                (version.target, version.source)
+            };
+            (near == node_id).then_some((far, edge_id))
+        };
+        let mut neighbors = Vec::new();
+        if matches!(self.direction, Direction::Outgoing | Direction::Both) {
+            let mut ids = historical.get_outgoing_edges_at_time(node_id, valid_time, tx_time);
+            ids.sort_unstable();
+            neighbors.extend(ids.into_iter().filter_map(|id| hop(id, true)));
+        }
+        if matches!(self.direction, Direction::Incoming | Direction::Both) {
+            let mut ids = historical.get_incoming_edges_at_time(node_id, valid_time, tx_time);
+            ids.sort_unstable();
+            neighbors.extend(ids.into_iter().filter_map(|id| hop(id, false)));
+        }
+        neighbors
+    }
+
+    /// List one hop from `node_id` from the current adjacency. `visible`
+    /// removes edges that the traversal must not see.
+    fn current_neighbors(
+        &self,
+        node_id: NodeId,
+        visible: impl Fn(EdgeId) -> bool,
+    ) -> Vec<(NodeId, EdgeId)> {
         match self.direction {
             Direction::Outgoing => {
                 // Use iterator methods to avoid intermediate Vec allocation (Issue #187)
@@ -1751,7 +1804,7 @@ impl TraversalIterator {
                     self.current
                         .get_outgoing_edges_with_label_iter(node_id, label)
                         .filter_map(|edge_id| {
-                            if !self.edge_visible_at_time(edge_id, &historical_guard) {
+                            if !visible(edge_id) {
                                 return None;
                             }
                             // Zero-copy: only get target NodeId, not full Edge (Issue #190)
@@ -1765,7 +1818,7 @@ impl TraversalIterator {
                     self.current
                         .get_outgoing_edges_iter(node_id)
                         .filter_map(|edge_id| {
-                            if !self.edge_visible_at_time(edge_id, &historical_guard) {
+                            if !visible(edge_id) {
                                 return None;
                             }
                             // Zero-copy: only get target NodeId, not full Edge (Issue #190)
@@ -1783,7 +1836,7 @@ impl TraversalIterator {
                     self.current
                         .get_incoming_edges_with_label_iter(node_id, label)
                         .filter_map(|edge_id| {
-                            if !self.edge_visible_at_time(edge_id, &historical_guard) {
+                            if !visible(edge_id) {
                                 return None;
                             }
                             // Zero-copy: only get source NodeId, not full Edge (Issue #190)
@@ -1797,7 +1850,7 @@ impl TraversalIterator {
                     self.current
                         .get_incoming_edges_iter(node_id)
                         .filter_map(|edge_id| {
-                            if !self.edge_visible_at_time(edge_id, &historical_guard) {
+                            if !visible(edge_id) {
                                 return None;
                             }
                             // Zero-copy: only get source NodeId, not full Edge (Issue #190)
@@ -1813,26 +1866,24 @@ impl TraversalIterator {
                 // Use iterator methods to avoid intermediate Vec allocation (Issue #187)
                 // Helper closure to process edges and add to neighbors
                 // Zero-copy: only get target NodeId, not full Edge (Issue #190)
-                let process_outgoing =
-                    |edge_id, neighbors: &mut Vec<(NodeId, crate::core::EdgeId)>| {
-                        if !self.edge_visible_at_time(edge_id, &historical_guard) {
-                            return;
-                        }
-                        if let Ok(target) = self.current.get_edge_target(edge_id) {
-                            neighbors.push((target, edge_id));
-                        }
-                    };
+                let process_outgoing = |edge_id, neighbors: &mut Vec<(NodeId, EdgeId)>| {
+                    if !visible(edge_id) {
+                        return;
+                    }
+                    if let Ok(target) = self.current.get_edge_target(edge_id) {
+                        neighbors.push((target, edge_id));
+                    }
+                };
 
                 // Zero-copy: only get source NodeId, not full Edge (Issue #190)
-                let process_incoming =
-                    |edge_id, neighbors: &mut Vec<(NodeId, crate::core::EdgeId)>| {
-                        if !self.edge_visible_at_time(edge_id, &historical_guard) {
-                            return;
-                        }
-                        if let Ok(source) = self.current.get_edge_source(edge_id) {
-                            neighbors.push((source, edge_id));
-                        }
-                    };
+                let process_incoming = |edge_id, neighbors: &mut Vec<(NodeId, EdgeId)>| {
+                    if !visible(edge_id) {
+                        return;
+                    }
+                    if let Ok(source) = self.current.get_edge_source(edge_id) {
+                        neighbors.push((source, edge_id));
+                    }
+                };
 
                 if let Some(ref label) = self.label {
                     // ⚡ Bolt Optimization: Instantiate iterators once to avoid duplicate lookups,
