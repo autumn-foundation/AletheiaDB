@@ -107,6 +107,20 @@ impl StubDaemon {
     fn captured(&self) -> Vec<CapturedRequest> {
         self.captured.lock().expect("captured lock").clone()
     }
+
+    /// Waits until the stub has `count` requests, or until `timeout` ends.
+    /// Use it for a frame that gets no reply: its POST can arrive after the
+    /// reply to a later frame.
+    fn wait_for_captured(&self, count: usize, timeout: Duration) -> Vec<CapturedRequest> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let captured = self.captured();
+            if captured.len() >= count || Instant::now() >= deadline {
+                return captured;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 impl Drop for StubDaemon {
@@ -497,7 +511,9 @@ fn daemon_mode_notification_produces_no_response_line() {
         "the first stdout line answers the REQUEST, not the notification: {response}"
     );
 
-    let captured = stub.captured();
+    // The notification gets no reply, so the reply to frame 42 can come
+    // before the notification reaches the daemon. Wait for both frames.
+    let captured = stub.wait_for_captured(2, Duration::from_secs(5));
     assert_eq!(captured.len(), 2, "both frames reached the daemon");
     // Frames are relayed concurrently, so arrival ORDER is not guaranteed —
     // assert the set. What matters is that the notification was forwarded and

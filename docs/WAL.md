@@ -235,7 +235,6 @@ let start_lsn = persisted_lsn.map_or(LSN::initial(), |lsn| lsn.next());
 // Track max IDs seen in replayed WAL entries
 let mut max_node_id: Option<u64> = None;
 let mut max_edge_id: Option<u64> = None;
-let mut max_version_id: Option<u64> = None;
 let mut next_version_id: u64 = 1;
 
 // Replay WAL entries
@@ -289,9 +288,8 @@ if let Some(max_node_id) = max_node_id {
 if let Some(max_edge_id) = max_edge_id {
     current.init_edge_id_generator(max_edge_id + 1);
 }
-if let Some(max_version_id) = max_version_id {
-    current.init_version_id_generator(max_version_id + 1);
-}
+// `bump_next_version_id` strips the structural tag from each id first.
+current.ensure_version_id_generator_at_least(next_version_id);
 ```
 
 **Why This Matters:**

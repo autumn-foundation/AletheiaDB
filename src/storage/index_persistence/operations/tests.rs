@@ -1657,3 +1657,224 @@ fn snapshot_persist_from_snapshot_uses_keyring_and_writes_encrypted() {
         "round-tripped temporal snapshot must recover the single persisted version"
     );
 }
+
+// Issue #3967: the version id seed must compare sequence numbers, not raw ids.
+// A structural id (bit 62) is larger than every ordinary id.
+
+/// Persists `current` and `historical`, loads them into new storage through
+/// `load_indexes_startup`, and returns the next version id of the new
+/// generator.
+fn startup_next_version_id(current: CurrentStorage, historical: HistoricalStorage) -> u64 {
+    use crate::core::id::IdGenerator;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(IndexPersistenceManager::new(temp_dir.path()));
+    persist_all_indexes_at_lsn(
+        &Arc::new(current),
+        &Arc::new(RwLock::new(historical)),
+        &Arc::new(TemporalIndexes::new()),
+        &manager,
+        &Arc::new(PersistenceTracker::new()),
+        0,
+    )
+    .unwrap();
+
+    let version_id_gen = Arc::new(IdGenerator::new());
+    load_indexes_startup(
+        &manager,
+        &Arc::new(CurrentStorage::new()),
+        &Arc::new(RwLock::new(HistoricalStorage::new())),
+        &Arc::new(IdGenerator::new()),
+        &Arc::new(IdGenerator::new()),
+        &version_id_gen,
+    );
+    version_id_gen.current()
+}
+
+/// An edge from node 1 to node 2.
+fn seed_edge(id: u64, version: VersionId) -> crate::core::graph::Edge {
+    crate::core::graph::Edge::new(
+        crate::core::id::EdgeId::new(id).unwrap(),
+        GLOBAL_INTERNER.intern("Seed3967").unwrap(),
+        NodeId::new(1).unwrap(),
+        NodeId::new(2).unwrap(),
+        PropertyMapBuilder::new().build(),
+        version,
+    )
+}
+
+fn seed_node(id: u64, version: VersionId) -> crate::core::graph::Node {
+    crate::core::graph::Node::new(
+        NodeId::new(id).unwrap(),
+        GLOBAL_INTERNER.intern("Seed3967").unwrap(),
+        PropertyMapBuilder::new().build(),
+        version,
+    )
+}
+
+/// Graph seed: a current node and a current edge hold structural ids with a
+/// lower sequence than the ordinary id of another current node.
+#[test]
+fn test_issue_3967_startup_graph_seed_strips_structural_tag() {
+    let current = CurrentStorage::new();
+    current
+        .insert_node_direct(seed_node(1, VersionId::new(6).unwrap()), time::now())
+        .unwrap();
+    current
+        .insert_node_direct(seed_node(2, VersionId::structural(5).unwrap()), time::now())
+        .unwrap();
+    current
+        .insert_edge_direct(seed_edge(1, VersionId::structural(4).unwrap()))
+        .unwrap();
+
+    let next = startup_next_version_id(current, HistoricalStorage::new());
+    assert_eq!(next, 7, "the seed must be above sequence 6");
+}
+
+/// Temporal seed: structural node and edge versions, and a later ordinary
+/// version that is not current (an edge retraction in the issue).
+#[test]
+fn test_issue_3967_startup_temporal_seed_strips_structural_tag() {
+    use crate::core::id::EdgeId;
+
+    let current = CurrentStorage::new();
+    for i in 1..=2 {
+        current
+            .insert_node_direct(seed_node(i, VersionId::new(i).unwrap()), time::now())
+            .unwrap();
+    }
+    let mut historical = HistoricalStorage::new();
+    let now = time::now();
+    let label = GLOBAL_INTERNER.intern("Seed3967").unwrap();
+    historical
+        .add_node_version(
+            NodeId::new(1).unwrap(),
+            VersionId::structural(8).unwrap(),
+            now,
+            now,
+            label,
+            PropertyMapBuilder::new().build(),
+            false,
+        )
+        .unwrap();
+    historical
+        .add_edge_version(
+            EdgeId::new(1).unwrap(),
+            VersionId::new(9).unwrap(),
+            now,
+            now,
+            label,
+            NodeId::new(1).unwrap(),
+            NodeId::new(2).unwrap(),
+            PropertyMapBuilder::new().build(),
+            true,
+        )
+        .unwrap();
+    historical
+        .add_edge_version(
+            EdgeId::new(2).unwrap(),
+            VersionId::structural(7).unwrap(),
+            now,
+            now,
+            label,
+            NodeId::new(1).unwrap(),
+            NodeId::new(2).unwrap(),
+            PropertyMapBuilder::new().build(),
+            false,
+        )
+        .unwrap();
+
+    let next = startup_next_version_id(current, historical);
+    assert_eq!(next, 10, "the seed must be above sequence 9");
+}
+
+mod issue_3967_props {
+    use super::*;
+    use crate::core::id::EdgeId;
+    use proptest::prelude::*;
+
+    /// Where a version goes: a current node, a current edge, a historical
+    /// node version or a historical edge version.
+    #[derive(Debug, Clone, Copy)]
+    enum Place {
+        GraphNode,
+        GraphEdge,
+        HistoryNode,
+        HistoryEdge,
+    }
+
+    fn place() -> impl Strategy<Value = Place> {
+        prop_oneof![
+            Just(Place::GraphNode),
+            Just(Place::GraphEdge),
+            Just(Place::HistoryNode),
+            Just(Place::HistoryEdge),
+        ]
+    }
+
+    fn version(seq: u64, structural: bool) -> VersionId {
+        if structural {
+            VersionId::structural(seq).unwrap()
+        } else {
+            VersionId::new(seq).unwrap()
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        /// For each mix of ordinary and structural ids in the graph and
+        /// temporal indexes, the seed is one above the highest sequence.
+        /// Each sequence occurs once. Nodes 1 and 2 are the edge endpoints.
+        #[test]
+        fn startup_seed_is_above_every_sequence(
+            ends in (0u64..500, 500u64..1_000, any::<bool>()),
+            versions in prop::collection::btree_map(
+                1_000u64..2_000,
+                (place(), any::<bool>()),
+                0..8,
+            ),
+        ) {
+            let current = CurrentStorage::new();
+            current
+                .insert_node_direct(seed_node(1, version(ends.0, ends.2)), time::now())
+                .unwrap();
+            current
+                .insert_node_direct(seed_node(2, version(ends.1, false)), time::now())
+                .unwrap();
+            let mut historical = HistoricalStorage::new();
+            let label = GLOBAL_INTERNER.intern("Seed3967").unwrap();
+            let now = time::now();
+            for (n, (&seq, &(place, structural))) in (3u64..).zip(&versions) {
+                let v = version(seq, structural);
+                let empty = PropertyMapBuilder::new().build();
+                match place {
+                    Place::GraphNode => current
+                        .insert_node_direct(seed_node(n, v), time::now())
+                        .unwrap(),
+                    Place::GraphEdge => current.insert_edge_direct(seed_edge(n, v)).unwrap(),
+                    Place::HistoryNode => historical
+                        .add_node_version(NodeId::new(n).unwrap(), v, now, now, label, empty, false)
+                        .unwrap(),
+                    Place::HistoryEdge => historical
+                        .add_edge_version(
+                            EdgeId::new(n).unwrap(),
+                            v,
+                            now,
+                            now,
+                            label,
+                            NodeId::new(1).unwrap(),
+                            NodeId::new(2).unwrap(),
+                            empty,
+                            false,
+                        )
+                        .unwrap(),
+                }
+            }
+
+            let next = startup_next_version_id(current, historical);
+            let highest = versions.keys().copied().chain([ends.1]).max().unwrap_or(0);
+            prop_assert_eq!(next, highest + 1);
+        }
+    }
+}
