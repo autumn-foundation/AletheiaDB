@@ -2363,3 +2363,126 @@ fn test_reconstruct_node_base_applies_intermediate_deltas() {
         "base for v3 must include v2's delta applied on the anchor"
     );
 }
+
+// Issue #3967: the version id seed must compare sequence numbers, not raw ids.
+// A structural id (bit 62) is larger than every ordinary id.
+
+/// Writes a checkpoint of `current` and `historical`, then recovers it and
+/// returns the next version id of the recovered generator. It recovers twice,
+/// with `recover` and with `recover_with_cold_storage`, and the two must agree.
+fn recovered_next_version_id(
+    current: &CurrentStorage,
+    historical: &HistoricalStorage,
+) -> Result<u64> {
+    let temp_dir = TempDir::new().unwrap();
+    let data_dir = temp_dir.path().join("data");
+    let mut manager = CheckpointManager::new(CheckpointConfig::with_data_dir(&data_dir))?;
+    manager.create_checkpoint(LSN(0), current, historical)?;
+
+    let mut manager = CheckpointManager::new(CheckpointConfig::with_data_dir(&data_dir))?;
+    let wal =
+        ConcurrentWalSystem::new(ConcurrentWalSystemConfig::new(temp_dir.path().join("wal")))?;
+    let (recovered, _historical, _lsn) = manager.recover(&wal)?;
+    let next = recovered.get_version_id_generator_current();
+
+    let mut manager = CheckpointManager::new(CheckpointConfig::with_data_dir(&data_dir))?;
+    let cold = manager.recover_with_cold_storage(&wal, None)?;
+    assert_eq!(
+        cold.current.get_version_id_generator_current(),
+        next,
+        "both recovery paths must give the same seed"
+    );
+    Ok(next)
+}
+
+fn seed_label() -> crate::core::InternedString {
+    GLOBAL_INTERNER.intern("Seed3967").unwrap()
+}
+
+/// Graph seed: a current node and a current edge hold structural ids with a
+/// lower sequence than the ordinary id of another current node.
+#[test]
+fn test_issue_3967_graph_seed_strips_structural_tag() -> Result<()> {
+    use crate::core::id::EdgeId;
+
+    let current = CurrentStorage::new();
+    let props = || PropertyMapBuilder::new().build();
+    current.insert_node_direct(
+        Node::new(NodeId::new(1)?, seed_label(), props(), VersionId::new(6)?),
+        time::now(),
+    )?;
+    current.insert_node_direct(
+        Node::new(
+            NodeId::new(2)?,
+            seed_label(),
+            props(),
+            VersionId::structural(5)?,
+        ),
+        time::now(),
+    )?;
+    current.insert_edge_direct(crate::core::graph::Edge::new(
+        EdgeId::new(1)?,
+        seed_label(),
+        NodeId::new(1)?,
+        NodeId::new(2)?,
+        props(),
+        VersionId::structural(4)?,
+    ))?;
+
+    let next = recovered_next_version_id(&current, &HistoricalStorage::new())?;
+    assert_eq!(next, 7, "the seed must be above sequence 6");
+    Ok(())
+}
+
+/// Historical seed: structural node and edge versions, and a later ordinary
+/// version that is not current (an edge retraction in the issue).
+#[test]
+fn test_issue_3967_historical_seed_strips_structural_tag() -> Result<()> {
+    use crate::core::id::EdgeId;
+
+    let current = CurrentStorage::new();
+    let props = || PropertyMapBuilder::new().build();
+    for i in 1..=2 {
+        current.insert_node_direct(
+            Node::new(NodeId::new(i)?, seed_label(), props(), VersionId::new(i)?),
+            time::now(),
+        )?;
+    }
+    let mut historical = HistoricalStorage::new();
+    let now = time::now();
+    historical.add_node_version(
+        NodeId::new(1)?,
+        VersionId::structural(8)?,
+        now,
+        now,
+        seed_label(),
+        props(),
+        false,
+    )?;
+    historical.add_edge_version(
+        EdgeId::new(1)?,
+        VersionId::new(9)?,
+        now,
+        now,
+        seed_label(),
+        NodeId::new(1)?,
+        NodeId::new(2)?,
+        props(),
+        true,
+    )?;
+    historical.add_edge_version(
+        EdgeId::new(2)?,
+        VersionId::structural(7)?,
+        now,
+        now,
+        seed_label(),
+        NodeId::new(1)?,
+        NodeId::new(2)?,
+        props(),
+        false,
+    )?;
+
+    let next = recovered_next_version_id(&current, &historical)?;
+    assert_eq!(next, 10, "the seed must be above sequence 9");
+    Ok(())
+}

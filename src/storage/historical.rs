@@ -7,7 +7,8 @@
 //! The anchor+delta strategy minimizes storage overhead:
 //! - Anchors are created every N versions (configurable)
 //! - Deltas store only changed properties
-//! - Reconstruction walks backward to nearest anchor and applies deltas forward
+//! - Reconstruction walks back to the nearest anchor or a cached ancestor, then
+//!   applies deltas forward (`historical/reconstruct.rs`)
 //! - TinyLFU cache reduces redundant delta chain traversals for concurrent reads
 
 use crate::core::changefeed::{
@@ -38,6 +39,7 @@ use tracing;
 
 mod chain;
 mod hooks;
+mod reconstruct;
 mod slices;
 mod snapshot_policy;
 mod vector_timeline;
@@ -214,14 +216,16 @@ pub struct HistoricalStorage {
     /// Improvement #1: Dedicated cache for node anchor properties.
     ///
     /// This separate cache ensures anchors are never evicted by delta cache pressure,
-    /// providing guaranteed O(1) access to anchors even under heavy load. Anchors are
-    /// frequently reused as base points for delta reconstruction, so keeping them cached
-    /// reduces average reconstruction cost from O(N) to O(M) where M << N.
+    /// providing guaranteed O(1) access to anchors even under heavy load. A miss
+    /// uses a cached anchor as its start value when the anchor is not in the hot
+    /// tier (Issue #3960).
     node_anchor_cache: Arc<Cache<VersionId, Arc<PropertyMap>>>,
     /// Improvement #1: Dedicated cache for edge anchor properties.
     ///
     /// This separate cache ensures anchors are never evicted by delta cache pressure,
-    /// providing guaranteed O(1) access to anchors even under heavy load.
+    /// providing guaranteed O(1) access to anchors even under heavy load. A miss
+    /// uses a cached anchor as its start value when the anchor is not in the hot
+    /// tier (Issue #3960).
     edge_anchor_cache: Arc<Cache<VersionId, Arc<PropertyMap>>>,
     /// Improvement #3: Primary cache hit counter for adaptive sizing.
     ///
@@ -239,6 +243,9 @@ pub struct HistoricalStorage {
     /// Tracks cache misses requiring full property reconstruction from deltas.
     /// High values indicate insufficient cache capacity overall.
     full_reconstructions: Arc<AtomicU64>,
+    /// Misses that started from a cached ancestor, not the anchor record
+    /// (Issue #3960). A subset of `full_reconstructions`.
+    partial_cache_hits: Arc<AtomicU64>,
     /// Observers subscribed to storage events
     ///
     /// Multiple components can observe storage events (anchors, deletes, etc.)
@@ -427,6 +434,7 @@ impl HistoricalStorage {
             primary_cache_hits: Arc::new(AtomicU64::new(0)),
             anchor_cache_hits: Arc::new(AtomicU64::new(0)),
             full_reconstructions: Arc::new(AtomicU64::new(0)),
+            partial_cache_hits: Arc::new(AtomicU64::new(0)),
             observers: Vec::new(),
             pre_node_anchor_hooks: Vec::new(),
             pre_edge_anchor_hooks: Vec::new(),
@@ -1402,8 +1410,8 @@ impl HistoricalStorage {
 
     /// Reconstruct the properties of a node version.
     ///
-    /// This walks backward to find the nearest anchor, then applies all deltas
-    /// forward to reconstruct the full property state.
+    /// On a cache miss, this walks back to the nearest anchor or a cached
+    /// ancestor. Then it applies the deltas forward.
     ///
     /// **Cache Behavior**: Properties are cached by VersionId. Since properties are
     /// immutable per version and temporal visibility is checked separately in
@@ -1419,8 +1427,7 @@ impl HistoricalStorage {
 
     /// Get a node version from hot or cold storage.
     ///
-    /// This is a helper for reconstruction that checks hot storage first (fast path),
-    /// then falls back to tiered storage for cold data access.
+    /// Reads a version from the hot tier, then from the tiered layer.
     ///
     /// Returns `Err(VersionNotFound)` if the version doesn't exist in any tier.
     ///
@@ -1443,8 +1450,7 @@ impl HistoricalStorage {
 
     /// Get an edge version from hot or cold storage.
     ///
-    /// This is a helper for reconstruction that checks hot storage first (fast path),
-    /// then falls back to tiered storage for cold data access.
+    /// Reads a version from the hot tier, then from the tiered layer.
     ///
     /// Returns `Err(VersionNotFound)` if the version doesn't exist in any tier.
     ///
@@ -1465,252 +1471,10 @@ impl HistoricalStorage {
         }
     }
 
-    /// Iterative property reconstruction helper for nodes (Issue #211).
-    ///
-    /// This function implements the core iterative reconstruction algorithm.
-    /// It eliminates intermediate PropertyMap allocations and stack overflow risks.
-    ///
-    /// # Algorithm
-    /// 1. Collect version IDs backwards from target to anchor (O(anchor_interval) IDs)
-    /// 2. Extract anchor properties as base state
-    /// 3. Apply deltas in forward order (O(anchor_interval) delta applications)
-    ///
-    /// # Arguments
-    /// * `version_id` - The version to reconstruct properties for
-    ///
-    /// # Returns
-    /// * `Ok(PropertyMap)` - Reconstructed properties
-    /// * `Err(TemporalError::MaxDepthExceeded)` - Delta chain too deep (DoS protection)
-    /// * `Err(StorageError::VersionNotFound)` - Requested version does not exist
-    /// * `Err(TemporalError::MissingAnchor)` - An ancestor in the chain was removed
-    /// * `Err(TemporalError::CorruptedVersionChain)` - Invalid chain structure
-    fn reconstruct_node_properties_iterative(&self, version_id: VersionId) -> Result<PropertyMap> {
-        // Collect versions backwards from target to anchor. Keep each fetched
-        // version so the forward pass does not fetch it again. The walk
-        // borrows hot versions and does not clone them (Issue #3883).
-        // Pre-allocate with anchor_interval capacity to avoid reallocations
-        let mut versions: Vec<VersionRef<'_, NodeVersion>> =
-            Vec::with_capacity(self.config.anchor_interval as usize);
-        let mut current_id = version_id;
-        let mut chain_length = 0;
-
-        // Walk backwards until we find an anchor or hit depth limit
-        loop {
-            // Check depth limit for DoS protection
-            if chain_length >= self.max_reconstruction_depth {
-                let entity_id = self
-                    .node_versions
-                    .get(&version_id)
-                    .map(|v| v.node_id.to_string())
-                    .unwrap_or_else(|| format!("version {}", version_id));
-                return Err(TemporalError::MaxDepthExceeded {
-                    max_depth: MAX_RECONSTRUCTION_DEPTH,
-                    entity_id,
-                }
-                .into());
-            }
-
-            // After the first version is retrieved, a VersionNotFound on a subsequent
-            // lookup means the backward chain is broken: the ancestor (ultimately the
-            // anchor) has been removed. Return MissingAnchor rather than the generic
-            // VersionNotFound so callers can distinguish "version never existed" from
-            // "chain integrity was broken after creation".
-            let version = match self.get_node_version_any_tier(current_id) {
-                Ok(v) => v,
-                Err(crate::core::error::Error::Storage(StorageError::VersionNotFound(_)))
-                    if !versions.is_empty() =>
-                {
-                    let entity_id = versions
-                        .first()
-                        .map(|v| v.node_id.to_string())
-                        .unwrap_or_else(|| format!("version {}", version_id));
-                    return Err(TemporalError::MissingAnchor { entity_id }.into());
-                }
-                Err(e) => return Err(e),
-            };
-
-            let is_anchor = version.is_anchor();
-            let prev_id = version.prev_version;
-            let node_id = version.node_id;
-
-            // Store the fetched version (we'll process these in reverse)
-            versions.push(version);
-
-            // If we found an anchor, we're done collecting
-            if is_anchor {
-                break;
-            }
-
-            // Get previous version for delta chain traversal
-            current_id = prev_id.ok_or_else(|| TemporalError::CorruptedVersionChain {
-                entity_id: node_id.to_string(),
-                reason: "Delta version has no previous version".to_string(),
-            })?;
-
-            chain_length += 1;
-        }
-
-        // Now reconstruct properties by applying deltas in forward order.
-        // The last element in `versions` is the anchor (base state) --
-        // already fetched above, no need to fetch it again.
-        let anchor_version =
-            versions
-                .last()
-                .ok_or_else(|| TemporalError::CorruptedVersionChain {
-                    entity_id: format!("version {}", version_id),
-                    reason: "Empty version chain during reconstruction".to_string(),
-                })?;
-
-        let mut properties = match &anchor_version.data {
-            VersionData::Anchor { properties, .. } => properties.clone(),
-            VersionData::Delta { .. } => {
-                // This should never happen due to the is_anchor() check above
-                return Err(TemporalError::CorruptedVersionChain {
-                    entity_id: anchor_version.node_id.to_string(),
-                    reason: "Expected anchor at base of version chain".to_string(),
-                }
-                .into());
-            }
-        };
-
-        // Apply deltas in forward order (reverse of collection order).
-        // Skip the last element (the anchor). Its properties are the start value.
-        // Edit one map in place. Only the first edit copies the anchor map.
-        for version in versions.iter().rev().skip(1) {
-            match &version.data {
-                VersionData::Delta { delta } => {
-                    delta.apply_in_place(&mut properties);
-                }
-                VersionData::Anchor { .. } => {
-                    // This should never happen - only the last element should be an anchor
-                    return Err(TemporalError::CorruptedVersionChain {
-                        entity_id: version.node_id.to_string(),
-                        reason: "Found anchor in middle of delta chain".to_string(),
-                    }
-                    .into());
-                }
-            }
-        }
-
-        Ok(properties)
-    }
-
-    /// Iterative property reconstruction helper for edges (Issue #211).
-    ///
-    /// Mirrors the node reconstruction algorithm for consistency. See
-    /// `reconstruct_node_properties_iterative` for algorithm details.
-    fn reconstruct_edge_properties_iterative(&self, version_id: VersionId) -> Result<PropertyMap> {
-        // Collect versions backwards from target to anchor. The walk borrows
-        // hot versions. See `reconstruct_node_properties_iterative`.
-        // Pre-allocate with anchor_interval capacity to avoid reallocations
-        let mut versions: Vec<VersionRef<'_, EdgeVersion>> =
-            Vec::with_capacity(self.config.anchor_interval as usize);
-        let mut current_id = version_id;
-        let mut chain_length = 0;
-
-        // Walk backwards until we find an anchor or hit depth limit
-        loop {
-            // Check depth limit for DoS protection
-            if chain_length >= self.max_reconstruction_depth {
-                let entity_id = self
-                    .edge_versions
-                    .get(&version_id)
-                    .map(|v| v.edge_id.to_string())
-                    .unwrap_or_else(|| format!("version {}", version_id));
-                return Err(TemporalError::MaxDepthExceeded {
-                    max_depth: MAX_RECONSTRUCTION_DEPTH,
-                    entity_id,
-                }
-                .into());
-            }
-
-            // After the first version is retrieved, a VersionNotFound on a subsequent
-            // lookup means the backward chain is broken — the ancestor anchor has been
-            // removed. Return MissingAnchor rather than VersionNotFound.
-            let version = match self.get_edge_version_any_tier(current_id) {
-                Ok(v) => v,
-                Err(crate::core::error::Error::Storage(StorageError::VersionNotFound(_)))
-                    if !versions.is_empty() =>
-                {
-                    let entity_id = versions
-                        .first()
-                        .map(|v| v.edge_id.to_string())
-                        .unwrap_or_else(|| format!("version {}", version_id));
-                    return Err(TemporalError::MissingAnchor { entity_id }.into());
-                }
-                Err(e) => return Err(e),
-            };
-
-            let is_anchor = version.is_anchor();
-            let prev_id = version.prev_version;
-            let edge_id = version.edge_id;
-
-            // Store the fetched version (we'll process these in reverse)
-            versions.push(version);
-
-            // If we found an anchor, we're done collecting
-            if is_anchor {
-                break;
-            }
-
-            // Get previous version for delta chain traversal
-            current_id = prev_id.ok_or_else(|| TemporalError::CorruptedVersionChain {
-                entity_id: edge_id.to_string(),
-                reason: "Delta version has no previous version".to_string(),
-            })?;
-
-            chain_length += 1;
-        }
-
-        // Now reconstruct properties by applying deltas in forward order.
-        // The last element in `versions` is the anchor (base state) --
-        // already fetched above, no need to fetch it again.
-        let anchor_version =
-            versions
-                .last()
-                .ok_or_else(|| TemporalError::CorruptedVersionChain {
-                    entity_id: format!("version {}", version_id),
-                    reason: "Empty version chain during reconstruction".to_string(),
-                })?;
-
-        let mut properties = match &anchor_version.data {
-            VersionData::Anchor { properties, .. } => properties.clone(),
-            VersionData::Delta { .. } => {
-                // This should never happen due to the is_anchor() check above
-                return Err(TemporalError::CorruptedVersionChain {
-                    entity_id: anchor_version.edge_id.to_string(),
-                    reason: "Expected anchor at base of version chain".to_string(),
-                }
-                .into());
-            }
-        };
-
-        // Apply deltas in forward order (reverse of collection order).
-        // Skip the last element (the anchor). Its properties are the start value.
-        // Edit one map in place. Only the first edit copies the anchor map.
-        for version in versions.iter().rev().skip(1) {
-            match &version.data {
-                VersionData::Delta { delta } => {
-                    delta.apply_in_place(&mut properties);
-                }
-                VersionData::Anchor { .. } => {
-                    // This should never happen - only the last element should be an anchor
-                    return Err(TemporalError::CorruptedVersionChain {
-                        entity_id: version.edge_id.to_string(),
-                        reason: "Found anchor in middle of delta chain".to_string(),
-                    }
-                    .into());
-                }
-            }
-        }
-
-        Ok(properties)
-    }
-
     /// Internal node property reconstruction with dual-cache lookup.
     ///
-    /// Checks primary cache, then anchor cache fallback, then reconstructs
-    /// iteratively from the delta chain.
+    /// Checks the primary cache, then the anchor cache, then calls
+    /// `reconstruct_iterative`, which can start from a cached ancestor.
     fn reconstruct_node_properties_with_depth(&self, version_id: VersionId) -> Result<PropertyMap> {
         if let Some(cached) = self.node_property_cache.get(&version_id) {
             self.primary_cache_hits.fetch_add(1, Ordering::Relaxed);
@@ -1726,7 +1490,7 @@ impl HistoricalStorage {
 
         self.full_reconstructions.fetch_add(1, Ordering::Relaxed);
 
-        let properties = self.reconstruct_node_properties_iterative(version_id)?;
+        let properties = self.reconstruct_iterative(version_id, &self.node_chain_stores())?;
 
         // Populate cache for future reads
         self.node_property_cache
@@ -1749,8 +1513,8 @@ impl HistoricalStorage {
 
     /// Internal edge property reconstruction with dual-cache lookup.
     ///
-    /// Checks primary cache, then anchor cache fallback, then reconstructs
-    /// iteratively from the delta chain.
+    /// Checks the primary cache, then the anchor cache, then calls
+    /// `reconstruct_iterative`, which can start from a cached ancestor.
     fn reconstruct_edge_properties_with_depth(&self, version_id: VersionId) -> Result<PropertyMap> {
         if let Some(cached) = self.edge_property_cache.get(&version_id) {
             self.primary_cache_hits.fetch_add(1, Ordering::Relaxed);
@@ -1766,7 +1530,7 @@ impl HistoricalStorage {
 
         self.full_reconstructions.fetch_add(1, Ordering::Relaxed);
 
-        let properties = self.reconstruct_edge_properties_iterative(version_id)?;
+        let properties = self.reconstruct_iterative(version_id, &self.edge_chain_stores())?;
 
         // Populate cache for future reads
         self.edge_property_cache
@@ -3630,6 +3394,7 @@ impl HistoricalStorage {
     ///
     /// Returns granular cache performance metrics that show:
     /// - Primary cache hits (fast path)
+    /// - Partial cache hits (misses that started from a cached ancestor)
     /// - Anchor cache hits (fallback path)
     /// - Full reconstructions (slow path)
     ///
@@ -3663,10 +3428,15 @@ impl HistoricalStorage {
     /// }
     /// ```
     pub fn cache_metrics(&self) -> CacheMetrics {
+        // A concurrent miss can add to both counters between the two loads.
+        // Clamp, so the snapshot keeps `partial <= full`.
+        let partial = self.partial_cache_hits.load(Ordering::Relaxed);
+        let full = self.full_reconstructions.load(Ordering::Relaxed);
         CacheMetrics {
             primary_cache_hits: self.primary_cache_hits.load(Ordering::Relaxed),
             anchor_cache_hits: self.anchor_cache_hits.load(Ordering::Relaxed),
-            full_reconstructions: self.full_reconstructions.load(Ordering::Relaxed),
+            full_reconstructions: full,
+            partial_cache_hits: partial.min(full),
         }
     }
 
@@ -4155,6 +3925,8 @@ impl<T> std::ops::Deref for VersionRef<'_, T> {
 /// - `primary_cache_hits`: Fast path hits (most common)
 /// - `anchor_cache_hits`: Fallback hits (indicates primary cache pressure)
 /// - `full_reconstructions`: Slow path (indicates insufficient cache capacity)
+/// - `partial_cache_hits`: misses that started from a cached ancestor (a
+///   subset of `full_reconstructions`)
 ///
 /// # Interpretation
 /// - High `anchor_cache_hits` + low `primary_cache_hits` → increase primary cache size
@@ -4165,8 +3937,12 @@ pub struct CacheMetrics {
     pub primary_cache_hits: u64,
     /// Number of successful lookups in anchor cache fallback
     pub anchor_cache_hits: u64,
-    /// Number of full property reconstructions from deltas
+    /// Number of cache misses that reconstructed properties from deltas
+    /// (includes `partial_cache_hits`)
     pub full_reconstructions: u64,
+    /// Reconstructions that started from a cached ancestor, not the anchor
+    /// record (Issue #3960). A subset of `full_reconstructions`.
+    pub partial_cache_hits: u64,
 }
 
 impl CacheMetrics {

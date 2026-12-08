@@ -361,7 +361,7 @@ sequenceDiagram
     TI-->>DB: VersionId
 
     DB->>HS: Get version chain
-    HS->>HS: Walk to nearest anchor
+    HS->>HS: Walk to nearest anchor or cached ancestor
     HS->>HS: Collect deltas
     HS->>HS: Reconstruct properties
     HS-->>DB: NodeVersion

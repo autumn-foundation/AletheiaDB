@@ -1608,11 +1608,13 @@ sequenceDiagram
 
 **Algorithm:**
 1. Query temporal index for timestamp T
-2. Find nearest anchor ≤ T
-3. Apply deltas from anchor to T
+2. Walk back to the nearest anchor ≤ T. Stop early at a cached ancestor
+   (Issue #3960).
+3. Apply deltas from that start value to T
 4. Return reconstructed state
 
-**Complexity**: O(log N + D) where N = versions, D = deltas since anchor
+**Complexity**: O(log N + D) where N = versions, D = deltas since the start
+value (the anchor or a cached ancestor)
 **Target**: <10ms for typical workloads
 
 ### Time Range Queries
@@ -1620,7 +1622,7 @@ sequenceDiagram
 **Algorithm:**
 1. Range scan temporal index [T1, T2]
 2. For each version in range:
-   - Reconstruct state (using nearest anchor)
+   - Reconstruct state (from the nearest anchor or a cached ancestor)
    - Apply predicates/filters
    - Stream result
 3. Return iterator over versions

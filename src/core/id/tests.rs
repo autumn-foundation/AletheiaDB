@@ -21,11 +21,53 @@ fn id_generator_reseed_never_enters_structural_range() {
     let generator = IdGenerator::new();
     let structural = VersionId::structural(99).unwrap().as_u64();
     generator.ensure_at_least(structural + 1);
-    assert_eq!(generator.current(), 100);
+    assert!(generator.current() > structural);
     generator.reset_to(structural + 1);
-    assert_eq!(generator.current(), 100);
+    assert!(generator.current() > structural);
     let next = generator.next().unwrap();
     assert!(!VersionId::new(next).unwrap().is_structural());
+}
+
+/// Issue #3967: a seed in the tag range moves up, never down. A seed that
+/// goes down makes the generator give an id that is in use.
+#[test]
+fn id_generator_tagged_seed_moves_up_not_down() {
+    // The highest sequence below the tag, plus 1.
+    let full = STRUCTURAL_VERSION_TAG;
+    let generator = IdGenerator::new();
+    generator.reset_to(full);
+    assert_eq!(generator.current(), 1 << 63);
+    let generator = IdGenerator::new();
+    generator.ensure_at_least(full);
+    assert_eq!(generator.current(), 1 << 63);
+
+    // A node id with bit 62 set is valid. Its seed must stay above it.
+    let node = STRUCTURAL_VERSION_TAG + 5;
+    let generator = IdGenerator::new();
+    generator.reset_to(node + 1);
+    assert!(generator.current() > node);
+}
+
+/// Issue #3967: if no untagged value is above the seed, the generator stops.
+#[test]
+fn id_generator_tagged_seed_at_top_is_exhausted() {
+    let top = (1 << 63) | STRUCTURAL_VERSION_TAG;
+    let generator = IdGenerator::new();
+    generator.reset_to(top);
+    assert!(generator.next().is_err());
+    let generator = IdGenerator::new();
+    generator.ensure_at_least(top);
+    assert!(generator.next().is_err());
+}
+
+/// An exhausted generator stays exhausted. It must not wrap to 0.
+#[test]
+fn id_generator_exhausted_never_wraps() {
+    let generator = IdGenerator::new();
+    generator.reset_to(MAX_VALID_ID + 1);
+    for _ in 0..2_000 {
+        assert!(generator.next().is_err());
+    }
 }
 
 #[test]

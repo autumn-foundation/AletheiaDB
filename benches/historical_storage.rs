@@ -449,6 +449,69 @@ fn bench_cache_miss_reconstruction(c: &mut Criterion) {
     group.finish();
 }
 
+/// Benchmark: history scan after a cache clear (Issue #3960).
+///
+/// One node has 100 versions (`anchor_interval` 10). Each iteration clears
+/// the caches, then reads each version once. `sequential` reads in version
+/// order. `random` reads in a fixed random order.
+fn bench_reconstruction_scan(c: &mut Criterion) {
+    const VERSIONS: u64 = 100;
+    let mut group = c.benchmark_group("reconstruction_scan");
+
+    let config = AnchorConfig {
+        anchor_interval: 10,
+        max_delta_chain: 100,
+    };
+    let mut storage = HistoricalStorage::with_config(config);
+    let node_id = NodeId::new(1).unwrap();
+    let label = GLOBAL_INTERNER.intern("TestLabel").unwrap();
+    let mut values: Vec<i64> = (0..20).collect();
+    let mut ids = Vec::with_capacity(VERSIONS as usize);
+    for v in 0..VERSIONS {
+        let slot = (v as usize) % values.len();
+        values[slot] += 1000;
+        let mut builder = PropertyMapBuilder::new();
+        for (p, value) in values.iter().enumerate() {
+            builder = builder.insert(&format!("prop_{p}"), *value);
+        }
+        let id = VersionId::new(v + 1).unwrap();
+        storage
+            .add_node_version(
+                node_id,
+                id,
+                (1000 + (v as i64) * 100).into(),
+                time::now(),
+                label,
+                builder.build(),
+                false,
+            )
+            .unwrap();
+        ids.push(id);
+    }
+
+    // Fixed shuffle (LCG), so each run reads in the same order.
+    let mut shuffled = ids.clone();
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    for i in (1..shuffled.len()).rev() {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        shuffled.swap(i, (seed >> 33) as usize % (i + 1));
+    }
+
+    for (name, order) in [("sequential", &ids), ("random", &shuffled)] {
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                storage.__test_clear_property_cache();
+                for &id in order {
+                    black_box(storage.reconstruct_node_properties(id).unwrap());
+                }
+            });
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_add_node_version_with_varying_anchor_intervals,
@@ -457,6 +520,7 @@ criterion_group!(
     bench_stats_with_varying_version_counts,
     bench_delta_creation_with_caching,
     bench_interleaved_multi_entity_updates,
-    bench_cache_miss_reconstruction
+    bench_cache_miss_reconstruction,
+    bench_reconstruction_scan
 );
 criterion_main!(benches);

@@ -59,6 +59,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Property reconstruction starts from a cached ancestor** (Issue #3960). On
+  a cache miss, the walk looks in the caches for a predecessor that is a
+  delta. It also looks for each ancestor that is not in the hot tier. It
+  stops at the first hit. A scan in version order applies one delta per read,
+  not up to `anchor_interval - 1` (-13% in `reconstruction_scan/sequential`).
+  If an ancestor older than the cached one is gone, the read now succeeds,
+  where before it gave `MissingAnchor`. `CacheMetrics` has a new public field,
+  `partial_cache_hits` (a subset of `full_reconstructions`). Code that makes a
+  `CacheMetrics` with a struct literal must set it.
 - AQL `WHERE` filters are faster. A filter now looks up each property key in
   the global string interner once per query, not once per row. Results do not
   change. On the `bolt_aql_workload` example, instructions decrease by 13%.
@@ -109,6 +118,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Filter` over `TemporalNodeScan` and cost a scan of the node history; see
   `docs/performance/ledger/asof-property-scan.md`.
 
+- A reopen no longer reuses a version id (Issue #3967). At startup, index
+  persistence and checkpoint recovery seeded the version id generator from
+  the maximum raw id. A structural id has bit 62 set, so it was the maximum.
+  The seed removed the tag and went below a later ordinary id. The next write
+  overwrote that version, for example an edge retraction. A debug build
+  panicked with "Edge counter invariant violated". The seed now strips the tag
+  from each id before it takes the maximum. WAL replay was already correct.
+  Also, `IdGenerator` moves a seed in the tag range up, never down to a low
+  id. An exhausted `IdGenerator` stays exhausted. Before, after 1000 failed
+  calls it wrapped to 0.
 - The WAL segment decoder does not call `unwrap` or `expect` on segment bytes
   (Issue #3963). Checked readers read each field and return `CorruptedData`
   for a short buffer. Non-test builds deny `unwrap` and `expect` in the

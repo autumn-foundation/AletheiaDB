@@ -64,8 +64,10 @@ Keep #3504's append-only rule and add a second rectangle:
 3. **Structural ids.** Carry-forward and re-assertion versions get ids with the
    reserved `STRUCTURAL_VERSION_TAG` bit (`1 << 62`). The marker therefore
    survives the WAL, index persistence, cold tier and backups with **no format
-   change**. `IdGenerator::{reset_to, ensure_at_least}` strip the bit so a
-   re-seed from persisted data never enters the tagged range.
+   change**. `IdGenerator::{reset_to, ensure_at_least}` move a seed in the
+   tagged range up, never down. A caller that seeds from persisted ids must
+   strip the bit from each id before it takes the maximum. If it strips only
+   the maximum, the seed can go below an ordinary id in use (Issue #3967).
 4. **Changefeed.** `build_raw_change` skips structural versions, so
    `list_changes` stays identical to the push feed (which only broadcasts the
    ids a transaction wrote): one row per write.

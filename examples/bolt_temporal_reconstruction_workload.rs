@@ -2,7 +2,7 @@
 //! profiling.
 //!
 //! Exercises `AletheiaDB::get_node_at_time`'s anchor+delta reconstruction
-//! path (`HistoricalStorage::reconstruct_node_properties_iterative`) -- the
+//! path (`HistoricalStorage::reconstruct_iterative`) -- the
 //! mechanism behind CLAUDE.md's "<10ms temporal reconstruction" target and
 //! the "Storage Efficiency: Anchor+delta compression" principle. No existing
 //! `examples/bolt_*.rs` harness drives this path: `bolt_workload.rs`,

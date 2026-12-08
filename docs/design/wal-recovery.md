@@ -134,7 +134,8 @@ After replaying all operations, initialize ID generators:
 ```rust
 let node_id_gen = IdGenerator::with_start(max_node_id + 1);
 let edge_id_gen = IdGenerator::with_start(max_edge_id + 1);
-let version_id_gen = IdGenerator::with_start(max_version_id + 1);
+// Strip the structural tag from each version id before the max (Issue #3967).
+let version_id_gen = IdGenerator::with_start(max_version_sequence + 1);
 ```
 
 **Why `max + 1`?**

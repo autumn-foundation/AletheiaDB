@@ -32,7 +32,7 @@ use parking_lot::RwLock;
 use crate::core::GLOBAL_INTERNER;
 use crate::core::error::{Result, StorageError};
 use crate::core::graph::{Edge, Node};
-use crate::core::id::{EdgeId, IdGenerator, NodeId, TxId, VersionId};
+use crate::core::id::{EdgeId, IdGenerator, NodeId, TxId, VersionId, strip_structural_tag};
 use crate::core::temporal::time;
 use crate::core::version::VersionMetadata;
 use crate::index::temporal::TemporalIndexes;
@@ -1325,15 +1325,21 @@ pub(crate) fn load_indexes_startup(
                 let mut edges_failed_properties = 0usize;
                 let mut edges_failed_version = 0usize;
 
-                // Pre-calculate max IDs before inserting to avoid race conditions
+                // Calculate the maximum IDs before you insert entities. This
+                // prevents race conditions. Strip the structural tag from each
+                // version ID before you take the maximum. A raw structural ID
+                // is larger than every ordinary ID, but its sequence can be
+                // lower (Issue #3967).
                 let mut max_version_id = 0u64;
                 for persisted_node in &graph_data.nodes {
                     max_node_id = max_node_id.max(persisted_node.id);
-                    max_version_id = max_version_id.max(persisted_node.version_id);
+                    max_version_id =
+                        max_version_id.max(strip_structural_tag(persisted_node.version_id));
                 }
                 for persisted_edge in &graph_data.edges {
                     max_edge_id = max_edge_id.max(persisted_edge.id);
-                    max_version_id = max_version_id.max(persisted_edge.version_id);
+                    max_version_id =
+                        max_version_id.max(strip_structural_tag(persisted_edge.version_id));
                 }
 
                 // Initialize ID generators BEFORE inserting entities to prevent collisions.
@@ -1589,16 +1595,19 @@ pub(crate) fn load_indexes_startup(
                 if !temporal_data.node_versions.is_empty()
                     || !temporal_data.edge_versions.is_empty()
                 {
+                    // Strip the tag from each ID first (Issue #3967).
                     let mut max_temporal_version = 0u64;
                     let mut max_historical_node_id: Option<u64> = None;
                     let mut max_historical_edge_id: Option<u64> = None;
                     for v in &temporal_data.node_versions {
-                        max_temporal_version = max_temporal_version.max(v.version_id);
+                        max_temporal_version =
+                            max_temporal_version.max(strip_structural_tag(v.version_id));
                         max_historical_node_id =
                             Some(max_historical_node_id.map_or(v.node_id, |m| m.max(v.node_id)));
                     }
                     for v in &temporal_data.edge_versions {
-                        max_temporal_version = max_temporal_version.max(v.version_id);
+                        max_temporal_version =
+                            max_temporal_version.max(strip_structural_tag(v.version_id));
                         max_historical_edge_id =
                             Some(max_historical_edge_id.map_or(v.edge_id, |m| m.max(v.edge_id)));
                     }
