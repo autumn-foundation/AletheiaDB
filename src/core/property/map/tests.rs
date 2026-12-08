@@ -98,3 +98,18 @@ fn serialize_round_trip_idempotent_multi_key() {
         "PropertyMap serialization must be idempotent"
     );
 }
+
+/// Issue #3963: a key length near `u32::MAX` is `CorruptedData`, not a panic.
+/// On 32-bit targets `offset + key_len` overflowed before the checked add.
+#[test]
+fn deserialize_rejects_huge_key_length() {
+    let mut bytes = 1_u32.to_le_bytes().to_vec(); // count = 1
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes()); // key_len
+    bytes.extend_from_slice(&[0; 8]);
+    let err = PropertyMap::deserialize(&bytes).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Buffer too short for property key data"),
+        "{err}"
+    );
+}
