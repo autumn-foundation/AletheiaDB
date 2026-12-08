@@ -231,7 +231,7 @@ fn read_label_v13_rejects_invalid_utf8() {
 }
 
 /// Issue #3506 — crash-recovery corruption path: a v13+ label whose declared
-/// length overruns the remaining buffer must fail `require_bytes` with a
+/// length overruns the remaining buffer must fail the bounds check with a
 /// `CorruptedData` error naming the read context, rather than slicing out of
 /// bounds or allocating on a crafted length.
 #[test]
@@ -258,7 +258,7 @@ fn read_label_v13_rejects_length_overrun() {
 
 /// Issue #3506 — crash-recovery corruption path: a v13+ segment truncated
 /// mid-way through the 4-byte label length prefix must fail the initial
-/// `require_bytes` guard rather than reading past the buffer end.
+/// bounds check rather than reading past the buffer end.
 #[test]
 fn read_label_v13_rejects_truncated_length_prefix() {
     // Only 2 of the 4 length-prefix bytes are present.

@@ -28,3 +28,36 @@ fn test_repro_fuzz_update_edge_panic() {
         result
     );
 }
+
+/// Issue #3963: an ID read near `usize::MAX` is an error, not an overflow
+/// panic. The error names the ID kind and the context.
+#[test]
+fn id_reader_offset_overflow_is_error_not_panic() {
+    let buffer = [0u8; 16];
+    for start in [usize::MAX, usize::MAX - 3, usize::MAX - 7] {
+        let mut offset = start;
+        let err = read_node_id(&buffer, &mut offset, "CreateNode").unwrap_err();
+        assert!(err.to_string().contains("NodeId in CreateNode"), "{err}");
+        let err = read_edge_id(&buffer, &mut offset, "CreateEdge").unwrap_err();
+        assert!(err.to_string().contains("EdgeId in CreateEdge"), "{err}");
+        let err = read_version_id(&buffer, &mut offset, "UpdateNode").unwrap_err();
+        assert!(err.to_string().contains("VersionId in UpdateNode"), "{err}");
+        assert_eq!(offset, start);
+    }
+}
+
+/// Issue #3963: ID readers decode, validate, and advance by 8.
+#[test]
+fn id_readers_decode_validate_and_advance() {
+    let mut buffer = 7_u64.to_le_bytes().to_vec();
+    buffer.extend_from_slice(&u64::MAX.to_le_bytes());
+    let mut offset = 0;
+    assert_eq!(
+        read_node_id(&buffer, &mut offset, "CreateNode").unwrap(),
+        NodeId::new(7).unwrap()
+    );
+    assert_eq!(offset, 8);
+    let err = read_edge_id(&buffer, &mut offset, "CreateEdge").unwrap_err();
+    assert!(err.to_string().contains("Invalid edge ID"), "{err}");
+    assert_eq!(offset, 8, "a rejected ID must not advance offset");
+}
