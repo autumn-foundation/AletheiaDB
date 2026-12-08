@@ -31,6 +31,16 @@
 //!
 //! Env vars: `BOLT_NODES` (default 2000), `BOLT_OUT_DEGREE` (default 6),
 //! `BOLT_QUERY_ITERS` (default 4000).
+//!
+//! Recorded callgrind `Ir` (`BOLT_QUERY_ITERS=1000`, other defaults):
+//!
+//! | Revision | Total Ir | Query phase Ir (total minus `BOLT_QUERY_ITERS=0`) |
+//! |----------|---------:|---------:|
+//! | baseline (trunk `5db0b74`) | 22,079,843,691 | 21,652,071,532 |
+//!
+//! At the baseline, `StringInterner::get_id`'s `DashMap<Arc<str>, _>` lookup
+//! (SipHash of the key, shard lock, probe) is 17.5% of all `Ir`: every
+//! `FilterIterator` row resolves `WHERE` keys through `PropertyMap::get(&str)`.
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::property::PropertyMapBuilder;
