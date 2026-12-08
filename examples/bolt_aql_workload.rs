@@ -37,10 +37,12 @@
 //! | Revision | Total Ir | Query phase Ir (total minus `BOLT_QUERY_ITERS=0`) |
 //! |----------|---------:|---------:|
 //! | baseline (trunk `5db0b74`) | 22,079,843,691 | 21,652,071,532 |
+//! | `FilterIterator` resolves `WHERE` keys once per query | 19,207,882,992 (-13.0%) | 18,780,110,833 (-13.3%) |
 //!
 //! At the baseline, `StringInterner::get_id`'s `DashMap<Arc<str>, _>` lookup
 //! (SipHash of the key, shard lock, probe) is 17.5% of all `Ir`: every
-//! `FilterIterator` row resolves `WHERE` keys through `PropertyMap::get(&str)`.
+//! `FilterIterator` row resolved `WHERE` keys through `PropertyMap::get(&str)`.
+//! `FilterIterator` now resolves them once, in `ResolvedKeys`.
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::property::PropertyMapBuilder;
