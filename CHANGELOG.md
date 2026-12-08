@@ -52,6 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where before it gave `MissingAnchor`. `CacheMetrics` has a new public field,
   `partial_cache_hits` (a subset of `full_reconstructions`). Code that makes a
   `CacheMetrics` with a struct literal must set it.
+- AQL `WHERE` filters are faster. A filter now looks up each property key in
+  the global string interner once per query, not once per row. Results do not
+  change. On the `bolt_aql_workload` example, instructions decrease by 13%.
 - **`cnsa2` lifts its encryption-at-rest and provenance-chain refusals for new
   databases** (ADR-0073 Phase 3). It still refuses an existing HKDF-SHA256
   database (open it under `default`, disable encryption, and enable it again
