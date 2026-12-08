@@ -9768,6 +9768,21 @@ impl AletheiaMcpServer {
         self.query_error_classified(kind, code, retriable, message, clause, language)
     }
 
+    /// The `read_only_violation` refusal for a statement whose `clause` would
+    /// mutate state. Shared by the text guard and the parsed-plan check so
+    /// both refuse with the same payload.
+    fn read_only_violation(&self, clause: &str, language: &str) -> CallToolResult {
+        self.query_error(
+            "read_only_violation",
+            &format!(
+                "The `query` tool is read-only; the `{clause}` clause would mutate state and is \
+                 rejected before execution."
+            ),
+            Some(clause),
+            Some(language),
+        )
+    }
+
     /// [`query_error`](Self::query_error) with an explicit `code`/`retriable`
     /// classification, for callers that can classify more precisely than the
     /// kind-derived default (e.g. a `runtime_error` caused by a timeout is
@@ -10183,16 +10198,9 @@ impl AletheiaMcpServer {
         // Read-only guard: reject mutating statements BEFORE any execution.
         // Runs for every language so the tool can never write, even if the
         // grammars later gain write support.
+        // The Cypher arm of `execute_query_core` checks the parsed plan again.
         if let Some(clause) = detect_mutating_clause(&req.query) {
-            return self.query_error(
-                "read_only_violation",
-                &format!(
-                    "The `query` tool is read-only; the `{clause}` clause would mutate state and \
-                     is rejected before execution."
-                ),
-                Some(clause),
-                Some(&language),
-            );
+            return self.read_only_violation(clause, &language);
         }
 
         // Resolve the per-query resource limits (Issue #3368): fold the server
@@ -10534,19 +10542,24 @@ impl AletheiaMcpServer {
                 #[cfg(feature = "cypher")]
                 {
                     match self.json_to_cypher_params(req.params.as_ref()) {
-                        Ok(params) if params.is_empty() => {
-                            self.db.execute_cypher_reconciled_limited(
-                                &req.query,
-                                scope.clone(),
-                                engine_limits,
-                            )
+                        Ok(params) => {
+                            match crate::cypher::plan_cypher_with_params(&req.query, params) {
+                                // The parsed plan is the final read-only check:
+                                // the text guard in `handle_query` can be fooled
+                                // by a lexical trick, the parser cannot.
+                                Ok(plan) => {
+                                    if let Some(clause) = plan.write_clause() {
+                                        return self.read_only_violation(clause, language);
+                                    }
+                                    self.db.execute_cypher_execution_reconciled_limited(
+                                        plan,
+                                        scope.clone(),
+                                        engine_limits,
+                                    )
+                                }
+                                Err(e) => Err(e.into()),
+                            }
                         }
-                        Ok(params) => self.db.execute_cypher_with_params_reconciled_limited(
-                            &req.query,
-                            params,
-                            scope.clone(),
-                            engine_limits,
-                        ),
                         Err((parameter, reason)) => {
                             return self.query_error(
                                 "invalid_params",

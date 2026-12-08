@@ -56,7 +56,9 @@ pub fn detect_mutating_clause(query: &str) -> Option<&'static str> {
 
     // Second pass: tokenise and match, but skip tokens immediately preceded by
     // ':' or '.' so that node labels (`:CALL`) and property keys (`n.set`) do
-    // not trigger a false positive.
+    // not trigger a false positive. Only the one token right after the ':' or
+    // '.' is skipped: a token resets `last_non_ws`, so in
+    // `WHERE n.flag DELETE n` the `DELETE` after `flag` is still a clause.
     let mut last_non_ws: Option<char> = None;
     let mut current_token = String::new();
 
@@ -76,6 +78,7 @@ pub fn detect_mutating_clause(query: &str) -> Option<&'static str> {
                     return Some(kw);
                 }
                 current_token.clear();
+                last_non_ws = None;
             }
             if !c.is_whitespace() {
                 last_non_ws = Some(c);

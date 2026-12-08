@@ -49,7 +49,7 @@ use crate::query::executor::{QueryResults, QueryRow, ResultIterator};
 
 use super::ast::{
     CypherExpr, CypherNamespaceClause, CypherPattern, CypherPatternElement, CypherReturn,
-    CypherReturnItem, CypherStatement, CypherValue,
+    CypherReturnItem, CypherStatement, CypherValue, CypherWriteClause,
 };
 use super::converter::{CypherConverter, CypherParameterValue};
 use super::error::CypherError;
@@ -110,6 +110,36 @@ pub enum CypherExecution {
         /// Parameter bindings for `$param` references.
         params: HashMap<String, CypherParameterValue>,
     },
+}
+
+impl CypherExecution {
+    /// The keyword of this plan's first write clause (`CREATE`, `SET`,
+    /// `DELETE`, `DETACH`, or `MERGE`), or `None` for a plan that only reads.
+    ///
+    /// This comes from the parsed statement, not the query text, so the
+    /// read-only `query` tool uses it as its final check: a lexical trick that
+    /// slips past [`crate::query::read_only::detect_mutating_clause`] still
+    /// plans to a [`CypherExecution::Mutation`] and is refused here.
+    #[must_use]
+    pub fn write_clause(&self) -> Option<&'static str> {
+        let Self::Mutation { statement, .. } = self else {
+            return None;
+        };
+        let first = match statement.as_ref() {
+            CypherStatement::Write(write) => write.clauses.first(),
+            _ => None,
+        };
+        Some(match first {
+            Some(CypherWriteClause::Create(_)) => "CREATE",
+            Some(CypherWriteClause::Set(_)) => "SET",
+            Some(CypherWriteClause::Delete { detach: true, .. }) => "DETACH",
+            Some(CypherWriteClause::Delete { detach: false, .. }) => "DELETE",
+            Some(CypherWriteClause::Merge { .. }) => "MERGE",
+            // A `Mutation` always carries a write statement with at least one
+            // clause; name the class anyway rather than return `None`.
+            None => "WRITE",
+        })
+    }
 }
 
 /// Parse and plan a Cypher string with no bound parameters.
