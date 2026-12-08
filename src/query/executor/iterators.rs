@@ -15,7 +15,7 @@ use crate::core::error::Result;
 use crate::core::graph::Node;
 use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::namespace::{NamespaceScope, ResolvedScope};
-use crate::core::property::{PropertyMap, PropertyValue};
+use crate::core::property::{PropertyKey, PropertyMap, PropertyValue};
 use crate::core::provenance::Provenance;
 use crate::core::vector::DistanceMetric as VectorMetric;
 use crate::core::{EdgeId, NodeId, Timestamp};
@@ -2166,6 +2166,82 @@ pub struct FilterIterator {
     /// to `false`, preserving the AQL/Cypher pass-through semantics pinned by
     /// `edge_non_provenance_leaf_is_pass_through`.
     edge_mode: bool,
+    /// The predicate's property keys, resolved against the global interner
+    /// once at construction. See [`ResolvedKeys`].
+    keys: ResolvedKeys,
+}
+
+/// Property keys of a [`Predicate`] tree, resolved to interned ids once per
+/// [`FilterIterator`] instead of once per row.
+///
+/// [`PropertyMap::get`] turns its `&str` key into an interned id through the
+/// global interner's `DashMap<Arc<str>, _>`: a SipHash of the key, a shard
+/// read lock, and a probe, on every row a filter evaluates. A predicate has a
+/// handful of keys, so a short linear scan with a string compare replaces
+/// that lookup.
+///
+/// An interned id never changes for its string, so a resolved entry stays
+/// valid for the life of the filter. A key that was not interned at
+/// construction is left out, and [`get`](Self::get) falls back to
+/// [`PropertyMap::get`]: if a concurrent write interns it later, rows that
+/// carry it still match, exactly as before.
+#[derive(Debug, Default)]
+struct ResolvedKeys(Vec<(Box<str>, PropertyKey)>);
+
+impl ResolvedKeys {
+    /// Upper bound on cached keys. Past it, the linear scan would cost more
+    /// than the interner lookup it replaces; the remaining keys fall back.
+    const MAX_KEYS: usize = 8;
+
+    fn new(predicate: &Predicate) -> Self {
+        let mut keys = ResolvedKeys(Vec::new());
+        keys.collect(predicate);
+        keys
+    }
+
+    fn collect(&mut self, predicate: &Predicate) {
+        match predicate {
+            Predicate::Eq { key, .. }
+            | Predicate::Ne { key, .. }
+            | Predicate::Gt { key, .. }
+            | Predicate::Lt { key, .. }
+            | Predicate::Gte { key, .. }
+            | Predicate::Lte { key, .. }
+            | Predicate::Contains { key, .. }
+            | Predicate::StartsWith { key, .. }
+            | Predicate::EndsWith { key, .. }
+            | Predicate::In { key, .. }
+            | Predicate::Exists(key)
+            | Predicate::NotExists(key) => self.insert(key),
+            Predicate::And(preds) | Predicate::Or(preds) => {
+                for p in preds {
+                    self.collect(p);
+                }
+            }
+            Predicate::Not(inner) | Predicate::EdgeScoped(inner) => self.collect(inner),
+            Predicate::True | Predicate::False | Predicate::Provenance(_) => {}
+        }
+    }
+
+    fn insert(&mut self, key: &str) {
+        if self.0.len() >= Self::MAX_KEYS || self.0.iter().any(|(k, _)| &**k == key) {
+            return;
+        }
+        if let Some(id) = GLOBAL_INTERNER.get_id(key) {
+            self.0.push((key.into(), id));
+        }
+    }
+
+    /// `props.get(key)`, without the interner lookup when `key` is resolved.
+    #[inline]
+    fn get<'p>(&self, props: &'p PropertyMap, key: &str) -> Option<&'p PropertyValue> {
+        for (k, id) in &self.0 {
+            if &**k == key {
+                return props.get_by_interned_key(id);
+            }
+        }
+        props.get(key)
+    }
 }
 
 impl FilterIterator {
@@ -2178,12 +2254,14 @@ impl FilterIterator {
     /// reference provenance.
     pub fn new(input: Box<dyn ResultIterator>, predicate: Predicate) -> Self {
         let needs_provenance = Self::predicate_needs_provenance(&predicate);
+        let keys = ResolvedKeys::new(&predicate);
         FilterIterator {
             input,
             predicate,
             historical: None,
             needs_provenance,
             edge_mode: false,
+            keys,
         }
     }
 
@@ -2196,12 +2274,14 @@ impl FilterIterator {
         historical: Arc<RwLock<HistoricalStorage>>,
     ) -> Self {
         let needs_provenance = Self::predicate_needs_provenance(&predicate);
+        let keys = ResolvedKeys::new(&predicate);
         FilterIterator {
             input,
             predicate,
             historical: Some(historical),
             needs_provenance,
             edge_mode: false,
+            keys,
         }
     }
 
@@ -2416,13 +2496,19 @@ impl FilterIterator {
             Predicate::Eq {
                 key,
                 value: PredicateValue::Null,
-            } => Some(matches!(props.get(key), Some(PropertyValue::Null))),
+            } => Some(matches!(
+                self.keys.get(props, key),
+                Some(PropertyValue::Null)
+            )),
             Predicate::Ne {
                 key,
                 value: PredicateValue::Null,
-            } => Some(!matches!(props.get(key), Some(PropertyValue::Null))),
-            Predicate::Exists(key) => Some(props.get(key).is_some()),
-            Predicate::NotExists(key) => Some(props.get(key).is_none()),
+            } => Some(!matches!(
+                self.keys.get(props, key),
+                Some(PropertyValue::Null)
+            )),
+            Predicate::Exists(key) => Some(self.keys.get(props, key).is_some()),
+            Predicate::NotExists(key) => Some(self.keys.get(props, key).is_none()),
             Predicate::Eq { key, .. }
             | Predicate::Ne { key, .. }
             | Predicate::Gt { key, .. }
@@ -2432,7 +2518,7 @@ impl FilterIterator {
             | Predicate::Contains { key, .. }
             | Predicate::StartsWith { key, .. }
             | Predicate::EndsWith { key, .. }
-            | Predicate::In { key, .. } => match props.get(key) {
+            | Predicate::In { key, .. } => match self.keys.get(props, key) {
                 Some(prop) => self.value_leaf_truth(predicate, prop),
                 None => None,
             },

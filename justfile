@@ -115,6 +115,14 @@ check:
 lint:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+# Report copy-pasted production code (clone classes) with jscpd.
+# Config: .jscpd.json (Rust under src/ and crates/, test files excluded).
+# The JSON report lands in target/jscpd/jscpd-report.json. Needs Node (npx).
+# Informational: it never fails the build. Read a clone class's history before
+# merging it (duplication is cheaper than the wrong abstraction).
+clones:
+    npx --yes jscpd@4 --config .jscpd.json
+
 # Verify each Nova/semantic-search category compiles standalone
 check-features:
     @echo "=== no default features ===" && cargo check --no-default-features --tests
@@ -471,3 +479,10 @@ py-examples:
     cd $(mktemp -d) && python {{justfile_directory()}}/python/examples/quick_start.py
     cd $(mktemp -d) && python {{justfile_directory()}}/python/examples/vector_quick_start.py
     cd $(mktemp -d) && python {{justfile_directory()}}/python/examples/time_travel.py
+
+# Onramp clean-room: copy the Rust snippets of README.md, quickstart.md and
+# getting-started.md into a fresh `cargo new` project outside the repo, build
+# and run them, and attribute every failure to its doc block. Exits non-zero
+# while any first-use snippet fails to compile or run. Log: <work>/clean-room.log.
+onramp-snippets work="":
+    python3 scripts/onramp/clean_room_snippets.py {{ if work != "" { "--work " + work } else { "" } }}

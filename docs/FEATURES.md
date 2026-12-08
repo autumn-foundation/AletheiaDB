@@ -989,6 +989,14 @@ already-recorded), all non-retriable. Durable persistence of lineage is a
 #3413 follow-up; the #3427 attribution caveat applies. See
 [docs/guides/derivation-lineage.md](docs/guides/derivation-lineage.md).
 
+**Confidence tripwire (experimental, `semantic-reasoning`):**
+`confidence_tripwire(&TripwireQuery)` joins the changefeed, downstream lineage
+and trust propagation: for a transaction-time window it reports each fact whose
+computed confidence crossed a threshold, its value before and after, and the
+upstream changes (with lineage hop depth) that moved it. Cursor-resumable and
+read-only. See
+[docs/guides/trust-propagation.md](docs/guides/trust-propagation.md).
+
 ### Schema Constraints: Property Types & Required Keys (Issue #3378)
 
 **Opt-in** per-label (node) / per-edge-type declarations that a property must be
@@ -1251,7 +1259,7 @@ need one slice.
 | Flag | Status | Cohort |
 |------|--------|--------|
 | `semantic-search` | **Stable** | Retrieval, matching, clustering, traversal, entity resolution (Fishing, Gestalt, Cartographer, Highlander, Janus, Chameleon, Semantic Navigator, Concept Algebra, Serendipity, Voyager, Spectre, Telepathy, Tapestry, Horizon) |
-| `semantic-reasoning` | Experimental | Prediction & synthesis (Prophet, Dreamer, Omen, Oracle, Hindsight, Muse, Luna, Metaphor, Synergy, Chimera, Alchemy) |
+| `semantic-reasoning` | Experimental | Prediction & synthesis (Prophet, Dreamer, Omen, Oracle, Hindsight, Muse, Luna, Metaphor, Synergy, Chimera, Alchemy, Trust Propagation, Confidence Tripwire) |
 | `semantic-temporal` | Experimental | Bi-temporal + semantic (Sherlock, Chronos, Echo, Kairos, Temporal Narrative, Temporal Diff, Aura, Mnemosyne, Ariadne) |
 | `semantic-diagnostics` | Experimental | Anomaly & validation (Dissonance, Sentinel, Fossil, Tremor, Polygraph, Wormhole, Ripple, Entanglement, Thermos) |
 | `semantic-characterization` | Experimental | Concept characterization + export (Archetype, Prism, Gravity, Sybil, Synapse, Kaleidoscope, Papyrus, GraphContext) |

@@ -468,7 +468,7 @@ fuzzing = ["dep:arbitrary", "simulation"]
 
 # Experimental: prediction, synthesis, counterfactual simulation.
 # Modules: prophet, dreamer, omen, oracle, hindsight, muse, luna, metaphor,
-# synergy, chimera, alchemy.
+# synergy, chimera, alchemy, trust_propagation, confidence_tripwire.
 # Depends on semantic-diagnostics (alchemy uses wormhole).
 semantic-reasoning = ["semantic-diagnostics"]
 

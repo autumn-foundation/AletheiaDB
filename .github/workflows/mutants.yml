@@ -38,7 +38,9 @@ env:
   # Include http-server: without it, src/http is not compiled, so each mutant
   # there "survives" with no test to catch it (Issue #3899). The same holds for
   # src/experimental: its tests need the semantic-* features (Issue #3925).
-  MUTANTS_FEATURES: "config-toml,mcp-server,sharding-rpc,sql,cypher,http-server,semantic-temporal,semantic-characterization"
+  # semantic-reasoning also turns on semantic-diagnostics; without it every
+  # mutant in src/experimental/reasoning and src/db/trust.rs survives.
+  MUTANTS_FEATURES: "config-toml,mcp-server,sharding-rpc,sql,cypher,http-server,semantic-temporal,semantic-characterization,semantic-reasoning"
   # Pinned for reproducibility and stable flag/exit-code semantics
   # (--sharding round-robin requires cargo-mutants 27.x; exit codes per
   # https://mutants.rs/exit-codes.html: 0 = all caught, 2 = missed mutants,
@@ -87,7 +89,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo registry
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -159,7 +161,7 @@ jobs:
           df -h
 
       - name: Cache cargo registry
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -336,7 +338,7 @@ jobs:
           df -h
 
       - name: Cache cargo registry
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
