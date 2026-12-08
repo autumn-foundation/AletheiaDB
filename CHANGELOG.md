@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Confidence tripwire (experimental, `semantic-reasoning`):
+  `AletheiaDB::confidence_tripwire(&TripwireQuery)` scans a changefeed window
+  and reports every fact whose computed confidence crossed a threshold, with
+  its value before and after and the upstream changes (and lineage hop depth)
+  that moved it. Cursor-resumable, read-only. See
+  `docs/guides/trust-propagation.md` and
+  `docs/plans/2026-12-08-confidence-tripwire.md`.
 - Post-quantum signatures for audit exports and erasure attestations (ADR-0073
   Phase 2). New artifacts are signed with `ed25519+ml-dsa-87` (both must
   verify) under the `default` crypto profile, or `ml-dsa-87` (FIPS 204) alone
