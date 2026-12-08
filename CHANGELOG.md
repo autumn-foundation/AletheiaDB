@@ -92,6 +92,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- AQL and Cypher `AS OF` / `BETWEEN` queries with a property-equality `WHERE`
+  (`WHERE n.name = 'x'` or `MATCH (n:Label {name: 'x'})`) now match the
+  properties each node had at that time. The planner had fused the filter
+  into a current-state `PropertyScan`, which dropped the temporal clause and
+  answered from present-day data. These queries now plan as
+  `Filter` over `TemporalNodeScan` and cost a scan of the node history; see
+  `docs/performance/ledger/asof-property-scan.md`.
+
 - Getting Started guide: section 8 (vector search) no longer re-creates `db`,
   so a reader who runs the guide top to bottom no longer fails at section 10
   with `EdgeNotFound` when deleting the edge from section 3. The first-use

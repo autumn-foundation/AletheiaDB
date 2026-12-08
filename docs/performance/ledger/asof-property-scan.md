@@ -65,6 +65,61 @@ AS OF day 0  WHERE n.age = 25      aql=[]    oracle=[25, 105, 185, ...] (37 node
 |----------|--------------------:|-----------------:|------------------:|
 | trunk `5077968` | 90,281,909 | 601,879 | 1,734 / 3,348 |
 
+## After: no filter-scan fusion under a pinned time
+
+`FilterScanFusion` now leaves a plan alone when its temporal context pins a
+time (`TemporalContext::pins_time`). The label scan lowers to
+`TemporalNodeScan` (or `TemporalNodeRangeScan` for `BETWEEN`) and the filter
+runs on the properties each node had at that time.
+
+### Plan
+
+```text
+-- EXPLAIN FOR VALID_TIME AS OF '1578182400000000' MATCH (n:Person) WHERE n.name = 'N25' RETURN n.age
+Physical Plan (cost: cpu=52.0µs, io=5.0, mem=160B)
+Filter [Eq { key: "name", value: String("N25") }]
+  └─ TemporalNodeScan (vt=1578182400000000.0, tt=<now>) [label=Person]
+
+-- PROFILE (same statement)
+Filter [Eq { key: "name", value: String("N25") }] | actual rows: 1
+  └─ TemporalNodeScan (...) [label=Person] | actual rows: 2672
+
+-- PROFILE ... WHERE n.age = 25
+Filter [Eq { key: "age", value: Int(25) }] | actual rows: 38
+  └─ TemporalNodeScan (...) [label=Person] | actual rows: 2672
+```
+
+Current-state queries (no temporal clause) keep the `PropertyScan`.
+
+### Result equivalence
+
+```text
+verify: queries=3348 oracle_rows=35811 mismatched_queries=0 nodes=3000
+```
+
+### Instructions
+
+| Revision | Ir in `run_queries` | Ir per statement | Wrong result sets |
+|----------|--------------------:|-----------------:|------------------:|
+| trunk `5077968` | 90,281,909 | 601,879 | 1,734 / 3,348 |
+| no fusion under a pinned time | 959,572,403 | 6,397,149 | 0 / 3,348 |
+
+The correct answer costs 10.6x the instructions of the wrong one, because the
+temporal scan resolves every ever-versioned node at the queried point. Where
+that cost goes (inclusive Ir, same run):
+
+| Function | Inclusive Ir | Share |
+|----------|-------------:|------:|
+| `TemporalNodeScanIterator::next` | 815,252,158 | 85.0% |
+| `reconstruct_node_at` | 762,412,708 | 79.5% |
+| `HistoricalStorage::find_node_version_at_time` | 578,407,069 | 60.3% |
+| `HistoricalStorage::reconstruct_node_properties` | 126,768,339 | 13.2% |
+| `FilterIterator::predicate_truth` | 70,429,243 | 7.3% |
+
+Version-at-time resolution, not property reconstruction, is the cost to go
+after next. `RandomState::hash_one::<&u32>` (SipHash on a `u32` key) is
+2.97% self cost inside it.
+
 ## Reproduce
 
 ```text

@@ -3,6 +3,11 @@
 //! When a `Filter(Eq { key, value })` sits directly above a `Scan(NodeScan { label: Some(l) })`,
 //! fuse them into a single `Scan(PropertyScan { label, key, value })`. This avoids the full
 //! scan + per-node predicate evaluation by delegating to `CurrentStorage::find_nodes_by_property`.
+//!
+//! `PropertyScan` reads current storage only. A plan whose temporal context
+//! pins a time (`AS OF`, `BETWEEN`) is left unfused, so the label scan lowers
+//! to `TemporalNodeScan` / `TemporalNodeRangeScan` and the filter runs on the
+//! properties each node had at that time.
 
 use crate::core::error::Result;
 use crate::query::ir::Predicate;
@@ -25,7 +30,9 @@ use super::{OptimizationRule, Statistics};
 /// PropertyScan { label: "Person", key: "name", value: "Alice" }
 /// ```
 ///
-/// Non-Eq predicates and scans without a label are left unchanged.
+/// Non-Eq predicates and scans without a label are left unchanged, and so is
+/// every plan whose temporal context pins a time
+/// ([`TemporalContext::pins_time`](crate::query::plan::TemporalContext::pins_time)).
 ///
 /// ## Examples
 ///
@@ -72,6 +79,16 @@ impl OptimizationRule for FilterScanFusion {
     }
 
     fn apply(&self, plan: &LogicalPlan, _stats: &Statistics) -> Result<Option<LogicalPlan>> {
+        // The fused PropertyScan reads current storage. Under AS OF or
+        // BETWEEN it would answer from present-day properties.
+        if plan
+            .temporal_context
+            .as_ref()
+            .is_some_and(|ctx| ctx.pins_time())
+        {
+            return Ok(None);
+        }
+
         let (new_root, changed) = self.fuse(&plan.root)?;
 
         if changed {
