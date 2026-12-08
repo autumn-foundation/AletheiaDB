@@ -259,3 +259,54 @@ fn inline_relationship_properties_filter_the_edge() {
         assert_eq!(names, ["b"], "`{query}`");
     }
 }
+
+/// A write statement's RETURN hands back the entities it bound, and refuses
+/// projections the mutation executor cannot produce.
+#[test]
+fn write_statements_return_bound_entities_and_refuse_the_rest() {
+    let db = graph();
+    assert_eq!(count(&db, "CREATE (n:P {name: 'r1'}) RETURN n"), 1);
+    assert_eq!(count(&db, "CREATE (n:P {name: 'r2'}) RETURN n AS made"), 1);
+    assert_eq!(count(&db, "CREATE (n:P {name: 'r3'}) RETURN *"), 1);
+    assert_eq!(count(&db, "MATCH (n:P) WHERE n.name = 'r3' RETURN n"), 1);
+
+    // SET on a relationship updates the edge, not its endpoints.
+    count(&db, "MATCH (a:P)-[r:R]->(b:P) SET r.w = 5");
+    assert_eq!(
+        count(&db, "MATCH (a:P)-[r:R]->(b:P) WHERE r.w = 5 RETURN b"),
+        1
+    );
+    assert_eq!(count(&db, "MATCH (n:P) WHERE n.w = 5 RETURN n"), 0);
+
+    for (query, fragment) in [
+        (
+            "CREATE (n:P {name: 'x'}) RETURN n.name",
+            "RETURN after a write supports only bound variables",
+        ),
+        (
+            "CREATE (n:P {name: 'x'}) RETURN n LIMIT 1",
+            "DISTINCT / ORDER BY / SKIP / LIMIT are not supported",
+        ),
+        (
+            "MATCH (a:P)-[r:R]->(b:P) CREATE (r)-[:S]->(b)",
+            "is bound to a relationship and cannot be used as a node",
+        ),
+        (
+            "MATCH (a:P {name: 'a'}) CREATE (a:Q)-[:S]->(b:P)",
+            "cannot re-declare labels or properties",
+        ),
+        (
+            "MATCH (n:P) DELETE m",
+            "DELETE references unbound variable 'm'",
+        ),
+    ] {
+        let error = refusal(&db, query);
+        assert!(error.contains(fragment), "`{query}`: {error}");
+    }
+    // A refused statement writes nothing.
+    assert_eq!(count(&db, "MATCH (n:P) WHERE n.name = 'x' RETURN n"), 0);
+
+    // Naming the same relationship twice deletes it once.
+    count(&db, "MATCH (a:P)-[r:R]->(b:P) DELETE r, r");
+    assert_eq!(count(&db, "MATCH (a:P)-[r:R]->(b:P) RETURN b"), 0);
+}

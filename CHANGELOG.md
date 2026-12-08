@@ -97,6 +97,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for a short buffer. Non-test builds deny `unwrap` and `expect` in the
   decoder. Before, a corrupt encrypted frame length could overflow the offset
   on 32-bit targets and cause a panic during recovery.
+- `MigrationService::start` and `stop` do not panic when another thread
+  panicked while it held a lock (Issue #3962). The locks are now `parking_lot`
+  locks, which do not poison. If the OS cannot start the worker thread, `start`
+  leaves the service stopped. `Drop` does not join a worker that did not stop
+  in `DROP_TIMEOUT` (5 s). Before, `Drop` could block forever.
 - Getting Started guide: section 8 (vector search) no longer re-creates `db`,
   so a reader who runs the guide top to bottom no longer fails at section 10
   with `EdgeNotFound` when deleting the edge from section 3. The first-use
@@ -114,6 +119,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`SystemTime { tv_sec: …, tv_nsec: … }`), which reached the MCP `traverse`
   `as_of_*` fields, `list_changes` time ranges, namespace `created_at` and
   the experimental temporal narratives.
+- `QueryBuilder::valid_time_between`, `transaction_time_between` and `between`
+  do not panic on an invalid range (start after end, or a timestamp above
+  `MAX_VALID_TIMESTAMP`). `execute` and `AletheiaDB::execute_query` return
+  `Error::Temporal` (`INVALID_ARGUMENT`). Before, the builder called
+  `unwrap()` and the process panicked.
 
 ## [0.4.0] - 2026-12-06
 

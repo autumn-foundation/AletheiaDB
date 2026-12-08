@@ -54,6 +54,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use crate::core::NodeId;
+use crate::core::error::TemporalError;
 use crate::core::namespace::{Namespace, NamespaceScope};
 use crate::core::temporal::{TimeRange, Timestamp};
 use crate::core::vector::DistanceMetric as VectorMetric;
@@ -64,6 +65,9 @@ use super::limits::QueryLimitsOverride;
 use super::plan::{IndexHint, QueryHints, TemporalContext};
 
 /// A fully constructed query ready for execution.
+///
+/// A query can contain an error from the builder. The planner returns this
+/// error.
 #[derive(Debug, Clone)]
 pub struct Query {
     /// Sequence of query operations
@@ -85,10 +89,15 @@ pub struct Query {
     /// [`EngineQueryLimitsConfig`](crate::query::limits::EngineQueryLimitsConfig)
     /// defaults apply with no per-call override.
     pub(crate) limits: Option<QueryLimitsOverride>,
+    /// The error from the first invalid time range given to the builder
+    /// (Issue #3961). `QueryPlanner::plan` returns this error.
+    pub(crate) time_range_error: Option<TemporalError>,
 }
 
 impl Query {
-    /// Check if this query has temporal context
+    /// Check if this query has temporal context.
+    ///
+    /// An invalid time range does not set temporal context.
     #[must_use]
     pub fn is_temporal(&self) -> bool {
         self.temporal_context.is_some()
@@ -154,6 +163,7 @@ pub struct QueryBuilder<S: QueryState> {
     hints: QueryHints,
     scope: Option<NamespaceScope>,
     limits: Option<QueryLimitsOverride>,
+    time_range_error: Option<TemporalError>,
     _phantom: PhantomData<S>,
 }
 
@@ -167,6 +177,7 @@ impl QueryBuilder<state::Initial> {
             hints: QueryHints::default(),
             scope: None,
             limits: None,
+            time_range_error: None,
             _phantom: PhantomData,
         }
     }
@@ -673,6 +684,18 @@ impl<S: QueryState> QueryBuilder<S> {
     /// * `start` - Start of the valid time range (inclusive)
     /// * `end` - End of the valid time range (inclusive)
     ///
+    /// # Errors
+    ///
+    /// This method does not panic. The range is not valid if `start` is after
+    /// `end`, or if a timestamp is more than
+    /// [`MAX_VALID_TIMESTAMP`](crate::core::temporal::MAX_VALID_TIMESTAMP) and
+    /// is not `TIMESTAMP_MAX`. For an invalid range, the builder does not set
+    /// the range and records a `TemporalError`. The planner then returns
+    /// [`Error::Temporal`](crate::core::error::Error::Temporal).
+    /// [`execute`](Self::execute) and `AletheiaDB::execute_query` return this
+    /// error if no earlier check fails. If more than one range is invalid, the
+    /// builder records only the first error.
+    ///
     /// # Example
     ///
     /// ```ignore
@@ -685,9 +708,11 @@ impl<S: QueryState> QueryBuilder<S> {
     /// ```
     #[must_use]
     pub fn valid_time_between(mut self, start: Timestamp, end: Timestamp) -> Self {
-        let mut ctx = self.temporal_context.take().unwrap_or_default();
-        ctx.valid_time_between = Some(TimeRange::between(start, end).unwrap());
-        self.temporal_context = Some(ctx);
+        if let Some(range) = self.checked_range(start, end) {
+            let mut ctx = self.temporal_context.take().unwrap_or_default();
+            ctx.valid_time_between = Some(range);
+            self.temporal_context = Some(ctx);
+        }
         self
     }
 
@@ -701,6 +726,10 @@ impl<S: QueryState> QueryBuilder<S> {
     /// * `start` - Start of the transaction time range (inclusive)
     /// * `end` - End of the transaction time range (inclusive)
     ///
+    /// # Errors
+    ///
+    /// Same as [`valid_time_between`](Self::valid_time_between).
+    ///
     /// # Example
     ///
     /// ```ignore
@@ -712,10 +741,24 @@ impl<S: QueryState> QueryBuilder<S> {
     /// ```
     #[must_use]
     pub fn transaction_time_between(mut self, start: Timestamp, end: Timestamp) -> Self {
-        let mut ctx = self.temporal_context.take().unwrap_or_default();
-        ctx.transaction_time_between = Some(TimeRange::between(start, end).unwrap());
-        self.temporal_context = Some(ctx);
+        if let Some(range) = self.checked_range(start, end) {
+            let mut ctx = self.temporal_context.take().unwrap_or_default();
+            ctx.transaction_time_between = Some(range);
+            self.temporal_context = Some(ctx);
+        }
         self
+    }
+
+    /// Make a range from `start` and `end`. On error, keep the first error
+    /// and return `None`.
+    fn checked_range(&mut self, start: Timestamp, end: Timestamp) -> Option<TimeRange> {
+        match TimeRange::between(start, end) {
+            Ok(range) => Some(range),
+            Err(e) => {
+                self.time_range_error.get_or_insert(e);
+                None
+            }
+        }
     }
 
     /// Set temporal context: query across a valid time range.
@@ -727,6 +770,10 @@ impl<S: QueryState> QueryBuilder<S> {
     ///
     /// Prefer using [`valid_time_between()`](Self::valid_time_between) or
     /// [`transaction_time_between()`](Self::transaction_time_between) for clarity.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`valid_time_between`](Self::valid_time_between).
     #[must_use]
     pub fn between(self, start: Timestamp, end: Timestamp) -> Self {
         self.valid_time_between(start, end)
@@ -854,6 +901,9 @@ impl<S: QueryState> QueryBuilder<S> {
     /// - Invalid node/edge IDs
     /// - Missing vector index when required
     /// - Temporal reconstruction failures
+    /// - An invalid time range from
+    ///   [`valid_time_between`](Self::valid_time_between) or
+    ///   [`transaction_time_between`](Self::transaction_time_between)
     /// - Internal execution errors
     ///
     /// # Example
@@ -934,7 +984,10 @@ impl<S: QueryState> QueryBuilder<S> {
         self
     }
 
-    /// Build the final query
+    /// Build the final query.
+    ///
+    /// The query keeps the first invalid-range error. Refer to
+    /// [`valid_time_between`](Self::valid_time_between).
     #[must_use]
     pub fn build(self) -> Query {
         Query {
@@ -943,6 +996,7 @@ impl<S: QueryState> QueryBuilder<S> {
             hints: self.hints,
             scope: self.scope,
             limits: self.limits,
+            time_range_error: self.time_range_error,
         }
     }
 
@@ -955,6 +1009,7 @@ impl<S: QueryState> QueryBuilder<S> {
             hints: self.hints,
             scope: self.scope,
             limits: self.limits,
+            time_range_error: self.time_range_error,
             _phantom: PhantomData,
         }
     }
