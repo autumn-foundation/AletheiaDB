@@ -1867,3 +1867,6 @@ mod tests;
 
 #[cfg(test)]
 mod sentry_tests;
+
+#[cfg(test)]
+mod rejection_tests;

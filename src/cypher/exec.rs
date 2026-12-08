@@ -260,8 +260,9 @@ pub(crate) fn statement_namespace(stmt: &CypherStatement) -> Option<&CypherNames
 ///
 /// Returns `true` only for a base `MATCH` (no `OPTIONAL MATCH`, no `WITH`) that
 /// either joins more than one comma-separated pattern, returns more than one
-/// entity variable, or references a non-terminal entity variable -- exactly the
-/// cases the single-entity row model answers incorrectly. Every query that the
+/// entity variable, references a non-terminal entity variable, or puts inline
+/// properties on a relationship -- exactly the cases the single-entity row
+/// model answers incorrectly. Every query that the
 /// old path already answers correctly (single terminal variable, `RETURN
 /// n.name`, `count(*)`, a vector-ranked `RETURN d, score`) stays `false` and is
 /// untouched.
@@ -318,7 +319,18 @@ pub fn needs_multi_binding(stmt: &CypherStatement) -> bool {
     // discarding an earlier scan and returning a wrong row. A genuine
     // single-terminal-variable query (including single-pattern `WITH` /
     // `OPTIONAL MATCH` queries the old path handles correctly) stays `false`.
-    pattern.len() > 1
+    // Inline relationship properties (`-[:R {w: 1}]->`) constrain the EDGE.
+    // The single-entity pipeline has no edge filter after a traversal, so it
+    // would apply them to the target node (Issue #3948 found this). The
+    // evaluator checks them against the edge.
+    let inline_rel_properties = pattern.iter().any(|p| {
+        p.elements.iter().any(|element| {
+            matches!(element, CypherPatternElement::Relationship(r) if !r.properties.is_empty())
+        })
+    });
+
+    inline_rel_properties
+        || pattern.len() > 1
         || referenced.len() > 1
         || referenced
             .iter()

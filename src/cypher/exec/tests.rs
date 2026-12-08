@@ -931,3 +931,15 @@ fn explain_rejects_multi_pattern_but_plans_single() {
         Err(other) => panic!("expected UnsupportedFeature, got {other:?}"),
     }
 }
+
+#[test]
+fn needs_multi_binding_inline_relationship_properties_is_true() {
+    // The single-entity pipeline cannot test an edge after a traversal, so a
+    // pattern that constrains one routes to the evaluator.
+    assert!(needs_multi_binding(&parse_stmt(
+        "MATCH (a)-[:R {w: 1}]->(b) RETURN b"
+    )));
+    assert!(!needs_multi_binding(&parse_stmt(
+        "MATCH (a)-[:R]->(b {w: 1}) RETURN b"
+    )));
+}

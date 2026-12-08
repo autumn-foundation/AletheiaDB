@@ -1084,8 +1084,8 @@ impl CypherConverter {
 
     /// Convert a relationship pattern into a traversal op.
     ///
-    /// Also emits `Filter` ops for any inline property constraints on the
-    /// relationship (e.g., `-[:TYPE {since: 2020}]->`).
+    /// Refuses inline relationship properties (`-[:TYPE {since: 2020}]->`):
+    /// they constrain the edge, which a post-traversal `Filter` cannot test.
     fn convert_relationship(
         &self,
         rel: &CypherRelPattern,
@@ -1100,16 +1100,20 @@ impl CypherConverter {
             CypherDirection::Both => QueryOp::TraverseBoth { label, depth },
         };
 
-        ops.push(op);
-
-        // Emit filters for inline relationship properties: -[:TYPE {key: val}]->
-        for (key, value) in &rel.properties {
-            let pred_value = self.convert_value_to_predicate_value(value)?;
-            ops.push(QueryOp::Filter(Predicate::Eq {
-                key: key.clone(),
-                value: pred_value,
-            }));
+        // Inline relationship properties (`-[:TYPE {key: val}]->`) constrain
+        // the edge, but a `Filter` after a traversal tests the node it reached.
+        // `plan_cypher` routes such patterns to the multi-variable evaluator,
+        // which checks the edge; refuse here rather than filter the wrong
+        // entity if a caller lowers one directly.
+        if !rel.properties.is_empty() {
+            return Err(CypherError::UnsupportedFeature(
+                "inline relationship properties are evaluated by the multi-variable \
+                 pattern evaluator (execute the statement through plan_cypher)"
+                    .to_string(),
+            ));
         }
+
+        ops.push(op);
 
         Ok(())
     }

@@ -46,6 +46,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Cypher reads float literals with an exponent (`1e-300`, `6.022E23`). Before,
   the lexer stopped at the `e` and the query failed to parse.
+- Cypher inline relationship properties (`MATCH (a)-[:R {w: 1}]->(b) RETURN b`)
+  now constrain the relationship. Before, a single-variable query tested them
+  against the node the traversal reached, so it returned the wrong nodes. Such
+  patterns now run through the multi-variable pattern evaluator.
+- `time::to_iso8601` returns RFC 3339 UTC with microseconds
+  (`2021-01-01T00:00:00.123456Z`). It returned Rust's `SystemTime` debug text
+  (`SystemTime { tv_sec: …, tv_nsec: … }`), which reached the MCP `traverse`
+  `as_of_*` fields, `list_changes` time ranges, namespace `created_at` and
+  the experimental temporal narratives.
 
 ## [0.4.0] - 2026-12-06
 

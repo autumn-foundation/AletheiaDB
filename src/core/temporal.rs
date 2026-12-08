@@ -670,29 +670,20 @@ pub mod time {
         Ok(HybridTimestamp::new_unchecked(wallclock, 0))
     }
 
-    /// Convert a Timestamp to a human-readable ISO 8601 string (UTC).
+    /// Convert a Timestamp to an RFC 3339 / ISO 8601 UTC string with
+    /// microsecond precision, e.g. `2021-01-01T00:00:00.123456Z`.
     ///
-    /// Returns "current" for TIMESTAMP_MAX.
-    /// Uses the wallclock component for display.
+    /// Returns "current" for TIMESTAMP_MAX. Uses the wallclock component. A
+    /// wallclock outside the representable calendar range renders as the raw
+    /// microsecond count with a `us` suffix rather than panicking.
     pub fn to_iso8601(timestamp: Timestamp) -> String {
         if timestamp == TIMESTAMP_MAX {
             return "current".to_string();
         }
 
         let wallclock = timestamp.wallclock();
-        // Build the offset from the epoch without panicking on negative (pre-1970) or
-        // extreme wallclocks: `unsigned_abs` handles `i64::MIN`, and checked add/sub guard
-        // against SystemTime overflow. A non-representable instant falls back to a raw
-        // microsecond form rather than panicking.
-        let dur = std::time::Duration::from_micros(wallclock.unsigned_abs());
-        let datetime = if wallclock >= 0 {
-            UNIX_EPOCH.checked_add(dur)
-        } else {
-            UNIX_EPOCH.checked_sub(dur)
-        };
-        match datetime {
-            // Simplified conversion - for production use the chrono crate.
-            Some(dt) => format!("{:?}", dt),
+        match chrono::DateTime::<chrono::Utc>::from_timestamp_micros(wallclock) {
+            Some(dt) => dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
             None => format!("{wallclock}us"),
         }
     }
