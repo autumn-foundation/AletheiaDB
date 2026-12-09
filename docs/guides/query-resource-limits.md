@@ -127,6 +127,31 @@ deadline is polled on **every row for the first 4096 rows**, then amortized to a
   budget can overshoot by one such row regardless of stride — cooperative,
   row-granular cancellation cannot interrupt a single in-flight row.
 
+### Inside the plan: operators that read without emitting
+
+The guard above sits on the result stream, so it runs only when a row leaves
+the plan. An operator that reads input without emitting never returns to it:
+a `Filter` that keeps nothing, or a `Sort`, `Aggregate`, `Distinct`, `Count`
+or `Limit` skip still reading its input. So the deadline is also polled inside
+the plan:
+
+- `FilterIterator` polls it in its own loop, once per input row.
+- Every other single-input operator, except the ones that emit at least one
+  row per input row (`Project`, `ProjectProvenance`, `OptionalApply`), reads
+  its input through a `DeadlinePollIterator`.
+
+These polls read the clock on the first pull and then every 64th pull, with
+no precise window: a clock read on every pull of every operator costs a few
+percent on ordinary queries. A breach is the same retriable
+`wall_clock_timeout` error, recorded once.
+
+Cypher `PROFILE` executes and drains the plan under the same limits as the
+plain query. The Cypher multi-variable `MATCH` evaluator
+(`src/cypher/multi_pattern.rs`), which materializes its bindings before it
+emits a row, polls the deadline as it walks the pattern and checks its
+`max_schema_as_of_entities` binding cap as each binding is added; its rows then
+pass through the same result guard.
+
 ## Structured errors (#3234)
 
 `QueryError::ResourceExhausted { dimension, limit, consumed, retriable }` maps to
@@ -193,5 +218,10 @@ today).
 - `src/query/limits.rs`, `src/query/executor/iterators.rs` — unit tests for the
   merge semantics, the row-byte estimator, and the guard (past-deadline
   short-circuit, row/memory caps, counter recording, unlimited pass-through).
+- `tests/warden_query_deadline.rs` — through the MCP `query` tool, a timed-out
+  query frees its in-flight slot for a discarding `WHERE` in AQL and Cypher,
+  for `PROFILE`, and for a multi-variable `MATCH`; the multi-variable binding
+  cap holds memory down inside a single pattern.
 - `benches/query_resource_limits.rs` — guard-enabled-vs-disabled overhead on a
-  single hop and a larger scan (AC6 evidence).
+  single hop, a larger scan, and a filtered scan that keeps no row (the
+  in-plan deadline poll) (AC6 evidence).

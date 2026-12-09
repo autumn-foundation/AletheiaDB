@@ -3937,3 +3937,90 @@ fn resolved_keys_cap_falls_back_for_extra_keys() {
     );
     assert!(!wrong.evaluate(&node, None));
 }
+
+// ==================== DeadlinePollIterator (Warden: deadline between operators) ==
+
+#[test]
+fn deadline_poll_past_deadline_errors_before_pulling() {
+    let past = std::time::Instant::now() - std::time::Duration::from_millis(1);
+    let counters = Arc::new(crate::query::limits::LimitCounters::default());
+    let mut poll = DeadlinePollIterator::new(
+        Box::new(PanicIfPulledIterator),
+        DeadlinePoll::new(past, Some(Arc::clone(&counters))),
+    );
+    match poll.next() {
+        Some(Err(crate::core::error::Error::Query(
+            crate::core::error::QueryError::ResourceExhausted {
+                dimension,
+                retriable,
+                ..
+            },
+        ))) => {
+            assert_eq!(dimension, "wall_clock_timeout");
+            assert!(retriable);
+        }
+        other => panic!("expected a wall-clock breach, got {other:?}"),
+    }
+    // Fused: no second error, no pull.
+    assert!(poll.next().is_none());
+    assert_eq!(counters.snapshot().wall_clock_timeout, 1);
+}
+
+#[test]
+fn deadline_poll_passes_rows_before_the_deadline() {
+    let future = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let inner = Box::new(MockIterator::from_results(resource_guard_test_rows(3)));
+    let mut poll = DeadlinePollIterator::new(inner, DeadlinePoll::new(future, None));
+    let mut rows = 0;
+    while let Some(row) = poll.next() {
+        row.expect("row before the deadline");
+        rows += 1;
+    }
+    assert_eq!(rows, 3);
+    assert_eq!(poll.size_hint().0, 0);
+}
+
+/// An inner breach passes through once and fuses both wrappers, so it is
+/// counted once.
+#[test]
+fn inner_breach_fuses_outer_wrappers() {
+    let past = std::time::Instant::now() - std::time::Duration::from_millis(1);
+    let future = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let counters = Arc::new(crate::query::limits::LimitCounters::default());
+    let inner = DeadlinePollIterator::new(
+        Box::new(PanicIfPulledIterator),
+        DeadlinePoll::new(past, Some(Arc::clone(&counters))),
+    );
+    let middle = DeadlinePollIterator::new(
+        Box::new(inner),
+        DeadlinePoll::new(future, Some(Arc::clone(&counters))),
+    );
+    let mut guard = ResourceGuardIterator::new(
+        Box::new(middle),
+        crate::query::limits::QueryResourceLimits {
+            deadline: Some(future),
+            max_rows: None,
+            max_memory_bytes: None,
+        },
+        Some(Arc::clone(&counters)),
+    );
+    assert!(matches!(guard.next(), Some(Err(_))));
+    assert!(guard.next().is_none());
+    assert_eq!(counters.snapshot().wall_clock_timeout, 1);
+}
+
+/// A `Filter` that keeps nothing polls the deadline in its own loop and
+/// reports the breach once.
+#[test]
+fn filter_polls_the_deadline_while_it_discards() {
+    let past = std::time::Instant::now() - std::time::Duration::from_millis(1);
+    let counters = Arc::new(crate::query::limits::LimitCounters::default());
+    let mut filter = FilterIterator::new(
+        Box::new(PanicIfPulledIterator),
+        Predicate::eq("missing", 1i64),
+    )
+    .with_deadline_poll(Some(DeadlinePoll::new(past, Some(Arc::clone(&counters)))));
+    assert!(matches!(filter.next(), Some(Err(_))));
+    assert!(filter.next().is_none());
+    assert_eq!(counters.snapshot().wall_clock_timeout, 1);
+}

@@ -42,4 +42,19 @@ pub enum CypherError {
     /// Semantic error detected during analysis.
     #[error("Cypher semantic error: {0}")]
     SemanticError(String),
+
+    /// A per-query resource limit stopped the evaluation. Converts to
+    /// [`crate::core::error::QueryError::ResourceExhausted`] with the same
+    /// fields.
+    #[error("query exceeded {dimension} limit of {limit} (consumed {consumed})")]
+    ResourceExhausted {
+        /// The stable dimension token (`crate::query::limits::LimitDimension::as_str`).
+        dimension: &'static str,
+        /// The configured limit for that dimension.
+        limit: u64,
+        /// How much of the budget was consumed.
+        consumed: u64,
+        /// Whether retrying the same query can succeed.
+        retriable: bool,
+    },
 }

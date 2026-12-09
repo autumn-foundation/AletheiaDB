@@ -2219,6 +2219,9 @@ pub struct FilterIterator {
     /// The predicate's property keys, resolved against the global interner
     /// once at construction. See [`ResolvedKeys`].
     keys: ResolvedKeys,
+    /// The query deadline, polled on each input row: a filter that keeps
+    /// nothing never returns to the result guard. `None` = no deadline.
+    deadline: Option<DeadlinePoll>,
 }
 
 /// Property keys of a [`Predicate`] tree, resolved to interned ids once per
@@ -2312,6 +2315,7 @@ impl FilterIterator {
             needs_provenance,
             edge_mode: false,
             keys,
+            deadline: None,
         }
     }
 
@@ -2332,6 +2336,7 @@ impl FilterIterator {
             needs_provenance,
             edge_mode: false,
             keys,
+            deadline: None,
         }
     }
 
@@ -2346,6 +2351,14 @@ impl FilterIterator {
     #[must_use]
     pub fn evaluate_edge_properties(mut self, enabled: bool) -> Self {
         self.edge_mode = enabled;
+        self
+    }
+
+    /// Poll `deadline` on each input row (see [`DeadlinePoll`]). The filter
+    /// polls in its own loop, rather than through a [`DeadlinePollIterator`],
+    /// so a kept row is not moved through one more layer.
+    pub(crate) fn with_deadline_poll(mut self, deadline: Option<DeadlinePoll>) -> Self {
+        self.deadline = deadline;
         self
     }
 
@@ -2867,6 +2880,14 @@ impl FilterIterator {
 impl ResultIterator for FilterIterator {
     fn next(&mut self) -> Option<Result<QueryRow>> {
         loop {
+            if let Some(poll) = &mut self.deadline
+                && let Some(breach) = poll.breached()
+            {
+                // Fuse: the breach is reported once.
+                self.input = Box::new(EmptyIterator);
+                self.deadline = None;
+                return Some(Err(breach));
+            }
             match self.input.next() {
                 Some(Ok(row)) => {
                     if let Some(node) = row.entity.as_node() {
@@ -3704,7 +3725,14 @@ impl ResultIterator for ResourceGuardIterator {
 
         let row = match self.inner.next()? {
             Ok(row) => row,
-            Err(e) => return Some(Err(e)),
+            Err(e) => {
+                // A `DeadlinePollIterator` inside the plan already fired and
+                // recorded the breach: fuse, so it is not recorded twice.
+                if is_resource_exhausted(&e) {
+                    self.terminated = true;
+                }
+                return Some(Err(e));
+            }
         };
 
         // 2. Result rows.
@@ -3744,6 +3772,128 @@ impl ResultIterator for ResourceGuardIterator {
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.inner.size_hint()
     }
+}
+
+/// The query deadline, polled by stride from inside the plan.
+///
+/// [`ResourceGuardIterator`] polls the deadline only when a row leaves the
+/// plan. An operator that pulls input without emitting (a `Filter` that keeps
+/// nothing, a `Sort`, an `Aggregate`) never returns to it, so a timed-out
+/// query would run to its natural end. Such operators poll a `DeadlinePoll`
+/// on each input row instead: [`FilterIterator`] in its own loop, the others
+/// through a [`DeadlinePollIterator`] around their input.
+///
+/// The clock is read on the first poll, then on every
+/// [`DEADLINE_CHECK_STRIDE`]th. A stride, not the guard's precise window,
+/// because a clock read on every pull of every operator measurably slows
+/// ordinary queries. A run of slow pulls can overshoot by up to one stride;
+/// the MCP surface already sets the engine deadline past the caller's timeout.
+#[derive(Debug, Clone)]
+pub(crate) struct DeadlinePoll {
+    deadline: std::time::Instant,
+    counters: Option<Arc<crate::query::limits::LimitCounters>>,
+    started: std::time::Instant,
+    /// Remaining time to the deadline at construction, reported as `limit`.
+    configured_timeout_ms: u64,
+    polls: usize,
+}
+
+impl DeadlinePoll {
+    /// A poll of `deadline` that records a breach in `counters`.
+    pub(crate) fn new(
+        deadline: std::time::Instant,
+        counters: Option<Arc<crate::query::limits::LimitCounters>>,
+    ) -> Self {
+        let started = std::time::Instant::now();
+        Self {
+            deadline,
+            counters,
+            started,
+            configured_timeout_ms: deadline.saturating_duration_since(started).as_millis() as u64,
+            polls: 0,
+        }
+    }
+
+    /// Count one pull. Returns the breach error (retriable, dimension
+    /// `wall_clock_timeout`) once the deadline has passed, and records it.
+    pub(crate) fn breached(&mut self) -> Option<crate::core::error::Error> {
+        use crate::core::error::{Error, QueryError};
+        use crate::query::limits::LimitDimension;
+
+        let poll = self.polls.is_multiple_of(DEADLINE_CHECK_STRIDE);
+        self.polls = self.polls.wrapping_add(1);
+        if !poll || std::time::Instant::now() < self.deadline {
+            return None;
+        }
+        if let Some(counters) = &self.counters {
+            counters.record_termination(LimitDimension::WallClockTimeout);
+        }
+        Some(Error::Query(QueryError::ResourceExhausted {
+            dimension: LimitDimension::WallClockTimeout.as_str(),
+            limit: self.configured_timeout_ms,
+            consumed: self.started.elapsed().as_millis() as u64,
+            retriable: true,
+        }))
+    }
+}
+
+/// Polls a [`DeadlinePoll`] on each pull from `inner`, for operators that
+/// drain or skip their input (`Sort`, `Aggregate`, `Distinct`, `Count`,
+/// `Limit`'s skip, ...).
+///
+/// On a breach it yields the one `ResourceExhausted` error and is fused
+/// afterwards. Operators pass an input error up, so the error reaches the
+/// caller.
+pub(crate) struct DeadlinePollIterator {
+    inner: Box<dyn ResultIterator>,
+    poll: DeadlinePoll,
+    terminated: bool,
+}
+
+impl DeadlinePollIterator {
+    /// Wrap `inner` so each pull from it counts against `poll`.
+    pub(crate) fn new(inner: Box<dyn ResultIterator>, poll: DeadlinePoll) -> Self {
+        Self {
+            inner,
+            poll,
+            terminated: false,
+        }
+    }
+}
+
+impl ResultIterator for DeadlinePollIterator {
+    fn next(&mut self) -> Option<Result<QueryRow>> {
+        if self.terminated {
+            return None;
+        }
+        if let Some(breach) = self.poll.breached() {
+            self.terminated = true;
+            return Some(Err(breach));
+        }
+        match self.inner.next() {
+            Some(Err(e)) => {
+                // An inner poll already fired and recorded: stop here too.
+                if is_resource_exhausted(&e) {
+                    self.terminated = true;
+                }
+                Some(Err(e))
+            }
+            other => other,
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
+/// Whether `e` is a resource-limit breach that a [`DeadlinePollIterator`] or
+/// [`ResourceGuardIterator`] already recorded.
+fn is_resource_exhausted(e: &crate::core::error::Error) -> bool {
+    matches!(
+        e,
+        crate::core::error::Error::Query(crate::core::error::QueryError::ResourceExhausted { .. })
+    )
 }
 
 /// Iterator for projecting specific properties from query results.

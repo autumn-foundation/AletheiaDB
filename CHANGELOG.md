@@ -15,6 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MATCH (n) WHERE n.flag DELETE n`, passed the text guard and ran as a
   mutation. The tool now also checks the parsed plan and refuses any write
   plan with `read_only_violation`.
+- A query's wall-clock limit now stops the query, not only the caller's wait.
+  The engine polled its deadline only when a row left the plan, so a `WHERE`
+  that kept no row, or an `ORDER BY`, aggregate or `DISTINCT` still reading
+  its input, ran to its end on the detached worker and held one of the
+  `max_in_flight_queries` slots; a few such calls from any key made every
+  later timed query answer `UNAVAILABLE`. The deadline is now polled between
+  plan operators. Cypher `PROFILE` and the Cypher multi-variable `MATCH`
+  evaluator, which took no limits at all, now run under the same limits, and
+  the evaluator checks its `max_schema_as_of_entities` binding cap as each
+  binding is added (a 6-hop pattern over a 9-node clique used to reach 1.7 GB
+  before the cap error). `CypherError` gains a `ResourceExhausted` variant.
 
 ### Added
 

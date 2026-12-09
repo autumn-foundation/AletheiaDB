@@ -158,3 +158,100 @@ fn collect_read_vars_lists_each_variable() {
     collect_read_vars(&expr, &mut out);
     assert_eq!(out, vec!["a", "b"]);
 }
+
+/// Plan `query`, which must route to this evaluator, and run it under
+/// `limits`.
+fn run_limited(
+    db: &AletheiaDB,
+    query: &str,
+    limits: &QueryResourceLimits,
+) -> Result<QueryResults, CypherError> {
+    match crate::cypher::plan_cypher(query).expect("plans") {
+        crate::cypher::CypherExecution::MultiPattern { statement, params } => {
+            evaluate_limited(db, &statement, &params, limits)
+        }
+        _ => panic!("{query} did not route to the multi-variable evaluator"),
+    }
+}
+
+/// A triangle: three nodes, three edges.
+fn triangle(db: &AletheiaDB) {
+    use crate::core::property::PropertyMap;
+    let ids: Vec<NodeId> = (0..3)
+        .map(|_| db.create_node("T", PropertyMap::new()).expect("node"))
+        .collect();
+    for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+        db.create_edge(ids[a], ids[b], "R", PropertyMap::new())
+            .expect("edge");
+    }
+}
+
+#[test]
+fn a_passed_deadline_stops_the_match() {
+    let db = AletheiaDB::new().expect("db");
+    triangle(&db);
+    let limits = QueryResourceLimits {
+        deadline: Some(Instant::now() - std::time::Duration::from_millis(1)),
+        max_rows: None,
+        max_memory_bytes: None,
+    };
+    match run_limited(&db, "MATCH (a)-[]-(b) RETURN a, b", &limits) {
+        Err(CypherError::ResourceExhausted {
+            dimension,
+            retriable,
+            ..
+        }) => {
+            assert_eq!(dimension, "wall_clock_timeout");
+            assert!(retriable);
+        }
+        Err(other) => panic!("expected a wall-clock breach, got {other:?}"),
+        Ok(_) => panic!("expected a wall-clock breach, got rows"),
+    }
+    assert_eq!(db.query_limit_counters().wall_clock_timeout, 1);
+}
+
+#[test]
+fn no_deadline_runs_the_match() {
+    let db = AletheiaDB::new().expect("db");
+    triangle(&db);
+    let rows = run_limited(
+        &db,
+        "MATCH (a)-[]-(b) RETURN a, b",
+        &QueryResourceLimits::unlimited(),
+    )
+    .expect("runs")
+    .collect_all()
+    .expect("rows");
+    // Each edge, in both directions.
+    assert_eq!(rows.len(), 6);
+}
+
+/// The cap applies inside the first pattern: the triangle has 6 one-hop
+/// trails, so a cap of 5 refuses the match.
+#[test]
+fn the_binding_cap_applies_inside_the_first_pattern() {
+    use crate::config::{AletheiaDBConfig, HistoricalConfigBuilder};
+    let config = AletheiaDBConfig::builder()
+        .historical(
+            HistoricalConfigBuilder::new()
+                .max_schema_as_of_entities(5)
+                .build(),
+        )
+        .build();
+    let db = AletheiaDB::with_unified_config(config).expect("db");
+    triangle(&db);
+    match run_limited(
+        &db,
+        "MATCH (a)-[]-(b) RETURN a, b",
+        &QueryResourceLimits::unlimited(),
+    ) {
+        Err(CypherError::UnsupportedFeature(message)) => {
+            assert!(
+                message.contains("exceeds 5 intermediate bindings"),
+                "{message}"
+            );
+        }
+        Err(other) => panic!("expected the cap error, got {other:?}"),
+        Ok(_) => panic!("expected the cap error, got rows"),
+    }
+}

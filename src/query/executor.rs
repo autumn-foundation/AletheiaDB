@@ -414,6 +414,7 @@ impl QueryExecutor {
             | PhysicalOp::ProjectProvenance { input, .. }
             | PhysicalOp::Count { input } => {
                 let input_iter = self.build_op(input, profile, depth + 1, bind_edge)?;
+                let input_iter = self.poll_deadline_between(op, input_iter);
                 self.build_pipe(op, input_iter, bind_edge)?
             }
             _ => self.build_source(op)?,
@@ -431,6 +432,44 @@ impl QueryExecutor {
             Some(h) => Box::new(ProfilingIterator::new(iter, h)),
             None => iter,
         })
+    }
+
+    /// Poll the wall-clock deadline on each pull `op` makes from its input.
+    ///
+    /// The result-stream [`ResourceGuardIterator`](iterators::ResourceGuardIterator)
+    /// polls only when a row leaves the plan, so an operator that pulls many
+    /// input rows per output row (or none) would otherwise run past the
+    /// deadline. Operators that emit at least one row per input row
+    /// (`Project`, `ProjectProvenance`, `OptionalApply`) return to the guard
+    /// often enough and stay unwrapped. `Filter` polls in its own loop (see
+    /// `build_pipe`). With no deadline nothing is wrapped.
+    fn poll_deadline_between(
+        &self,
+        op: &PhysicalOp,
+        input: Box<dyn ResultIterator>,
+    ) -> Box<dyn ResultIterator> {
+        if matches!(
+            op,
+            PhysicalOp::Project { .. }
+                | PhysicalOp::ProjectProvenance { .. }
+                | PhysicalOp::OptionalApply { .. }
+                | PhysicalOp::Filter { .. }
+        ) {
+            return input;
+        }
+        match self.deadline_poll() {
+            Some(poll) => Box::new(iterators::DeadlinePollIterator::new(input, poll)),
+            None => input,
+        }
+    }
+
+    /// A fresh [`DeadlinePoll`](iterators::DeadlinePoll) of this query's
+    /// deadline, or `None` when it has none.
+    fn deadline_poll(&self) -> Option<iterators::DeadlinePoll> {
+        self.config
+            .limits
+            .deadline
+            .map(|deadline| iterators::DeadlinePoll::new(deadline, self.config.counters.clone()))
     }
 
     /// Build a source operator: an operator with no input.
@@ -608,7 +647,8 @@ impl QueryExecutor {
                         predicate.clone(),
                         Arc::clone(&self.historical),
                     )
-                    .evaluate_edge_properties(subtree_yields_edges(input)),
+                    .evaluate_edge_properties(subtree_yields_edges(input))
+                    .with_deadline_poll(self.deadline_poll()),
                 )
             }
             PhysicalOp::Sort { input, keys } => {

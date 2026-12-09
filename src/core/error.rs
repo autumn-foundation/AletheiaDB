@@ -295,6 +295,17 @@ impl From<crate::cypher::CypherError> for Error {
             crate::cypher::CypherError::SemanticError(message) => {
                 QueryError::SyntaxError { message }
             }
+            crate::cypher::CypherError::ResourceExhausted {
+                dimension,
+                limit,
+                consumed,
+                retriable,
+            } => QueryError::ResourceExhausted {
+                dimension,
+                limit,
+                consumed,
+                retriable,
+            },
         };
         Error::Query(query_error)
     }

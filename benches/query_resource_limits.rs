@@ -25,6 +25,7 @@
 
 use std::sync::Arc;
 
+use aletheiadb::query::Predicate;
 use aletheiadb::query::limits::EngineQueryLimitsConfig;
 use aletheiadb::{AletheiaDB, AletheiaDBConfig, NodeId, PropertyMapBuilder};
 use criterion::{Criterion, criterion_group, criterion_main};
@@ -134,9 +135,42 @@ fn bench_scan(c: &mut Criterion) {
     group.finish();
 }
 
+/// `filtered_scan/guard_disabled` vs `filtered_scan/guard_enabled_default`:
+/// the 2,000-row traversal under a `Filter` that keeps nothing. With a
+/// deadline, the executor polls it on each row the `Filter` pulls (the
+/// `DeadlinePollIterator` between operators), so this measures that per-pull
+/// cost on the shape it protects.
+fn bench_filtered_scan(c: &mut Criterion) {
+    let (disabled_db, disabled_hub) = seeded_db(EngineQueryLimitsConfig::disabled(), 2_000);
+    let (enabled_db, enabled_hub) = seeded_db(EngineQueryLimitsConfig::default(), 2_000);
+
+    let mut group = c.benchmark_group("query_resource_limits/filtered_scan");
+    group.sample_size(20);
+    for (name, db, hub) in [
+        ("guard_disabled", &disabled_db, disabled_hub),
+        ("guard_enabled_default", &enabled_db, enabled_hub),
+    ] {
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                let rows = db
+                    .query()
+                    .start(black_box(hub))
+                    .traverse("KNOWS")
+                    .filter(Predicate::eq("name", "nobody"))
+                    .execute(db)
+                    .expect("execute")
+                    .collect_all()
+                    .expect("collect");
+                black_box(rows)
+            });
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     name = benches;
     config = common::configure_criterion();
-    targets = bench_single_hop, bench_scan
+    targets = bench_single_hop, bench_scan, bench_filtered_scan
 );
 criterion_main!(benches);
