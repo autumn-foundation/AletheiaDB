@@ -26,6 +26,12 @@
 //!
 //! Env vars: `BOLT_NODES` (default 2000), `BOLT_OUT_DEGREE` (default 6),
 //! `BOLT_QUERY_ITERS` (default 4000).
+//!
+//! Baseline (2026-12-09, trunk `1cff88a`, `BOLT_QUERY_ITERS=400`, callgrind):
+//! total Ir 2,208,273,826; setup only (`BOLT_QUERY_ITERS=0`) 430,250,482;
+//! query phase 1,778,023,344. `MultiEval::scan_node_candidates` is 446.4M
+//! inclusive, of which `sort_unstable_by_key` over every `Node` is 252.5M
+//! (14.2% of the query phase). DHAT: 414,396,159 bytes in 1,108,647 blocks.
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::property::PropertyMapBuilder;
