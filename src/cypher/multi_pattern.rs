@@ -32,7 +32,12 @@
 //! * **Bounded materialization.** The intermediate binding set is capped at the
 //!   configured `max_schema_as_of_entities` limit (see FIX #6) so a pathological
 //!   Cartesian product (`MATCH (a),(b),(c)`) cannot exhaust memory; exceeding
-//!   the cap is a structured [`CypherError`], never an OOM.
+//!   the cap is a structured [`CypherError`], never an OOM. The cap is checked
+//!   as each binding is added, including inside the first pattern.
+//! * **Resource limits.** The matcher polls the query's wall-clock deadline as
+//!   it walks, so a match that runs past its timeout stops with
+//!   [`CypherError::ResourceExhausted`]. The caller applies the row and memory
+//!   dimensions to the result stream.
 //! * **WHERE pushdown (Issue #3831).** The matcher checks each top-level `AND`
 //!   conjunct when it binds the last variable of that conjunct. If the check
 //!   fails, the matcher stops that branch immediately. This keeps the bindings
@@ -58,8 +63,10 @@
 //! tradeoff. Carrying ids and resolving lazily is tracked as a follow-up
 //! (`TODO(perf #549-followup)`).
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use crate::core::error::Result as CoreResult;
 use crate::core::graph::{Edge, Node};
@@ -68,6 +75,7 @@ use crate::core::id::{EdgeId, NodeId};
 use crate::core::property::PropertyValue;
 use crate::db::AletheiaDB;
 use crate::query::executor::{EntityResult, QueryResults, QueryRow, ResultIterator};
+use crate::query::limits::{LimitDimension, QueryResourceLimits};
 
 use super::ast::{
     CypherCompOp, CypherDirection, CypherExpr, CypherNodePattern, CypherPattern,
@@ -171,6 +179,26 @@ pub fn evaluate(
     statement: &CypherStatement,
     params: &HashMap<String, CypherParameterValue>,
 ) -> Result<QueryResults, CypherError> {
+    evaluate_limited(db, statement, params, &db.default_query_limits())
+}
+
+/// [`evaluate`] under already-resolved per-query resource `limits`.
+///
+/// The matcher polls `limits.deadline` while it enumerates bindings, so a
+/// match that does not finish in time stops with
+/// [`CypherError::ResourceExhausted`] instead of running to its end. The
+/// caller applies the row and memory dimensions to the returned stream.
+///
+/// # Errors
+///
+/// As [`evaluate`], plus [`CypherError::ResourceExhausted`] when the deadline
+/// passes during the match.
+pub(crate) fn evaluate_limited(
+    db: &AletheiaDB,
+    statement: &CypherStatement,
+    params: &HashMap<String, CypherParameterValue>,
+    limits: &QueryResourceLimits,
+) -> Result<QueryResults, CypherError> {
     let CypherStatement::Match {
         optional,
         pattern,
@@ -246,14 +274,15 @@ pub fn evaluate(
     }
 
     // ---- Match the patterns and apply the WHERE clause (Issue #3831).
-    let eval = MultiEval::new(db, params, pattern, where_clause.as_ref())?;
-    let env = eval.match_env(pattern, |cap| {
-        format!(
-            "multi-pattern result exceeds {cap} intermediate bindings; add a more \
-             selective WHERE filter or labels to narrow the Cartesian product \
-             (configurable via max_schema_as_of_entities)"
-        )
-    })?;
+    let eval = MultiEval::new(
+        db,
+        params,
+        pattern,
+        where_clause.as_ref(),
+        MatchKind::Read,
+        limits.deadline,
+    )?;
+    let env = eval.match_env(pattern)?;
 
     // ---- Projection: each surviving binding becomes a QueryRow.
     let entity_order = return_star_var_order(pattern);
@@ -305,14 +334,9 @@ pub(crate) fn match_bindings(
     where_clause: Option<&CypherExpr>,
     params: &HashMap<String, CypherParameterValue>,
 ) -> Result<Vec<Binding>, CypherError> {
-    let eval = MultiEval::new(db, params, pattern, where_clause)?;
-    let env = eval.match_env(pattern, |cap| {
-        format!(
-            "write reading pattern exceeds {cap} intermediate bindings; add a more \
-             selective WHERE filter or labels to narrow the match (configurable via \
-             max_schema_as_of_entities)"
-        )
-    })?;
+    // A write is bounded by its transaction, not by a read deadline.
+    let eval = MultiEval::new(db, params, pattern, where_clause, MatchKind::Write, None)?;
+    let env = eval.match_env(pattern)?;
 
     Ok(env.into_iter().map(|b| b.vars).collect())
 }
@@ -346,12 +370,54 @@ pub(crate) fn cypher_value_to_property(
     })
 }
 
-/// Shared evaluation context: the database handle, bound parameters, and the
-/// `WHERE` plan.
+/// Which caller runs the matcher. It picks the binding-cap error text.
+#[derive(Clone, Copy)]
+enum MatchKind {
+    /// A read `MATCH` ([`evaluate`]).
+    Read,
+    /// The reading part of a write statement ([`match_bindings`]).
+    Write,
+}
+
+impl MatchKind {
+    fn cap_message(self, cap: usize) -> String {
+        match self {
+            Self::Read => format!(
+                "multi-pattern result exceeds {cap} intermediate bindings; add a more \
+                 selective WHERE filter or labels to narrow the Cartesian product \
+                 (configurable via max_schema_as_of_entities)"
+            ),
+            Self::Write => format!(
+                "write reading pattern exceeds {cap} intermediate bindings; add a more \
+                 selective WHERE filter or labels to narrow the match (configurable via \
+                 max_schema_as_of_entities)"
+            ),
+        }
+    }
+}
+
+/// Matcher steps between two reads of the clock once the precise window has
+/// passed. A step clones one binding, so 64 steps take microseconds.
+const DEADLINE_POLL_STRIDE: usize = 64;
+
+/// Matcher steps at the start that each read the clock, so a slow first
+/// step is cut promptly.
+const PRECISE_DEADLINE_STEPS: usize = 4096;
+
+/// Shared evaluation context: the database handle, bound parameters, the
+/// `WHERE` plan, and the limits the matcher enforces as it goes.
 struct MultiEval<'a> {
     db: &'a AletheiaDB,
     params: &'a HashMap<String, CypherParameterValue>,
     filter: WhereFilter<'a>,
+    kind: MatchKind,
+    /// The intermediate-binding cap (`max_schema_as_of_entities`).
+    binding_cap: usize,
+    /// When the match must stop. `None` = no wall-clock limit.
+    deadline: Option<Instant>,
+    started: Instant,
+    /// Matcher steps taken, for the polling schedule.
+    steps: Cell<usize>,
 }
 
 impl<'a> MultiEval<'a> {
@@ -368,27 +434,72 @@ impl<'a> MultiEval<'a> {
         params: &'a HashMap<String, CypherParameterValue>,
         pattern: &'a [CypherPattern],
         where_clause: Option<&'a CypherExpr>,
+        kind: MatchKind,
+        deadline: Option<Instant>,
     ) -> Result<Self, CypherError> {
         check_params(pattern, where_clause, params)?;
         Ok(Self {
             db,
             params,
             filter: plan_where(where_clause, pattern, params),
+            kind,
+            binding_cap: db.historical.read().max_schema_as_of_entities(),
+            deadline,
+            started: Instant::now(),
+            steps: Cell::new(0),
         })
+    }
+
+    /// Count one matcher step and stop the match once the deadline has
+    /// passed. Reads the clock on every step for the first
+    /// [`PRECISE_DEADLINE_STEPS`], then every [`DEADLINE_POLL_STRIDE`].
+    fn tick(&self) -> Result<(), CypherError> {
+        let Some(deadline) = self.deadline else {
+            return Ok(());
+        };
+        let step = self.steps.get();
+        self.steps.set(step.wrapping_add(1));
+        if (step < PRECISE_DEADLINE_STEPS || step.is_multiple_of(DEADLINE_POLL_STRIDE))
+            && Instant::now() >= deadline
+        {
+            self.db
+                .limit_counters
+                .record_termination(LimitDimension::WallClockTimeout);
+            return Err(CypherError::ResourceExhausted {
+                dimension: LimitDimension::WallClockTimeout.as_str(),
+                limit: deadline.saturating_duration_since(self.started).as_millis() as u64,
+                consumed: self.started.elapsed().as_millis() as u64,
+                retriable: true,
+            });
+        }
+        Ok(())
+    }
+
+    /// Push a completed binding, refusing the match once the bindings
+    /// collected so far pass the cap.
+    fn push_binding(
+        &self,
+        out: &mut Vec<PartialBinding>,
+        binding: PartialBinding,
+    ) -> Result<(), CypherError> {
+        if out.len() >= self.binding_cap {
+            return Err(CypherError::UnsupportedFeature(
+                self.kind.cap_message(self.binding_cap),
+            ));
+        }
+        out.push(binding);
+        Ok(())
     }
 }
 
 impl MultiEval<'_> {
     /// Match each pattern, apply the `WHERE` clause, and return the bindings.
     ///
-    /// `cap_message` gives the error text when the binding count is more than
-    /// the `max_schema_as_of_entities` cap (FIX #6). The matcher removes the
-    /// branches that fail a pushed conjunct before it checks the cap.
-    fn match_env(
-        &self,
-        pattern: &[CypherPattern],
-        cap_message: impl Fn(usize) -> String,
-    ) -> Result<Vec<PartialBinding>, CypherError> {
+    /// The match fails when it would hold more bindings than the
+    /// `max_schema_as_of_entities` cap (FIX #6). The cap is checked as each
+    /// binding is added, so a single pattern cannot grow past it. The matcher
+    /// removes the branches that fail a pushed conjunct before they count.
+    fn match_env(&self, pattern: &[CypherPattern]) -> Result<Vec<PartialBinding>, CypherError> {
         if let WhereFilter::Push(push) = &self.filter {
             for conjunct in &push.constant {
                 if self.eval_predicate(conjunct, &Vec::new())? != Tri::True {
@@ -396,8 +507,6 @@ impl MultiEval<'_> {
                 }
             }
         }
-
-        let binding_cap = self.db.historical.read().max_schema_as_of_entities();
 
         // First-node candidates (FIX #6). The scan does not use the base binding,
         // so do it one time for each pattern. Do not scan when an earlier
@@ -431,9 +540,6 @@ impl MultiEval<'_> {
             let mut next: Vec<PartialBinding> = Vec::new();
             for base in &env {
                 self.match_pattern_extends(p, base, first_memo, &mut next)?;
-                if next.len() > binding_cap {
-                    return Err(CypherError::UnsupportedFeature(cap_message(binding_cap)));
-                }
             }
             env = next;
         }
@@ -442,6 +548,7 @@ impl MultiEval<'_> {
         if let WhereFilter::Post(predicate) = &self.filter {
             let mut filtered = Vec::with_capacity(env.len());
             for binding in env {
+                self.tick()?;
                 if self.eval_predicate(predicate, &binding.vars)? == Tri::True {
                     filtered.push(binding);
                 }
@@ -594,9 +701,9 @@ impl MultiEval<'_> {
         current: NodeId,
         out: &mut Vec<PartialBinding>,
     ) -> Result<(), CypherError> {
+        self.tick()?;
         if idx >= elements.len() {
-            out.push(binding);
-            return Ok(());
+            return self.push_binding(out, binding);
         }
         let CypherPatternElement::Relationship(rel) = &elements[idx] else {
             return Err(CypherError::SemanticError(

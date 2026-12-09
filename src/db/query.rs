@@ -522,7 +522,7 @@ impl AletheiaDB {
             }
             crate::cypher::CypherExecution::Profile(query) => {
                 let scope = Self::in_query_scope_or_all(&query);
-                self.profile_cypher_query(query, scope)
+                self.profile_cypher_query(query, scope, self.default_query_limits())
             }
             crate::cypher::CypherExecution::Mutation { statement, params } => {
                 self.execute_mutation(&statement, &params)
@@ -580,7 +580,7 @@ impl AletheiaDB {
             }
             crate::cypher::CypherExecution::Profile(query) => {
                 let scope = Self::in_query_scope_or_all(&query);
-                self.profile_cypher_query(query, scope)
+                self.profile_cypher_query(query, scope, self.default_query_limits())
             }
             crate::cypher::CypherExecution::Mutation { statement, params } => {
                 self.execute_mutation(&statement, &params)
@@ -830,7 +830,10 @@ impl AletheiaDB {
                 }
             }
             CypherExecution::Explain(query) => self.explain_cypher_query(query, scope),
-            CypherExecution::Profile(query) => self.profile_cypher_query(query, scope),
+            CypherExecution::Profile(query) => {
+                let limits = limits.unwrap_or_else(|| self.default_query_limits());
+                self.profile_cypher_query(query, scope, limits)
+            }
             CypherExecution::Rows(results) => {
                 // Scalar UNWIND rows carry no graph entities; validate the scope
                 // (an unknown ns is still `NOT_FOUND`, never silently ignored)
@@ -848,7 +851,8 @@ impl AletheiaDB {
                     )
                     .into());
                 }
-                self.execute_multi_pattern(&statement, &params)
+                let limits = limits.unwrap_or_else(|| self.default_query_limits());
+                self.execute_multi_pattern_limited(&statement, &params, limits)
             }
             CypherExecution::Mutation { statement, params } => {
                 if restricting {
@@ -894,9 +898,40 @@ impl AletheiaDB {
         statement: &crate::cypher::ast::CypherStatement,
         params: &std::collections::HashMap<String, crate::cypher::CypherParameterValue>,
     ) -> Result<QueryResults> {
-        Ok(crate::cypher::multi_pattern::evaluate(
-            self, statement, params,
-        )?)
+        self.execute_multi_pattern_limited(statement, params, self.default_query_limits())
+    }
+
+    /// [`execute_multi_pattern`](Self::execute_multi_pattern) under resolved
+    /// resource `limits`: the matcher polls the deadline as it walks, and the
+    /// materialized rows go through the same
+    /// [`ResourceGuardIterator`](crate::query::executor::ResourceGuardIterator)
+    /// as the standard pipeline, for the row and memory dimensions.
+    fn execute_multi_pattern_limited(
+        &self,
+        statement: &crate::cypher::ast::CypherStatement,
+        params: &std::collections::HashMap<String, crate::cypher::CypherParameterValue>,
+        limits: QueryResourceLimits,
+    ) -> Result<QueryResults> {
+        let results =
+            crate::cypher::multi_pattern::evaluate_limited(self, statement, params, &limits)?;
+        if limits.is_unlimited() {
+            return Ok(results);
+        }
+        Ok(QueryResults::new(Box::new(
+            crate::query::executor::ResourceGuardIterator::new(
+                results.into_iterator(),
+                limits,
+                Some(Arc::clone(&self.limit_counters)),
+            ),
+        )))
+    }
+
+    /// The engine-lane limits for a query that carries no per-call override,
+    /// from this database's [`EngineQueryLimitsConfig`](crate::query::limits::EngineQueryLimitsConfig).
+    pub(crate) fn default_query_limits(&self) -> QueryResourceLimits {
+        // `effective` fails only when a per-call override passes a ceiling;
+        // with no override it cannot fail.
+        self.query_limits.effective(None).unwrap_or_default()
     }
 
     /// The namespace read scope to apply to a Cypher `EXPLAIN` / `PROFILE`
@@ -956,13 +991,24 @@ impl AletheiaDB {
         &self,
         query: Query,
         scope: crate::core::namespace::NamespaceScope,
+        limits: QueryResourceLimits,
     ) -> Result<QueryResults> {
         self.validate_scope(&scope)?;
         let planner = QueryPlanner::new(Arc::clone(&self.stats), Arc::clone(&self.current));
         let physical_plan = planner.plan(query)?;
 
-        let executor = QueryExecutor::new(Arc::clone(&self.current), Arc::clone(&self.historical))
-            .with_namespace_scope(scope);
+        // PROFILE executes and drains the plan, so it runs under the same
+        // limits as the plain query.
+        let executor = QueryExecutor::with_config(
+            Arc::clone(&self.current),
+            Arc::clone(&self.historical),
+            ExecutionConfig {
+                limits,
+                counters: Some(Arc::clone(&self.limit_counters)),
+                ..ExecutionConfig::default()
+            },
+        )
+        .with_namespace_scope(scope);
         let (results, registry) = executor.execute_profiled(&physical_plan)?;
 
         // Fully drain so every operator's counters are populated before render.

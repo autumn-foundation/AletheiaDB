@@ -368,6 +368,13 @@ impl QueryResults {
         QueryResults { iterator }
     }
 
+    /// The underlying iterator, to wrap it in another operator (for example
+    /// a resource guard).
+    #[cfg(feature = "cypher")]
+    pub(crate) fn into_iterator(self) -> Box<dyn ResultIterator> {
+        self.iterator
+    }
+
     /// Build a result stream from an in-memory vector of rows.
     ///
     /// Used by the Cypher `EXPLAIN`/`PROFILE` entry points (Issue #562), which
