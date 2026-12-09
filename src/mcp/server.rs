@@ -908,9 +908,7 @@ impl AletheiaMcpServer {
     /// Returns all versions in chronological order (oldest first), including
     /// each version's write-time provenance bundle when present (Issue #3224).
     pub fn get_node_history(&self, req: GetNodeHistoryRequest) -> String {
-        Self::extract_text(self.handle_get_node_history(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_get_node_history(req).into_call_result())
     }
 
     /// Get the complete version history of an edge.
@@ -918,9 +916,7 @@ impl AletheiaMcpServer {
     /// Returns all versions in chronological order (oldest first), including
     /// each version's write-time provenance bundle when present (Issue #3224).
     pub fn get_edge_history(&self, req: GetEdgeHistoryRequest) -> String {
-        Self::extract_text(self.handle_get_edge_history(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_get_edge_history(req).into_call_result())
     }
 
     /// Traverse the graph.
@@ -1081,18 +1077,14 @@ impl AletheiaMcpServer {
     ///
     /// Performs a time-travel query to retrieve the state of a node at a specific valid time and transaction time.
     pub fn get_node_at_time(&self, req: GetNodeAtTimeRequest) -> String {
-        Self::extract_text(self.handle_get_node_at_time(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_get_node_at_time(req).into_call_result())
     }
 
     /// Get edge at a specific time.
     ///
     /// Performs a time-travel query to retrieve the state of an edge at a specific valid time and transaction time.
     pub fn get_edge_at_time(&self, req: GetEdgeAtTimeRequest) -> String {
-        Self::extract_text(self.handle_get_edge_at_time(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_get_edge_at_time(req).into_call_result())
     }
 
     /// Find nodes by label (and optional exact property match) as of a
@@ -1126,9 +1118,7 @@ impl AletheiaMcpServer {
     /// Pass `by_label: true` for a per-node-label / per-edge-type breakdown.
     /// An empty database returns explicit `null` bounds, never epoch 0.
     pub fn temporal_extent(&self, req: TemporalExtentRequest) -> String {
-        Self::extract_text(self.handle_temporal_extent(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_temporal_extent(req).into_call_result())
     }
 
     /// Query the upstream derivation lineage of a fact (Issue #3371): "what
@@ -2316,6 +2306,24 @@ impl AletheiaMcpServer {
     /// the message is the bare `StorageError` text).
     fn edge_id_arg(&self, raw: u64) -> ToolResult<EdgeId> {
         EdgeId::new(raw).map_err(|e| self.invalid_argument(&e.to_string()).into())
+    }
+
+    /// Parse a required timestamp argument; the message is the parser's own.
+    fn timestamp_arg(&self, s: &str) -> ToolResult<Timestamp> {
+        self.parse_timestamp(s)
+            .map_err(|e| self.invalid_argument(&e).into())
+    }
+
+    /// Parse an optional transaction-time argument, defaulting to now.
+    fn tx_time_arg(&self, tx_time: Option<&str>) -> ToolResult<Timestamp> {
+        self.parse_optional_tx_time(tx_time)
+            .map_err(|e| self.invalid_argument(&e).into())
+    }
+
+    /// Validate a caller-supplied version id (see [`Self::node_id_arg`] for
+    /// why the message is the bare `StorageError` text).
+    fn version_id_arg(&self, raw: u64) -> ToolResult<VersionId> {
+        VersionId::new(raw).map_err(|e| self.invalid_argument(&e.to_string()).into())
     }
 
     /// Read an edge back after a write and render it with its full vectors.
@@ -6267,116 +6275,68 @@ impl AletheiaMcpServer {
     }
 
     fn handle_get_node_at_time(&self, args: serde_json::Value) -> CallToolResult {
-        let req: GetNodeAtTimeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_get_node_at_time(req))
+            .into_call_result()
+    }
 
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        let valid_time = match self.parse_timestamp(&req.valid_time) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&e),
-        };
-
-        let tx_time = match self.parse_optional_tx_time(req.transaction_time.as_deref()) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&e),
-        };
+    fn run_get_node_at_time(&self, req: GetNodeAtTimeRequest) -> ToolResult<CallToolResult> {
+        let node_id = self.node_id_arg(req.node_id)?;
+        let valid_time = self.timestamp_arg(&req.valid_time)?;
+        let tx_time = self.tx_time_arg(req.transaction_time.as_deref())?;
 
         // Issue #3349: reconstruct at the coordinate first, then filter by the
         // (immutable) namespace scope; out of scope ⇒ NOT_FOUND. Omitted ⇒ the
         // `default` namespace only (isolated-by-default, #3349 FIX2); `all`
         // imposes no filter.
-        let scope = match self.parse_opt_scope(&req.namespace) {
-            Ok(s) => s,
-            Err(result) => return result.into(),
-        }
-        .unwrap_or_default();
-        let node_result = match &scope {
+        let scope = self.parse_opt_scope(&req.namespace)?.unwrap_or_default();
+        let node = match &scope {
             crate::core::namespace::NamespaceScope::All => {
                 self.db.get_node_at_time(node_id, valid_time, tx_time)
             }
             scope => self
                 .db
                 .get_node_at_time_scoped(node_id, valid_time, tx_time, scope),
-        };
-
-        match node_result {
-            Ok(node) => {
-                let now = time::now();
-                let response = self.node_to_response(&node, true, now);
-                self.success_json(json!({
-                    "node": response,
-                    "valid_time": req.valid_time,
-                    "transaction_time": Self::format_tx_time_response(req.transaction_time)
-                }))
-            }
-            Err(e) => self.db_error(e),
         }
+        .map_err(|e| self.db_error(e))?;
+
+        Ok(self.success_json(json!({
+            "node": self.node_to_response(&node, true, time::now()),
+            "valid_time": req.valid_time,
+            "transaction_time": Self::format_tx_time_response(req.transaction_time)
+        })))
     }
 
     fn handle_get_edge_at_time(&self, args: serde_json::Value) -> CallToolResult {
-        let req: GetEdgeAtTimeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_get_edge_at_time(req))
+            .into_call_result()
+    }
 
-        let edge_id = match EdgeId::new(req.edge_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        let valid_time = match self.parse_timestamp(&req.valid_time) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&e),
-        };
-
-        let tx_time = match self.parse_optional_tx_time(req.transaction_time.as_deref()) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&e),
-        };
+    fn run_get_edge_at_time(&self, req: GetEdgeAtTimeRequest) -> ToolResult<CallToolResult> {
+        let edge_id = self.edge_id_arg(req.edge_id)?;
+        let valid_time = self.timestamp_arg(&req.valid_time)?;
+        let tx_time = self.tx_time_arg(req.transaction_time.as_deref())?;
 
         // Issue #3349: reconstruct then filter by the (immutable) namespace
         // scope. Omitted ⇒ the `default` namespace only (isolated-by-default,
         // #3349 FIX2); `all` imposes no filter.
-        let scope = match self.parse_opt_scope(&req.namespace) {
-            Ok(s) => s,
-            Err(result) => return result.into(),
-        }
-        .unwrap_or_default();
-        let edge_result = match &scope {
+        let scope = self.parse_opt_scope(&req.namespace)?.unwrap_or_default();
+        let edge = match &scope {
             crate::core::namespace::NamespaceScope::All => {
                 self.db.get_edge_at_time(edge_id, valid_time, tx_time)
             }
             scope => self
                 .db
                 .get_edge_at_time_scoped(edge_id, valid_time, tx_time, scope),
-        };
-
-        match edge_result {
-            Ok(edge) => {
-                let now = time::now();
-                let response = self.edge_to_response(&edge, true, now);
-                self.success_json(json!({
-                    "edge": response,
-                    "valid_time": req.valid_time,
-                    "transaction_time": Self::format_tx_time_response(req.transaction_time)
-                }))
-            }
-            Err(e) => self.db_error(e),
         }
+        .map_err(|e| self.db_error(e))?;
+
+        Ok(self.success_json(json!({
+            "edge": self.edge_to_response(&edge, true, time::now()),
+            "valid_time": req.valid_time,
+            "transaction_time": Self::format_tx_time_response(req.transaction_time)
+        })))
     }
 
     /// Cursor-mode `find_nodes_at_time` (Issue #3360): snapshot-anchored keyset
@@ -7028,291 +6988,173 @@ impl AletheiaMcpServer {
     // ============================================================================
 
     fn handle_get_node_at_valid_time(&self, args: serde_json::Value) -> CallToolResult {
-        let req: GetNodeAtValidTimeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_get_node_at_valid_time(req))
+            .into_call_result()
+    }
 
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        let valid_time = match self.parse_timestamp(&req.valid_time) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&e),
-        };
-
-        match self.db.get_node_at_valid_time(node_id, valid_time) {
-            Ok(node) => {
-                let now = time::now();
-                let response = self.node_to_response(&node, true, now);
-                self.success_json(json!({
-                    "node": response,
-                    "valid_time": req.valid_time
-                }))
-            }
-            Err(e) => self.db_error(e),
-        }
+    fn run_get_node_at_valid_time(
+        &self,
+        req: GetNodeAtValidTimeRequest,
+    ) -> ToolResult<CallToolResult> {
+        let node_id = self.node_id_arg(req.node_id)?;
+        let valid_time = self.timestamp_arg(&req.valid_time)?;
+        let node = self
+            .db
+            .get_node_at_valid_time(node_id, valid_time)
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(json!({
+            "node": self.node_to_response(&node, true, time::now()),
+            "valid_time": req.valid_time
+        })))
     }
 
     fn handle_get_node_at_transaction_time(&self, args: serde_json::Value) -> CallToolResult {
-        let req: GetNodeAtTransactionTimeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_get_node_at_transaction_time(req))
+            .into_call_result()
+    }
 
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        let tx_time = match self.parse_timestamp(&req.transaction_time) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&e),
-        };
-
-        match self.db.get_node_at_transaction_time(node_id, tx_time) {
-            Ok(node) => {
-                let now = time::now();
-                let response = self.node_to_response(&node, true, now);
-                self.success_json(json!({
-                    "node": response,
-                    "transaction_time": req.transaction_time
-                }))
-            }
-            Err(e) => self.db_error(e),
-        }
+    fn run_get_node_at_transaction_time(
+        &self,
+        req: GetNodeAtTransactionTimeRequest,
+    ) -> ToolResult<CallToolResult> {
+        let node_id = self.node_id_arg(req.node_id)?;
+        let tx_time = self.timestamp_arg(&req.transaction_time)?;
+        let node = self
+            .db
+            .get_node_at_transaction_time(node_id, tx_time)
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(json!({
+            "node": self.node_to_response(&node, true, time::now()),
+            "transaction_time": req.transaction_time
+        })))
     }
 
     fn handle_get_node_history(&self, args: serde_json::Value) -> CallToolResult {
-        let req: GetNodeHistoryRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_get_node_history(req))
+            .into_call_result()
+    }
 
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        match self.db.get_node_history(node_id) {
-            Ok(history) => {
-                let versions: Vec<_> = history
-                    .versions
-                    .iter()
-                    .map(|v| self.version_info_to_response(v))
-                    .collect();
-
-                self.success_json(json!({
-                    "node_id": req.node_id,
-                    "versions": versions,
-                    "version_count": versions.len()
-                }))
-            }
-            Err(e) => self.db_error(e),
-        }
+    fn run_get_node_history(&self, req: GetNodeHistoryRequest) -> ToolResult<CallToolResult> {
+        let node_id = self.node_id_arg(req.node_id)?;
+        let history = self
+            .db
+            .get_node_history(node_id)
+            .map_err(|e| self.db_error(e))?;
+        let versions: Vec<_> = history
+            .versions
+            .iter()
+            .map(|v| self.version_info_to_response(v))
+            .collect();
+        Ok(self.success_json(json!({
+            "node_id": req.node_id,
+            "versions": versions,
+            "version_count": versions.len()
+        })))
     }
 
     fn handle_diff_node_versions(&self, args: serde_json::Value) -> CallToolResult {
-        let req: DiffNodeVersionsRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_diff_node_versions(req))
+            .into_call_result()
+    }
 
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        let from_version = match crate::core::id::VersionId::new(req.from_version) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        let to_version = match crate::core::id::VersionId::new(req.to_version) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        match self
+    fn run_diff_node_versions(&self, req: DiffNodeVersionsRequest) -> ToolResult<CallToolResult> {
+        let node_id = self.node_id_arg(req.node_id)?;
+        let from_version = self.version_id_arg(req.from_version)?;
+        let to_version = self.version_id_arg(req.to_version)?;
+        let diff = self
             .db
             .diff_node_versions(node_id, from_version, to_version)
-        {
-            Ok(diff) => {
-                let response = self.version_diff_to_response(&diff);
-                self.success_json(json!(response))
-            }
-            Err(e) => self.db_error(e),
-        }
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(self.version_diff_to_response(&diff)))
     }
 
     fn handle_get_edge_at_valid_time(&self, args: serde_json::Value) -> CallToolResult {
-        let req: GetEdgeAtValidTimeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_get_edge_at_valid_time(req))
+            .into_call_result()
+    }
 
-        let edge_id = match EdgeId::new(req.edge_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        let valid_time = match self.parse_timestamp(&req.valid_time) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&e),
-        };
-
-        match self.db.get_edge_at_valid_time(edge_id, valid_time) {
-            Ok(edge) => {
-                let now = time::now();
-                let response = self.edge_to_response(&edge, true, now);
-                self.success_json(json!({
-                    "edge": response,
-                    "valid_time": req.valid_time
-                }))
-            }
-            Err(e) => self.db_error(e),
-        }
+    fn run_get_edge_at_valid_time(
+        &self,
+        req: GetEdgeAtValidTimeRequest,
+    ) -> ToolResult<CallToolResult> {
+        let edge_id = self.edge_id_arg(req.edge_id)?;
+        let valid_time = self.timestamp_arg(&req.valid_time)?;
+        let edge = self
+            .db
+            .get_edge_at_valid_time(edge_id, valid_time)
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(json!({
+            "edge": self.edge_to_response(&edge, true, time::now()),
+            "valid_time": req.valid_time
+        })))
     }
 
     fn handle_get_edge_at_transaction_time(&self, args: serde_json::Value) -> CallToolResult {
-        let req: GetEdgeAtTransactionTimeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_get_edge_at_transaction_time(req))
+            .into_call_result()
+    }
 
-        let edge_id = match EdgeId::new(req.edge_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        let tx_time = match self.parse_timestamp(&req.transaction_time) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&e),
-        };
-
-        match self.db.get_edge_at_transaction_time(edge_id, tx_time) {
-            Ok(edge) => {
-                let now = time::now();
-                let response = self.edge_to_response(&edge, true, now);
-                self.success_json(json!({
-                    "edge": response,
-                    "transaction_time": req.transaction_time
-                }))
-            }
-            Err(e) => self.db_error(e),
-        }
+    fn run_get_edge_at_transaction_time(
+        &self,
+        req: GetEdgeAtTransactionTimeRequest,
+    ) -> ToolResult<CallToolResult> {
+        let edge_id = self.edge_id_arg(req.edge_id)?;
+        let tx_time = self.timestamp_arg(&req.transaction_time)?;
+        let edge = self
+            .db
+            .get_edge_at_transaction_time(edge_id, tx_time)
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(json!({
+            "edge": self.edge_to_response(&edge, true, time::now()),
+            "transaction_time": req.transaction_time
+        })))
     }
 
     fn handle_get_edge_history(&self, args: serde_json::Value) -> CallToolResult {
-        let req: GetEdgeHistoryRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_get_edge_history(req))
+            .into_call_result()
+    }
 
-        let edge_id = match EdgeId::new(req.edge_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        match self.db.get_edge_history(edge_id) {
-            Ok(history) => {
-                let versions: Vec<_> = history
-                    .versions
-                    .iter()
-                    .map(|v| self.version_info_to_response(v))
-                    .collect();
-
-                self.success_json(json!({
-                    "edge_id": req.edge_id,
-                    "versions": versions,
-                    "version_count": versions.len()
-                }))
-            }
-            Err(e) => self.db_error(e),
-        }
+    fn run_get_edge_history(&self, req: GetEdgeHistoryRequest) -> ToolResult<CallToolResult> {
+        let edge_id = self.edge_id_arg(req.edge_id)?;
+        let history = self
+            .db
+            .get_edge_history(edge_id)
+            .map_err(|e| self.db_error(e))?;
+        let versions: Vec<_> = history
+            .versions
+            .iter()
+            .map(|v| self.version_info_to_response(v))
+            .collect();
+        Ok(self.success_json(json!({
+            "edge_id": req.edge_id,
+            "versions": versions,
+            "version_count": versions.len()
+        })))
     }
 
     fn handle_diff_edge_versions(&self, args: serde_json::Value) -> CallToolResult {
-        let req: DiffEdgeVersionsRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_diff_edge_versions(req))
+            .into_call_result()
+    }
 
-        let edge_id = match EdgeId::new(req.edge_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        let from_version = match crate::core::id::VersionId::new(req.from_version) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        let to_version = match crate::core::id::VersionId::new(req.to_version) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        match self
+    fn run_diff_edge_versions(&self, req: DiffEdgeVersionsRequest) -> ToolResult<CallToolResult> {
+        let edge_id = self.edge_id_arg(req.edge_id)?;
+        let from_version = self.version_id_arg(req.from_version)?;
+        let to_version = self.version_id_arg(req.to_version)?;
+        let diff = self
             .db
             .diff_edge_versions(edge_id, from_version, to_version)
-        {
-            Ok(diff) => {
-                let response = self.version_diff_to_response(&diff);
-                self.success_json(json!(response))
-            }
-            Err(e) => self.db_error(e),
-        }
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(self.version_diff_to_response(&diff)))
     }
 
     // Helper methods for converting internal types to response types
@@ -7552,22 +7394,19 @@ impl AletheiaMcpServer {
         } else {
             args
         };
+        self.parse_args(args)
+            .and_then(|req| self.run_temporal_extent(req))
+            .into_call_result()
+    }
 
-        let req: TemporalExtentRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-
-        let result = if req.by_label.unwrap_or(false) {
+    fn run_temporal_extent(&self, req: TemporalExtentRequest) -> ToolResult<CallToolResult> {
+        let extent = if req.by_label.unwrap_or(false) {
             self.db.temporal_extent_by_label()
         } else {
             self.db.temporal_extent()
-        };
-
-        match result {
-            Ok(extent) => self.success_json(Self::temporal_extent_to_json(&extent)),
-            Err(e) => self.db_error(e),
         }
+        .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(Self::temporal_extent_to_json(&extent)))
     }
 
     /// Convert a core [`EntityId`](crate::core::id::EntityId) into the
@@ -12253,3 +12092,6 @@ mod node_tool_tests;
 
 #[cfg(test)]
 mod edge_tool_tests;
+
+#[cfg(test)]
+mod temporal_tool_tests;
