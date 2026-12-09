@@ -25,6 +25,11 @@
 //! - `verify`: compares every AQL `AS OF` result set, sorted by node id,
 //!   against the independent oracle [`AletheiaDB::find_nodes_by_property_at`]
 //!   at every day boundary of the fixture, and prints the mismatch count.
+//! - `dump`: prints a digest of every point-in-time read the fixture can
+//!   answer: `get_node_at_time` for every node at every valid-time day and
+//!   every transaction-time mark taken after a day's writes, plus every AQL
+//!   statement's full sorted rows at every day. Two builds that print the same
+//!   digest returned the same results.
 //! - `explain` (needs `--features cypher`): prints `EXPLAIN` and `PROFILE`
 //!   for the same statements through the shared planner.
 //!
@@ -81,6 +86,9 @@ fn versions_of(i: usize) -> usize {
 struct Fixture {
     db: AletheiaDB,
     ids: Vec<NodeId>,
+    /// Transaction-time marks: before any write, then after every 10th day's
+    /// writes, for reads at past transaction times.
+    tx_marks: Vec<Timestamp>,
     _dir: tempfile::TempDir,
 }
 
@@ -98,6 +106,7 @@ fn build_fixture(node_count: usize) -> Fixture {
     let db = AletheiaDB::with_unified_config(AletheiaDBConfig::builder().wal(wal).build())
         .expect("create db");
 
+    let mut tx_marks = vec![time::now()];
     let mut ids = Vec::with_capacity(node_count);
     for i in 0..node_count {
         let mut props = PropertyMapBuilder::new()
@@ -138,6 +147,9 @@ fn build_fixture(node_count: usize) -> Fixture {
                     .expect("update node");
             }
         }
+        if d % 10 == 0 {
+            tx_marks.push(time::now());
+        }
     }
 
     // Power-law out-edges: targets drawn as n * u^3 (hubs at low ids).
@@ -159,7 +171,12 @@ fn build_fixture(node_count: usize) -> Fixture {
         }
     }
 
-    Fixture { db, ids, _dir: dir }
+    Fixture {
+        db,
+        ids,
+        tx_marks,
+        _dir: dir,
+    }
 }
 
 /// The statements under test, for one valid-time day and one probe index.
@@ -261,6 +278,82 @@ fn verify(fx: &Fixture, node_count: usize) {
     );
 }
 
+/// Sorted `key=value` pairs of a property map, independent of map order.
+fn props_line(props: &PropertyMap) -> String {
+    let mut kv: Vec<String> = props.iter().map(|(k, v)| format!("{k:?}={v:?}")).collect();
+    kv.sort_unstable();
+    kv.join(",")
+}
+
+/// A result row without its wall-clock fields: entity id, version,
+/// properties and projected columns.
+fn row_line(r: &aletheiadb::query::QueryRow) -> String {
+    let entity = match &r.entity {
+        aletheiadb::query::executor::EntityResult::Node(n) => format!(
+            "n{} v{} {}",
+            n.id.as_u64(),
+            n.current_version.as_u64(),
+            props_line(&n.properties)
+        ),
+        other => format!("{other:?}"),
+    };
+    format!("{entity} {:?}", r.columns)
+}
+
+fn dump(fx: &Fixture, node_count: usize) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let now = time::now();
+    let mut marks = fx.tx_marks.clone();
+    marks.push(now);
+    let mut h = DefaultHasher::new();
+    let (mut reads, mut found) = (0_usize, 0_usize);
+    for (m, &tt) in marks.iter().enumerate() {
+        for d in 0..=LAST_DAY {
+            for id in &fx.ids {
+                let line = match fx.db.get_node_at_time(*id, day(d), tt) {
+                    Ok(n) => {
+                        found += 1;
+                        format!(
+                            "{m} {d} {} v{} {:?} {}",
+                            id.as_u64(),
+                            n.current_version.as_u64(),
+                            n.label,
+                            props_line(&n.properties)
+                        )
+                    }
+                    Err(e) => format!("{m} {d} {} err {e}", id.as_u64()),
+                };
+                line.hash(&mut h);
+                reads += 1;
+            }
+        }
+    }
+    let mut statements_run = 0_usize;
+    let mut rows_total = 0_usize;
+    for d in 0..=LAST_DAY {
+        for probe in (0..node_count).step_by(25) {
+            for q in statements(d, probe) {
+                let rows = fx
+                    .db
+                    .execute_aql(&q)
+                    .and_then(|r| r.collect_all())
+                    .expect("execute_aql");
+                let mut lines: Vec<String> = rows.iter().map(row_line).collect();
+                lines.sort_unstable();
+                rows_total += lines.len();
+                statements_run += 1;
+                (q, lines).hash(&mut h);
+            }
+        }
+    }
+    println!(
+        "dump: point_reads={reads} found={found} tx_marks={} statements={statements_run} \
+         rows={rows_total} digest={:016x}",
+        marks.len(),
+        h.finish()
+    );
+}
+
 #[cfg(feature = "cypher")]
 fn explain(fx: &Fixture) {
     let t = day_micros(RENAME_DAY - 1);
@@ -297,6 +390,7 @@ fn main() {
     let fx = build_fixture(node_count);
     match mode.as_str() {
         "verify" => verify(&fx, node_count),
+        "dump" => dump(&fx, node_count),
         "explain" => explain(&fx),
         _ => {
             let sink = run_queries(&fx.db, node_count, iters);
