@@ -779,9 +779,7 @@ impl AletheiaMcpServer {
     /// See [`retract_node`](Self::retract_node) for the bi-temporal
     /// semantics and idempotency; edges have no detach concern.
     pub fn retract_edge(&self, req: RetractEdgeRequest) -> String {
-        Self::extract_text(self.handle_retract_edge(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_retract_edge(req).into_call_result())
     }
 
     /// Delete a node and all its connected edges (cascade delete).
@@ -844,9 +842,7 @@ impl AletheiaMcpServer {
     ///
     /// Returns the edge's source, target, label, and properties.
     pub fn get_edge(&self, req: GetEdgeRequest) -> String {
-        Self::extract_text(self.handle_get_edge(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_get_edge(req).into_call_result())
     }
 
     /// Create a new edge.
@@ -854,27 +850,21 @@ impl AletheiaMcpServer {
     /// Establishes a relationship between two existing nodes.
     /// Fails if either source or target node does not exist.
     pub fn create_edge(&self, req: CreateEdgeRequest) -> String {
-        Self::extract_text(self.handle_create_edge(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_create_edge(req).into_call_result())
     }
 
     /// Update an edge's properties.
     ///
     /// Merges properties similar to `update_node`.
     pub fn update_edge(&self, req: UpdateEdgeRequest) -> String {
-        Self::extract_text(self.handle_update_edge(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_update_edge(req).into_call_result())
     }
 
     /// Delete an edge.
     ///
     /// Removes the relationship between two nodes.
     pub fn delete_edge(&self, req: DeleteEdgeRequest) -> String {
-        Self::extract_text(self.handle_delete_edge(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_delete_edge(req).into_call_result())
     }
 
     /// List edges.
@@ -2322,6 +2312,18 @@ impl AletheiaMcpServer {
         NodeId::new(raw).map_err(|e| self.invalid_argument(&e.to_string()).into())
     }
 
+    /// Validate a caller-supplied edge id (see [`Self::node_id_arg`] for why
+    /// the message is the bare `StorageError` text).
+    fn edge_id_arg(&self, raw: u64) -> ToolResult<EdgeId> {
+        EdgeId::new(raw).map_err(|e| self.invalid_argument(&e.to_string()).into())
+    }
+
+    /// Read an edge back after a write and render it with its full vectors.
+    fn written_edge_response(&self, edge_id: EdgeId) -> ToolResult<CallToolResult> {
+        let edge = self.db.get_edge(edge_id).map_err(|e| self.db_error(e))?;
+        self.success_response(&self.edge_to_response(&edge, true, time::now()))
+    }
+
     /// Serialize a typed tool response into a success result.
     fn success_response<T: serde::Serialize>(&self, response: &T) -> ToolResult<CallToolResult> {
         let value = serde_json::to_value(response).map_err(|e| {
@@ -3175,45 +3177,35 @@ impl AletheiaMcpServer {
     }
 
     fn handle_retract_edge(&self, args: serde_json::Value) -> CallToolResult {
-        let req: RetractEdgeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_retract_edge(req))
+            .into_call_result()
+    }
 
-        let edge_id = match EdgeId::new(req.edge_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (see handle_delete_node).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
+    fn run_retract_edge(&self, req: RetractEdgeRequest) -> ToolResult<CallToolResult> {
+        let edge_id = self.edge_id_arg(req.edge_id)?;
 
         // Matching the #3221 convention: valid_time defaults to now.
-        let valid_to = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
-            Ok(v) => v.unwrap_or_else(time::now),
-            Err(result) => return result.into(),
-        };
+        let valid_to = self
+            .parse_opt_timestamp("valid_time", &req.valid_time)?
+            .unwrap_or_else(time::now);
 
         // Issue #3427: principal-only, unforgeable provenance (see
-        // handle_delete_node) stamped onto the retraction version.
-        let provenance = match self.parse_opt_provenance(None) {
-            Ok(p) => p,
-            Err(result) => return result.into(),
-        };
+        // run_delete_node) stamped onto the retraction version.
+        let provenance = self.parse_opt_provenance(None)?;
 
-        match self
+        let result = self
             .db
             .retract_edge_with_provenance(edge_id, valid_to, provenance)
-        {
-            Ok(result) => self.success_json(json!({
-                "success": true,
-                "edge_id": req.edge_id,
-                "retracted": true,
-                "already_retracted": result.already_retracted,
-                "valid_from": Self::timestamp_to_rfc3339_micros(result.valid_from),
-                "valid_to": Self::timestamp_to_rfc3339_micros(result.valid_to)
-            })),
-            Err(e) => self.db_error(e),
-        }
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(json!({
+            "success": true,
+            "edge_id": req.edge_id,
+            "retracted": true,
+            "already_retracted": result.already_retracted,
+            "valid_from": Self::timestamp_to_rfc3339_micros(result.valid_from),
+            "valid_to": Self::timestamp_to_rfc3339_micros(result.valid_to)
+        })))
     }
 
     /// Map a [`CryptoShredError`] to the MCP #3234 error envelope via its stable
@@ -3880,89 +3872,53 @@ impl AletheiaMcpServer {
     }
 
     fn handle_get_edge(&self, args: serde_json::Value) -> CallToolResult {
-        let req: GetEdgeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_get_edge(req))
+            .into_call_result()
+    }
 
-        let edge_id = match EdgeId::new(req.edge_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
+    fn run_get_edge(&self, req: GetEdgeRequest) -> ToolResult<CallToolResult> {
+        let edge_id = self.edge_id_arg(req.edge_id)?;
 
         // Issue #3349: a namespace scope narrows visibility. Omitted ⇒ the
         // `default` namespace only (isolated-by-default, #3349 FIX2); `all`
         // imposes no filter (unscoped fast path).
-        let scope = match self.parse_opt_scope(&req.namespace) {
-            Ok(s) => s,
-            Err(result) => return result.into(),
-        }
-        .unwrap_or_default();
-        let edge_result = match &scope {
+        let scope = self.parse_opt_scope(&req.namespace)?.unwrap_or_default();
+        let edge = match &scope {
             crate::core::namespace::NamespaceScope::All => self.db.get_edge(edge_id),
             scope => self.db.get_edge_scoped(edge_id, scope),
-        };
-
-        match edge_result {
-            Ok(edge) => {
-                let now = time::now();
-                let response =
-                    self.edge_to_response(&edge, req.include_vectors.unwrap_or(false), now);
-                self.success_json(
-                    serde_json::to_value(&response)
-                        .expect("response serialization should not fail"),
-                )
-            }
-            Err(e) => self.db_error(e),
         }
+        .map_err(|e| self.db_error(e))?;
+
+        self.success_response(&self.edge_to_response(
+            &edge,
+            req.include_vectors.unwrap_or(false),
+            time::now(),
+        ))
     }
 
     fn handle_create_edge(&self, args: serde_json::Value) -> CallToolResult {
-        let req: CreateEdgeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_create_edge(req))
+            .into_call_result()
+    }
 
-        let source_id = match NodeId::new(req.source_id) {
-            Ok(id) => id,
-            Err(e) => return self.invalid_argument(&format!("Invalid source_id: {}", e)),
-        };
+    fn run_create_edge(&self, req: CreateEdgeRequest) -> ToolResult<CallToolResult> {
+        let source_id = NodeId::new(req.source_id)
+            .map_err(|e| self.invalid_argument(&format!("Invalid source_id: {e}")))?;
+        let target_id = NodeId::new(req.target_id)
+            .map_err(|e| self.invalid_argument(&format!("Invalid target_id: {e}")))?;
 
-        let target_id = match NodeId::new(req.target_id) {
-            Ok(id) => id,
-            Err(e) => return self.invalid_argument(&format!("Invalid target_id: {}", e)),
-        };
-
-        let properties = match req.properties {
-            Some(p) => match self.json_to_property_map(&p) {
-                Ok(map) => map,
-                Err(e) => return self.property_map_error(e),
-            },
+        let properties = match &req.properties {
+            Some(p) => self
+                .json_to_property_map(p)
+                .map_err(|e| self.property_map_error(e))?,
             None => PropertyMap::default(),
         };
-
-        let valid_from = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
-            Ok(v) => v,
-            Err(result) => return result.into(),
-        };
-        let provenance = match self.parse_opt_provenance(req.provenance) {
-            Ok(p) => p,
-            Err(result) => return result.into(),
-        };
-
-        let derived_from = match self.parse_derived_from(&req.derived_from) {
-            Ok(refs) => refs,
-            Err(result) => return result.into(),
-        };
-
-        let namespace = match self.parse_opt_namespace(&req.namespace) {
-            Ok(ns) => ns,
-            Err(result) => return result.into(),
-        };
+        let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
+        let provenance = self.parse_opt_provenance(req.provenance)?;
+        let derived_from = self.parse_derived_from(&req.derived_from)?;
+        let namespace = self.parse_opt_namespace(&req.namespace)?;
 
         let mut options = crate::api::transaction::WriteRequestOptions::new();
         if let Some(valid_from) = valid_from {
@@ -3975,7 +3931,7 @@ impl AletheiaMcpServer {
             options = options.with_namespace(ns);
         }
 
-        let created = if derived_from.is_empty() {
+        let edge_id = if derived_from.is_empty() {
             self.db
                 .create_edge_with_options(source_id, target_id, &req.label, properties, options)
         } else {
@@ -3989,71 +3945,39 @@ impl AletheiaMcpServer {
                     &derived_from,
                 )
                 .map(|(edge_id, _version)| edge_id)
-        };
+        }
+        .map_err(|e| self.db_error(e))?;
 
         // Auto-register the (non-default) namespace only AFTER a successful
-        // commit (see handle_create_node).
-        if let (Ok(_), Some(ns)) = (&created, &namespace)
-            && let Err(e) = self.db.register_namespace_on_write(ns)
-        {
-            return self.db_error(e);
+        // commit (see run_create_node).
+        if let Some(ns) = &namespace {
+            self.db
+                .register_namespace_on_write(ns)
+                .map_err(|e| self.db_error(e))?;
         }
 
-        match created {
-            Ok(edge_id) => match self.db.get_edge(edge_id) {
-                Ok(edge) => {
-                    let now = time::now();
-                    let response = self.edge_to_response(&edge, true, now);
-                    self.success_json(
-                        serde_json::to_value(&response)
-                            .expect("response serialization should not fail"),
-                    )
-                }
-                Err(e) => self.db_error(e),
-            },
-            Err(e) => self.db_error(e),
-        }
+        self.written_edge_response(edge_id)
     }
 
     fn handle_update_edge(&self, args: serde_json::Value) -> CallToolResult {
-        let req: UpdateEdgeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_update_edge(req))
+            .into_call_result()
+    }
 
-        let edge_id = match EdgeId::new(req.edge_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
+    fn run_update_edge(&self, req: UpdateEdgeRequest) -> ToolResult<CallToolResult> {
+        let edge_id = self.edge_id_arg(req.edge_id)?;
 
         // A namespace is immutable after creation (Issue #3349): supplying one
         // on an update is INVALID_ARGUMENT, never a silent no-op.
-        if let Err(result) = self.reject_namespace_on_write_update(&req.namespace) {
-            return result.into();
-        }
+        self.reject_namespace_on_write_update(&req.namespace)?;
 
-        let properties = match self.json_to_property_map(&req.properties) {
-            Ok(map) => map,
-            Err(e) => return self.property_map_error(e),
-        };
-
-        let valid_from = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
-            Ok(v) => v,
-            Err(result) => return result.into(),
-        };
-        let provenance = match self.parse_opt_provenance(req.provenance) {
-            Ok(p) => p,
-            Err(result) => return result.into(),
-        };
-
-        let derived_from = match self.parse_derived_from(&req.derived_from) {
-            Ok(refs) => refs,
-            Err(result) => return result.into(),
-        };
+        let properties = self
+            .json_to_property_map(&req.properties)
+            .map_err(|e| self.property_map_error(e))?;
+        let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
+        let provenance = self.parse_opt_provenance(req.provenance)?;
+        let derived_from = self.parse_derived_from(&req.derived_from)?;
 
         let mut options = crate::api::transaction::WriteRequestOptions::new();
         if let Some(valid_from) = valid_from {
@@ -4063,63 +3987,37 @@ impl AletheiaMcpServer {
             options = options.with_provenance(provenance);
         }
 
-        let updated = if derived_from.is_empty() {
+        if derived_from.is_empty() {
             self.db
                 .update_edge_with_options(edge_id, properties, options)
         } else {
             self.db
                 .update_edge_with_options_and_lineage(edge_id, properties, options, &derived_from)
                 .map(|_version| ())
-        };
-
-        match updated {
-            Ok(()) => match self.db.get_edge(edge_id) {
-                Ok(edge) => {
-                    let now = time::now();
-                    let response = self.edge_to_response(&edge, true, now);
-                    self.success_json(
-                        serde_json::to_value(&response)
-                            .expect("response serialization should not fail"),
-                    )
-                }
-                Err(e) => self.db_error(e),
-            },
-            Err(e) => self.db_error(e),
         }
+        .map_err(|e| self.db_error(e))?;
+
+        self.written_edge_response(edge_id)
     }
 
     fn handle_delete_edge(&self, args: serde_json::Value) -> CallToolResult {
-        let req: DeleteEdgeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_delete_edge(req))
+            .into_call_result()
+    }
 
-        let edge_id = match EdgeId::new(req.edge_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
+    fn run_delete_edge(&self, req: DeleteEdgeRequest) -> ToolResult<CallToolResult> {
+        let edge_id = self.edge_id_arg(req.edge_id)?;
 
         // A namespace is immutable after creation (Issue #3349): supplying one
         // on a delete is INVALID_ARGUMENT, never a silent no-op.
-        if let Err(result) = self.reject_namespace_on_write_update(&req.namespace) {
-            return result.into();
-        }
+        self.reject_namespace_on_write_update(&req.namespace)?;
 
-        let valid_from = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
-            Ok(v) => v,
-            Err(result) => return result.into(),
-        };
+        let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
 
         // Issue #3427: principal-only, unforgeable provenance (see
-        // handle_delete_node) stamped onto the tombstone version.
-        let provenance = match self.parse_opt_provenance(None) {
-            Ok(p) => p,
-            Err(result) => return result.into(),
-        };
+        // run_delete_node) stamped onto the tombstone version.
+        let provenance = self.parse_opt_provenance(None)?;
         let mut options = crate::api::transaction::WriteRequestOptions::new();
         if let Some(valid_from) = valid_from {
             options = options.with_valid_from(valid_from);
@@ -4128,16 +4026,13 @@ impl AletheiaMcpServer {
             options = options.with_provenance(provenance);
         }
 
-        match self
-            .db
+        self.db
             .write(|tx| tx.delete_edge_with_options(edge_id, options.clone()))
-        {
-            Ok(()) => self.success_json(json!({
-                "success": true,
-                "deleted_edge_id": req.edge_id
-            })),
-            Err(e) => self.db_error(e),
-        }
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(json!({
+            "success": true,
+            "deleted_edge_id": req.edge_id
+        })))
     }
 
     fn handle_list_edges(&self, args: serde_json::Value) -> CallToolResult {
@@ -12355,3 +12250,6 @@ mod unscoped_path_tests;
 
 #[cfg(test)]
 mod node_tool_tests;
+
+#[cfg(test)]
+mod edge_tool_tests;
