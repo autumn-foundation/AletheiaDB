@@ -68,6 +68,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where before it gave `MissingAnchor`. `CacheMetrics` has a new public field,
   `partial_cache_hits` (a subset of `full_reconstructions`). Code that makes a
   `CacheMetrics` with a struct literal must set it.
+- Cypher `MATCH` patterns with a `WHERE` on the first node are faster. The
+  evaluator now sorts the first-node candidates by id after the `WHERE` removes
+  the nodes that fail it, not before. Results and row order do not change. On
+  the `bolt_cypher_workload` example, instructions decrease by 12%.
 - AQL `WHERE` filters are faster. A filter now looks up each property key in
   the global string interner once per query, not once per row. Results do not
   change. On the `bolt_aql_workload` example, instructions decrease by 13%.
