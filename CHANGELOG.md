@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Drift lineage (experimental, `semantic-temporal`):
+  `AletheiaDB::explain_drift_alarm(alarm_id, LineageQueryOptions)` explains a
+  per-entity drift alarm by its derivation lineage. It diffs the upstream
+  closures of the two compared versions and names each upstream fact that was
+  revised, added or dropped between them, with its hop depth and current
+  status, nearest first. Read-only. See
+  `docs/plans/2026-12-09-drift-lineage.md`.
 - Confidence tripwire (experimental, `semantic-reasoning`):
   `AletheiaDB::confidence_tripwire(&TripwireQuery)` scans a changefeed window
   and reports every fact whose computed confidence crossed a threshold, with

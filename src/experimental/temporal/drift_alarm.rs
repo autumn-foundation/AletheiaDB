@@ -675,7 +675,7 @@ fn entity_past_embedding(
 }
 
 /// Build an `INVALID_ARGUMENT`-mapped error (`QueryError::InvalidParameter`).
-fn invalid_argument(parameter: &str, reason: impl Into<String>) -> Error {
+pub(super) fn invalid_argument(parameter: &str, reason: impl Into<String>) -> Error {
     Error::Query(QueryError::InvalidParameter {
         parameter: parameter.to_string(),
         reason: reason.into(),
@@ -684,7 +684,7 @@ fn invalid_argument(parameter: &str, reason: impl Into<String>) -> Error {
 
 /// `NOT_FOUND`-mapped error for a missing monitor/alarm (reuses the string-
 /// carrying storage not-found variant, mirroring the snapshot registry).
-fn not_found(what: impl Into<String>) -> Error {
+pub(super) fn not_found(what: impl Into<String>) -> Error {
     Error::Storage(crate::core::error::StorageError::PropertyNotFound(
         what.into(),
     ))
@@ -1549,7 +1549,7 @@ fn prop_string(props: &crate::core::property::PropertyMap, key: &str) -> Option<
 
 /// Reconstruct a [`DriftAlarm`] from the properties of a `__drift_alarm` node.
 /// Returns `None` if a required field is absent (not an alarm node).
-fn alarm_from_node(
+pub(super) fn alarm_from_node(
     alarm_id: NodeId,
     props: &crate::core::property::PropertyMap,
 ) -> Option<DriftAlarm> {
