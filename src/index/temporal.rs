@@ -641,6 +641,29 @@ impl EntityTimeline {
         results.extend(self.find_indices_at_point_iter(timestamp));
         results
     }
+
+    /// Whether the entry for `metadata_idx` contains `timestamp`
+    /// (`start <= timestamp < end`).
+    ///
+    /// Returns `false` when the timeline has no entry for `metadata_idx`.
+    /// Each metadata index occurs at most once in a timeline (`insert` gets
+    /// a fresh index per version, `insert_batch` deduplicates), so this is
+    /// the same test as membership in [`find_indices_at_point`](Self::find_indices_at_point).
+    ///
+    /// # Performance
+    ///
+    /// O(1): one identity-hash probe of `metadata_to_position`.
+    #[inline]
+    fn entry_contains_point(
+        &self,
+        metadata_idx: TimelineVersionMetadataIndex,
+        timestamp: Timestamp,
+    ) -> bool {
+        self.metadata_to_position
+            .get(&metadata_idx)
+            .and_then(|&position| self.versions.get(position))
+            .is_some_and(|entry| entry.start <= timestamp && timestamp < entry.end)
+    }
 }
 
 /// Grouped timelines for valid and transaction dimensions.
@@ -1494,6 +1517,26 @@ impl TemporalIndexes {
             return Vec::new();
         };
 
+        // Fast path: walk the valid-time hits and test each one's
+        // transaction-time entry directly. Under valid-time supersession
+        // (ADR-0061) every superseded version keeps an open transaction-time
+        // interval, so the transaction-time point query returns O(versions)
+        // hits; this path never collects them.
+        let mut hits = IndexVec::new();
+        for idx in timelines.valid.find_indices_at_point_iter(valid_time) {
+            if timelines.tx.entry_contains_point(idx, transaction_time) {
+                hits.push(idx);
+                if hits.len() > 1 {
+                    break;
+                }
+            }
+        }
+        if hits.len() <= 1 {
+            return timelines.resolve_version_ids(&hits);
+        }
+
+        // More than one version visible at the point: fall back to the full
+        // intersection so the result order stays exactly as before.
         // Query both temporal dimensions with point-in-time queries
         // Using find_indices_at_point for correct boundary handling (start <= T < end)
         let valid_indices = timelines.valid.find_indices_at_point(valid_time);

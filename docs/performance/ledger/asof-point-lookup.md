@@ -70,11 +70,62 @@ Linear intersection whenever one side has fewer than 16 entries removed the
 3,000 nodes 961.7M -> 929.0M (-3.4%), 1,000 nodes -3.5%, 6,000 nodes -5.4%.
 Below the 20% floor; not kept.
 
+## After: test each valid-time hit's transaction-time entry directly
+
+`find_version_at_point_impl` walks the valid-time hits lazily and checks
+each one's transaction-time entry through the timeline's existing
+`metadata_to_position` map (identity hash, O(1)). It no longer collects the
+transaction-time hits or builds a HashSet. A metadata index occurs at most
+once per timeline (`insert` takes a fresh index per version, `insert_batch`
+deduplicates), so the check is the same membership test as before. When more
+than one version is visible at the point, the lookup falls back to the old
+intersection so the result order is exactly the old order.
+
+### Instructions in `run_queries` (callgrind, `LEDGER_QUERY_ITERS=50`)
+
+| Nodes | Before Ir | After Ir | Delta |
+|---:|---:|---:|---:|
+| 1,000 | 301,976,577 | 227,877,100 | -24.5% |
+| 3,000 | 961,718,137 | 734,422,677 | -23.6% |
+| 6,000 | 3,896,373,814 | 3,281,964,546 | -15.8% |
+
+### `find_version_at_point_impl`, inclusive Ir
+
+| Nodes | Calls | Before | After | Delta | Before Ir/call | After Ir/call |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 150,000 | 161,166,237 | 87,137,466 | -45.9% | 1,074 | 581 |
+| 3,000 | 450,000 | 488,980,181 | 261,933,474 | -46.4% | 1,087 | 582 |
+| 6,000 | 900,000 | 978,517,886 | 523,861,674 | -46.5% | 1,087 | 582 |
+
+`EntityTimeline::find_indices_at_point` (900,000 calls at 3,000 nodes) and
+the `HashMap<u32, ()>` build (539,850 inserts) no longer run on this path.
+
+At 6,000 nodes the query total falls less because
+`reconstruct_node_properties` grows from 290 Ir per call at 3,000 nodes to
+2,514 at 6,000 (57% of the run). That looks like a property-cache capacity
+cliff and is a separate target.
+
+### Result equivalence
+
+- `LEDGER_MODE=dump` digests 1,488,000 `get_node_at_time` reads (every node,
+  62 valid-time days, 8 transaction-time marks, 1,288,546 found) and the
+  sorted rows of 22,320 AQL `AS OF` statements (246,655 rows). Before and
+  after: `digest=23e301b19b8c9835`.
+- `LEDGER_MODE=verify` against `find_nodes_by_property_at`: 0 mismatches at
+  1,000, 3,000 and 6,000 nodes.
+- `src/index/temporal/tests.rs`: a reference model of the old lookup
+  (`point_reference`) checked on a 60-update supersession history at every
+  valid-time boundary and at past and current transaction times, on the
+  single and batch insert paths, and a proptest over random overlapping,
+  open, duplicate-start and closed intervals with end-time updates, including
+  the order when several versions are visible.
+
 ## Reproduce
 
 ```text
 cargo build --profile bench --features cypher --example ledger_asof_property_workload
 LEDGER_MODE=verify target/release/examples/ledger_asof_property_workload
+LEDGER_MODE=dump   target/release/examples/ledger_asof_property_workload
 for n in 1000 3000 6000; do
   LEDGER_NODES=$n LEDGER_QUERY_ITERS=50 valgrind --tool=callgrind \
     --toggle-collect='*run_queries*' --callgrind-out-file=/tmp/ledger_$n.cg \
