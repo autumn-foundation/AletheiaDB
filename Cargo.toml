@@ -65,7 +65,7 @@ tempfile = "3.27"
 tokio = "1.52"
 toml = "1.1"
 tower = "0.5"
-tower-http = "0.6"
+tower-http = "0.7"
 tracing = "0.1"
 zeroize = "1.8"
 
