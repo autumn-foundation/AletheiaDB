@@ -33,6 +33,7 @@ mod error;
 mod limits;
 pub mod proxy;
 mod server;
+mod tool_error;
 mod tools;
 
 pub use auth::{McpAuthConfig, validate_mcp_auth_startup};
