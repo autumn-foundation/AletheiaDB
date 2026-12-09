@@ -525,6 +525,11 @@ impl MultiEval<'_> {
                     if let Some(var) = &first.variable {
                         self.retain_passing(&mut memo, var)?;
                     }
+                    // Sort after the pushed conjuncts prune the memo, so the
+                    // sort moves only the kept nodes. Pushed conjuncts are
+                    // infallible (`plan_where`), so the scan order cannot
+                    // change which error the pruning returns.
+                    memo.sort_unstable_by_key(|n| n.id);
                     memo
                 }
                 _ => Vec::new(),
@@ -793,8 +798,9 @@ impl MultiEval<'_> {
     /// node scan is computed once and reused across all outer bindings (FIX #6).
     ///
     /// Reads current state by reference and clones only the matches (Issue
-    /// #3831). Sorts the result by id, for a deterministic candidate order. Ids
-    /// are unique, so an unstable sort gives the same order as a stable sort.
+    /// #3831). The result is in storage order, not id order: the caller sorts
+    /// it by id after it removes the nodes that fail a pushed conjunct. Ids are
+    /// unique, so an unstable sort gives the same order as a stable sort.
     /// Do not call into the database in this loop: the loop holds shard locks.
     fn scan_node_candidates(&self, patt: &CypherNodePattern) -> Result<Vec<Node>, CypherError> {
         let mut out = Vec::new();
@@ -803,7 +809,6 @@ impl MultiEval<'_> {
                 out.push(Node::clone(&node));
             }
         }
-        out.sort_unstable_by_key(|n| n.id);
         Ok(out)
     }
 

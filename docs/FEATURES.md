@@ -997,6 +997,14 @@ upstream changes (with lineage hop depth) that moved it. Cursor-resumable and
 read-only. See
 [docs/guides/trust-propagation.md](docs/guides/trust-propagation.md).
 
+**Drift lineage (experimental, `semantic-temporal`):**
+`explain_drift_alarm(alarm_id, LineageQueryOptions)` joins drift alarms and
+derivation lineage: it diffs the upstream lineage of a per-entity alarm's two
+compared versions and reports each upstream fact that was `revised`, `added`
+or `dropped` between them, with hop depth and current status, nearest first.
+A label-centroid alarm is `INVALID_ARGUMENT`. Read-only. See
+[docs/guides/derivation-lineage.md](docs/guides/derivation-lineage.md).
+
 ### Schema Constraints: Property Types & Required Keys (Issue #3378)
 
 **Opt-in** per-label (node) / per-edge-type declarations that a property must be
@@ -1260,7 +1268,7 @@ need one slice.
 |------|--------|--------|
 | `semantic-search` | **Stable** | Retrieval, matching, clustering, traversal, entity resolution (Fishing, Gestalt, Cartographer, Highlander, Janus, Chameleon, Semantic Navigator, Concept Algebra, Serendipity, Voyager, Spectre, Telepathy, Tapestry, Horizon) |
 | `semantic-reasoning` | Experimental | Prediction & synthesis (Prophet, Dreamer, Omen, Oracle, Hindsight, Muse, Luna, Metaphor, Synergy, Chimera, Alchemy, Trust Propagation, Confidence Tripwire) |
-| `semantic-temporal` | Experimental | Bi-temporal + semantic (Sherlock, Chronos, Echo, Kairos, Temporal Narrative, Temporal Diff, Aura, Mnemosyne, Ariadne) |
+| `semantic-temporal` | Experimental | Bi-temporal + semantic (Sherlock, Chronos, Echo, Kairos, Temporal Narrative, Temporal Diff, Aura, Mnemosyne, Ariadne, Drift Alarms, Drift Lineage) |
 | `semantic-diagnostics` | Experimental | Anomaly & validation (Dissonance, Sentinel, Fossil, Tremor, Polygraph, Wormhole, Ripple, Entanglement, Thermos) |
 | `semantic-characterization` | Experimental | Concept characterization + export (Archetype, Prism, Gravity, Sybil, Synapse, Kaleidoscope, Papyrus, GraphContext) |
 | `nova` | Umbrella | Enables every `semantic-*` cohort still in R&D (does **not** include `semantic-search`) |

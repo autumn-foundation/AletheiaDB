@@ -244,6 +244,25 @@ empty slice) reproduces today's behavior exactly.
   outside the database, lineage-aware retrieval ranking, and cross-shard lineage
   federation.
 
+## Explaining a drift alarm (experimental)
+
+With `semantic-temporal`, `explain_drift_alarm` asks lineage why a drift alarm
+fired. It diffs the upstream closures of the alarm's `from_version` and
+`to_version` and names each upstream fact that was `revised` (cited at another
+version), `added` or `dropped`, nearest first:
+
+```rust
+let ex = db.explain_drift_alarm(alarm.alarm_id, LineageQueryOptions::new())?;
+for cause in &ex.causes {
+    println!("{:?} {} at depth {}", cause.entity, cause.kind.as_str(), cause.depth);
+}
+```
+
+`now_declares_lineage == false` means the drifted version was written without
+lineage, so its past sources show as `dropped`. A label-centroid alarm is
+`INVALID_ARGUMENT`. Code:
+[`src/experimental/temporal/drift_lineage.rs`](../../src/experimental/temporal/drift_lineage.rs).
+
 ## See also
 
 - [`src/core/lineage.rs`](../../src/core/lineage.rs) — the immutable lineage store and closure algorithms.

@@ -25,6 +25,9 @@ pub mod counterfactual;
 /// thresholds and surface "this concept changed meaning" as durable,
 /// bi-temporal, changefeed-delivered alarm events — Issue #3367.
 pub mod drift_alarm;
+/// Drift lineage: explain a drift alarm by the upstream facts that changed
+/// between its two compared versions (derivation lineage x drift alarms).
+pub mod drift_lineage;
 pub mod echo;
 /// Knowledge half-life analytics: survival analysis over fact volatility —
 /// per-cohort half-lives, per-fact freshness, staleness inventories (Issue #3377).

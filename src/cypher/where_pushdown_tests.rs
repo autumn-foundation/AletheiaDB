@@ -252,6 +252,34 @@ fn pushdown_keeps_output_order() {
     assert_eq!(row_keys(&pushed), row_keys(&post));
 }
 
+/// The first-node candidates are filtered before they are sorted. The rows
+/// still come in ascending first-node id order. 96 nodes spread over several
+/// `DashMap` shards, so the storage iteration order is not the id order.
+#[test]
+fn pruned_first_node_memo_keeps_ascending_id_order() {
+    let db = AletheiaDB::new().unwrap();
+    let target = db
+        .create_node("M", PropertyMapBuilder::new().build())
+        .unwrap();
+    let mut expected = Vec::new();
+    for i in 0..96i64 {
+        let id = db
+            .create_node("N", PropertyMapBuilder::new().insert("k", i % 3).build())
+            .unwrap();
+        db.create_edge(id, target, "R", PropertyMapBuilder::new().build())
+            .unwrap();
+        if i % 3 == 1 {
+            expected.push(id.as_u64());
+        }
+    }
+    let rows = run(&db, "MATCH (a:N)-[:R]->(b:M) WHERE a.k = 1 RETURN a, b");
+    let got: Vec<u64> = row_keys(&rows)
+        .iter()
+        .filter_map(|row| row.iter().find(|(name, _, _)| name == "a").map(|k| k.2))
+        .collect();
+    assert_eq!(got, expected);
+}
+
 // ---- Unbound parameters always cause an error, before the match. ----------
 
 /// Each query has an unbound `$missing`. Before this change, some of them
