@@ -803,9 +803,7 @@ impl AletheiaMcpServer {
     ///
     /// Returns the total number of nodes in the graph, or nodes matching a specific label.
     pub fn count_nodes(&self, req: CountNodesRequest) -> String {
-        Self::extract_text(self.handle_count_nodes(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_count_nodes(req).into_call_result())
     }
 
     /// Dispatch a tool by name from a raw JSON arguments object, returning the
@@ -871,36 +869,28 @@ impl AletheiaMcpServer {
     ///
     /// Lists edges with pagination. Note that filtering edges by label without a start node is not currently efficient.
     pub fn list_edges(&self, req: ListEdgesRequest) -> String {
-        Self::extract_text(self.handle_list_edges(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_list_edges(req).into_call_result())
     }
 
     /// Count edges.
     ///
     /// Returns the total number of edges in the graph.
     pub fn count_edges(&self, req: CountEdgesRequest) -> String {
-        Self::extract_text(self.handle_count_edges(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_count_edges(req).into_call_result())
     }
 
     /// Get outgoing edges from a node.
     ///
     /// Returns all edges starting from the specified node. Can be filtered by edge label.
     pub fn get_outgoing_edges(&self, req: GetOutgoingEdgesRequest) -> String {
-        Self::extract_text(self.handle_get_outgoing_edges(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_get_outgoing_edges(req, None).into_call_result())
     }
 
     /// Get incoming edges to a node.
     ///
     /// Returns all edges ending at the specified node. Can be filtered by edge label.
     pub fn get_incoming_edges(&self, req: GetIncomingEdgesRequest) -> String {
-        Self::extract_text(self.handle_get_incoming_edges(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_get_incoming_edges(req, None).into_call_result())
     }
 
     /// Get the complete version history of a node.
@@ -3771,32 +3761,34 @@ impl AletheiaMcpServer {
     }
 
     fn handle_count_nodes(&self, args: serde_json::Value) -> CallToolResult {
-        let req: CountNodesRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_count_nodes(req))
+            .into_call_result()
+    }
 
-        if let Some(label) = &req.label {
-            // Use QueryBuilder to count by label efficiently without collecting all rows
-            let builder = crate::query::QueryBuilder::new().scan_label(label);
-            match builder.execute(&self.db) {
-                Ok(mut results) => {
-                    // Efficiently count without allocating a Vec
-                    match results.try_fold(0usize, |acc, row| row.map(|_| acc + 1)) {
-                        Ok(count) => self.success_json(json!({"count": count, "label": label})),
-                        Err(e) => self.error_result(McpError::from_db_error(&e).with_message(
-                            format!("Error counting nodes with label '{}': {}", label, e),
-                        )),
-                    }
-                }
-                Err(e) => self.error_result(McpError::from_db_error(&e).with_message(format!(
-                    "Error executing count query for label '{}': {}",
-                    label, e
-                ))),
-            }
-        } else {
-            self.success_json(json!({"count": self.db.node_count()}))
-        }
+    fn run_count_nodes(&self, req: CountNodesRequest) -> ToolResult<CallToolResult> {
+        let Some(label) = &req.label else {
+            return Ok(self.success_json(json!({"count": self.db.node_count()})));
+        };
+        // Use QueryBuilder to count by label efficiently without collecting all rows
+        let mut results = crate::query::QueryBuilder::new()
+            .scan_label(label)
+            .execute(&self.db)
+            .map_err(|e| {
+                self.error_result(McpError::from_db_error(&e).with_message(format!(
+                    "Error executing count query for label '{label}': {e}"
+                )))
+            })?;
+        // Count without allocating a Vec.
+        let count = results
+            .try_fold(0usize, |acc, row| row.map(|_| acc + 1))
+            .map_err(|e| {
+                self.error_result(
+                    McpError::from_db_error(&e)
+                        .with_message(format!("Error counting nodes with label '{label}': {e}")),
+                )
+            })?;
+        Ok(self.success_json(json!({"count": count, "label": label})))
     }
 
     // ────────────────────────────────────────────────────────────────────────
@@ -4059,21 +4051,27 @@ impl AletheiaMcpServer {
                 .details(json!({ "cursorable_alternatives": ["get_outgoing_edges", "get_incoming_edges"] })),
             );
         }
+        let run = || {
+            // The scope is checked before the arguments are parsed, so a
+            // narrowing scope is reported even when other fields are malformed.
+            self.reject_list_edges_scope(&args.get("namespace").cloned())?;
+            self.run_list_edges(self.parse_args(args)?)
+        };
+        run().into_call_result()
+    }
 
-        // Issue #3349: list_edges does not enumerate edges by namespace in v1;
-        // a narrowing scope is INVALID_ARGUMENT (never silently unscoped).
-        if let Err(result) = self.reject_unsupported_scope(
-            &args.get("namespace").cloned(),
+    /// Issue #3349: list_edges does not enumerate edges by namespace in v1;
+    /// a narrowing scope is INVALID_ARGUMENT (never silently unscoped).
+    fn reject_list_edges_scope(&self, namespace: &Option<serde_json::Value>) -> ToolResult<()> {
+        self.reject_unsupported_scope(
+            namespace,
             "list_edges does not enumerate edges by namespace in v1; a namespace scope is not \
              supported here. Use the scoped adjacency/traversal reads instead, or \"all\".",
-        ) {
-            return result.into();
-        }
+        )
+    }
 
-        let req: ListEdgesRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+    fn run_list_edges(&self, req: ListEdgesRequest) -> ToolResult<CallToolResult> {
+        self.reject_list_edges_scope(&req.namespace)?;
 
         // Apply resource limits
         let limit = req
@@ -4094,18 +4092,19 @@ impl AletheiaMcpServer {
             "label_filter": req.label
         });
         Self::attach_completeness(&mut response, offset, 0, false, None);
-        self.success_json(response)
+        Ok(self.success_json(response))
     }
 
     fn handle_count_edges(&self, args: serde_json::Value) -> CallToolResult {
-        let req: CountEdgesRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_count_edges(req))
+            .into_call_result()
+    }
 
-        // Note: Counting by label is not efficiently supported without iterating all edges.
-        // For now, we only support total count.
-        if req.label.is_some() {
+    fn run_count_edges(&self, req: CountEdgesRequest) -> ToolResult<CallToolResult> {
+        // Counting by label is not efficiently supported without iterating
+        // all edges, so only the total count is offered.
+        Ok(if req.label.is_some() {
             self.success_json(json!({
                 "message": "Counting edges by label is not supported. Use total_count instead.",
                 "total_count": self.db.edge_count(),
@@ -4113,7 +4112,7 @@ impl AletheiaMcpServer {
             }))
         } else {
             self.success_json(json!({"count": self.db.edge_count()}))
-        }
+        })
     }
 
     fn handle_get_outgoing_edges(&self, args: serde_json::Value) -> CallToolResult {
@@ -4125,59 +4124,30 @@ impl AletheiaMcpServer {
             }
             return self.handle_adjacency_cursor("get_outgoing_edges", false, &args);
         }
-
-        // Issue #3348: parse the optional provenance filter before consuming args.
-        let prov_filter = match self.parse_provenance_filter(&args) {
-            Ok(f) => f,
-            Err(result) => return result.into(),
+        let run = || {
+            // Issue #3348: the provenance filter is read off the raw args; it
+            // is not a field of the typed request.
+            let filter = self.parse_provenance_filter(&args)?;
+            self.run_get_outgoing_edges(self.parse_args(args)?, filter.as_ref())
         };
+        run().into_call_result()
+    }
 
-        let req: GetOutgoingEdgesRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
+    fn run_get_outgoing_edges(
+        &self,
+        req: GetOutgoingEdgesRequest,
+        prov_filter: Option<&ProvenanceFilter>,
+    ) -> ToolResult<CallToolResult> {
+        let node_id = self.node_id_arg(req.node_id)?;
         let edge_ids = if let Some(label) = &req.label {
             self.db.get_outgoing_edges_with_label(node_id, label)
         } else {
             self.db.get_outgoing_edges(node_id)
         };
-
-        let include_vectors = req.include_vectors.unwrap_or(false);
-        // One request-scoped wallclock for every entity in the response
-        // (Issue #3391).
-        let now = time::now();
-        let edges: Vec<EdgeResponse> = edge_ids
+        let edges = edge_ids
             .into_iter()
-            .filter_map(|eid| self.db.get_edge(eid).ok())
-            .map(|e| self.edge_to_response(&e, include_vectors, now))
-            // Issue #3348: keep only edges whose per-version provenance passes.
-            .filter(|resp| {
-                prov_filter
-                    .as_ref()
-                    .is_none_or(|f| f.matches(resp.provenance.as_ref()))
-            })
-            .collect();
-
-        // This handler returns the complete adjacency (no limit/offset), so the
-        // result is never truncated: `has_more` is always false and
-        // `total_matching` equals the returned count.
-        let count = edges.len();
-        let mut response = json!({
-            "edges": edges,
-            "count": count
-        });
-        Self::attach_completeness(&mut response, 0, 0, false, Some(count));
-        self.success_json(response)
+            .filter_map(|eid| self.db.get_edge(eid).ok());
+        Ok(self.adjacency_response(edges, req.include_vectors, prov_filter))
     }
 
     fn handle_get_incoming_edges(&self, args: serde_json::Value) -> CallToolResult {
@@ -4189,54 +4159,53 @@ impl AletheiaMcpServer {
             }
             return self.handle_adjacency_cursor("get_incoming_edges", true, &args);
         }
-
-        // Issue #3348: parse the optional provenance filter before consuming args.
-        let prov_filter = match self.parse_provenance_filter(&args) {
-            Ok(f) => f,
-            Err(result) => return result.into(),
+        let run = || {
+            // Issue #3348: the provenance filter is read off the raw args; it
+            // is not a field of the typed request.
+            let filter = self.parse_provenance_filter(&args)?;
+            self.run_get_incoming_edges(self.parse_args(args)?, filter.as_ref())
         };
+        run().into_call_result()
+    }
 
-        let req: GetIncomingEdgesRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        let edge_ids = self.db.get_incoming_edges(node_id);
-
-        // Filter by label if provided
-        let include_vectors = req.include_vectors.unwrap_or(false);
-        // One request-scoped wallclock for every entity in the response
-        // (Issue #3391).
-        let now = time::now();
-        let edges: Vec<EdgeResponse> = edge_ids
+    fn run_get_incoming_edges(
+        &self,
+        req: GetIncomingEdgesRequest,
+        prov_filter: Option<&ProvenanceFilter>,
+    ) -> ToolResult<CallToolResult> {
+        let node_id = self.node_id_arg(req.node_id)?;
+        let edges = self
+            .db
+            .get_incoming_edges(node_id)
             .into_iter()
             .filter_map(|eid| self.db.get_edge(eid).ok())
             .filter(|e| {
                 req.label
                     .as_ref()
-                    .map(|l| self.matches_label(e.label, l))
-                    .unwrap_or(true)
-            })
-            .map(|e| self.edge_to_response(&e, include_vectors, now))
-            // Issue #3348: keep only edges whose per-version provenance passes.
-            .filter(|resp| {
-                prov_filter
-                    .as_ref()
-                    .is_none_or(|f| f.matches(resp.provenance.as_ref()))
-            })
-            .collect();
+                    .is_none_or(|l| self.matches_label(e.label, l))
+            });
+        Ok(self.adjacency_response(edges, req.include_vectors, prov_filter))
+    }
 
-        // Complete adjacency (no limit/offset): never truncated, so
-        // `has_more` is always false and `total_matching` equals the count.
+    /// Render a node's complete adjacency, keeping only edges whose
+    /// per-version provenance passes the optional filter (Issue #3348).
+    ///
+    /// There is no limit or offset, so the result is never truncated:
+    /// `has_more` is false and `total_matching` equals the count.
+    fn adjacency_response(
+        &self,
+        edges: impl Iterator<Item = crate::core::Edge>,
+        include_vectors: Option<bool>,
+        prov_filter: Option<&ProvenanceFilter>,
+    ) -> CallToolResult {
+        let include_vectors = include_vectors.unwrap_or(false);
+        // One request-scoped wallclock for every entity in the response
+        // (Issue #3391).
+        let now = time::now();
+        let edges: Vec<EdgeResponse> = edges
+            .map(|e| self.edge_to_response(&e, include_vectors, now))
+            .filter(|resp| prov_filter.is_none_or(|f| f.matches(resp.provenance.as_ref())))
+            .collect();
         let count = edges.len();
         let mut response = json!({
             "edges": edges,
@@ -12095,3 +12064,6 @@ mod edge_tool_tests;
 
 #[cfg(test)]
 mod temporal_tool_tests;
+
+#[cfg(test)]
+mod graph_read_tool_tests;
