@@ -77,6 +77,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Point-in-time reads (`AS OF`, `get_node_at_time`, `get_edge_at_time`) no
+  longer collect every open transaction-time interval of an entity. Under
+  valid-time supersession each update leaves one open interval, so the lookup
+  cost grew with the entity's version count. The index now tests each
+  valid-time hit's transaction-time entry directly. On the Ledger `AS OF`
+  workload the lookup costs 46% fewer instructions and the whole query 24%
+  fewer at 3,000 nodes; results are unchanged.
+
 - **Property reconstruction starts from a cached ancestor** (Issue #3960). On
   a cache miss, the walk looks in the caches for a predecessor that is a
   delta. It also looks for each ancestor that is not in the hot tier. It
