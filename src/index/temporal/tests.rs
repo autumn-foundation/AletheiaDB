@@ -3019,3 +3019,195 @@ fn extent_clear_resets_aggregate_to_empty() {
         "clear() must reset the extent aggregate, not just the index"
     );
 }
+
+/// Reference model for `intersect_metadata_indices`: the elements of the
+/// iteration side, in that side's order, that also occur in the other side.
+/// The iteration side is the shorter input (ties: `a`) when both are below
+/// 16 elements, and `a` otherwise.
+fn intersect_reference(
+    a: &[TimelineVersionMetadataIndex],
+    b: &[TimelineVersionMetadataIndex],
+) -> Vec<TimelineVersionMetadataIndex> {
+    let (outer, inner) = if a.len().max(b.len()) < 16 && b.len() < a.len() {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    outer
+        .iter()
+        .copied()
+        .filter(|v| inner.contains(v))
+        .collect()
+}
+
+proptest::proptest! {
+    /// Every size mix (both small, one small, both large) returns exactly the
+    /// reference model's sequence, duplicates included.
+    #[test]
+    fn intersect_metadata_indices_matches_reference(
+        a in proptest::collection::vec(0u32..48, 0..64),
+        b in proptest::collection::vec(0u32..48, 0..64),
+    ) {
+        proptest::prop_assert_eq!(
+            TemporalIndexes::intersect_metadata_indices(&a, &b).to_vec(),
+            intersect_reference(&a, &b)
+        );
+    }
+}
+
+/// One version in the point-lookup model: its interval in each dimension.
+#[derive(Debug, Clone, Copy)]
+struct ModelVersion {
+    valid: (i64, i64),
+    tx: (i64, i64),
+}
+
+/// Reference model for `find_node_version_at_point`, as the index computed it
+/// before the direct transaction-time check: the valid-time hits sorted by
+/// `(start, metadata_idx)` intersected with the transaction-time hits sorted
+/// the same way, through `intersect_reference`. `idx` is insertion order.
+fn point_reference(versions: &[ModelVersion], vt: i64, tt: i64) -> Vec<u32> {
+    let hits = |pick: fn(&ModelVersion) -> (i64, i64), t: i64| {
+        let mut h: Vec<(i64, u32)> = versions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| {
+                let (s, e) = pick(v);
+                (s <= t && t < e).then_some((s, i as u32))
+            })
+            .collect();
+        h.sort_unstable();
+        h.into_iter().map(|(_, i)| i).collect::<Vec<u32>>()
+    };
+    let valid = hits(|v| v.valid, vt);
+    let tx = hits(|v| v.tx, tt);
+    intersect_reference(&valid, &tx)
+}
+
+fn model_interval(v: &ModelVersion) -> BiTemporalInterval {
+    BiTemporalInterval::new(
+        TimeRange::new(v.valid.0.into(), v.valid.1.into()).unwrap(),
+        TimeRange::new(v.tx.0.into(), v.tx.1.into()).unwrap(),
+    )
+}
+
+/// Builds `n` versions the way append-only valid-time supersession
+/// (ADR-0061) leaves them: the superseded original keeps an open valid end
+/// and gets a closed transaction-time end, and a structural copy carries the
+/// closed valid interval with an open transaction-time interval.
+fn supersession_history(n: i64) -> Vec<ModelVersion> {
+    let open = i64::MAX;
+    let mut out = Vec::new();
+    for i in 0..n {
+        out.push(ModelVersion {
+            valid: (i * 10, open),
+            tx: (i * 100, if i + 1 < n { (i + 1) * 100 } else { open }),
+        });
+        if i + 1 < n {
+            out.push(ModelVersion {
+                valid: (i * 10, (i + 1) * 10),
+                tx: ((i + 1) * 100, open),
+            });
+        }
+    }
+    out
+}
+
+/// A 60-update supersession history returns exactly the model's version at
+/// every valid-time boundary and between them, at the current and at past
+/// transaction times, on the single-insert and the batch-insert paths.
+#[test]
+fn point_lookup_matches_model_on_supersession_history() {
+    let versions = supersession_history(60);
+    let single = TemporalIndexes::new();
+    let batch = TemporalIndexes::new();
+    let node = NodeId::new(7).unwrap();
+    let mut batch_input = Vec::new();
+    for (i, v) in versions.iter().enumerate() {
+        let id = VersionId::new(1_000 + i as u64).unwrap();
+        single
+            .insert_node_version(node, id, model_interval(v))
+            .unwrap();
+        batch_input.push((id, model_interval(v)));
+    }
+    batch.insert_node_versions_batch(node, batch_input).unwrap();
+
+    let mut checked = 0;
+    for vt in (-5..620).step_by(5) {
+        for tt in [0, 99, 100, 2_950, 5_900, 6_000, i64::MAX - 1] {
+            let want: Vec<VersionId> = point_reference(&versions, vt, tt)
+                .into_iter()
+                .map(|i| VersionId::new(1_000 + u64::from(i)).unwrap())
+                .collect();
+            for idx in [&single, &batch] {
+                assert_eq!(
+                    idx.find_node_version_at_point(node, vt.into(), tt.into()),
+                    want,
+                    "vt={vt} tt={tt}"
+                );
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 800);
+}
+
+fn model_versions() -> impl proptest::strategy::Strategy<Value = Vec<ModelVersion>> {
+    use proptest::prelude::*;
+    let interval = (0i64..40, 1i64..30, proptest::bool::weighted(0.4))
+        .prop_map(|(s, len, open)| (s, if open { i64::MAX } else { s + len }));
+    proptest::collection::vec(
+        (interval.clone(), interval).prop_map(|(valid, tx)| ModelVersion { valid, tx }),
+        0..40,
+    )
+}
+
+proptest::proptest! {
+    /// Any mix of overlapping, open, duplicate-start and closed intervals,
+    /// inserted one by one or in a batch, then partly closed through the
+    /// end-time updates, answers every point exactly as the model does,
+    /// including the order when more than one version is visible.
+    #[test]
+    fn point_lookup_matches_model(
+        mut versions in model_versions(),
+        closes in proptest::collection::vec((0usize..40, 0i64..30, proptest::bool::ANY), 0..12),
+        use_batch in proptest::bool::ANY,
+    ) {
+        let idx = TemporalIndexes::new();
+        let node = NodeId::new(3).unwrap();
+        let ids: Vec<VersionId> =
+            (0..versions.len()).map(|i| VersionId::new(500 + i as u64).unwrap()).collect();
+        if use_batch {
+            let input = versions.iter().zip(&ids).map(|(v, id)| (*id, model_interval(v))).collect();
+            idx.insert_node_versions_batch(node, input).unwrap();
+        } else {
+            for (v, id) in versions.iter().zip(&ids) {
+                idx.insert_node_version(node, *id, model_interval(v)).unwrap();
+            }
+        }
+        for (which, len, valid_dim) in closes {
+            let Some(v) = versions.get_mut(which) else { continue };
+            let dim = if valid_dim { &mut v.valid } else { &mut v.tx };
+            let end = dim.0 + 1 + len;
+            dim.1 = end;
+            if valid_dim {
+                idx.update_node_valid_time_end(node, ids[which], end.into());
+            } else {
+                idx.update_node_transaction_time_end(node, ids[which], end.into());
+            }
+        }
+        for vt in -1..75 {
+            for tt in [-1, 0, 5, 17, 33, 50, 74, i64::MAX - 1] {
+                let want: Vec<VersionId> = point_reference(&versions, vt, tt)
+                    .into_iter()
+                    .map(|i| ids[i as usize])
+                    .collect();
+                proptest::prop_assert_eq!(
+                    idx.find_node_version_at_point(node, vt.into(), tt.into()),
+                    want,
+                    "vt={} tt={}", vt, tt
+                );
+            }
+        }
+    }
+}
