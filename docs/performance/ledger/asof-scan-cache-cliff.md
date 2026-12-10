@@ -70,6 +70,55 @@ the key is admitted cold again, evicted again, and never promoted. A cyclic
 scan of more than 5,000 versions never hits, however much room the hot
 section has. That is the cliff between 3,000 and 6,000 nodes.
 
+## Change
+
+`HistoricalStorage` builds its four reconstruction caches (node and edge
+property caches, node and edge anchor caches) with a ghost allotment of 100%
+of the capacity (`RECONSTRUCTION_CACHE_GHOST_ALLOCATION`). Capacity, the hot
+and cold split, and every caller are unchanged. Any working set that fits in
+the cache is admitted hot on its second pass. A scan longer than the cache
+itself still misses: that is a capacity question, not this change.
+
+## After
+
+| Nodes | Ir before | Ir after | Delta | misses before | misses after |
+|---:|---:|---:|---:|---:|---:|
+| 1,000 | 228,972,371 | 229,313,574 | +0.15% | 1,330 | 1,619 |
+| 3,000 | 739,163,597 | 733,395,103 | -0.78% | 28,279 | 26,471 |
+| 6,000 | 3,233,722,172 | 1,483,466,965 | **-54.1%** | 733,577 | 60,582 |
+| 9,000 | 5,385,813,373 | 2,356,969,034 | **-56.2%** | 1,314,075 | 144,858 |
+
+SipHash keys are random per run, so the same build varies by about 0.6%; the
+1,000 and 3,000 node rows are flat within that.
+
+At 6,000 nodes `reconstruct_node_properties` falls from 2,021,021,250 Ir to
+270,201,195 (-86.6%) and `apply_in_place` from 728,168,957 to 60,759,856.
+
+### Write path
+
+The write path inserts every new version into the property cache, so it also
+evicts into the ghost list. Whole-program Ir with `LEDGER_QUERY_ITERS=0`
+(fixture build only, 6,000 nodes): 7,213,358,833 before, 7,222,144,599
+after (+0.12%, inside run-to-run noise). No WAL, checkpoint or on-disk change.
+
+### Memory
+
+A ghost keeps a key hash in the shard's slab and hash table, not the
+properties. At most 50% of the capacity more ghosts than before: 12,000 more
+entries over the four default caches (5,000 + 5,000 + 1,000 + 1,000), a few
+hundred KB per database at the default sizes.
+
+## Equivalence
+
+- `LEDGER_MODE=dump` digests (every `get_node_at_time` read at every
+  valid-time day and 8 transaction-time marks, plus every AQL statement's full
+  sorted rows at every day) are identical before and after:
+  `23e301b19b8c9835` at 3,000 nodes, `9d31402d443542d6` at 6,000 nodes.
+- `LEDGER_MODE=verify` at 6,000 nodes: 0 mismatched queries against the
+  `find_nodes_by_property_at` oracle, before and after.
+- Cache values are immutable per `VersionId`; the change only decides which
+  keys stay resident.
+
 ## Reproduce
 
 ```text
@@ -79,12 +128,10 @@ for n in 1000 3000 6000 9000; do
     --toggle-collect='*run_queries*' --callgrind-out-file=/tmp/ledger_$n.cg \
     target/release/examples/ledger_asof_property_workload
 done
+LEDGER_NODES=6000 LEDGER_MODE=dump   target/release/examples/ledger_asof_property_workload
+LEDGER_NODES=6000 LEDGER_MODE=verify target/release/examples/ledger_asof_property_workload
 ```
 
-Result digests on this commit (`LEDGER_MODE=dump`): `23e301b19b8c9835` at
-3,000 nodes, `9d31402d443542d6` at 6,000 nodes. `LEDGER_MODE=verify` at 6,000
-nodes: 0 mismatched queries.
-
-The unit test `storage::historical::tests::repeated_scan_that_fits_the_cache_hits_it`
-fails on this commit: 3,000 versions through a 4,096-entry cache reach only
-2,220 primary hits (74%) on the fourth pass.
+Unit test: `storage::historical::tests::repeated_scan_that_fits_the_cache_hits_it`
+(3,000 versions through a 4,096-entry cache; trunk reaches 2,220 hits on
+the fourth pass, 74%; with the change 3,000, 100%).

@@ -77,6 +77,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A temporal label scan (`AS OF ... MATCH (n:Label)`) over more than about
+  5,000 nodes now stays in the historical reconstruction cache. The cache
+  remembered evicted keys for only half its capacity, so a scan that came back
+  to the same versions every statement lost each key before it returned and
+  rebuilt almost every node's properties from its delta chain, although the
+  versions fit in the cache. It now remembers them for its full capacity. On
+  the Ledger `AS OF` harness, instructions fall 54% at 6,000 nodes and 56% at
+  9,000; smaller fixtures are unchanged.
 - Point-in-time reads (`AS OF`, `get_node_at_time`, `get_edge_at_time`) no
   longer collect every open transaction-time interval of an entity. Under
   valid-time supersession each update leaves one open interval, so the lookup
