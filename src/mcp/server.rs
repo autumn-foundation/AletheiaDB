@@ -394,6 +394,18 @@ enum RaceOutcome {
     WorkerDied,
 }
 
+/// The resolved, clamped paging window of one offset-paged `traverse` call,
+/// shared by its unscoped DFS and namespace-scoped BFS paths.
+struct TraversePage {
+    depth: usize,
+    limit: usize,
+    offset: usize,
+    temporal: Option<(Timestamp, Timestamp)>,
+    /// One request-scoped wallclock for every entity in the response
+    /// (Issue #3391).
+    now: Timestamp,
+}
+
 impl AletheiaMcpServer {
     /// Create a new MCP server wrapping a AletheiaDB instance.
     ///
@@ -794,9 +806,7 @@ impl AletheiaMcpServer {
     /// Supports filtering by label and pagination (limit/offset).
     /// Note: Listing all nodes without filters can be expensive on large graphs.
     pub fn list_nodes(&self, req: ListNodesRequest) -> String {
-        Self::extract_text(self.handle_list_nodes(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_list_nodes(req, None).into_call_result())
     }
 
     /// Count nodes.
@@ -914,9 +924,7 @@ impl AletheiaMcpServer {
     /// Performs a multi-hop traversal starting from a node, following edges of a specific type.
     /// Returns the path and the final nodes found.
     pub fn traverse(&self, req: TraverseRequest) -> String {
-        Self::extract_text(self.handle_traverse(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_traverse(req, None).into_call_result())
     }
 
     /// Create (register) an agent-scoped namespace (Issue #3349, PR3b).
@@ -1084,9 +1092,7 @@ impl AletheiaMcpServer {
     /// 2024-01-01" when no `NodeId` is known: each returned node is
     /// reconstructed as it existed at `(valid_time, transaction_time)`.
     pub fn find_nodes_at_time(&self, req: FindNodesAtTimeRequest) -> String {
-        Self::extract_text(self.handle_find_nodes_at_time(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_find_nodes_at_time(req).into_call_result())
     }
 
     /// Discover the graph's schema: distinct node labels and edge types,
@@ -2292,6 +2298,17 @@ impl AletheiaMcpServer {
         NodeId::new(raw).map_err(|e| self.invalid_argument(&e.to_string()).into())
     }
 
+    /// Convert a caller-supplied JSON property value for an exact-match
+    /// property lookup.
+    fn property_value_arg(&self, value: &serde_json::Value) -> ToolResult<PropertyValue> {
+        self.json_to_property_value(value).ok_or_else(|| {
+            self.invalid_argument(
+                "Unsupported property_value type. Use strings, numbers, booleans, or null.",
+            )
+            .into()
+        })
+    }
+
     /// Validate a caller-supplied edge id (see [`Self::node_id_arg`] for why
     /// the message is the bare `StorageError` text).
     fn edge_id_arg(&self, raw: u64) -> ToolResult<EdgeId> {
@@ -3453,7 +3470,7 @@ impl AletheiaMcpServer {
             if let Err(result) = self.reject_unsupported_scope(
                 &args.get("namespace").cloned(),
                 "namespace scope does not compose with cursor paging (use_cursor) in v1; page the \
-                 scoped scan with offset/limit instead, or use \"all\".",
+                 scoped scan with offset/limit instead, or \"all\".",
             ) {
                 return result.into();
             }
@@ -3462,16 +3479,20 @@ impl AletheiaMcpServer {
 
         // Issue #3348: parse the optional provenance filter before consuming
         // the raw args into the typed request.
-        let prov_filter = match self.parse_provenance_filter(&args) {
-            Ok(f) => f,
-            Err(result) => return result.into(),
+        let run = || {
+            let filter = self.parse_provenance_filter(&args)?;
+            self.run_list_nodes(self.parse_args(args)?, filter.as_ref())
         };
+        run().into_call_result()
+    }
 
-        let req: ListNodesRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-
+    /// Offset-paged `list_nodes` on a typed request (the cursor path is
+    /// dispatched by [`Self::handle_list_nodes`] before this runs).
+    fn run_list_nodes(
+        &self,
+        req: ListNodesRequest,
+        prov_filter: Option<&crate::core::ProvenanceFilter>,
+    ) -> ToolResult<CallToolResult> {
         // Apply resource limits. A page must be able to carry a continuation
         // cursor, so the limit is at least 1 (limit:0 would otherwise report
         // has_more:true with next_offset==offset, a non-progressing page that
@@ -3484,12 +3505,14 @@ impl AletheiaMcpServer {
 
         // Validate property filter: both key and value are required together with label
         if req.property_key.is_some() != req.property_value.is_some() {
-            return self.invalid_argument(
-                "Both 'property_key' and 'property_value' are required together",
-            );
+            return Err(self
+                .invalid_argument("Both 'property_key' and 'property_value' are required together")
+                .into());
         }
         if req.property_key.is_some() && req.label.is_none() {
-            return self.invalid_argument("Property filtering requires 'label' to be specified");
+            return Err(self
+                .invalid_argument("Property filtering requires 'label' to be specified")
+                .into());
         }
 
         // Issue #3349 (FIX2): an omitted scope resolves to the `default`
@@ -3498,13 +3521,9 @@ impl AletheiaMcpServer {
         // pre-namespace database (all data is `default`) this still returns all
         // of it. Only the `all` selector falls through to the full-featured
         // unscoped path below (byte-identical to the current unscoped behavior).
-        let scope = match self.parse_opt_scope(&req.namespace) {
-            Ok(s) => s,
-            Err(result) => return result.into(),
-        }
-        .unwrap_or_default();
+        let scope = self.parse_opt_scope(&req.namespace)?.unwrap_or_default();
         if !matches!(scope, crate::core::namespace::NamespaceScope::All) {
-            return self.handle_list_nodes_scoped(&req, &scope, prov_filter.as_ref());
+            return self.run_list_nodes_scoped(&req, &scope, prov_filter);
         }
 
         // One request-scoped wallclock for every entity in the response
@@ -3515,13 +3534,7 @@ impl AletheiaMcpServer {
         if let (Some(label), Some(prop_key), Some(prop_val)) =
             (&req.label, &req.property_key, &req.property_value)
         {
-            let property_value =
-                match self.json_to_property_value(prop_val) {
-                    Some(v) => v,
-                    None => return self.invalid_argument(
-                        "Unsupported property_value type. Use strings, numbers, booleans, or null.",
-                    ),
-                };
+            let property_value = self.property_value_arg(prop_val)?;
 
             let node_ids = self
                 .db
@@ -3540,10 +3553,7 @@ impl AletheiaMcpServer {
                     // `offset`/`next_offset` still advance over the unfiltered
                     // candidate window, so paging stays gap-free/dup-free (a
                     // page may therefore hold fewer than `limit` rows).
-                    if prov_filter
-                        .as_ref()
-                        .is_none_or(|f| f.matches(resp.provenance.as_ref()))
-                    {
+                    if prov_filter.is_none_or(|f| f.matches(resp.provenance.as_ref())) {
                         nodes.push(resp);
                     }
                 }
@@ -3572,78 +3582,12 @@ impl AletheiaMcpServer {
                 Some(total_matching)
             };
             Self::attach_completeness(&mut response, offset, limit, has_more, reported_total);
-            return self.success_json(response);
+            return Ok(self.success_json(response));
         }
 
-        // Label-only scan
-        if let Some(label) = &req.label {
-            let builder = crate::query::QueryBuilder::new().scan_label(label);
-
-            // Note: We fetch offset+limit rows then skip offset. We fetch one
-            // extra row (offset+limit+1) purely to detect whether more matching
-            // nodes exist beyond this page (`has_more`) without paying for a
-            // full-scan count. Offset is capped to prevent excessive memory use.
-            match builder.limit(limit + offset + 1).execute(&self.db) {
-                Ok(results) => {
-                    // Use iterator-based approach to avoid allocating full Vec
-                    let include_vectors = req.include_vectors.unwrap_or(false);
-                    let mut nodes = Vec::with_capacity(limit);
-                    let mut skipped = 0;
-                    let mut has_more = false;
-
-                    // `page_window` counts rows consumed from the unfiltered
-                    // scan for this page (so `next_offset` advances correctly
-                    // even when the provenance filter drops some of them).
-                    let mut page_window = 0usize;
-                    for row_result in results {
-                        match row_result {
-                            Ok(row) => {
-                                if skipped < offset {
-                                    skipped += 1;
-                                    continue;
-                                }
-                                if let EntityResult::Node(node) = row.entity {
-                                    if page_window >= limit {
-                                        // The extra (offset+limit+1)th matching
-                                        // row proves more results remain.
-                                        has_more = true;
-                                        break;
-                                    }
-                                    page_window += 1;
-                                    let resp = self.node_to_response(&node, include_vectors, now);
-                                    // Issue #3348: per-page provenance filter.
-                                    if prov_filter
-                                        .as_ref()
-                                        .is_none_or(|f| f.matches(resp.provenance.as_ref()))
-                                    {
-                                        nodes.push(resp);
-                                    }
-                                }
-                            }
-                            Err(e) => return self.db_error(e),
-                        }
-                    }
-
-                    // A label scan cannot cheaply know the matching total
-                    // (that needs a full scan), so `total_matching` is omitted;
-                    // `has_more` alone carries the completeness signal.
-                    // `next_offset` advances by the unfiltered `page_window`,
-                    // not `nodes.len()`, so a provenance-filtered page never
-                    // re-skips or duplicates rows on the next page.
-                    let mut response = json!({
-                        "nodes": nodes,
-                        "count": nodes.len(),
-                        "offset": offset,
-                        "limit": limit
-                    });
-                    Self::attach_completeness(&mut response, offset, page_window, has_more, None);
-                    self.success_json(response)
-                }
-                Err(e) => self.db_error(e),
-            }
-        } else {
-            // Without a label filter, we cannot efficiently list all nodes
-            // Return a helpful message
+        // Without a label filter, we cannot efficiently list all nodes.
+        // Return a helpful message.
+        let Some(label) = &req.label else {
             let mut response = json!({
                 "message": "Use 'label' filter to list nodes by type, or use 'count_nodes' for total count",
                 "total_count": self.db.node_count(),
@@ -3653,8 +3597,66 @@ impl AletheiaMcpServer {
                 "limit": limit
             });
             Self::attach_completeness(&mut response, offset, 0, false, None);
-            self.success_json(response)
+            return Ok(self.success_json(response));
+        };
+
+        // Label-only scan.
+        //
+        // Note: We fetch offset+limit rows then skip offset. We fetch one
+        // extra row (offset+limit+1) purely to detect whether more matching
+        // nodes exist beyond this page (`has_more`) without paying for a
+        // full-scan count. Offset is capped to prevent excessive memory use.
+        let results = crate::query::QueryBuilder::new()
+            .scan_label(label)
+            .limit(limit + offset + 1)
+            .execute(&self.db)
+            .map_err(|e| self.db_error(e))?;
+
+        // Use iterator-based approach to avoid allocating full Vec
+        let include_vectors = req.include_vectors.unwrap_or(false);
+        let mut nodes = Vec::with_capacity(limit);
+        let mut skipped = 0;
+        let mut has_more = false;
+
+        // `page_window` counts rows consumed from the unfiltered scan for this
+        // page (so `next_offset` advances correctly even when the provenance
+        // filter drops some of them).
+        let mut page_window = 0usize;
+        for row_result in results {
+            let row = row_result.map_err(|e| self.db_error(e))?;
+            if skipped < offset {
+                skipped += 1;
+                continue;
+            }
+            if let EntityResult::Node(node) = row.entity {
+                if page_window >= limit {
+                    // The extra (offset+limit+1)th matching row proves more
+                    // results remain.
+                    has_more = true;
+                    break;
+                }
+                page_window += 1;
+                let resp = self.node_to_response(&node, include_vectors, now);
+                // Issue #3348: per-page provenance filter.
+                if prov_filter.is_none_or(|f| f.matches(resp.provenance.as_ref())) {
+                    nodes.push(resp);
+                }
+            }
         }
+
+        // A label scan cannot cheaply know the matching total (that needs a
+        // full scan), so `total_matching` is omitted; `has_more` alone carries
+        // the completeness signal. `next_offset` advances by the unfiltered
+        // `page_window`, not `nodes.len()`, so a provenance-filtered page never
+        // re-skips or duplicates rows on the next page.
+        let mut response = json!({
+            "nodes": nodes,
+            "count": nodes.len(),
+            "offset": offset,
+            "limit": limit
+        });
+        Self::attach_completeness(&mut response, offset, page_window, has_more, None);
+        Ok(self.success_json(response))
     }
 
     /// Namespace-scoped `list_nodes` page (Issue #3349): candidates come from
@@ -3664,12 +3666,12 @@ impl AletheiaMcpServer {
     /// `namespace` field, provenance filter). Unlike the unscoped path this does
     /// not compose with the #3360 cursor or #3353 token-budget shaping in v1
     /// (offset paging applies).
-    fn handle_list_nodes_scoped(
+    fn run_list_nodes_scoped(
         &self,
         req: &ListNodesRequest,
         scope: &crate::core::namespace::NamespaceScope,
         prov_filter: Option<&crate::core::ProvenanceFilter>,
-    ) -> CallToolResult {
+    ) -> ToolResult<CallToolResult> {
         let limit = req
             .limit
             .unwrap_or(DEFAULT_RESULT_LIMIT)
@@ -3687,10 +3689,11 @@ impl AletheiaMcpServer {
         // scoped` also validates the scope, so an unknown namespace still surfaces
         // as NOT_FOUND(details.namespace) here.
         if req.label.is_none() && req.property_key.is_none() {
-            let total = match self.db.list_nodes_scoped(None, scope) {
-                Ok(ids) => ids.len(),
-                Err(e) => return self.db_error(e),
-            };
+            let total = self
+                .db
+                .list_nodes_scoped(None, scope)
+                .map_err(|e| self.db_error(e))?
+                .len();
             let mut response = json!({
                 "message": "Use 'label' filter to list nodes by type, or use 'count_nodes' for total count",
                 "total_count": total,
@@ -3700,31 +3703,21 @@ impl AletheiaMcpServer {
                 "limit": limit
             });
             Self::attach_completeness(&mut response, offset, 0, false, None);
-            return self.success_json(response);
+            return Ok(self.success_json(response));
         }
 
         // Resolve the candidate id set within scope (validates the scope against
         // the registry — an unknown namespace ⇒ NOT_FOUND(details.namespace)).
-        let ids_result = if let (Some(label), Some(prop_key), Some(prop_val)) =
+        let node_ids = if let (Some(label), Some(prop_key), Some(prop_val)) =
             (&req.label, &req.property_key, &req.property_value)
         {
-            let property_value = match self.json_to_property_value(prop_val) {
-                Some(v) => v,
-                None => {
-                    return self.invalid_argument(
-                        "Unsupported property_value type. Use strings, numbers, booleans, or null.",
-                    );
-                }
-            };
+            let property_value = self.property_value_arg(prop_val)?;
             self.db
                 .find_nodes_by_property_scoped(label, prop_key, &property_value, scope)
         } else {
             self.db.list_nodes_scoped(req.label.as_deref(), scope)
-        };
-        let node_ids = match ids_result {
-            Ok(ids) => ids,
-            Err(e) => return self.db_error(e),
-        };
+        }
+        .map_err(|e| self.db_error(e))?;
 
         let total_matching = node_ids.len();
         let mut nodes = Vec::with_capacity(limit.min(total_matching.saturating_sub(offset)));
@@ -3757,7 +3750,7 @@ impl AletheiaMcpServer {
             Some(total_matching)
         };
         Self::attach_completeness(&mut response, offset, limit, has_more, reported_total);
-        self.success_json(response)
+        Ok(self.success_json(response))
     }
 
     fn handle_count_nodes(&self, args: serde_json::Value) -> CallToolResult {
@@ -4346,46 +4339,39 @@ impl AletheiaMcpServer {
         }
 
         // Issue #3348: parse the optional provenance filter before consuming args.
-        let prov_filter = match self.parse_provenance_filter(&args) {
-            Ok(f) => f,
-            Err(result) => return result.into(),
+        let run = || {
+            let filter = self.parse_provenance_filter(&args)?;
+            self.run_traverse(self.parse_args(args)?, filter.as_ref())
         };
+        run().into_call_result()
+    }
 
-        let req: TraverseRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-
-        let start_id = match NodeId::new(req.start_node_id) {
-            Ok(id) => id,
-            // An out-of-range ID is a caller fault; emit the bare
-            // `StorageError` text verbatim (`db_error` would wrap it in
-            // `Error::Storage`, prefixing "Storage error: " — a message
-            // regression vs pre-#3234 responses).
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-
-        let temporal = match self
-            .resolve_bitemporal_as_of(&req.as_of_valid_time, &req.as_of_transaction_time)
-        {
-            Ok(t) => t,
-            Err(result) => return result.into(),
-        };
+    /// Offset-paged `traverse` on a typed request (the cursor path is
+    /// dispatched by [`Self::handle_traverse`] before this runs).
+    fn run_traverse(
+        &self,
+        req: TraverseRequest,
+        prov_filter: Option<&crate::core::ProvenanceFilter>,
+    ) -> ToolResult<CallToolResult> {
+        let start_id = self.node_id_arg(req.start_node_id)?;
+        let temporal =
+            self.resolve_bitemporal_as_of(&req.as_of_valid_time, &req.as_of_transaction_time)?;
 
         // Apply resource limits to prevent DoS. A page must be able to carry a
         // continuation cursor, so the limit is at least 1 (limit:0 would
         // otherwise report has_more:true with next_offset==offset, a
         // non-progressing page that traps a paginating caller in a loop).
-        let depth = req.depth.unwrap_or(1).min(MAX_TRAVERSAL_DEPTH);
-        let limit = req
-            .limit
-            .unwrap_or(DEFAULT_RESULT_LIMIT)
-            .clamp(1, MAX_RESULT_LIMIT);
-        let offset = req.offset.unwrap_or(0).min(MAX_PAGINATION_OFFSET);
+        let page = TraversePage {
+            depth: req.depth.unwrap_or(1).min(MAX_TRAVERSAL_DEPTH),
+            limit: req
+                .limit
+                .unwrap_or(DEFAULT_RESULT_LIMIT)
+                .clamp(1, MAX_RESULT_LIMIT),
+            offset: req.offset.unwrap_or(0).min(MAX_PAGINATION_OFFSET),
+            temporal,
+            now: time::now(),
+        };
         let direction = req.direction.as_deref().unwrap_or("outgoing");
-        // One request-scoped wallclock for every entity in the response
-        // (Issue #3391).
-        let now = time::now();
 
         // Issue #3349 (FIX2 / PR3d): resolve an omitted scope to the `default`
         // namespace only (isolated-by-default). An explicit *non-default*
@@ -4399,26 +4385,18 @@ impl AletheiaMcpServer {
         // case then drops any non-default node from the returned page so an
         // omitted read stays default-isolated (a pre-namespace database is all
         // `default`, so nothing is dropped and the result is byte-identical).
-        let scope = match self.parse_opt_scope(&req.namespace) {
-            Ok(s) => s,
-            Err(result) => return result.into(),
-        }
-        .unwrap_or_default();
+        let scope = self.parse_opt_scope(&req.namespace)?.unwrap_or_default();
         let default_only = match &scope {
             crate::core::namespace::NamespaceScope::All => false,
             crate::core::namespace::NamespaceScope::Single(ns) if ns.is_default() => true,
             _ => {
-                return self.handle_traverse_scoped(
+                return self.run_traverse_scoped(
                     &req,
                     &scope,
                     start_id,
                     direction,
-                    depth,
-                    limit,
-                    offset,
-                    temporal,
-                    prov_filter.as_ref(),
-                    now,
+                    &page,
+                    prov_filter,
                 );
             }
         };
@@ -4427,12 +4405,12 @@ impl AletheiaMcpServer {
             start_id,
             &req.edge_label,
             direction,
-            depth,
-            limit,
-            offset,
+            page.depth,
+            page.limit,
+            page.offset,
             temporal,
             req.include_vectors.unwrap_or(false),
-            now,
+            page.now,
         );
 
         // Issue #3348: apply the provenance filter to this page's returned
@@ -4454,16 +4432,30 @@ impl AletheiaMcpServer {
         // every direction. An explicit narrowing scope instead routes through the
         // boundary-enforcing scoped BFS above (all directions, PR3d), which never
         // crosses an out-of-scope edge/node; the two paths differ in shape by
-        // design (see `handle_traverse_scoped`).
+        // design (see `run_traverse_scoped`).
         if default_only {
             results.retain(|r| r.node.namespace.is_none());
         }
-        if let Some(filter) = &prov_filter {
+        if let Some(filter) = prov_filter {
             results.retain(|r| filter.matches(r.node.provenance.as_ref()));
         }
 
+        let mut response = Self::traverse_page_json(results, temporal);
+        // The matching total would require exhausting the traversal, so
+        // `total_matching` is omitted; `has_more`/`next_offset` carry the
+        // completeness signal.
+        Self::attach_completeness(&mut response, page.offset, page_window, has_more, None);
+        Ok(self.success_json(response))
+    }
+
+    /// The `{results, count, as_of_*?}` body shared by the scoped and
+    /// unscoped offset-paged `traverse` responses.
+    fn traverse_page_json<T: serde::Serialize>(
+        results: Vec<T>,
+        temporal: Option<(Timestamp, Timestamp)>,
+    ) -> serde_json::Value {
         let count = results.len();
-        let mut response = match temporal {
+        match temporal {
             Some((vt, tt)) => json!({
                 "results": results,
                 "count": count,
@@ -4472,14 +4464,9 @@ impl AletheiaMcpServer {
             }),
             None => json!({
                 "results": results,
-                "count": count
+                "count": count,
             }),
-        };
-        // The matching total would require exhausting the traversal, so
-        // `total_matching` is omitted; `has_more`/`next_offset` carry the
-        // completeness signal.
-        Self::attach_completeness(&mut response, offset, page_window, has_more, None);
-        self.success_json(response)
+        }
     }
 
     /// Namespace-scoped `traverse` (Issue #3349). Routes through the
@@ -4496,20 +4483,15 @@ impl AletheiaMcpServer {
     /// per-path detail (unchanged from the shipped outgoing scoped path). It does
     /// not compose with the #3360 cursor / #3353 token-budget shaping (offset
     /// paging applies).
-    #[allow(clippy::too_many_arguments)]
-    fn handle_traverse_scoped(
+    fn run_traverse_scoped(
         &self,
         req: &TraverseRequest,
         scope: &crate::core::namespace::NamespaceScope,
         start_id: NodeId,
         direction: &str,
-        depth: usize,
-        limit: usize,
-        offset: usize,
-        temporal: Option<(Timestamp, Timestamp)>,
+        page: &TraversePage,
         prov_filter: Option<&crate::core::ProvenanceFilter>,
-        now: Timestamp,
-    ) -> CallToolResult {
+    ) -> ToolResult<CallToolResult> {
         // Issue #3349 (PR3d): all three traversal directions are boundary-scoped.
         // The boundary rule (edge.ns ∧ far-node.ns ∈ scope) applies symmetrically
         // for outgoing (→ target), incoming (source →), and both.
@@ -4518,21 +4500,23 @@ impl AletheiaMcpServer {
             "incoming" => crate::db::namespace_query::TraverseDirection::Incoming,
             "both" => crate::db::namespace_query::TraverseDirection::Both,
             other => {
-                return self.invalid_argument(&format!(
-                    "invalid traverse direction {other:?}; expected \"outgoing\", \"incoming\", \
-                     or \"both\""
-                ));
+                return Err(self
+                    .invalid_argument(&format!(
+                        "invalid traverse direction {other:?}; expected \"outgoing\", \
+                         \"incoming\", or \"both\""
+                    ))
+                    .into());
             }
         };
         // The scoped BFS takes an optional edge label; the MCP tool always
         // supplies one (a required field), so restrict to that relationship.
         let edge_label = Some(req.edge_label.as_str());
-        let reachable = match temporal {
+        let reachable = match page.temporal {
             Some((vt, tt)) => self.db.traverse_scoped_as_of_directed(
                 start_id,
                 edge_label,
                 traverse_direction,
-                depth,
+                page.depth,
                 vt,
                 tt,
                 scope,
@@ -4541,47 +4525,38 @@ impl AletheiaMcpServer {
                 start_id,
                 edge_label,
                 traverse_direction,
-                depth,
+                page.depth,
                 scope,
             ),
-        };
-        let reachable = match reachable {
-            Ok(ids) => ids,
-            Err(e) => return self.db_error(e),
-        };
+        }
+        .map_err(|e| self.db_error(e))?;
 
         let total = reachable.len();
         let include_vectors = req.include_vectors.unwrap_or(false);
         let mut results: Vec<serde_json::Value> = Vec::new();
-        for node_id in reachable.into_iter().skip(offset).take(limit) {
-            let node = match temporal {
+        for node_id in reachable.into_iter().skip(page.offset).take(page.limit) {
+            let node = match page.temporal {
                 Some((vt, tt)) => self.db.get_node_at_time(node_id, vt, tt),
                 None => self.db.get_node(node_id),
             };
             if let Ok(node) = node {
-                let resp = self.node_to_response(&node, include_vectors, now);
+                let resp = self.node_to_response(&node, include_vectors, page.now);
                 if prov_filter.is_none_or(|f| f.matches(resp.provenance.as_ref())) {
                     results.push(json!({ "node": resp }));
                 }
             }
         }
 
-        let has_more = offset.saturating_add(limit) < total;
-        let count = results.len();
-        let mut response = match temporal {
-            Some((vt, tt)) => json!({
-                "results": results,
-                "count": count,
-                "as_of_valid_time": time::to_iso8601(vt),
-                "as_of_transaction_time": time::to_iso8601(tt),
-            }),
-            None => json!({
-                "results": results,
-                "count": count,
-            }),
-        };
-        Self::attach_completeness(&mut response, offset, limit, has_more, Some(total));
-        self.success_json(response)
+        let has_more = page.offset.saturating_add(page.limit) < total;
+        let mut response = Self::traverse_page_json(results, page.temporal);
+        Self::attach_completeness(
+            &mut response,
+            page.offset,
+            page.limit,
+            has_more,
+            Some(total),
+        );
+        Ok(self.success_json(response))
     }
 
     /// The DFS core of `traverse`, shared by the offset path and the
@@ -6428,22 +6403,21 @@ impl AletheiaMcpServer {
             return self.handle_find_nodes_at_time_cursor(&args);
         }
 
-        let req: FindNodesAtTimeRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_find_nodes_at_time(req))
+            .into_call_result()
+    }
 
+    /// Offset-paged `find_nodes_at_time` on a typed request (the cursor path
+    /// is dispatched by [`Self::handle_find_nodes_at_time`] before this runs).
+    fn run_find_nodes_at_time(&self, req: FindNodesAtTimeRequest) -> ToolResult<CallToolResult> {
         // Issue #3349 (FIX2): an omitted scope resolves to the `default`
         // namespace only (isolated-by-default) and routes each candidate
         // (reconstructed at the coordinate) through the immutable namespace
         // filter, exactly like an explicit narrowing scope. For a pre-namespace
         // database (all data is `default`) the candidate set is unchanged. Only
         // the `all` selector falls through unscoped.
-        let scope = match self.parse_opt_scope(&req.namespace) {
-            Ok(s) => s,
-            Err(result) => return result.into(),
-        }
-        .unwrap_or_default();
+        let scope = self.parse_opt_scope(&req.namespace)?.unwrap_or_default();
         let scope = if matches!(scope, crate::core::namespace::NamespaceScope::All) {
             None
         } else {
@@ -6453,19 +6427,19 @@ impl AletheiaMcpServer {
         // Validate property filter: both key and value are required together
         // (mirroring list_nodes).
         if req.property_key.is_some() != req.property_value.is_some() {
-            return self.invalid_argument(
-                "Both 'property_key' and 'property_value' are required together",
-            );
+            return Err(self
+                .invalid_argument("Both 'property_key' and 'property_value' are required together")
+                .into());
         }
 
-        let valid_time = match self.parse_timestamp(&req.valid_time) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&format!("Invalid valid_time: {}", e)),
-        };
-        let tx_time = match self.parse_optional_tx_time(req.transaction_time.as_deref()) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&format!("Invalid transaction_time: {}", e)),
-        };
+        let valid_time = self.parse_timestamp(&req.valid_time).map_err(|e| {
+            ToolError::from(self.invalid_argument(&format!("Invalid valid_time: {e}")))
+        })?;
+        let tx_time = self
+            .parse_optional_tx_time(req.transaction_time.as_deref())
+            .map_err(|e| {
+                ToolError::from(self.invalid_argument(&format!("Invalid transaction_time: {e}")))
+            })?;
 
         // Apply resource limits exactly like list_nodes: a page must be able
         // to carry a continuation cursor, so the limit is at least 1.
@@ -6477,12 +6451,7 @@ impl AletheiaMcpServer {
 
         let matches =
             if let (Some(prop_key), Some(prop_val)) = (&req.property_key, &req.property_value) {
-                let property_value = match self.json_to_property_value(prop_val) {
-                    Some(v) => v,
-                    None => return self.invalid_argument(
-                        "Unsupported property_value type. Use strings, numbers, booleans, or null.",
-                    ),
-                };
+                let property_value = self.property_value_arg(prop_val)?;
                 match &scope {
                     Some(scope) => self.db.find_nodes_by_property_at_scoped(
                         &req.label,
@@ -6507,55 +6476,45 @@ impl AletheiaMcpServer {
                         .find_nodes_at_time_scoped(&req.label, valid_time, tx_time, scope),
                     None => self.db.find_nodes_at_time(&req.label, valid_time, tx_time),
                 }
-            };
-
-        match matches {
-            Ok(matches) => {
-                // The matching set is already materialized (sorted by node
-                // id for stable pagination), so the total is cheap to report
-                // and `has_more` is exact *within the candidate set*. When
-                // `sampled` is true the candidate enumeration was truncated
-                // at the configured cap, so `total_matching` is honest only
-                // about the sampled candidates -- the flag discloses that.
-                let sampled = matches.sampled;
-                let matches = matches.nodes;
-                let total_matching = matches.len();
-                let include_vectors = req.include_vectors.unwrap_or(false);
-                // One request-scoped wallclock for every entity in the
-                // response (Issue #3391).
-                let now = time::now();
-                let nodes: Vec<NodeResponse> = matches
-                    .iter()
-                    .skip(offset)
-                    .take(limit)
-                    .map(|node| self.node_to_response(node, include_vectors, now))
-                    .collect();
-
-                let has_more = offset.saturating_add(limit) < total_matching;
-                let mut response = json!({
-                    "nodes": nodes,
-                    "count": nodes.len(),
-                    "offset": offset,
-                    "limit": limit,
-                    // Candidate-set truncation disclosure, mirroring
-                    // get_schema's `sampled` (same underlying cap).
-                    "sampled": sampled,
-                    // The resolved coordinate this answer holds at -- the
-                    // omitted transaction_time resolves to a concrete "now".
-                    "valid_time": Self::format_timestamp_rfc3339(valid_time),
-                    "transaction_time": Self::format_timestamp_rfc3339(tx_time),
-                });
-                Self::attach_completeness(
-                    &mut response,
-                    offset,
-                    limit,
-                    has_more,
-                    Some(total_matching),
-                );
-                self.success_json(response)
             }
-            Err(e) => self.db_error(e),
-        }
+            .map_err(|e| self.db_error(e))?;
+
+        // The matching set is already materialized (sorted by node id for
+        // stable pagination), so the total is cheap to report and `has_more`
+        // is exact *within the candidate set*. When `sampled` is true the
+        // candidate enumeration was truncated at the configured cap, so
+        // `total_matching` is honest only about the sampled candidates -- the
+        // flag discloses that.
+        let sampled = matches.sampled;
+        let matches = matches.nodes;
+        let total_matching = matches.len();
+        let include_vectors = req.include_vectors.unwrap_or(false);
+        // One request-scoped wallclock for every entity in the response
+        // (Issue #3391).
+        let now = time::now();
+        let nodes: Vec<NodeResponse> = matches
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|node| self.node_to_response(node, include_vectors, now))
+            .collect();
+
+        let has_more = offset.saturating_add(limit) < total_matching;
+        let mut response = json!({
+            "nodes": nodes,
+            "count": nodes.len(),
+            "offset": offset,
+            "limit": limit,
+            // Candidate-set truncation disclosure, mirroring get_schema's
+            // `sampled` (same underlying cap).
+            "sampled": sampled,
+            // The resolved coordinate this answer holds at -- the omitted
+            // transaction_time resolves to a concrete "now".
+            "valid_time": Self::format_timestamp_rfc3339(valid_time),
+            "transaction_time": Self::format_timestamp_rfc3339(tx_time),
+        });
+        Self::attach_completeness(&mut response, offset, limit, has_more, Some(total_matching));
+        Ok(self.success_json(response))
     }
 
     fn handle_list_changes(&self, args: serde_json::Value) -> CallToolResult {
@@ -12067,3 +12026,6 @@ mod temporal_tool_tests;
 
 #[cfg(test)]
 mod graph_read_tool_tests;
+
+#[cfg(test)]
+mod scan_tool_tests;
