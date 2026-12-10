@@ -138,6 +138,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The default `audit-export` feature now builds aws-lc-rs (aws-lc-sys, a C
   library) for ML-DSA-87.
 
+- The Cypher multi-variable `MATCH` evaluator resolves the property keys its
+  `WHERE`, `RETURN` and `ORDER BY` read to interned ids once per statement,
+  instead of hashing each key through the global interner on every property
+  read (`bolt_cypher_workload`: query-phase instructions -17.1%).
+
 ### Fixed
 
 - AQL and Cypher `AS OF` / `BETWEEN` queries with a property-equality `WHERE`

@@ -255,3 +255,114 @@ fn the_binding_cap_applies_inside_the_first_pattern() {
         Ok(_) => panic!("expected the cap error, got rows"),
     }
 }
+
+/// Parse a `MATCH` statement into its patterns, `WHERE` and `RETURN` clauses.
+fn parse_match_return(query: &str) -> (Vec<CypherPattern>, Option<CypherExpr>, CypherReturn) {
+    match super::super::parser::CypherParser::parse(query) {
+        Ok(CypherStatement::Match {
+            pattern,
+            where_clause,
+            return_clause,
+            ..
+        }) => (pattern, where_clause, return_clause),
+        other => panic!("not a MATCH statement: {other:?}"),
+    }
+}
+
+/// The evaluator resolves the keys that `WHERE`, `RETURN` and `ORDER BY`
+/// read once per statement, so each property read skips the interner.
+#[test]
+fn statement_keys_resolve_where_return_and_order_by() {
+    use crate::core::property::PropertyMapBuilder;
+    let db = AletheiaDB::new().expect("db");
+    let props = PropertyMapBuilder::new()
+        .insert("mp_rk_where", 1_i64)
+        .insert("mp_rk_in", 2_i64)
+        .insert("mp_rk_ret", 3_i64)
+        .insert("mp_rk_ord", 4_i64)
+        .build();
+    let a = db.create_node("K", props.clone()).expect("node");
+    let b = db.create_node("K", props).expect("node");
+    db.create_edge(
+        a,
+        b,
+        "R",
+        PropertyMapBuilder::new()
+            .insert("mp_rk_edge", 5_i64)
+            .build(),
+    )
+    .expect("edge");
+
+    let (pattern, where_clause, ret) = parse_match_return(
+        "MATCH (a:K)-[r:R]->(b:K) WHERE a.mp_rk_where = 1 AND NOT (b.mp_rk_in IN [7]) \
+         RETURN b.mp_rk_ret, r.mp_rk_edge ORDER BY a.mp_rk_ord",
+    );
+    let params = HashMap::new();
+    let mut eval = MultiEval::new(
+        &db,
+        &params,
+        &pattern,
+        where_clause.as_ref(),
+        MatchKind::Read,
+        None,
+    )
+    .expect("plans");
+    assert!(eval.keys.is_resolved("mp_rk_where"));
+    assert!(eval.keys.is_resolved("mp_rk_in"));
+    assert!(!eval.keys.is_resolved("mp_rk_ret"));
+
+    eval.resolve_return_keys(&ret);
+    for key in ["mp_rk_ret", "mp_rk_edge", "mp_rk_ord"] {
+        assert!(eval.keys.is_resolved(key), "{key} not resolved");
+    }
+
+    let rows = run_limited(
+        &db,
+        "MATCH (a:K)-[r:R]->(b:K) WHERE a.mp_rk_where = 1 AND NOT (b.mp_rk_in IN [7]) \
+         RETURN b.mp_rk_ret, r.mp_rk_edge ORDER BY a.mp_rk_ord",
+        &QueryResourceLimits::unlimited(),
+    )
+    .expect("runs")
+    .collect_all()
+    .expect("rows");
+    assert_eq!(rows.len(), 1);
+    let columns = rows[0].columns.clone().expect("scalar columns");
+    assert_eq!(
+        columns,
+        vec![
+            ("b.mp_rk_ret".to_string(), PropertyValue::Int(3)),
+            ("r.mp_rk_edge".to_string(), PropertyValue::Int(5)),
+        ]
+    );
+}
+
+/// A key that no entity carried when the statement was planned is not
+/// resolved. Once a write interns it, the matcher still reads it through the
+/// interner fallback.
+#[test]
+fn a_key_interned_after_planning_still_matches() {
+    use crate::core::property::PropertyMapBuilder;
+    let db = AletheiaDB::new().expect("db");
+    let (pattern, where_clause) = parse_match("MATCH (n:Late) WHERE n.mp_rk_late_key = 9 RETURN n");
+    let params = HashMap::new();
+    let eval = MultiEval::new(
+        &db,
+        &params,
+        &pattern,
+        where_clause.as_ref(),
+        MatchKind::Read,
+        None,
+    )
+    .expect("plans");
+    assert!(!eval.keys.is_resolved("mp_rk_late_key"));
+
+    db.create_node(
+        "Late",
+        PropertyMapBuilder::new()
+            .insert("mp_rk_late_key", 9_i64)
+            .build(),
+    )
+    .expect("node");
+    let env = eval.match_env(&pattern).expect("matches");
+    assert_eq!(env.len(), 1);
+}

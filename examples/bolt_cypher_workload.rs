@@ -41,6 +41,9 @@
 //! conjunct reads in `MultiEval::retain_passing` (2,000 nodes per statement)
 //! and every `f.name` / `f.age` in `project` / `order_rows` re-interns its
 //! key. DHAT: 412,810,791 bytes in 1,108,300 blocks.
+//! After resolving those keys once per statement (`ResolvedKeys` in
+//! `MultiEval`): total Ir 1,693,674,001; setup 430,271,378; query phase
+//! 1,263,402,623 (-17.1%). DHAT: 412,849,547 bytes in 1,109,496 blocks.
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::property::PropertyMapBuilder;
