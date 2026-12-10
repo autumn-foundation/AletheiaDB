@@ -32,6 +32,15 @@
 //! query phase 1,778,023,344. `MultiEval::scan_node_candidates` is 446.4M
 //! inclusive, of which `sort_unstable_by_key` over every `Node` is 252.5M
 //! (14.2% of the query phase). DHAT: 414,396,159 bytes in 1,108,647 blocks.
+//!
+//! Re-baseline (2026-12-10, trunk `24aeb3c`, after #3988, same command):
+//! total Ir 1,953,906,651; setup 430,385,998; query phase 1,523,520,653.
+//! `PropertyMap::get(&str)` is 313.2M inclusive (20.6% of the query phase),
+//! of which the global interner's `DashMap::get` (SipHash of the key, shard
+//! lock, probe) is 261.6M (17.2%): every `n.age` the pushed `WHERE`
+//! conjunct reads in `MultiEval::retain_passing` (2,000 nodes per statement)
+//! and every `f.name` / `f.age` in `project` / `order_rows` re-interns its
+//! key. DHAT: 412,810,791 bytes in 1,108,300 blocks.
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::property::PropertyMapBuilder;
