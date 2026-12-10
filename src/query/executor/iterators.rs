@@ -2287,8 +2287,9 @@ impl ResolvedKeys {
         }
     }
 
-    /// Whether `key` was resolved (test-only inspection).
-    #[cfg(test)]
+    /// Whether `key` was resolved (test-only inspection, used by the Cypher
+    /// multi-pattern tests).
+    #[cfg(all(test, feature = "cypher"))]
     pub(crate) fn is_resolved(&self, key: &str) -> bool {
         self.0.iter().any(|(k, _)| &**k == key)
     }
