@@ -30,7 +30,9 @@ const READER_TOKEN: &str = "reader-token-warden-starvation-01";
 const WORKERS: usize = 2;
 
 /// The server's per-query wall-clock timeout.
-const QUERY_TIMEOUT: Duration = Duration::from_millis(500);
+/// Longer than the `/status` wait below, so an engine deadline alone (with the
+/// query still on a worker thread) cannot make the test pass.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A complete graph on nine nodes: 36 edges, degree 8.
 const CLIQUE: usize = 9;
@@ -140,7 +142,7 @@ fn slow_reads_do_not_stall_other_requests() {
     // Let them reach the engine, then ask for the status page.
     std::thread::sleep(Duration::from_millis(200));
     let started = Instant::now();
-    let status = http(addr, "GET", "/status", None, Duration::from_secs(3));
+    let status = http(addr, "GET", "/status", None, Duration::from_secs(1));
     let status_wait = started.elapsed();
 
     let slow: Vec<_> = attackers
@@ -151,26 +153,33 @@ fn slow_reads_do_not_stall_other_requests() {
 
     assert!(
         matches!(status, Some((200, _))),
-        "GET /status got no answer within 3 s while {WORKERS} slow reads ran \
+        "GET /status got no answer within 1 s while {WORKERS} slow reads ran \
          (waited {status_wait:?}): {status:?}"
     );
     for (out, elapsed) in slow {
         let (code, body) = out.expect("the slow read got a response");
-        assert_eq!(
-            code, 429,
+        assert!(
+            is_wall_clock_timeout(code, &body),
             "the slow read should hit the server's {QUERY_TIMEOUT:?} query timeout \
              (got {code} after {elapsed:?}): {body}"
         );
         assert!(
-            elapsed < Duration::from_secs(5),
+            elapsed < Duration::from_secs(8),
             "the {QUERY_TIMEOUT:?} timeout took {elapsed:?} to answer"
         );
     }
 }
 
-/// Variant: the reader asks the engine for a 20 s deadline through
-/// `limits.timeout_ms`. The shared MCP server's own ceiling allowed up to
-/// 300 s, so the query ran past the server's `query_timeout`. It must not.
+/// A wall-clock timeout, from either layer: the HTTP `429` envelope, or the
+/// query tool's own in-band `RESOURCE_EXHAUSTED` (`wall_clock_timeout`) when
+/// the engine deadline fires first.
+fn is_wall_clock_timeout(code: u16, body: &Value) -> bool {
+    let error = &body["error"];
+    (code == 429 || code == 200)
+        && error["code"] == "RESOURCE_EXHAUSTED"
+        && error["details"]["dimension"] == "wall_clock_timeout"
+}
+
 #[test]
 fn per_call_limits_cannot_outlast_the_server_query_timeout() {
     let (rt, addr) = serve();
@@ -184,7 +193,7 @@ fn per_call_limits_cannot_outlast_the_server_query_timeout() {
 
     let (code, body) = out.expect("the slow read got a response");
     assert!(
-        elapsed < Duration::from_secs(5),
+        elapsed < Duration::from_secs(8),
         "a reader kept a query running for {elapsed:?} past the server's \
          {QUERY_TIMEOUT:?} query timeout ({code}): {body}"
     );

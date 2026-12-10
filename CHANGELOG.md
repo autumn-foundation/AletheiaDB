@@ -26,6 +26,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the evaluator checks its `max_schema_as_of_entities` binding cap as each
   binding is added (a 6-hop pattern over a 9-node clique used to reach 1.7 GB
   before the cap error). `CypherError` gains a `ResourceExhausted` variant.
+- `aletheia-server` and `aletheia-daemon`: a few slow reads no longer freeze
+  the whole server. `query`, `traverse`, `list_nodes`, `get_schema`,
+  `find_similar` and `hybrid_query` ran synchronously on the async runtime's
+  worker threads, so as many slow calls as the host has cores (from any
+  `reader` key) left every other route, `/status` included, without an answer,
+  and the server's `query_timeout` never fired. These tools now run on the
+  blocking pool under the `query_timeout` deadline, holding their in-flight
+  slot until they finish. The shared MCP engine also takes `query_timeout` as
+  its default deadline and as the ceiling for a per-call `limits.timeout_ms`,
+  which could stretch a query to 300 s; a larger override is now refused like
+  any over-ceiling override.
 
 ### Added
 

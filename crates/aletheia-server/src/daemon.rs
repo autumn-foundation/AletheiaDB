@@ -482,7 +482,7 @@ pub async fn run_server(config: DaemonConfig) -> Result<(), String> {
     }
 
     let db = Arc::new(build_database(&config)?);
-    let server_state = ServerState::new(Arc::clone(&db));
+    let server_state = ServerState::with_security(Arc::clone(&db), &security_config);
     let init_config = security_config.clone();
     let persist_on_shutdown = owned_dir.is_some();
 

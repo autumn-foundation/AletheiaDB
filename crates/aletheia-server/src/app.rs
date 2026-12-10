@@ -67,7 +67,7 @@ pub fn try_build_server_testapp(
 ) -> Result<TestApp, String> {
     security::validate_startup(&cfg)?;
 
-    let server_state = ServerState::new(db);
+    let server_state = ServerState::with_security(db, &cfg);
     let init_cfg = cfg.clone();
 
     let app = TestApp::new()

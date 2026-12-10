@@ -15,7 +15,7 @@ use std::time::Duration;
 use aletheia_server::security::SecurityConfig;
 use aletheia_server::security::resource_limits::{
     InFlightLimiter, ResourceLimits, byte_cap_error, check_byte_cap, check_byte_cap_of,
-    check_row_cap, row_cap_error, run_with_timeout, timeout_error,
+    check_row_cap, row_cap_error, run_blocking_with_timeout, run_with_timeout, timeout_error,
 };
 use aletheiadb::auth::{AuthMode, AuthStore};
 use aletheiadb::http::{AletheiaHttpError, LimitDimension};
@@ -365,4 +365,66 @@ fn slot_is_released_on_panic_in_guarded_scope() {
     assert!(handle.join().is_err(), "worker panicked as expected");
     assert_eq!(limiter.live(), 0, "panic must not leak the slot");
     let _fresh = limiter.try_acquire().expect("fresh acquire after panic");
+}
+
+// ---------------------------------------------------------------------------
+// (7) Blocking bodies: the deadline fires, the slot follows the body
+// ---------------------------------------------------------------------------
+
+/// A synchronous body that never yields still times out: it runs on the
+/// blocking pool, so the deadline is observed. Its slot is held until the body
+/// returns, not released when the caller stops waiting.
+#[tokio::test]
+async fn blocking_body_times_out_and_keeps_its_slot_until_done() {
+    let limiter = InFlightLimiter::new(1);
+    let guard = limiter.try_acquire().expect("slot");
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let out = run_blocking_with_timeout(Duration::from_millis(20), false, guard, move || {
+        let _ = wait.recv();
+    })
+    .await;
+    match out {
+        Err(AletheiaHttpError::ResourceLimitExceeded(e)) => {
+            assert_eq!(e.dimension, LimitDimension::WallClockTimeout);
+            assert!(e.retriable, "a read-class timeout invites a retry");
+        }
+        other => panic!("expected a wall-clock timeout, got {other:?}"),
+    }
+    assert_eq!(limiter.live(), 1, "the running body still holds its slot");
+
+    release.send(()).expect("release the body");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while limiter.live() != 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(limiter.live(), 0, "the slot is released when the body ends");
+}
+
+#[tokio::test]
+async fn blocking_body_returns_its_value_and_releases_the_slot() {
+    let limiter = InFlightLimiter::new(1);
+    let guard = limiter.try_acquire().expect("slot");
+    let out = run_blocking_with_timeout(Duration::from_secs(5), false, guard, || 7_u32).await;
+    assert_eq!(out.expect("fast body completes"), 7);
+    assert_eq!(limiter.live(), 0);
+
+    // `Duration::ZERO` waits without a deadline.
+    let guard = limiter.try_acquire().expect("slot");
+    let out = run_blocking_with_timeout(Duration::ZERO, true, guard, || 9_u32).await;
+    assert_eq!(out.expect("unlimited body completes"), 9);
+}
+
+/// A panicking body is an internal error, never a retriable timeout, and its
+/// slot is released.
+#[tokio::test]
+async fn blocking_body_panic_is_internal_and_releases_the_slot() {
+    let limiter = InFlightLimiter::new(1);
+    let guard = limiter.try_acquire().expect("slot");
+    let out: Result<(), _> =
+        run_blocking_with_timeout(Duration::from_secs(5), false, guard, || panic!("boom")).await;
+    assert!(
+        matches!(out, Err(AletheiaHttpError::Internal(_))),
+        "expected Internal, got {out:?}"
+    );
+    assert_eq!(limiter.live(), 0, "panic must not leak the slot");
 }
