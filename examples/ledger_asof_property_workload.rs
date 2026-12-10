@@ -193,6 +193,13 @@ fn statements(d: i64, probe: usize) -> [String; 3] {
 }
 
 #[inline(never)]
+/// The historical property-cache counters (engine-side work counters).
+fn cache_counters(db: &AletheiaDB) -> aletheiadb::storage::historical::CacheMetrics {
+    db.__test_historical_storage().read().cache_metrics()
+}
+
+// Not inlined, so `--toggle-collect='*run_queries*'` always finds it.
+#[inline(never)]
 fn run_queries(db: &AletheiaDB, node_count: usize, iters: usize) -> u64 {
     let mut sink = 0_u64;
     for i in 0..iters {
@@ -393,8 +400,18 @@ fn main() {
         "dump" => dump(&fx, node_count),
         "explain" => explain(&fx),
         _ => {
+            let before = cache_counters(&fx.db);
             let sink = run_queries(&fx.db, node_count, iters);
+            let after = cache_counters(&fx.db);
             println!("sink={sink} nodes={node_count} iters={iters}");
+            println!(
+                "historical property cache during run_queries: primary_hits={} \
+                 anchor_hits={} full_reconstructions={} partial_hits={}",
+                after.primary_cache_hits - before.primary_cache_hits,
+                after.anchor_cache_hits - before.anchor_cache_hits,
+                after.full_reconstructions - before.full_reconstructions,
+                after.partial_cache_hits - before.partial_cache_hits,
+            );
         }
     }
 }
