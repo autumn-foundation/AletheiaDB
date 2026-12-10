@@ -337,3 +337,23 @@ fn diamond_deduplicates_shared_ancestor() {
     assert_eq!(a_entries.len(), 1);
     assert_eq!(a_entries[0].depth, 2);
 }
+
+#[test]
+fn records_returns_every_derivation() {
+    let store = LineageStore::new();
+    assert!(store.records().is_empty());
+    let a = node_ref(1, 10);
+    let b = node_ref(2, 20);
+    let c = node_ref(3, 30);
+    store.record(b, vec![a], ts(1)).expect("record b");
+    store.record(c, vec![a, b], ts(2)).expect("record c");
+
+    let mut records = store.records();
+    records.sort_by_key(|r| r.derived.version);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].derived, b);
+    assert_eq!(records[0].sources, vec![a]);
+    assert_eq!(records[1].derived, c);
+    assert_eq!(records[1].sources, vec![a, b]);
+    assert_eq!(records[1].recorded_at, ts(2));
+}

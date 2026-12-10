@@ -997,6 +997,14 @@ upstream changes (with lineage hop depth) that moved it. Cursor-resumable and
 read-only. See
 [docs/guides/trust-propagation.md](docs/guides/trust-propagation.md).
 
+**Stale premises (experimental, `semantic-temporal`):**
+`stale_premises(&StalePremiseQuery)` joins derivation lineage and version
+history: it reports each live conclusion with a premise that was `revised`
+(a newer non-structural version exists), `retracted` (deleted or retracted),
+or `inherited` (the premise is itself a stale conclusion), with when it went
+stale, upstream conclusions first. Cursor-paged and read-only. See
+[docs/guides/derivation-lineage.md](docs/guides/derivation-lineage.md).
+
 **Drift lineage (experimental, `semantic-temporal`):**
 `explain_drift_alarm(alarm_id, LineageQueryOptions)` joins drift alarms and
 derivation lineage: it diffs the upstream lineage of a per-entity alarm's two

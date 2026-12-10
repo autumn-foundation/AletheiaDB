@@ -29,6 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Stale premises (experimental, `semantic-temporal`):
+  `AletheiaDB::stale_premises(&StalePremiseQuery)` lists every conclusion that
+  is still in force but was derived (through derivation lineage) from a fact
+  that has since been revised or retracted, or from another stale conclusion.
+  Each entry names the stale premises, how and when they went stale, and how
+  many premises are still fresh. Upstream conclusions come first, so the report
+  is a re-derivation queue. Cursor-paged, read-only. See
+  `docs/plans/2026-12-10-stale-premises.md`.
 - Drift lineage (experimental, `semantic-temporal`):
   `AletheiaDB::explain_drift_alarm(alarm_id, LineageQueryOptions)` explains a
   per-entity drift alarm by its derivation lineage. It diffs the upstream
