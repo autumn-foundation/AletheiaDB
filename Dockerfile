@@ -108,7 +108,9 @@ ENV ALETHEIADB_HOST=0.0.0.0 \
 # AUTUMN_SECURITY__SIGNING_SECRET (>=32 bytes, not a demo value; generate
 # with `openssl rand -hex 32`). The secret drives the framework's
 # session/CSRF machinery, not AletheiaDB's token-based API, but it must be
-# supplied at run time all the same (docker run -e / compose).
+# supplied at run time all the same (docker run -e / compose). The profile
+# likewise requires AUTUMN_SECURITY__TRUSTED_HOSTS__HOSTS, a comma-separated
+# list of the host names clients use; keep 127.0.0.1 in it for HEALTHCHECK.
 #
 # Setting ALETHEIADB_DATA_DIR (above) selects the durable path: GroupCommit
 # WAL durability + index persistence with load-on-startup, laid out as

@@ -17,6 +17,9 @@ use smop::sh;
 
 /// Host port the container's 1963 is published on, unless `SMOKE_PORT` is set.
 pub const DEFAULT_PORT: u16 = 19_630;
+/// The `prod` profile refuses to start without a trusted-host list. The
+/// smoke test and the image's HEALTHCHECK reach the server on loopback.
+pub const TRUSTED_HOSTS: &str = "AUTUMN_SECURITY__TRUSTED_HOSTS__HOSTS=localhost,127.0.0.1";
 
 fn log(step: &str) {
     println!("\n== {step}");
@@ -133,6 +136,8 @@ impl Run {
             &nokey,
             "-e",
             &format!("AUTUMN_SECURITY__SIGNING_SECRET={}", self.signing_secret),
+            "-e",
+            TRUSTED_HOSTS,
             &self.image,
         ])?;
         std::thread::sleep(Duration::from_secs(6));
@@ -160,6 +165,8 @@ impl Run {
             &format!("ALETHEIADB_BOOTSTRAP_ADMIN_KEY={}", self.admin_key),
             "-e",
             &format!("AUTUMN_SECURITY__SIGNING_SECRET={}", self.signing_secret),
+            "-e",
+            TRUSTED_HOSTS,
             "-v",
             &format!("{}:/var/lib/aletheiadb", self.volume),
             &self.image,

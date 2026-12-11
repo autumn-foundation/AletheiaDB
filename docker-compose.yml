@@ -36,6 +36,10 @@ services:
       # own API is token-based). Must be >=32 bytes and not a demo value:
       # generate with `openssl rand -hex 32`.
       AUTUMN_SECURITY__SIGNING_SECRET: "${AUTUMN_SECURITY__SIGNING_SECRET:?set AUTUMN_SECURITY__SIGNING_SECRET, e.g. from openssl rand -hex 32 (required by the release/prod profile)}"
+      # The prod profile also refuses to start without a trusted-host list.
+      # Add the host name remote clients use; keep 127.0.0.1 for the
+      # HEALTHCHECK.
+      AUTUMN_SECURITY__TRUSTED_HOSTS__HOSTS: "${AUTUMN_SECURITY__TRUSTED_HOSTS__HOSTS:-localhost,127.0.0.1}"
       # Override for remote clients during development. Leave unset (or set
       # to false) for production — restrictive CORS is the default.
       ALETHEIADB_CORS_PERMISSIVE: "${ALETHEIADB_CORS_PERMISSIVE:-false}"

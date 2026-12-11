@@ -359,3 +359,7 @@ attestation, and the honest limits of what crypto-shred does and does not erase.
   the framework uses this secret for its session/CSRF machinery — but
   it must still be set; the shipped Dockerfile/compose require it
   alongside the bootstrap key (`openssl rand -hex 32`).
+- **The `prod` profile also requires `AUTUMN_SECURITY__TRUSTED_HOSTS__HOSTS`**,
+  a comma-separated list of the host names clients use. The server exits at
+  startup without it and rejects requests whose `Host` header is not listed.
+  Keep `127.0.0.1` in the list so the image's HEALTHCHECK passes.
