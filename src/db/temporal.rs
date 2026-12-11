@@ -558,6 +558,29 @@ impl AletheiaDB {
             .record_error_metric()
     }
 
+    /// A node's writes, then its structural slices, under one read guard.
+    /// The flag is `true` for a slice. History export uses it (Issue #3989).
+    pub(crate) fn node_history_rows(
+        &self,
+        node_id: NodeId,
+    ) -> Result<Vec<(crate::core::history::VersionInfo, bool)>> {
+        let h = self.historical.read();
+        let writes = h.get_node_history(node_id).record_error_metric()?.versions;
+        let slices = h.get_node_structural_slices(node_id).unwrap_or_default();
+        Ok(tag_rows(writes, slices))
+    }
+
+    /// Edge counterpart of [`node_history_rows`](Self::node_history_rows).
+    pub(crate) fn edge_history_rows(
+        &self,
+        edge_id: EdgeId,
+    ) -> Result<Vec<(crate::core::history::VersionInfo, bool)>> {
+        let h = self.historical.read();
+        let writes = h.get_edge_history(edge_id).record_error_metric()?.versions;
+        let slices = h.get_edge_structural_slices(edge_id).unwrap_or_default();
+        Ok(tag_rows(writes, slices))
+    }
+
     /// Compute the difference between two versions of an edge.
     ///
     /// Shows which properties were added, removed, or modified.
@@ -752,3 +775,14 @@ mod changefeed_tests;
 /// genuine old-vs-new oracle rather than a restatement of the optimized code.
 #[cfg(test)]
 mod changefeed_pushdown_tests;
+
+/// Tag writes `false` and slices `true`, writes first.
+fn tag_rows(
+    writes: Vec<crate::core::history::VersionInfo>,
+    slices: Vec<crate::core::history::VersionInfo>,
+) -> Vec<(crate::core::history::VersionInfo, bool)> {
+    let mut rows = Vec::with_capacity(writes.len() + slices.len());
+    rows.extend(writes.into_iter().map(|v| (v, false)));
+    rows.extend(slices.into_iter().map(|v| (v, true)));
+    rows
+}

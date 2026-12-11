@@ -311,6 +311,16 @@ impl HistoricalStorage {
     /// number). Structural slices are included — they are exactly what records
     /// an earlier write's content over a now-bounded valid interval.
     pub fn get_node_valid_time_slices(&self, node_id: NodeId) -> Result<Vec<VersionInfo>> {
+        self.node_slices(node_id, false)
+    }
+
+    /// Only the structural slices of [`get_node_valid_time_slices`](Self::get_node_valid_time_slices).
+    /// Skips the property rebuild of every other slice (history export).
+    pub(crate) fn get_node_structural_slices(&self, node_id: NodeId) -> Result<Vec<VersionInfo>> {
+        self.node_slices(node_id, true)
+    }
+
+    fn node_slices(&self, node_id: NodeId, structural_only: bool) -> Result<Vec<VersionInfo>> {
         let mut ids: Vec<VersionId> = self.node_open_slices(node_id).to_vec();
         ids.extend(self.node_version_heads.get(&node_id).copied());
         let mut slices: Vec<(VersionId, &crate::core::version::NodeVersion)> = ids
@@ -322,6 +332,7 @@ impl HistoricalStorage {
         slices
             .into_iter()
             .enumerate()
+            .filter(|(_, (id, _))| !structural_only || id.is_structural())
             .map(|(i, (id, v))| {
                 Ok(VersionInfo {
                     version_number: (i + 1) as u64,
@@ -337,6 +348,16 @@ impl HistoricalStorage {
 
     /// Edge counterpart of [`get_node_valid_time_slices`](Self::get_node_valid_time_slices).
     pub fn get_edge_valid_time_slices(&self, edge_id: EdgeId) -> Result<Vec<VersionInfo>> {
+        self.edge_slices(edge_id, false)
+    }
+
+    /// Only the structural slices of [`get_edge_valid_time_slices`](Self::get_edge_valid_time_slices).
+    /// Skips the property rebuild of every other slice (history export).
+    pub(crate) fn get_edge_structural_slices(&self, edge_id: EdgeId) -> Result<Vec<VersionInfo>> {
+        self.edge_slices(edge_id, true)
+    }
+
+    fn edge_slices(&self, edge_id: EdgeId, structural_only: bool) -> Result<Vec<VersionInfo>> {
         let mut ids: Vec<VersionId> = self.edge_open_slices(edge_id).to_vec();
         ids.extend(self.edge_version_heads.get(&edge_id).copied());
         let mut slices: Vec<(VersionId, &crate::core::version::EdgeVersion)> = ids
@@ -348,6 +369,7 @@ impl HistoricalStorage {
         slices
             .into_iter()
             .enumerate()
+            .filter(|(_, (id, _))| !structural_only || id.is_structural())
             .map(|(i, (id, v))| {
                 Ok(VersionInfo {
                     version_number: (i + 1) as u64,

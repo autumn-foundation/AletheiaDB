@@ -69,7 +69,7 @@ use aletheiadb::api::export::{ExportConfig, Exporter};
 db.export().nodes_to_parquet("nodes.parquet")?;
 db.export().edges_to_parquet("edges.parquet")?;
 
-// Full bi-temporal history export (one row per version)
+// Full bi-temporal history export (one row per write, plus structural rows)
 db.export().node_history_to_parquet("node_history.parquet")?;
 db.export().edge_history_to_parquet("edge_history.parquet")?;
 
@@ -166,7 +166,7 @@ File-level metadata records `aletheiadb.schema_version` (`"1"`), `aletheiadb.mod
 | *(one per property key)* | int64 / double / bool / string / list&lt;float32&gt; | yes | |
 | `properties_json` | string | yes | Overflow column (present only when needed). |
 
-### History files (one row per version)
+### History files (one row per write, plus structural rows)
 
 Node history: `id` (int64), `label` (string), the property columns, then the shared
 temporal + provenance tail. Edge history is the same with `id`, `edge_type`,
@@ -201,21 +201,25 @@ as a JSON/Parquet **null** `valid_to` (and, for the transaction dimension, a nul
 `transaction_to`), never the internal `TIMESTAMP_MAX` sentinel, so a downstream reader
 never mistakes it for a real far-future timestamp.
 
-**Structural rows:** a backdated or later-`valid_time` update does not edit the old
-version. It adds a *carry-forward* slice that keeps the old properties over the
-interval that the update bounds (ADR-0061). The history file has one row per write, plus
-one `structural = true` row for each such slice that is still recorded. A structural row
-has a null `version` and `tombstone = false`. The superseded write row keeps its
-`valid_to`, but its `transaction_to` is set. To get what the database believes now, add
-`transaction_to IS NULL` to the valid-time predicate.
+**Structural rows:** an update with a `valid_time` does not edit the old version.
+It adds a *carry-forward* slice. The slice keeps the old properties over the interval
+that the update bounds (ADR-0061). The file has one row per write. It also has one
+`structural = true` row for each slice that is still recorded.
+
+A structural row has a null `version` and `tombstone = false`. The superseded write
+row keeps its `valid_to`, but its `transaction_to` is set. To get what the database
+believes now, add `transaction_to IS NULL` to the valid-time predicate.
 
 **`tombstone` semantics (v1 limitation):** on a write row, `tombstone` is exactly *"this
 version's valid interval is closed"* (`valid_to` is non-null). This flags deletions and
-retractions, **but also a write whose valid interval a later write closes in place**.
-A structural row is never a tombstone. The changefeed's delete signal only marks empty (zero-width)
-valid ranges, so it cannot distinguish a non-empty retraction from a supersession either;
-a precise delete/retract-only flag is a tracked follow-up. Read `tombstone` as
-"validity ended here", not strictly "deleted here".
+retractions, **but also ordinary valid-time supersessions**. The changefeed's delete
+signal only marks empty (zero-width) valid ranges, so it cannot tell a non-empty
+retraction from a supersession. A precise delete/retract-only flag is a tracked
+follow-up. Read `tombstone` as "validity ended here", not strictly "deleted here". A
+structural row is never a tombstone.
+
+**Schema change (Issue #3989):** the file has a new `structural` column, and `version`
+can be null. Count writes with `structural = false`.
 
 ---
 

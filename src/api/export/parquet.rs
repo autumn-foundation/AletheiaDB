@@ -1185,28 +1185,14 @@ fn collect_history_ids(db: &AletheiaDB, kind: EntityKind) -> Result<Vec<u64>> {
 /// A node's history rows: every write, then the still-recorded structural
 /// slices (ADR-0061). The flag is `true` for a slice. Without the slices, the
 /// file lacks the belief over the superseded valid interval (Issue #3989).
+/// A missing entity gives no rows.
 fn node_rows(db: &AletheiaDB, id: NodeId) -> Vec<(VersionInfo, bool)> {
-    let writes = db.get_node_history(id).map(|h| h.versions);
-    let slices = db.get_node_valid_time_slices(id).unwrap_or_default();
-    merge_rows(writes.unwrap_or_default(), slices)
+    db.node_history_rows(id).unwrap_or_default()
 }
 
 /// Edge counterpart of [`node_rows`].
 fn edge_rows(db: &AletheiaDB, id: EdgeId) -> Vec<(VersionInfo, bool)> {
-    let writes = db.get_edge_history(id).map(|h| h.versions);
-    let slices = db.get_edge_valid_time_slices(id).unwrap_or_default();
-    merge_rows(writes.unwrap_or_default(), slices)
-}
-
-fn merge_rows(writes: Vec<VersionInfo>, slices: Vec<VersionInfo>) -> Vec<(VersionInfo, bool)> {
-    let mut rows: Vec<(VersionInfo, bool)> = writes.into_iter().map(|v| (v, false)).collect();
-    rows.extend(
-        slices
-            .into_iter()
-            .filter(|v| v.version_id.is_structural())
-            .map(|v| (v, true)),
-    );
-    rows
+    db.edge_history_rows(id).unwrap_or_default()
 }
 
 /// Resolve an edge's `(source, target)` node ids for the history export.

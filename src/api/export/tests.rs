@@ -463,7 +463,7 @@ fn overflow_non_finite_floats_round_trip() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn node_history_export_one_row_per_version_with_open_valid_to_null() {
+fn node_history_export_one_row_per_write_and_slice_with_open_valid_to_null() {
     let files = TempDir::new().unwrap();
     let (_tmp, db) = create_test_db().unwrap();
     let id = db
@@ -1091,8 +1091,17 @@ fn edge_history_backdated_update_has_structural_slice() {
     let path = files.path().join("h.edge_history.parquet");
     db.export().edge_history_to_parquet(&path).unwrap();
     let rows = read_hist_rows(&path);
-    assert_eq!(recipe(&rows, Y2005 * 1_000_000), vec![1]);
-    assert_eq!(recipe(&rows, Y2024 * 1_000_000), vec![2]);
+    for y in [Y2005, Y2024] {
+        let want = db
+            .get_edge_at_time(e, time::from_secs(y), time::now())
+            .unwrap()
+            .properties
+            .get("k")
+            .and_then(PropertyValue::as_int)
+            .unwrap();
+        assert_eq!(recipe(&rows, y * 1_000_000), vec![want], "valid {y}");
+    }
+    assert!(rows.iter().any(|r| r.structural));
 }
 
 #[test]
@@ -1134,4 +1143,114 @@ fn deleted_node_history_has_no_structural_rows() {
     let rows = read_hist_rows(&path);
     assert!(rows.iter().all(|r| !r.structural));
     assert!(recipe(&rows, Y2024 * 1_000_000).is_empty());
+}
+
+#[test]
+fn node_history_two_backdated_updates_match_get_node_at_time() {
+    let files = TempDir::new().unwrap();
+    let (_tmp, db) = create_test_db().unwrap();
+    let put = |k: i64, at: i64, id: Option<crate::core::id::NodeId>| {
+        db.write(|tx| {
+            let props = PropertyMapBuilder::new().insert("k", k).build();
+            let at = Some(time::from_secs(at));
+            match id {
+                None => tx.create_node_with_valid_time("Fact", props, at),
+                Some(i) => tx.update_node_with_valid_time(i, props, at).map(|()| i),
+            }
+        })
+        .unwrap()
+    };
+    let id = put(1, Y2000, None);
+    put(2, Y2024, Some(id));
+    // Out of order: lands between the two earlier writes.
+    put(3, Y2010, Some(id));
+
+    let path = files.path().join("h.node_history.parquet");
+    db.export().node_history_to_parquet(&path).unwrap();
+    let rows = read_hist_rows(&path);
+    let probes = [
+        Y2000 - 1,
+        Y2000,
+        Y2005,
+        Y2010 - 1,
+        Y2010,
+        Y2024 - 1,
+        Y2024,
+        Y2024 + 1,
+    ];
+    for y in probes {
+        let want = db
+            .get_node_at_time(id, time::from_secs(y), time::now())
+            .ok()
+            .and_then(|n| n.properties.get("k").and_then(PropertyValue::as_int));
+        assert_eq!(
+            recipe(&rows, y * 1_000_000),
+            want.into_iter().collect::<Vec<_>>(),
+            "valid {y}"
+        );
+    }
+}
+
+#[test]
+fn node_history_retracted_after_backdated_update_matches_get_node_at_time() {
+    let files = TempDir::new().unwrap();
+    let (_tmp, db) = create_test_db().unwrap();
+    let id = db
+        .write(|tx| {
+            tx.create_node_with_valid_time(
+                "Fact",
+                PropertyMapBuilder::new().insert("k", 1_i64).build(),
+                Some(time::from_secs(Y2000)),
+            )
+        })
+        .unwrap();
+    db.write(|tx| {
+        tx.update_node_with_valid_time(
+            id,
+            PropertyMapBuilder::new().insert("k", 2_i64).build(),
+            Some(time::from_secs(Y2010)),
+        )
+    })
+    .unwrap();
+    db.retract_node(id, time::from_secs(Y2024)).unwrap();
+
+    let path = files.path().join("h.node_history.parquet");
+    db.export().node_history_to_parquet(&path).unwrap();
+    let rows = read_hist_rows(&path);
+    for y in [Y2005, Y2010, Y2024 - 1, Y2024 + 1] {
+        let want = db
+            .get_node_at_time(id, time::from_secs(y), time::now())
+            .ok()
+            .and_then(|n| n.properties.get("k").and_then(PropertyValue::as_int));
+        assert_eq!(
+            recipe(&rows, y * 1_000_000),
+            want.into_iter().collect::<Vec<_>>(),
+            "valid {y}"
+        );
+    }
+}
+
+#[test]
+fn user_property_named_structural_does_not_collide() {
+    let files = TempDir::new().unwrap();
+    let (_tmp, db) = create_test_db().unwrap();
+    db.create_node(
+        "Fact",
+        PropertyMapBuilder::new()
+            .insert("k", 1_i64)
+            .insert("structural", "yes")
+            .build(),
+    )
+    .unwrap();
+    let path = files.path().join("h.node_history.parquet");
+    db.export().node_history_to_parquet(&path).unwrap();
+    let (schema, _) = read_parquet(&path);
+    let n = schema
+        .fields()
+        .iter()
+        .filter(|f| f.name() == "structural")
+        .count();
+    assert_eq!(n, 1, "one structural column: the flag");
+    let rows = read_hist_rows(&path);
+    assert!(!rows[0].structural);
 }
