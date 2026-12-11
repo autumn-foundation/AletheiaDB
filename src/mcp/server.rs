@@ -980,41 +980,31 @@ impl AletheiaMcpServer {
     /// (or the implicit `default`) is a `CONFLICT`, a malformed/reserved name is
     /// `INVALID_ARGUMENT`.
     pub fn create_namespace(&self, req: CreateNamespaceRequest) -> String {
-        Self::extract_text(self.handle_create_namespace(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_create_namespace(req).into_call_result())
     }
 
     /// List all registered namespaces with per-namespace counts (Issue #3349,
     /// PR3b).
     pub fn list_namespaces(&self, req: ListNamespacesRequest) -> String {
-        Self::extract_text(self.handle_list_namespaces(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_list_namespaces(req))
     }
 
     /// Describe a single namespace by name (Issue #3349, PR3b). An unregistered
     /// name is `NOT_FOUND` (`details.namespace`).
     pub fn describe_namespace(&self, req: DescribeNamespaceRequest) -> String {
-        Self::extract_text(self.handle_describe_namespace(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_describe_namespace(req).into_call_result())
     }
 
     /// ADMIN. Designate a GDPR erasure subject over one or more targets
     /// (Issue #3359, Slice 4b). The first Admin-class MCP tool.
     pub fn designate_subject(&self, req: DesignateSubjectRequest) -> String {
-        Self::extract_text(self.handle_designate_subject(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_designate_subject(req).into_call_result())
     }
 
     /// ADMIN. Irreversibly erase a designated subject and return a signed
     /// erasure attestation (Issue #3359, Slice 4b).
     pub fn erase_subject(&self, req: EraseSubjectRequest) -> String {
-        Self::extract_text(self.handle_erase_subject(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_erase_subject(req).into_call_result())
     }
 
     /// Find similar nodes.
@@ -3285,62 +3275,75 @@ impl AletheiaMcpServer {
     /// ADMIN. Designate a GDPR erasure subject over one or more targets
     /// (Issue #3359, Slice 4b).
     fn handle_designate_subject(&self, args: serde_json::Value) -> CallToolResult {
-        use crate::db::DesignationTarget;
+        let run = || {
+            // DoS guard: reject an over-cap `targets` array up front, on the
+            // RAW JSON value BEFORE `serde_json::from_value` deserializes /
+            // allocates the typed Vec, mirroring the `apply_batch` cap (limit
+            // echoed per the #3226 convention).
+            if let Some(arr) = args.get("targets").and_then(|t| t.as_array()) {
+                self.check_designate_targets(arr.len())?;
+            }
+            self.run_designate_subject(self.parse_args(args)?)
+        };
+        run().into_call_result()
+    }
 
-        // DoS guard: reject an over-cap `targets` array up front, on the RAW
-        // JSON value BEFORE `serde_json::from_value` deserializes/allocates the
-        // typed Vec, mirroring the `apply_batch` cap (limit echoed per the #3226
-        // convention).
-        if let Some(arr) = args.get("targets").and_then(|t| t.as_array())
-            && arr.len() > self.max_designate_targets
-        {
-            return self.error_result(
+    /// Refuse a `designate_subject` call with more than
+    /// `max_designate_targets` targets.
+    fn check_designate_targets(&self, submitted: usize) -> ToolResult<()> {
+        if submitted <= self.max_designate_targets {
+            return Ok(());
+        }
+        Err(self
+            .error_result(
                 McpError::new(
                     McpErrorCode::InvalidArgument,
                     format!(
-                        "designate targets length {} exceeds maximum of {}",
-                        arr.len(),
+                        "designate targets length {submitted} exceeds maximum of {}",
                         self.max_designate_targets
                     ),
                 )
                 .details(json!({
                     "limit": self.max_designate_targets,
-                    "submitted": arr.len(),
+                    "submitted": submitted,
                 })),
-            );
-        }
+            )
+            .into())
+    }
 
-        let req: DesignateSubjectRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+    fn run_designate_subject(&self, req: DesignateSubjectRequest) -> ToolResult<CallToolResult> {
+        use crate::db::DesignationTarget;
 
-        let mut targets = Vec::with_capacity(req.targets.len());
-        for t in req.targets {
-            let has_keys = t.keys.as_ref().is_some_and(|k| !k.is_empty());
-            let target = match (t.entity_kind.as_str(), has_keys) {
-                ("node", false) => DesignationTarget::WholeNode(t.id),
-                ("node", true) => DesignationTarget::NodeProperties(t.id, t.keys.unwrap()),
-                ("edge", false) => DesignationTarget::WholeEdge(t.id),
-                ("edge", true) => DesignationTarget::EdgeProperties(t.id, t.keys.unwrap()),
-                (other, _) => {
-                    return self.invalid_argument(&format!(
+        // The typed wrapper skips the raw-JSON guard in `handle_*`, so the cap
+        // is checked again here.
+        self.check_designate_targets(req.targets.len())?;
+
+        let targets = req
+            .targets
+            .into_iter()
+            .map(|t| {
+                let keys = t.keys.filter(|k| !k.is_empty());
+                match (t.entity_kind.as_str(), keys) {
+                    ("node", None) => Ok(DesignationTarget::WholeNode(t.id)),
+                    ("node", Some(keys)) => Ok(DesignationTarget::NodeProperties(t.id, keys)),
+                    ("edge", None) => Ok(DesignationTarget::WholeEdge(t.id)),
+                    ("edge", Some(keys)) => Ok(DesignationTarget::EdgeProperties(t.id, keys)),
+                    (other, _) => Err(ToolError::from(self.invalid_argument(&format!(
                         "invalid entity_kind '{other}' (expected 'node' or 'edge')"
-                    ));
+                    )))),
                 }
-            };
-            targets.push(target);
-        }
+            })
+            .collect::<ToolResult<Vec<_>>>()?;
 
         let count = targets.len();
-        match self.db.designate_subject(req.subject_id.clone(), targets) {
-            Ok(()) => self.success_json(json!({
-                "success": true,
-                "subject_id": req.subject_id,
-                "targets_designated": count,
-            })),
-            Err(e) => self.crypto_shred_error(e),
-        }
+        self.db
+            .designate_subject(req.subject_id.clone(), targets)
+            .map_err(|e| self.crypto_shred_error(e))?;
+        Ok(self.success_json(json!({
+            "success": true,
+            "subject_id": req.subject_id,
+            "targets_designated": count,
+        })))
     }
 
     /// ADMIN. Irreversibly erase a designated subject and return a signed
@@ -3348,28 +3351,27 @@ impl AletheiaMcpServer {
     /// the subject id, entity count, timestamp, and signature/pubkey hex —
     /// never key material or plaintext.
     fn handle_erase_subject(&self, args: serde_json::Value) -> CallToolResult {
-        let req: EraseSubjectRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_erase_subject(req))
+            .into_call_result()
+    }
 
-        match self.db.erase_subject(req.subject_id) {
-            Ok(att) => {
-                let timestamp =
-                    Self::format_timestamp_rfc3339(Timestamp::from(att.timestamp_micros));
-                self.success_json(json!({
-                    "success": true,
-                    "subject_id": att.subject_id,
-                    "entity_count": att.entity_count,
-                    "timestamp": timestamp,
-                    "timestamp_micros": att.timestamp_micros,
-                    "signature": crate::core::hex::encode(&att.signature),
-                    "signature_scheme": att.scheme.id(),
-                    "signer_public_key": att.signer_public_key.to_hex(),
-                }))
-            }
-            Err(e) => self.crypto_shred_error(e),
-        }
+    fn run_erase_subject(&self, req: EraseSubjectRequest) -> ToolResult<CallToolResult> {
+        let att = self
+            .db
+            .erase_subject(req.subject_id)
+            .map_err(|e| self.crypto_shred_error(e))?;
+        let timestamp = Self::format_timestamp_rfc3339(Timestamp::from(att.timestamp_micros));
+        Ok(self.success_json(json!({
+            "success": true,
+            "subject_id": att.subject_id,
+            "entity_count": att.entity_count,
+            "timestamp": timestamp,
+            "timestamp_micros": att.timestamp_micros,
+            "signature": crate::core::hex::encode(&att.signature),
+            "signature_scheme": att.scheme.id(),
+            "signer_public_key": att.signer_public_key.to_hex(),
+        })))
     }
 
     fn handle_delete_node_cascade(&self, args: serde_json::Value) -> CallToolResult {
@@ -3815,58 +3817,65 @@ impl AletheiaMcpServer {
     }
 
     fn handle_create_namespace(&self, args: serde_json::Value) -> CallToolResult {
-        let req: CreateNamespaceRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-        match self.db.create_namespace(&req.name, req.description) {
-            Ok(info) => self.success_json(Self::namespace_info_json(&info)),
-            Err(e) => self.db_error(e),
-        }
+        self.parse_args(args)
+            .and_then(|req| self.run_create_namespace(req))
+            .into_call_result()
+    }
+
+    fn run_create_namespace(&self, req: CreateNamespaceRequest) -> ToolResult<CallToolResult> {
+        let info = self
+            .db
+            .create_namespace(&req.name, req.description)
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(Self::namespace_info_json(&info)))
     }
 
     fn handle_list_namespaces(&self, args: serde_json::Value) -> CallToolResult {
-        let _req: ListNamespacesRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .map(|req| self.run_list_namespaces(req))
+            .into_call_result()
+    }
+
+    fn run_list_namespaces(&self, _req: ListNamespacesRequest) -> CallToolResult {
         let counts = self.db.namespace_counts();
         let namespaces: Vec<serde_json::Value> = self
             .db
             .list_namespaces()
             .iter()
-            .map(|info| {
-                let (node_count, edge_count) = Self::namespace_counts_for(&counts, &info.name);
-                let mut obj = Self::namespace_info_json(info);
-                if let Some(map) = obj.as_object_mut() {
-                    map.insert("node_count".to_string(), json!(node_count));
-                    map.insert("edge_count".to_string(), json!(edge_count));
-                }
-                obj
-            })
+            .map(|info| Self::namespace_json_with_counts(&counts, info))
             .collect();
         let count = namespaces.len();
         self.success_json(json!({ "namespaces": namespaces, "count": count }))
     }
 
-    fn handle_describe_namespace(&self, args: serde_json::Value) -> CallToolResult {
-        let req: DescribeNamespaceRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-        match self.db.get_namespace(&req.name) {
-            Ok(info) => {
-                let counts = self.db.namespace_counts();
-                let (node_count, edge_count) = Self::namespace_counts_for(&counts, &info.name);
-                let mut obj = Self::namespace_info_json(&info);
-                if let Some(map) = obj.as_object_mut() {
-                    map.insert("node_count".to_string(), json!(node_count));
-                    map.insert("edge_count".to_string(), json!(edge_count));
-                }
-                self.success_json(obj)
-            }
-            Err(e) => self.db_error(e),
+    /// A namespace's `{name, description, created_at}` plus its
+    /// `node_count` / `edge_count`.
+    fn namespace_json_with_counts(
+        counts: &[crate::db::NamespaceCount],
+        info: &crate::db::NamespaceInfo,
+    ) -> serde_json::Value {
+        let (node_count, edge_count) = Self::namespace_counts_for(counts, &info.name);
+        let mut obj = Self::namespace_info_json(info);
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("node_count".to_string(), json!(node_count));
+            map.insert("edge_count".to_string(), json!(edge_count));
         }
+        obj
+    }
+
+    fn handle_describe_namespace(&self, args: serde_json::Value) -> CallToolResult {
+        self.parse_args(args)
+            .and_then(|req| self.run_describe_namespace(req))
+            .into_call_result()
+    }
+
+    fn run_describe_namespace(&self, req: DescribeNamespaceRequest) -> ToolResult<CallToolResult> {
+        let info = self
+            .db
+            .get_namespace(&req.name)
+            .map_err(|e| self.db_error(e))?;
+        let counts = self.db.namespace_counts();
+        Ok(self.success_json(Self::namespace_json_with_counts(&counts, &info)))
     }
 
     fn handle_get_edge(&self, args: serde_json::Value) -> CallToolResult {
@@ -11963,3 +11972,6 @@ mod scan_tool_tests;
 
 #[cfg(test)]
 mod cursor_tool_tests;
+
+#[cfg(test)]
+mod namespace_tool_tests;
