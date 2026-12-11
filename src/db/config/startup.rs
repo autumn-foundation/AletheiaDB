@@ -480,6 +480,7 @@ pub(super) fn assemble(
         key_derivation: config.encryption.key_derivation,
         crypto_profile: config.crypto_profile,
         constraint_registry: Arc::new(crate::core::constraint::ConstraintRegistry::new()),
+        write_admission: std::sync::OnceLock::new(),
         schema_constraint_path: config
             .persistence
             .enabled

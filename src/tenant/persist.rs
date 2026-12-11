@@ -13,10 +13,7 @@
 use crate::core::error::{Error, Result};
 use crate::core::tenant::{TenantError, TenantId, TenantQuota};
 use crate::tenant::{Tenant, TenantManager};
-use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 
 /// Persisted-format version for the tenant registry sidecar. Bumped only on an
 /// incompatible on-disk change.
@@ -102,16 +99,13 @@ impl TenantManager {
                 Err(_) => continue,
             };
             let (db, data_dir) = self.build_tenant_db(&id)?;
-            let tenant = Arc::new(Tenant {
-                id: id.clone(),
+            let tenant = Tenant::new(
+                id.clone(),
                 db,
-                created_at_micros: entry.created_at_micros,
+                entry.created_at_micros,
                 data_dir,
-                quota: RwLock::new(entry.quota),
-                nodes: AtomicU64::new(0),
-                edges: AtomicU64::new(0),
-            });
-            tenant.seed_counters();
+                entry.quota,
+            );
             tenants.insert(id, tenant);
         }
         Ok(())
@@ -130,7 +124,7 @@ impl TenantManager {
             .map(|t| PersistedTenant {
                 id: t.id.as_str().to_string(),
                 created_at_micros: t.created_at_micros,
-                quota: *t.quota.read(),
+                quota: t.quota(),
             })
             .collect();
         tenants.sort_by(|a, b| a.id.cmp(&b.id));

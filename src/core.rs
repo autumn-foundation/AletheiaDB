@@ -47,6 +47,7 @@ pub mod temporal;
 /// Multi-tenant isolation core model (Issue #3365).
 pub mod tenant;
 pub mod vector;
+pub mod write_admission;
 
 // Re-export commonly used types for convenience
 pub use changefeed::{ChangeFeedPage, ChangeFeedQuery, ChangeRecord, ChangeType, EntityKind};

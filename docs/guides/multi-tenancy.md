@@ -67,13 +67,19 @@ println!("{} nodes, ~{} bytes", usage.node_count, usage.storage_bytes);
 > `create_tenant` / `get_tenant` / `get_tenant_info` / `list_tenants` /
 > `tenant_usage` / `set_tenant_quota` / `delete_tenant` / `restore_tenant`.
 
-## The write path is the handle
+## Every write path is quota-enforced
 
-Quota enforcement and usage accounting live on [`TenantHandle`]'s
-`create_*` / `delete_*` methods. `handle.db()` exposes the underlying
-`AletheiaDB` for **reads, queries, and index management** (always fully
-isolated). Writes issued directly through `db()` are isolated but bypass quota
-accounting — the sanctioned, enforced write path is the handle.
+The quota is checked when a transaction commits, so it binds the same way on
+every surface built on the tenant's database: [`TenantHandle`]'s
+`create_*` / `delete_*` methods, writes through `handle.db()` (Cypher, AQL
+pipelines, `apply_batch`, the Rust write API), and the tenant-scoped MCP
+server below. Each commit reserves its net node/edge growth before it is
+logged; a commit that would pass the quota is refused whole. Usage counts every
+committed write, whichever surface made it.
+
+Before this change only the handle's methods checked the quota: writes through
+`db()` or through `handle.mcp_server()` were not counted, so an agent on a
+tenant-scoped MCP server could grow the tenant without limit.
 
 ## Resource quotas
 
@@ -149,7 +155,8 @@ tenant-scoped so existing agent tooling works unchanged:
 ```rust
 # #[cfg(feature = "mcp-server")]
 # fn demo(acme: &aletheiadb::tenant::TenantHandle) {
-let server = acme.mcp_server(); // every tool operates only on this tenant
+let server = acme.mcp_server(); // every tool operates only on this tenant,
+                                // and its write tools are held to the quota
 # let _ = server;
 # }
 ```

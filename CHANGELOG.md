@@ -26,6 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the evaluator checks its `max_schema_as_of_entities` binding cap as each
   binding is added (a 6-hop pattern over a 9-node clique used to reach 1.7 GB
   before the cap error). `CypherError` gains a `ResourceExhausted` variant.
+- A tenant's quota now binds on every write surface, not only on
+  `TenantHandle`'s `create_*` methods. The tenant-scoped MCP server
+  (`TenantHandle::mcp_server()`) and writes through `TenantHandle::db()` were
+  not checked or counted, so an agent on a tenant's MCP server could create
+  nodes and edges past the tenant's `max_nodes` / `max_edges` /
+  byte quotas without limit. The quota is now checked when a transaction
+  commits (a new commit-time `WriteAdmission` hook that each tenant database
+  carries); an over-quota commit is refused whole with `RESOURCE_EXHAUSTED`,
+  and `usage()` counts every committed write. Databases outside a
+  `TenantManager` are unchanged.
 
 ### Added
 

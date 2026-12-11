@@ -1,6 +1,7 @@
 //! Unit tests for the multi-tenant runtime (Issue #3365).
 
 use super::*;
+use crate::api::WriteOps;
 use crate::core::property::PropertyMapBuilder;
 use crate::core::tenant::TenantError;
 
@@ -24,28 +25,98 @@ fn get_tenant_info_returns_single_metadata() {
     ));
 }
 
-/// Regression: a delete through the accounted handle of an entity created via
-/// the unaccounted `db()` escape hatch must NOT underflow the usage counter to
-/// `u64::MAX` and permanently brick the tenant's create path (review Finding 1/2).
+/// A write through `db()` is counted like one through the handle (the quota is
+/// enforced at commit), so a delete through the handle of an entity created via
+/// `db()` balances the counter instead of underflowing it to `u64::MAX` and
+/// bricking the tenant's create path (review Finding 1/2).
 #[test]
-fn counter_never_underflows_on_bypass_delete() {
+fn counter_never_underflows_on_db_handle_delete() {
     let mgr = TenantManager::new_ephemeral();
     let t = mgr
         .create_tenant("t", TenantQuota::unlimited().with_max_nodes(5))
         .unwrap();
-    // Create directly through db() — bypasses the reservation counter (stays 0).
-    let n = t.db().create_node("N", props("bypass")).unwrap();
-    assert_eq!(t.usage().node_count, 0, "bypass write is unaccounted");
-    // Delete through the accounted handle: the underlying delete succeeds, and
-    // the counter must clamp at 0 rather than wrap.
+    let n = t.db().create_node("N", props("via-db")).unwrap();
+    assert_eq!(t.usage().node_count, 1, "db() writes are accounted");
     t.delete_node(n).unwrap();
-    assert_eq!(t.usage().node_count, 0, "counter clamped, did not wrap");
+    assert_eq!(t.usage().node_count, 0, "counter back to 0, did not wrap");
     // The tenant is NOT bricked — quota'd creates still work afterward.
     for _ in 0..5 {
         t.create_node("N", props("ok")).unwrap();
     }
     assert_eq!(t.usage().node_count, 5);
     assert!(t.create_node("N", props("over")).is_err());
+}
+
+/// A transaction that deletes as many nodes as it creates fits a full quota,
+/// and a failed commit gives its reservation back.
+#[test]
+fn net_growth_is_reserved_and_released_on_failure() {
+    let mgr = TenantManager::new_ephemeral();
+    let t = mgr
+        .create_tenant("t", TenantQuota::unlimited().with_max_nodes(1))
+        .unwrap();
+    let a = t.create_node("N", props("a")).unwrap();
+
+    // Swap at the cap: one delete + one create is net zero.
+    t.db()
+        .write(|tx| {
+            tx.delete_node(a)?;
+            tx.create_node("N", props("b"))?;
+            Ok::<(), Error>(())
+        })
+        .unwrap();
+    assert_eq!(t.usage().node_count, 1);
+
+    // A refused commit leaves the counter where it was.
+    assert!(t.create_node("N", props("over")).is_err());
+    assert_eq!(t.usage().node_count, 1);
+
+    // A commit that fails after admission drops its ticket, which gives the
+    // reserved growth back.
+    t.set_quota(TenantQuota::unlimited().with_max_nodes(3));
+    let delta = WriteDelta {
+        nodes_created: 2,
+        ..WriteDelta::default()
+    };
+    let ticket = t.tenant.ledger.admit(&delta).unwrap();
+    assert_eq!(t.usage().node_count, 3, "admission reserved the growth");
+    assert!(
+        t.tenant.ledger.admit(&delta).is_err(),
+        "no room for a second"
+    );
+    drop(ticket);
+    assert_eq!(
+        t.usage().node_count,
+        1,
+        "dropped ticket released its reservation"
+    );
+}
+
+/// An edge-quota refusal does not leak the node reservation taken just before.
+#[test]
+fn edge_refusal_releases_node_reservation() {
+    let mgr = TenantManager::new_ephemeral();
+    let t = mgr
+        .create_tenant(
+            "t",
+            TenantQuota::unlimited()
+                .with_max_nodes(10)
+                .with_max_edges(0),
+        )
+        .unwrap();
+    let delta = WriteDelta {
+        nodes_created: 2,
+        edges_created: 1,
+        ..WriteDelta::default()
+    };
+    assert!(matches!(
+        t.tenant.ledger.admit(&delta),
+        Err(Error::Tenant(TenantError::QuotaExceeded {
+            dimension: QuotaDimension::Edges,
+            ..
+        }))
+    ));
+    assert_eq!(t.usage().node_count, 0);
 }
 
 #[test]

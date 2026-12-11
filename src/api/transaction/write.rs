@@ -153,6 +153,11 @@ pub struct WriteTransaction {
     /// `None` for transactions created without a registry (legacy / tests).
     pub(crate) constraint_registry: Option<Arc<crate::core::constraint::ConstraintRegistry>>,
 
+    /// Commit-time write admission shared with the parent database (a tenant's
+    /// quota). `None` when the database has none installed: the commit skips
+    /// the step.
+    pub(crate) write_admission: Option<Arc<dyn crate::core::write_admission::WriteAdmission>>,
+
     /// In-flight (durable-but-not-yet-applied) LSN tracker shared with the
     /// parent database (lost-write persist race fix). `None` for transactions
     /// created without a tracker (legacy / tests): such commits skip watermark
@@ -331,6 +336,7 @@ impl WriteTransaction {
             version_id_gen,
             durability_mode,
             constraint_registry: None,
+            write_admission: None,
             in_flight: None,
             role: None,
             cas_preconditions: Vec::new(),
@@ -347,6 +353,39 @@ impl WriteTransaction {
     ) -> Self {
         self.constraint_registry = Some(registry);
         self
+    }
+
+    /// Attach the parent database's write admission (a tenant quota), if any.
+    pub(crate) fn with_write_admission(
+        mut self,
+        admission: Option<Arc<dyn crate::core::write_admission::WriteAdmission>>,
+    ) -> Self {
+        self.write_admission = admission;
+        self
+    }
+
+    /// Summarise the buffered operations for [`Self::write_admission`].
+    fn write_delta(&self) -> crate::core::write_admission::WriteDelta {
+        use super::write_buffer::BufferedWrite;
+        let mut delta = crate::core::write_admission::WriteDelta::default();
+        for op in self.buffer.operations() {
+            match op {
+                BufferedWrite::CreateNode { .. } => delta.nodes_created += 1,
+                // A retraction closes the valid time and removes the entity
+                // from current storage, like a delete.
+                BufferedWrite::DeleteNode { .. } | BufferedWrite::RetractNode { .. } => {
+                    delta.nodes_deleted += 1;
+                }
+                BufferedWrite::CreateEdge { .. } => delta.edges_created += 1,
+                BufferedWrite::DeleteEdge { .. } | BufferedWrite::RetractEdge { .. } => {
+                    delta.edges_deleted += 1;
+                }
+                BufferedWrite::UpdateNode { .. } | BufferedWrite::UpdateEdge { .. } => {
+                    delta.updates += 1;
+                }
+            }
+        }
+        delta
     }
 
     /// Attach the parent database's in-flight LSN tracker (called by the DB
@@ -586,6 +625,23 @@ impl WriteTransaction {
             )
         } else {
             None
+        };
+
+        // Write admission (a tenant's quota): reserve capacity for this
+        // transaction's net growth, or refuse it before anything is logged or
+        // applied. Like the constraint guard, the ticket is kept alive so its
+        // Drop releases the reservation on any later error path. Runs with no
+        // write-path lock held (the admission may read database statistics).
+        let admission_ticket = match &self.write_admission {
+            Some(admission) => {
+                let delta = self.write_delta();
+                if delta == crate::core::write_admission::WriteDelta::default() {
+                    None
+                } else {
+                    Some(admission.admit(&delta)?)
+                }
+            }
+            None => None,
         };
 
         // GDPR crypto-shred (Issue #3359, PR-1b): seal designated property values
@@ -1082,6 +1138,9 @@ impl WriteTransaction {
         // and raise a spurious UniqueViolation.
         if let Some(guard) = constraint_guard {
             guard.commit();
+        }
+        if let Some(ticket) = admission_ticket {
+            ticket.commit();
         }
 
         // Register commit with visibility manager

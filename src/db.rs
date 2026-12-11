@@ -356,6 +356,11 @@ pub struct AletheiaDB {
     /// Uniqueness constraint registry (declarations + reservation index) plus
     /// property-type / required-key schema constraints (Issue #3378).
     pub(crate) constraint_registry: Arc<crate::core::constraint::ConstraintRegistry>,
+    /// Commit-time write admission (a tenant's quota, Issue #3365). Set once
+    /// by the `TenantManager` that owns this database; empty for every other
+    /// database, whose commits skip the step.
+    pub(crate) write_admission:
+        std::sync::OnceLock<Arc<dyn crate::core::write_admission::WriteAdmission>>,
     /// On-disk path for the schema-constraint sidecar (Issue #3378), or `None`
     /// for an ephemeral (in-memory) database. When `Some`, declaring/dropping
     /// schema constraints atomically rewrites this file, and it is loaded at
