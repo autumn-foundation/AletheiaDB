@@ -931,3 +931,34 @@ fn as_of_bad_timestamp_error_names_iso() {
     assert!(err.contains("yesterday"), "{err}");
     assert!(err.contains("ISO"), "{err}");
 }
+
+#[test]
+fn as_of_integer_and_bare_date_and_naive_datetime() {
+    let int = temporal_ctx("AS OF 1705312800000000 MATCH (n) RETURN n");
+    let naive = temporal_ctx("AS OF '2024-01-15T10:00:00' MATCH (n) RETURN n");
+    let date = temporal_ctx("AS OF '2024-01-15' MATCH (n) RETURN n");
+    assert_eq!(int.valid_time_as_of, Some(Timestamp::from(T_2024_01_15_10)));
+    assert_eq!(naive.valid_time_as_of, int.valid_time_as_of);
+    assert_eq!(
+        date.valid_time_as_of,
+        Some(Timestamp::from(1_705_276_800_000_000))
+    );
+}
+
+#[test]
+fn between_offset_bounds_are_normalised() {
+    let ctx = temporal_ctx(
+        "BETWEEN '2024-01-15T12:00:00+02:00' AND '2024-01-15T09:00:00-05:00' MATCH (n) RETURN n",
+    );
+    let r = ctx.valid_time_between.expect("range");
+    assert_eq!(r.start(), Timestamp::from(T_2024_01_15_10));
+    assert_eq!(r.end(), Timestamp::from(1_705_327_200_000_000));
+}
+
+#[test]
+fn as_of_malformed_timestamps_are_rejected() {
+    for bad in ["2024-13-45", "", "2024-01-15T25:00:00Z"] {
+        let ast = Parser::parse(&format!("AS OF '{bad}' MATCH (n) RETURN n")).unwrap();
+        assert!(AstConverter::new().convert(&ast).is_err(), "{bad:?}");
+    }
+}
