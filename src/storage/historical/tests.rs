@@ -6661,3 +6661,63 @@ fn rebuild_temporal_adjacency_skips_never_visible_versions() {
     let index = storage.get_temporal_adjacency_index().unwrap();
     assert!(index.entries_by_source().is_empty());
 }
+
+/// A repeated scan over a working set that fits in the reconstruction cache
+/// is served from the cache (Ledger, AS OF scan cache cliff).
+///
+/// An `AS OF` label scan reconstructs one version per node, in node order,
+/// on every statement. The cache admits a new key as cold and promotes it to
+/// hot only if the key comes back while it is still remembered as a ghost.
+/// With ghosts sized at half the capacity, a cyclic scan of more than half
+/// the capacity pushed every ghost out before its next visit, so no pass ever
+/// hit, although the whole working set fits.
+#[test]
+fn repeated_scan_that_fits_the_cache_hits_it() {
+    const CAPACITY: usize = 4_096;
+    // More than the old ghost allotment (half the capacity), less than the
+    // capacity.
+    const NODES: u64 = 3_000;
+    let mut storage = HistoricalStorage::with_config_retention_and_cache_size(
+        AnchorConfig::default(),
+        RetentionPolicy::default(),
+        CAPACITY,
+    );
+    let label = GLOBAL_INTERNER.intern("Person").unwrap();
+    let mut targets = Vec::new();
+    for n in 1..=NODES {
+        let node = NodeId::new(n).unwrap();
+        // An anchor and one delta per node; the scan reads the delta.
+        for (step, vid) in [(0_i64, n * 2), (1, n * 2 + 1)] {
+            storage
+                .add_node_version(
+                    node,
+                    VersionId::new(vid).unwrap(),
+                    (step * 1_000).into(),
+                    (step * 1_000).into(),
+                    label,
+                    PropertyMapBuilder::new().insert("step", step).build(),
+                    false,
+                )
+                .unwrap();
+        }
+        targets.push(VersionId::new(n * 2 + 1).unwrap());
+    }
+
+    let mut hits_per_pass = Vec::new();
+    for _ in 0..4 {
+        let before = storage.cache_metrics().primary_cache_hits;
+        for &vid in &targets {
+            let props = storage.reconstruct_node_properties(vid).unwrap();
+            assert_eq!(props.get("step").and_then(|v| v.as_int()), Some(1));
+        }
+        hits_per_pass.push(storage.cache_metrics().primary_cache_hits - before);
+    }
+
+    let last = *hits_per_pass.last().unwrap();
+    // Sharding can overflow a few shards; most of the working set must hit.
+    assert!(
+        last * 10 >= NODES * 9,
+        "a scan of {NODES} versions through a {CAPACITY}-entry cache should hit \
+         after warm-up; primary hits per pass: {hits_per_pass:?}"
+    );
+}

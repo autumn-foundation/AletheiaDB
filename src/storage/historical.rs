@@ -121,6 +121,40 @@ impl RetentionPolicy {
 /// Default cache size for reconstructed properties (10,000 entries)
 const DEFAULT_RECONSTRUCTION_CACHE_SIZE: usize = 10_000;
 
+/// Ghost entries the reconstruction caches keep, as a fraction of capacity.
+///
+/// `quick_cache` admits a new key as cold, with a cold section of 3% of the
+/// capacity, and promotes it to hot only when the key comes back while the
+/// cache still remembers it as a ghost. Its default ghost allotment is half
+/// the capacity. A temporal label scan (`AS OF ... MATCH (n:Label)`)
+/// reconstructs one version per node, in the same order on every statement,
+/// so a scan of more than half the capacity pushed every ghost out before its
+/// next visit: the working set fit in the cache, but no pass ever hit it
+/// (Ledger harness, 6,000 nodes: 92% of reads missed). With ghosts for the
+/// full capacity, every working set that fits in the cache is admitted on
+/// its second pass. A ghost keeps only a key hash.
+const RECONSTRUCTION_CACHE_GHOST_ALLOCATION: f64 = 1.0;
+
+/// Builds a reconstruction cache of `capacity` entries that remembers
+/// `RECONSTRUCTION_CACHE_GHOST_ALLOCATION * capacity` evicted keys.
+fn reconstruction_cache(capacity: usize) -> Cache<VersionId, Arc<PropertyMap>> {
+    let options = quick_cache::OptionsBuilder::new()
+        .estimated_items_capacity(capacity)
+        .weight_capacity(capacity as u64)
+        .ghost_allocation(RECONSTRUCTION_CACHE_GHOST_ALLOCATION)
+        .build();
+    match options {
+        Ok(options) => Cache::with_options(
+            options,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        ),
+        // `build` fails only when a capacity is unset; both are set above.
+        Err(_) => Cache::new(capacity),
+    }
+}
+
 /// Anchor cache size ratio relative to main cache (Improvement #1: Issue #338).
 ///
 /// Typically 10-20% of versions become anchors depending on `anchor_interval`.
@@ -427,10 +461,10 @@ impl HistoricalStorage {
             edge_structural_counts: FastHashMap::default(),
             cached_edge_anchor_count: 0,
             cached_edge_delta_count: 0,
-            node_property_cache: Arc::new(Cache::new(cache_size)),
-            edge_property_cache: Arc::new(Cache::new(cache_size)),
-            node_anchor_cache: Arc::new(Cache::new(anchor_cache_size)),
-            edge_anchor_cache: Arc::new(Cache::new(anchor_cache_size)),
+            node_property_cache: Arc::new(reconstruction_cache(cache_size)),
+            edge_property_cache: Arc::new(reconstruction_cache(cache_size)),
+            node_anchor_cache: Arc::new(reconstruction_cache(anchor_cache_size)),
+            edge_anchor_cache: Arc::new(reconstruction_cache(anchor_cache_size)),
             primary_cache_hits: Arc::new(AtomicU64::new(0)),
             anchor_cache_hits: Arc::new(AtomicU64::new(0)),
             full_reconstructions: Arc::new(AtomicU64::new(0)),
