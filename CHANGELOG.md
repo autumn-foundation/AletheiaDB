@@ -29,6 +29,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Retraction preview (experimental, `semantic-reasoning`):
+  `AletheiaDB::preview_retraction(&RetractionPreviewQuery)` answers "what loses
+  trust if I retract this?" before the write. For every live conclusion
+  downstream (through derivation lineage) of the target facts it reports the
+  computed confidence now and the value it would have once the targets are
+  retracted, its lineage hop depth, whether it loses all trust, and whether it
+  falls below an optional threshold, largest drop first. The "after" value is
+  the trust evaluator's own answer, so it matches `computed_confidence` once
+  the retraction lands. Read-only. See `docs/guides/trust-propagation.md` and
+  `docs/plans/2026-12-11-retraction-preview.md`.
 - Stale premises (experimental, `semantic-temporal`):
   `AletheiaDB::stale_premises(&StalePremiseQuery)` lists every conclusion that
   is still in force but was derived (through derivation lineage) from a fact
