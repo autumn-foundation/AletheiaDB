@@ -1,21 +1,31 @@
 use std::fs;
 use std::path::Path;
 
+/// The release workflow builds its assets with `cargo xtask release asset`,
+/// whose commands live in `crates/xtask/src/release.rs`.
+fn release_task_source() -> String {
+    fs::read_to_string("crates/xtask/src/release.rs")
+        .expect("the xtask release task should be readable")
+}
+
 #[test]
 fn release_workflow_archives_real_cli_binary() {
     let workflow = fs::read_to_string(".github/workflows/release.yml")
         .expect("release workflow should be readable");
+    assert!(
+        workflow.contains("cargo xtask release asset"),
+        "release assets should be built by the xtask release task"
+    );
 
+    // The build, the Windows .exe and the Unix archive all name this one
+    // binary; the xtask unit tests check the archive commands.
+    let task = release_task_source();
     assert!(
-        workflow.contains("release/aletheia.exe"),
-        "Windows release artifact should archive the real aletheia CLI"
+        task.contains(r#"pub const RELEASE_BIN: &str = "aletheia";"#),
+        "the release build should build and archive the real aletheia CLI"
     );
     assert!(
-        workflow.contains("release aletheia"),
-        "Unix release artifact should archive the real aletheia CLI"
-    );
-    assert!(
-        !workflow.contains("release/aletheiadb.exe"),
+        !workflow.contains("aletheiadb.exe") && !task.contains("aletheiadb.exe"),
         "release workflow must not archive the placeholder default binary"
     );
 }
@@ -126,7 +136,11 @@ fn release_workflow_verifies_tag_matches_crate_version() {
         "the release workflow must refuse a tag that disagrees with Cargo.toml"
     );
     assert!(
-        workflow.contains("cargo publish --locked"),
+        workflow.contains("cargo xtask release publish"),
+        "the publish job should publish through the xtask release task"
+    );
+    assert!(
+        release_task_source().contains(r#"["publish", "--locked"]"#),
         "release publishes should use the committed Cargo.lock"
     );
 }

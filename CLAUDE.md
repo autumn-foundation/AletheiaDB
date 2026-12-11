@@ -58,6 +58,7 @@ Recovery Flow:
 | `aletheia-eval` | `crates/aletheia-eval` | Retrieval-eval harness |
 | `aletheia-bench-ldbc` | `crates/aletheia-bench-ldbc` | LDBC-style benchmarks |
 | `aletheia-autumn-spike` | `crates/autumn-spike` | autumn-web migration spike |
+| `xtask` | `crates/xtask` | CI task runner: `cargo xtask` (ADR-0074) |
 
 `python/` and `fuzz/` are outside the workspace. Layers inside `aletheiadb`
 and the known upward edges: [docs/ARCHITECTURE.md#crate-map](docs/ARCHITECTURE.md#crate-map).
@@ -262,7 +263,8 @@ feature.
   `details.reason: "read_only_replica"`.
 - **Encryption is opt-in.** A default build has no encryption code on the write
   path.
-- `just check-features` must pass: each `semantic-*` feature compiles alone.
+- `just check-features` (`cargo xtask ci features`) must pass: each
+  `semantic-*` feature compiles alone.
 
 ## Development Workflow
 
@@ -287,6 +289,20 @@ cargo test
 - Both MUST pass before committing
 
 **Quick command:** `just pre-commit` runs all checks.
+
+### CI runs on `cargo xtask`
+
+Every command a CI job runs is in `crates/xtask` (ADR-0074): workflows set up
+the runner and call `cargo xtask ...`, one line per step. To reproduce a job,
+run the same command (`cargo xtask list` shows the lanes, for example
+`cargo xtask ci lint` or `cargo xtask ci coverage-gate`).
+
+- Feature sets, thresholds and bench lists are constants in xtask, not YAML.
+  Change them there, with a test.
+- A new CI step is a lane step (`src/lanes.rs`) or a subcommand, never an
+  inline bash or Python block. Scripting uses smop (`sh` and `fs` only).
+- `cargo test -p xtask` fails when a workflow's `cargo xtask` call does not
+  parse, names an unknown lane, or a matrix disagrees with an xtask constant.
 
 ### Worktree-First Development
 

@@ -23,6 +23,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/fuzz.yml"
+      - "crates/xtask/src/fuzz.rs"
 
 permissions:
   contents: read
@@ -66,15 +67,10 @@ jobs:
             fuzz/target/
           key: ${{ runner.os }}-fuzz-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.toml') }}
 
-      - name: Install cargo-fuzz
-        run: |
-          if ! command -v cargo-fuzz >/dev/null 2>&1; then
-            cargo +stable install cargo-fuzz --locked
-          fi
-
+      # Installs cargo-fuzz when the cache has none, fuzzes for FUZZ_SECONDS,
+      # and writes the dashboard summary whatever the outcome.
       - name: Run fuzz target with AddressSanitizer
-        run: |
-          cargo +nightly fuzz run --sanitizer address "${{ matrix.target }}" -- -max_total_time="${FUZZ_SECONDS}"
+        run: cargo +stable xtask fuzz "${{ matrix.target }}"
 
       - name: Upload crash artifacts
         if: failure()
@@ -84,14 +80,3 @@ jobs:
           path: fuzz/artifacts/${{ matrix.target }}/
           if-no-files-found: ignore
 
-      - name: Write fuzz dashboard summary
-        if: always()
-        run: |
-          {
-            echo "## Fuzz target: ${{ matrix.target }}"
-            echo ""
-            echo "- Duration: ${FUZZ_SECONDS}s"
-            echo "- Sanitizer: address"
-            echo "- Corpus: fuzz/corpus/${{ matrix.target }}"
-            echo "- Crash artifacts: fuzz/artifacts/${{ matrix.target }}"
-          } >> "${GITHUB_STEP_SUMMARY}"

@@ -123,30 +123,14 @@ lint:
 clones:
     npx --yes jscpd@4 --config .jscpd.json
 
-# Verify each Nova/semantic-search category compiles standalone
+# Verify each feature flag compiles standalone (CI's feature-matrix job).
+# The list is FEATURE_CHECKS in crates/xtask/src/lanes.rs.
 check-features:
-    @echo "=== no default features ===" && cargo check --no-default-features --tests
-    @echo "=== semantic-search ===" && cargo check --features semantic-search
-    @echo "=== semantic-reasoning ===" && cargo check --features semantic-reasoning
-    @echo "=== semantic-temporal ===" && cargo check --features semantic-temporal
-    @echo "=== semantic-diagnostics ===" && cargo check --features semantic-diagnostics
-    @echo "=== semantic-characterization ===" && cargo check --features semantic-characterization
-    @echo "=== semantic-retrieval-fusion (standalone) ===" && cargo check --no-default-features --features semantic-retrieval-fusion
-    @echo "=== semantic-retrieval-fusion + mcp-server ===" && cargo check --no-default-features --features semantic-retrieval-fusion,mcp-server
-    @echo "=== nova umbrella ===" && cargo check --features nova
-    @echo "=== nova + semantic-search ===" && cargo check --features nova,semantic-search
-    # Serde-enabling features (Issue #3390): each must compile standalone
-    # against the unified `serde` flag with no default features.
-    @echo "=== serde (standalone) ===" && cargo check --no-default-features --tests --features serde
-    @echo "=== config-toml (standalone) ===" && cargo check --no-default-features --tests --features config-toml
-    @echo "=== mcp-server (standalone) ===" && cargo check --no-default-features --tests --features mcp-server
-    @echo "=== sharding-rpc (standalone) ===" && cargo check --no-default-features --tests --features sharding-rpc
-    @echo "=== import (standalone) ===" && cargo check --no-default-features --tests --features import
-    @echo "=== http-server (standalone) ===" && cargo check --no-default-features --tests --features http-server
-    @echo "=== encryption (standalone) ===" && cargo check --no-default-features --tests --features encryption
-    @echo "=== encryption-vault (standalone) ===" && cargo check --no-default-features --tests --features encryption-vault
-    @echo "=== encryption-aws-kms (standalone) ===" && cargo check --no-default-features --tests --features encryption-aws-kms
-    @echo "=== parquet (standalone) ===" && cargo check --no-default-features --tests --features parquet
+    cargo xtask ci features
+
+# Run a CI lane locally, e.g. `just ci-lane lint` (`cargo xtask list` shows them)
+ci-lane LANE:
+    cargo xtask ci {{LANE}}
 
 # autumn-web 0.5.0 migration spike (Issue #3524): the isolated member crate has
 # its OWN gates (it links autumn-web 0.5 alongside the root's 0.4). CI wiring for
@@ -384,11 +368,11 @@ mutants-branch:
 
 # Run the CI mutation-score gate against a local mutants.out directory
 mutants-gate dir="mutants.out":
-    python3 .github/scripts/mutants_gate.py gate --mutants-out "{{dir}}" --config .github/mutants-gate.toml
+    cargo xtask mutants gate --mutants-out "{{dir}}"
 
-# Run the gate script's unit tests
+# Run the gate's unit tests
 mutants-gate-test:
-    python3 .github/scripts/test_mutants_gate.py
+    cargo test -p xtask mutants
 
 # === Miri (Undefined Behavior Detection) ===
 

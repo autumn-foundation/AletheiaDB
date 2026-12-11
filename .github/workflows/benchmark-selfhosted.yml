@@ -90,138 +90,38 @@ jobs:
 
       # Resolve inputs: on the scheduled run there are no `inputs`, so fall back
       # to the same defaults the workflow_dispatch form advertises.
-      - name: Resolve run parameters
-        id: params
-        # Raw dispatch inputs are passed through `env:` and read as shell
-        # variables so no untrusted `${{ }}` value is ever interpolated into
-        # the `run:` script body (prevents shell/script injection).
-        env:
-          IN_SCALE: ${{ github.event.inputs.scale }}
-          IN_ITERATIONS: ${{ github.event.inputs.iterations }}
-          IN_WARMUP: ${{ github.event.inputs.warmup }}
-          IN_VECTOR_COUNT: ${{ github.event.inputs.vector_count }}
-          IN_VECTOR_DIM: ${{ github.event.inputs.vector_dim }}
-          IN_DATAGEN_DIR: ${{ github.event.inputs.datagen_dir }}
-          IN_RUN_INCUMBENTS: ${{ github.event.inputs.run_incumbents }}
-        run: |
-          echo "scale=${IN_SCALE:-sf0.1}" >> "$GITHUB_OUTPUT"
-          echo "iterations=${IN_ITERATIONS:-200}" >> "$GITHUB_OUTPUT"
-          echo "warmup=${IN_WARMUP:-20}" >> "$GITHUB_OUTPUT"
-          echo "vector_count=${IN_VECTOR_COUNT:-}" >> "$GITHUB_OUTPUT"
-          echo "vector_dim=${IN_VECTOR_DIM:-}" >> "$GITHUB_OUTPUT"
-          echo "datagen_dir=${IN_DATAGEN_DIR:-}" >> "$GITHUB_OUTPUT"
-          echo "run_incumbents=${IN_RUN_INCUMBENTS:-false}" >> "$GITHUB_OUTPUT"
-
+      # A scheduled run has no inputs, so each falls back to its dispatch
+      # default. Empty vector/datagen values mean "use the preset".
       - name: Run LDBC-style harness
         id: bench
         env:
-          SCALE: ${{ steps.params.outputs.scale }}
-          ITERATIONS: ${{ steps.params.outputs.iterations }}
-          WARMUP: ${{ steps.params.outputs.warmup }}
-          VECTOR_COUNT: ${{ steps.params.outputs.vector_count }}
-          VECTOR_DIM: ${{ steps.params.outputs.vector_dim }}
-          DATAGEN_DIR: ${{ steps.params.outputs.datagen_dir }}
-        run: |
-          set -euo pipefail
-          OUT="ldbc_results_${SCALE}.json"
-          echo "out=${OUT}" >> "$GITHUB_OUTPUT"
-
-          # Build the arg list so empty optional inputs are OMITTED entirely
-          # (the CLI has no notion of an empty-string flag value).
-          args=(--scale "${SCALE}" --iterations "${ITERATIONS}" --warmup "${WARMUP}" --out "${OUT}")
-          if [ -n "${VECTOR_COUNT}" ]; then
-            args+=(--vector-count "${VECTOR_COUNT}")
-          fi
-          if [ -n "${VECTOR_DIM}" ]; then
-            args+=(--vector-dim "${VECTOR_DIM}")
-          fi
-          if [ -n "${DATAGEN_DIR}" ]; then
-            args+=(--datagen-dir "${DATAGEN_DIR}")
-          fi
-
-          echo "Running: ldbc-bench ${args[*]}"
-          cargo run -p aletheia-bench-ldbc --release --bin ldbc-bench -- "${args[@]}"
+          SCALE: ${{ github.event.inputs.scale || 'sf0.1' }}
+          ITERATIONS: ${{ github.event.inputs.iterations || '200' }}
+          WARMUP: ${{ github.event.inputs.warmup || '20' }}
+          VECTOR_COUNT: ${{ github.event.inputs.vector_count }}
+          VECTOR_DIM: ${{ github.event.inputs.vector_dim }}
+          DATAGEN_DIR: ${{ github.event.inputs.datagen_dir }}
+        run: cargo xtask bench ldbc --scale "$SCALE" --iterations "$ITERATIONS" --warmup "$WARMUP" --vector-count "$VECTOR_COUNT" --vector-dim "$VECTOR_DIM" --datagen-dir "$DATAGEN_DIR"
 
       - name: Upload LDBC results artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ldbc-results-${{ steps.params.outputs.scale }}
+          name: ldbc-results-${{ github.event.inputs.scale || 'sf0.1' }}
           path: ${{ steps.bench.outputs.out }}
           if-no-files-found: warn
 
       - name: Summarize results to job summary
         if: always()
-        env:
-          RESULTS: ${{ steps.bench.outputs.out }}
-        run: |
-          set -euo pipefail
-          if [ ! -f "${RESULTS}" ]; then
-            echo "No results file (${RESULTS}) produced." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          # Parse the report JSON into a Markdown table. python3 is used for
-          # robustness (jq may not be present on the box); this reads only the
-          # documented report schema (config + operations[].stats).
-          python3 - "${RESULTS}" >> "$GITHUB_STEP_SUMMARY" <<'PY'
-          import json, sys
-          try:
-              with open(sys.argv[1]) as f:
-                  r = json.load(f)
-          except (OSError, ValueError) as e:
-              # A missing/empty/corrupt results file must not fail the summary
-              # step; emit a short note instead of raising.
-              print(f"Could not parse results file for summary: {e}")
-              sys.exit(0)
-          cfg = r.get("config", {})
-          hw = r.get("hardware", {})
-          print(f"## LDBC-style results — {cfg.get('scale','?')} "
-                f"(source: {cfg.get('source','?')})")
-          print()
-          print(f"- nodes: {cfg.get('node_count','?')}, edges: {cfg.get('edge_count','?')}, "
-                f"vectors: {cfg.get('vector_count','?')} (dim {cfg.get('vector_dim','?')})")
-          print(f"- iterations: {cfg.get('iterations','?')}, warmup: {cfg.get('warmup','?')}")
-          print(f"- hardware: {hw.get('arch','?')} {hw.get('os','?')}, "
-                f"{hw.get('logical_cpus','?')} logical CPUs"
-                + (f", {hw['cpu_model']}" if hw.get('cpu_model') else ""))
-          print()
-          print(r.get("disclaimer", ""))
-          print()
-          print("| key | description | p50 (µs) | p95 (µs) | p99 (µs) | vectors |")
-          print("|-----|-------------|---------:|---------:|---------:|--------:|")
-          vc = cfg.get("vector_count", "")
-          for op in r.get("operations", []):
-              s = op.get("stats", {})
-              print("| {key} | {desc} | {p50:.2f} | {p95:.2f} | {p99:.2f} | {vc} |".format(
-                  key=op.get("key", ""),
-                  desc=op.get("description", ""),
-                  p50=s.get("p50_us", 0.0),
-                  p95=s.get("p95_us", 0.0),
-                  p99=s.get("p99_us", 0.0),
-                  vc=vc,
-              ))
-          PY
+        run: cargo xtask bench ldbc-summary "${{ steps.bench.outputs.out }}"
 
-      # Incumbent comparison is opt-in and best-effort: it needs Docker + the
-      # engine images on the box, so a failure here must never redden the run.
       - name: Run incumbent comparison (opt-in, needs Docker)
-        if: ${{ steps.params.outputs.run_incumbents == 'true' }}
+        if: ${{ github.event.inputs.run_incumbents == 'true' }}
         continue-on-error: true
-        env:
-          DATAGEN_DIR: ${{ steps.params.outputs.datagen_dir }}
-          ITERATIONS: ${{ steps.params.outputs.iterations }}
-          WARMUP: ${{ steps.params.outputs.warmup }}
-        run: |
-          set -euo pipefail
-          cd crates/aletheia-bench-ldbc/incumbents
-          extra=()
-          if [ -n "${DATAGEN_DIR}" ]; then
-            extra+=(--datagen-dir "${DATAGEN_DIR}")
-          fi
-          ./run_all.sh --iterations "${ITERATIONS}" --warmup "${WARMUP}" "${extra[@]}"
+        run: cargo xtask bench incumbents --iterations "${{ github.event.inputs.iterations || '200' }}" --warmup "${{ github.event.inputs.warmup || '20' }}" --datagen-dir "${{ github.event.inputs.datagen_dir }}"
 
       - name: Upload incumbent results artifact
-        if: ${{ always() && steps.params.outputs.run_incumbents == 'true' }}
+        if: ${{ always() && github.event.inputs.run_incumbents == 'true' }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -255,16 +155,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Run curated Criterion benches
-        run: |
-          set -o pipefail
-          # embeddings-onnx is excluded (needs a native ONNX Runtime lib); no
-          # bench in this subset uses it.
-          cargo bench --features "config-toml,observability,semantic-search,embeddings" \
-            --bench performance_targets \
-            --bench current_state \
-            --bench temporal_query \
-            --bench vector_similarity \
-            --bench checkpoints | tee criterion_output.txt
+        run: cargo xtask bench curated
 
       - name: Upload Criterion artifacts
         if: always()

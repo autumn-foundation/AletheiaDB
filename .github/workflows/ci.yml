@@ -36,18 +36,14 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Free disk space (Ubuntu)
-        if: runner.os == 'Linux'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/boost /usr/local/share/powershell /usr/share/swift \
-            /usr/local/.ghcup /usr/lib/jvm "$AGENT_TOOLSDIRECTORY" || true
-          df -h
-
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.rust }}
+
+      - name: Free disk space (Ubuntu)
+        if: runner.os == 'Linux'
+        run: cargo xtask free-disk
 
       - name: Cache cargo registry
         uses: actions/cache@v6
@@ -67,19 +63,11 @@ jobs:
           path: target
           key: ${{ runner.os }}-v2-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
 
+      # Root tests, the server crate's tests (`default-members = ["."]`
+      # never reaches it), doc tests, and xtask's own tests. The commands are in
+      # crates/xtask/src/lanes.rs.
       - name: Run tests
-        run: cargo test --verbose --features "config-toml,mcp-server,sharding-rpc,simulation,cypher"
-
-      # The workspace is `default-members = ["."]`, so the root `cargo test`
-      # above never reaches the production server crate — which is where the
-      # daemon (Issue #2905) and the autumn-web 0.6 parity suite live. Without
-      # this step they run only under the coverage job's llvm-cov
-      # instrumentation, the slowest environment there is.
-      - name: Run server crate tests
-        run: cargo test --verbose -p aletheia-server
-
-      - name: Run doc tests
-        run: cargo test --doc --verbose
+        run: cargo xtask ci test
 
   cypher-compat:
     name: Cypher Compatibility Suite
@@ -88,15 +76,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/boost /usr/local/share/powershell /usr/share/swift \
-            /usr/local/.ghcup /usr/lib/jvm "$AGENT_TOOLSDIRECTORY" || true
-          df -h
-
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Free disk space
+        run: cargo xtask free-disk
 
       - name: Cache cargo registry
         uses: actions/cache@v6
@@ -117,7 +101,7 @@ jobs:
           key: ${{ runner.os }}-v2-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Run openCypher compatibility suite
-        run: cargo test --features cypher --lib cypher::compat
+        run: cargo xtask ci cypher-compat
 
   coverage:
     name: Code Coverage
@@ -150,6 +134,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
       # The instrumented full-workspace llvm-cov build is by far the largest
       # object graph CI produces (per-target instrumented rlibs + raw profraw),
       # and it repeatedly ENOSPC'd on stock ubuntu-latest runners (~39 MB free
@@ -160,29 +149,7 @@ jobs:
       # manual equivalent of jlumbroso/free-disk-space, inlined to avoid a
       # third-party action in the coverage path (Issue #3625).
       - name: Free disk space
-        run: |
-          echo "== disk before reclaim =="
-          df -h /
-          sudo rm -rf \
-            /usr/share/dotnet \
-            /usr/local/lib/android \
-            /opt/ghc /usr/local/.ghcup \
-            /opt/hostedtoolcache/CodeQL \
-            /usr/local/share/boost \
-            /usr/local/share/powershell \
-            /usr/share/swift \
-            /usr/lib/jvm \
-            /usr/local/lib/node_modules \
-            "$AGENT_TOOLSDIRECTORY" || true
-          sudo docker image prune --all --force 2>/dev/null || true
-          sudo apt-get clean || true
-          echo "== disk after reclaim =="
-          df -h /
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
+        run: cargo xtask free-disk --aggressive
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
@@ -199,11 +166,11 @@ jobs:
           path: ~/.cargo/git
           key: ${{ runner.os }}-cargo-index-${{ hashFiles('**/Cargo.lock') }}
 
-      # sql + cypher are added to the feature set so their modules
-      # (src/sql, src/cypher) are compiled and measured -- previously omitted,
-      # leaving that code entirely unmeasured (Issue #3625).
+      # The feature set includes sql + cypher so src/sql and src/cypher are
+      # measured (Issue #3625). See the coverage lanes in
+      # crates/xtask/src/lanes.rs.
       - name: Generate coverage report
-        run: cargo llvm-cov -p aletheiadb -p aletheia-server --features "config-toml,mcp-server,sharding-rpc,sql,cypher" --lcov --output-path lcov.info
+        run: cargo xtask ci coverage
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v6
@@ -225,17 +192,12 @@ jobs:
           path: lcov.info
           retention-days: 14
 
-      # The same list in the job log, for readers who cannot download
-      # artifacts. Names are mangled; pipe a copy through `rustfilt`.
-      - name: List uncovered functions
-        run: python3 scripts/uncovered_functions.py lcov.info "$GITHUB_WORKSPACE"
-
-      # Zero-hit lines per file, as ranges: where the missed regions are.
-      - name: List uncovered lines
-        run: python3 scripts/uncovered_lines.py lcov.info "$GITHUB_WORKSPACE" 80
-
+      # Lists the uncovered functions (mangled; pipe through `rustfilt`) and
+      # the zero-hit line ranges per file in the job log, for readers who
+      # cannot download artifacts, then enforces 88% lines, functions and
+      # regions.
       - name: Check coverage thresholds
-        run: cargo llvm-cov -p aletheiadb -p aletheia-server --features "config-toml,mcp-server,sharding-rpc,sql,cypher" --fail-under-lines 88 --fail-under-functions 88 --fail-under-regions 88
+        run: cargo xtask ci coverage-gate
 
   lint:
     name: Linting
@@ -253,11 +215,10 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets --features "aletheiadb/config-toml,aletheiadb/mcp-server,aletheiadb/sharding-rpc,aletheiadb/simulation" -- -D warnings
+      # rustfmt, then clippy over the workspace (xtask included) with every
+      # warning an error. Both run even if the first fails.
+      - name: Check formatting and run clippy
+        run: cargo xtask ci lint
 
   security:
     name: Security Audit
@@ -292,11 +253,6 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install just
-        uses: taiki-e/install-action@v2
-        with:
-          tool: just
-
       - name: Cache cargo registry
         uses: actions/cache@v6
         with:
@@ -316,7 +272,7 @@ jobs:
           key: ${{ runner.os }}-v2-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Verify feature flags compile standalone
-        run: just check-features
+        run: cargo xtask ci features
 
   wasm-check:
     name: WASM Compile Check
@@ -353,4 +309,4 @@ jobs:
       # no extra env is needed. This guards the wasm-gated code paths against
       # regressions (0 errors, 0 warnings enforced separately by the code review).
       - name: Compile-check wasm32 target
-        run: cargo check --target wasm32-unknown-unknown --no-default-features
+        run: cargo xtask ci wasm

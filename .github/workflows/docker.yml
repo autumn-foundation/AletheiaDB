@@ -28,7 +28,7 @@ on:
       - 'docker-compose.yml'
       - '.dockerignore'
       - '.github/workflows/docker.yml'
-      - 'scripts/docker-smoke.sh'
+      - 'crates/xtask/src/docker_smoke.rs'
   workflow_dispatch:
 
 env:
@@ -44,12 +44,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup \
-            /usr/lib/jvm "$AGENT_TOOLSDIRECTORY" || true
-          df -h
+        run: cargo xtask free-disk
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -68,7 +67,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Smoke + durability test
-        run: ./scripts/docker-smoke.sh aletheiadb:ci
+        run: cargo xtask docker-smoke aletheiadb:ci
 
       - name: Scan image for CRITICAL CVEs
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

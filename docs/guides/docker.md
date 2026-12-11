@@ -217,7 +217,7 @@ Reproduce:
 docker build -t aletheiadb:local .
 docker images aletheiadb:local                    # uncompressed on-disk size
 docker save aletheiadb:local | gzip -c | wc -c    # compressed size
-scripts/docker-smoke.sh aletheiadb:local          # boot + healthy timing + durability
+cargo xtask docker-smoke aletheiadb:local         # boot + healthy timing + durability
 ```
 
 ---

@@ -27,16 +27,9 @@ jobs:
           path: target
           key: ${{ runner.os }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
 
+      # One rustdoc build (log in doc_output.txt), then the index redirect.
       - name: Build documentation
-        run: cargo doc --no-deps --all-features
-        env:
-          RUSTDOCFLAGS: --cfg docsrs
-
-      - name: Check for broken links in docs
-        run: cargo doc --no-deps --all-features 2>&1 | tee doc_output.txt
-
-      - name: Add index redirect
-        run: echo '<meta http-equiv="refresh" content="0; url=aletheiadb/index.html">' > target/doc/index.html
+        run: cargo xtask ci docs
 
       - name: Upload documentation artifacts
         uses: actions/upload-artifact@v7
@@ -73,9 +66,6 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # Informational: both steps report, neither fails the job.
       - name: Check for missing documentation
-        run: cargo doc --no-deps --all-features 2>&1 | grep -i "warning.*missing" || echo "No missing documentation warnings"
-
-      - name: Verify all public items are documented
-        run: |
-          RUSTDOCFLAGS="-D missing_docs" cargo doc --no-deps --all-features 2>&1 || true
+        run: cargo xtask ci docs-quality

@@ -35,8 +35,11 @@ just test
 # Run tests with coverage (HTML report)
 just coverage
 
-# Check if coverage meets thresholds (80% lines, 75% functions, 70% branches)
+# Check if coverage meets thresholds (88% lines, functions and regions)
 just coverage-check
+
+# Run any CI job's commands exactly as CI does (`cargo xtask list` shows them)
+cargo xtask ci lint
 
 # Run all pre-commit checks (format, lint, test)
 just pre-commit
@@ -165,12 +168,17 @@ trap.
 
 ### Coverage Thresholds
 
-AletheiaDB enforces minimum coverage thresholds:
-- **80%** line coverage
-- **75%** function coverage
-- **70%** branch coverage
+AletheiaDB enforces minimum coverage thresholds on production code:
+- **88%** line coverage
+- **88%** function coverage
+- **88%** region coverage
 
-These are configured in `Cargo.toml` under `[package.metadata.llvm-cov]`.
+CI enforces them with `cargo xtask ci coverage-gate` after
+`cargo xtask ci coverage` writes `lcov.info`. The thresholds and the feature
+set are `COVERAGE_THRESHOLD` and `COVERAGE_FEATURES` in
+`crates/xtask/src/lanes.rs`. The gate first prints every function and line
+range the report never ran; `cargo xtask coverage functions lcov.info` and
+`cargo xtask coverage lines lcov.info` print the same lists locally.
 
 ### Generating Coverage Reports
 
@@ -275,14 +283,16 @@ Focus on **`missed.txt`** — each entry is a code location where a behavioral c
 The "Mutation Testing" workflow (`.github/workflows/mutants.yml`) has two paths:
 
 - **On PRs (blocking gate)**: `cargo mutants --in-diff` runs on the code the PR
-  touches, then `.github/scripts/mutants_gate.py gate` enforces a minimum
+  touches, then `cargo xtask mutants gate` enforces a minimum
   mutation score. The check name is **`Mutants (PR diff)`**; it fails the PR
   when the diff's score is below the threshold. One mutant costs about
   8.5 min on a hosted runner, so the run is sharded:
   - `Mutants (PR diff plan)` lists the diff's mutants and starts one
     `Mutants (PR diff shard N)` job for each `PR_MUTANTS_PER_SHARD` (10)
     mutants, at most `PR_MAX_SHARDS` (20). Each shard job runs
-    `--sharding round-robin --shard N/total`.
+    `--sharding round-robin --shard N/total`. The feature set, these
+    constants and the exit-code handling are in
+    `crates/xtask/src/mutants.rs`.
   - `Mutants (PR diff)` runs `gate --shards-dir … --expected-shards …` on
     the sum. A failed, cancelled, missing, or empty shard fails the check,
     because part of the diff was not tested.
@@ -329,12 +339,16 @@ The gate's tuning knobs live in **`.github/mutants-gate.toml`**:
 A PR whose diff produces zero mutants (docs-only, CI-only, test-only) always
 passes. The gate distinguishes real gate failures (exit 2) from
 infrastructure errors (exit 1, e.g. unreadable output or malformed config).
-Run it locally against any `mutants.out` with `just mutants-gate`.
+Run it locally against any `mutants.out` with `just mutants-gate`
+(`cargo xtask mutants gate --mutants-out <dir>`); its tests run with
+`cargo test -p xtask mutants`.
 
 ### Configuration
 
 Mutant exclusions are configured in `.cargo/mutants.toml`. Currently excluded:
 
+- `crates/xtask/**`, the CI task runner (ADR-0074): it drives cargo-mutants
+  itself and has none of the mutants features, so a mutant build of it fails.
 - `fmt` methods of `Display`/`Debug` impls (cosmetic output; asserting exact
   strings adds brittleness, not correctness) — 73 mutants at the time of
   writing (12,301 → 12,228)

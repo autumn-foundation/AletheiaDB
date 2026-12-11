@@ -35,7 +35,7 @@ exclude = [
 # package; the member crates need an explicit `-p` (or `--workspace`).
 # `python/`, `fuzz/`, and `vendor/` build standalone and stay out.
 [workspace]
-members = ["crates/autumn-spike", "crates/aletheia-server", "crates/aletheia-bench-ldbc", "crates/aletheia-eval"]
+members = ["crates/autumn-spike", "crates/aletheia-server", "crates/aletheia-bench-ldbc", "crates/aletheia-eval", "crates/xtask"]
 default-members = ["."]
 exclude = ["python", "fuzz", "vendor"]
 
@@ -55,6 +55,7 @@ autumn-web = { version = "0.11.0", default-features = false }
 axum = "0.8"
 base64 = "0.22"
 chrono = "0.4"
+clap = "4.6"
 libc = "0.2"
 rand = "0.9"
 serde = "1.0"
@@ -220,7 +221,7 @@ zero_sized_map_values = "allow"
 # `--no-default-features`) rather than being gated behind a feature. Pinned to
 # 4.6.x to match the already-resolved transitive `clap` 4.6.1 and avoid a
 # duplicate major.
-clap = "4.6"
+clap.workspace = true
 clap_complete = "4.6"
 bytemuck = { version = "1.25.0", features = ["extern_crate_alloc", "derive"] }
 dashmap = "6.2"
