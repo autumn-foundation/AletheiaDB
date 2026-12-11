@@ -140,3 +140,6 @@ fn json_to_property_value_recursive(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

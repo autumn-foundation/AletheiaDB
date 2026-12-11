@@ -11975,3 +11975,6 @@ mod cursor_tool_tests;
 
 #[cfg(test)]
 mod namespace_tool_tests;
+
+#[cfg(test)]
+mod property_json_tool_tests;
