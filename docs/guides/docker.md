@@ -39,7 +39,7 @@ Stop and keep data: `docker compose down`. Wipe data: `docker compose down -v`.
 
 ## What's in the image
 
-A multi-stage build compiles the workspace on `rust:1.92-slim-bookworm` and
+A multi-stage build compiles the workspace on `rust:1.97-slim-bookworm` and
 ships **only the stripped binaries** on `debian:bookworm-slim`. Both base
 images are pinned by tag **and** digest for reproducibility, and resolve
 correctly on `linux/amd64` and `linux/arm64`.

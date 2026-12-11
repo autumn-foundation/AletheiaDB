@@ -16,14 +16,15 @@
 # Base images are pinned by tag AND digest for reproducibility. The digests
 # are multi-arch manifest-list digests, so the same reference resolves
 # correctly on linux/amd64 and linux/arm64. Refresh them with:
-#   docker buildx imagetools inspect rust:1.92-slim-bookworm  --format '{{.Manifest.Digest}}'
+#   docker buildx imagetools inspect rust:1.97-slim-bookworm  --format '{{.Manifest.Digest}}'
 #   docker buildx imagetools inspect debian:bookworm-slim     --format '{{.Manifest.Digest}}'
 #
-# The builder tag MUST satisfy the workspace `rust-version` in Cargo.toml
-# (currently 1.92) or `cargo build --locked` fails the MSRV check.
+# The builder tag MUST satisfy the highest `rust-version` of any crate the
+# image builds. The `http-server` feature pulls in autumn-web 0.11, which
+# needs 1.97, so `cargo build --locked` fails the MSRV check on anything older.
 
 # ── Stage 1: build ──────────────────────────────────────────────────────
-FROM rust:1.92-slim-bookworm@sha256:f1f73538ebe623fd3673a35aff3df358ae1084c64c55646516e5b17b321b6c9b AS builder
+FROM rust:1.97-slim-bookworm@sha256:2775a09d208ff0d7c1f50490c45b62db929e87ba1dcbc3f2132ac71a704bcdd3 AS builder
 
 # usearch + C++ codegen need a C toolchain; pkg-config for native deps.
 RUN apt-get update \
