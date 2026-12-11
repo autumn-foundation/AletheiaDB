@@ -145,6 +145,60 @@ where
     }
 }
 
+/// Run a synchronous, potentially slow body `f` off the async runtime under a
+/// per-query wall-clock deadline, holding `guard` for as long as `f` runs.
+///
+/// `f` runs on Tokio's blocking pool (`spawn_blocking`), never on a runtime
+/// worker thread. A synchronous body passed to [`run_with_timeout`] inside an
+/// `async` block cannot be timed out (`tokio::time::timeout` checks its
+/// deadline only after the inner future yields, and a synchronous body never
+/// yields) and holds a worker thread for its whole run, so a handful of slow
+/// requests stalls every other route.
+///
+/// `guard` moves into the blocking task, so its in-flight slot is released
+/// when `f` finishes, not when the caller stops waiting: the
+/// [`InFlightLimiter`] cap bounds the number of bodies still running after
+/// their callers timed out. Pair this with an engine deadline no longer than
+/// `timeout` so a timed-out body also stops promptly.
+///
+/// A `Duration::ZERO` timeout waits for `f` without a deadline.
+///
+/// # Errors
+///
+/// Returns [`AletheiaHttpError::ResourceLimitExceeded`] (`WallClockTimeout`;
+/// `retriable = !is_write`) when the deadline elapses before `f` returns, and
+/// [`AletheiaHttpError::Internal`] when `f` panics.
+pub async fn run_blocking_with_timeout<F, T>(
+    timeout: Duration,
+    is_write: bool,
+    guard: InFlightGuard,
+    f: F,
+) -> Result<T, AletheiaHttpError>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let worker = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        f()
+    });
+    let joined = if timeout.is_zero() {
+        worker.await
+    } else {
+        match tokio::time::timeout(timeout, worker).await {
+            Ok(joined) => joined,
+            // Deadline first: answer now. The body keeps its slot until it
+            // returns.
+            Err(_elapsed) => return Err(timeout_error(timeout, is_write)),
+        }
+    };
+    joined.map_err(|_join_err| {
+        AletheiaHttpError::Internal(
+            "query worker terminated unexpectedly before producing a result".to_string(),
+        )
+    })
+}
+
 /// Enforce the row cap: `Ok` when `count <= max` (or `max == 0`, unlimited),
 /// else the reused non-retriable `413` [`row_cap_error`]. The boundary is
 /// inclusive — a result of exactly `max` rows is within budget.

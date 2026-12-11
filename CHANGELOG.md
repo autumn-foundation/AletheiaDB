@@ -36,9 +36,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   carries); an over-quota commit is refused whole with `RESOURCE_EXHAUSTED`,
   and `usage()` counts every committed write. Databases outside a
   `TenantManager` are unchanged.
+- `aletheia-server` and `aletheia-daemon`: a few slow reads no longer freeze
+  the whole server. `query`, `traverse`, `list_nodes`, `get_schema`,
+  `find_similar` and `hybrid_query` ran synchronously on the async runtime's
+  worker threads, so as many slow calls as the host has cores (from any
+  `reader` key) left every other route, `/status` included, without an answer,
+  and the server's `query_timeout` never fired. These tools now run on the
+  blocking pool under the `query_timeout` deadline, holding their in-flight
+  slot until they finish. The shared MCP engine also takes `query_timeout` as
+  its default deadline and as the ceiling for a per-call `limits.timeout_ms`,
+  which could stretch a query to 300 s; a larger override is now refused like
+  any over-ceiling override.
 
 ### Added
 
+- Retraction preview (experimental, `semantic-reasoning`):
+  `AletheiaDB::preview_retraction(&RetractionPreviewQuery)` answers "what loses
+  trust if I retract this?" before the write. For every live conclusion
+  downstream (through derivation lineage) of the target facts it reports the
+  computed confidence now and the value it would have once the targets are
+  retracted, its lineage hop depth, whether it loses all trust, and whether it
+  falls below an optional threshold, largest drop first. The "after" value is
+  the trust evaluator's own answer, so it matches `computed_confidence` once
+  the retraction lands. Read-only. See `docs/guides/trust-propagation.md` and
+  `docs/plans/2026-12-11-retraction-preview.md`.
 - Stale premises (experimental, `semantic-temporal`):
   `AletheiaDB::stale_premises(&StalePremiseQuery)` lists every conclusion that
   is still in force but was derived (through derivation lineage) from a fact

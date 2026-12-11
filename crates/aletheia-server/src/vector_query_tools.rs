@@ -33,7 +33,7 @@
 //!    [`ServerState::mcp_server`](crate::state::ServerState::mcp_server). Each
 //!    runs under the **exact** B4 resource-limits wiring `traverse` / `list_nodes`
 //!    use — a bounded in-flight admission guard released by RAII on any exit, a
-//!    per-query wall-clock [`run_with_timeout`], and a serialized-byte cap
+//!    per-query wall-clock [`run_blocking_with_timeout`], and a serialized-byte cap
 //!    ([`check_byte_cap_of`]) — because all three are potentially-slow reads
 //!    (mirroring the legacy HTTP `/query` execution model). Each is registered in
 //!    [`crate::edge_tools::DISPATCH_ROUTED_READ_TOOLS`] with its hardcoded literal
@@ -72,7 +72,7 @@
 //! the MCP method's `String` return exactly.
 
 use crate::edge_tools::{insert_budget, insert_opt};
-use crate::security::resource_limits::{check_byte_cap_of, run_with_timeout};
+use crate::security::resource_limits::{check_byte_cap_of, run_blocking_with_timeout};
 use crate::security::{Authorized, ReadClass, ServerSecurityState};
 use crate::state::ServerState;
 use aletheiadb::http::AletheiaHttpError;
@@ -103,10 +103,10 @@ async fn dispatch_slow_read(
     args: Value,
 ) -> Result<Json<Value>, AletheiaHttpError> {
     let limits = security.limits();
-    let _guard = security.in_flight().try_acquire()?;
+    let guard = security.in_flight().try_acquire()?;
 
     let server = state.mcp_server();
-    let out = run_with_timeout(limits.timeout, false, async move {
+    let out = run_blocking_with_timeout(limits.timeout, false, guard, move || {
         server.dispatch_tool_json(tool, args)
     })
     .await?;

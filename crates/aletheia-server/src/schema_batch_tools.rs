@@ -35,7 +35,7 @@
 //!    [`ServerState::mcp_server`](crate::state::ServerState::mcp_server). It runs
 //!    under the **exact** B4 resource-limits wiring `traverse` / `list_nodes` use
 //!    — a bounded in-flight admission guard released by RAII on any exit, a
-//!    per-query wall-clock [`run_with_timeout`], and a serialized-byte cap
+//!    per-query wall-clock [`run_blocking_with_timeout`], and a serialized-byte cap
 //!    ([`check_byte_cap_of`]) — because the `as_of` scan is a potentially-slow
 //!    read. It is registered in
 //!    [`crate::edge_tools::DISPATCH_ROUTED_READ_TOOLS`] with the hardcoded literal
@@ -67,7 +67,7 @@
 //! JSON verbatim with a 200, matching the MCP method's `String` return exactly.
 
 use crate::edge_tools::insert_budget;
-use crate::security::resource_limits::{check_byte_cap_of, run_with_timeout};
+use crate::security::resource_limits::{check_byte_cap_of, run_blocking_with_timeout};
 use crate::security::{Authorized, MetricsClass, ReadClass, ServerSecurityState, WriteClass};
 use crate::state::ServerState;
 use aletheiadb::http::AletheiaHttpError;
@@ -147,7 +147,7 @@ pub async fn get_schema(
     // (429 on deadline), and a serialized-byte cap on the exact wire response
     // (413). Generous defaults make this a no-op on the parity path.
     let limits = security.limits();
-    let _guard = security.in_flight().try_acquire()?;
+    let guard = security.in_flight().try_acquire()?;
 
     // Route through the shared server's `dispatch_tool_json` so the #3353 token
     // budget (read off the raw arguments) applies — the typed `get_schema`
@@ -168,7 +168,7 @@ pub async fn get_schema(
     );
     let args = Value::Object(args);
 
-    let out = run_with_timeout(limits.timeout, false, async move {
+    let out = run_blocking_with_timeout(limits.timeout, false, guard, move || {
         server.dispatch_tool_json("get_schema", args)
     })
     .await?;

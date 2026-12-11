@@ -20,8 +20,8 @@
 //! router with a `ConnectInfo` peer so the per-IP key extracts and throttles)
 //! and that a per-query timeout maps to the shared #3234 `RESOURCE_EXHAUSTED`
 //! `429` envelope (AC4, exercised at the `run_with_timeout` seam where the
-//! mapping lives — the synchronous handler bodies cannot be interrupted mid-poll
-//! by `tokio::time::timeout`, so a route-level 429 timeout is not reproducible).
+//! mapping lives). The route-level timeout, with the slow tools on the blocking
+//! pool, is covered by `tests/warden_runtime_starvation.rs`.
 //!
 //! TDD note: the concurrency enforcement tests are written to be
 //! scheduler-robust — a controlled gate holds handlers open so peak concurrency
