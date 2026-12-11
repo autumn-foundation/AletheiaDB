@@ -77,7 +77,7 @@ fn map_error_names_the_key_for_an_object_in_an_array() {
 #[test]
 fn map_error_names_the_key_for_a_too_deep_array() {
     let mut deep = json!(1);
-    for _ in 0..=MAX_JSON_RECURSION_DEPTH {
+    for _ in 0..=MAX_RECURSION_DEPTH {
         deep = json!([deep]);
     }
     let err = json_to_property_map(&map_of(json!({ "deep": deep }))).expect_err("too deep");

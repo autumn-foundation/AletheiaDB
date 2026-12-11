@@ -674,7 +674,7 @@ impl AletheiaMcpServer {
     ) -> Result<PropertyMap, Box<CallToolResult>> {
         match properties {
             None => Ok(PropertyMap::default()),
-            Some(p) => self.json_to_property_map(p).map_err(|e| {
+            Some(p) => crate::core::property::json::json_to_property_map(p).map_err(|e| {
                 // A property-KEY interner-cap breach is a typed
                 // `StorageError::CapacityExceeded` (configurable interner cap,
                 // Issue #3716) that must render the SAME structured
@@ -697,11 +697,8 @@ impl AletheiaMcpServer {
                 ) {
                     Box::new(self.batch_db_error(Some(index), &e))
                 } else {
-                    self.batch_invalid(
-                        index,
-                        format!("Operation {index}: invalid properties: {e}"),
-                        serde_json::Map::new(),
-                    )
+                    let (message, details) = Self::property_error_parts(&e);
+                    self.batch_invalid(index, format!("Operation {index}: {message}"), details)
                 }
             }),
         }

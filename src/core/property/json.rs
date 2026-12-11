@@ -1,71 +1,58 @@
-//! JSON to property conversion, shared by the HTTP and MCP surfaces.
+//! JSON to property conversion. The HTTP and MCP surfaces use it.
+//!
+//! A JSON object is not a property value. The converter refuses it at
+//! all depths. It never drops a value (Issue #3978).
 
+use super::MAX_RECURSION_DEPTH;
+use crate::core::error::{Error, StorageError};
 use crate::core::{PropertyMap, PropertyMapBuilder, PropertyValue};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Maximum recursion depth for JSON processing to prevent stack overflow.
-const MAX_JSON_RECURSION_DEPTH: usize = 100;
-
 /// Converts a JSON object to a [`PropertyMap`].
 ///
-/// # Arguments
+/// # Errors
 ///
-/// * `json` - The JSON object (HashMap) to convert.
-///
-/// # Returns
-///
-/// * `Ok(PropertyMap)` - The converted property map.
-/// * `Err(Error)` - If conversion fails. A bad value (unsupported type, recursion
-///   limit) is an [`Error::other`](crate::core::error::Error::other) that the
-///   handler renders as `400 INVALID_ARGUMENT`; a property-KEY interner capacity
-///   breach is a typed `StorageError::CapacityExceeded` rendered as `412
-///   FAILED_PRECONDITION` (configurable interner cap).
+/// - [`StorageError::InvalidProperty`] names the key of a value that does not
+///   convert (see [`json_to_property_value`]). It is `INVALID_ARGUMENT`.
+/// - [`StorageError::CapacityExceeded`] if the key interner is full. It is
+///   `FAILED_PRECONDITION`.
 pub fn json_to_property_map(
     json: &HashMap<String, serde_json::Value>,
-) -> Result<PropertyMap, crate::core::error::Error> {
+) -> Result<PropertyMap, Error> {
     let mut builder = PropertyMapBuilder::new();
     for (key, value) in json {
-        // A value-conversion failure (unsupported type, recursion depth, oversized
-        // array) is genuine bad input: preserve it as an `Error::other` so the
-        // handler still renders it as `400 INVALID_ARGUMENT` via `from_db_error`.
-        let pv = json_to_property_value(value).map_err(crate::core::error::Error::other)?;
-        // `try_insert` interns the property KEY. A capacity exhaustion there is a
-        // TYPED `StorageError::CapacityExceeded` that must survive to the handler
-        // so it renders as an actionable `FAILED_PRECONDITION` (412) naming
-        // `persistence.max_interned_strings`, NOT a generic 400 (configurable
-        // interner cap). Propagate the typed error verbatim.
+        let pv = json_to_property_value(value).map_err(|reason| {
+            Error::Storage(StorageError::InvalidProperty {
+                key: key.clone(),
+                reason,
+            })
+        })?;
         builder = builder.try_insert(key.as_str(), pv)?;
     }
     Ok(builder.build())
 }
 
-/// Converts a serde JSON Value to a [`PropertyValue`].
+/// Converts a JSON value to a [`PropertyValue`].
 ///
-/// # Mappings
-///
-/// | JSON Type | AletheiaDB Type | Notes |
-/// |-----------|------------------|-------|
-/// | `null` | `Null` | |
-/// | `boolean` | `Bool` | |
-/// | `number` (int) | `Int` | |
-/// | `number` (float)| `Float` | |
-/// | `string` | `String` | |
-/// | `array` | `Vector` | If array contains only numbers |
-/// | `array` | `Array` | Mixed types or nested arrays |
-/// | `object` | N/A | Not supported (returns error) |
-///
-/// # Heuristics
-///
-/// When encountering a JSON array, the converter attempts to interpret it as a
-/// numeric vector (`PropertyValue::Vector`) if all elements are numbers. If
-/// any element is not a number, it falls back to a generic array (`PropertyValue::Array`).
+/// | JSON | Property value |
+/// |------|----------------|
+/// | `null` | `Null` |
+/// | `boolean` | `Bool` |
+/// | integer | `Int` |
+/// | other number | `Float` |
+/// | `string` | `String` |
+/// | array of numbers only | `Vector` (`f32`) |
+/// | other array | `Array` |
+/// | `object` | error |
 ///
 /// # Errors
 ///
-/// Returns an error if:
-/// - The structure is too deeply nested (exceeds 100 levels).
-/// - The JSON contains objects (nested objects are not supported as property values).
+/// - The value is an object, or an array holds an object at any depth.
+/// - The arrays nest [`MAX_RECURSION_DEPTH`] levels or more.
+/// - An array has more than
+///   [`MAX_ARRAY_ELEMENTS`](super::MAX_ARRAY_ELEMENTS) elements, or a vector
+///   has more than [`MAX_VECTOR_DIMENSIONS`](super::MAX_VECTOR_DIMENSIONS).
 pub fn json_to_property_value(value: &serde_json::Value) -> Result<PropertyValue, String> {
     json_to_property_value_recursive(value, 0)
 }
@@ -74,11 +61,9 @@ fn json_to_property_value_recursive(
     value: &serde_json::Value,
     depth: usize,
 ) -> Result<PropertyValue, String> {
-    // Changed > to >= for strict limit adherence
-    if depth >= MAX_JSON_RECURSION_DEPTH {
+    if depth >= MAX_RECURSION_DEPTH {
         return Err(format!(
-            "Recursion limit exceeded (max {})",
-            MAX_JSON_RECURSION_DEPTH
+            "Recursion limit exceeded (max {MAX_RECURSION_DEPTH})"
         ));
     }
 
@@ -135,9 +120,11 @@ fn json_to_property_value_recursive(
                 .collect();
             Ok(PropertyValue::Array(Arc::new(values?)))
         }
-        serde_json::Value::Object(_) => {
-            Err("Nested objects are not supported as property values".to_string())
-        }
+        serde_json::Value::Object(_) => Err(
+            "JSON objects are not supported. Use a string, number, boolean, null, \
+                 or an array of these."
+                .to_string(),
+        ),
     }
 }
 
