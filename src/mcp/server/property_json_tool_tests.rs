@@ -102,8 +102,14 @@ fn create_node_keeps_scalars_and_arrays() {
 
 #[test]
 fn update_node_is_refused_and_keeps_the_old_value() {
-    let (db, server) = setup();
-    let id = node(&db).as_u64();
+    let (_db, server) = setup();
+    let (value, is_error) = call(
+        &server,
+        "create_node",
+        json!({"label": "Doc", "properties": {"keep": 1}}),
+    );
+    assert!(!is_error, "{value}");
+    let id = value["id"].as_u64().expect("node id");
     let (value, is_error) = call(
         &server,
         "update_node",
@@ -121,6 +127,10 @@ fn update_node_is_refused_and_keeps_the_old_value() {
     let (value, is_error) = call(&server, "get_node", json!({"node_id": id}));
     assert!(!is_error, "{value}");
     assert_eq!(value["properties"]["meta"], "old", "{value}");
+    assert_eq!(
+        value["properties"]["keep"], 1,
+        "update_node merges: {value}"
+    );
 }
 
 #[test]

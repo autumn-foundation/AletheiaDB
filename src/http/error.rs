@@ -472,6 +472,18 @@ impl AletheiaHttpError {
             };
         }
 
+        // --- A bad property value (Issue #3978). ---
+        // The same message and details as the MCP surface.
+        if let E::Storage(se @ crate::core::error::StorageError::InvalidProperty { key, .. }) = e {
+            return Self::Structured {
+                code: "INVALID_ARGUMENT",
+                status: StatusCode::BAD_REQUEST,
+                retriable: false,
+                message: se.to_string(),
+                details: Some(json!({ "field": "properties", "key": key })),
+            };
+        }
+
         // Every other db error keeps the prior write-path mapping (400
         // BadRequest), preserving the contract that genuine bad input stays 400.
         Self::BadRequest(e.to_string())

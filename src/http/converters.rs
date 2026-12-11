@@ -8,6 +8,7 @@
 //! To prevent stack overflow attacks via deeply nested JSON structures, recursive
 //! conversion functions enforce a maximum recursion depth of 100 levels.
 
+use crate::core::property::MAX_RECURSION_DEPTH as MAX_JSON_RECURSION_DEPTH;
 pub(crate) use crate::core::property::json::json_to_property_map;
 use crate::core::{GLOBAL_INTERNER, PropertyMap, PropertyValue};
 use crate::query::converter::ParameterValue;
@@ -16,9 +17,6 @@ use crate::query::ir::PredicateValue;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
-
-/// Maximum recursion depth for JSON processing to prevent stack overflow.
-const MAX_JSON_RECURSION_DEPTH: usize = 100;
 
 /// Resolves an interned string to its string representation.
 ///

@@ -120,8 +120,9 @@ async fn error_cases_return_correct_status_codes() {
     .await;
     assert_eq!(status, 404, "expected 404 for non-existent node");
 
-    // 400 for nested-object property (unsupported)
-    let (status, _) = post_query(
+    // 400 for nested-object property (unsupported). The error names the key
+    // (Issue #3978).
+    let (status, body) = post_query(
         &client,
         &json!({
             "operation": "create_node",
@@ -131,6 +132,9 @@ async fn error_cases_return_correct_status_codes() {
     )
     .await;
     assert_eq!(status, 400, "expected 400 for nested object property");
+    assert_eq!(body["error"]["code"], "INVALID_ARGUMENT", "{body}");
+    assert_eq!(body["error"]["details"]["key"], "nested", "{body}");
+    assert_eq!(body["error"]["details"]["field"], "properties", "{body}");
 }
 
 /// Issue #3629/#3234: a uniqueness violation raised on the legacy JSON-RPC

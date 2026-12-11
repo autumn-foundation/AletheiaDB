@@ -197,6 +197,35 @@ temporally scoped by the engine's planner.
 A numeric array parameter is bound as an embedding, so the LLM never has to
 string-concatenate vectors into the query text.
 
+## Property values
+
+The write tools (`create_node`, `update_node`, `create_edge`, `update_edge`,
+`create_node_with_embedding`, `apply_batch`) and the `property_value` lookup
+accept these JSON values:
+
+| JSON | Stored as |
+|------|-----------|
+| `null`, boolean, string | the same type |
+| integer / other number | `Int` / `Float` |
+| array of numbers only | vector (`f32`) |
+| other array | array |
+
+A JSON object is not a property value. The tool refuses an object, and an
+array that holds an object at any depth (Issue #3978). The call stores
+nothing and returns `INVALID_ARGUMENT` with the key:
+
+```json
+{"error": {"code": "INVALID_ARGUMENT", "retriable": false,
+  "message": "Invalid property 'meta': JSON objects are not supported. ...",
+  "details": {"field": "properties", "key": "meta"}}}
+```
+
+To keep nested data, flatten it (`"meta_lang": "en"`) or store it as a JSON
+string. The HTTP API (`POST /query`) uses the same converter and returns the
+same error.
+
+`update_node` and `update_edge` merge: keys that you do not give stay.
+
 ## Recording facts at a specific valid time
 
 `query` is read-only, but the structured write tools it complements

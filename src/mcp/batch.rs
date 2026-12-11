@@ -115,7 +115,9 @@ pub enum BatchOperation {
         #[schemars(description = "The label/type of the node (e.g., 'Person')")]
         label: String,
         /// Properties to set on the node as key-value pairs.
-        #[schemars(description = "Properties to set on the node as key-value pairs")]
+        #[schemars(
+            description = "Properties to set on the node as key-value pairs. Values: string, number, boolean, null, or an array of these. A JSON object is refused."
+        )]
         properties: Option<HashMap<String, serde_json::Value>>,
         /// Optional valid time (ISO 8601 or microseconds since epoch).
         #[schemars(
@@ -160,7 +162,9 @@ pub enum BatchOperation {
         #[schemars(description = "The label/type of the edge (e.g., 'KNOWS')")]
         label: String,
         /// Properties to set on the edge as key-value pairs.
-        #[schemars(description = "Properties to set on the edge as key-value pairs")]
+        #[schemars(
+            description = "Properties to set on the edge as key-value pairs. Values: string, number, boolean, null, or an array of these. A JSON object is refused."
+        )]
         properties: Option<HashMap<String, serde_json::Value>>,
         /// Optional valid time (ISO 8601 or microseconds since epoch).
         #[schemars(
@@ -187,7 +191,9 @@ pub enum BatchOperation {
         )]
         node_id: BatchNodeRef,
         /// Properties to merge into the node.
-        #[schemars(description = "Properties to set (merged with existing properties)")]
+        #[schemars(
+            description = "Properties to set (merged with existing properties). Values: string, number, boolean, null, or an array of these. A JSON object is refused."
+        )]
         properties: HashMap<String, serde_json::Value>,
         /// Optional valid time (ISO 8601 or microseconds since epoch).
         #[schemars(
@@ -205,7 +211,9 @@ pub enum BatchOperation {
         #[schemars(description = "The committed edge id to update")]
         edge_id: u64,
         /// Properties to merge into the edge.
-        #[schemars(description = "Properties to set (merged with existing properties)")]
+        #[schemars(
+            description = "Properties to set (merged with existing properties). Values: string, number, boolean, null, or an array of these. A JSON object is refused."
+        )]
         properties: HashMap<String, serde_json::Value>,
         /// Optional valid time (ISO 8601 or microseconds since epoch).
         #[schemars(

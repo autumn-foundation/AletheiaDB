@@ -169,7 +169,9 @@ pub struct CreateNodeRequest {
     pub label: String,
 
     /// Properties to set on the node as key-value pairs.
-    #[schemars(description = "Properties to set on the node as key-value pairs")]
+    #[schemars(
+        description = "Properties to set on the node as key-value pairs. Values: string, number, boolean, null, or an array of these. A JSON object is refused."
+    )]
     pub properties: Option<HashMap<String, serde_json::Value>>,
 
     /// Optional valid time: when this fact became true in the real world.
@@ -220,8 +222,11 @@ pub struct UpdateNodeRequest {
     #[schemars(description = "The unique identifier of the node to update")]
     pub node_id: u64,
 
-    /// New properties to set (replaces all existing properties).
-    #[schemars(description = "New properties to set (replaces all existing properties)")]
+    /// Properties to set. They merge with the existing properties.
+    #[schemars(
+        description = "Properties to set. They merge with the existing properties; keys not given \
+                       stay. Values: string, number, boolean, null, or an array of these. A JSON object is refused."
+    )]
     pub properties: HashMap<String, serde_json::Value>,
 
     /// Optional valid time: when this update became true in the real world.
@@ -472,7 +477,9 @@ pub struct CreateEdgeRequest {
     pub label: String,
 
     /// Properties to set on the edge as key-value pairs.
-    #[schemars(description = "Properties to set on the edge as key-value pairs")]
+    #[schemars(
+        description = "Properties to set on the edge as key-value pairs. Values: string, number, boolean, null, or an array of these. A JSON object is refused."
+    )]
     pub properties: Option<HashMap<String, serde_json::Value>>,
 
     /// Optional valid time: when this relationship became true in the real world.
@@ -522,8 +529,11 @@ pub struct UpdateEdgeRequest {
     #[schemars(description = "The unique identifier of the edge to update")]
     pub edge_id: u64,
 
-    /// New properties to set (replaces all existing properties).
-    #[schemars(description = "New properties to set (replaces all existing properties)")]
+    /// Properties to set. They merge with the existing properties.
+    #[schemars(
+        description = "Properties to set. They merge with the existing properties; keys not given \
+                       stay. Values: string, number, boolean, null, or an array of these. A JSON object is refused."
+    )]
     pub properties: HashMap<String, serde_json::Value>,
 
     /// Optional valid time: when this update became true in the real world.
@@ -947,7 +957,7 @@ pub struct CreateNodeWithEmbeddingRequest {
     /// Optional additional properties to set on the node.
     #[schemars(
         description = "Optional additional non-embedding properties to set on the node as \
-                       key-value pairs."
+                       key-value pairs. Values: string, number, boolean, null, or an array of these. A JSON object is refused."
     )]
     pub properties: Option<HashMap<String, serde_json::Value>>,
 

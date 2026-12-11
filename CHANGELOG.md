@@ -192,6 +192,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MCP writes no longer drop a property value that is a JSON object
+  (Issue #3978). `create_node`, `update_node`, `create_edge`, `update_edge`,
+  `create_node_with_embedding` and `apply_batch` dropped an object value, and
+  each object element of an array, and reported success. They now refuse the
+  call with `INVALID_ARGUMENT`, name the key in the message and in
+  `details.key`, and store nothing. The MCP and HTTP surfaces now use one
+  converter (`src/core/property/json.rs`), so MCP also gets the HTTP depth,
+  array-size and vector-dimension limits. The `property_value` lookup refuses
+  the same values. The HTTP error for a bad property value now also has
+  `details: {field, key}`.
+
 - AQL and Cypher `AS OF` / `BETWEEN` queries with a property-equality `WHERE`
   (`WHERE n.name = 'x'` or `MATCH (n:Label {name: 'x'})`) now match the
   properties each node had at that time. The planner had fused the filter
