@@ -873,3 +873,61 @@ fn test_planner_integration_with_order_by() {
         crate::query::planner::PhysicalOp::Empty
     ));
 }
+
+// ========================================================================
+// Issue #3979: AS OF / BETWEEN accept ISO 8601 literals
+// ========================================================================
+
+/// 2024-01-15T10:00:00Z in microseconds.
+const T_2024_01_15_10: i64 = 1_705_312_800_000_000;
+
+fn temporal_ctx(aql: &str) -> crate::query::plan::TemporalContext {
+    let ast = Parser::parse(aql).unwrap();
+    AstConverter::new()
+        .convert(&ast)
+        .unwrap()
+        .temporal_context
+        .expect("a temporal context")
+}
+
+#[test]
+fn as_of_iso_matches_microseconds() {
+    let iso = temporal_ctx("AS OF '2024-01-15T10:00:00Z' MATCH (n) RETURN n");
+    let us = temporal_ctx("AS OF '1705312800000000' MATCH (n) RETURN n");
+    assert_eq!(iso.valid_time_as_of, Some(Timestamp::from(T_2024_01_15_10)));
+    assert_eq!(iso.valid_time_as_of, us.valid_time_as_of);
+}
+
+#[test]
+fn as_of_two_arg_iso_sets_both_axes() {
+    let ctx = temporal_ctx(
+        "AS OF '2024-01-15T10:00:00Z', '2024-01-20T00:00:00+00:00' MATCH (n) RETURN n",
+    );
+    assert_eq!(ctx.valid_time_as_of, Some(Timestamp::from(T_2024_01_15_10)));
+    assert_eq!(
+        ctx.transaction_time_as_of,
+        Some(Timestamp::from(1_705_708_800_000_000))
+    );
+}
+
+#[test]
+fn between_iso_and_bare_date() {
+    let ctx = temporal_ctx("BETWEEN '2024-01-01' AND '2024-12-31T23:59:59Z' MATCH (n) RETURN n");
+    let r = ctx.valid_time_between.expect("range");
+    assert_eq!(r.start(), Timestamp::from(1_704_067_200_000_000));
+    assert_eq!(r.end(), Timestamp::from(1_735_689_599_000_000));
+}
+
+#[test]
+fn as_of_offset_is_normalised_to_utc() {
+    let ctx = temporal_ctx("AS OF '2024-01-15T12:00:00+02:00' MATCH (n) RETURN n");
+    assert_eq!(ctx.valid_time_as_of, Some(Timestamp::from(T_2024_01_15_10)));
+}
+
+#[test]
+fn as_of_bad_timestamp_error_names_iso() {
+    let ast = Parser::parse("AS OF 'yesterday' MATCH (n) RETURN n").unwrap();
+    let err = AstConverter::new().convert(&ast).unwrap_err().to_string();
+    assert!(err.contains("yesterday"), "{err}");
+    assert!(err.contains("ISO"), "{err}");
+}
