@@ -483,7 +483,14 @@ fn node_history_export_one_row_per_version_with_open_valid_to_null() {
     })
     .unwrap();
 
-    let versions = db.get_node_history(id).unwrap().versions.len();
+    // One row per write, plus one per still-recorded structural slice.
+    let slices = db
+        .get_node_valid_time_slices(id)
+        .unwrap()
+        .iter()
+        .filter(|v| v.version_id.is_structural())
+        .count();
+    let versions = db.get_node_history(id).unwrap().versions.len() + slices;
     assert!(versions >= 2, "expected at least two versions");
 
     let path = files.path().join("node_history.parquet");
@@ -765,9 +772,9 @@ fn node_history_tombstone_equals_closed_valid_interval() {
     let tomb_idx = schema.index_of("tombstone").unwrap();
     let valid_to_idx = schema.index_of("valid_to").unwrap();
 
-    // Pin the documented v1 semantics exactly: a row is a tombstone iff its valid
-    // interval is closed (non-null valid_to) — which also flags valid-time-superseded
-    // versions, not only deletes/retractions.
+    // Pin the documented v1 semantics: a write row is a tombstone iff its valid
+    // interval is closed (non-null valid_to). A structural slice is never one.
+    let structural_idx = schema.index_of("structural").unwrap();
     for batch in &batches {
         let tomb = batch
             .column(tomb_idx)
@@ -779,11 +786,17 @@ fn node_history_tombstone_equals_closed_valid_interval() {
             .as_any()
             .downcast_ref::<TimestampMicrosecondArray>()
             .unwrap();
+        let structural = batch
+            .column(structural_idx)
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .unwrap();
         for i in 0..tomb.len() {
+            let expected = !structural.value(i) && !valid_to.is_null(i);
             assert_eq!(
                 tomb.value(i),
-                !valid_to.is_null(i),
-                "tombstone must equal (valid interval closed)"
+                expected,
+                "tombstone = write with closed valid"
             );
         }
     }
@@ -927,4 +940,198 @@ fn namespaced_export_elides_reserved_ride_along_key() {
         let (schema, batches) = read_parquet(path);
         assert_no_reserved_in_parquet(&schema, &batches);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Issue #3989: history file carries the current valid-time slices
+// ---------------------------------------------------------------------------
+
+/// One exported history row, reduced to what the oracle needs.
+struct HistRow {
+    k: i64,
+    version_is_null: bool,
+    valid_from: i64,
+    valid_to: Option<i64>,
+    transaction_to: Option<i64>,
+    tombstone: bool,
+    structural: bool,
+}
+
+fn read_hist_rows(path: &Path) -> Vec<HistRow> {
+    use arrow::array::Int64Array;
+    let (schema, batches) = read_parquet(path);
+    let col = |b: &RecordBatch, n: &str| b.column(schema.index_of(n).unwrap()).clone();
+    let mut rows = Vec::new();
+    for b in &batches {
+        let k = col(b, "k");
+        let k = k.as_any().downcast_ref::<Int64Array>().unwrap();
+        let ver = col(b, "version");
+        let ts = |n: &str| col(b, n);
+        let (vf, vt, tt) = (ts("valid_from"), ts("valid_to"), ts("transaction_to"));
+        let vf = vf
+            .as_any()
+            .downcast_ref::<TimestampMicrosecondArray>()
+            .unwrap();
+        let vt = vt
+            .as_any()
+            .downcast_ref::<TimestampMicrosecondArray>()
+            .unwrap();
+        let tt = tt
+            .as_any()
+            .downcast_ref::<TimestampMicrosecondArray>()
+            .unwrap();
+        let tomb = col(b, "tombstone");
+        let tomb = tomb.as_any().downcast_ref::<BooleanArray>().unwrap();
+        let st = col(b, "structural");
+        let st = st.as_any().downcast_ref::<BooleanArray>().unwrap();
+        for i in 0..b.num_rows() {
+            rows.push(HistRow {
+                k: k.value(i),
+                version_is_null: ver.is_null(i),
+                valid_from: vf.value(i),
+                valid_to: (!vt.is_null(i)).then(|| vt.value(i)),
+                transaction_to: (!tt.is_null(i)).then(|| tt.value(i)),
+                tombstone: tomb.value(i),
+                structural: st.value(i),
+            });
+        }
+    }
+    rows
+}
+
+/// The guide's recipe: valid at `v`, still recorded.
+fn recipe(rows: &[HistRow], v: i64) -> Vec<i64> {
+    rows.iter()
+        .filter(|r| r.valid_from <= v && r.valid_to.is_none_or(|t| t > v))
+        .filter(|r| r.transaction_to.is_none())
+        .map(|r| r.k)
+        .collect()
+}
+
+const Y2000: i64 = 946_684_800;
+const Y2005: i64 = 1_104_537_600;
+const Y2010: i64 = 1_262_304_000;
+const Y2024: i64 = 1_704_067_200;
+
+#[test]
+fn node_history_backdated_update_matches_get_node_at_time() {
+    let files = TempDir::new().unwrap();
+    let (_tmp, db) = create_test_db().unwrap();
+    let id = db
+        .write(|tx| {
+            tx.create_node_with_valid_time(
+                "Fact",
+                PropertyMapBuilder::new().insert("k", 1_i64).build(),
+                Some(time::from_secs(Y2000)),
+            )
+        })
+        .unwrap();
+    db.write(|tx| {
+        tx.update_node_with_valid_time(
+            id,
+            PropertyMapBuilder::new().insert("k", 2_i64).build(),
+            Some(time::from_secs(Y2010)),
+        )
+    })
+    .unwrap();
+
+    let path = files.path().join("h.node_history.parquet");
+    let report = db.export().node_history_to_parquet(&path).unwrap();
+    let rows = read_hist_rows(&path);
+    assert_eq!(rows.len(), report.node_versions_exported);
+
+    for y in [Y2005, Y2024] {
+        let node = db
+            .get_node_at_time(id, time::from_secs(y), time::now())
+            .unwrap();
+        let want = node.properties.get("k").and_then(PropertyValue::as_int);
+        assert_eq!(
+            recipe(&rows, y * 1_000_000),
+            vec![want.unwrap()],
+            "valid {y}"
+        );
+    }
+
+    // The carry-forward slice is flagged, is not a write, and is not a delete.
+    let slice = rows.iter().find(|r| r.structural).expect("structural row");
+    assert!(slice.version_is_null);
+    assert!(!slice.tombstone);
+    assert_eq!(slice.valid_to, Some(Y2010 * 1_000_000));
+    assert!(slice.transaction_to.is_none());
+    // Write rows are not structural.
+    assert_eq!(rows.iter().filter(|r| !r.structural).count(), 2);
+}
+
+#[test]
+fn edge_history_backdated_update_has_structural_slice() {
+    let files = TempDir::new().unwrap();
+    let (_tmp, db) = create_test_db().unwrap();
+    let a = db.create_node("N", PropertyMap::new()).unwrap();
+    let b = db.create_node("N", PropertyMap::new()).unwrap();
+    let e = db
+        .write(|tx| {
+            tx.create_edge_with_valid_time(
+                a,
+                b,
+                "R",
+                PropertyMapBuilder::new().insert("k", 1_i64).build(),
+                Some(time::from_secs(Y2000)),
+            )
+        })
+        .unwrap();
+    db.write(|tx| {
+        tx.update_edge_with_valid_time(
+            e,
+            PropertyMapBuilder::new().insert("k", 2_i64).build(),
+            Some(time::from_secs(Y2010)),
+        )
+    })
+    .unwrap();
+
+    let path = files.path().join("h.edge_history.parquet");
+    db.export().edge_history_to_parquet(&path).unwrap();
+    let rows = read_hist_rows(&path);
+    assert_eq!(recipe(&rows, Y2005 * 1_000_000), vec![1]);
+    assert_eq!(recipe(&rows, Y2024 * 1_000_000), vec![2]);
+}
+
+#[test]
+fn node_history_without_supersession_has_no_structural_rows() {
+    let files = TempDir::new().unwrap();
+    let (_tmp, db) = create_test_db().unwrap();
+    db.write(|tx| {
+        tx.create_node_with_valid_time(
+            "Fact",
+            PropertyMapBuilder::new().insert("k", 1_i64).build(),
+            Some(time::from_secs(Y2000)),
+        )
+    })
+    .unwrap();
+    let path = files.path().join("h.node_history.parquet");
+    db.export().node_history_to_parquet(&path).unwrap();
+    let rows = read_hist_rows(&path);
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].structural);
+    assert!(!rows[0].version_is_null);
+}
+
+#[test]
+fn deleted_node_history_has_no_structural_rows() {
+    let files = TempDir::new().unwrap();
+    let (_tmp, db) = create_test_db().unwrap();
+    let id = db
+        .write(|tx| {
+            tx.create_node_with_valid_time(
+                "Fact",
+                PropertyMapBuilder::new().insert("k", 1_i64).build(),
+                Some(time::from_secs(Y2000)),
+            )
+        })
+        .unwrap();
+    db.write(|tx| tx.delete_node(id)).unwrap();
+    let path = files.path().join("h.node_history.parquet");
+    db.export().node_history_to_parquet(&path).unwrap();
+    let rows = read_hist_rows(&path);
+    assert!(rows.iter().all(|r| !r.structural));
+    assert!(recipe(&rows, Y2024 * 1_000_000).is_empty());
 }

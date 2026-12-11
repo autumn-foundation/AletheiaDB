@@ -183,12 +183,13 @@ Shared tail columns (all appear **after** the property columns):
 
 | Column | Type | Nullable | Notes |
 |--------|------|----------|-------|
-| `version` | int64 | no | Sequential version number (1, 2, 3, …). |
+| `version` | int64 | yes | Write number (1, 2, 3, …). **Null on a structural row.** |
 | `valid_from` | timestamp(µs, UTC) | yes | Start of the version's valid interval. |
 | `valid_to` | timestamp(µs, UTC) | yes | **Null = still-open interval** (never a sentinel). |
 | `transaction_time` | timestamp(µs, UTC) | yes | When the version was recorded (transaction-interval start). |
 | `transaction_to` | timestamp(µs, UTC) | yes | End of the transaction interval; **null = still-recorded (open)**. A non-null value marks a version superseded in transaction time. |
-| `tombstone` | bool | no | `true` iff the version's valid interval is **closed** (see the note below). |
+| `tombstone` | bool | no | `true` iff the row is a write and its valid interval is **closed** (see the note below). |
+| `structural` | bool | no | `true` on a carry-forward slice (see below). |
 | `provenance_source` | string | yes | #3224 provenance. |
 | `provenance_confidence` | double | yes | |
 | `provenance_note` | string | yes | |
@@ -200,11 +201,18 @@ as a JSON/Parquet **null** `valid_to` (and, for the transaction dimension, a nul
 `transaction_to`), never the internal `TIMESTAMP_MAX` sentinel, so a downstream reader
 never mistakes it for a real far-future timestamp.
 
-**`tombstone` semantics (v1 limitation):** `tombstone` is exactly *"this version's
-valid interval is closed"* (`valid_to` is non-null). This flags deletions and
-retractions, **but also ordinary valid-time supersessions** — an update that closes the
-prior version's valid interval sets `tombstone = true` on that superseded version even
-though nothing was deleted. The changefeed's delete signal only marks empty (zero-width)
+**Structural rows:** a backdated or later-`valid_time` update does not edit the old
+version. It adds a *carry-forward* slice that keeps the old properties over the
+interval that the update bounds (ADR-0061). The history file has one row per write, plus
+one `structural = true` row for each such slice that is still recorded. A structural row
+has a null `version` and `tombstone = false`. The superseded write row keeps its
+`valid_to`, but its `transaction_to` is set. To get what the database believes now, add
+`transaction_to IS NULL` to the valid-time predicate.
+
+**`tombstone` semantics (v1 limitation):** on a write row, `tombstone` is exactly *"this
+version's valid interval is closed"* (`valid_to` is non-null). This flags deletions and
+retractions, **but also a write whose valid interval a later write closes in place**.
+A structural row is never a tombstone. The changefeed's delete signal only marks empty (zero-width)
 valid ranges, so it cannot distinguish a non-empty retraction from a supersession either;
 a precise delete/retract-only flag is a tracked follow-up. Read `tombstone` as
 "validity ended here", not strictly "deleted here".
@@ -259,6 +267,7 @@ well under 1 GB).
   dropped; only the microsecond wallclock is written.
 - **History enumeration** uses the whole-window changefeed, so deleted/retracted
   entities *are* exported with their full version history and tombstone. A deleted
+  entity has no structural rows. A deleted
   **edge**'s endpoints are recovered by reconstructing the edge at one of its own
   versions' coordinates, so `source_key` / `target_key` are populated even for an edge no
   longer in current state (they are only null in the rare case no version reconstructs).
@@ -288,7 +297,8 @@ of each label were valid on 2024-01-01?"*:
 ```sql
 SELECT label, count(*) AS facts_valid
 FROM 'node_history.parquet'
-WHERE valid_from <= TIMESTAMPTZ '2024-01-01 00:00:00+00'
+WHERE transaction_to IS NULL
+  AND valid_from <= TIMESTAMPTZ '2024-01-01 00:00:00+00'
   AND (valid_to IS NULL OR valid_to > TIMESTAMPTZ '2024-01-01 00:00:00+00')
 GROUP BY label
 ORDER BY facts_valid DESC;

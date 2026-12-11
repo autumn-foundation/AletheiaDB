@@ -13,9 +13,11 @@
 //!   [`EdgeMapping`](crate::api::import::EdgeMapping) expect, so the file re-imports
 //!   losslessly for scalars, timestamps, and `list<float32>` embeddings.
 //! - **Full bi-temporal history export** ([`Exporter::node_history_to_parquet`] /
-//!   [`Exporter::edge_history_to_parquet`]) writes **one row per version** with
+//!   [`Exporter::edge_history_to_parquet`]) writes **one row per write**, plus one
+//!   `structural` row per still-recorded carry-forward slice (ADR-0061), with
 //!   `valid_from`, `valid_to` (**null = open interval**, never a sentinel),
-//!   `transaction_time`, a `tombstone` marker, and the five provenance columns.
+//!   `transaction_time`, `transaction_to`, a `tombstone` marker, and the five
+//!   provenance columns. Filter `transaction_to IS NULL` for the current belief.
 //!
 //! # Streaming and memory
 //!
@@ -82,9 +84,9 @@ pub struct ExportReport {
     pub nodes_exported: usize,
     /// Number of current-state edges written (current-state edge export).
     pub edges_exported: usize,
-    /// Number of node **versions** written (history node export).
+    /// Number of node history **rows** written: writes and structural slices.
     pub node_versions_exported: usize,
-    /// Number of edge **versions** written (history edge export).
+    /// Number of edge history **rows** written: writes and structural slices.
     pub edge_versions_exported: usize,
 }
 

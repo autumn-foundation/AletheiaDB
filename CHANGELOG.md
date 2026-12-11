@@ -192,6 +192,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `aletheia export --mode history` now writes the carry-forward slices that
+  a later `valid_time` update leaves (ADR-0061). Before, the believed slice
+  over the superseded interval was missing, so the guide's DuckDB query counted
+  the entity twice for a current date. The new `structural` column marks these
+  rows, and their `version` is null. The guide's query now adds
+  `transaction_to IS NULL`. (Issue #3989)
 - AQL and Cypher `AS OF` / `BETWEEN` queries with a property-equality `WHERE`
   (`WHERE n.name = 'x'` or `MATCH (n:Label {name: 'x'})`) now match the
   properties each node had at that time. The planner had fused the filter
