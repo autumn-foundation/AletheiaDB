@@ -10208,6 +10208,15 @@ impl AletheiaMcpServer {
             .map(|tool| serde_json::Value::Object((*tool.input_schema).clone()))
     }
 
+    /// Test-only accessor returning the advertised description of a tool.
+    #[cfg(test)]
+    pub(crate) fn tool_description_for_test(&self, name: &str) -> Option<String> {
+        tool_definitions()
+            .iter()
+            .find(|tool| tool.name == name)
+            .and_then(|tool| tool.description.as_ref().map(ToString::to_string))
+    }
+
     /// Dispatch a tool call by name to its handler.
     ///
     /// Shared between [`ServerHandler::call_tool`] and tests so that every
@@ -10928,7 +10937,8 @@ fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "update_node",
-            "Update an existing node's properties. Optionally pass `valid_time` (ISO 8601 or \
+            "Update an existing node's properties. The update merges: omitted keys keep their \
+                     values. Optionally pass `valid_time` (ISO 8601 or \
                      microseconds since epoch) to record when this update became true in the real \
                      world; omit it to default to the transaction time. Transaction time is always \
                      system-assigned.",
@@ -11017,7 +11027,8 @@ fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "update_edge",
-            "Update an existing edge's properties. Optionally pass `valid_time` (ISO 8601 or \
+            "Update an existing edge's properties. The update merges: omitted keys keep their \
+                     values. Optionally pass `valid_time` (ISO 8601 or \
                      microseconds since epoch) to record when this update became true in the real \
                      world; omit it to default to the transaction time. Transaction time is always \
                      system-assigned.",
@@ -11177,8 +11188,8 @@ fn tool_definitions() -> Vec<Tool> {
         Tool::new(
             "update_node_embedding",
             "Regenerate a node's embedding from `text` and update ONLY the embedding property \
-                     (Issue #2906). Because update_node replaces all properties, this first reads \
-                     the node and MERGES its existing properties, then overrides `embedding_property` \
+                     (Issue #2906). This reads the node, MERGES its existing properties, \
+                     then overrides `embedding_property` \
                      with the freshly generated vector — every other property is preserved. \
                      Supports optional `valid_time`. Requires the `embeddings` feature and a \
                      configured model.",

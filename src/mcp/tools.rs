@@ -220,8 +220,11 @@ pub struct UpdateNodeRequest {
     #[schemars(description = "The unique identifier of the node to update")]
     pub node_id: u64,
 
-    /// New properties to set (replaces all existing properties).
-    #[schemars(description = "New properties to set (replaces all existing properties)")]
+    /// Properties to merge onto the existing ones (PATCH).
+    #[schemars(
+        description = "Properties to merge onto the existing ones. Keys you omit keep their \
+                       values. A `null` value is stored as `null`; it does not remove the key."
+    )]
     pub properties: HashMap<String, serde_json::Value>,
 
     /// Optional valid time: when this update became true in the real world.
@@ -522,8 +525,11 @@ pub struct UpdateEdgeRequest {
     #[schemars(description = "The unique identifier of the edge to update")]
     pub edge_id: u64,
 
-    /// New properties to set (replaces all existing properties).
-    #[schemars(description = "New properties to set (replaces all existing properties)")]
+    /// Properties to merge onto the existing ones (PATCH).
+    #[schemars(
+        description = "Properties to merge onto the existing ones. Keys you omit keep their \
+                       values. A `null` value is stored as `null`; it does not remove the key."
+    )]
     pub properties: HashMap<String, serde_json::Value>,
 
     /// Optional valid time: when this update became true in the real world.
