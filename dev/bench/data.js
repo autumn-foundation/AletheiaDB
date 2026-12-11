@@ -1,5 +1,5 @@
 {
-  "lastUpdate": 1797009658859,
+  "lastUpdate": 1797022681365,
   "repoUrl": "https://github.com/autumn-foundation/AletheiaDB",
   "entries": {
     "AletheiaDB Benchmarks": [
@@ -16,43 +16,43 @@
             "username": "web-flow"
           },
           "distinct": true,
-          "id": "55507f1fe7ef4bc48891a3be32b2c0e4dc951aba",
-          "message": "🛡 Warden: enforce tenant quotas at commit so the tenant MCP server cannot exceed them (quota bypass, multi-tenancy) (#4013)\n\n<!-- claude-projects-attribution: {\"github_login\":\"madmax983\"} -->\n_Requested by **Mark** · [project\nthread](https://claude.ai/code/project/chan_012twavUzhMdehf8AdP9TR5R?thread=cmsg_012twavUzhMdehf8AdP9TR5RKs8HqWSV8NRAmaj72M3JZX)_\n\n🎯 **Surface**: multi-tenancy (`src/tenant.rs`, Issue #3365): the\ntenant-scoped MCP server `TenantHandle::mcp_server()` and writes through\n`TenantHandle::db()`.\n\n🕵️ **Threat model**: someone who controls the agent (or prompt) driving\none tenant's MCP server can create nodes and edges past that tenant's\nquota, without limit, through the server's `create_node`, `create_edge`\nand `apply_batch` tools. The operator did nothing the guide told them\nnot to do: the guide presents `mcp_server()` as the tenant-scoped\nsurface and says over-quota writes are refused. On a shared host, that\none tenant can then fill the memory and disk the other tenants use.\n\n🧪 **Reproduction**: `tests/warden_tenant_quota.rs`, committed first in\nits own commit (cb446b02). Results on trunk `18cd506`:\n\n```\nmcp_create_node_cannot_exceed_tenant_node_quota   max_nodes=2, 5 create_node calls   -> left: 5   right: 2\nmcp_create_edge_cannot_exceed_tenant_edge_quota   max_edges=1, 4 create_edge calls   -> left: 4   right: 1\nmcp_apply_batch_cannot_exceed_tenant_node_quota   max_nodes=3, 50-op apply_batch      -> left: 50  right: 0\ndb_handle_write_cannot_exceed_tenant_node_quota   max_nodes=2, 5 db().create_node     -> left: 5   right: 2\nmcp_delete_frees_tenant_quota                     2nd create over max_nodes=1 succeeded\n```\n\n🔎 **Root cause**: only `TenantHandle::create_*` checked the quota, by\nreserving through `Tenant::reserve_node` / `reserve_edge` before calling\nthe database (`src/tenant.rs`). Nothing below the handle knew the quota\nexisted, and `mcp_server()` is just\n`AletheiaMcpServer::new(Arc::clone(self.db()))`.\n\n🩹 **Fix**: the quota is now enforced where every write ends up, at\ncommit.\n- New `src/core/write_admission.rs` adds `WriteAdmission`,\n`AdmissionTicket` and `WriteDelta`.\n- `AletheiaDB` gets `write_admission: OnceLock<Arc<dyn\nWriteAdmission>>`, and every `WriteTransaction` carries it.\n- `commit_with_timestamp_inner` counts the buffered ops (creates,\ndeletes, retracts, updates) and takes a ticket after the constraint\ncheck and before the timestamp lock and WAL append. It commits the\nticket next to the constraint guard. If the commit fails, the ticket is\ndropped and its reservation is released.\n- The quota and the exact counters move into a `TenantLedger`, which\neach tenant database carries as its admission. The handle, `db()`, the\nMCP server, import, CAS and cascade deletes therefore all share one\nledger. A commit reserves only its net growth, so a delete-plus-create\nat the cap still fits. A commit that only deletes skips the byte checks,\nso a tenant that is full can still free space.\n- A database outside a `TenantManager` has no admission: its commits pay\none `OnceLock::get` and skip the step.\n- Docs: the `src/tenant.rs` module docs, the `TenantHandle::db` and\n`mcp_server` docs, `docs/guides/multi-tenancy.md`, and a CHANGELOG\n[Unreleased] Security entry.\n\n✅ **Verification and re-attacks**\n- The new test file passes: 5/5.\n- `tests/multi_tenant_isolation.rs` passes: 6/6, including the\nconcurrent soak test with 0 quota-bypass writes.\n- The `tenant::` unit tests pass: 30.\n- Full `cargo test --features\nconfig-toml,mcp-server,sharding-rpc,simulation,cypher` is green except\n`havoc_flush_deadlock` and `regression_flush_corruption`. Both fail only\nbecause the sandbox runs as root, and they fail on trunk too.\n- `cargo test -p aletheia-server` is green.\n- `cargo clippy --workspace --all-targets` with the CI feature set plus\n`cypher,sql,nova,testing` passes with `-D warnings`. `--all-features`\ncannot build here because the `ort-sys` download is blocked.\n- `cargo check --no-default-features` is clean.\n\nVariant sweep: every entity write goes through `WriteTransaction`\ncommit. I checked import (`src/api/import.rs`), CAS, cascade delete,\nretract and `apply_batch`. Restore and replica apply skip commit;\nrestore reseeds the counters.\n\nOne existing test changed:\n`tenant::tests::counter_never_underflows_on_bypass_delete` asserted the\nbypass itself (`db()` writes left unaccounted). It now asserts that\n`db()` writes are counted and that a delete through the handle balances\nthem, and it is renamed `counter_never_underflows_on_db_handle_delete`.\nI also added unit tests for net growth, for releasing the reservation\nwhen a ticket is dropped, and for releasing the node reservation when\nthe edge quota refuses the write.\n\n📡 **Blast radius**: affects v0.2.0 to v0.4.0, but only for embedders\nthat run `TenantManager` with quotas and give agents the tenant MCP\nserver. Impact is availability and accounting only. Mark chose a public\nfix PR over a private advisory.\n\n📜 **Compatibility**: a write through `TenantHandle::db()` that passes\nthe quota now fails with `RESOURCE_EXHAUSTED`\n(`TenantError::QuotaExceeded`, same envelope as before). `usage()` now\ncounts every committed write. There is no on-disk format change and no\nchange to response shapes.\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_\n\n---------\n\nCo-authored-by: Claude <noreply@anthropic.com>",
-          "timestamp": "2026-12-11T11:02:27-06:00",
-          "tree_id": "d9588320ce78192998a2ff61d73fafa19979713b",
-          "url": "https://github.com/autumn-foundation/AletheiaDB/commit/55507f1fe7ef4bc48891a3be32b2c0e4dc951aba"
+          "id": "42aa7740437d807af20702e325b639a0daad2b80",
+          "message": "ci: run every CI command through a cargo xtask crate on smop (#4014)\n\n<!-- claude-projects-attribution: {\"github_login\":\"madmax983\"} -->\n_Requested by **Mark** · [project\nthread](https://claude.ai/code/project/chan_01L4vmsbMHqXqTthqGXt4B9Y?thread=cmsg_01L4vmsbMHqXqTthqGXt4B9YWEfcboniw96SrBYY9WRPH3)_\n\n## Summary\n\nEvery command CI runs now lives in a new `crates/xtask` crate, scripted\nwith [smop](https://crates.io/crates/smop) 0.4 (`sh` + `fs` only, the\nsame setup the autumn workspace uses). Workflows keep the runner setup\n(checkout, toolchain, caches, artifacts) and call `cargo xtask ...`, one\nline per step. Any job reproduces locally with the same command, e.g.\n`cargo xtask ci lint` or `cargo xtask ci coverage-gate`. Decision\nrecord: [ADR-0074](docs/adr/0074-ci-on-xtask.md).\n\n### What moved\n\n| Workflow | Now calls |\n| --- | --- |\n| ci.yml | `ci test`, `ci cypher-compat`, `ci coverage` + `ci\ncoverage-gate`, `ci lint`, `ci features`, `ci wasm`, `free-disk` |\n| docs.yml | `ci docs`, `ci docs-quality` |\n| eval-harness.yml | `ci eval` |\n| nightly.yml | `ci nightly`, `ci miri`, `ci profile` |\n| mutants.yml | `mutants plan / shard / check-jobs / gate / weekly-setup\n/ weekly-shard / summarize` |\n| release.yml, version-bump.yml | `release preflight / notes / asset /\ncheck-token / publish / bump-type / version` |\n| benchmark.yml, benchmark-selfhosted.yml, ldbc-bench-nightly.yml |\n`bench criterion / provenance / mcp / ldbc / ldbc-summary / incumbents /\ntables / report / pages / curated` |\n| fuzz.yml | `fuzz <target>` |\n| docker.yml | `docker-smoke` |\n| quickstart.yml | `quickstart demo / snippets` |\n\nPorted to Rust and deleted: `.github/scripts/mutants_gate.py` and its\ntest file (every Python case is a Rust test),\n`scripts/uncovered_functions.py`, `scripts/uncovered_lines.py`,\n`scripts/docker-smoke.sh`, and every inline bash block. I ran the old\nPython and the new commands on the same inputs: the gate's markdown and\nexit codes, and both coverage listings, are byte-identical (score.json\nhas the same values, keys sorted).\n\n### Gates kept\n\n- Coverage 88/88/88 with the same feature set and packages\n(`COVERAGE_THRESHOLD`, `COVERAGE_FEATURES` in `lanes.rs`).\n- Clippy `--workspace --all-targets` with `-D warnings` on the pinned\n1.100.1 toolchain; the lint ratchet is untouched.\n- Mutants: same features, shard geometry, exit-code mapping (0/2/3 are\nresults), 60% gate, partial weekly marking.\n- Release: tag == `[package] version`, non-empty CHANGELOG section, real\n`aletheia` binary, token checked in the publish job only, `cargo publish\n--locked`.\n- Informational steps (nightly, miri, docs-quality, MCP smoke,\nprovenance smoke) still never fail their job.\n\n### Not moved, on purpose\n\n- Still Python behind xtask wrappers, to port next:\n`generate_benchmark_tables.py`, `onramp/clean_room_snippets.py`, and the\nincumbents' `run_all.sh`.\n- Bot/orchestration workflows (auto-merge, autonomous-dev, claude,\ncode-health-scan), `python-wheels.yml` (maturin), `ts-sdk.yml` (npm),\nand the rustsec action.\n\n### Guard rails\n\n`cargo test -p xtask` (now part of `cargo xtask ci test`) fails when a\nworkflow's `cargo xtask` call does not parse, names an unknown lane, a\nlane is in no workflow, the weekly mutants or fuzz matrix disagrees with\nits xtask constant, or a workflow still calls a deleted script.\n`crates/xtask/**` is excluded from mutation testing (it has none of the\nmutants features).\n\n## Test plan\n\n- [x] `cargo test -p xtask`: 96 tests\n- [x] `cargo +1.100.1 xtask ci lint` (fmt + workspace clippy, CI's exact\ncommand): passes\n- [x] `cargo test --test release_workflow --test\ndocumentation_validation --test module_layout`\n- [x] Parity runs against the deleted Python gate and coverage scripts\n- [ ] CI on this PR (it also triggers the eval, fuzz and docker\nworkflows through their path filters)\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_\n\n---------\n\nCo-authored-by: Claude <noreply@anthropic.com>",
+          "timestamp": "2026-12-11T14:44:01-06:00",
+          "tree_id": "68d5c3a36ec48096290c1d6cc41396879c936a92",
+          "url": "https://github.com/autumn-foundation/AletheiaDB/commit/42aa7740437d807af20702e325b639a0daad2b80"
         },
-        "date": 1797009658858,
+        "date": 1797022681365,
         "tool": "customSmallerIsBetter",
         "benches": [
           {
             "name": "target_3_hop/traverse_three_hops",
-            "value": 153.66068968550405,
+            "value": 129.13953425125163,
             "unit": "ns"
           },
           {
             "name": "target_single_hop/traverse_one_hop",
-            "value": 26.808101123637044,
+            "value": 13.178033576312169,
             "unit": "ns"
           },
           {
             "name": "target_time_travel/at_anchor",
-            "value": 171.01110183539046,
+            "value": 136.85775995472352,
             "unit": "ns"
           },
           {
             "name": "target_time_travel/with_5_deltas",
-            "value": 152.59047121284294,
+            "value": 118.88798745937005,
             "unit": "ns"
           },
           {
             "name": "target_time_travel/worst_case_9_deltas",
-            "value": 169.3401210787775,
+            "value": 142.41827713017761,
             "unit": "ns"
           },
           {
             "name": "target_batch_insertion/insert_1000_edges",
-            "value": 467187.09562623303,
+            "value": 270739.35504288913,
             "unit": "ns"
           }
         ]
