@@ -220,10 +220,10 @@ pub struct UpdateNodeRequest {
     #[schemars(description = "The unique identifier of the node to update")]
     pub node_id: u64,
 
-    /// Properties to merge onto the existing ones (PATCH).
+    /// Properties to change. Other keys keep their values.
     #[schemars(
-        description = "Properties to merge onto the existing ones. Keys you omit keep their \
-                       values. A `null` value is stored as `null`; it does not remove the key."
+        description = "Properties to change. Send only the keys to change. Other keys keep \
+                       their values. You cannot remove a key. `null` is stored as a `null` value."
     )]
     pub properties: HashMap<String, serde_json::Value>,
 
@@ -525,10 +525,10 @@ pub struct UpdateEdgeRequest {
     #[schemars(description = "The unique identifier of the edge to update")]
     pub edge_id: u64,
 
-    /// Properties to merge onto the existing ones (PATCH).
+    /// Properties to change. Other keys keep their values.
     #[schemars(
-        description = "Properties to merge onto the existing ones. Keys you omit keep their \
-                       values. A `null` value is stored as `null`; it does not remove the key."
+        description = "Properties to change. Send only the keys to change. Other keys keep \
+                       their values. You cannot remove a key. `null` is stored as a `null` value."
     )]
     pub properties: HashMap<String, serde_json::Value>,
 
@@ -988,8 +988,7 @@ pub struct UpdateNodeEmbeddingRequest {
     /// The property name under which to store the regenerated embedding vector.
     #[schemars(
         description = "The property name under which to store the regenerated embedding vector. \
-                       All OTHER existing properties of the node are preserved (update_node \
-                       otherwise replaces every property)."
+                       All OTHER existing properties of the node are preserved."
     )]
     pub embedding_property: String,
 

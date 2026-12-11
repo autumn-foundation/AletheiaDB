@@ -5963,9 +5963,9 @@ impl AletheiaMcpServer {
     ///
     /// The embedding is generated FIRST (a slow, network/CPU-bound step holding
     /// no snapshot or lock), then the read-merge-write runs inside a SINGLE
-    /// [`write`](crate::db::AletheiaDB::write) transaction: `update_node`
-    /// replaces every property, so the existing properties are re-read from the
-    /// transaction's own snapshot and merged before overriding the embedding.
+    /// [`write`](crate::db::AletheiaDB::write) transaction: the existing
+    /// properties are re-read from the transaction's own snapshot and merged
+    /// before the embedding is set.
     /// Doing the read and the write in one transaction closes the lost-update
     /// race — a concurrent writer that commits in the window is caught by
     /// commit-time conflict detection instead of being silently overwritten.
@@ -10937,9 +10937,9 @@ fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "update_node",
-            "Update an existing node's properties. The update merges: omitted keys keep their \
-                     values. Optionally pass `valid_time` (ISO 8601 or \
-                     microseconds since epoch) to record when this update became true in the real \
+            "Update an existing node's properties. Send only the keys to change. Other keys \
+                     keep their values. This tool cannot remove a key. Optionally pass \
+                     `valid_time` (ISO 8601 or microseconds since epoch) to record when this update became true in the real \
                      world; omit it to default to the transaction time. Transaction time is always \
                      system-assigned.",
             make_input_schema::<UpdateNodeRequest>(),
@@ -11027,9 +11027,9 @@ fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "update_edge",
-            "Update an existing edge's properties. The update merges: omitted keys keep their \
-                     values. Optionally pass `valid_time` (ISO 8601 or \
-                     microseconds since epoch) to record when this update became true in the real \
+            "Update an existing edge's properties. Send only the keys to change. Other keys \
+                     keep their values. This tool cannot remove a key. Optionally pass \
+                     `valid_time` (ISO 8601 or microseconds since epoch) to record when this update became true in the real \
                      world; omit it to default to the transaction time. Transaction time is always \
                      system-assigned.",
             make_input_schema::<UpdateEdgeRequest>(),
@@ -11188,9 +11188,9 @@ fn tool_definitions() -> Vec<Tool> {
         Tool::new(
             "update_node_embedding",
             "Regenerate a node's embedding from `text` and update ONLY the embedding property \
-                     (Issue #2906). This reads the node, MERGES its existing properties, \
-                     then overrides `embedding_property` \
-                     with the freshly generated vector — every other property is preserved. \
+                     (Issue #2906). It reads the node and MERGES its existing properties. Then it \
+                     overrides `embedding_property` with the new vector. Every other \
+                     property is preserved. \
                      Supports optional `valid_time`. Requires the `embeddings` feature and a \
                      configured model.",
             make_input_schema::<UpdateNodeEmbeddingRequest>(),

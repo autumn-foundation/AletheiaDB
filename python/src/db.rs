@@ -100,7 +100,7 @@ impl PyAletheiaDB {
         Ok(PyNode::from_rust(node))
     }
 
-    /// Update properties on a node (full replacement).
+    /// Merge properties onto a node (PATCH).
     #[pyo3(signature = (id, properties=None))]
     fn update_node(
         &self,

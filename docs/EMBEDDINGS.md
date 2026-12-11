@@ -208,9 +208,8 @@ Notes:
   `max_chunks: 0` is rejected as `INVALID_ARGUMENT`.
 - `update_node_embedding` **preserves** every other property, and does so
   **race-free**: it embeds first (holding no snapshot or lock), then performs the
-  read-merge-write inside a **single** write transaction (it re-reads the node from the
-  transaction's own snapshot, so the merge sees one consistent state, and
-  overrides only `embedding_property`). A concurrent writer that commits in the window is caught
+  read-merge-write inside a **single** write transaction (it re-reads the node in the same
+  transaction snapshot, merges, and changes only `embedding_property`). A concurrent writer that commits in the window is caught
   by commit-time conflict detection instead of being silently lost.
 - Inputs are bounded (per-text byte cap, text-count cap, chunk cap); over-cap
   inputs are rejected with `INVALID_ARGUMENT`.

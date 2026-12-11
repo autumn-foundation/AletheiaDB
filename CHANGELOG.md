@@ -192,6 +192,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The MCP `update_node` and `update_edge` schemas said "replaces all existing
+  properties". The update merges. The text now says so, and says that `null`
+  is stored and does not remove a key (#3980).
+
 - AQL and Cypher `AS OF` / `BETWEEN` queries with a property-equality `WHERE`
   (`WHERE n.name = 'x'` or `MATCH (n:Label {name: 'x'})`) now match the
   properties each node had at that time. The planner had fused the filter

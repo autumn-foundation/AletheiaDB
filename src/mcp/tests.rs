@@ -20960,22 +20960,33 @@ mod update_merge_contract_tests {
         let server = create_test_server();
         for tool in ["update_node", "update_edge"] {
             let text = prop_description(&server, tool).to_lowercase();
-            assert!(text.contains("merge"), "{tool}: {text}");
-            assert!(!text.contains("replace"), "{tool}: {text}");
-            assert!(text.contains("null"), "{tool} must explain null: {text}");
+            assert!(text.contains("keep their values"), "{tool}: {text}");
+            assert!(text.contains("cannot remove a key"), "{tool}: {text}");
+            assert!(text.contains("`null` is stored"), "{tool}: {text}");
+            for bad in ["replace", "overwrite"] {
+                assert!(!text.contains(bad), "{tool}: {text}");
+            }
         }
     }
 
     #[test]
     fn tool_descriptions_state_merge_and_never_replace() {
         let server = create_test_server();
-        for tool in ["update_node", "update_edge", "update_node_embedding"] {
+        for tool in ["update_node", "update_edge"] {
             let text = server
                 .tool_description_for_test(tool)
                 .unwrap()
                 .to_lowercase();
-            assert!(text.contains("merge"), "{tool}: {text}");
-            assert!(!text.contains("replaces all"), "{tool}: {text}");
+            assert!(text.contains("keep their values"), "{tool}: {text}");
+            assert!(text.contains("cannot remove a key"), "{tool}: {text}");
+        }
+        let text = server
+            .tool_description_for_test("update_node_embedding")
+            .unwrap()
+            .to_lowercase();
+        assert!(text.contains("merge"), "{text}");
+        for bad in ["replaces all", "overwrite"] {
+            assert!(!text.contains(bad), "{text}");
         }
     }
 
@@ -21015,5 +21026,52 @@ mod update_merge_contract_tests {
         )]))))
         .expect("update");
         assert_eq!(b.properties.get("ssn"), Some(&serde_json::Value::Null));
+    }
+
+    #[test]
+    fn update_edge_merges_and_null_keeps_key() {
+        let server = create_test_server();
+        let mk = |label: &str| -> u64 {
+            parse_response::<NodeResponse>(&server.create_node(CreateNodeRequest {
+                namespace: None,
+                derived_from: None,
+                valid_time: None,
+                label: label.to_string(),
+                properties: None,
+                provenance: None,
+            }))
+            .expect("node")
+            .id
+        };
+        let (src, dst) = (mk("A"), mk("B"));
+        let edge: EdgeResponse = parse_response(&server.create_edge(CreateEdgeRequest {
+            namespace: None,
+            derived_from: None,
+            valid_time: None,
+            source_id: src,
+            target_id: dst,
+            label: "KNOWS".to_string(),
+            properties: Some(HashMap::from([
+                ("w".to_string(), serde_json::json!(1)),
+                ("x".to_string(), serde_json::json!(2)),
+            ])),
+            provenance: None,
+        }))
+        .expect("edge");
+        let upd = |k: &str, v: serde_json::Value| UpdateEdgeRequest {
+            namespace: None,
+            derived_from: None,
+            valid_time: None,
+            edge_id: edge.id,
+            properties: HashMap::from([(k.to_string(), v)]),
+            provenance: None,
+        };
+        let a: EdgeResponse =
+            parse_response(&server.update_edge(upd("w", serde_json::json!(9)))).expect("update");
+        assert_eq!(a.properties.get("w"), Some(&serde_json::json!(9)));
+        assert_eq!(a.properties.get("x"), Some(&serde_json::json!(2)));
+        let b: EdgeResponse =
+            parse_response(&server.update_edge(upd("x", serde_json::Value::Null))).expect("update");
+        assert_eq!(b.properties.get("x"), Some(&serde_json::Value::Null));
     }
 }
