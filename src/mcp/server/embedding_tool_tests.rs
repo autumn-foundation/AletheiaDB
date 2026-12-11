@@ -47,6 +47,7 @@ fn code(value: &Value) -> &str {
     value["error"]["code"].as_str().unwrap_or_default()
 }
 
+#[cfg(feature = "embeddings")]
 fn message(value: &Value) -> &str {
     value["error"]["message"].as_str().unwrap_or_default()
 }
