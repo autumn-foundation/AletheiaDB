@@ -2225,7 +2225,9 @@ pub struct FilterIterator {
 }
 
 /// Property keys of a [`Predicate`] tree, resolved to interned ids once per
-/// [`FilterIterator`] instead of once per row.
+/// [`FilterIterator`] instead of once per row. The Cypher multi-pattern
+/// evaluator (`crate::cypher::multi_pattern`) uses it the same way for the
+/// keys its `WHERE`, `RETURN` and `ORDER BY` read.
 ///
 /// [`PropertyMap::get`] turns its `&str` key into an interned id through the
 /// global interner's `DashMap<Arc<str>, _>`: a SipHash of the key, a shard
@@ -2239,7 +2241,7 @@ pub struct FilterIterator {
 /// [`PropertyMap::get`]: if a concurrent write interns it later, rows that
 /// carry it still match, exactly as before.
 #[derive(Debug, Default)]
-struct ResolvedKeys(Vec<(Box<str>, PropertyKey)>);
+pub(crate) struct ResolvedKeys(Vec<(Box<str>, PropertyKey)>);
 
 impl ResolvedKeys {
     /// Upper bound on cached keys. Past it, the linear scan would cost more
@@ -2276,7 +2278,7 @@ impl ResolvedKeys {
         }
     }
 
-    fn insert(&mut self, key: &str) {
+    pub(crate) fn insert(&mut self, key: &str) {
         if self.0.len() >= Self::MAX_KEYS || self.0.iter().any(|(k, _)| &**k == key) {
             return;
         }
@@ -2285,9 +2287,16 @@ impl ResolvedKeys {
         }
     }
 
+    /// Whether `key` was resolved (test-only inspection, used by the Cypher
+    /// multi-pattern tests).
+    #[cfg(all(test, feature = "cypher"))]
+    pub(crate) fn is_resolved(&self, key: &str) -> bool {
+        self.0.iter().any(|(k, _)| &**k == key)
+    }
+
     /// `props.get(key)`, without the interner lookup when `key` is resolved.
     #[inline]
-    fn get<'p>(&self, props: &'p PropertyMap, key: &str) -> Option<&'p PropertyValue> {
+    pub(crate) fn get<'p>(&self, props: &'p PropertyMap, key: &str) -> Option<&'p PropertyValue> {
         for (k, id) in &self.0 {
             if &**k == key {
                 return props.get_by_interned_key(id);

@@ -74,6 +74,7 @@ use crate::core::hasher::IdHashBuilder;
 use crate::core::id::{EdgeId, NodeId};
 use crate::core::property::PropertyValue;
 use crate::db::AletheiaDB;
+use crate::query::executor::iterators::ResolvedKeys;
 use crate::query::executor::{EntityResult, QueryResults, QueryRow, ResultIterator};
 use crate::query::limits::{LimitDimension, QueryResourceLimits};
 
@@ -274,7 +275,7 @@ pub(crate) fn evaluate_limited(
     }
 
     // ---- Match the patterns and apply the WHERE clause (Issue #3831).
-    let eval = MultiEval::new(
+    let mut eval = MultiEval::new(
         db,
         params,
         pattern,
@@ -282,6 +283,7 @@ pub(crate) fn evaluate_limited(
         MatchKind::Read,
         limits.deadline,
     )?;
+    eval.resolve_return_keys(return_clause);
     let env = eval.match_env(pattern)?;
 
     // ---- Projection: each surviving binding becomes a QueryRow.
@@ -418,6 +420,9 @@ struct MultiEval<'a> {
     started: Instant,
     /// Matcher steps taken, for the polling schedule.
     steps: Cell<usize>,
+    /// The property keys the statement reads, resolved to interned ids once
+    /// per statement so a property read skips the interner lookup.
+    keys: ResolvedKeys,
 }
 
 impl<'a> MultiEval<'a> {
@@ -438,6 +443,10 @@ impl<'a> MultiEval<'a> {
         deadline: Option<Instant>,
     ) -> Result<Self, CypherError> {
         check_params(pattern, where_clause, params)?;
+        let mut keys = ResolvedKeys::default();
+        if let Some(predicate) = where_clause {
+            collect_property_keys(predicate, &mut keys);
+        }
         Ok(Self {
             db,
             params,
@@ -447,7 +456,20 @@ impl<'a> MultiEval<'a> {
             deadline,
             started: Instant::now(),
             steps: Cell::new(0),
+            keys,
         })
+    }
+
+    /// Also resolve the property keys that `RETURN` and `ORDER BY` read.
+    fn resolve_return_keys(&mut self, ret: &CypherReturn) {
+        for item in &ret.items {
+            if let CypherReturnItem::Expression { expr, .. } = item {
+                collect_property_keys(expr, &mut self.keys);
+            }
+        }
+        for item in &ret.order_by {
+            collect_property_keys(&item.expr, &mut self.keys);
+        }
     }
 
     /// Count one matcher step and stop the match once the deadline has
@@ -1053,7 +1075,8 @@ impl MultiEval<'_> {
                     ))
                 })?;
                 // A stored null is null, like an absent property.
-                Ok(entity_property(entity, property).filter(|v| !matches!(v, PropertyValue::Null)))
+                Ok(entity_property(entity, property, &self.keys)
+                    .filter(|v| !matches!(v, PropertyValue::Null)))
             }
             CypherExpr::Grouped(inner) => self.eval_value(inner, binding),
             CypherExpr::Variable(name) => Err(CypherError::UnsupportedFeature(format!(
@@ -1413,6 +1436,38 @@ fn collect_read_vars<'q>(expr: &'q CypherExpr, out: &mut Vec<&'q str>) {
     }
 }
 
+/// Add every `variable.property` key that `expr` reads to `keys`.
+fn collect_property_keys(expr: &CypherExpr, keys: &mut ResolvedKeys) {
+    match expr {
+        CypherExpr::Property { property, .. } => keys.insert(property),
+        CypherExpr::Comparison { left, right, .. }
+        | CypherExpr::And(left, right)
+        | CypherExpr::Or(left, right) => {
+            collect_property_keys(left, keys);
+            collect_property_keys(right, keys);
+        }
+        CypherExpr::Not(inner)
+        | CypherExpr::Grouped(inner)
+        | CypherExpr::IsNull(inner)
+        | CypherExpr::IsNotNull(inner)
+        | CypherExpr::Contains { expr: inner, .. }
+        | CypherExpr::StartsWith { expr: inner, .. }
+        | CypherExpr::EndsWith { expr: inner, .. } => collect_property_keys(inner, keys),
+        CypherExpr::In { expr, values } => {
+            collect_property_keys(expr, keys);
+            for v in values {
+                collect_property_keys(v, keys);
+            }
+        }
+        CypherExpr::FunctionCall { args: items, .. } | CypherExpr::List(items) => {
+            for a in items {
+                collect_property_keys(a, keys);
+            }
+        }
+        CypherExpr::Value(_) | CypherExpr::Variable(_) | CypherExpr::Star => {}
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Free helpers
 // ---------------------------------------------------------------------------
@@ -1439,12 +1494,21 @@ fn entity_edge_id(entity: &EntityResult) -> Option<EdgeId> {
 /// `ORDER BY r.type` / `WHERE r.target = ...` see the label / endpoint rather
 /// than a (usually absent) user property. A genuine user key falls through to
 /// the edge's properties.
-fn entity_property(entity: &EntityResult, property: &str) -> Option<PropertyValue> {
+///
+/// `keys` holds the statement's resolved property keys; a key it does not hold
+/// falls back to the interner lookup in [`PropertyMap::get`].
+///
+/// [`PropertyMap::get`]: crate::core::property::PropertyMap::get
+fn entity_property(
+    entity: &EntityResult,
+    property: &str,
+    keys: &ResolvedKeys,
+) -> Option<PropertyValue> {
     match entity {
-        EntityResult::Node(n) => n.get_property(property).cloned(),
+        EntityResult::Node(n) => keys.get(&n.properties, property).cloned(),
         EntityResult::Edge(e) => {
             crate::query::executor::iterators::edge_structural_value(e, property)
-                .or_else(|| e.get_property(property).cloned())
+                .or_else(|| keys.get(&e.properties, property).cloned())
         }
         _ => None,
     }
