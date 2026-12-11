@@ -68,7 +68,7 @@
 //! `tools/call` `arguments` wrap the request under `"body"`.
 
 use crate::edge_tools::{insert_budget, insert_opt, namespace_query_value};
-use crate::security::resource_limits::{check_byte_cap_of, run_with_timeout};
+use crate::security::resource_limits::{check_byte_cap_of, run_blocking_with_timeout};
 use crate::security::{Authorized, ReadClass, ServerSecurityState, WriteClass};
 use crate::state::ServerState;
 use aletheiadb::http::AletheiaHttpError;
@@ -214,7 +214,7 @@ pub async fn list_nodes(
     // (cfg) make this a no-op on the parity path; a tiny configured cap makes
     // the 413/503 boundaries observable.
     let limits = security.limits();
-    let _guard = security.in_flight().try_acquire()?;
+    let guard = security.in_flight().try_acquire()?;
 
     // Route through the shared server's `dispatch_tool_json` so the #3353 token
     // budget and #3360 cursor paging (read off the raw arguments) apply — the
@@ -257,7 +257,7 @@ pub async fn list_nodes(
     );
     let args = Value::Object(args);
 
-    let out = run_with_timeout(limits.timeout, false, async move {
+    let out = run_blocking_with_timeout(limits.timeout, false, guard, move || {
         server.dispatch_tool_json("list_nodes", args)
     })
     .await?;
