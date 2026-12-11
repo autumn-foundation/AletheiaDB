@@ -219,6 +219,7 @@ impl AletheiaDB {
                 Arc::clone(&self.version_id_gen),
             )
             .with_constraint_registry(Arc::clone(&self.constraint_registry))
+            .with_write_admission(self.write_admission.get().cloned())
             .with_in_flight_tracker(Arc::clone(&self.in_flight))
             .with_role_cell(Arc::clone(&self.role))
             .with_changefeed(Arc::clone(&self.changefeed));
@@ -478,6 +479,7 @@ impl AletheiaDB {
                 durability,
             )
             .with_constraint_registry(Arc::clone(&self.constraint_registry))
+            .with_write_admission(self.write_admission.get().cloned())
             .with_in_flight_tracker(Arc::clone(&self.in_flight))
             .with_role_cell(Arc::clone(&self.role))
             .with_changefeed(Arc::clone(&self.changefeed));

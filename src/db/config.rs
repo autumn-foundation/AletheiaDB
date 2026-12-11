@@ -806,6 +806,7 @@ impl AletheiaDB {
                 key_derivation: crate::encryption::KeyDerivationAlgorithm::default(),
                 crypto_profile: crate::crypto_profile::CryptoProfile::Default,
                 constraint_registry: Arc::new(crate::core::constraint::ConstraintRegistry::new()),
+                write_admission: std::sync::OnceLock::new(),
                 // `with_full_config` has no index-persistence data dir; schema
                 // constraints are in-memory only (ephemeral `new()` path).
                 schema_constraint_path: None,
