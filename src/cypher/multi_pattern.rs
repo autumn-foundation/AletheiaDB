@@ -63,6 +63,7 @@
 //! tradeoff. Carrying ids and resolving lazily is tracked as a follow-up
 //! (`TODO(perf #549-followup)`).
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -966,10 +967,10 @@ impl MultiEval<'_> {
             CypherExpr::Not(inner) => Ok(self.eval_predicate(inner, binding)?.not()),
             // IS NULL / IS NOT NULL are always definite (never Null).
             CypherExpr::IsNull(inner) => {
-                Ok(Tri::from_bool(self.eval_value(inner, binding)?.is_none()))
+                Ok(Tri::from_bool(self.eval_operand(inner, binding)?.is_none()))
             }
             CypherExpr::IsNotNull(inner) => {
-                Ok(Tri::from_bool(self.eval_value(inner, binding)?.is_some()))
+                Ok(Tri::from_bool(self.eval_operand(inner, binding)?.is_some()))
             }
             CypherExpr::In { expr, values } => {
                 // A null subject makes IN Null.
@@ -981,7 +982,7 @@ impl MultiEval<'_> {
                 // False), so `5 IN [1, null]` is Null and drops under NOT.
                 let mut saw_null = false;
                 for candidate in values {
-                    match self.eval_value(candidate, binding)? {
+                    match self.eval_operand(candidate, binding)? {
                         Some(v) if loosely_equal(&needle, &v) => return Ok(Tri::True),
                         Some(_) => {}
                         None => saw_null = true,
@@ -1026,8 +1027,8 @@ impl MultiEval<'_> {
             }
             CypherExpr::Grouped(inner) => self.eval_predicate(inner, binding),
             CypherExpr::Value(CypherValue::Bool(b)) => Ok(Tri::from_bool(*b)),
-            other => match self.eval_value(other, binding)? {
-                Some(PropertyValue::Bool(b)) => Ok(Tri::from_bool(b)),
+            other => match self.eval_operand(other, binding)?.as_deref() {
+                Some(PropertyValue::Bool(b)) => Ok(Tri::from_bool(*b)),
                 None => Ok(Tri::Null),
                 Some(_) => Err(CypherError::UnsupportedFeature(format!(
                     "WHERE expression is not a boolean predicate: {other:?}"
@@ -1036,36 +1037,26 @@ impl MultiEval<'_> {
         }
     }
 
-    /// Evaluate a comparison operand. A property of an edge-bound variable
-    /// (Issue #3622) resolves reserved structural fields (`type`, `source`,
-    /// ...) against the edge struct before its properties; anything else is
-    /// [`eval_value`](Self::eval_value). A stored null is `None`.
-    fn eval_operand(
+    /// Evaluate an expression to an optional scalar value (`None` == null),
+    /// borrowing a stored property from the binding instead of cloning it.
+    ///
+    /// The predicate path runs this once per operand per candidate binding,
+    /// so a borrowed operand saves a `PropertyValue` clone and drop on every
+    /// comparison. Only a literal or a synthesized edge field (`type`,
+    /// `source`, ... -- Issue #3622, resolved by [`entity_property_ref`]) is
+    /// owned. A stored null is `None`.
+    fn eval_operand<'b>(
         &self,
         expr: &CypherExpr,
-        binding: &Binding,
-    ) -> Result<Option<PropertyValue>, CypherError> {
-        if let Some((edge, prop)) = edge_property_operand(expr, binding) {
-            return Ok(edge_leaf_value(edge, prop)
-                .map(std::borrow::Cow::into_owned)
-                .filter(|v| !matches!(v, PropertyValue::Null)));
-        }
-        self.eval_value(expr, binding)
-    }
-
-    /// Evaluate an expression to an optional scalar value (`None` == null).
-    fn eval_value(
-        &self,
-        expr: &CypherExpr,
-        binding: &Binding,
-    ) -> Result<Option<PropertyValue>, CypherError> {
+        binding: &'b Binding,
+    ) -> Result<Option<Cow<'b, PropertyValue>>, CypherError> {
         match expr {
             CypherExpr::Value(value) => {
                 let pv = self.cypher_value_to_property(value)?;
                 Ok(if matches!(pv, PropertyValue::Null) {
                     None
                 } else {
-                    Some(pv)
+                    Some(Cow::Owned(pv))
                 })
             }
             CypherExpr::Property { variable, property } => {
@@ -1075,10 +1066,10 @@ impl MultiEval<'_> {
                     ))
                 })?;
                 // A stored null is null, like an absent property.
-                Ok(entity_property(entity, property, &self.keys)
-                    .filter(|v| !matches!(v, PropertyValue::Null)))
+                Ok(entity_property_ref(entity, property, &self.keys)
+                    .filter(|v| !matches!(**v, PropertyValue::Null)))
             }
-            CypherExpr::Grouped(inner) => self.eval_value(inner, binding),
+            CypherExpr::Grouped(inner) => self.eval_operand(inner, binding),
             CypherExpr::Variable(name) => Err(CypherError::UnsupportedFeature(format!(
                 "a bare entity variable ('{name}') cannot be used as a scalar \
                  value; use a property access like {name}.<key>"
@@ -1090,6 +1081,16 @@ impl MultiEval<'_> {
         }
     }
 
+    /// [`eval_operand`](Self::eval_operand), owned: for projection and sort
+    /// keys, which outlive the binding.
+    fn eval_value(
+        &self,
+        expr: &CypherExpr,
+        binding: &Binding,
+    ) -> Result<Option<PropertyValue>, CypherError> {
+        Ok(self.eval_operand(expr, binding)?.map(Cow::into_owned))
+    }
+
     /// Evaluate an expression expecting a string value (else `None`).
     fn eval_string(
         &self,
@@ -1098,8 +1099,8 @@ impl MultiEval<'_> {
     ) -> Result<Option<String>, CypherError> {
         // `PropertyValue` implements `Drop`, so its `String` payload cannot be
         // moved out of the owned value by pattern; borrow and clone instead.
-        Ok(match self.eval_value(expr, binding)? {
-            Some(PropertyValue::String(ref s)) => Some(s.to_string()),
+        Ok(match self.eval_operand(expr, binding)?.as_deref() {
+            Some(PropertyValue::String(s)) => Some(s.to_string()),
             _ => None,
         })
     }
@@ -1486,7 +1487,8 @@ fn entity_edge_id(entity: &EntityResult) -> Option<EdgeId> {
     }
 }
 
-/// A property value of a bound entity (node or edge), cloned.
+/// A property value of a bound entity (node or edge), borrowed from the
+/// entity unless it is a synthesized edge field.
 ///
 /// For an EDGE, reserved structural fields (`type`/`label`/`source`/`target`/
 /// `id`) resolve against the edge struct and **shadow** any user property of the
@@ -1499,16 +1501,17 @@ fn entity_edge_id(entity: &EntityResult) -> Option<EdgeId> {
 /// falls back to the interner lookup in [`PropertyMap::get`].
 ///
 /// [`PropertyMap::get`]: crate::core::property::PropertyMap::get
-fn entity_property(
-    entity: &EntityResult,
+fn entity_property_ref<'b>(
+    entity: &'b EntityResult,
     property: &str,
     keys: &ResolvedKeys,
-) -> Option<PropertyValue> {
+) -> Option<Cow<'b, PropertyValue>> {
     match entity {
-        EntityResult::Node(n) => keys.get(&n.properties, property).cloned(),
+        EntityResult::Node(n) => keys.get(&n.properties, property).map(Cow::Borrowed),
         EntityResult::Edge(e) => {
             crate::query::executor::iterators::edge_structural_value(e, property)
-                .or_else(|| keys.get(&e.properties, property).cloned())
+                .map(Cow::Owned)
+                .or_else(|| keys.get(&e.properties, property).map(Cow::Borrowed))
         }
         _ => None,
     }

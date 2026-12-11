@@ -394,8 +394,55 @@ enum RaceOutcome {
     WorkerDied,
 }
 
+/// Where one snapshot-anchored cursor page (Issue #3360) starts and what it
+/// pins: shared by the node keyset scans, the adjacency scans and traverse.
+struct CursorPage<'a> {
+    /// The tool the continuation cursor is bound to.
+    tool: &'a str,
+    /// The pinned `(valid, transaction)` coordinate every page answers at.
+    snapshot: (Timestamp, Timestamp),
+    /// Keyset position: the last id a previous page emitted.
+    after: Option<u64>,
+    limit: usize,
+    include_vectors: bool,
+    /// The cursor id of the page being resumed (empty on the first page), so
+    /// the whole scan stays on one registry slot.
+    parent_cid: String,
+}
+
+impl<'a> CursorPage<'a> {
+    /// The first page of a cursored scan, pinned at `snapshot`.
+    fn first(tool: &'a str, args: &serde_json::Value, snapshot: (Timestamp, Timestamp)) -> Self {
+        Self {
+            tool,
+            snapshot,
+            after: None,
+            limit: AletheiaMcpServer::arg_limit(args),
+            include_vectors: AletheiaMcpServer::arg_include_vectors(args),
+            parent_cid: String::new(),
+        }
+    }
+}
+
+/// What a `traverse` DFS walks: its start, the edge label it follows, and
+/// the direction.
+struct TraversalWalk {
+    start_id: NodeId,
+    edge_label: String,
+    direction: String,
+    include_vectors: bool,
+}
+
+/// A cursor-mode `traverse` page: the cursor it continues and the DFS
+/// window (pinned snapshot, offset) it covers.
+struct TraverseCursorPage {
+    cursor: CursorPage<'static>,
+    window: TraversePage,
+}
+
 /// The resolved, clamped paging window of one offset-paged `traverse` call,
 /// shared by its unscoped DFS and namespace-scoped BFS paths.
+#[derive(Clone, Copy)]
 struct TraversePage {
     depth: usize,
     limit: usize,
@@ -2470,6 +2517,13 @@ impl AletheiaMcpServer {
         args.get(key).and_then(|v| v.as_str()).map(str::to_string)
     }
 
+    /// Read the optional boolean `include_vectors` off raw cursor arguments.
+    fn arg_include_vectors(args: &serde_json::Value) -> bool {
+        args.get("include_vectors")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
     /// Read an optional non-null JSON argument (e.g. a `property_value` that
     /// may be a string, number, or bool).
     fn arg_value(args: &serde_json::Value, key: &str) -> Option<serde_json::Value> {
@@ -2493,50 +2547,40 @@ impl AletheiaMcpServer {
     /// (shared by `list_nodes` and `find_nodes_at_time` in cursor mode).
     ///
     /// `candidates` MUST be sorted ascending by node id (both underlying `db`
-    /// finders guarantee this) and reconstructed at `snapshot`. The page
-    /// returns the first `limit` candidates whose id is strictly greater than
-    /// `after` -- a keyset filter that avoids re-emitting prior result pages (no
+    /// finders guarantee this) and reconstructed at `page.snapshot`. The page
+    /// returns the first `page.limit` candidates whose id is strictly greater
+    /// than `page.after` -- a keyset filter that avoids re-emitting prior result pages (no
     /// dup/gap). Candidate enumeration is still O(total) per page in v1 (the
     /// full candidate scan re-runs each page); a true depth-independent keyset
     /// seek is a follow-up. When more candidates remain, a continuation `cursor` is
     /// issued carrying the same pinned `snapshot`, so the union of all pages
     /// equals exactly the unbounded result at that one bi-temporal moment.
-    ///
-    /// `parent_cid` is the cursor id of the page being resumed (empty for the
-    /// first page): passing it through keeps the whole scan on one registry
-    /// slot instead of consuming the live-cursor cap once per page.
-    #[allow(clippy::too_many_arguments)]
     fn emit_node_cursor_page(
         &self,
-        tool: &str,
-        snapshot: (Timestamp, Timestamp),
-        after: Option<u64>,
-        limit: usize,
-        include_vectors: bool,
+        page: CursorPage<'_>,
         filters: serde_json::Value,
         candidates: crate::db::ops::NodesAtTime,
-        parent_cid: String,
         now: Timestamp,
-    ) -> CallToolResult {
+    ) -> ToolResult<CallToolResult> {
         let sampled = candidates.sampled;
         let nodes = candidates.nodes;
         let total_matching = nodes.len();
 
         // Keyset seek: everything strictly past the last id returned so far
         // (`after == None` on the first page returns from the beginning).
-        let past = |id: u64| after.is_none_or(|a| id > a);
+        let past = |id: u64| page.after.is_none_or(|a| id > a);
         let remaining = nodes.iter().filter(|n| past(n.id.as_u64())).count();
-        let page: Vec<&crate::core::Node> = nodes
+        let rows: Vec<&crate::core::Node> = nodes
             .iter()
             .filter(|n| past(n.id.as_u64()))
-            .take(limit)
+            .take(page.limit)
             .collect();
-        let has_more = remaining > page.len();
-        let last_id = page.last().map(|n| n.id.as_u64());
+        let has_more = remaining > rows.len();
+        let last_id = rows.last().map(|n| n.id.as_u64());
 
-        let responses: Vec<NodeResponse> = page
+        let responses: Vec<NodeResponse> = rows
             .iter()
-            .map(|n| self.node_to_response(n, include_vectors, now))
+            .map(|n| self.node_to_response(n, page.include_vectors, now))
             .collect();
 
         let mut obj = serde_json::Map::new();
@@ -2550,6 +2594,31 @@ impl AletheiaMcpServer {
         obj.insert("has_more".to_string(), json!(has_more));
         // Disclose the pinned snapshot so the caller can see exactly which
         // bi-temporal moment the whole scan is answering at.
+        Self::insert_cursor_snapshot(&mut obj, page.snapshot);
+        obj.insert("paging".to_string(), json!("cursor"));
+
+        // `last_id` is Some whenever the page is non-empty; a full page with
+        // more remaining always has a last id.
+        if has_more && let Some(last_id) = last_id {
+            // Continuation key = last id ACTUALLY EMITTED on this page. When
+            // #3353 token budgets land and can trim a page short of `limit`,
+            // `after` MUST still be derived from the last row that survived the
+            // trim (not the limit-th candidate), or the next page would skip
+            // the trimmed-off rows.
+            self.attach_cursor(&mut obj, &page, filters, |payload| {
+                payload.after = Some(last_id);
+            })?;
+        }
+
+        Ok(self.success_json(serde_json::Value::Object(obj)))
+    }
+
+    /// Insert the `snapshot_valid_time` / `snapshot_transaction_time` pair a
+    /// cursor page answers at.
+    fn insert_cursor_snapshot(
+        obj: &mut serde_json::Map<String, serde_json::Value>,
+        snapshot: (Timestamp, Timestamp),
+    ) {
         obj.insert(
             "snapshot_valid_time".to_string(),
             json!(Self::format_timestamp_rfc3339(snapshot.0)),
@@ -2558,39 +2627,81 @@ impl AletheiaMcpServer {
             "snapshot_transaction_time".to_string(),
             json!(Self::format_timestamp_rfc3339(snapshot.1)),
         );
-        obj.insert("paging".to_string(), json!("cursor"));
+    }
 
-        if has_more {
-            // `last_id` is Some whenever the page is non-empty; a full page
-            // with more remaining always has a last id.
-            if let Some(last_id) = last_id {
-                let mut payload = CursorPayload::seed(
-                    tool,
-                    (snapshot.0.wallclock(), snapshot.1.wallclock()),
-                    limit,
-                    filters,
-                );
-                // Continuation key = last id ACTUALLY EMITTED on this page.
-                // When #3353 token budgets land and can trim a page short of
-                // `limit`, `after` MUST still be derived from the last row that
-                // survived the trim (not the limit-th candidate), or the next
-                // page would skip the trimmed-off rows.
-                payload.after = Some(last_id);
-                payload.cid = parent_cid;
-                match self.cursors.issue(payload) {
-                    Ok(token) => {
-                        obj.insert("cursor".to_string(), json!(token));
-                        obj.insert(
-                            "cursor_ttl_seconds".to_string(),
-                            json!(self.cursors.ttl().as_secs()),
-                        );
-                    }
-                    Err(e) => return self.error_result(e),
-                }
-            }
-        }
+    /// Issue the continuation cursor for `page` and insert it, with its TTL,
+    /// into the response. `position` sets where the next page resumes
+    /// (`after` for a keyset scan, `off` for traverse).
+    fn attach_cursor(
+        &self,
+        obj: &mut serde_json::Map<String, serde_json::Value>,
+        page: &CursorPage<'_>,
+        filters: serde_json::Value,
+        position: impl FnOnce(&mut CursorPayload),
+    ) -> ToolResult<()> {
+        let mut payload = CursorPayload::seed(
+            page.tool,
+            (page.snapshot.0.wallclock(), page.snapshot.1.wallclock()),
+            page.limit,
+            filters,
+        );
+        position(&mut payload);
+        payload.cid = page.parent_cid.clone();
+        let token = self
+            .cursors
+            .issue(payload)
+            .map_err(|e| self.error_result(e))?;
+        obj.insert("cursor".to_string(), json!(token));
+        obj.insert(
+            "cursor_ttl_seconds".to_string(),
+            json!(self.cursors.ttl().as_secs()),
+        );
+        Ok(())
+    }
 
-        self.success_json(serde_json::Value::Object(obj))
+    /// Decode a continuation token bound to `tool` into the page it resumes
+    /// (the token's filters are returned alongside for the caller to read).
+    fn resume_cursor<'a>(
+        &self,
+        tool: &'a str,
+        token: &str,
+    ) -> ToolResult<(CursorPage<'a>, CursorPayload)> {
+        let payload = self
+            .cursors
+            .decode(token, tool)
+            .map_err(|e| self.error_result(e))?;
+        let page = CursorPage {
+            tool,
+            snapshot: (Timestamp::from(payload.svt), Timestamp::from(payload.stt)),
+            after: payload.after,
+            limit: payload.limit,
+            include_vectors: payload.filters["include_vectors"]
+                .as_bool()
+                .unwrap_or(false),
+            parent_cid: payload.cid.clone(),
+        };
+        Ok((page, payload))
+    }
+
+    /// Resume a `list_nodes` / `find_nodes_at_time` keyset scan from its
+    /// token: everything discriminating is baked into the token.
+    fn resume_node_cursor(
+        &self,
+        tool: &str,
+        token: &str,
+        now: Timestamp,
+    ) -> ToolResult<CallToolResult> {
+        let (page, payload) = self.resume_cursor(tool, token)?;
+        let filters = payload.filters;
+        let label = filters["label"].as_str().unwrap_or("").to_string();
+        let property_key = filters["property_key"].as_str().map(str::to_string);
+        let property_value = match &filters["property_value"] {
+            serde_json::Value::Null => None,
+            v => Some(v.clone()),
+        };
+        let candidates =
+            self.fetch_node_candidates(&label, &property_key, &property_value, page.snapshot)?;
+        self.emit_node_cursor_page(page, filters, candidates, now)
     }
 
     /// Fetch the node candidate set for a cursored scan at `snapshot`,
@@ -2647,21 +2758,15 @@ impl AletheiaMcpServer {
     /// by edge id. The adjacency is read as of the pinned snapshot via the
     /// bi-temporal `get_*_edges_at_time` path, so paging is consistent under
     /// concurrent writes exactly like the node scans.
-    #[allow(clippy::too_many_arguments)]
     fn emit_adjacency_cursor_page(
         &self,
-        tool: &str,
+        page: CursorPage<'_>,
         node_id: NodeId,
         incoming: bool,
-        label: &Option<String>,
-        snapshot: (Timestamp, Timestamp),
-        after: Option<u64>,
-        limit: usize,
-        include_vectors: bool,
-        parent_cid: String,
+        label: Option<&str>,
         now: Timestamp,
-    ) -> CallToolResult {
-        let (vt, tt) = snapshot;
+    ) -> ToolResult<CallToolResult> {
+        let (vt, tt) = page.snapshot;
         let edge_ids = if incoming {
             self.db.get_incoming_edges_at_time(node_id, vt, tt)
         } else {
@@ -2673,29 +2778,24 @@ impl AletheiaMcpServer {
         let mut resolved: Vec<crate::core::Edge> = edge_ids
             .into_iter()
             .filter_map(|eid| self.get_edge_maybe_at(eid, Some((vt, tt))).ok())
-            .filter(|e| {
-                label
-                    .as_ref()
-                    .map(|l| self.matches_label(e.label, l))
-                    .unwrap_or(true)
-            })
+            .filter(|e| label.is_none_or(|l| self.matches_label(e.label, l)))
             .collect();
         resolved.sort_by_key(|e| e.id.as_u64());
 
-        let past = |id: u64| after.is_none_or(|a| id > a);
+        let past = |id: u64| page.after.is_none_or(|a| id > a);
         let total_matching = resolved.len();
         let remaining = resolved.iter().filter(|e| past(e.id.as_u64())).count();
-        let page: Vec<&crate::core::Edge> = resolved
+        let rows: Vec<&crate::core::Edge> = resolved
             .iter()
             .filter(|e| past(e.id.as_u64()))
-            .take(limit)
+            .take(page.limit)
             .collect();
-        let has_more = remaining > page.len();
-        let last_id = page.last().map(|e| e.id.as_u64());
+        let has_more = remaining > rows.len();
+        let last_id = rows.last().map(|e| e.id.as_u64());
 
-        let responses: Vec<EdgeResponse> = page
+        let responses: Vec<EdgeResponse> = rows
             .iter()
-            .map(|e| self.edge_to_response(e, include_vectors, now))
+            .map(|e| self.edge_to_response(e, page.include_vectors, now))
             .collect();
 
         let mut obj = serde_json::Map::new();
@@ -2706,14 +2806,7 @@ impl AletheiaMcpServer {
         obj.insert("count".to_string(), json!(responses.len()));
         obj.insert("total_matching".to_string(), json!(total_matching));
         obj.insert("has_more".to_string(), json!(has_more));
-        obj.insert(
-            "snapshot_valid_time".to_string(),
-            json!(Self::format_timestamp_rfc3339(snapshot.0)),
-        );
-        obj.insert(
-            "snapshot_transaction_time".to_string(),
-            json!(Self::format_timestamp_rfc3339(snapshot.1)),
-        );
+        Self::insert_cursor_snapshot(&mut obj, page.snapshot);
         obj.insert("paging".to_string(), json!("cursor"));
 
         if has_more && let Some(last_id) = last_id {
@@ -2721,98 +2814,44 @@ impl AletheiaMcpServer {
                 "node_id": node_id.as_u64(),
                 "label": label,
                 "incoming": incoming,
-                "include_vectors": include_vectors,
+                "include_vectors": page.include_vectors,
             });
-            let mut payload = CursorPayload::seed(
-                tool,
-                (snapshot.0.wallclock(), snapshot.1.wallclock()),
-                limit,
-                filters,
-            );
             // Continuation key = last edge id ACTUALLY EMITTED on this page.
             // When #3353 token budgets land and can trim a page short of
             // `limit`, `after` MUST still be derived from the last row that
             // survived the trim (not the limit-th candidate), or the next page
             // would skip the trimmed-off edges.
-            payload.after = Some(last_id);
-            payload.cid = parent_cid;
-            match self.cursors.issue(payload) {
-                Ok(token) => {
-                    obj.insert("cursor".to_string(), json!(token));
-                    obj.insert(
-                        "cursor_ttl_seconds".to_string(),
-                        json!(self.cursors.ttl().as_secs()),
-                    );
-                }
-                Err(e) => return self.error_result(e),
-            }
+            self.attach_cursor(&mut obj, &page, filters, |payload| {
+                payload.after = Some(last_id);
+            })?;
         }
 
-        self.success_json(serde_json::Value::Object(obj))
+        Ok(self.success_json(serde_json::Value::Object(obj)))
     }
 
     /// Cursor-mode dispatch shared by `get_outgoing_edges` /
     /// `get_incoming_edges` (Issue #3360). `incoming` selects the direction and
     /// the tool name the cursor is bound to.
-    fn handle_adjacency_cursor(
+    fn run_adjacency_cursor(
         &self,
         tool: &str,
         incoming: bool,
         args: &serde_json::Value,
-    ) -> CallToolResult {
+    ) -> ToolResult<CallToolResult> {
         let now = time::now();
 
         if let Some(token) = args.get("cursor").and_then(|v| v.as_str()) {
-            let payload = match self.cursors.decode(token, tool) {
-                Ok(p) => p,
-                Err(e) => return self.error_result(e),
-            };
-            let node_id = match NodeId::new(payload.filters["node_id"].as_u64().unwrap_or(0)) {
-                Ok(id) => id,
-                Err(e) => return self.invalid_argument(&e.to_string()),
-            };
-            let label = payload.filters["label"].as_str().map(str::to_string);
-            let include_vectors = payload.filters["include_vectors"]
-                .as_bool()
-                .unwrap_or(false);
-            let snapshot = (Timestamp::from(payload.svt), Timestamp::from(payload.stt));
-            return self.emit_adjacency_cursor_page(
-                tool,
-                node_id,
-                incoming,
-                &label,
-                snapshot,
-                payload.after,
-                payload.limit,
-                include_vectors,
-                payload.cid,
-                now,
-            );
+            let (page, payload) = self.resume_cursor(tool, token)?;
+            let node_id = self.node_id_arg(payload.filters["node_id"].as_u64().unwrap_or(0))?;
+            let label = payload.filters["label"].as_str();
+            return self.emit_adjacency_cursor_page(page, node_id, incoming, label, now);
         }
 
-        let node_id = match NodeId::new(args.get("node_id").and_then(|v| v.as_u64()).unwrap_or(0)) {
-            Ok(id) => id,
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
+        let node_id =
+            self.node_id_arg(args.get("node_id").and_then(|v| v.as_u64()).unwrap_or(0))?;
         let label = Self::arg_str(args, "label");
-        let include_vectors = args
-            .get("include_vectors")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let limit = Self::arg_limit(args);
-        let snapshot = (now, now);
-        self.emit_adjacency_cursor_page(
-            tool,
-            node_id,
-            incoming,
-            &label,
-            snapshot,
-            None,
-            limit,
-            include_vectors,
-            String::new(),
-            now,
-        )
+        let page = CursorPage::first(tool, args, (now, now));
+        self.emit_adjacency_cursor_page(page, node_id, incoming, label.as_deref(), now)
     }
 
     // ========================================================================
@@ -3369,88 +3408,54 @@ impl AletheiaMcpServer {
     /// after the anchor are invisible: the union of all pages equals exactly a
     /// single unbounded `list_nodes` at the anchor moment. Requires `label`
     /// (an unlabeled list has no enumerable, ordered candidate set).
-    fn handle_list_nodes_cursor(&self, args: &serde_json::Value) -> CallToolResult {
+    fn run_list_nodes_cursor(&self, args: &serde_json::Value) -> ToolResult<CallToolResult> {
         let now = time::now();
 
         // Resume path: everything discriminating is baked into the token.
         if let Some(token) = args.get("cursor").and_then(|v| v.as_str()) {
-            let payload = match self.cursors.decode(token, "list_nodes") {
-                Ok(p) => p,
-                Err(e) => return self.error_result(e),
-            };
-            let label = payload.filters["label"].as_str().unwrap_or("").to_string();
-            let property_key = payload.filters["property_key"].as_str().map(str::to_string);
-            let property_value = match &payload.filters["property_value"] {
-                serde_json::Value::Null => None,
-                v => Some(v.clone()),
-            };
-            let include_vectors = payload.filters["include_vectors"]
-                .as_bool()
-                .unwrap_or(false);
-            let snapshot = (Timestamp::from(payload.svt), Timestamp::from(payload.stt));
-            let candidates = match self.fetch_node_candidates(
-                &label,
-                &property_key,
-                &property_value,
-                snapshot,
-            ) {
-                Ok(c) => c,
-                Err(result) => return result.into(),
-            };
-            return self.emit_node_cursor_page(
-                "list_nodes",
-                snapshot,
-                payload.after,
-                payload.limit,
-                include_vectors,
-                payload.filters.clone(),
-                candidates,
-                payload.cid,
-                now,
-            );
+            return self.resume_node_cursor("list_nodes", token, now);
         }
 
         // First page: validate and pin the snapshot at "now".
         let property_key = Self::arg_str(args, "property_key");
         let property_value = Self::arg_value(args, "property_value");
         if property_key.is_some() != property_value.is_some() {
-            return self.invalid_argument(
-                "Both 'property_key' and 'property_value' are required together",
-            );
+            return Err(self
+                .invalid_argument("Both 'property_key' and 'property_value' are required together")
+                .into());
         }
-        let label = match Self::arg_str(args, "label") {
-            Some(l) => l,
-            None => {
-                return self.invalid_argument(
+        let Some(label) = Self::arg_str(args, "label") else {
+            return Err(self
+                .invalid_argument(
                     "Cursor paging requires 'label' (an unlabeled node list has no ordered, \
                      enumerable candidate set to page over).",
-                );
-            }
+                )
+                .into());
         };
-        let limit = Self::arg_limit(args);
-        let include_vectors = args
-            .get("include_vectors")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let snapshot = (now, now);
-        let candidates =
-            match self.fetch_node_candidates(&label, &property_key, &property_value, snapshot) {
-                Ok(c) => c,
-                Err(result) => return result.into(),
-            };
-        let filters =
-            Self::node_scan_filters(&label, &property_key, &property_value, include_vectors);
-        self.emit_node_cursor_page(
-            "list_nodes",
-            snapshot,
-            None,
-            limit,
-            include_vectors,
-            filters,
-            candidates,
-            String::new(),
+        self.first_node_cursor_page(
+            CursorPage::first("list_nodes", args, (now, now)),
+            &label,
+            &property_key,
+            &property_value,
             now,
         )
+    }
+
+    /// The first page of a `list_nodes` / `find_nodes_at_time` keyset scan,
+    /// pinned at `page.snapshot`.
+    fn first_node_cursor_page(
+        &self,
+        page: CursorPage<'_>,
+        label: &str,
+        property_key: &Option<String>,
+        property_value: &Option<serde_json::Value>,
+        now: Timestamp,
+    ) -> ToolResult<CallToolResult> {
+        let candidates =
+            self.fetch_node_candidates(label, property_key, property_value, page.snapshot)?;
+        let filters =
+            Self::node_scan_filters(label, property_key, property_value, page.include_vectors);
+        self.emit_node_cursor_page(page, filters, candidates, now)
     }
 
     fn handle_list_nodes(&self, args: serde_json::Value) -> CallToolResult {
@@ -3474,7 +3479,7 @@ impl AletheiaMcpServer {
             ) {
                 return result.into();
             }
-            return self.handle_list_nodes_cursor(&args);
+            return self.run_list_nodes_cursor(&args).into_call_result();
         }
 
         // Issue #3348: parse the optional provenance filter before consuming
@@ -4115,7 +4120,9 @@ impl AletheiaMcpServer {
             if Self::has_provenance_filter_args(&args) {
                 return self.provenance_filter_cursor_unsupported();
             }
-            return self.handle_adjacency_cursor("get_outgoing_edges", false, &args);
+            return self
+                .run_adjacency_cursor("get_outgoing_edges", false, &args)
+                .into_call_result();
         }
         let run = || {
             // Issue #3348: the provenance filter is read off the raw args; it
@@ -4150,7 +4157,9 @@ impl AletheiaMcpServer {
             if Self::has_provenance_filter_args(&args) {
                 return self.provenance_filter_cursor_unsupported();
             }
-            return self.handle_adjacency_cursor("get_incoming_edges", true, &args);
+            return self
+                .run_adjacency_cursor("get_incoming_edges", true, &args)
+                .into_call_result();
         }
         let run = || {
             // Issue #3348: the provenance filter is read off the raw args; it
@@ -4335,7 +4344,7 @@ impl AletheiaMcpServer {
             ) {
                 return result.into();
             }
-            return self.handle_traverse_cursor(&args);
+            return self.run_traverse_cursor(&args).into_call_result();
         }
 
         // Issue #3348: parse the optional provenance filter before consuming args.
@@ -4401,17 +4410,13 @@ impl AletheiaMcpServer {
             }
         };
 
-        let (mut results, has_more) = self.run_traversal(
+        let walk = TraversalWalk {
             start_id,
-            &req.edge_label,
-            direction,
-            page.depth,
-            page.limit,
-            page.offset,
-            temporal,
-            req.include_vectors.unwrap_or(false),
-            page.now,
-        );
+            edge_label: req.edge_label.clone(),
+            direction: direction.to_string(),
+            include_vectors: req.include_vectors.unwrap_or(false),
+        };
+        let (mut results, has_more) = self.run_traversal(&walk, &page);
 
         // Issue #3348: apply the provenance filter to this page's returned
         // nodes (each carries its per-version provenance, resolved at the
@@ -4563,19 +4568,24 @@ impl AletheiaMcpServer {
     /// snapshot-anchored cursor path (Issue #3360). Returns the page of
     /// results (after skipping `offset`, taking `limit`) and whether more
     /// remain. Behavior is identical to the pre-refactor inline loop.
-    #[allow(clippy::too_many_arguments)]
     fn run_traversal(
         &self,
-        start_id: NodeId,
-        edge_label: &str,
-        direction: &str,
-        depth: usize,
-        limit: usize,
-        offset: usize,
-        temporal: Option<(Timestamp, Timestamp)>,
-        include_vectors: bool,
-        now: Timestamp,
+        walk: &TraversalWalk,
+        window: &TraversePage,
     ) -> (Vec<TraversalResult>, bool) {
+        let TraversalWalk {
+            start_id,
+            ref edge_label,
+            ref direction,
+            include_vectors,
+        } = *walk;
+        let TraversePage {
+            depth,
+            limit,
+            offset,
+            temporal,
+            now,
+        } = *window;
         // Use depth-first search (DFS) traversal.
         // DFS is chosen for memory efficiency: it processes nodes immediately rather than
         // queuing all nodes at each level. For large graphs with high branching factors,
@@ -4671,91 +4681,17 @@ impl AletheiaMcpServer {
     /// scan for the duration of the cursor). Every continuation re-walks the
     /// deterministic DFS as of that pinned snapshot and skips the already-seen
     /// prefix, so all pages reflect one consistent moment.
-    fn handle_traverse_cursor(&self, args: &serde_json::Value) -> CallToolResult {
+    fn run_traverse_cursor(&self, args: &serde_json::Value) -> ToolResult<CallToolResult> {
         let now = time::now();
 
         // Resolve page parameters, start node, and pinned snapshot, from the
         // token when resuming or from the request on the first page.
-        let (
-            start_id,
-            edge_label,
-            direction,
-            depth,
-            limit,
-            offset,
-            include_vectors,
-            snapshot,
-            parent_cid,
-        ) = if let Some(token) = args.get("cursor").and_then(|v| v.as_str()) {
-            let payload = match self.cursors.decode(token, "traverse") {
-                Ok(p) => p,
-                Err(e) => return self.error_result(e),
-            };
-            let f = &payload.filters;
-            let start_id = match NodeId::new(f["start_node_id"].as_u64().unwrap_or(0)) {
-                Ok(id) => id,
-                Err(e) => return self.invalid_argument(&e.to_string()),
-            };
-            (
-                start_id,
-                f["edge_label"].as_str().unwrap_or("").to_string(),
-                f["direction"].as_str().unwrap_or("outgoing").to_string(),
-                f["depth"].as_u64().unwrap_or(1) as usize,
-                payload.limit,
-                payload.off as usize,
-                f["include_vectors"].as_bool().unwrap_or(false),
-                (Timestamp::from(payload.svt), Timestamp::from(payload.stt)),
-                payload.cid,
-            )
-        } else {
-            // First page: parse the request and pin the snapshot. If no as_of
-            // was supplied, anchor at "now" so the whole scan is consistent.
-            let start_id = match NodeId::new(
-                args.get("start_node_id")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0),
-            ) {
-                Ok(id) => id,
-                Err(e) => return self.invalid_argument(&e.to_string()),
-            };
-            let temporal = match self.resolve_bitemporal_as_of(
-                &Self::arg_str(args, "as_of_valid_time"),
-                &Self::arg_str(args, "as_of_transaction_time"),
-            ) {
-                Ok(t) => t,
-                Err(result) => return result.into(),
-            };
-            let snapshot = temporal.unwrap_or((now, now));
-            (
-                start_id,
-                Self::arg_str(args, "edge_label").unwrap_or_default(),
-                Self::arg_str(args, "direction").unwrap_or_else(|| "outgoing".into()),
-                args.get("depth")
-                    .and_then(|v| v.as_u64())
-                    .map(|d| d as usize)
-                    .unwrap_or(1)
-                    .min(MAX_TRAVERSAL_DEPTH),
-                Self::arg_limit(args),
-                0usize,
-                args.get("include_vectors")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-                snapshot,
-                String::new(),
-            )
+        let (walk, page) = match args.get("cursor").and_then(|v| v.as_str()) {
+            Some(token) => self.resume_traverse_cursor(token, now)?,
+            None => self.first_traverse_cursor(args, now)?,
         };
 
-        let (results, has_more) = self.run_traversal(
-            start_id,
-            &edge_label,
-            &direction,
-            depth,
-            limit,
-            offset,
-            Some(snapshot),
-            include_vectors,
-            now,
-        );
+        let (results, has_more) = self.run_traversal(&walk, &page.window);
         let count = results.len();
 
         let mut obj = serde_json::Map::new();
@@ -4764,50 +4700,94 @@ impl AletheiaMcpServer {
             serde_json::to_value(&results).unwrap_or_else(|_| json!([])),
         );
         obj.insert("count".to_string(), json!(count));
-        obj.insert(
-            "snapshot_valid_time".to_string(),
-            json!(Self::format_timestamp_rfc3339(snapshot.0)),
-        );
-        obj.insert(
-            "snapshot_transaction_time".to_string(),
-            json!(Self::format_timestamp_rfc3339(snapshot.1)),
-        );
+        Self::insert_cursor_snapshot(&mut obj, page.cursor.snapshot);
         obj.insert("has_more".to_string(), json!(has_more));
         obj.insert("paging".to_string(), json!("cursor"));
 
         if has_more {
             let filters = json!({
-                "start_node_id": start_id.as_u64(),
-                "edge_label": edge_label,
-                "direction": direction,
-                "depth": depth,
-                "include_vectors": include_vectors,
+                "start_node_id": walk.start_id.as_u64(),
+                "edge_label": walk.edge_label,
+                "direction": walk.direction,
+                "depth": page.window.depth,
+                "include_vectors": walk.include_vectors,
             });
-            let mut payload = CursorPayload::seed(
-                "traverse",
-                (snapshot.0.wallclock(), snapshot.1.wallclock()),
-                limit,
-                filters,
-            );
             // Continuation offset advances by the number of rows ACTUALLY
             // EMITTED (`count`). When #3353 token budgets land and can trim a
             // page short of `limit`, `off` MUST advance by the post-trim row
             // count (not `limit`), or the next page would skip trimmed rows.
-            payload.off = (offset + count) as u64;
-            payload.cid = parent_cid;
-            match self.cursors.issue(payload) {
-                Ok(token) => {
-                    obj.insert("cursor".to_string(), json!(token));
-                    obj.insert(
-                        "cursor_ttl_seconds".to_string(),
-                        json!(self.cursors.ttl().as_secs()),
-                    );
-                }
-                Err(e) => return self.error_result(e),
-            }
+            let off = (page.window.offset + count) as u64;
+            self.attach_cursor(&mut obj, &page.cursor, filters, |payload| {
+                payload.off = off;
+            })?;
         }
 
-        self.success_json(serde_json::Value::Object(obj))
+        Ok(self.success_json(serde_json::Value::Object(obj)))
+    }
+
+    /// Rebuild a cursor-mode `traverse` page from its continuation token.
+    fn resume_traverse_cursor(
+        &self,
+        token: &str,
+        now: Timestamp,
+    ) -> ToolResult<(TraversalWalk, TraverseCursorPage)> {
+        let (cursor, payload) = self.resume_cursor("traverse", token)?;
+        let f = &payload.filters;
+        let walk = TraversalWalk {
+            start_id: self.node_id_arg(f["start_node_id"].as_u64().unwrap_or(0))?,
+            edge_label: f["edge_label"].as_str().unwrap_or("").to_string(),
+            direction: f["direction"].as_str().unwrap_or("outgoing").to_string(),
+            include_vectors: cursor.include_vectors,
+        };
+        let window = TraversePage {
+            depth: f["depth"].as_u64().unwrap_or(1) as usize,
+            limit: cursor.limit,
+            offset: payload.off as usize,
+            temporal: Some(cursor.snapshot),
+            now,
+        };
+        Ok((walk, TraverseCursorPage { cursor, window }))
+    }
+
+    /// Parse the first page of a cursor-mode `traverse` and pin its snapshot.
+    /// If no as_of was supplied, anchor at "now" so the whole scan is
+    /// consistent.
+    fn first_traverse_cursor(
+        &self,
+        args: &serde_json::Value,
+        now: Timestamp,
+    ) -> ToolResult<(TraversalWalk, TraverseCursorPage)> {
+        let start_id = self.node_id_arg(
+            args.get("start_node_id")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+        )?;
+        let snapshot = self
+            .resolve_bitemporal_as_of(
+                &Self::arg_str(args, "as_of_valid_time"),
+                &Self::arg_str(args, "as_of_transaction_time"),
+            )?
+            .unwrap_or((now, now));
+        let cursor = CursorPage::first("traverse", args, snapshot);
+        let walk = TraversalWalk {
+            start_id,
+            edge_label: Self::arg_str(args, "edge_label").unwrap_or_default(),
+            direction: Self::arg_str(args, "direction").unwrap_or_else(|| "outgoing".into()),
+            include_vectors: cursor.include_vectors,
+        };
+        let window = TraversePage {
+            depth: args
+                .get("depth")
+                .and_then(|v| v.as_u64())
+                .map(|d| d as usize)
+                .unwrap_or(1)
+                .min(MAX_TRAVERSAL_DEPTH),
+            limit: cursor.limit,
+            offset: 0,
+            temporal: Some(snapshot),
+            now,
+        };
+        Ok((walk, TraverseCursorPage { cursor, window }))
     }
 
     // ========================================================================
@@ -6287,44 +6267,14 @@ impl AletheiaMcpServer {
     /// paging. The snapshot is the caller's requested `(valid_time,
     /// transaction_time)` -- already a point-in-time read, so consistency is
     /// native; continuation just seeks by node id past the last returned.
-    fn handle_find_nodes_at_time_cursor(&self, args: &serde_json::Value) -> CallToolResult {
+    fn run_find_nodes_at_time_cursor(
+        &self,
+        args: &serde_json::Value,
+    ) -> ToolResult<CallToolResult> {
         let now = time::now();
 
         if let Some(token) = args.get("cursor").and_then(|v| v.as_str()) {
-            let payload = match self.cursors.decode(token, "find_nodes_at_time") {
-                Ok(p) => p,
-                Err(e) => return self.error_result(e),
-            };
-            let label = payload.filters["label"].as_str().unwrap_or("").to_string();
-            let property_key = payload.filters["property_key"].as_str().map(str::to_string);
-            let property_value = match &payload.filters["property_value"] {
-                serde_json::Value::Null => None,
-                v => Some(v.clone()),
-            };
-            let include_vectors = payload.filters["include_vectors"]
-                .as_bool()
-                .unwrap_or(false);
-            let snapshot = (Timestamp::from(payload.svt), Timestamp::from(payload.stt));
-            let candidates = match self.fetch_node_candidates(
-                &label,
-                &property_key,
-                &property_value,
-                snapshot,
-            ) {
-                Ok(c) => c,
-                Err(result) => return result.into(),
-            };
-            return self.emit_node_cursor_page(
-                "find_nodes_at_time",
-                snapshot,
-                payload.after,
-                payload.limit,
-                include_vectors,
-                payload.filters.clone(),
-                candidates,
-                payload.cid,
-                now,
-            );
+            return self.resume_node_cursor("find_nodes_at_time", token, now);
         }
 
         // First page: validate filter combo and pin the requested coordinate.
@@ -6332,43 +6282,24 @@ impl AletheiaMcpServer {
         let property_key = Self::arg_str(args, "property_key");
         let property_value = Self::arg_value(args, "property_value");
         if property_key.is_some() != property_value.is_some() {
-            return self.invalid_argument(
-                "Both 'property_key' and 'property_value' are required together",
-            );
+            return Err(self
+                .invalid_argument("Both 'property_key' and 'property_value' are required together")
+                .into());
         }
         let valid_time_str = Self::arg_str(args, "valid_time").unwrap_or_default();
-        let valid_time = match self.parse_timestamp(&valid_time_str) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&format!("Invalid valid_time: {}", e)),
-        };
-        let tx_time = match self
+        let valid_time = self.parse_timestamp(&valid_time_str).map_err(|e| {
+            ToolError::from(self.invalid_argument(&format!("Invalid valid_time: {e}")))
+        })?;
+        let tx_time = self
             .parse_optional_tx_time(Self::arg_str(args, "transaction_time").as_deref())
-        {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&format!("Invalid transaction_time: {}", e)),
-        };
-        let limit = Self::arg_limit(args);
-        let include_vectors = args
-            .get("include_vectors")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let snapshot = (valid_time, tx_time);
-        let candidates =
-            match self.fetch_node_candidates(&label, &property_key, &property_value, snapshot) {
-                Ok(c) => c,
-                Err(result) => return result.into(),
-            };
-        let filters =
-            Self::node_scan_filters(&label, &property_key, &property_value, include_vectors);
-        self.emit_node_cursor_page(
-            "find_nodes_at_time",
-            snapshot,
-            None,
-            limit,
-            include_vectors,
-            filters,
-            candidates,
-            String::new(),
+            .map_err(|e| {
+                ToolError::from(self.invalid_argument(&format!("Invalid transaction_time: {e}")))
+            })?;
+        self.first_node_cursor_page(
+            CursorPage::first("find_nodes_at_time", args, (valid_time, tx_time)),
+            &label,
+            &property_key,
+            &property_value,
             now,
         )
     }
@@ -6400,7 +6331,7 @@ impl AletheiaMcpServer {
             ) {
                 return result.into();
             }
-            return self.handle_find_nodes_at_time_cursor(&args);
+            return self.run_find_nodes_at_time_cursor(&args).into_call_result();
         }
 
         self.parse_args(args)
@@ -12029,3 +11960,6 @@ mod graph_read_tool_tests;
 
 #[cfg(test)]
 mod scan_tool_tests;
+
+#[cfg(test)]
+mod cursor_tool_tests;

@@ -249,6 +249,35 @@ one transaction that moves several sources of the same fact gives one crossing
 with several causes. It is read-only and stateless: poll it with the cursor.
 Design: [plan](../plans/2026-12-08-confidence-tripwire.md).
 
+## Retraction preview: what loses trust if I retract this?
+
+The tripwire reports a drop after it happens. `AletheiaDB::preview_retraction`
+([`retraction_preview.rs`](../../src/experimental/reasoning/retraction_preview.rs))
+answers before the write: for every live conclusion downstream of the facts you
+are about to retract, its computed confidence now and what it would be after.
+
+```rust
+use aletheiadb::core::id::EntityId;
+use aletheiadb::experimental::reasoning::retraction_preview::RetractionPreviewQuery;
+
+let preview = db.preview_retraction(
+    &RetractionPreviewQuery::new([EntityId::Node(source)]).with_threshold(0.5),
+)?;
+for i in &preview.impacts {
+    // i.fact falls from i.before to i.after, i.depth hops below a target;
+    // i.loses_all_trust, i.crosses_threshold.
+}
+// preview.unchanged counts downstream conclusions that keep their value.
+```
+
+The targets are treated exactly like recorded retractions: each contributes
+`0.0` and dominates its direct dependents under both combinators. So a summary
+that cites a target directly drops to `0.0`, while under noisy-OR a conclusion
+two hops away with independent evidence keeps part of its trust. The "after"
+value comes from the same evaluator as `computed_confidence`, so it is what
+that call reports once the retraction lands. Nothing is written.
+Design: [plan](../plans/2026-12-11-retraction-preview.md).
+
 ## Performance
 
 Computed confidence for a fact with a ≤100-node lineage closure completes well

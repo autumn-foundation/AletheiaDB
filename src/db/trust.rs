@@ -129,6 +129,12 @@ struct ScalarEval {
     truncated: bool,
 }
 
+/// Facts to treat as retracted during one evaluation (a retraction preview).
+type Hypothesis<'a> = &'a dyn Fn(EntityId) -> bool;
+
+/// The empty hypothesis: evaluate the recorded state.
+const NO_HYPOTHESIS: Hypothesis<'static> = &|_| false;
+
 fn intern_to_string(label: InternedString) -> String {
     GLOBAL_INTERNER
         .resolve_with(label, |s| s.to_string())
@@ -280,6 +286,7 @@ impl AletheiaDB {
             &mut memo,
             &mut stack,
             0,
+            NO_HYPOTHESIS,
         );
 
         // Root lineage decides `has_lineage` / `combinator` for the response.
@@ -592,8 +599,23 @@ impl AletheiaDB {
         memo: &mut HashMap<VersionId, ScalarEval>,
         stack: &mut HashSet<VersionId>,
         depth: usize,
+        retracted: Hypothesis<'_>,
     ) -> ScalarEval {
         let resolved = self.resolve_ref(reference, tt, valid_now, historical);
+
+        // A hypothetically retracted fact (a retraction preview) is treated
+        // exactly like a recorded retraction: 0.0, dominating. With no
+        // hypothesis this branch never fires.
+        if retracted(reference.entity) {
+            return ScalarEval {
+                value: 0.0,
+                excluded: false,
+                dominating: true,
+                has_missing: false,
+                has_retracted: true,
+                truncated: false,
+            };
+        }
 
         // Retracted / absent dominates: 0.0, stop recursion (AC4). A fact that
         // merely predates `tt` (not yet recorded at the evaluation time) also
@@ -647,6 +669,7 @@ impl AletheiaDB {
                         memo,
                         stack,
                         depth + 1,
+                        retracted,
                     );
                     has_missing |= child.has_missing;
                     has_retracted |= child.has_retracted;
@@ -741,9 +764,60 @@ impl AletheiaDB {
         let mut memo: HashMap<VersionId, ScalarEval> = HashMap::new();
         let mut stack: HashSet<VersionId> = HashSet::new();
         self.eval_scalar(
-            reference, tt, valid_now, historical, &mut memo, &mut stack, 0,
+            reference,
+            tt,
+            valid_now,
+            historical,
+            &mut memo,
+            &mut stack,
+            0,
+            NO_HYPOTHESIS,
         )
         .value
+    }
+
+    /// The computed confidence of `reference` now, and what it would be if
+    /// every fact for which `retracted` holds were retracted, with whether
+    /// either walk hit the hard depth backstop.
+    ///
+    /// Both values come from one evaluation coordinate and the same scalar
+    /// evaluator, so the "after" value is exactly what
+    /// [`computed_confidence`](Self::computed_confidence) would report once
+    /// those facts are retracted (at valid time now). Nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::VersionNotFound`] if `reference` does not resolve
+    /// to an existing version of its entity.
+    pub(crate) fn computed_confidence_if_retracted(
+        &self,
+        reference: LineageRef,
+        retracted: Hypothesis<'_>,
+    ) -> Result<(f64, f64, bool)> {
+        self.ensure_ref_exists(reference)?;
+        let now = time::now();
+        let historical = self.historical.read();
+        let eval = |hypothesis: Hypothesis<'_>| {
+            let mut memo: HashMap<VersionId, ScalarEval> = HashMap::new();
+            let mut stack: HashSet<VersionId> = HashSet::new();
+            self.eval_scalar(
+                reference,
+                now,
+                now,
+                &historical,
+                &mut memo,
+                &mut stack,
+                0,
+                hypothesis,
+            )
+        };
+        let before = eval(NO_HYPOTHESIS);
+        let after = eval(retracted);
+        Ok((
+            before.value,
+            after.value,
+            before.truncated || after.truncated,
+        ))
     }
 
     // ===================================================================
@@ -787,6 +861,7 @@ impl AletheiaDB {
             &mut memo,
             &mut scalar_stack,
             0,
+            NO_HYPOTHESIS,
         );
 
         let mut budget = options.max_nodes;

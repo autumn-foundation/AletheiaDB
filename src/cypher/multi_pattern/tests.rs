@@ -366,3 +366,150 @@ fn a_key_interned_after_planning_still_matches() {
     let env = eval.match_env(&pattern).expect("matches");
     assert_eq!(env.len(), 1);
 }
+
+/// Parse a `MATCH ... WHERE <predicate>` statement and return its predicate.
+fn parse_where(query: &str) -> CypherExpr {
+    parse_match(query).1.expect("has a WHERE clause")
+}
+
+/// A binding of `a`, `b` (nodes) and `r` (the edge `a -> b`) for evaluating
+/// predicates directly.
+fn operand_binding(db: &AletheiaDB) -> Binding {
+    use crate::core::property::PropertyMapBuilder;
+    let a = db
+        .create_node(
+            "Op",
+            PropertyMapBuilder::new()
+                .insert("name", "Ada")
+                .insert("age", 36_i64)
+                .insert("score", 2.5_f64)
+                .insert("active", true)
+                .insert("gone", PropertyValue::Null)
+                .build(),
+        )
+        .expect("a");
+    let b = db
+        .create_node(
+            "Op",
+            PropertyMapBuilder::new()
+                .insert("name", "Ada")
+                .insert("age", 40_i64)
+                .build(),
+        )
+        .expect("b");
+    let r = db
+        .create_edge(
+            a,
+            b,
+            "KNOWS",
+            PropertyMapBuilder::new().insert("since", 2020_i64).build(),
+        )
+        .expect("r");
+    vec![
+        (
+            "a".to_string(),
+            EntityResult::Node(db.get_node(a).expect("get a")),
+        ),
+        (
+            "b".to_string(),
+            EntityResult::Node(db.get_node(b).expect("get b")),
+        ),
+        (
+            "r".to_string(),
+            EntityResult::Edge(db.get_edge(r).expect("get r")),
+        ),
+    ]
+}
+
+/// A stored node or edge property is borrowed from the binding; only a
+/// literal or a synthesized edge field is owned. The predicate path runs
+/// `eval_operand` for every candidate, so a clone here costs one
+/// `PropertyValue` clone and drop per node (Bolt, `bolt_cypher_workload`).
+#[test]
+fn eval_operand_borrows_stored_properties() {
+    let db = AletheiaDB::new().expect("db");
+    let binding = operand_binding(&db);
+    let (pattern, where_clause) =
+        parse_match("MATCH (a)-[r]->(b) WHERE a.age = 36 AND r.since = 2020 RETURN a");
+    let params = HashMap::new();
+    let eval = MultiEval::new(
+        &db,
+        &params,
+        &pattern,
+        where_clause.as_ref(),
+        MatchKind::Read,
+        None,
+    )
+    .expect("plans");
+
+    let node_prop = CypherExpr::Property {
+        variable: "a".to_string(),
+        property: "age".to_string(),
+    };
+    let edge_prop = CypherExpr::Property {
+        variable: "r".to_string(),
+        property: "since".to_string(),
+    };
+    let edge_type = CypherExpr::Property {
+        variable: "r".to_string(),
+        property: "type".to_string(),
+    };
+    let stored_null = CypherExpr::Property {
+        variable: "a".to_string(),
+        property: "gone".to_string(),
+    };
+    let literal = CypherExpr::Value(CypherValue::Int(36));
+
+    let got = eval.eval_operand(&node_prop, &binding).expect("node prop");
+    assert!(matches!(got, Some(Cow::Borrowed(PropertyValue::Int(36)))));
+    let got = eval.eval_operand(&edge_prop, &binding).expect("edge prop");
+    assert!(matches!(got, Some(Cow::Borrowed(PropertyValue::Int(2020)))));
+    let got = eval.eval_operand(&edge_type, &binding).expect("edge type");
+    assert!(matches!(&got, Some(Cow::Owned(PropertyValue::String(s))) if &**s == "KNOWS"));
+    assert!(
+        eval.eval_operand(&stored_null, &binding)
+            .expect("null")
+            .is_none()
+    );
+    let got = eval.eval_operand(&literal, &binding).expect("literal");
+    assert!(matches!(got, Some(Cow::Owned(PropertyValue::Int(36)))));
+    // The owned form used by projection and ORDER BY matches.
+    assert_eq!(
+        eval.eval_value(&node_prop, &binding).expect("owned"),
+        Some(PropertyValue::Int(36))
+    );
+}
+
+/// Every predicate shape that reads its operands through `eval_operand`
+/// keeps its three-valued result.
+#[test]
+fn borrowed_operands_keep_predicate_results() {
+    let db = AletheiaDB::new().expect("db");
+    let binding = operand_binding(&db);
+    let params = HashMap::new();
+    let (pattern, _) = parse_match("MATCH (a)-[r]->(b) RETURN a");
+    let eval = MultiEval::new(&db, &params, &pattern, None, MatchKind::Read, None).expect("plans");
+    let cases: [(&str, Tri); 16] = [
+        ("a.age = 36", Tri::True),
+        ("a.age < b.age", Tri::True),
+        ("a.name = b.name", Tri::True),
+        ("a.name <> 'Ada'", Tri::False),
+        ("a.score = 2.5", Tri::True),
+        ("a.age = 36.0", Tri::True),
+        ("a.age > 'x'", Tri::Null),
+        ("a.gone = 1", Tri::Null),
+        ("a.missing = 1", Tri::Null),
+        ("a.gone IS NULL", Tri::True),
+        ("a.age IS NOT NULL", Tri::True),
+        ("a.age IN [1, b.age, 36]", Tri::True),
+        ("a.age IN [1, a.gone]", Tri::Null),
+        ("a.active", Tri::True),
+        ("r.since >= 2020 AND r.type = 'KNOWS'", Tri::True),
+        ("a.name STARTS WITH 'Ad'", Tri::True),
+    ];
+    for (predicate, want) in cases {
+        let expr = parse_where(&format!("MATCH (a)-[r]->(b) WHERE {predicate} RETURN a"));
+        let got = eval.eval_predicate(&expr, &binding).expect(predicate);
+        assert_eq!(got, want, "{predicate}");
+    }
+}

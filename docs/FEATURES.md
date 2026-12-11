@@ -997,6 +997,14 @@ upstream changes (with lineage hop depth) that moved it. Cursor-resumable and
 read-only. See
 [docs/guides/trust-propagation.md](docs/guides/trust-propagation.md).
 
+**Retraction preview (experimental, `semantic-reasoning`):**
+`preview_retraction(&RetractionPreviewQuery)` joins downstream lineage and
+trust propagation before a write: for the facts you are about to retract it
+lists each live conclusion that would lose computed confidence, its value now
+and after, its hop depth, and whether it loses all trust or falls below an
+optional threshold, largest drop first. Read-only. See
+[docs/guides/trust-propagation.md](docs/guides/trust-propagation.md).
+
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version
 history: it reports each live conclusion with a premise that was `revised`

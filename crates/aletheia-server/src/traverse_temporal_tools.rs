@@ -33,7 +33,7 @@
 //!    cursor signing secret + live-cursor registry persist across the
 //!    continuation requests). It runs under the **exact** B4 resource-limits
 //!    wiring `list_nodes` uses — a bounded in-flight admission guard released by
-//!    RAII on any exit, a per-query wall-clock [`run_with_timeout`], and a
+//!    RAII on any exit, a per-query wall-clock [`run_blocking_with_timeout`], and a
 //!    serialized-byte cap ([`check_byte_cap_of`]) — because a deep traversal is
 //!    the one potentially-slow read in this cluster (mirroring the legacy HTTP
 //!    `/query` execution model). `traverse` is registered in
@@ -78,7 +78,7 @@
 //! 200, matching the MCP method's `String` return exactly.
 
 use crate::edge_tools::{insert_budget, insert_opt, namespace_query_value};
-use crate::security::resource_limits::{check_byte_cap_of, run_with_timeout};
+use crate::security::resource_limits::{check_byte_cap_of, run_blocking_with_timeout};
 use crate::security::{Authorized, ReadClass, ServerSecurityState};
 use crate::state::ServerState;
 use aletheiadb::http::AletheiaHttpError;
@@ -184,7 +184,7 @@ pub async fn traverse(
     // serialized-byte cap on the exact wire response (413). Generous defaults
     // make this a no-op on the parity path.
     let limits = security.limits();
-    let _guard = security.in_flight().try_acquire()?;
+    let guard = security.in_flight().try_acquire()?;
 
     // Route through the shared server's `dispatch_tool_json` so the #3353 token
     // budget and #3360 cursor paging (read off the raw arguments) apply — the
@@ -232,7 +232,7 @@ pub async fn traverse(
     );
     let args = Value::Object(args);
 
-    let out = run_with_timeout(limits.timeout, false, async move {
+    let out = run_blocking_with_timeout(limits.timeout, false, guard, move || {
         server.dispatch_tool_json("traverse", args)
     })
     .await?;
