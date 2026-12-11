@@ -10,3 +10,8 @@ rustflags = ["-Ctarget-feature=+crt-static"]
 # Cargo.toml). Applies ONLY to the wasm32 target, so native builds are
 # unaffected.
 rustflags = ["--cfg", "getrandom_backend=\"wasm_js\""]
+
+[alias]
+# `cargo xtask <task>` runs crates/xtask, which holds every command CI runs
+# (ADR-0074). `cargo xtask list` shows the lanes.
+xtask = "run --quiet --package xtask --"

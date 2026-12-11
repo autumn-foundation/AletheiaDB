@@ -16,14 +16,15 @@
 # Base images are pinned by tag AND digest for reproducibility. The digests
 # are multi-arch manifest-list digests, so the same reference resolves
 # correctly on linux/amd64 and linux/arm64. Refresh them with:
-#   docker buildx imagetools inspect rust:1.92-slim-bookworm  --format '{{.Manifest.Digest}}'
+#   docker buildx imagetools inspect rust:1.97-slim-bookworm  --format '{{.Manifest.Digest}}'
 #   docker buildx imagetools inspect debian:bookworm-slim     --format '{{.Manifest.Digest}}'
 #
-# The builder tag MUST satisfy the workspace `rust-version` in Cargo.toml
-# (currently 1.92) or `cargo build --locked` fails the MSRV check.
+# The builder tag MUST satisfy the highest `rust-version` of any crate the
+# image builds. The `http-server` feature pulls in autumn-web 0.11, which
+# needs 1.97, so `cargo build --locked` fails the MSRV check on anything older.
 
 # ── Stage 1: build ──────────────────────────────────────────────────────
-FROM rust:1.92-slim-bookworm@sha256:f1f73538ebe623fd3673a35aff3df358ae1084c64c55646516e5b17b321b6c9b AS builder
+FROM rust:1.97-slim-bookworm@sha256:2775a09d208ff0d7c1f50490c45b62db929e87ba1dcbc3f2132ac71a704bcdd3 AS builder
 
 # usearch + C++ codegen need a C toolchain; pkg-config for native deps.
 RUN apt-get update \
@@ -54,14 +55,17 @@ RUN cargo build --release --locked \
     && strip target/release/aletheia-server target/release/aletheia-mcp target/release/aletheia
 
 # ── Stage 2: runtime ────────────────────────────────────────────────────
-FROM debian:bookworm-slim@sha256:60eac759739651111db372c07be67863818726f754804b8707c90979bda511df AS runtime
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 
 # ca-certificates for any outbound TLS; curl so HEALTHCHECK works out of the
 # box without adding a second tool; tini as a minimal init so SIGTERM is
 # forwarded to the server (clean flush/fsync) and no zombies accumulate when
 # the process runs as PID 1. All three are small enough that the "image just
-# works" UX is worth pulling them in.
+# works" UX is worth pulling them in. `apt-get upgrade` picks up Debian
+# security fixes released after the pinned base digest, so the Trivy gate
+# does not fail on a fixed CVE in a base package such as perl-base.
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
@@ -107,7 +111,9 @@ ENV ALETHEIADB_HOST=0.0.0.0 \
 # AUTUMN_SECURITY__SIGNING_SECRET (>=32 bytes, not a demo value; generate
 # with `openssl rand -hex 32`). The secret drives the framework's
 # session/CSRF machinery, not AletheiaDB's token-based API, but it must be
-# supplied at run time all the same (docker run -e / compose).
+# supplied at run time all the same (docker run -e / compose). The profile
+# likewise requires AUTUMN_SECURITY__TRUSTED_HOSTS__HOSTS, a comma-separated
+# list of the host names clients use; keep 127.0.0.1 in it for HEALTHCHECK.
 #
 # Setting ALETHEIADB_DATA_DIR (above) selects the durable path: GroupCommit
 # WAL durability + index persistence with load-on-startup, laid out as

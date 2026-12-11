@@ -46,12 +46,7 @@ jobs:
         # Exits non-zero (code 2) on a >10% p99 regression against the committed
         # baseline. Because this whole workflow is informational, a failure here
         # signals a possible regression to investigate but does NOT block PRs.
-        run: |
-          cargo run -p aletheia-bench-ldbc --release --bin ldbc-bench -- \
-            --scale smoke --iterations 300 --warmup 30 \
-            --out ldbc_results_nightly.json \
-            --check-gate \
-            --baseline crates/aletheia-bench-ldbc/baselines/ldbc_smoke_baseline.json
+        run: cargo xtask bench ldbc --scale smoke --iterations 300 --warmup 30 --out ldbc_results_nightly.json --gate-baseline crates/aletheia-bench-ldbc/baselines/ldbc_smoke_baseline.json
 
       - name: Upload results artifact
         if: always()

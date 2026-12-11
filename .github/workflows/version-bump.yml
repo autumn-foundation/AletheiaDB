@@ -36,49 +36,21 @@ jobs:
       - name: Install cargo-edit
         run: cargo install cargo-edit
 
+      # `auto` reads the commits since the last tag: a breaking change is
+      # major, a feat is minor, anything else patch (crates/xtask/src/release.rs).
       - name: Determine bump type
         id: determine_bump
-        run: |
-          BUMP_TYPE="${{ github.event.inputs.bump_type }}"
-
-          if [ "$BUMP_TYPE" = "auto" ]; then
-            # Get commits since last tag
-            LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
-            if [ -z "$LAST_TAG" ]; then
-              echo "No previous tag found, defaulting to minor bump"
-              BUMP_TYPE="minor"
-            else
-              # Check for breaking changes
-              if git log ${LAST_TAG}..HEAD --grep="BREAKING CHANGE" --grep="!:" | grep -q .; then
-                BUMP_TYPE="major"
-              # Check for new features
-              elif git log ${LAST_TAG}..HEAD --grep="^feat" | grep -q .; then
-                BUMP_TYPE="minor"
-              # Otherwise patch
-              else
-                BUMP_TYPE="patch"
-              fi
-            fi
-          fi
-
-          echo "bump_type=$BUMP_TYPE" >> $GITHUB_OUTPUT
-          echo "Determined bump type: $BUMP_TYPE"
+        run: cargo xtask release bump-type "${{ github.event.inputs.bump_type }}"
 
       - name: Get current version
         id: current_version
-        run: |
-          CURRENT_VERSION=$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version')
-          echo "version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
-          echo "Current version: $CURRENT_VERSION"
+        run: cargo xtask release version
 
       - name: Bump version
         id: bump
         run: |
-          BUMP_TYPE="${{ steps.determine_bump.outputs.bump_type }}"
-          cargo set-version --bump $BUMP_TYPE
-          NEW_VERSION=$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version')
-          echo "new_version=$NEW_VERSION" >> $GITHUB_OUTPUT
-          echo "Bumped to version: $NEW_VERSION"
+          cargo set-version --bump "${{ steps.determine_bump.outputs.bump_type }}"
+          cargo xtask release version --output new_version
 
       - name: Install git-cliff
         uses: taiki-e/install-action@v2

@@ -35,12 +35,11 @@ env:
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_INCREMENTAL: "0"
-  # Include http-server: without it, src/http is not compiled, so each mutant
-  # there "survives" with no test to catch it (Issue #3899). The same holds for
-  # src/experimental: its tests need the semantic-* features (Issue #3925).
-  # semantic-reasoning also turns on semantic-diagnostics; without it every
-  # mutant in src/experimental/reasoning and src/db/trust.rs survives.
-  MUTANTS_FEATURES: "config-toml,mcp-server,sharding-rpc,sql,cypher,http-server,semantic-temporal,semantic-characterization,semantic-reasoning"
+  # The mutants feature set, the shard geometry (PR_MUTANTS_PER_SHARD,
+  # PR_MAX_SHARDS, TOTAL_SHARDS, JOBS_PER_WEEK) and the cargo-mutants
+  # exit-code handling live in crates/xtask/src/mutants.rs. If you change
+  # JOBS_PER_WEEK there, update the `idx` matrix below: a test checks they
+  # agree, because GitHub matrices cannot read it.
   # Pinned for reproducibility and stable flag/exit-code semantics
   # (--sharding round-robin requires cargo-mutants 27.x; exit codes per
   # https://mutants.rs/exit-codes.html: 0 = all caught, 2 = missed mutants,
@@ -49,17 +48,6 @@ env:
   # weekly windows or PR re-runs.
   CARGO_MUTANTS_VERSION: "27.1.0"
   CARGO_NEXTEST_VERSION: "0.9.140"
-  # Weekly-sample geometry. TOTAL_SHARDS is provisional and will be finalized
-  # from measured per-mutant nextest timing (alongside the gate threshold).
-  # If you change JOBS_PER_WEEK, also update the matrix idx list below —
-  # GitHub matrices cannot reference env values.
-  TOTAL_SHARDS: 96
-  JOBS_PER_WEEK: 12
-  # PR-diff sharding (see the mutants-pr-plan job): mutants per shard job,
-  # sized so one shard (baseline + ~10 mutants at ~8.5 min) fits its
-  # 150-min limit, and the most shard jobs one PR may start.
-  PR_MUTANTS_PER_SHARD: 10
-  PR_MAX_SHARDS: 20
 
 jobs:
   # ── PR mode: gate the mutation score of the code touched by the diff ──
@@ -104,35 +92,11 @@ jobs:
       - name: Install cargo-mutants
         run: cargo binstall --no-confirm "cargo-mutants@${CARGO_MUTANTS_VERSION}"
 
-      - name: Generate diff against base branch
-        run: |
-          BASE_REF="${{ github.base_ref }}"
-          # Three-dot: diff from merge-base so only PR-introduced changes are mutated, not drifted trunk code.
-          git diff "origin/${BASE_REF:-trunk}"...HEAD > mutants-diff.patch
-          wc -c mutants-diff.patch
-
+      # Diffs from the merge base (three-dot), lists the diff's mutants
+      # (parsing only, no build), and sizes the shard matrix.
       - name: Plan shards
         id: plan
-        run: |
-          count=0
-          if [ -s mutants-diff.patch ]; then
-            # Listing parses the source only; it does not build.
-            cargo mutants --list --features "$MUTANTS_FEATURES" \
-              --in-diff mutants-diff.patch > mutants-list.txt
-            count=$(grep -c . mutants-list.txt || true)
-          fi
-          shards=$(( (count + PR_MUTANTS_PER_SHARD - 1) / PR_MUTANTS_PER_SHARD ))
-          if [ "$shards" -gt "$PR_MAX_SHARDS" ]; then
-            echo "::warning::$count mutants exceed $PR_MAX_SHARDS shards of $PR_MUTANTS_PER_SHARD; shards can time out"
-            shards=$PR_MAX_SHARDS
-          fi
-          matrix=$(python3 -c 'import json, sys; print(json.dumps(list(range(int(sys.argv[1])))))' "$shards")
-          echo "$count mutants in diff -> $shards shard(s)"
-          {
-            echo "shards=$shards"
-            echo "matrix=$matrix"
-          } >> "$GITHUB_OUTPUT"
-          echo "## Mutation test plan: $count mutants, $shards shard(s)" >> "$GITHUB_STEP_SUMMARY"
+        run: cargo xtask mutants plan
 
   mutants-pr:
     name: Mutants (PR diff shard ${{ matrix.shard }})
@@ -154,11 +118,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup \
-            /usr/lib/jvm || true
-          df -h
+        run: cargo xtask free-disk
 
       - name: Cache cargo registry
         uses: actions/cache@v6
@@ -176,43 +136,12 @@ jobs:
       - name: Install cargo-mutants and cargo-nextest
         run: cargo binstall --no-confirm "cargo-mutants@${CARGO_MUTANTS_VERSION}" "cargo-nextest@${CARGO_NEXTEST_VERSION}"
 
-      - name: Generate diff against base branch
-        run: |
-          BASE_REF="${{ github.base_ref }}"
-          git diff "origin/${BASE_REF:-trunk}"...HEAD > mutants-diff.patch
-          wc -c mutants-diff.patch
-
+      # Exit codes 0 (all caught), 2 (missed) and 3 (timeouts) are results
+      # for the gate job; anything else is an infrastructure failure and
+      # fails this step. A shard that drew no mutants writes empty outcome
+      # files so the gate can tell it from a crash.
       - name: Run mutation tests on diff (shard ${{ matrix.shard }})
-        run: |
-          set +e
-          cargo mutants --in-place -vV \
-            --features "$MUTANTS_FEATURES" \
-            --test-tool nextest \
-            --in-diff mutants-diff.patch \
-            --sharding round-robin \
-            --shard "${{ matrix.shard }}/${{ needs.mutants-pr-plan.outputs.shards }}" \
-            --output mutants-run
-          status=$?
-          set -e
-          echo "cargo-mutants exit code: $status"
-          # 0 = all caught, 2 = missed mutants found, 3 = timeouts occurred:
-          # all three mean the run itself worked — the gate job decides
-          # pass/fail from the combined score. Anything else (1 usage, 4
-          # baseline tests failing, 5/6 diff problems, 70 internal) is an
-          # infrastructure failure and fails this step immediately.
-          case "$status" in
-            0|2|3) ;;
-            *)
-              echo "::error::cargo-mutants infrastructure failure (exit $status)"
-              exit "$status"
-              ;;
-          esac
-          # A shard that drew no mutants writes no outcome files; record
-          # an explicit empty result so the gate can tell it from a crash.
-          mkdir -p mutants-run/mutants.out
-          for f in caught missed timeout unviable; do
-            touch "mutants-run/mutants.out/$f.txt"
-          done
+        run: cargo xtask mutants shard --index ${{ matrix.shard }} --of ${{ needs.mutants-pr-plan.outputs.shards }}
 
       - name: Upload shard results
         if: always()
@@ -237,22 +166,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Gate script self-test
-        run: python3 .github/scripts/test_mutants_gate.py
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Check plan and shard jobs
-        run: |
-          plan="${{ needs.mutants-pr-plan.result }}"
-          shards="${{ needs.mutants-pr-plan.outputs.shards }}"
-          runs="${{ needs.mutants-pr.result }}"
-          if [ "$plan" != "success" ]; then
-            echo "::error::mutants plan job: $plan"
-            exit 1
-          fi
-          if [ "$shards" != "0" ] && [ "$runs" != "success" ]; then
-            echo "::error::mutants shard jobs: $runs (every shard must finish)"
-            exit 1
-          fi
+        run: cargo xtask mutants check-jobs --plan "${{ needs.mutants-pr-plan.result }}" --shards "${{ needs.mutants-pr-plan.outputs.shards }}" --runs "${{ needs.mutants-pr.result }}"
 
       - name: Download shard results
         if: needs.mutants-pr-plan.outputs.shards != '0'
@@ -262,19 +180,16 @@ jobs:
           path: pr-shards
           merge-multiple: false
 
+      # Exit 0 pass, 2 score below threshold, 1 infrastructure error (bad
+      # config, a missing or empty shard). With no mutants in the diff there
+      # is no shard output, and the gate passes.
+      - name: Enforce mutation-score gate (no mutants)
+        if: needs.mutants-pr-plan.outputs.shards == '0'
+        run: cargo xtask mutants gate --mutants-out no-mutants.out --allow-missing
+
       - name: Enforce mutation-score gate
-        run: |
-          if [ "${{ needs.mutants-pr-plan.outputs.shards }}" = "0" ]; then
-            python3 .github/scripts/mutants_gate.py gate \
-              --mutants-out no-mutants.out \
-              --config .github/mutants-gate.toml \
-              --allow-missing
-          else
-            python3 .github/scripts/mutants_gate.py gate \
-              --shards-dir pr-shards \
-              --expected-shards "${{ needs.mutants-pr-plan.outputs.shards }}" \
-              --config .github/mutants-gate.toml
-          fi
+        if: needs.mutants-pr-plan.outputs.shards != '0'
+        run: cargo xtask mutants gate --shards-dir pr-shards --expected-shards ${{ needs.mutants-pr-plan.outputs.shards }}
 
   # ── Weekly rotating sample: JOBS_PER_WEEK of TOTAL_SHARDS shards ───────
   #
@@ -301,16 +216,15 @@ jobs:
       week: ${{ steps.calc.outputs.week }}
       start: ${{ steps.calc.outputs.start }}
     steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Compute epoch week and rotating start shard
         id: calc
-        run: |
-          WEEK=$(( $(date +%s) / 604800 ))
-          START=$(( (WEEK * JOBS_PER_WEEK) % TOTAL_SHARDS ))
-          echo "Week $WEEK -> start shard $START ($JOBS_PER_WEEK jobs of $TOTAL_SHARDS shards)"
-          {
-            echo "week=$WEEK"
-            echo "start=$START"
-          } >> "$GITHUB_OUTPUT"
+        run: cargo xtask mutants weekly-setup
 
   mutants-weekly:
     name: Mutants (weekly sample ${{ matrix.idx }})
@@ -321,7 +235,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep in sync with env.JOBS_PER_WEEK (matrices cannot read env).
+        # Keep in sync with JOBS_PER_WEEK in crates/xtask/src/mutants.rs.
         idx: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - name: Checkout code
@@ -331,11 +245,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup \
-            /usr/lib/jvm || true
-          df -h
+        run: cargo xtask free-disk
 
       - name: Cache cargo registry
         uses: actions/cache@v6
@@ -353,40 +263,12 @@ jobs:
       - name: Install cargo-mutants and cargo-nextest
         run: cargo binstall --no-confirm "cargo-mutants@${CARGO_MUTANTS_VERSION}" "cargo-nextest@${CARGO_NEXTEST_VERSION}"
 
-      - name: Compute rotating shard index
-        id: shard
-        run: |
-          # WEEK/START are pinned by the setup job so re-runs stay in the
-          # same weekly window.
-          START="${{ needs.mutants-weekly-setup.outputs.start }}"
-          SHARD=$(( (START + ${{ matrix.idx }}) % TOTAL_SHARDS ))
-          echo "Week ${{ needs.mutants-weekly-setup.outputs.week }} -> shard $SHARD of $TOTAL_SHARDS (round-robin sharding)"
-          echo "shard=$SHARD" >> "$GITHUB_OUTPUT"
-
-      # NOTE: cargo-mutants shards are 0-indexed — valid values for
-      # --shard k/96 are 0..95. (The previous workflow passed 1..4 for
-      # --shard k/4, so shard 4/4 errored and shard 0 never ran.)
+      # The shard is (start + idx) % TOTAL_SHARDS. cargo-mutants shards are
+      # 0-indexed. Missed mutants (2) and timeouts (3) are results; the
+      # aggregate job computes the informational score. The shard summary
+      # goes to the job summary whatever the outcome.
       - name: Run mutation tests (rotating shard ${{ matrix.idx }})
-        run: |
-          set +e
-          cargo mutants -vV \
-            --features "$MUTANTS_FEATURES" \
-            --test-tool nextest \
-            --sharding round-robin \
-            --shard "${{ steps.shard.outputs.shard }}/${TOTAL_SHARDS}" \
-            --output mutants-run
-          status=$?
-          set -e
-          echo "cargo-mutants exit code: $status"
-          # Missed mutants (2) and timeouts (3) are results, not failures;
-          # the aggregate job computes the informational weekly score.
-          case "$status" in
-            0|2|3) exit 0 ;;
-            *)
-              echo "::error::cargo-mutants infrastructure failure (exit $status)"
-              exit "$status"
-              ;;
-          esac
+        run: cargo xtask mutants weekly-shard --start ${{ needs.mutants-weekly-setup.outputs.start }} --idx ${{ matrix.idx }}
 
       - name: Upload shard results
         if: always()
@@ -399,17 +281,6 @@ jobs:
           # Allow shard-job re-runs to replace the first attempt's artifact
           # instead of 409ing and leaving stale partial output behind.
           overwrite: true
-
-      - name: Post shard summary
-        if: always()
-        run: |
-          echo "## Mutation sample shard ${{ steps.shard.outputs.shard }} of $TOTAL_SHARDS (job ${{ matrix.idx }})" >> "$GITHUB_STEP_SUMMARY"
-          for f in caught missed timeout unviable; do
-            p="mutants-run/mutants.out/$f.txt"
-            if [ -f "$p" ]; then
-              echo "- $f: **$(wc -l < "$p")**" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done
 
   # ── Aggregate the weekly sample into a project-wide score estimate ────
   mutants-weekly-score:
@@ -425,8 +296,8 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Gate script self-test
-        run: python3 .github/scripts/test_mutants_gate.py
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Download shard artifacts
         uses: actions/download-artifact@v8
@@ -436,12 +307,7 @@ jobs:
           merge-multiple: false
 
       - name: Aggregate weekly score (informational)
-        run: |
-          python3 .github/scripts/mutants_gate.py summarize \
-            --shards-dir weekly-shards \
-            --config .github/mutants-gate.toml \
-            --week "${{ needs.mutants-weekly-setup.outputs.week }}" \
-            --expected-shards "$JOBS_PER_WEEK"
+        run: cargo xtask mutants summarize --shards-dir weekly-shards --week ${{ needs.mutants-weekly-setup.outputs.week }} --expected-shards 12
 
       - name: Upload weekly score
         uses: actions/upload-artifact@v7

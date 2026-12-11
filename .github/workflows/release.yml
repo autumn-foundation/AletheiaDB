@@ -12,6 +12,8 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # The tag every `cargo xtask release` step checks.
+  RELEASE_TAG: ${{ github.event.inputs.version || github.ref_name }}
 
 permissions:
   contents: write
@@ -33,38 +35,14 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Verify the tag matches the crate version
-        run: |
-          TAG="${{ github.event.inputs.version || github.ref_name }}"
-          TAG_VERSION="${TAG#v}"
-          # Read the [package] version directly so this gate needs no toolchain.
-          CRATE_VERSION=$(awk '
-            /^\[package\]/ { in_pkg = 1; next }
-            /^\[/          { in_pkg = 0 }
-            in_pkg && /^version[[:space:]]*=/ {
-              gsub(/^version[[:space:]]*=[[:space:]]*"|"[[:space:]]*$/, "")
-              print; exit
-            }' Cargo.toml)
-          echo "tag=$TAG_VERSION crate=$CRATE_VERSION"
-          if [ -z "$CRATE_VERSION" ]; then
-            echo "::error::Could not read the package version from Cargo.toml."
-            exit 1
-          fi
-          if [ "$TAG_VERSION" != "$CRATE_VERSION" ]; then
-            echo "::error::Tag $TAG implies version $TAG_VERSION but Cargo.toml declares $CRATE_VERSION." \
-                 "Bump Cargo.toml (and CHANGELOG.md) to match the tag, or retag."
-            exit 1
-          fi
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Verify the release notes cover this version
-        run: |
-          TAG="${{ github.event.inputs.version || github.ref_name }}"
-          TAG_VERSION="${TAG#v}"
-          if ! grep -q "^## \[${TAG_VERSION}\]" CHANGELOG.md; then
-            echo "::error::CHANGELOG.md has no '## [${TAG_VERSION}]' section." \
-                 "Release notes must be written before tagging."
-            exit 1
-          fi
+      # Both checks are in crates/xtask/src/release.rs: the tag names the
+      # [package] version of Cargo.toml, and CHANGELOG.md has a non-empty
+      # '## [X.Y.Z]' section. Release notes must be written before tagging.
+      - name: Verify the tag matches the crate version
+        run: cargo xtask release preflight
 
   generate-changelog:
     name: Generate Changelog
@@ -82,25 +60,12 @@ jobs:
       # and git-cliff found no `v*` tag for HEAD ("No tag exists for the
       # current commit"). git-cliff also skips every commit whose title is not
       # a conventional commit, so its notes missed most of the release.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Extract the release notes from CHANGELOG.md
         id: changelog
-        run: |
-          TAG="${{ github.event.inputs.version || github.ref_name }}"
-          TAG_VERSION="${TAG#v}"
-          NOTES=$(awk -v heading="## [${TAG_VERSION}]" '
-            index($0, heading) == 1 { found = 1; next }
-            found && /^## \[/       { exit }
-            found                   { print }' CHANGELOG.md)
-          if [ -z "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ]; then
-            echo "::error::The CHANGELOG.md section for ${TAG_VERSION} is empty."
-            exit 1
-          fi
-          DELIM="NOTES_$(openssl rand -hex 8)"
-          {
-            echo "changelog<<${DELIM}"
-            printf '%s\n' "$NOTES"
-            echo "${DELIM}"
-          } >> "$GITHUB_OUTPUT"
+        run: cargo xtask release notes
 
       # Note: CHANGELOG.md should be updated in the version-bump PR, not here
       # This avoids race conditions with pushing to trunk during release
@@ -153,20 +118,11 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # Builds the `aletheia` CLI (never the placeholder default binary) and
+      # archives it: .zip on Windows, .tar.gz elsewhere.
       - name: Build release binary
-        run: cargo build --release --bin aletheia --target ${{ matrix.target }}
-
-      - name: Create archive
-        shell: bash
-        run: |
-          if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            archive_name="${{ matrix.artifact_name }}.zip"
-            7z a "$archive_name" ./target/${{ matrix.target }}/release/aletheia.exe
-          else
-            archive_name="${{ matrix.artifact_name }}.tar.gz"
-            tar czf "$archive_name" -C ./target/${{ matrix.target }}/release aletheia
-          fi
-          echo "ARCHIVE_NAME=$archive_name" >> "$GITHUB_ENV"
+        id: asset
+        run: cargo xtask release asset --target ${{ matrix.target }} --name ${{ matrix.artifact_name }}
 
       - name: Upload Release Asset
         uses: actions/upload-release-asset@v1
@@ -174,8 +130,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           upload_url: ${{ needs.create-release.outputs.upload_url }}
-          asset_path: ./${{ env.ARCHIVE_NAME }}
-          asset_name: ${{ env.ARCHIVE_NAME }}
+          asset_path: ./${{ steps.asset.outputs.archive }}
+          asset_name: ${{ steps.asset.outputs.archive }}
           asset_content_type: application/octet-stream
 
   publish-crate:
@@ -203,23 +159,15 @@ jobs:
       # Naming the empty case explicitly means a future run never has to be
       # re-diagnosed from a clap error that says nothing about secrets.
       - name: Check for the crates.io token
-        id: token
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
-            echo "::error::The CARGO_REGISTRY_TOKEN repository secret is empty or unset." \
-                 "Add it under Settings -> Secrets and variables -> Actions." \
-                 "(An EXPIRED token fails differently: the upload is rejected with a 401" \
-                 "after packaging, not an empty-argument error before it.)"
-            exit 1
-          fi
+        run: cargo xtask release check-token
 
-      # Pass the token via the environment rather than `--token <expansion>`:
-      # an unset secret expands to an empty argument, producing the misleading
-      # usage error above. The env form also keeps the token off the process
-      # command line.
+      # The token travels in the environment, never as `--token <expansion>`:
+      # an unset secret expands to an empty argument and a misleading usage
+      # error, and the environment keeps it off the command line. The step
+      # runs `cargo publish --locked`.
       - name: Publish to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --locked
+        run: cargo xtask release publish

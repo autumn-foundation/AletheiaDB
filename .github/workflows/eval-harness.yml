@@ -13,10 +13,12 @@ on:
   push:
     paths:
       - 'crates/aletheia-eval/**'
+      - 'crates/xtask/**'
       - '.github/workflows/eval-harness.yml'
   pull_request:
     paths:
       - 'crates/aletheia-eval/**'
+      - 'crates/xtask/**'
       - '.github/workflows/eval-harness.yml'
 
 concurrency:
@@ -36,15 +38,11 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-            /usr/local/share/boost /usr/local/share/powershell /usr/share/swift \
-            /usr/local/.ghcup /usr/lib/jvm "$AGENT_TOOLSDIRECTORY" || true
-          df -h
-
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Free disk space
+        run: cargo xtask free-disk
 
       - name: Cache cargo registry
         uses: actions/cache@v6
@@ -66,14 +64,9 @@ jobs:
 
       # The crate is excluded from the workspace default-members, so it is only
       # built/tested when explicitly selected with -p.
-      - name: Run aletheia-eval tests
-        run: cargo test -p aletheia-eval
-
-      # Execute the bundled regression gates end-to-end. The binary exits 0 only
-      # when every configured threshold in each eval.toml passes (2 on a gate
-      # breach, 1 on error), so these steps ARE the regression gate.
-      - name: Regression gate — temporal_qa
-        run: cargo run -p aletheia-eval -- run crates/aletheia-eval/datasets/temporal_qa/eval.toml
-
-      - name: Regression gate — multihop_qa
-        run: cargo run -p aletheia-eval -- run crates/aletheia-eval/datasets/multihop_qa/eval.toml
+      # The harness's own tests, then the temporal_qa and multihop_qa
+      # regression gates (crates/xtask/src/lanes.rs). The binary exits 0 only
+      # when every threshold in each eval.toml passes (2 on a gate breach, 1
+      # on error), so this step IS the regression gate.
+      - name: Run aletheia-eval tests and regression gates
+        run: cargo xtask ci eval

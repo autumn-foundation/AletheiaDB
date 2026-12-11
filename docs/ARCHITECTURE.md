@@ -87,6 +87,7 @@ in the same PR as any change to the crate map.
 | `aletheia-eval` | `crates/aletheia-eval` | no | Retrieval-eval harness (Issue #3366) |
 | `aletheia-bench-ldbc` | `crates/aletheia-bench-ldbc` | no | LDBC-style benchmark suite (Issue #3373) |
 | `aletheia-autumn-spike` | `crates/autumn-spike` | no | autumn-web migration spike (Issue #3524) |
+| `xtask` | `crates/xtask` | no | CI task runner, `cargo xtask` ([ADR-0074](adr/0074-ci-on-xtask.md)) |
 | `aletheiadb` (Python) | `python/` | PyPI `aletheiadatabase` | PyO3 bindings; outside the workspace |
 | fuzz targets | `fuzz/` | no | cargo-fuzz; outside the workspace |
 

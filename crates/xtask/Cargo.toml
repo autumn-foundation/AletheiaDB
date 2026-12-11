@@ -1,0 +1,29 @@
+[package]
+name = "xtask"
+version = "0.0.0"
+edition.workspace = true
+rust-version = "1.92"
+authors.workspace = true
+description = "AletheiaDB's CI and maintainer task runner: `cargo xtask`. Never published."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Keep this list short. xtask builds at the start of every CI job, so each
+# dependency here is paid on every run (ADR-0074).
+[dependencies]
+anyhow = "1"
+clap = { workspace = true, features = ["derive", "env"] }
+# Process and file helpers. `sh` adds no dependency; `fs` adds `tempfile`,
+# already in the lockfile. No other smop module is needed.
+smop = { version = "0.4.0", default-features = false, features = ["sh", "fs"] }
+# Release notes JSON, LDBC results, mutants score.json.
+serde_json.workspace = true
+# The mutants gate config and the crate version in Cargo.toml.
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

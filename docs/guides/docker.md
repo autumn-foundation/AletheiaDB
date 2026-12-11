@@ -39,7 +39,7 @@ Stop and keep data: `docker compose down`. Wipe data: `docker compose down -v`.
 
 ## What's in the image
 
-A multi-stage build compiles the workspace on `rust:1.92-slim-bookworm` and
+A multi-stage build compiles the workspace on `rust:1.97-slim-bookworm` and
 ships **only the stripped binaries** on `debian:bookworm-slim`. Both base
 images are pinned by tag **and** digest for reproducibility, and resolve
 correctly on `linux/amd64` and `linux/arm64`.
@@ -65,6 +65,7 @@ Exposed port: **1963**. Declared volume: **`/var/lib/aletheiadb`**.
 docker run --rm -p 1963:1963 \
   -e ALETHEIADB_BOOTSTRAP_ADMIN_KEY="$(openssl rand -base64 32)" \
   -e AUTUMN_SECURITY__SIGNING_SECRET="$(openssl rand -hex 32)" \
+  -e AUTUMN_SECURITY__TRUSTED_HOSTS__HOSTS="localhost,127.0.0.1" \
   -v aletheiadb_data:/var/lib/aletheiadb \
   ghcr.io/autumn-foundation/aletheiadb:latest
 ```
@@ -123,6 +124,7 @@ environment variables:
 | `ALETHEIADB_CORS_PERMISSIVE` | `false` | Allow any CORS origin (dev only) |
 | `ALETHEIADB_CORS_ORIGINS` | *(unset)* | Comma-separated allowed origins |
 | `AUTUMN_SECURITY__SIGNING_SECRET` | *(required)* | Web-framework session/CSRF secret (release/prod profile) |
+| `AUTUMN_SECURITY__TRUSTED_HOSTS__HOSTS` | *(required)* | Comma-separated host names clients use to reach the server (release/prod profile). Requests with any other `Host` header are rejected. Include `127.0.0.1` so the image's HEALTHCHECK passes. |
 
 For full control, mount a TOML config and point `ALETHEIADB_CONFIG` at it:
 
@@ -131,6 +133,7 @@ docker run --rm -p 1963:1963 \
   -e ALETHEIADB_CONFIG=/etc/aletheiadb/config.toml \
   -e ALETHEIADB_BOOTSTRAP_ADMIN_KEY="$KEY" \
   -e AUTUMN_SECURITY__SIGNING_SECRET="$SECRET" \
+  -e AUTUMN_SECURITY__TRUSTED_HOSTS__HOSTS="db.example.com" \
   -v $PWD/config.toml:/etc/aletheiadb/config.toml:ro \
   -v aletheiadb_data:/var/lib/aletheiadb \
   ghcr.io/autumn-foundation/aletheiadb:latest
@@ -217,7 +220,7 @@ Reproduce:
 docker build -t aletheiadb:local .
 docker images aletheiadb:local                    # uncompressed on-disk size
 docker save aletheiadb:local | gzip -c | wc -c    # compressed size
-scripts/docker-smoke.sh aletheiadb:local          # boot + healthy timing + durability
+cargo xtask docker-smoke aletheiadb:local         # boot + healthy timing + durability
 ```
 
 ---

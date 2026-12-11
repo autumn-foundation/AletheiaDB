@@ -19,3 +19,9 @@ exclude_re = [
     # Display impls.
     "<impl [^>]*Display.*>::fmt",
 ]
+
+# The CI task runner is not mutated. Its commands drive cargo-mutants itself,
+# it has no feature named in the mutants feature set (so a mutant build of it
+# fails before any test runs), and its tests read the workflows rather than
+# exercise the database (ADR-0074).
+exclude_globs = ["crates/xtask/**"]
