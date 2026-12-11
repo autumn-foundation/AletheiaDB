@@ -75,3 +75,27 @@ fn touch_outcomes_creates_empty_files_and_keeps_existing() {
 fn base_ref_prefers_explicit_then_trunk() {
     assert_eq!(base_ref(Some("dev")), "dev");
 }
+
+#[test]
+fn features_name_real_features_and_compile_the_embedding_tools() {
+    let manifest = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml"),
+    )
+    .expect("root Cargo.toml");
+    let features = manifest
+        .split("\n[features]\n")
+        .nth(1)
+        .expect("[features] table");
+    let features = features.split("\n[").next().unwrap_or(features);
+    for feature in FEATURES.split(',') {
+        assert!(
+            features
+                .lines()
+                .any(|line| line.starts_with(&format!("{feature} ="))),
+            "{feature} is not a feature of the root package"
+        );
+    }
+    // The MCP embedding tools are gated on `embeddings`; without it every
+    // mutant in them survives.
+    assert!(FEATURES.split(',').any(|f| f == "embeddings"));
+}

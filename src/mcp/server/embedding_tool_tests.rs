@@ -207,6 +207,38 @@ fn embedding_arguments_are_checked_before_the_model() {
     }
 }
 
+/// Arguments exactly at a limit are accepted, so the call reaches the
+/// missing model; one past it is refused.
+#[cfg(feature = "embeddings")]
+#[test]
+fn embedding_limits_are_inclusive() {
+    let (_db, server) = setup();
+    let at = "x".repeat(super::MAX_EMBED_TEXT_BYTES);
+    let texts = vec!["a"; super::MAX_EMBED_TEXTS];
+    let mut over = texts.clone();
+    over.push("a");
+    let accepted = [
+        ("embed_query", json!({"text": at})),
+        ("embed_text", json!({"texts": [at]})),
+        ("embed_text", json!({"texts": texts})),
+        ("embed_text", json!({"texts": ["a"], "max_chunks": 1})),
+        (
+            "create_node_with_embedding",
+            json!({"label": "Doc", "text": at, "embedding_property": "e"}),
+        ),
+        (
+            "update_node_embedding",
+            json!({"node_id": 1, "text": at, "embedding_property": "e"}),
+        ),
+    ];
+    for (tool, args) in accepted {
+        let v = err(&server, tool, args);
+        assert!(message(&v).starts_with("No embedding model"), "{tool}: {v}");
+    }
+    let v = err(&server, "embed_text", json!({"texts": over}));
+    assert!(message(&v).starts_with("texts exceeds the maximum"), "{v}");
+}
+
 #[test]
 fn vector_indexes_are_enabled_and_listed() {
     let (_db, server) = setup();

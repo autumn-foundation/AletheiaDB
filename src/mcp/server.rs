@@ -5617,13 +5617,22 @@ impl AletheiaMcpServer {
             .into_call_result()
     }
 
-    #[cfg(feature = "embeddings")]
     fn run_embed_query(&self, req: EmbedQueryRequest) -> ToolResult<CallToolResult> {
-        self.check_embed_text_len("text", &req.text)?;
-        let embedder = self.require_embedder()?;
-        let embedding = self.embed_one("embed_query", &req.text, embedder)?;
-        let dim = embedding.len();
-        Ok(self.success_json(json!({ "embedding": embedding, "dim": dim })))
+        // Without the feature, the typed wrapper answers like the
+        // feature-off dispatch handler.
+        #[cfg(not(feature = "embeddings"))]
+        {
+            let _ = req;
+            Err(self.embeddings_unavailable().into())
+        }
+        #[cfg(feature = "embeddings")]
+        {
+            self.check_embed_text_len("text", &req.text)?;
+            let embedder = self.require_embedder()?;
+            let embedding = self.embed_one(&req.text, embedder)?;
+            let dim = embedding.len();
+            Ok(self.success_json(json!({ "embedding": embedding, "dim": dim })))
+        }
     }
 
     /// Refuse a text argument longer than [`MAX_EMBED_TEXT_BYTES`].
@@ -5638,28 +5647,6 @@ impl AletheiaMcpServer {
                 text.len()
             ))
             .into())
-    }
-
-    /// The opaque `INTERNAL` error for a failed embedding call. The upstream
-    /// provider/model/path detail goes to stderr only, never to the caller.
-    #[cfg(feature = "embeddings")]
-    fn embedding_failed(&self, tool: &str, e: impl std::fmt::Display) -> ToolError {
-        eprintln!("{tool}: embedding generation failed: {e}");
-        self.error_result(McpError::new(
-            McpErrorCode::Internal,
-            "embedding generation failed",
-        ))
-        .into()
-    }
-
-    /// The `FAILED_PRECONDITION` for a model that returned a non-dense
-    /// (multi-vector) embedding.
-    #[cfg(feature = "embeddings")]
-    fn non_dense_embedding(&self, e: impl std::fmt::Display) -> ToolError {
-        self.failed_precondition(&format!(
-            "Configured embedding model produced an unsupported (non-dense) result: {e}"
-        ))
-        .into()
     }
 
     /// Embed multiple texts with real chunk expansion (Issue #2906): each input
@@ -5680,93 +5667,120 @@ impl AletheiaMcpServer {
             .into_call_result()
     }
 
-    #[cfg(feature = "embeddings")]
     fn run_embed_text(&self, req: EmbedTextRequest) -> ToolResult<CallToolResult> {
-        if req.texts.is_empty() {
-            return Err(self
-                .invalid_argument("texts must contain at least one string")
-                .into());
+        // Without the feature, the typed wrapper answers like the
+        // feature-off dispatch handler.
+        #[cfg(not(feature = "embeddings"))]
+        {
+            let _ = req;
+            Err(self.embeddings_unavailable().into())
         }
-        if req.texts.len() > MAX_EMBED_TEXTS {
-            return Err(self
-                .invalid_argument(&format!(
-                    "texts exceeds the maximum of {} entries (got {})",
-                    MAX_EMBED_TEXTS,
-                    req.texts.len()
-                ))
-                .into());
-        }
-        if let Some(oversized) = req.texts.iter().find(|t| t.len() > MAX_EMBED_TEXT_BYTES) {
-            return Err(self
-                .invalid_argument(&format!(
-                    "a text entry exceeds the maximum of {} bytes (got {})",
-                    MAX_EMBED_TEXT_BYTES,
-                    oversized.len()
-                ))
-                .into());
-        }
-        // A zero cap is a caller error: it can never return anything useful.
-        if req.max_chunks == Some(0) {
-            return Err(self
-                .invalid_argument("max_chunks must be greater than zero")
-                .into());
-        }
-        let chunk_cap = req
-            .max_chunks
-            .map_or(MAX_EMBED_CHUNKS, |m| m.min(MAX_EMBED_CHUNKS));
-        let embedder = self.require_embedder()?;
-
-        // Chunk-expand each input document into contiguous character windows,
-        // preserving source alignment via metadata (never a positional zip).
-        // Each chunk is embedded independently and re-aligned to its own
-        // `EmbedData` below, so a long document yields MULTIPLE embeddings
-        // instead of being silently truncated to one vector (Issue #2906 AC).
-        let mut chunk_texts: Vec<String> = Vec::new();
-        let mut chunk_meta: Vec<Option<std::collections::HashMap<String, String>>> = Vec::new();
-        for (source_index, text) in req.texts.iter().enumerate() {
-            for (chunk_index, chunk) in split_text_into_chunks(text, EMBED_CHUNK_SIZE_CHARS)
-                .into_iter()
-                .enumerate()
-            {
-                let mut meta = std::collections::HashMap::new();
-                meta.insert("source_index".to_string(), source_index.to_string());
-                meta.insert("chunk_index".to_string(), chunk_index.to_string());
-                chunk_texts.push(chunk);
-                chunk_meta.push(Some(meta));
+        #[cfg(feature = "embeddings")]
+        {
+            if req.texts.is_empty() {
+                return Err(self
+                    .invalid_argument("texts must contain at least one string")
+                    .into());
             }
-        }
-        // Honor `max_chunks` as a hard cap on the returned embeddings, and
-        // disclose when the cap trimmed the expansion.
-        let truncated = chunk_texts.len() > chunk_cap;
-        if truncated {
-            chunk_texts.truncate(chunk_cap);
-            chunk_meta.truncate(chunk_cap);
-        }
+            if req.texts.len() > MAX_EMBED_TEXTS {
+                return Err(self
+                    .invalid_argument(&format!(
+                        "texts exceeds the maximum of {} entries (got {})",
+                        MAX_EMBED_TEXTS,
+                        req.texts.len()
+                    ))
+                    .into());
+            }
+            if let Some(oversized) = req.texts.iter().find(|t| t.len() > MAX_EMBED_TEXT_BYTES) {
+                return Err(self
+                    .invalid_argument(&format!(
+                        "a text entry exceeds the maximum of {} bytes (got {})",
+                        MAX_EMBED_TEXT_BYTES,
+                        oversized.len()
+                    ))
+                    .into());
+            }
+            // A zero cap is a caller error: it can never return anything useful.
+            if req.max_chunks == Some(0) {
+                return Err(self
+                    .invalid_argument("max_chunks must be greater than zero")
+                    .into());
+            }
+            let chunk_cap = req
+                .max_chunks
+                .map_or(MAX_EMBED_CHUNKS, |m| m.min(MAX_EMBED_CHUNKS));
+            let embedder = self.require_embedder()?;
 
-        let data = self
-            .block_on_embedding(async move {
-                crate::embeddings::process_chunks(&chunk_texts, &chunk_meta, &embedder, None, None)
+            // Chunk-expand each input document into contiguous character windows,
+            // preserving source alignment via metadata (never a positional zip).
+            // Each chunk is embedded independently and re-aligned to its own
+            // `EmbedData` below, so a long document yields MULTIPLE embeddings
+            // instead of being silently truncated to one vector (Issue #2906 AC).
+            let mut chunk_texts: Vec<String> = Vec::new();
+            let mut chunk_meta: Vec<Option<std::collections::HashMap<String, String>>> = Vec::new();
+            for (source_index, text) in req.texts.iter().enumerate() {
+                for (chunk_index, chunk) in split_text_into_chunks(text, EMBED_CHUNK_SIZE_CHARS)
+                    .into_iter()
+                    .enumerate()
+                {
+                    let mut meta = std::collections::HashMap::new();
+                    meta.insert("source_index".to_string(), source_index.to_string());
+                    meta.insert("chunk_index".to_string(), chunk_index.to_string());
+                    chunk_texts.push(chunk);
+                    chunk_meta.push(Some(meta));
+                }
+            }
+            // Honor `max_chunks` as a hard cap on the returned embeddings, and
+            // disclose when the cap trimmed the expansion.
+            let truncated = chunk_texts.len() > chunk_cap;
+            if truncated {
+                chunk_texts.truncate(chunk_cap);
+                chunk_meta.truncate(chunk_cap);
+            }
+
+            let data = self
+                .block_on_embedding(async move {
+                    crate::embeddings::process_chunks(
+                        &chunk_texts,
+                        &chunk_meta,
+                        &embedder,
+                        None,
+                        None,
+                    )
                     .await
-            })?
-            .map_err(|e| self.embedding_failed("embed_text", e))?;
+                })?
+                .map_err(|e| {
+                    // Do not leak upstream provider/model/path detail to the caller.
+                    eprintln!("embed_text: embedding generation failed: {e}");
+                    ToolError::from(self.error_result(McpError::new(
+                        McpErrorCode::Internal,
+                        "embedding generation failed",
+                    )))
+                })?;
 
-        // `process_chunks` returns a fresh `Arc<Vec<EmbedData>>` (refcount 1),
-        // so `try_unwrap` recovers the owned vector without cloning.
-        let data = Arc::try_unwrap(data).unwrap_or_else(|arc| arc.as_ref().clone());
-        let chunks = crate::embeddings::embed_data_to_dense_iter(data, None)
-            .map(|item| {
-                let dense = item.map_err(|e| self.non_dense_embedding(e))?;
-                let dim = dense.embedding.len();
-                Ok(json!({
-                    "text": dense.text,
-                    "metadata": dense.metadata,
-                    "embedding": dense.embedding,
-                    "dim": dim,
-                }))
-            })
-            .collect::<ToolResult<Vec<_>>>()?;
-        let count = chunks.len();
-        Ok(self.success_json(json!({ "chunks": chunks, "count": count, "truncated": truncated })))
+            // `process_chunks` returns a fresh `Arc<Vec<EmbedData>>` (refcount 1),
+            // so `try_unwrap` recovers the owned vector without cloning.
+            let data = Arc::try_unwrap(data).unwrap_or_else(|arc| arc.as_ref().clone());
+            let chunks = crate::embeddings::embed_data_to_dense_iter(data, None)
+                .map(|item| {
+                    let dense = item.map_err(|e| {
+                        ToolError::from(self.failed_precondition(&format!(
+                            "Configured embedding model produced an unsupported (non-dense) result: {e}"
+                        )))
+                    })?;
+                    let dim = dense.embedding.len();
+                    Ok(json!({
+                        "text": dense.text,
+                        "metadata": dense.metadata,
+                        "embedding": dense.embedding,
+                        "dim": dim,
+                    }))
+                })
+                .collect::<ToolResult<Vec<_>>>()?;
+            let count = chunks.len();
+            Ok(self
+                .success_json(json!({ "chunks": chunks, "count": count, "truncated": truncated })))
+        }
     }
 
     /// Embed `query_text` and reuse the exact `find_similar` path so the
@@ -5792,7 +5806,7 @@ impl AletheiaMcpServer {
                 .into());
         }
         let embedder = self.require_embedder()?;
-        let embedding = self.embed_one("semantic_search", &req.query_text, embedder)?;
+        let embedding = self.embed_one(&req.query_text, embedder)?;
         // Dimension mismatch is a caller-fault INVALID_ARGUMENT.
         self.validate_embedding_dimensions(&embedding, &req.property_name)
             .map_err(|e| ToolError::from(self.invalid_argument(&e)))?;
@@ -5824,47 +5838,58 @@ impl AletheiaMcpServer {
             .into_call_result()
     }
 
-    #[cfg(feature = "embeddings")]
     fn run_create_node_with_embedding(
         &self,
         req: CreateNodeWithEmbeddingRequest,
     ) -> ToolResult<CallToolResult> {
-        self.check_embed_text_len("text", &req.text)?;
-        let embedder = self.require_embedder()?;
-        let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
-        let provenance = self.parse_opt_provenance(req.provenance)?;
-        let embedding = self.embed_one("create_node_with_embedding", &req.text, embedder)?;
-
-        // Build the property map (non-embedding props) then attach the
-        // generated vector under `embedding_property`.
-        let base = match &req.properties {
-            Some(p) => self
-                .json_to_property_map(p)
-                .map_err(|e| self.property_map_error(e))?,
-            None => PropertyMap::default(),
-        };
-        let properties = base
-            .builder()
-            .try_insert_vector(&req.embedding_property, &embedding)
-            .map_err(|e| {
-                ToolError::from(self.invalid_argument(&format!("Invalid embedding property: {e}")))
-            })?
-            .build();
-
-        let mut options = crate::api::transaction::WriteRequestOptions::new();
-        if let Some(valid_from) = valid_from {
-            options = options.with_valid_from(valid_from);
+        // Without the feature, the typed wrapper answers like the
+        // feature-off dispatch handler.
+        #[cfg(not(feature = "embeddings"))]
+        {
+            let _ = req;
+            Err(self.embeddings_unavailable().into())
         }
-        if let Some(provenance) = provenance {
-            options = options.with_provenance(provenance);
-        }
+        #[cfg(feature = "embeddings")]
+        {
+            self.check_embed_text_len("text", &req.text)?;
+            let embedder = self.require_embedder()?;
+            let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
+            let provenance = self.parse_opt_provenance(req.provenance)?;
+            let embedding = self.embed_one(&req.text, embedder)?;
 
-        let node_id = self
-            .db
-            .create_node_with_options(&req.label, properties, options)
-            .map_err(|e| self.db_error(e))?;
-        // Write path returns the full vector it just wrote.
-        self.written_node_response(node_id)
+            // Build the property map (non-embedding props) then attach the
+            // generated vector under `embedding_property`.
+            let base = match &req.properties {
+                Some(p) => self
+                    .json_to_property_map(p)
+                    .map_err(|e| self.property_map_error(e))?,
+                None => PropertyMap::default(),
+            };
+            let properties = base
+                .builder()
+                .try_insert_vector(&req.embedding_property, &embedding)
+                .map_err(|e| {
+                    ToolError::from(
+                        self.invalid_argument(&format!("Invalid embedding property: {e}")),
+                    )
+                })?
+                .build();
+
+            let mut options = crate::api::transaction::WriteRequestOptions::new();
+            if let Some(valid_from) = valid_from {
+                options = options.with_valid_from(valid_from);
+            }
+            if let Some(provenance) = provenance {
+                options = options.with_provenance(provenance);
+            }
+
+            let node_id = self
+                .db
+                .create_node_with_options(&req.label, properties, options)
+                .map_err(|e| self.db_error(e))?;
+            // Write path returns the full vector it just wrote.
+            self.written_node_response(node_id)
+        }
     }
 
     /// Embed `text` and update ONLY the embedding property of an existing node,
@@ -5885,68 +5910,79 @@ impl AletheiaMcpServer {
             .into_call_result()
     }
 
-    #[cfg(feature = "embeddings")]
     fn run_update_node_embedding(
         &self,
         req: UpdateNodeEmbeddingRequest,
     ) -> ToolResult<CallToolResult> {
-        /// Local error type bridging the property-builder failure (a caller
-        /// fault) and storage errors through the `db.write` closure.
-        enum UpdateEmbeddingError {
-            Db(crate::core::error::Error),
-            Vector(String),
+        // Without the feature, the typed wrapper answers like the
+        // feature-off dispatch handler.
+        #[cfg(not(feature = "embeddings"))]
+        {
+            let _ = req;
+            Err(self.embeddings_unavailable().into())
         }
-        impl From<crate::core::error::Error> for UpdateEmbeddingError {
-            fn from(e: crate::core::error::Error) -> Self {
-                UpdateEmbeddingError::Db(e)
+        #[cfg(feature = "embeddings")]
+        {
+            /// Local error type bridging the property-builder failure (a caller
+            /// fault) and storage errors through the `db.write` closure.
+            enum UpdateEmbeddingError {
+                Db(crate::core::error::Error),
+                Vector(String),
             }
+            impl From<crate::core::error::Error> for UpdateEmbeddingError {
+                fn from(e: crate::core::error::Error) -> Self {
+                    UpdateEmbeddingError::Db(e)
+                }
+            }
+
+            self.check_embed_text_len("text", &req.text)?;
+            let node_id = self.node_id_arg(req.node_id)?;
+            let embedder = self.require_embedder()?;
+            let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
+
+            // Embed FIRST (slow, network/CPU-bound), holding no snapshot or lock,
+            // so the transaction window below stays as short as possible.
+            let embedding = self.embed_one(&req.text, embedder)?;
+
+            // Stamp the authenticated principal (if any) onto the version.
+            let provenance = self.parse_opt_provenance(None)?;
+
+            // Read + merge + write inside ONE transaction so the merge sees the
+            // transaction's own snapshot and commit-time conflict detection guards
+            // against a concurrent writer being silently lost (Issue #2906 fix).
+            let embedding_property = req.embedding_property;
+            self.db
+                .write(|tx| {
+                    use crate::api::transaction::ReadOps;
+                    let node = tx.get_node(node_id)?;
+                    let properties = node
+                        .properties
+                        .builder()
+                        .try_insert_vector(&embedding_property, &embedding)
+                        .map_err(|e| {
+                            UpdateEmbeddingError::Vector(format!("Invalid embedding property: {e}"))
+                        })?
+                        .build();
+
+                    let mut options = crate::api::transaction::WriteRequestOptions::new();
+                    if let Some(valid_from) = valid_from {
+                        options = options.with_valid_from(valid_from);
+                    }
+                    if let Some(provenance) = provenance {
+                        options = options.with_provenance(provenance);
+                    }
+                    tx.update_node_with_options(node_id, properties, options)?;
+                    Ok::<(), UpdateEmbeddingError>(())
+                })
+                .map_err(|e| match e {
+                    UpdateEmbeddingError::Vector(msg) => {
+                        ToolError::from(self.invalid_argument(&msg))
+                    }
+                    UpdateEmbeddingError::Db(e) => ToolError::from(self.db_error(e)),
+                })?;
+            // Write path returns the full vector it just wrote.
+            self.written_node_response(node_id)
         }
-
-        self.check_embed_text_len("text", &req.text)?;
-        let node_id = self.node_id_arg(req.node_id)?;
-        let embedder = self.require_embedder()?;
-        let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
-
-        // Embed FIRST (slow, network/CPU-bound), holding no snapshot or lock,
-        // so the transaction window below stays as short as possible.
-        let embedding = self.embed_one("update_node_embedding", &req.text, embedder)?;
-
-        // Stamp the authenticated principal (if any) onto the version.
-        let provenance = self.parse_opt_provenance(None)?;
-
-        // Read + merge + write inside ONE transaction so the merge sees the
-        // transaction's own snapshot and commit-time conflict detection guards
-        // against a concurrent writer being silently lost (Issue #2906 fix).
-        let embedding_property = req.embedding_property;
-        self.db
-            .write(|tx| {
-                use crate::api::transaction::ReadOps;
-                let node = tx.get_node(node_id)?;
-                let properties = node
-                    .properties
-                    .builder()
-                    .try_insert_vector(&embedding_property, &embedding)
-                    .map_err(|e| {
-                        UpdateEmbeddingError::Vector(format!("Invalid embedding property: {e}"))
-                    })?
-                    .build();
-
-                let mut options = crate::api::transaction::WriteRequestOptions::new();
-                if let Some(valid_from) = valid_from {
-                    options = options.with_valid_from(valid_from);
-                }
-                if let Some(provenance) = provenance {
-                    options = options.with_provenance(provenance);
-                }
-                tx.update_node_with_options(node_id, properties, options)?;
-                Ok::<(), UpdateEmbeddingError>(())
-            })
-            .map_err(|e| match e {
-                UpdateEmbeddingError::Vector(msg) => ToolError::from(self.invalid_argument(&msg)),
-                UpdateEmbeddingError::Db(e) => ToolError::from(self.db_error(e)),
-            })?;
-        // Write path returns the full vector it just wrote.
-        self.written_node_response(node_id)
     }
 
     /// Embed one text into a single dense vector, mapping upstream/non-dense
@@ -5954,21 +5990,30 @@ impl AletheiaMcpServer {
     #[cfg(feature = "embeddings")]
     fn embed_one(
         &self,
-        tool: &str,
         text: &str,
         embedder: Arc<crate::embeddings::Embedder>,
     ) -> ToolResult<Vec<f32>> {
         let owned = text.to_string();
-        let data = self
-            .block_on_embedding(async move {
-                crate::embeddings::embed_query(&[owned.as_str()], embedder.as_ref(), None).await
-            })?
-            .map_err(|e| self.embedding_failed(tool, e))?;
+        let embedded = self.block_on_embedding(async move {
+            crate::embeddings::embed_query(&[owned.as_str()], embedder.as_ref(), None).await
+        })?;
+        let data = embedded.map_err(|e| {
+            // Do not leak upstream provider/model/path detail to the caller.
+            eprintln!("embed_one: embedding generation failed: {e}");
+            self.error_result(McpError::new(
+                McpErrorCode::Internal,
+                "embedding generation failed",
+            ))
+        })?;
         match crate::embeddings::to_dense_iter(data.into_iter().map(|d| d.embedding), Some(1))
             .next()
         {
             Some(Ok(v)) => Ok(v),
-            Some(Err(e)) => Err(self.non_dense_embedding(e)),
+            Some(Err(e)) => Err(self
+                .failed_precondition(&format!(
+                    "Configured embedding model produced an unsupported (non-dense) result: {e}"
+                ))
+                .into()),
             None => Err(self
                 .error_result(McpError::new(
                     McpErrorCode::Internal,
@@ -6003,35 +6048,6 @@ impl AletheiaMcpServer {
     #[cfg(not(feature = "embeddings"))]
     fn handle_update_node_embedding(&self, _args: serde_json::Value) -> CallToolResult {
         self.embeddings_unavailable()
-    }
-
-    // The typed wrappers reach these without parsing arguments, exactly like
-    // the feature-off `handle_*` variants above.
-
-    #[cfg(not(feature = "embeddings"))]
-    fn run_embed_query(&self, _req: EmbedQueryRequest) -> ToolResult<CallToolResult> {
-        Err(self.embeddings_unavailable().into())
-    }
-
-    #[cfg(not(feature = "embeddings"))]
-    fn run_embed_text(&self, _req: EmbedTextRequest) -> ToolResult<CallToolResult> {
-        Err(self.embeddings_unavailable().into())
-    }
-
-    #[cfg(not(feature = "embeddings"))]
-    fn run_create_node_with_embedding(
-        &self,
-        _req: CreateNodeWithEmbeddingRequest,
-    ) -> ToolResult<CallToolResult> {
-        Err(self.embeddings_unavailable().into())
-    }
-
-    #[cfg(not(feature = "embeddings"))]
-    fn run_update_node_embedding(
-        &self,
-        _req: UpdateNodeEmbeddingRequest,
-    ) -> ToolResult<CallToolResult> {
-        Err(self.embeddings_unavailable().into())
     }
 
     fn handle_enable_vector_index(&self, args: serde_json::Value) -> CallToolResult {
