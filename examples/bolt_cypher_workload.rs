@@ -53,6 +53,11 @@
 //! stored `PropertyValue` out of its map and re-converts the literal, then
 //! drops both (`drop_glue::<PropertyValue>` 52.8M, 1.6M calls).
 //! DHAT: 412,839,839 bytes in 1,109,495 blocks.
+//! After borrowing stored operands (`MultiEval::eval_operand` returns a
+//! `Cow`): total Ir 1,624,698,680 (-3.9%); setup 430,153,059;
+//! `execute_cypher` inclusive 1,219,178,938 -> 1,149,738,924 (-5.7%);
+//! `eval_predicate` 433.5M -> 345.5M (-20.3%). DHAT: 414,479,827 bytes in
+//! 1,110,250 blocks (flat).
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::property::PropertyMapBuilder;
