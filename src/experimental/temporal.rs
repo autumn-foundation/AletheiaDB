@@ -35,6 +35,9 @@ pub mod half_life;
 pub mod kairos;
 pub mod mnemosyne;
 pub mod sherlock;
+/// Stale premises: every live conclusion derived from a fact that has since
+/// been revised or retracted (derivation lineage x version history).
+pub mod stale_premises;
 pub mod temporal_diff;
 /// Temporal narrative generator: natural-language history logs from version diffs.
 pub mod temporal_narrative;

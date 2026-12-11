@@ -361,6 +361,14 @@ impl LineageStore {
         self.upstream.get(&version).map(|r| r.value().clone())
     }
 
+    /// A copy of every derivation record held, in no particular order.
+    ///
+    /// For whole-store audits (stale premises). Reads never take the write
+    /// lock, so a record committed concurrently may or may not appear.
+    pub fn records(&self) -> Vec<LineageRecord> {
+        self.upstream.iter().map(|r| r.value().clone()).collect()
+    }
+
     /// Direct sources (parents) of `version`.
     pub fn direct_upstream(&self, version: VersionId) -> Vec<LineageRef> {
         self.upstream

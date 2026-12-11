@@ -263,6 +263,34 @@ lineage, so its past sources show as `dropped`. A label-centroid alarm is
 `INVALID_ARGUMENT`. Code:
 [`src/experimental/temporal/drift_lineage.rs`](../../src/experimental/temporal/drift_lineage.rs).
 
+## Finding stale conclusions (experimental)
+
+With `semantic-temporal`, `stale_premises` audits the whole store: which
+conclusions still in force were derived from a fact that has changed since?
+A premise is `revised` when a newer non-structural version of it exists,
+`retracted` when its entity is gone from current state, and `inherited` when it
+is itself a live conclusion with a stale premise. Conclusions whose own derived
+version was superseded are history and are not reported.
+
+```rust
+use aletheiadb::experimental::temporal::stale_premises::StalePremiseQuery;
+
+let report = db.stale_premises(&StalePremiseQuery::new().with_limit(50))?;
+for c in &report.conclusions {
+    for premise in &c.stale {
+        println!("{:?} rests on {:?}: {}", c.conclusion, premise.source, premise.problem.as_str());
+    }
+}
+// More: StalePremiseQuery::new().after(report.next_cursor.unwrap())
+```
+
+Conclusions come in derived-version order, so a conclusion is listed before
+anything that inherits staleness from it: re-derive in report order and you fix
+causes before effects. Re-deriving with `update_node_with_lineage` against the
+new premise versions clears the entry. Each call scans every lineage record.
+Code:
+[`src/experimental/temporal/stale_premises.rs`](../../src/experimental/temporal/stale_premises.rs).
+
 ## See also
 
 - [`src/core/lineage.rs`](../../src/core/lineage.rs) — the immutable lineage store and closure algorithms.
