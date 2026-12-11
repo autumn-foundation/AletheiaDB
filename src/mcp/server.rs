@@ -773,31 +773,23 @@ impl AletheiaMcpServer {
     /// feature is not compiled (or no model is configured) this returns the
     /// structured unavailable/precondition error rather than an embedding.
     pub fn embed_query(&self, req: EmbedQueryRequest) -> String {
-        Self::extract_text(self.handle_embed_query(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_embed_query(req).into_call_result())
     }
 
     /// Generate per-chunk dense embeddings for multiple texts (Issue #2906).
     pub fn embed_text(&self, req: EmbedTextRequest) -> String {
-        Self::extract_text(self.handle_embed_text(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_embed_text(req).into_call_result())
     }
 
     /// Create a node whose embedding is generated from text (Issue #2906).
     pub fn create_node_with_embedding(&self, req: CreateNodeWithEmbeddingRequest) -> String {
-        Self::extract_text(self.handle_create_node_with_embedding(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_create_node_with_embedding(req).into_call_result())
     }
 
     /// Regenerate a node's embedding property from text, preserving all other
     /// properties (Issue #2906).
     pub fn update_node_embedding(&self, req: UpdateNodeEmbeddingRequest) -> String {
-        Self::extract_text(self.handle_update_node_embedding(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_update_node_embedding(req).into_call_result())
     }
 
     /// Delete a node (safe-by-default).
@@ -1065,9 +1057,7 @@ impl AletheiaMcpServer {
     /// }
     /// ```
     pub fn enable_vector_index(&self, req: EnableVectorIndexRequest) -> String {
-        Self::extract_text(self.handle_enable_vector_index(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_enable_vector_index(req).into_call_result())
     }
 
     /// List vector indexes.
@@ -1088,10 +1078,8 @@ impl AletheiaMcpServer {
     ///   "count": 1
     /// }
     /// ```
-    pub fn list_vector_indexes(&self, req: ListVectorIndexesRequest) -> String {
-        Self::extract_text(self.handle_list_vector_indexes(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+    pub fn list_vector_indexes(&self, _req: ListVectorIndexesRequest) -> String {
+        Self::extract_text(self.run_list_vector_indexes())
     }
 
     /// Enable a uniqueness constraint on a label+property pair.
@@ -5624,53 +5612,54 @@ impl AletheiaMcpServer {
     /// Embed a single string into one dense vector (Issue #2906).
     #[cfg(feature = "embeddings")]
     fn handle_embed_query(&self, args: serde_json::Value) -> CallToolResult {
-        let req: EmbedQueryRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-        if req.text.len() > MAX_EMBED_TEXT_BYTES {
-            return self.invalid_argument(&format!(
-                "text exceeds the maximum of {} bytes (got {})",
-                MAX_EMBED_TEXT_BYTES,
-                req.text.len()
-            ));
-        }
-        let embedder = match self.require_embedder() {
-            Ok(e) => e,
-            Err(result) => return result.into(),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_embed_query(req))
+            .into_call_result()
+    }
 
-        let text = req.text;
-        let embedded = match self.block_on_embedding(async move {
-            crate::embeddings::embed_query(&[text.as_str()], embedder.as_ref(), None).await
-        }) {
-            Ok(r) => r,
-            Err(result) => return result.into(),
-        };
-        let data = match embedded {
-            Ok(d) => d,
-            Err(e) => {
-                // Do not leak upstream provider/model/path detail to the caller.
-                eprintln!("embed_query: embedding generation failed: {e}");
-                return self.error_result(McpError::new(
-                    McpErrorCode::Internal,
-                    "embedding generation failed",
-                ));
-            }
-        };
-        match crate::embeddings::embed_data_to_dense_iter(data, Some(1)).next() {
-            Some(Ok(dense)) => {
-                let dim = dense.embedding.len();
-                self.success_json(json!({ "embedding": dense.embedding, "dim": dim }))
-            }
-            Some(Err(e)) => self.failed_precondition(&format!(
-                "Configured embedding model produced an unsupported (non-dense) result: {e}"
-            )),
-            None => self.error_result(McpError::new(
-                McpErrorCode::Internal,
-                "Embedding model returned no result",
-            )),
+    #[cfg(feature = "embeddings")]
+    fn run_embed_query(&self, req: EmbedQueryRequest) -> ToolResult<CallToolResult> {
+        self.check_embed_text_len("text", &req.text)?;
+        let embedder = self.require_embedder()?;
+        let embedding = self.embed_one("embed_query", &req.text, embedder)?;
+        let dim = embedding.len();
+        Ok(self.success_json(json!({ "embedding": embedding, "dim": dim })))
+    }
+
+    /// Refuse a text argument longer than [`MAX_EMBED_TEXT_BYTES`].
+    #[cfg(feature = "embeddings")]
+    fn check_embed_text_len(&self, field: &str, text: &str) -> ToolResult<()> {
+        if text.len() <= MAX_EMBED_TEXT_BYTES {
+            return Ok(());
         }
+        Err(self
+            .invalid_argument(&format!(
+                "{field} exceeds the maximum of {MAX_EMBED_TEXT_BYTES} bytes (got {})",
+                text.len()
+            ))
+            .into())
+    }
+
+    /// The opaque `INTERNAL` error for a failed embedding call. The upstream
+    /// provider/model/path detail goes to stderr only, never to the caller.
+    #[cfg(feature = "embeddings")]
+    fn embedding_failed(&self, tool: &str, e: impl std::fmt::Display) -> ToolError {
+        eprintln!("{tool}: embedding generation failed: {e}");
+        self.error_result(McpError::new(
+            McpErrorCode::Internal,
+            "embedding generation failed",
+        ))
+        .into()
+    }
+
+    /// The `FAILED_PRECONDITION` for a model that returned a non-dense
+    /// (multi-vector) embedding.
+    #[cfg(feature = "embeddings")]
+    fn non_dense_embedding(&self, e: impl std::fmt::Display) -> ToolError {
+        self.failed_precondition(&format!(
+            "Configured embedding model produced an unsupported (non-dense) result: {e}"
+        ))
+        .into()
     }
 
     /// Embed multiple texts with real chunk expansion (Issue #2906): each input
@@ -5686,38 +5675,46 @@ impl AletheiaMcpServer {
     /// `max_chunks` of `0` is rejected as INVALID_ARGUMENT.
     #[cfg(feature = "embeddings")]
     fn handle_embed_text(&self, args: serde_json::Value) -> CallToolResult {
-        let req: EmbedTextRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_embed_text(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "embeddings")]
+    fn run_embed_text(&self, req: EmbedTextRequest) -> ToolResult<CallToolResult> {
         if req.texts.is_empty() {
-            return self.invalid_argument("texts must contain at least one string");
+            return Err(self
+                .invalid_argument("texts must contain at least one string")
+                .into());
         }
         if req.texts.len() > MAX_EMBED_TEXTS {
-            return self.invalid_argument(&format!(
-                "texts exceeds the maximum of {} entries (got {})",
-                MAX_EMBED_TEXTS,
-                req.texts.len()
-            ));
+            return Err(self
+                .invalid_argument(&format!(
+                    "texts exceeds the maximum of {} entries (got {})",
+                    MAX_EMBED_TEXTS,
+                    req.texts.len()
+                ))
+                .into());
         }
         if let Some(oversized) = req.texts.iter().find(|t| t.len() > MAX_EMBED_TEXT_BYTES) {
-            return self.invalid_argument(&format!(
-                "a text entry exceeds the maximum of {} bytes (got {})",
-                MAX_EMBED_TEXT_BYTES,
-                oversized.len()
-            ));
+            return Err(self
+                .invalid_argument(&format!(
+                    "a text entry exceeds the maximum of {} bytes (got {})",
+                    MAX_EMBED_TEXT_BYTES,
+                    oversized.len()
+                ))
+                .into());
         }
         // A zero cap is a caller error: it can never return anything useful.
         if req.max_chunks == Some(0) {
-            return self.invalid_argument("max_chunks must be greater than zero");
+            return Err(self
+                .invalid_argument("max_chunks must be greater than zero")
+                .into());
         }
         let chunk_cap = req
             .max_chunks
             .map_or(MAX_EMBED_CHUNKS, |m| m.min(MAX_EMBED_CHUNKS));
-        let embedder = match self.require_embedder() {
-            Ok(e) => e,
-            Err(result) => return result.into(),
-        };
+        let embedder = self.require_embedder()?;
 
         // Chunk-expand each input document into contiguous character windows,
         // preserving source alignment via metadata (never a positional zip).
@@ -5746,118 +5743,59 @@ impl AletheiaMcpServer {
             chunk_meta.truncate(chunk_cap);
         }
 
-        let embedded = match self.block_on_embedding(async move {
-            crate::embeddings::process_chunks(&chunk_texts, &chunk_meta, &embedder, None, None)
-                .await
-        }) {
-            Ok(r) => r,
-            Err(result) => return result.into(),
-        };
-        let data = match embedded {
-            Ok(d) => d,
-            Err(e) => {
-                // Do not leak upstream provider/model/path detail to the caller.
-                eprintln!("embed_text: embedding generation failed: {e}");
-                return self.error_result(McpError::new(
-                    McpErrorCode::Internal,
-                    "embedding generation failed",
-                ));
-            }
-        };
+        let data = self
+            .block_on_embedding(async move {
+                crate::embeddings::process_chunks(&chunk_texts, &chunk_meta, &embedder, None, None)
+                    .await
+            })?
+            .map_err(|e| self.embedding_failed("embed_text", e))?;
 
         // `process_chunks` returns a fresh `Arc<Vec<EmbedData>>` (refcount 1),
         // so `try_unwrap` recovers the owned vector without cloning.
         let data = Arc::try_unwrap(data).unwrap_or_else(|arc| arc.as_ref().clone());
-        let mut chunks = Vec::new();
-        for item in crate::embeddings::embed_data_to_dense_iter(data, None) {
-            match item {
-                Ok(dense) => {
-                    let dim = dense.embedding.len();
-                    chunks.push(json!({
-                        "text": dense.text,
-                        "metadata": dense.metadata,
-                        "embedding": dense.embedding,
-                        "dim": dim,
-                    }));
-                }
-                Err(e) => {
-                    return self.failed_precondition(&format!(
-                        "Configured embedding model produced an unsupported (non-dense) result: {e}"
-                    ));
-                }
-            }
-        }
+        let chunks = crate::embeddings::embed_data_to_dense_iter(data, None)
+            .map(|item| {
+                let dense = item.map_err(|e| self.non_dense_embedding(e))?;
+                let dim = dense.embedding.len();
+                Ok(json!({
+                    "text": dense.text,
+                    "metadata": dense.metadata,
+                    "embedding": dense.embedding,
+                    "dim": dim,
+                }))
+            })
+            .collect::<ToolResult<Vec<_>>>()?;
         let count = chunks.len();
-        self.success_json(json!({ "chunks": chunks, "count": count, "truncated": truncated }))
+        Ok(self.success_json(json!({ "chunks": chunks, "count": count, "truncated": truncated })))
     }
 
     /// Embed `query_text` and reuse the exact `find_similar` path so the
     /// response envelope is byte-identical (Issue #2906).
     #[cfg(feature = "embeddings")]
     fn handle_semantic_search(&self, args: serde_json::Value) -> CallToolResult {
-        let req: SemanticSearchRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-        if req.query_text.len() > MAX_EMBED_TEXT_BYTES {
-            return self.invalid_argument(&format!(
-                "query_text exceeds the maximum of {} bytes (got {})",
-                MAX_EMBED_TEXT_BYTES,
-                req.query_text.len()
-            ));
-        }
+        self.parse_args(args)
+            .and_then(|req| self.run_semantic_search(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "embeddings")]
+    fn run_semantic_search(&self, req: SemanticSearchRequest) -> ToolResult<CallToolResult> {
+        self.check_embed_text_len("query_text", &req.query_text)?;
         // Validate the target index up front (cheap, no model needed) so a
         // missing index is a clear FAILED_PRECONDITION even before embedding.
         if !self.db.is_vector_index_enabled_for(&req.property_name) {
-            return self.failed_precondition(&format!(
-                "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                req.property_name
-            ));
+            return Err(self
+                .failed_precondition(&format!(
+                    "Vector index not enabled for property '{}'. Use enable_vector_index first.",
+                    req.property_name
+                ))
+                .into());
         }
-        let embedder = match self.require_embedder() {
-            Ok(e) => e,
-            Err(result) => return result.into(),
-        };
-
-        let query_text = req.query_text;
-        let embedded = match self.block_on_embedding(async move {
-            crate::embeddings::embed_query(&[query_text.as_str()], embedder.as_ref(), None).await
-        }) {
-            Ok(r) => r,
-            Err(result) => return result.into(),
-        };
-        let data = match embedded {
-            Ok(d) => d,
-            Err(e) => {
-                // Do not leak upstream provider/model/path detail to the caller.
-                eprintln!("semantic_search: embedding generation failed: {e}");
-                return self.error_result(McpError::new(
-                    McpErrorCode::Internal,
-                    "embedding generation failed",
-                ));
-            }
-        };
-        let embedding =
-            match crate::embeddings::to_dense_iter(data.into_iter().map(|d| d.embedding), Some(1))
-                .next()
-            {
-                Some(Ok(v)) => v,
-                Some(Err(e)) => {
-                    return self.failed_precondition(&format!(
-                        "Configured embedding model produced an unsupported (non-dense) result: {e}"
-                    ));
-                }
-                None => {
-                    return self.error_result(McpError::new(
-                        McpErrorCode::Internal,
-                        "Embedding model returned no result",
-                    ));
-                }
-            };
+        let embedder = self.require_embedder()?;
+        let embedding = self.embed_one("semantic_search", &req.query_text, embedder)?;
         // Dimension mismatch is a caller-fault INVALID_ARGUMENT.
-        if let Err(e) = self.validate_embedding_dimensions(&embedding, &req.property_name) {
-            return self.invalid_argument(&e);
-        }
+        self.validate_embedding_dimensions(&embedding, &req.property_name)
+            .map_err(|e| ToolError::from(self.invalid_argument(&e)))?;
 
         // Delegate to the exact find_similar handler with a rebuilt request so
         // the success envelope (results/score/temporal/#3220 elision/#3226
@@ -5874,61 +5812,44 @@ impl AletheiaMcpServer {
         if let Some(include_vectors) = req.include_vectors {
             find_args.insert("include_vectors".to_string(), json!(include_vectors));
         }
-        self.handle_find_similar(serde_json::Value::Object(find_args))
+        Ok(self.handle_find_similar(serde_json::Value::Object(find_args)))
     }
 
     /// Embed `text` and store it as a vector property on a new node, reusing
     /// the standard `create_node_with_options` write path (Issue #2906).
     #[cfg(feature = "embeddings")]
     fn handle_create_node_with_embedding(&self, args: serde_json::Value) -> CallToolResult {
-        let req: CreateNodeWithEmbeddingRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-        if req.text.len() > MAX_EMBED_TEXT_BYTES {
-            return self.invalid_argument(&format!(
-                "text exceeds the maximum of {} bytes (got {})",
-                MAX_EMBED_TEXT_BYTES,
-                req.text.len()
-            ));
-        }
-        let embedder = match self.require_embedder() {
-            Ok(e) => e,
-            Err(result) => return result.into(),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_create_node_with_embedding(req))
+            .into_call_result()
+    }
 
-        let valid_from = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
-            Ok(v) => v,
-            Err(result) => return result.into(),
-        };
-        let provenance = match self.parse_opt_provenance(req.provenance) {
-            Ok(p) => p,
-            Err(result) => return result.into(),
-        };
-
-        let embedding = match self.embed_one(&req.text, embedder) {
-            Ok(v) => v,
-            Err(result) => return result.into(),
-        };
+    #[cfg(feature = "embeddings")]
+    fn run_create_node_with_embedding(
+        &self,
+        req: CreateNodeWithEmbeddingRequest,
+    ) -> ToolResult<CallToolResult> {
+        self.check_embed_text_len("text", &req.text)?;
+        let embedder = self.require_embedder()?;
+        let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
+        let provenance = self.parse_opt_provenance(req.provenance)?;
+        let embedding = self.embed_one("create_node_with_embedding", &req.text, embedder)?;
 
         // Build the property map (non-embedding props) then attach the
         // generated vector under `embedding_property`.
         let base = match &req.properties {
-            Some(p) => match self.json_to_property_map(p) {
-                Ok(map) => map,
-                Err(e) => return self.property_map_error(e),
-            },
+            Some(p) => self
+                .json_to_property_map(p)
+                .map_err(|e| self.property_map_error(e))?,
             None => PropertyMap::default(),
         };
-        let properties = match base
+        let properties = base
             .builder()
             .try_insert_vector(&req.embedding_property, &embedding)
-        {
-            Ok(b) => b.build(),
-            Err(e) => {
-                return self.invalid_argument(&format!("Invalid embedding property: {}", e));
-            }
-        };
+            .map_err(|e| {
+                ToolError::from(self.invalid_argument(&format!("Invalid embedding property: {e}")))
+            })?
+            .build();
 
         let mut options = crate::api::transaction::WriteRequestOptions::new();
         if let Some(valid_from) = valid_from {
@@ -5938,24 +5859,12 @@ impl AletheiaMcpServer {
             options = options.with_provenance(provenance);
         }
 
-        match self
+        let node_id = self
             .db
             .create_node_with_options(&req.label, properties, options)
-        {
-            Ok(node_id) => match self.db.get_node(node_id) {
-                Ok(node) => {
-                    let now = time::now();
-                    // Write path returns the full vector it just wrote.
-                    let response = self.node_to_response(&node, true, now);
-                    self.success_json(
-                        serde_json::to_value(&response)
-                            .expect("response serialization should not fail"),
-                    )
-                }
-                Err(e) => self.db_error(e),
-            },
-            Err(e) => self.db_error(e),
-        }
+            .map_err(|e| self.db_error(e))?;
+        // Write path returns the full vector it just wrote.
+        self.written_node_response(node_id)
     }
 
     /// Embed `text` and update ONLY the embedding property of an existing node,
@@ -5971,49 +5880,16 @@ impl AletheiaMcpServer {
     /// commit-time conflict detection instead of being silently overwritten.
     #[cfg(feature = "embeddings")]
     fn handle_update_node_embedding(&self, args: serde_json::Value) -> CallToolResult {
-        let req: UpdateNodeEmbeddingRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-        if req.text.len() > MAX_EMBED_TEXT_BYTES {
-            return self.invalid_argument(&format!(
-                "text exceeds the maximum of {} bytes (got {})",
-                MAX_EMBED_TEXT_BYTES,
-                req.text.len()
-            ));
-        }
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-        let embedder = match self.require_embedder() {
-            Ok(e) => e,
-            Err(result) => return result.into(),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_update_node_embedding(req))
+            .into_call_result()
+    }
 
-        let valid_from = match self.parse_opt_timestamp("valid_time", &req.valid_time) {
-            Ok(v) => v,
-            Err(result) => return result.into(),
-        };
-
-        // Embed FIRST (slow, network/CPU-bound), holding no snapshot or lock,
-        // so the transaction window below stays as short as possible.
-        let embedding = match self.embed_one(&req.text, embedder) {
-            Ok(v) => v,
-            Err(result) => return result.into(),
-        };
-
-        // Stamp the authenticated principal (if any) onto the version.
-        let provenance = match self.parse_opt_provenance(None) {
-            Ok(p) => p,
-            Err(result) => return result.into(),
-        };
-
-        // Read + merge + write inside ONE transaction so the merge sees the
-        // transaction's own snapshot and commit-time conflict detection guards
-        // against a concurrent writer being silently lost (Issue #2906 fix).
-        let embedding_property = req.embedding_property;
-
+    #[cfg(feature = "embeddings")]
+    fn run_update_node_embedding(
+        &self,
+        req: UpdateNodeEmbeddingRequest,
+    ) -> ToolResult<CallToolResult> {
         /// Local error type bridging the property-builder failure (a caller
         /// fault) and storage errors through the `db.write` closure.
         enum UpdateEmbeddingError {
@@ -6026,45 +5902,51 @@ impl AletheiaMcpServer {
             }
         }
 
-        let write_result = self.db.write(|tx| {
-            use crate::api::transaction::ReadOps;
-            let node = tx.get_node(node_id)?;
-            let properties = node
-                .properties
-                .builder()
-                .try_insert_vector(&embedding_property, &embedding)
-                .map_err(|e| {
-                    UpdateEmbeddingError::Vector(format!("Invalid embedding property: {e}"))
-                })?
-                .build();
+        self.check_embed_text_len("text", &req.text)?;
+        let node_id = self.node_id_arg(req.node_id)?;
+        let embedder = self.require_embedder()?;
+        let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
 
-            let mut options = crate::api::transaction::WriteRequestOptions::new();
-            if let Some(valid_from) = valid_from {
-                options = options.with_valid_from(valid_from);
-            }
-            if let Some(provenance) = provenance {
-                options = options.with_provenance(provenance);
-            }
-            tx.update_node_with_options(node_id, properties, options)?;
-            Ok::<(), UpdateEmbeddingError>(())
-        });
+        // Embed FIRST (slow, network/CPU-bound), holding no snapshot or lock,
+        // so the transaction window below stays as short as possible.
+        let embedding = self.embed_one("update_node_embedding", &req.text, embedder)?;
 
-        match write_result {
-            Ok(()) => match self.db.get_node(node_id) {
-                Ok(node) => {
-                    let now = time::now();
-                    // Write path returns the full vector it just wrote.
-                    let response = self.node_to_response(&node, true, now);
-                    self.success_json(
-                        serde_json::to_value(&response)
-                            .expect("response serialization should not fail"),
-                    )
+        // Stamp the authenticated principal (if any) onto the version.
+        let provenance = self.parse_opt_provenance(None)?;
+
+        // Read + merge + write inside ONE transaction so the merge sees the
+        // transaction's own snapshot and commit-time conflict detection guards
+        // against a concurrent writer being silently lost (Issue #2906 fix).
+        let embedding_property = req.embedding_property;
+        self.db
+            .write(|tx| {
+                use crate::api::transaction::ReadOps;
+                let node = tx.get_node(node_id)?;
+                let properties = node
+                    .properties
+                    .builder()
+                    .try_insert_vector(&embedding_property, &embedding)
+                    .map_err(|e| {
+                        UpdateEmbeddingError::Vector(format!("Invalid embedding property: {e}"))
+                    })?
+                    .build();
+
+                let mut options = crate::api::transaction::WriteRequestOptions::new();
+                if let Some(valid_from) = valid_from {
+                    options = options.with_valid_from(valid_from);
                 }
-                Err(e) => self.db_error(e),
-            },
-            Err(UpdateEmbeddingError::Vector(msg)) => self.invalid_argument(&msg),
-            Err(UpdateEmbeddingError::Db(e)) => self.db_error(e),
-        }
+                if let Some(provenance) = provenance {
+                    options = options.with_provenance(provenance);
+                }
+                tx.update_node_with_options(node_id, properties, options)?;
+                Ok::<(), UpdateEmbeddingError>(())
+            })
+            .map_err(|e| match e {
+                UpdateEmbeddingError::Vector(msg) => ToolError::from(self.invalid_argument(&msg)),
+                UpdateEmbeddingError::Db(e) => ToolError::from(self.db_error(e)),
+            })?;
+        // Write path returns the full vector it just wrote.
+        self.written_node_response(node_id)
     }
 
     /// Embed one text into a single dense vector, mapping upstream/non-dense
@@ -6072,30 +5954,21 @@ impl AletheiaMcpServer {
     #[cfg(feature = "embeddings")]
     fn embed_one(
         &self,
+        tool: &str,
         text: &str,
         embedder: Arc<crate::embeddings::Embedder>,
     ) -> ToolResult<Vec<f32>> {
         let owned = text.to_string();
-        let embedded = self.block_on_embedding(async move {
-            crate::embeddings::embed_query(&[owned.as_str()], embedder.as_ref(), None).await
-        })?;
-        let data = embedded.map_err(|e| {
-            // Do not leak upstream provider/model/path detail to the caller.
-            eprintln!("embed_one: embedding generation failed: {e}");
-            self.error_result(McpError::new(
-                McpErrorCode::Internal,
-                "embedding generation failed",
-            ))
-        })?;
+        let data = self
+            .block_on_embedding(async move {
+                crate::embeddings::embed_query(&[owned.as_str()], embedder.as_ref(), None).await
+            })?
+            .map_err(|e| self.embedding_failed(tool, e))?;
         match crate::embeddings::to_dense_iter(data.into_iter().map(|d| d.embedding), Some(1))
             .next()
         {
             Some(Ok(v)) => Ok(v),
-            Some(Err(e)) => Err(self
-                .failed_precondition(&format!(
-                    "Configured embedding model produced an unsupported (non-dense) result: {e}"
-                ))
-                .into()),
+            Some(Err(e)) => Err(self.non_dense_embedding(e)),
             None => Err(self
                 .error_result(McpError::new(
                     McpErrorCode::Internal,
@@ -6132,12 +6005,42 @@ impl AletheiaMcpServer {
         self.embeddings_unavailable()
     }
 
-    fn handle_enable_vector_index(&self, args: serde_json::Value) -> CallToolResult {
-        let req: EnableVectorIndexRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+    // The typed wrappers reach these without parsing arguments, exactly like
+    // the feature-off `handle_*` variants above.
 
+    #[cfg(not(feature = "embeddings"))]
+    fn run_embed_query(&self, _req: EmbedQueryRequest) -> ToolResult<CallToolResult> {
+        Err(self.embeddings_unavailable().into())
+    }
+
+    #[cfg(not(feature = "embeddings"))]
+    fn run_embed_text(&self, _req: EmbedTextRequest) -> ToolResult<CallToolResult> {
+        Err(self.embeddings_unavailable().into())
+    }
+
+    #[cfg(not(feature = "embeddings"))]
+    fn run_create_node_with_embedding(
+        &self,
+        _req: CreateNodeWithEmbeddingRequest,
+    ) -> ToolResult<CallToolResult> {
+        Err(self.embeddings_unavailable().into())
+    }
+
+    #[cfg(not(feature = "embeddings"))]
+    fn run_update_node_embedding(
+        &self,
+        _req: UpdateNodeEmbeddingRequest,
+    ) -> ToolResult<CallToolResult> {
+        Err(self.embeddings_unavailable().into())
+    }
+
+    fn handle_enable_vector_index(&self, args: serde_json::Value) -> CallToolResult {
+        self.parse_args(args)
+            .and_then(|req| self.run_enable_vector_index(req))
+            .into_call_result()
+    }
+
+    fn run_enable_vector_index(&self, req: EnableVectorIndexRequest) -> ToolResult<CallToolResult> {
         let distance_metric = match req.distance_metric.as_deref().unwrap_or("cosine") {
             "euclidean" => DistanceMetric::Euclidean,
             "dot" | "dot_product" => DistanceMetric::DotProduct,
@@ -6145,21 +6048,25 @@ impl AletheiaMcpServer {
         };
 
         let config = HnswConfig::new(req.dimensions, distance_metric);
-
-        match self.db.enable_vector_index(&req.property_name, config) {
-            Ok(()) => self.success_json(json!({
-                "success": true,
-                "property_name": req.property_name,
-                "dimensions": req.dimensions,
-                "distance_metric": req.distance_metric.unwrap_or_else(|| "cosine".to_string())
-            })),
-            Err(e) => self.db_error(e),
-        }
+        self.db
+            .enable_vector_index(&req.property_name, config)
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(json!({
+            "success": true,
+            "property_name": req.property_name,
+            "dimensions": req.dimensions,
+            "distance_metric": req.distance_metric.unwrap_or_else(|| "cosine".to_string())
+        })))
     }
 
     fn handle_list_vector_indexes(&self, _args: serde_json::Value) -> CallToolResult {
-        let indexes = self.db.list_vector_indexes();
-        let index_list: Vec<serde_json::Value> = indexes
+        self.run_list_vector_indexes()
+    }
+
+    fn run_list_vector_indexes(&self) -> CallToolResult {
+        let index_list: Vec<serde_json::Value> = self
+            .db
+            .list_vector_indexes()
             .into_iter()
             .map(|info| {
                 json!({
@@ -11975,3 +11882,6 @@ mod cursor_tool_tests;
 
 #[cfg(test)]
 mod namespace_tool_tests;
+
+#[cfg(test)]
+mod embedding_tool_tests;
