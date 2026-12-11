@@ -44,6 +44,15 @@
 //! After resolving those keys once per statement (`ResolvedKeys` in
 //! `MultiEval`): total Ir 1,693,674,001; setup 430,271,378; query phase
 //! 1,263,402,623 (-17.1%). DHAT: 412,849,547 bytes in 1,109,496 blocks.
+//!
+//! Re-baseline (2026-12-11, trunk `18cd506`, after #4000, same command):
+//! total Ir 1,691,238,090; setup 430,122,805; query phase 1,261,115,285.
+//! `MultiEval::eval_predicate` is 433.5M inclusive (34.4% of the query
+//! phase) for 800,000 calls -- ~540 Ir to test `n.age = <lit>` on one node.
+//! Each call builds two OWNED operands: `eval_operand` clones the node's
+//! stored `PropertyValue` out of its map and re-converts the literal, then
+//! drops both (`drop_glue::<PropertyValue>` 52.8M, 1.6M calls).
+//! DHAT: 412,839,839 bytes in 1,109,495 blocks.
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::property::PropertyMapBuilder;
