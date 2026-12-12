@@ -997,6 +997,14 @@ upstream changes (with lineage hop depth) that moved it. Cursor-resumable and
 read-only. See
 [docs/guides/trust-propagation.md](docs/guides/trust-propagation.md).
 
+**Premise attestation (experimental, `semantic-reasoning`):**
+`attest_premises(&PremiseAttestationQuery)` joins upstream derivation lineage
+and the provenance hash chain: for a conclusion and every premise version it
+reports whether that exact version is sealed and whether its entity still
+verifies, with one verdict (`intact`, `incomplete`, `tampered`) and the chain
+head to anchor it. Read-only. See
+[docs/guides/provenance-hash-chain.md](docs/guides/provenance-hash-chain.md).
+
 **Retraction preview (experimental, `semantic-reasoning`):**
 `preview_retraction(&RetractionPreviewQuery)` joins downstream lineage and
 trust propagation before a write: for the facts you are about to retract it

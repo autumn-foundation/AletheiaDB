@@ -349,6 +349,20 @@ impl EntityIndex {
                 });
         }
     }
+
+    /// Index into the sealed `records` of the transaction that sealed
+    /// `(kind, id)` at `version_id`, or `None` if that version is not sealed.
+    ///
+    /// O(versions of the entity). Used to say whether one specific fact
+    /// version is bound into the chain (premise attestation).
+    #[must_use]
+    pub fn sealed_record(&self, kind: EntityKind, id: u64, version_id: u64) -> Option<usize> {
+        self.inner
+            .get(&(kind, id))?
+            .iter()
+            .find(|occ| occ.version_id == version_id)
+            .map(|occ| occ.record_idx)
+    }
 }
 
 /// Entity-scoped verification: recompute only `entity`'s leaves via `src` and

@@ -436,6 +436,18 @@ impl ProvenanceChain {
         self.genesis.clone()
     }
 
+    /// Sequence number of the sealed transaction that binds `(kind, id)` at
+    /// `version_id`, or `None` if that version is not sealed (not yet sealed
+    /// by the background sealer, or committed before the chain's genesis).
+    ///
+    /// O(versions of the entity), via the sealer's running entity index.
+    #[must_use]
+    pub fn sealed_seq(&self, kind: EntityKind, id: u64, version_id: u64) -> Option<u64> {
+        let inner = self.sealer.inner.lock().ok()?;
+        let idx = inner.index.sealed_record(kind, id, version_id)?;
+        inner.records.get(idx).map(|record| record.seq)
+    }
+
     /// The most recent verification result, if any (O(1), for stats).
     #[must_use]
     pub fn last_verified(&self) -> Option<LastVerified> {

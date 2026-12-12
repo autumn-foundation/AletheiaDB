@@ -17,6 +17,8 @@ pub mod metaphor;
 pub mod muse;
 pub mod omen;
 pub mod oracle;
+/// Premise attestation: lineage + provenance hash chain.
+pub mod premise_attestation;
 pub mod prophet;
 /// Retraction preview: lineage + trust propagation, before the write.
 pub mod retraction_preview;
