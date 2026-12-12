@@ -238,6 +238,34 @@ impl AletheiaDB {
         Ok(self.require_chain()?.verify_against_anchor(anchor))
     }
 
+    #[cfg(feature = "semantic-reasoning")]
+    /// Sequence number of the sealed transaction that binds `(kind, id)` at
+    /// `version_id`, or `None` if that version is not sealed yet or predates
+    /// the chain's genesis.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::FailedPrecondition`] when the chain is not enabled.
+    pub(crate) fn chain_sealed_seq(
+        &self,
+        kind: EntityKind,
+        id: u64,
+        version_id: u64,
+    ) -> Result<Option<u64>> {
+        Ok(self.require_chain()?.sealed_seq(kind, id, version_id))
+    }
+
+    #[cfg(feature = "semantic-reasoning")]
+    /// The genesis head the chain was seeded with: its `commit_ts` is the
+    /// wallclock (microseconds) at which the chain was enabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::FailedPrecondition`] when the chain is not enabled.
+    pub(crate) fn chain_genesis(&self) -> Result<ChainHead> {
+        Ok(self.require_chain()?.genesis())
+    }
+
     fn require_chain(&self) -> Result<&Arc<ProvenanceChain>> {
         self.chain.as_ref().ok_or_else(|| {
             Error::FailedPrecondition(
