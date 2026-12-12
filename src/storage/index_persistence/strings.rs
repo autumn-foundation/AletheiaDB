@@ -21,6 +21,7 @@
 //! causing data corruption.
 
 use crate::core::{GLOBAL_INTERNER, InternedString};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -241,6 +242,97 @@ impl InternerRemap {
     }
 }
 
+/// The string table of one index directory, in file order (Issue #4021).
+///
+/// Every index file of a directory stores interner ids. Those ids must mean
+/// the same string in the one interner file of that directory. The live
+/// interner order differs between processes (Issue #3490), and each index
+/// file is saved on its own schedule. So a directory never saves live ids.
+/// It saves file ids: positions in this table.
+///
+/// The table only grows. A save keeps every string at its position and
+/// appends the live strings that it lacks. An index file that an earlier
+/// process saved therefore still resolves through a table that a later
+/// process saved. Before this table, the background worker saved the
+/// interner in the live order of the new process. An older graph or temporal
+/// file then resolved its ids to other strings after the next restart.
+#[derive(Debug, Default)]
+pub(crate) struct FileSpace {
+    /// Whether the table holds the file of the directory (or knows that
+    /// none exists yet).
+    seeded: bool,
+    /// The strings, at their file positions.
+    strings: Vec<Arc<str>>,
+    /// The first file position of each string.
+    ids: HashMap<Arc<str>, u32>,
+}
+
+impl FileSpace {
+    /// Whether the table holds the file of the directory already.
+    pub(crate) fn is_seeded(&self) -> bool {
+        self.seeded
+    }
+
+    /// Replaces the table with `strings`, in file order.
+    pub(crate) fn seed(&mut self, strings: impl IntoIterator<Item = Arc<str>>) {
+        self.strings.clear();
+        self.ids.clear();
+        for string in strings {
+            self.push(string);
+        }
+        self.seeded = true;
+    }
+
+    /// Appends `string` at the next position. A string that the table holds
+    /// already keeps its first position for new ids.
+    fn push(&mut self, string: Arc<str>) {
+        let position = u32::try_from(self.strings.len()).unwrap_or(u32::MAX);
+        self.ids.entry(Arc::clone(&string)).or_insert(position);
+        self.strings.push(string);
+    }
+
+    /// Appends each live string that the table lacks, in live order.
+    /// Returns whether the table grew.
+    pub(crate) fn extend_from_live(&mut self) -> bool {
+        let before = self.strings.len();
+        for string in GLOBAL_INTERNER.get_all_strings() {
+            if !self.ids.contains_key(string.as_str()) {
+                self.push(Arc::from(string));
+            }
+        }
+        self.strings.len() != before
+    }
+
+    /// The table as an interner file.
+    pub(crate) fn data(&self) -> StringInternerData {
+        StringInternerData {
+            magic: INTERNER_MAGIC,
+            version: MANIFEST_VERSION,
+            string_count: self.strings.len() as u64,
+            strings: self.strings.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    /// A remap from live ids to the file ids of this table.
+    ///
+    /// Apply it to index data before a save, with the same `remap_*`
+    /// functions that translate loaded data. A live id that the table lacks
+    /// maps to [`UNMAPPABLE_FILE_ID`], so a later load fails loudly on it.
+    pub(crate) fn live_to_file(&self) -> InternerRemap {
+        let mut positions: Vec<InternedString> = Vec::new();
+        for (string, file_id) in &self.ids {
+            if let Some(live) = GLOBAL_INTERNER.get_id(string.as_ref()) {
+                let live = live.as_u32() as usize;
+                if positions.len() <= live {
+                    positions.resize(live + 1, InternedString::from_raw(UNMAPPABLE_FILE_ID));
+                }
+                positions[live] = InternedString::from_raw(*file_id);
+            }
+        }
+        InternerRemap::from_positions(positions)
+    }
+}
+
 /// Save the global string interner to disk with CRC32 checksum using atomic write.
 ///
 /// # Examples
@@ -284,28 +376,14 @@ pub fn save_string_interner_with_cipher(
     super::common::save_encoded_maybe_encrypted(&data, path, cipher)
 }
 
-/// Save the global string interner, encrypting with the current generation of
-/// an [`IndexKeyring`](super::common::IndexKeyring) (Issue #488 key rotation).
-///
-/// Returns the exact number of strings written, so the manifest's
-/// `string_count` describes precisely what is on disk rather than a later,
-/// racy `GLOBAL_INTERNER.len()` sample (configurable interner cap fix).
-pub(crate) fn save_string_interner_with_keyring(
+/// Saves `data` as the interner file at `path`, returning its string count.
+pub(crate) fn save_string_table_with_keyring(
+    data: &StringInternerData,
     path: &Path,
     keyring: Option<&super::common::IndexKeyring>,
 ) -> Result<u64> {
-    let strings = GLOBAL_INTERNER.get_all_strings();
-    let string_count = strings.len() as u64;
-
-    let data = StringInternerData {
-        magic: INTERNER_MAGIC,
-        version: MANIFEST_VERSION,
-        string_count,
-        strings,
-    };
-
-    super::common::save_encoded_maybe_encrypted_with_keyring(&data, path, keyring)?;
-    Ok(string_count)
+    super::common::save_encoded_maybe_encrypted_with_keyring(data, path, keyring)?;
+    Ok(data.string_count)
 }
 
 /// Load the string interner from disk and validate CRC32 checksum.
