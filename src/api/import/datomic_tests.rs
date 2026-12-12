@@ -502,9 +502,11 @@ fn datomic_as_of_grid() {
         ("2024-06-01T00:00:00Z", now, Some("CEO")),
         ("2025-01-01T00:00:00Z", now, Some("CEO")),
         ("2030-01-01T00:00:00Z", now, Some("CEO")),
-        // Before creation / superseded segment at current knowledge.
+        // Before creation: no node.
         ("2019-01-01T00:00:00Z", now, None),
-        ("2021-06-01T00:00:00Z", now, None), // Engineer era not current
+        // The CEO write bounds the Engineer era. The carry-forward slice keeps
+        // it current knowledge over that interval (ADR-0061).
+        ("2021-06-01T00:00:00Z", now, Some("Engineer")),
         ("2020-01-01T00:00:00Z", v0_tx, None),
     ];
     assert!(coords.len() >= 20);
