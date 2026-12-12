@@ -199,6 +199,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rows, and their `version` is null. This is a schema change: a new column,
   and a nullable `version`. The `*_versions_exported` counts now include
   these rows. The guide's query now adds `transaction_to IS NULL`. (Issue #3989)
+- The MCP `update_node` and `update_edge` schemas said "replaces all existing
+  properties". The update merges. The text now says so, and says that `null`
+  is stored and does not remove a key (#3980).
+- AQL `AS OF` and `BETWEEN` now accept ISO 8601 and bare-date literals.
+  They accepted only microseconds before (Issue #3979).
 - AQL and Cypher `AS OF` / `BETWEEN` queries with a property-equality `WHERE`
   (`WHERE n.name = 'x'` or `MATCH (n:Label {name: 'x'})`) now match the
   properties each node had at that time. The planner had fused the filter
