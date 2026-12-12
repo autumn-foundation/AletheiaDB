@@ -500,6 +500,12 @@ The system cannot find the file specified. (os error 2)
 
 **Current behavior:** Interned strings are persisted in `indexes/strings/interner.idx` and restored during startup.
 
+The interner file of a directory only grows (#4021). A save keeps each string
+at its file position and appends new ones. Graph, temporal and temporal
+adjacency files store these file positions, not the live ids of the process
+that wrote them. So each index file still resolves after a later process saves
+the interner on its own schedule.
+
 **What to verify:**
 - Persistence is enabled and points to the same `data_dir` on restart.
 - `load_on_startup` is `true`.

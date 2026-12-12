@@ -490,8 +490,8 @@ impl CheckpointManager {
         // the load-time remap (#3490) would flag the persisted references as
         // unmappable. This mirrors the `persist_graph_index` ordering
         // ("Persist string interner AFTER graph conversion").
-        let graph_data = self.extract_graph_data_from_snapshot(&current_snapshot)?;
-        let temporal_data = self.extract_temporal_data_from_snapshot(&historical_snapshot)?;
+        let mut graph_data = self.extract_graph_data_from_snapshot(&current_snapshot)?;
+        let mut temporal_data = self.extract_temporal_data_from_snapshot(&historical_snapshot)?;
 
         // 2. Save string interner (now complete — covers every id referenced
         // by the extracted graph/temporal data).
@@ -501,6 +501,14 @@ impl CheckpointManager {
         bytes_written += std::fs::metadata(self.persistence_manager.interner_path())
             .map(|m| m.len())
             .unwrap_or(0);
+
+        // Index files store file ids, never live ids (Issue #4021).
+        let to_file = self
+            .persistence_manager
+            .live_to_file_remap()
+            .map_err(persistence_err)?;
+        to_file.remap_graph_index_data(&mut graph_data);
+        to_file.remap_temporal_index_data(&mut temporal_data);
 
         // 3. Save graph index (current state) from snapshot
         let graph_path = self.persistence_manager.graph_path().join("adjacency.idx");
