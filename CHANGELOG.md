@@ -208,6 +208,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HTTP `find_node` no longer skips a property filter that it cannot use (an
   array or an object) and returns unfiltered rows. It now returns
   `400 INVALID_ARGUMENT` with `details.key` (Issue #3978).
+- A string property no longer comes back as another string after a restart
+  (#4021). The background worker saved the string interner in the live order
+  of the current process, while graph and temporal index files from an
+  earlier process stayed on disk. After a kill, the next open resolved their
+  interner ids to other strings, with no error. Each index directory now keeps
+  an append-only string table: a save keeps every string at its file position,
+  and index files store those positions. File formats do not change.
 
 - The MCP `update_node` and `update_edge` schemas said "replaces all existing
   properties". The update merges. The text now says so, and says that `null`

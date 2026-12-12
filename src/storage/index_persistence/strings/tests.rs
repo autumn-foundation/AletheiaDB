@@ -464,3 +464,60 @@ fn test_remap_graph_index_data_translates_polluted_order() {
         Some(crate::core::property::PropertyValue::Int(7))
     ));
 }
+
+/// Issue #4021: a save keeps each file string at its position and appends
+/// the live strings that the table lacks.
+#[test]
+fn file_space_keeps_positions_and_appends_live_strings() {
+    let first = "file-space-test first";
+    let second = "file-space-test second";
+    let later = "file-space-test later";
+    let mut space = FileSpace::default();
+    assert!(!space.is_seeded());
+    space.seed([Arc::from(first), Arc::from(second)]);
+    assert!(space.is_seeded());
+
+    GLOBAL_INTERNER.intern(later).expect("intern");
+    GLOBAL_INTERNER.intern(second).expect("intern");
+    assert!(space.extend_from_live());
+    let data = space.data();
+    assert_eq!(data.strings[0], first);
+    assert_eq!(data.strings[1], second);
+    assert!(data.strings[2..].iter().any(|s| s == later));
+    assert_eq!(data.string_count, data.strings.len() as u64);
+
+    let to_file = space.live_to_file();
+    let live_second = GLOBAL_INTERNER.get_id(second).expect("live id");
+    assert_eq!(
+        to_file
+            .resolve(live_second.as_u32())
+            .map(InternedString::as_u32),
+        Some(1)
+    );
+    let live_later = GLOBAL_INTERNER.get_id(later).expect("live id");
+    let later_file = to_file
+        .resolve(live_later.as_u32())
+        .expect("a file id")
+        .as_u32();
+    assert_eq!(data.strings[later_file as usize], later);
+}
+
+/// A live id that the table does not hold maps to the unmappable id, so a
+/// later load fails on it instead of reading another string.
+#[test]
+fn file_space_maps_a_missing_live_id_to_the_unmappable_id() {
+    let mut space = FileSpace::default();
+    space.seed([Arc::from("file-space-test only")]);
+    GLOBAL_INTERNER
+        .intern("file-space-test only")
+        .expect("intern");
+    let absent = GLOBAL_INTERNER
+        .intern("file-space-test absent")
+        .expect("intern");
+    let to_file = space.live_to_file();
+    let mapped = to_file.resolve(absent.as_u32()).map(InternedString::as_u32);
+    assert!(
+        matches!(mapped, None | Some(UNMAPPABLE_FILE_ID)),
+        "got {mapped:?}"
+    );
+}
