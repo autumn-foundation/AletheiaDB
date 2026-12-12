@@ -19,7 +19,8 @@ pub const PATHS: &[&str] = &[
     "/usr/lib/jvm",
 ];
 
-/// Further trees the aggressive mode deletes, for the coverage build.
+/// Further trees the aggressive mode deletes, for the coverage build and the
+/// mutants shards.
 pub const AGGRESSIVE_PATHS: &[&str] =
     &["/opt/hostedtoolcache/CodeQL", "/usr/local/lib/node_modules"];
 
