@@ -78,7 +78,7 @@ pub mod map;
 pub use map::{PropertyMap, PropertyMapBuilder};
 
 /// JSON to property conversion.
-pub mod json;
+pub(crate) mod json;
 
 #[cfg(test)]
 mod tests;

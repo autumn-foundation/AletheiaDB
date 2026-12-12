@@ -248,6 +248,30 @@ impl ApiResponse {
     }
 }
 
+/// Converts `find_node` property filters to equality predicates.
+///
+/// A filter that does not convert is `400 INVALID_ARGUMENT` with
+/// `details.key`. The handler never skips a filter (Issue #3978).
+fn property_predicates(
+    properties: Option<HashMap<String, Value>>,
+) -> Result<Vec<(String, PredicateValue)>, AletheiaHttpError> {
+    use crate::core::error::{Error, StorageError};
+    properties
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(key, value)| match json_to_predicate_value(&value) {
+            Some(pred) => Ok((key, pred)),
+            None => Err(AletheiaHttpError::from_db_error(&Error::Storage(
+                StorageError::InvalidProperty {
+                    key,
+                    reason: "A filter value must be null, a boolean, a number, or a string."
+                        .to_string(),
+                },
+            ))),
+        })
+        .collect()
+}
+
 /// Convert a `serde_json::Value` into a `PredicateValue`, or `None` for
 /// unsupported kinds (arrays/objects aren't valid equality predicates).
 fn json_to_predicate_value(v: &Value) -> Option<PredicateValue> {
@@ -403,6 +427,7 @@ async fn handle_find_node(
     let offset_val = offset.unwrap_or(0);
     // Issue #3348: validate the filter up front (400 on bad input, AC5).
     let prov_filter = provenance_filter.into_filter()?;
+    let predicates = property_predicates(properties)?;
 
     if offset_val.saturating_add(limit_val) > MAX_DEEP_PAGINATION {
         return Err(AletheiaHttpError::BadRequest(format!(
@@ -435,12 +460,8 @@ async fn handle_find_node(
             QueryBuilder::new().scan(None)
         };
 
-        if let Some(props) = properties {
-            for (key, value) in props {
-                if let Some(pred_value) = json_to_predicate_value(&value) {
-                    builder = builder.filter(Predicate::eq(key, pred_value));
-                }
-            }
+        for (key, value) in predicates {
+            builder = builder.filter(Predicate::eq(key, value));
         }
 
         if let Some(skip) = offset {

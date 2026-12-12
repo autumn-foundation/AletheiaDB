@@ -20,14 +20,23 @@ use std::sync::Arc;
 pub fn json_to_property_map(
     json: &HashMap<String, serde_json::Value>,
 ) -> Result<PropertyMap, Error> {
+    // Convert every value before the first key goes into the interner, so a
+    // refused map uses no interner capacity.
+    let values = json
+        .iter()
+        .map(|(key, value)| {
+            json_to_property_value(value)
+                .map(|pv| (key, pv))
+                .map_err(|reason| {
+                    Error::Storage(StorageError::InvalidProperty {
+                        key: key.clone(),
+                        reason,
+                    })
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut builder = PropertyMapBuilder::new();
-    for (key, value) in json {
-        let pv = json_to_property_value(value).map_err(|reason| {
-            Error::Storage(StorageError::InvalidProperty {
-                key: key.clone(),
-                reason,
-            })
-        })?;
+    for (key, pv) in values {
         builder = builder.try_insert(key.as_str(), pv)?;
     }
     Ok(builder.build())

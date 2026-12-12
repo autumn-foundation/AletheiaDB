@@ -5854,6 +5854,14 @@ impl AletheiaMcpServer {
                 req.text.len()
             ));
         }
+        // Validate the properties before the model runs (Issue #3978).
+        let base = match &req.properties {
+            Some(p) => match json_to_property_map(p) {
+                Ok(map) => map,
+                Err(e) => return self.property_map_error(e),
+            },
+            None => PropertyMap::default(),
+        };
         let embedder = match self.require_embedder() {
             Ok(e) => e,
             Err(result) => return result.into(),
@@ -5873,15 +5881,7 @@ impl AletheiaMcpServer {
             Err(result) => return result.into(),
         };
 
-        // Build the property map (non-embedding props) then attach the
-        // generated vector under `embedding_property`.
-        let base = match &req.properties {
-            Some(p) => match json_to_property_map(p) {
-                Ok(map) => map,
-                Err(e) => return self.property_map_error(e),
-            },
-            None => PropertyMap::default(),
-        };
+        // Attach the generated vector under `embedding_property`.
         let properties = match base
             .builder()
             .try_insert_vector(&req.embedding_property, &embedding)

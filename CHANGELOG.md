@@ -202,7 +202,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   array-size and vector-dimension limits. The `property_value` lookup refuses
   the same values. The MCP message changes from `Invalid properties: …` to
   `Invalid property '<key>': …`. The HTTP error for a bad property value now
-  also has `details: {field, key}`.
+  also has `details: {field, key}`. A refused write no longer uses interner
+  capacity. A scalar inside exactly 100 nested arrays was stored through MCP;
+  it is now refused.
+- HTTP `find_node` no longer skips a property filter that it cannot use (an
+  array or an object) and returns unfiltered rows. It now returns
+  `400 INVALID_ARGUMENT` with `details.key` (Issue #3978).
 
 - AQL and Cypher `AS OF` / `BETWEEN` queries with a property-equality `WHERE`
   (`WHERE n.name = 'x'` or `MATCH (n:Label {name: 'x'})`) now match the

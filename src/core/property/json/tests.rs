@@ -3,6 +3,7 @@
 use super::*;
 use crate::core::error::{Error, StorageError};
 use crate::core::error_code::ErrorCode;
+use crate::core::interning::GLOBAL_INTERNER;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
@@ -86,6 +87,32 @@ fn map_error_names_the_key_for_a_too_deep_array() {
     assert!(reason.contains("Recursion limit"), "{reason}");
 }
 
+#[test]
+fn u64_above_i64_max_is_a_float() {
+    let pv = json_to_property_value(&json!(u64::MAX)).expect("converts");
+    assert!(
+        matches!(pv, PropertyValue::Float(f) if f == u64::MAX as f64),
+        "{pv:?}"
+    );
+}
+
+#[test]
+fn refused_map_interns_no_key() {
+    // Many good keys, so map order cannot put all of them after "bad".
+    let keys: Vec<String> = (0..20)
+        .map(|i| format!("issue_3978_unused_key_{i}"))
+        .collect();
+    let mut json: HashMap<String, Value> = keys.iter().map(|k| (k.clone(), json!(1))).collect();
+    json.insert("bad".to_string(), json!({"x": 1}));
+    assert!(json_to_property_map(&json).is_err());
+    for key in &keys {
+        assert!(
+            !GLOBAL_INTERNER.contains(key),
+            "a refused map interned '{key}'"
+        );
+    }
+}
+
 fn contains_object(value: &Value) -> bool {
     match value {
         Value::Object(_) => true,
@@ -94,31 +121,58 @@ fn contains_object(value: &Value) -> bool {
     }
 }
 
-fn json_leaves(value: &Value) -> usize {
-    match value {
-        Value::Array(items) => items.iter().map(json_leaves).sum(),
-        _ => 1,
+/// True if `pv` holds exactly the data of `json`: same kinds, same order,
+/// no element lost. A vector element is compared as `f32`.
+fn same_data(json: &Value, pv: &PropertyValue) -> bool {
+    match (json, pv) {
+        (Value::Null, PropertyValue::Null) => true,
+        (Value::Bool(a), PropertyValue::Bool(b)) => a == b,
+        (Value::Number(n), PropertyValue::Int(i)) => n.as_i64() == Some(*i),
+        (Value::Number(n), PropertyValue::Float(f)) => {
+            n.as_i64().is_none() && n.as_f64() == Some(*f)
+        }
+        (Value::String(a), PropertyValue::String(b)) => a.as_str() == b.as_ref(),
+        (Value::Array(items), PropertyValue::Vector(v)) => {
+            !items.is_empty()
+                && items.len() == v.len()
+                && items
+                    .iter()
+                    .zip(v.iter())
+                    .all(|(j, f)| j.as_f64().map(|x| x as f32) == Some(*f))
+        }
+        (Value::Array(items), PropertyValue::Array(values)) => {
+            items.len() == values.len()
+                && items
+                    .iter()
+                    .zip(values.iter())
+                    .all(|(j, p)| same_data(j, p))
+        }
+        _ => false,
     }
 }
 
-fn property_leaves(value: &PropertyValue) -> usize {
-    if let Some(items) = value.as_array() {
-        items.iter().map(property_leaves).sum()
-    } else if let Some(v) = value.as_vector() {
-        v.len()
-    } else {
-        1
-    }
-}
-
-fn arb_json() -> impl Strategy<Value = Value> {
-    let leaf = prop_oneof![
+fn arb_leaf() -> impl Strategy<Value = Value> {
+    prop_oneof![
         Just(Value::Null),
         any::<bool>().prop_map(Value::from),
         any::<i64>().prop_map(Value::from),
+        any::<u64>().prop_map(Value::from),
+        any::<f64>()
+            .prop_filter("finite", |f| f.is_finite())
+            .prop_map(Value::from),
         "[a-z]{0,4}".prop_map(Value::from),
-    ];
-    leaf.prop_recursive(4, 32, 4, |inner| {
+    ]
+}
+
+/// JSON with no object at any depth.
+fn arb_json_no_object() -> impl Strategy<Value = Value> {
+    arb_leaf().prop_recursive(4, 32, 4, |inner| {
+        prop::collection::vec(inner, 0..4).prop_map(Value::Array)
+    })
+}
+
+fn arb_json() -> impl Strategy<Value = Value> {
+    arb_leaf().prop_recursive(4, 32, 4, |inner| {
         prop_oneof![
             prop::collection::vec(inner.clone(), 0..4).prop_map(Value::Array),
             prop::collection::hash_map("[a-z]{1,3}", inner, 0..3)
@@ -128,16 +182,20 @@ fn arb_json() -> impl Strategy<Value = Value> {
 }
 
 proptest! {
-    /// A value converts if and only if it has no object, and a
-    /// converted value keeps every element.
+    /// A value converts if and only if it has no object.
     #[test]
-    fn converts_iff_no_object_and_keeps_every_element(value in arb_json()) {
-        match json_to_property_value(&value) {
-            Ok(pv) => {
-                prop_assert!(!contains_object(&value));
-                prop_assert_eq!(property_leaves(&pv), json_leaves(&value));
-            }
-            Err(_) => prop_assert!(contains_object(&value)),
+    fn converts_iff_no_object(value in arb_json()) {
+        let converted = json_to_property_value(&value);
+        prop_assert_eq!(converted.is_ok(), !contains_object(&value));
+        if let Ok(pv) = converted {
+            prop_assert!(same_data(&value, &pv), "{value} -> {pv:?}");
         }
+    }
+
+    /// A value with no object always converts and keeps all of its data.
+    #[test]
+    fn value_without_object_keeps_all_data(value in arb_json_no_object()) {
+        let pv = json_to_property_value(&value).expect("no object converts");
+        prop_assert!(same_data(&value, &pv), "{value} -> {pv:?}");
     }
 }

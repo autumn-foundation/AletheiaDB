@@ -137,6 +137,41 @@ async fn error_cases_return_correct_status_codes() {
     assert_eq!(body["error"]["details"]["field"], "properties", "{body}");
 }
 
+/// Issue #3978: the bulk write path refuses an object value with the key and
+/// stores nothing. `find_node` refuses a filter that it cannot use and never
+/// returns unfiltered rows.
+#[tokio::test]
+async fn bulk_create_and_find_node_refuse_unsupported_values() {
+    let (client, db) = client_with_db();
+
+    let (status, body) = post_query(
+        &client,
+        &json!({
+            "operation": "bulk_create_nodes",
+            "nodes": [
+                { "label": "Doc", "properties": { "ok": 1 } },
+                { "label": "Doc", "properties": { "meta": { "lang": "en" } } }
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], "INVALID_ARGUMENT", "{body}");
+    assert_eq!(body["error"]["details"]["key"], "meta", "{body}");
+    assert_eq!(db.node_count(), 0);
+
+    db.create_node("Doc", aletheiadb::core::PropertyMap::new())
+        .unwrap();
+    let (status, body) = post_query(
+        &client,
+        &json!({ "operation": "find_node", "label": "Doc", "properties": { "tags": [1] } }),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], "INVALID_ARGUMENT", "{body}");
+    assert_eq!(body["error"]["details"]["key"], "tags", "{body}");
+}
+
 /// Issue #3629/#3234: a uniqueness violation raised on the legacy JSON-RPC
 /// write path (`create_node`) is classified into the unified nested envelope —
 /// `409 CONSTRAINT_VIOLATION`, `retriable: false`, and machine-readable

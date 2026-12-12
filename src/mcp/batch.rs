@@ -296,7 +296,8 @@ pub enum BatchOperation {
         /// Full-replacement properties (NOT a PATCH merge).
         #[schemars(
             description = "Full replacement property map (not merged): the node's entire property \
-                           state is replaced with these key-value pairs."
+                           state is replaced with these key-value pairs. Values: string, number, \
+                           boolean, null, or an array of these. The tool refuses a JSON object."
         )]
         properties: Option<HashMap<String, serde_json::Value>>,
         /// Optional valid time (ISO 8601 or microseconds since epoch).

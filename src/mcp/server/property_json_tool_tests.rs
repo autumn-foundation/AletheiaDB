@@ -46,6 +46,8 @@ fn assert_refused(value: &Value, is_error: bool, key: &str) {
     assert!(message.contains(&format!("'{key}'")), "{message}");
 }
 
+/// Two bad keys: map order picks the one the error names, so this test checks
+/// only the code.
 #[test]
 fn create_node_with_the_issue_payload_is_refused_and_stores_nothing() {
     let (db, server) = setup();
@@ -200,5 +202,70 @@ fn property_lookup_refuses_an_object_inside_an_array() {
             value["error"]["code"], "INVALID_ARGUMENT",
             "{tool}: {value}"
         );
+        assert_eq!(
+            value["error"]["details"]["field"], "property_value",
+            "{tool}: {value}"
+        );
     }
+}
+
+#[test]
+fn apply_batch_names_the_failed_update_op() {
+    let (db, server) = setup();
+    let (a, b) = (node(&db), node(&db));
+    let edge = db
+        .create_edge(a, b, "R", PropertyMap::default())
+        .expect("edge")
+        .as_u64();
+    let (value, is_error) = call(
+        &server,
+        "apply_batch",
+        json!({"operations": [
+            {"op": "update_node", "node_id": a.as_u64(), "properties": {"ok": 1}},
+            {"op": "update_edge", "edge_id": edge, "properties": {"w": {"x": 1}}},
+        ]}),
+    );
+    assert_refused(&value, is_error, "w");
+    assert_eq!(value["error"]["details"]["failed_op_index"], 1, "{value}");
+    let (value, _) = call(&server, "get_node", json!({"node_id": a.as_u64()}));
+    assert!(
+        value["properties"].get("ok").is_none(),
+        "batch wrote op 0: {value}"
+    );
+}
+
+/// MCP now has the HTTP limits. Before, these values failed at commit or
+/// were stored with no check.
+#[test]
+fn create_node_refuses_values_over_the_limits() {
+    let (db, server) = setup();
+    let vector = vec![0.5_f32; crate::core::property::MAX_VECTOR_DIMENSIONS + 1];
+    let mut deep = json!(1);
+    for _ in 0..=crate::core::property::MAX_RECURSION_DEPTH {
+        deep = json!([deep]);
+    }
+    for (key, value) in [("vec", json!(vector)), ("deep", deep)] {
+        let (out, is_error) = call(
+            &server,
+            "create_node",
+            json!({"label": "Doc", "properties": { key: value }}),
+        );
+        assert_refused(&out, is_error, key);
+    }
+    assert_eq!(db.node_count(), 0);
+}
+
+/// The properties are checked before the model runs, so this needs no model.
+#[cfg(feature = "embeddings")]
+#[test]
+fn create_node_with_embedding_refuses_an_object() {
+    let (db, server) = setup();
+    let (value, is_error) = call(
+        &server,
+        "create_node_with_embedding",
+        json!({"label": "Doc", "text": "hello", "embedding_property": "emb",
+               "properties": {"meta": {"lang": "en"}}}),
+    );
+    assert_refused(&value, is_error, "meta");
+    assert_eq!(db.node_count(), 0);
 }
