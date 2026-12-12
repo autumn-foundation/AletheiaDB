@@ -80,20 +80,25 @@ pub fn save_temporal_adjacency_index_with_cipher(
 /// Save the temporal adjacency index, encrypting with the current generation of
 /// an [`IndexKeyring`](super::common::IndexKeyring) (Issue #488 key rotation).
 #[cfg(not(target_arch = "wasm32"))]
+///
+/// `to_file` translates live interner ids to the file ids of the directory
+/// (Issue #4021); an identity remap writes live ids.
 pub(crate) fn save_temporal_adjacency_index_with_keyring(
     index: &TemporalAdjacencyIndex,
     data_dir: &Path,
     keyring: Option<&super::common::IndexKeyring>,
+    to_file: &InternerRemap,
 ) -> Result<()> {
     let adjacency_dir = data_dir.join("temporal_adjacency");
     std::fs::create_dir_all(&adjacency_dir)?;
 
     let outgoing = extract_outgoing_data(index);
-    let data = TemporalAdjacencyData {
+    let mut data = TemporalAdjacencyData {
         magic: TEMPORAL_ADJACENCY_MAGIC,
         version: MANIFEST_VERSION,
         outgoing,
     };
+    to_file.remap_temporal_adjacency_data(&mut data);
     let bytes = bitcode::encode(&data);
 
     let adjacency_file = adjacency_dir.join("adjacency.idx");

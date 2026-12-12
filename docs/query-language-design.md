@@ -213,6 +213,12 @@ MATCH (n:Person {name: "Alice"})
 RETURN n
 ```
 
+Timestamps in `AS OF` and `BETWEEN` can be:
+
+- RFC 3339 / ISO 8601 (`'2024-01-15T10:00:00Z'`, `'...+02:00'`)
+- a date (`'2024-01-15'`) or `'2024-01-15T10:00:00'`, read as UTC
+- microseconds since the Unix epoch (`1705312800000000`)
+
 An `AS OF` traversal follows each edge that is visible at the given valid time
 and transaction time. This includes an edge that was deleted after that time.
 To see a deleted edge, set both times before the delete. An `AS OF` with only a

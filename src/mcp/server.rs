@@ -147,10 +147,11 @@ use serde_json::json;
 use crate::api::transaction::WriteOps;
 use crate::core::changefeed::ChangeCursor;
 use crate::core::changefeed_subscription::{ChangeFilter, RecvError, Subscription};
+use crate::core::property::json::{json_to_property_map, json_to_property_value};
 use crate::core::temporal::time;
 use crate::core::{
-    ChangeFeedQuery, ChangeType, EdgeId, GLOBAL_INTERNER, NodeId, PropertyMap, PropertyMapBuilder,
-    PropertyValue, Provenance, ProvenanceFilter, Timestamp, VersionId,
+    ChangeFeedQuery, ChangeType, EdgeId, GLOBAL_INTERNER, NodeId, PropertyMap, PropertyValue,
+    Provenance, ProvenanceFilter, Timestamp, VersionId,
 };
 use crate::db::AletheiaDB;
 use crate::index::vector::{DistanceMetric, HnswConfig};
@@ -1592,33 +1593,11 @@ impl AletheiaMcpServer {
         }))
     }
 
-    pub(crate) fn json_to_property_map(
-        &self,
-        json: &HashMap<String, serde_json::Value>,
-    ) -> Result<PropertyMap, crate::core::error::Error> {
-        let mut builder = PropertyMapBuilder::new();
-        for (key, value) in json {
-            if let Some(pv) = self.json_to_property_value(value) {
-                // `try_insert` interns the property KEY. A capacity exhaustion
-                // there is a TYPED `StorageError::CapacityExceeded` that must
-                // survive to the call site so it renders as an actionable
-                // FAILED_PRECONDITION (configurable interner cap), NOT a generic
-                // INVALID_ARGUMENT. Propagate the typed error verbatim.
-                builder = builder.try_insert(key.as_str(), pv)?;
-            }
-        }
-        Ok(builder.build())
-    }
-
-    /// Render a property-map construction error to a `CallToolResult`.
+    /// Renders a property-map error.
     ///
-    /// A string-interner capacity exhaustion (a property-KEY interning breach,
-    /// configurable interner cap) routes through [`Self::db_error`] so it
-    /// surfaces as an actionable `FAILED_PRECONDITION` naming
-    /// `persistence.max_interned_strings` with structured
-    /// `{resource, current, limit}` details — the same envelope the node-LABEL
-    /// path already produces. Every other property error (bad value, recursion
-    /// depth) stays a caller-fault `INVALID_ARGUMENT`, preserving prior behavior.
+    /// A full key interner is `FAILED_PRECONDITION` (see [`Self::db_error`]).
+    /// A bad value is `INVALID_ARGUMENT`; [`Self::property_error_parts`] gives
+    /// its message and details.
     pub(crate) fn property_map_error(&self, e: crate::core::error::Error) -> CallToolResult {
         if matches!(
             &e,
@@ -1626,41 +1605,32 @@ impl AletheiaMcpServer {
                 crate::core::error::StorageError::CapacityExceeded { .. }
             )
         ) {
-            self.db_error(e)
-        } else {
-            self.invalid_argument(&format!("Invalid properties: {}", e))
+            return self.db_error(e);
         }
+        let (message, details) = Self::property_error_parts(&e);
+        self.error_result(
+            McpError::new(McpErrorCode::InvalidArgument, message)
+                .details(serde_json::Value::Object(details)),
+        )
     }
 
-    fn json_to_property_value(&self, value: &serde_json::Value) -> Option<PropertyValue> {
-        match value {
-            serde_json::Value::Null => Some(PropertyValue::Null),
-            serde_json::Value::Bool(b) => Some(PropertyValue::Bool(*b)),
-            serde_json::Value::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    Some(PropertyValue::Int(i))
-                } else {
-                    n.as_f64().map(PropertyValue::Float)
-                }
-            }
-            serde_json::Value::String(s) => Some(PropertyValue::String(Arc::from(s.as_str()))),
-            serde_json::Value::Array(arr) => {
-                if arr.iter().all(|v| v.is_number()) && !arr.is_empty() {
-                    let floats: Vec<f32> = arr
-                        .iter()
-                        .filter_map(|v| v.as_f64().map(|f| f as f32))
-                        .collect();
-                    if floats.len() == arr.len() {
-                        return Some(PropertyValue::Vector(Arc::from(floats)));
-                    }
-                }
-                let values: Vec<PropertyValue> = arr
-                    .iter()
-                    .filter_map(|v| self.json_to_property_value(v))
-                    .collect();
-                Some(PropertyValue::Array(Arc::new(values)))
-            }
-            serde_json::Value::Object(_) => None,
+    /// Message and details for a bad property value (Issue #3978).
+    ///
+    /// An `InvalidProperty` error names its key in the message and in
+    /// `details.key`, so the caller can repair the call.
+    pub(crate) fn property_error_parts(
+        e: &crate::core::error::Error,
+    ) -> (String, serde_json::Map<String, serde_json::Value>) {
+        let mut details = serde_json::Map::new();
+        if let crate::core::error::Error::Storage(
+            se @ crate::core::error::StorageError::InvalidProperty { key, .. },
+        ) = e
+        {
+            details.insert("field".to_string(), json!("properties"));
+            details.insert("key".to_string(), json!(key));
+            (se.to_string(), details)
+        } else {
+            (format!("Invalid properties: {e}"), details)
         }
     }
 
@@ -2323,12 +2293,17 @@ impl AletheiaMcpServer {
         NodeId::new(raw).map_err(|e| self.invalid_argument(&e.to_string()).into())
     }
 
-    /// Convert a caller-supplied JSON property value for an exact-match
-    /// property lookup.
+    /// Converts a JSON value for an exact-match property lookup. The tool
+    /// refuses a value that does not convert (`INVALID_ARGUMENT`). It never
+    /// drops part of the value (Issue #3978).
     fn property_value_arg(&self, value: &serde_json::Value) -> ToolResult<PropertyValue> {
-        self.json_to_property_value(value).ok_or_else(|| {
-            self.invalid_argument(
-                "Unsupported property_value type. Use strings, numbers, booleans, or null.",
+        json_to_property_value(value).map_err(|reason| {
+            self.error_result(
+                McpError::new(
+                    McpErrorCode::InvalidArgument,
+                    format!("Unsupported property_value type: {reason}"),
+                )
+                .details(json!({ "field": "property_value" })),
             )
             .into()
         })
@@ -2696,14 +2671,7 @@ impl AletheiaMcpServer {
         let (vt, tt) = snapshot;
         match (property_key, property_value) {
             (Some(key), Some(val)) => {
-                let pv = match self.json_to_property_value(val) {
-                    Some(v) => v,
-                    None => {
-                        return Err(self.invalid_argument(
-                            "Unsupported property_value type. Use strings, numbers, booleans, or null.",
-                        ).into());
-                    }
-                };
+                let pv = self.property_value_arg(val)?;
                 self.db
                     .find_nodes_by_property_at(label, key, &pv, vt, tt)
                     .map_err(|e| self.db_error(e).into())
@@ -2902,9 +2870,7 @@ impl AletheiaMcpServer {
 
     fn run_create_node(&self, req: CreateNodeRequest) -> ToolResult<CallToolResult> {
         let properties = match &req.properties {
-            Some(p) => self
-                .json_to_property_map(p)
-                .map_err(|e| self.property_map_error(e))?,
+            Some(p) => json_to_property_map(p).map_err(|e| self.property_map_error(e))?,
             None => PropertyMap::default(),
         };
         let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
@@ -2963,9 +2929,8 @@ impl AletheiaMcpServer {
         // on an update is INVALID_ARGUMENT, never a silent no-op.
         self.reject_namespace_on_write_update(&req.namespace)?;
 
-        let properties = self
-            .json_to_property_map(&req.properties)
-            .map_err(|e| self.property_map_error(e))?;
+        let properties =
+            json_to_property_map(&req.properties).map_err(|e| self.property_map_error(e))?;
         let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
         let provenance = self.parse_opt_provenance(req.provenance)?;
         let derived_from = self.parse_derived_from(&req.derived_from)?;
@@ -3905,9 +3870,7 @@ impl AletheiaMcpServer {
             .map_err(|e| self.invalid_argument(&format!("Invalid target_id: {e}")))?;
 
         let properties = match &req.properties {
-            Some(p) => self
-                .json_to_property_map(p)
-                .map_err(|e| self.property_map_error(e))?,
+            Some(p) => json_to_property_map(p).map_err(|e| self.property_map_error(e))?,
             None => PropertyMap::default(),
         };
         let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
@@ -3967,9 +3930,8 @@ impl AletheiaMcpServer {
         // on an update is INVALID_ARGUMENT, never a silent no-op.
         self.reject_namespace_on_write_update(&req.namespace)?;
 
-        let properties = self
-            .json_to_property_map(&req.properties)
-            .map_err(|e| self.property_map_error(e))?;
+        let properties =
+            json_to_property_map(&req.properties).map_err(|e| self.property_map_error(e))?;
         let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
         let provenance = self.parse_opt_provenance(req.provenance)?;
         let derived_from = self.parse_derived_from(&req.derived_from)?;
@@ -5852,19 +5814,17 @@ impl AletheiaMcpServer {
         #[cfg(feature = "embeddings")]
         {
             self.check_embed_text_len("text", &req.text)?;
+            // Validate the properties before the model runs (Issue #3978).
+            let base = match &req.properties {
+                Some(p) => json_to_property_map(p).map_err(|e| self.property_map_error(e))?,
+                None => PropertyMap::default(),
+            };
             let embedder = self.require_embedder()?;
             let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
             let provenance = self.parse_opt_provenance(req.provenance)?;
             let embedding = self.embed_one(&req.text, embedder)?;
 
-            // Build the property map (non-embedding props) then attach the
-            // generated vector under `embedding_property`.
-            let base = match &req.properties {
-                Some(p) => self
-                    .json_to_property_map(p)
-                    .map_err(|e| self.property_map_error(e))?,
-                None => PropertyMap::default(),
-            };
+            // Attach the generated vector under `embedding_property`.
             let properties = base
                 .builder()
                 .try_insert_vector(&req.embedding_property, &embedding)
@@ -5897,9 +5857,9 @@ impl AletheiaMcpServer {
     ///
     /// The embedding is generated FIRST (a slow, network/CPU-bound step holding
     /// no snapshot or lock), then the read-merge-write runs inside a SINGLE
-    /// [`write`](crate::db::AletheiaDB::write) transaction: `update_node`
-    /// replaces every property, so the existing properties are re-read from the
-    /// transaction's own snapshot and merged before overriding the embedding.
+    /// [`write`](crate::db::AletheiaDB::write) transaction: the existing
+    /// properties are re-read from the transaction's own snapshot and merged
+    /// before the embedding is set.
     /// Doing the read and the write in one transaction closes the lost-update
     /// race — a concurrent writer that commits in the window is caught by
     /// commit-time conflict detection instead of being silently overwritten.
@@ -10131,6 +10091,15 @@ impl AletheiaMcpServer {
             .map(|tool| serde_json::Value::Object((*tool.input_schema).clone()))
     }
 
+    /// Test-only accessor returning the advertised description of a tool.
+    #[cfg(test)]
+    pub(crate) fn tool_description_for_test(&self, name: &str) -> Option<String> {
+        tool_definitions()
+            .iter()
+            .find(|tool| tool.name == name)
+            .and_then(|tool| tool.description.as_ref().map(ToString::to_string))
+    }
+
     /// Dispatch a tool call by name to its handler.
     ///
     /// Shared between [`ServerHandler::call_tool`] and tests so that every
@@ -10851,8 +10820,9 @@ fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "update_node",
-            "Update an existing node's properties. Optionally pass `valid_time` (ISO 8601 or \
-                     microseconds since epoch) to record when this update became true in the real \
+            "Update an existing node's properties. Send only the keys to change. Other keys \
+                     keep their values. This tool cannot remove a key. Optionally pass \
+                     `valid_time` (ISO 8601 or microseconds since epoch) to record when this update became true in the real \
                      world; omit it to default to the transaction time. Transaction time is always \
                      system-assigned.",
             make_input_schema::<UpdateNodeRequest>(),
@@ -10940,8 +10910,9 @@ fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "update_edge",
-            "Update an existing edge's properties. Optionally pass `valid_time` (ISO 8601 or \
-                     microseconds since epoch) to record when this update became true in the real \
+            "Update an existing edge's properties. Send only the keys to change. Other keys \
+                     keep their values. This tool cannot remove a key. Optionally pass \
+                     `valid_time` (ISO 8601 or microseconds since epoch) to record when this update became true in the real \
                      world; omit it to default to the transaction time. Transaction time is always \
                      system-assigned.",
             make_input_schema::<UpdateEdgeRequest>(),
@@ -11100,9 +11071,9 @@ fn tool_definitions() -> Vec<Tool> {
         Tool::new(
             "update_node_embedding",
             "Regenerate a node's embedding from `text` and update ONLY the embedding property \
-                     (Issue #2906). Because update_node replaces all properties, this first reads \
-                     the node and MERGES its existing properties, then overrides `embedding_property` \
-                     with the freshly generated vector — every other property is preserved. \
+                     (Issue #2906). It reads the node and MERGES its existing properties. Then it \
+                     overrides `embedding_property` with the new vector. Every other \
+                     property is preserved. \
                      Supports optional `valid_time`. Requires the `embeddings` feature and a \
                      configured model.",
             make_input_schema::<UpdateNodeEmbeddingRequest>(),
@@ -11901,3 +11872,6 @@ mod namespace_tool_tests;
 
 #[cfg(test)]
 mod embedding_tool_tests;
+
+#[cfg(test)]
+mod property_json_tool_tests;

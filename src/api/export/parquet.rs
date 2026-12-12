@@ -55,6 +55,7 @@ const COL_VALID_TO: &str = "valid_to";
 const COL_TRANSACTION_TIME: &str = "transaction_time";
 const COL_TRANSACTION_TO: &str = "transaction_to";
 const COL_TOMBSTONE: &str = "tombstone";
+const COL_STRUCTURAL: &str = "structural";
 const COL_PROV_SOURCE: &str = "provenance_source";
 const COL_PROV_CONFIDENCE: &str = "provenance_confidence";
 const COL_PROV_NOTE: &str = "provenance_note";
@@ -784,6 +785,7 @@ const NODE_HISTORY_RESERVED: &[&str] = &[
     COL_TRANSACTION_TIME,
     COL_TRANSACTION_TO,
     COL_TOMBSTONE,
+    COL_STRUCTURAL,
     COL_PROV_SOURCE,
     COL_PROV_CONFIDENCE,
     COL_PROV_NOTE,
@@ -803,6 +805,7 @@ const EDGE_HISTORY_RESERVED: &[&str] = &[
     COL_TRANSACTION_TIME,
     COL_TRANSACTION_TO,
     COL_TOMBSTONE,
+    COL_STRUCTURAL,
     COL_PROV_SOURCE,
     COL_PROV_CONFIDENCE,
     COL_PROV_NOTE,
@@ -814,12 +817,13 @@ const EDGE_HISTORY_RESERVED: &[&str] = &[
 /// The bi-temporal + provenance tail columns shared by node and edge history.
 fn history_tail_fields() -> Vec<Field> {
     vec![
-        Field::new(COL_VERSION, DataType::Int64, false),
+        Field::new(COL_VERSION, DataType::Int64, true),
         Field::new(COL_VALID_FROM, ts_datatype(), true),
         Field::new(COL_VALID_TO, ts_datatype(), true),
         Field::new(COL_TRANSACTION_TIME, ts_datatype(), true),
         Field::new(COL_TRANSACTION_TO, ts_datatype(), true),
         Field::new(COL_TOMBSTONE, DataType::Boolean, false),
+        Field::new(COL_STRUCTURAL, DataType::Boolean, false),
         Field::new(COL_PROV_SOURCE, DataType::Utf8, true),
         Field::new(COL_PROV_CONFIDENCE, DataType::Float64, true),
         Field::new(COL_PROV_NOTE, DataType::Utf8, true),
@@ -830,12 +834,13 @@ fn history_tail_fields() -> Vec<Field> {
 
 /// Column accumulators for the shared history tail.
 struct HistoryTail {
-    versions: Vec<i64>,
+    versions: Vec<Option<i64>>,
     valid_from: Vec<Option<i64>>,
     valid_to: Vec<Option<i64>>,
     transaction_time: Vec<Option<i64>>,
     transaction_to: Vec<Option<i64>>,
     tombstone: Vec<bool>,
+    structural: Vec<bool>,
     prov_source: Vec<Option<String>>,
     prov_confidence: Vec<Option<f64>>,
     prov_note: Vec<Option<String>>,
@@ -854,6 +859,7 @@ impl HistoryTail {
             transaction_time: Vec::with_capacity(batch_size),
             transaction_to: Vec::with_capacity(batch_size),
             tombstone: Vec::with_capacity(batch_size),
+            structural: Vec::with_capacity(batch_size),
             prov_source: Vec::with_capacity(batch_size),
             prov_confidence: Vec::with_capacity(batch_size),
             prov_note: Vec::with_capacity(batch_size),
@@ -862,10 +868,12 @@ impl HistoryTail {
         }
     }
 
-    fn push(&mut self, version: &VersionInfo) {
+    fn push(&mut self, version: &VersionInfo, structural: bool) {
         let valid = version.temporal.valid_time();
         let tx = version.temporal.transaction_time();
-        self.versions.push(version.version_number as i64);
+        // A structural slice is not a write, so it has no write number.
+        self.versions
+            .push((!structural).then_some(version.version_number as i64));
         self.valid_from.push(Some(valid.start().wallclock()));
         // Open interval => null (never the TIMESTAMP_MAX sentinel).
         self.valid_to.push(if valid.is_current() {
@@ -888,7 +896,9 @@ impl HistoryTail {
         // The changefeed's `ChangeType::Deleted` only marks empty (zero-width) valid
         // ranges, so it cannot distinguish a non-empty retraction from a supersession
         // either; deriving a precise delete/retract-only flag is a tracked follow-up.
-        self.tombstone.push(!valid.is_current());
+        // A structural slice is a bounded restatement, never a delete.
+        self.tombstone.push(!structural && !valid.is_current());
+        self.structural.push(structural);
 
         let prov = version.provenance.as_ref();
         self.prov_source
@@ -919,6 +929,9 @@ impl HistoryTail {
         arrays.push(ts_array(drain_keep_cap(&mut self.transaction_to)));
         arrays.push(Arc::new(BooleanArray::from(drain_keep_cap(
             &mut self.tombstone,
+        ))));
+        arrays.push(Arc::new(BooleanArray::from(drain_keep_cap(
+            &mut self.structural,
         ))));
         arrays.push(Arc::new(StringArray::from_iter(drain_keep_cap(
             &mut self.prov_source,
@@ -952,10 +965,8 @@ pub(super) fn export_node_history(
     // Pass 1: property schema over all versions of all nodes.
     let mut builder = SchemaBuilder::new(NODE_HISTORY_RESERVED);
     for &id in &node_ids {
-        if let Ok(history) = db.get_node_history(id) {
-            for version in &history.versions {
-                builder.observe(&version.properties);
-            }
+        for (version, _) in &node_rows(db, id) {
+            builder.observe(&version.properties);
         }
     }
     let prop_schema = builder.finish();
@@ -982,14 +993,11 @@ pub(super) fn export_node_history(
     let mut tail = HistoryTail::with_capacity(batch_size);
 
     for &id in &node_ids {
-        let Ok(history) = db.get_node_history(id) else {
-            continue;
-        };
-        for version in &history.versions {
+        for (version, structural) in &node_rows(db, id) {
             ids.push(id.as_u64() as i64);
             labels.push(Some(version.label.clone()));
             props.push(&version.properties);
-            tail.push(version);
+            tail.push(version, *structural);
             report.node_versions_exported += 1;
 
             if ids.len() >= batch_size {
@@ -1036,10 +1044,8 @@ pub(super) fn export_edge_history(
     // Pass 1: property schema over all versions of all edges.
     let mut builder = SchemaBuilder::new(EDGE_HISTORY_RESERVED);
     for &eid in &edge_ids {
-        if let Ok(history) = db.get_edge_history(eid) {
-            for version in &history.versions {
-                builder.observe(&version.properties);
-            }
+        for (version, _) in &edge_rows(db, eid) {
+            builder.observe(&version.properties);
         }
     }
     let prop_schema = builder.finish();
@@ -1069,21 +1075,22 @@ pub(super) fn export_edge_history(
     let mut tail = HistoryTail::with_capacity(batch_size);
 
     for &eid in &edge_ids {
-        let Ok(history) = db.get_edge_history(eid) else {
+        let rows = edge_rows(db, eid);
+        if rows.is_empty() {
             continue;
-        };
+        }
         // Endpoints come from the current edge when it is still live; for a deleted
         // edge (no current state) they are recovered by reconstructing the edge at one
         // of its own versions' bi-temporal coordinates. Only when neither resolves are
         // they written null.
-        let (source, target) = resolve_edge_endpoints(db, eid, &history.versions);
-        for version in &history.versions {
+        let (source, target) = resolve_edge_endpoints(db, eid, &rows);
+        for (version, structural) in &rows {
             ids.push(eid.as_u64() as i64);
             edge_types.push(Some(version.label.clone()));
             sources.push(source);
             targets.push(target);
             props.push(&version.properties);
-            tail.push(version);
+            tail.push(version, *structural);
             report.edge_versions_exported += 1;
 
             if ids.len() >= batch_size {
@@ -1175,6 +1182,19 @@ fn collect_history_ids(db: &AletheiaDB, kind: EntityKind) -> Result<Vec<u64>> {
     Ok(ids)
 }
 
+/// A node's history rows: every write, then the still-recorded structural
+/// slices (ADR-0061). The flag is `true` for a slice. Without the slices, the
+/// file lacks the belief over the superseded valid interval (Issue #3989).
+/// A missing entity gives no rows.
+fn node_rows(db: &AletheiaDB, id: NodeId) -> Vec<(VersionInfo, bool)> {
+    db.node_history_rows(id).unwrap_or_default()
+}
+
+/// Edge counterpart of [`node_rows`].
+fn edge_rows(db: &AletheiaDB, id: EdgeId) -> Vec<(VersionInfo, bool)> {
+    db.edge_history_rows(id).unwrap_or_default()
+}
+
 /// Resolve an edge's `(source, target)` node ids for the history export.
 ///
 /// Live edges answer directly via `get_edge`. A deleted edge has no current state and
@@ -1186,7 +1206,7 @@ fn collect_history_ids(db: &AletheiaDB, kind: EntityKind) -> Result<Vec<u64>> {
 fn resolve_edge_endpoints(
     db: &AletheiaDB,
     eid: EdgeId,
-    versions: &[VersionInfo],
+    versions: &[(VersionInfo, bool)],
 ) -> (Option<i64>, Option<i64>) {
     if let Ok(edge) = db.get_edge(eid) {
         return (
@@ -1194,7 +1214,7 @@ fn resolve_edge_endpoints(
             Some(edge.target.as_u64() as i64),
         );
     }
-    for version in versions {
+    for (version, _) in versions {
         let valid_from = version.temporal.valid_time().start();
         let tx_from = version.temporal.transaction_time().start();
         if let Ok(edge) = db.get_edge_at_time(eid, valid_from, tx_from) {

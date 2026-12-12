@@ -13,8 +13,8 @@ use super::error::Result;
 use super::formats::IndexManifest;
 use super::manifest::{load_manifest_with_keyring, save_manifest_with_keyring};
 use super::strings::{
-    InternerRemap, load_string_interner_with_keyring, restore_string_interner,
-    save_string_interner_with_keyring,
+    FileSpace, InternerRemap, load_string_interner_with_keyring, restore_string_interner,
+    save_string_table_with_keyring,
 };
 use crate::encryption::cipher::Cipher;
 
@@ -52,6 +52,10 @@ pub struct IndexPersistenceManager {
     /// while holding it (CLAUDE.md lock order).
     #[cfg(not(target_arch = "wasm32"))]
     install_lock: Mutex<()>,
+    /// The string table of this directory, in file order (Issue #4021). Every
+    /// index file of the directory stores positions in it, never live ids. A
+    /// private leaf: a holder takes no other AletheiaDB lock.
+    file_space: parking_lot::Mutex<FileSpace>,
 }
 
 impl IndexPersistenceManager {
@@ -62,6 +66,7 @@ impl IndexPersistenceManager {
             keyring: ArcSwapOption::empty(),
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
+            file_space: parking_lot::Mutex::new(FileSpace::default()),
         }
     }
 
@@ -79,6 +84,7 @@ impl IndexPersistenceManager {
             keyring: ArcSwapOption::new(index_cipher.map(|c| Arc::new(IndexKeyring::single(c)))),
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
+            file_space: parking_lot::Mutex::new(FileSpace::default()),
         }
     }
 
@@ -105,6 +111,7 @@ impl IndexPersistenceManager {
             ),
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
+            file_space: parking_lot::Mutex::new(FileSpace::default()),
         }
     }
 
@@ -122,6 +129,7 @@ impl IndexPersistenceManager {
             keyring: ArcSwapOption::new(keyring.map(Arc::new)),
             #[cfg(not(target_arch = "wasm32"))]
             install_lock: Mutex::new(()),
+            file_space: parking_lot::Mutex::new(FileSpace::default()),
         }
     }
 
@@ -298,6 +306,11 @@ impl IndexPersistenceManager {
             let interner_data =
                 load_string_interner_with_keyring(&interner_path, self.keyring().as_ref())?;
             let remap = restore_string_interner(&interner_data)?;
+            // Later saves keep each string at its file position, so the
+            // index files on disk keep their meaning (Issue #4021).
+            self.file_space
+                .lock()
+                .seed(interner_data.strings.iter().map(|s| Arc::from(s.as_str())));
             (true, remap)
         } else {
             (false, InternerRemap::identity())
@@ -335,9 +348,53 @@ impl IndexPersistenceManager {
     }
 
     /// Save the string interner, returning the exact number of strings written.
+    ///
+    /// The file keeps every string of the file on disk at its position and
+    /// appends the live strings that it lacks (Issue #4021). So an index file
+    /// that an earlier process saved still resolves after this save.
     pub fn save_string_interner(&self) -> Result<u64> {
         self.ensure_directories()?;
-        save_string_interner_with_keyring(&self.interner_path(), self.keyring().as_ref())
+        let mut space = self.file_space.lock();
+        self.seed_file_space(&mut space);
+        space.extend_from_live();
+        save_string_table_with_keyring(
+            &space.data(),
+            &self.interner_path(),
+            self.keyring().as_ref(),
+        )
+    }
+
+    /// The remap from live interner ids to the file ids of this directory.
+    ///
+    /// Apply it to graph, temporal and temporal adjacency data before they
+    /// are written (Issue #4021). When a live string is not in the interner
+    /// file yet, this saves the file first, so a written id always resolves.
+    pub(crate) fn live_to_file_remap(&self) -> Result<InternerRemap> {
+        let mut space = self.file_space.lock();
+        self.seed_file_space(&mut space);
+        if space.extend_from_live() {
+            self.ensure_directories()?;
+            save_string_table_with_keyring(
+                &space.data(),
+                &self.interner_path(),
+                self.keyring().as_ref(),
+            )?;
+        }
+        Ok(space.live_to_file())
+    }
+
+    /// Reads the interner file on disk into `space` once. A manager that did
+    /// not load the directory still keeps the positions of its files. A
+    /// missing or unreadable file seeds an empty table, as before.
+    fn seed_file_space(&self, space: &mut FileSpace) {
+        if space.is_seeded() {
+            return;
+        }
+        let strings =
+            load_string_interner_with_keyring(&self.interner_path(), self.keyring().as_ref())
+                .map(|data| data.strings)
+                .unwrap_or_default();
+        space.seed(strings.into_iter().map(Arc::from));
     }
 }
 

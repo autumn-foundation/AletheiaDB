@@ -115,7 +115,9 @@ pub enum BatchOperation {
         #[schemars(description = "The label/type of the node (e.g., 'Person')")]
         label: String,
         /// Properties to set on the node as key-value pairs.
-        #[schemars(description = "Properties to set on the node as key-value pairs")]
+        #[schemars(description = "Properties to set on the node as key-value pairs. \
+                           Values: string, number, boolean, null, or an array of these. \
+                           The tool refuses a JSON object.")]
         properties: Option<HashMap<String, serde_json::Value>>,
         /// Optional valid time (ISO 8601 or microseconds since epoch).
         #[schemars(
@@ -160,7 +162,9 @@ pub enum BatchOperation {
         #[schemars(description = "The label/type of the edge (e.g., 'KNOWS')")]
         label: String,
         /// Properties to set on the edge as key-value pairs.
-        #[schemars(description = "Properties to set on the edge as key-value pairs")]
+        #[schemars(description = "Properties to set on the edge as key-value pairs. \
+                           Values: string, number, boolean, null, or an array of these. \
+                           The tool refuses a JSON object.")]
         properties: Option<HashMap<String, serde_json::Value>>,
         /// Optional valid time (ISO 8601 or microseconds since epoch).
         #[schemars(
@@ -187,7 +191,12 @@ pub enum BatchOperation {
         )]
         node_id: BatchNodeRef,
         /// Properties to merge into the node.
-        #[schemars(description = "Properties to set (merged with existing properties)")]
+        #[schemars(
+            description = "Properties to set. The tool merges them with the existing properties. A key \
+                           that you do not give keeps its value. Values: string, number, boolean, \
+                           null, or an array of these. \
+                           The tool refuses a JSON object."
+        )]
         properties: HashMap<String, serde_json::Value>,
         /// Optional valid time (ISO 8601 or microseconds since epoch).
         #[schemars(
@@ -205,7 +214,12 @@ pub enum BatchOperation {
         #[schemars(description = "The committed edge id to update")]
         edge_id: u64,
         /// Properties to merge into the edge.
-        #[schemars(description = "Properties to set (merged with existing properties)")]
+        #[schemars(
+            description = "Properties to set. The tool merges them with the existing properties. A key \
+                           that you do not give keeps its value. Values: string, number, boolean, \
+                           null, or an array of these. \
+                           The tool refuses a JSON object."
+        )]
         properties: HashMap<String, serde_json::Value>,
         /// Optional valid time (ISO 8601 or microseconds since epoch).
         #[schemars(
@@ -282,7 +296,8 @@ pub enum BatchOperation {
         /// Full-replacement properties (NOT a PATCH merge).
         #[schemars(
             description = "Full replacement property map (not merged): the node's entire property \
-                           state is replaced with these key-value pairs."
+                           state is replaced with these key-value pairs. Values: string, number, \
+                           boolean, null, or an array of these. The tool refuses a JSON object."
         )]
         properties: Option<HashMap<String, serde_json::Value>>,
         /// Optional valid time (ISO 8601 or microseconds since epoch).
@@ -674,7 +689,7 @@ impl AletheiaMcpServer {
     ) -> Result<PropertyMap, Box<CallToolResult>> {
         match properties {
             None => Ok(PropertyMap::default()),
-            Some(p) => self.json_to_property_map(p).map_err(|e| {
+            Some(p) => crate::core::property::json::json_to_property_map(p).map_err(|e| {
                 // A property-KEY interner-cap breach is a typed
                 // `StorageError::CapacityExceeded` (configurable interner cap,
                 // Issue #3716) that must render the SAME structured
@@ -697,11 +712,8 @@ impl AletheiaMcpServer {
                 ) {
                     Box::new(self.batch_db_error(Some(index), &e))
                 } else {
-                    self.batch_invalid(
-                        index,
-                        format!("Operation {index}: invalid properties: {e}"),
-                        serde_json::Map::new(),
-                    )
+                    let (message, details) = Self::property_error_parts(&e);
+                    self.batch_invalid(index, format!("Operation {index}: {message}"), details)
                 }
             }),
         }

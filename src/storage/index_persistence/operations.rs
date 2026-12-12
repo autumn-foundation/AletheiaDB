@@ -596,6 +596,11 @@ pub(crate) fn persist_graph_index(
         StorageError::PersistenceError(format!("Failed to create graph directory: {}", e))
     })?;
 
+    // Index files store file ids, never live ids (Issue #4021).
+    manager
+        .live_to_file_remap()
+        .map_err(|e| StorageError::PersistenceError(format!("Failed to map interner ids: {}", e)))?
+        .remap_graph_index_data(&mut graph_data);
     save_graph_index_with_keyring(&graph_data, &graph_path, manager.keyring().as_ref()).map_err(
         |e| StorageError::PersistenceError(format!("Failed to save graph index: {}", e)),
     )?;
@@ -637,7 +642,7 @@ pub(crate) fn persist_graph_index_from_snapshot(
     // intern previously unseen string values, so this must precede the interner
     // save below (mirrors `persist_graph_index`'s "interner AFTER graph
     // conversion" ordering).
-    let graph_data = extract_graph_data_from_snapshot(snapshot)
+    let mut graph_data = extract_graph_data_from_snapshot(snapshot)
         .map_err(|e| e.into_persist_storage_error("Failed to extract graph snapshot"))?;
 
     manager.save_string_interner().map_err(|e| {
@@ -652,6 +657,11 @@ pub(crate) fn persist_graph_index_from_snapshot(
     // (Issue #3564): when a cipher is configured the snapshot-persisted file MUST be
     // encrypted, not plaintext, or the coherent-snapshot path would be a security
     // regression vs the live path.
+    // Index files store file ids, never live ids (Issue #4021).
+    manager
+        .live_to_file_remap()
+        .map_err(|e| StorageError::PersistenceError(format!("Failed to map interner ids: {}", e)))?
+        .remap_graph_index_data(&mut graph_data);
     save_graph_index_with_keyring(&graph_data, &graph_path, manager.keyring().as_ref()).map_err(
         |e| StorageError::PersistenceError(format!("Failed to save graph index: {}", e)),
     )?;
@@ -804,6 +814,11 @@ pub(crate) fn persist_temporal_index(
 
     // Save to disk
     let temporal_path = manager.indexes_path().join("temporal").join("versions.idx");
+    // Index files store file ids, never live ids (Issue #4021).
+    manager
+        .live_to_file_remap()
+        .map_err(|e| StorageError::PersistenceError(format!("Failed to map interner ids: {}", e)))?
+        .remap_temporal_index_data(&mut temporal_data);
     save_temporal_index_with_keyring(&temporal_data, &temporal_path, manager.keyring().as_ref())
         .map_err(|e| {
             StorageError::PersistenceError(format!("Failed to save temporal index: {}", e))
@@ -1044,6 +1059,11 @@ pub(crate) fn persist_temporal_index_from_snapshot(
     // Route through the same at-rest encryption path as the live `persist_temporal_index`
     // (Issue #3564): when a cipher is configured the snapshot-persisted file MUST be
     // encrypted, not plaintext.
+    // Index files store file ids, never live ids (Issue #4021).
+    manager
+        .live_to_file_remap()
+        .map_err(|e| StorageError::PersistenceError(format!("Failed to map interner ids: {}", e)))?
+        .remap_temporal_index_data(&mut temporal_data);
     save_temporal_index_with_keyring(&temporal_data, &temporal_path, manager.keyring().as_ref())
         .map_err(|e| {
             StorageError::PersistenceError(format!("Failed to save temporal index: {}", e))
@@ -1090,10 +1110,15 @@ pub(crate) fn persist_temporal_adjacency_index(
     // Get the temporal adjacency index from historical storage
     let historical_read = historical.read();
     if let Some(adj_index) = historical_read.get_temporal_adjacency_index() {
+        // Index files store file ids, never live ids (Issue #4021).
+        let to_file = manager.live_to_file_remap().map_err(|e| {
+            StorageError::PersistenceError(format!("Failed to map interner ids: {}", e))
+        })?;
         save_temporal_adjacency_index_with_keyring(
             adj_index,
             manager.base_path(),
             manager.keyring().as_ref(),
+            &to_file,
         )
         .map_err(|e| {
             StorageError::PersistenceError(format!(

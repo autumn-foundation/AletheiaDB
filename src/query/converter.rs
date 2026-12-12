@@ -1514,29 +1514,22 @@ impl AstConverter {
 
     /// Convert a timestamp literal to a Timestamp.
     ///
-    /// Accepts:
-    /// - Integer: treated as microseconds since Unix epoch
-    /// - String containing an integer: parsed as microseconds
-    ///
-    /// Note: ISO 8601 string parsing requires the `mcp-server` feature.
+    /// Accepts microseconds since the Unix epoch (integer or digit string),
+    /// RFC 3339 / ISO 8601 (`2024-01-15T10:00:00Z`), or a bare date (UTC).
     fn convert_timestamp(&self, ts: &TimestampLiteral) -> Result<Timestamp> {
         match ts {
-            // Treat integer as microseconds (consistent with the database's internal format)
             TimestampLiteral::Integer(micros) => Ok(Timestamp::from(*micros)),
-            TimestampLiteral::String(s) => {
-                // Try parsing as microseconds since epoch
-                if let Ok(micros) = s.parse::<i64>() {
-                    return Ok(Timestamp::from(micros));
-                }
-
-                Err(Error::Query(QueryError::InvalidParameter {
-                    parameter: "timestamp".to_string(),
-                    reason: format!(
-                        "Invalid timestamp '{}'. Expected microseconds since epoch.",
-                        s
-                    ),
-                }))
-            }
+            TimestampLiteral::String(s) => temporal_window::parse_boundary_micros(s)
+                .map(Timestamp::from)
+                .map_err(|_| {
+                    Error::Query(QueryError::InvalidParameter {
+                        parameter: "timestamp".to_string(),
+                        reason: format!(
+                            "Invalid timestamp '{s}'. Expected ISO 8601 (e.g. \
+                             '2024-01-15T10:00:00Z') or microseconds since epoch."
+                        ),
+                    })
+                }),
         }
     }
 

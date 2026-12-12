@@ -1212,8 +1212,7 @@ fn create_temporal_versions(demo: &mut DemoData) -> Result<()> {
                     })
                     .collect();
 
-                // Note: update_node does a full replacement (PUT), so we need all properties
-                // Get current node to preserve all existing properties
+                // update_node merges, so the current node is read only to build the update.
                 let current_node = demo.db.get_node(character_id)?;
 
                 // Rebuild PropertyMap with all existing properties plus updated personality and embedding

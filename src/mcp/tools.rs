@@ -169,7 +169,9 @@ pub struct CreateNodeRequest {
     pub label: String,
 
     /// Properties to set on the node as key-value pairs.
-    #[schemars(description = "Properties to set on the node as key-value pairs")]
+    #[schemars(description = "Properties to set on the node as key-value pairs. \
+                       Values: string, number, boolean, null, or an array of these. \
+                       The tool refuses a JSON object.")]
     pub properties: Option<HashMap<String, serde_json::Value>>,
 
     /// Optional valid time: when this fact became true in the real world.
@@ -220,8 +222,13 @@ pub struct UpdateNodeRequest {
     #[schemars(description = "The unique identifier of the node to update")]
     pub node_id: u64,
 
-    /// New properties to set (replaces all existing properties).
-    #[schemars(description = "New properties to set (replaces all existing properties)")]
+    /// Properties to change. Other keys keep their values.
+    #[schemars(
+        description = "Properties to change. Send only the keys to change. Other keys keep \
+                       their values. You cannot remove a key. `null` is stored as a `null` value. \
+                       Values: string, number, boolean, null, or an array of these. The tool \
+                       refuses a JSON object."
+    )]
     pub properties: HashMap<String, serde_json::Value>,
 
     /// Optional valid time: when this update became true in the real world.
@@ -386,7 +393,7 @@ pub struct ListNodesRequest {
     pub property_key: Option<String>,
 
     /// Filter by property value (requires label and property_key).
-    /// Supports: strings, integers, floats, booleans, and null.
+    /// Supports the same values as the write tools. The tool refuses a JSON object.
     #[schemars(
         description = "Filter by property value (JSON). Must be used with 'label' and 'property_key'."
     )]
@@ -472,7 +479,9 @@ pub struct CreateEdgeRequest {
     pub label: String,
 
     /// Properties to set on the edge as key-value pairs.
-    #[schemars(description = "Properties to set on the edge as key-value pairs")]
+    #[schemars(description = "Properties to set on the edge as key-value pairs. \
+                       Values: string, number, boolean, null, or an array of these. \
+                       The tool refuses a JSON object.")]
     pub properties: Option<HashMap<String, serde_json::Value>>,
 
     /// Optional valid time: when this relationship became true in the real world.
@@ -522,8 +531,13 @@ pub struct UpdateEdgeRequest {
     #[schemars(description = "The unique identifier of the edge to update")]
     pub edge_id: u64,
 
-    /// New properties to set (replaces all existing properties).
-    #[schemars(description = "New properties to set (replaces all existing properties)")]
+    /// Properties to change. Other keys keep their values.
+    #[schemars(
+        description = "Properties to change. Send only the keys to change. Other keys keep \
+                       their values. You cannot remove a key. `null` is stored as a `null` value. \
+                       Values: string, number, boolean, null, or an array of these. The tool \
+                       refuses a JSON object."
+    )]
     pub properties: HashMap<String, serde_json::Value>,
 
     /// Optional valid time: when this update became true in the real world.
@@ -947,7 +961,8 @@ pub struct CreateNodeWithEmbeddingRequest {
     /// Optional additional properties to set on the node.
     #[schemars(
         description = "Optional additional non-embedding properties to set on the node as \
-                       key-value pairs."
+                       key-value pairs. Values: string, number, boolean, null, or an array \
+                       of these. The tool refuses a JSON object."
     )]
     pub properties: Option<HashMap<String, serde_json::Value>>,
 
@@ -982,8 +997,7 @@ pub struct UpdateNodeEmbeddingRequest {
     /// The property name under which to store the regenerated embedding vector.
     #[schemars(
         description = "The property name under which to store the regenerated embedding vector. \
-                       All OTHER existing properties of the node are preserved (update_node \
-                       otherwise replaces every property)."
+                       All OTHER existing properties of the node are preserved."
     )]
     pub embedding_property: String,
 
@@ -1124,7 +1138,7 @@ pub struct FindNodesAtTimeRequest {
     pub property_key: Option<String>,
 
     /// Filter by exact property value (requires property_key).
-    /// Supports: strings, integers, floats, booleans, and null.
+    /// Supports the same values as the write tools. The tool refuses a JSON object.
     #[schemars(
         description = "Filter by exact property value (JSON). Must be used together with 'property_key'."
     )]

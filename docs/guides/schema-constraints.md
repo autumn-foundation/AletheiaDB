@@ -85,6 +85,9 @@ merged onto the entity's existing map, and constraints are validated against the
 - A patch that changes a typed key to the wrong type **does** fail
   (`TypeViolation`).
 
+An update cannot remove a key. Over MCP, `null` stores a `null` value; the key
+stays.
+
 ## Declaring on a populated label: the conformance report
 
 `enable()` first scans **current-state** entities of the target `(kind, label)`
