@@ -270,10 +270,10 @@ async fn query_not_found_minimal_error_envelope() {
 }
 
 /// PARITY: a malformed operation payload is a clean 400 client error (never a
-/// 500). A nested-object property is rejected before any DB work (BadRequest →
-/// 400) and carries the unified nested envelope `{error:{code, message,
-/// retriable}}` with `code = INVALID_ARGUMENT`, `retriable = false`, and no
-/// `details` (consistent with the not-found case).
+/// 500). A nested-object property is rejected before any DB work (400) and
+/// carries the unified nested envelope `{error:{code, message, retriable,
+/// details}}` with `code = INVALID_ARGUMENT`, `retriable = false`. `details`
+/// names the key, as on MCP (Issue #3978).
 #[tokio::test]
 async fn query_malformed_payload_is_400_not_500() {
     let (client, _db) = anon_client();
@@ -302,9 +302,10 @@ async fn query_malformed_payload_is_400_not_500() {
         "error.message must be a non-empty string: {body}"
     );
     assert_eq!(body["error"]["retriable"], false);
-    assert!(
-        body["error"].get("details").is_none(),
-        "400 carries no `details`: {body}"
+    assert_eq!(
+        body["error"]["details"],
+        json!({"field": "properties", "key": "nested"}),
+        "400 names the bad key: {body}"
     );
 }
 

@@ -186,6 +186,28 @@ fn send(
     Some((status, content_type, body.to_owned()))
 }
 
+/// Sends a request. Tries again if no response arrives.
+///
+/// The server answers a too-large body with 413 and closes the connection
+/// before it reads the full body. The unread bytes make the kernel send a
+/// reset, and the reset can discard the 413 before the client reads it.
+/// `http_run_server_body_limit.rs` tries again for the same reason.
+fn send_with_retry(
+    addr: &str,
+    method: &str,
+    path: &str,
+    ct: Option<&str>,
+    body: &[u8],
+) -> (u16, String, String) {
+    for _ in 0..5 {
+        if let Some(response) = send(addr, method, path, ct, body) {
+            return response;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("no response to {method} {path} after 5 tries");
+}
+
 /// The autumn/axum `run_server` future cannot be `tokio::spawn`ed, so the real
 /// server runs on its own thread with a current-thread runtime (as in
 /// `http_run_server_body_limit.rs`).
@@ -259,7 +281,7 @@ fn run_server_renders_framework_errors_as_envelopes() {
     ];
     for (method, path, ct, body, want) in cases {
         let (status, content_type, text) =
-            send(&addr, method, path, ct, body.as_bytes()).expect("response");
+            send_with_retry(&addr, method, path, ct, body.as_bytes());
         assert_envelope(status, &content_type, &text, want);
     }
 
