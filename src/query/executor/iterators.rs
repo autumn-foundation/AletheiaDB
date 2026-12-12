@@ -1319,6 +1319,14 @@ fn node_missing_at_time(err: &crate::core::error::Error) -> bool {
 /// oldest-`valid_from`-first (ties broken by version id) so that, were the store
 /// ever to retain multiple co-current versions, the output would remain
 /// deterministic.
+///
+/// # Fused `WHERE`
+///
+/// [`with_row_filter`](Self::with_row_filter) evaluates a `WHERE` on each
+/// version before its row is stored, so a selective filter does not
+/// materialize, store and move every overlapping version only for a
+/// downstream [`FilterIterator`] to drop it. The rows kept, and their order,
+/// are the ones `FilterIterator` over this scan yields.
 pub struct TemporalNodeRangeScanIterator {
     results: std::vec::IntoIter<Result<QueryRow>>,
 }
@@ -1343,6 +1351,36 @@ impl TemporalNodeRangeScanIterator {
         historical: Arc<RwLock<HistoricalStorage>>,
         label_filter: Option<String>,
     ) -> Self {
+        Self::with_row_filter(
+            node_ids,
+            valid_from,
+            valid_to,
+            transaction_time,
+            historical,
+            label_filter,
+            None,
+        )
+    }
+
+    /// [`new`](Self::new), keeping only the rows `filter` keeps.
+    ///
+    /// Each version's row is tested with
+    /// [`FilterIterator::keeps_node_row`] before it is stored, so a rejected
+    /// version costs no result-vector slot and no move through a separate
+    /// filter stage. The caller must pass a filter whose predicate has no
+    /// provenance leaf ([`FilterIterator::reads_history`] is `false`): a
+    /// provenance leaf reads historical storage, and this scan already holds
+    /// its read lock.
+    pub(crate) fn with_row_filter(
+        node_ids: Vec<NodeId>,
+        valid_from: Timestamp,
+        valid_to: Timestamp,
+        transaction_time: Timestamp,
+        historical: Arc<RwLock<HistoricalStorage>>,
+        label_filter: Option<String>,
+        filter: Option<&FilterIterator>,
+    ) -> Self {
+        debug_assert!(filter.is_none_or(|f| !f.reads_history()));
         // An invalid range (end < start) yields nothing rather than erroring:
         // the converter already validated it, but defend anyway.
         let Ok(range) = crate::core::temporal::TimeRange::new(valid_from, valid_to) else {
@@ -1420,6 +1458,9 @@ impl TemporalNodeRangeScanIterator {
                 match guard.reconstruct_node_properties(vid) {
                     Ok(properties) => {
                         let node = Node::new(matched_node_id, matched_label, properties, vid);
+                        if filter.is_some_and(|f| !f.keeps_node_row(&node)) {
+                            continue;
+                        }
                         results
                             .push(Ok(QueryRow::from_entity(EntityResult::Node(node))
                                 .at_time(valid_from_ts)));
@@ -2347,6 +2388,19 @@ impl FilterIterator {
             keys,
             deadline: None,
         }
+    }
+
+    /// Whether this filter reads historical storage: its predicate has a
+    /// provenance leaf.
+    pub(crate) fn reads_history(&self) -> bool {
+        self.needs_provenance
+    }
+
+    /// Whether a node row with no traversed edge passes this filter: the
+    /// decision [`next`](ResultIterator::next) makes for such a row.
+    pub(crate) fn keeps_node_row(&self, node: &Node) -> bool {
+        let prov_cache: RefCell<Option<Option<Provenance>>> = RefCell::new(None);
+        self.evaluate_predicate(&self.predicate, node, None, &prov_cache)
     }
 
     /// Enable real edge-property evaluation (Issue #3622): when the row is an
