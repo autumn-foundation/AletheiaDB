@@ -14,11 +14,12 @@ use smop::sh;
 
 use crate::gha;
 
-/// Features the mutants build turns on. `http-server` and the `semantic-*`
-/// set are here so src/http and src/experimental are compiled and tested:
-/// without them every mutant there survives (Issues #3899, #3925).
+/// Features the mutants build turns on. `http-server`, `parquet` and the
+/// `semantic-*` set are here so src/http, src/api/export and src/experimental
+/// are compiled and tested: without them every mutant there survives
+/// (Issues #3899, #3925, #3989).
 /// `semantic-reasoning` also turns on `semantic-diagnostics`.
-pub const FEATURES: &str = "config-toml,mcp-server,sharding-rpc,sql,cypher,http-server,semantic-temporal,semantic-characterization,semantic-reasoning";
+pub const FEATURES: &str = "config-toml,mcp-server,sharding-rpc,sql,cypher,http-server,parquet,semantic-temporal,semantic-characterization,semantic-reasoning";
 
 /// PR mode: mutants per shard job. One mutant costs about 8.5 minutes, so a
 /// shard of 10 plus its baseline fits the 150-minute job limit.
