@@ -396,6 +396,17 @@ impl QueryExecutor {
             h
         });
 
+        // A `WHERE` directly over a `BETWEEN` range scan runs inside the scan
+        // (unprofiled plans only: `PROFILE` reports both operators). The
+        // namespace scope still wraps the scan's output; both are row filters,
+        // so their order does not change the rows or their order.
+        if handle.is_none()
+            && let PhysicalOp::Filter { input, predicate } = op
+            && let Some(iter) = self.build_filtered_range_scan(input, predicate)
+        {
+            return Ok(self.maybe_scope_source(input, iter));
+        }
+
         let iter = match op {
             // Single-input operators. This list must match the arms of
             // `build_pipe`. An unsupported operator is not in it, so its
@@ -533,6 +544,43 @@ impl QueryExecutor {
             PhysicalOp::Empty => Box::new(iterators::EmptyIterator),
             _ => return Err(unsupported_op_error(op)),
         })
+    }
+
+    /// A `TemporalNodeRangeScan` that applies `predicate` to each version
+    /// before storing its row, or `None` when `input` is not a range scan or
+    /// the predicate reads provenance (which needs the historical lock the
+    /// scan holds). It keeps the rows `Filter` over the scan keeps, in the
+    /// same order, without materializing the rows `Filter` would drop.
+    fn build_filtered_range_scan(
+        &self,
+        input: &PhysicalOp,
+        predicate: &crate::query::ir::Predicate,
+    ) -> Option<Box<dyn ResultIterator>> {
+        let PhysicalOp::TemporalNodeRangeScan {
+            label,
+            valid_from,
+            valid_to,
+            transaction_time,
+        } = input
+        else {
+            return None;
+        };
+        let filter =
+            iterators::FilterIterator::new(Box::new(iterators::EmptyIterator), predicate.clone());
+        if filter.reads_history() {
+            return None;
+        }
+        Some(Box::new(
+            iterators::TemporalNodeRangeScanIterator::with_row_filter(
+                self.temporal_scan_candidates(),
+                *valid_from,
+                *valid_to,
+                *transaction_time,
+                Arc::clone(&self.historical),
+                label.clone(),
+                Some(&filter),
+            ),
+        ))
     }
 
     /// Build a temporal source operator (`AS OF`, `BETWEEN`, temporal

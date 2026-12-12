@@ -116,6 +116,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A `BETWEEN` (valid-time range) query with a `WHERE` now tests each version
+  inside the range scan instead of building a row for every version that
+  overlaps the range and dropping most of them in a separate filter. The rows
+  and their order are unchanged. On the Ledger `BETWEEN` harness, instructions
+  fall 31% at 1,000 nodes and 16 to 18% at 3,000 and 6,000 nodes; the range
+  scan stores 6,977 rows instead of 316,920.
 - A temporal label scan (`AS OF ... MATCH (n:Label)`) over more than about
   5,000 nodes now stays in the historical reconstruction cache. The cache
   remembered evicted keys for only half its capacity, so a scan that came back

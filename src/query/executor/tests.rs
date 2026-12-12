@@ -1766,3 +1766,294 @@ fn pipe_ops_build_over_empty_input() {
         assert!(rows.len() <= 1, "{name}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// `WHERE` fused into the `BETWEEN` range scan
+// ---------------------------------------------------------------------------
+
+/// Valid-time day `d` after 2020-01-01T00:00:00Z.
+fn range_day(d: i64) -> crate::core::temporal::Timestamp {
+    crate::core::temporal::time::from_secs(1_577_836_800 + d * 86_400)
+}
+
+/// The physical plan of `aql`, from the database's own planner.
+fn plan_aql(db: &crate::AletheiaDB, aql: &str) -> PhysicalPlan {
+    crate::query::planner::QueryPlanner::new(Arc::clone(&db.stats), Arc::clone(&db.current))
+        .plan(crate::query::parse_query(aql).expect("parse"))
+        .expect("plan")
+}
+
+fn range_executor(db: &crate::AletheiaDB) -> QueryExecutor {
+    QueryExecutor::new(Arc::clone(&db.current), Arc::clone(&db.historical))
+}
+
+/// A row as text: node id, version, label, sorted properties, row time and
+/// projected columns.
+fn range_row_line(row: &QueryRow) -> String {
+    let entity = match &row.entity {
+        EntityResult::Node(n) => {
+            let mut kv: Vec<String> = n
+                .properties
+                .iter()
+                .map(|(k, v)| format!("{k:?}={v:?}"))
+                .collect();
+            kv.sort_unstable();
+            format!(
+                "n{} v{} {:?} {}",
+                n.id.as_u64(),
+                n.current_version.as_u64(),
+                n.label,
+                kv.join(",")
+            )
+        }
+        other => format!("{other:?}"),
+    };
+    format!("{entity} {:?} {:?}", row.timestamp, row.columns)
+}
+
+/// Rows of the plain (fused) execution and of the profiled execution, which
+/// builds `Filter` and `TemporalNodeRangeScan` as separate operators.
+fn fused_and_unfused(db: &crate::AletheiaDB, aql: &str) -> (Vec<String>, Vec<String>) {
+    let plan = plan_aql(db, aql);
+    let executor = range_executor(db);
+    let fused = executor
+        .execute(plan.clone())
+        .and_then(QueryResults::collect_all)
+        .expect("execute");
+    let (unfused, _) = executor.execute_profiled(&plan).expect("profile");
+    let unfused = unfused.collect_all().expect("collect profiled");
+    (
+        fused.iter().map(range_row_line).collect(),
+        unfused.iter().map(range_row_line).collect(),
+    )
+}
+
+/// alice: age 30 on days 0..3, then 31; renamed on day 2. bob: age 31
+/// throughout, no city. carol: age 30, deleted (valid time) on day 4.
+fn range_fixture() -> crate::AletheiaDB {
+    let db = crate::AletheiaDB::new().expect("db");
+    let person = |name: &str, age: i64| {
+        PropertyMapBuilder::new()
+            .insert("name", name)
+            .insert("age", age)
+            .build()
+    };
+    let alice = db
+        .create_node_with_valid_time("Person", person("alice", 30), Some(range_day(0)))
+        .expect("alice");
+    db.create_node_with_valid_time("Person", person("bob", 31), Some(range_day(0)))
+        .expect("bob");
+    let carol = db
+        .create_node_with_valid_time("Person", person("carol", 30), Some(range_day(0)))
+        .expect("carol");
+    db.update_node_with_valid_time(
+        alice,
+        PropertyMapBuilder::new().insert("name", "alicia").build(),
+        Some(range_day(2)),
+    )
+    .expect("rename");
+    db.update_node_with_valid_time(
+        alice,
+        PropertyMapBuilder::new().insert("age", 31).build(),
+        Some(range_day(3)),
+    )
+    .expect("birthday");
+    db.delete_node_with_valid_time(carol, Some(range_day(4)))
+        .expect("delete carol");
+    db
+}
+
+/// A `WHERE` over a `BETWEEN` label scan is evaluated inside the scan: the
+/// scan stores only the rows the filter keeps, not every overlapping version.
+#[test]
+fn between_where_is_evaluated_inside_the_range_scan() {
+    let db = range_fixture();
+    let aql = format!(
+        "BETWEEN '{}' AND '{}' MATCH (n:Person) WHERE n.age = 30 RETURN n",
+        range_day(0).wallclock(),
+        range_day(5).wallclock()
+    );
+    let plan = plan_aql(&db, &aql);
+    let PhysicalOp::Filter { input, predicate } = &plan.root else {
+        panic!("expected Filter at the root, got {}", plan.explain());
+    };
+    assert!(matches!(**input, PhysicalOp::TemporalNodeRangeScan { .. }));
+
+    let fused = range_executor(&db)
+        .build_filtered_range_scan(input, predicate)
+        .expect("a property WHERE over a range scan fuses");
+    // The fused scan stores exactly the rows the query returns; the plain
+    // scan stores every overlapping version. (carol's pre-delete slice is
+    // hidden by Issue #4002 in both paths, so the counts come from the
+    // unfused execution rather than being written out.)
+    let kept = fused.size_hint().0;
+    let unfiltered = range_executor(&db)
+        .build_temporal_source(input)
+        .expect("scan")
+        .size_hint()
+        .0;
+    let (fused_rows, unfused_rows) = fused_and_unfused(&db, &aql);
+    let (all_rows, _) = fused_and_unfused(&db, &aql.replace(" WHERE n.age = 30", ""));
+    assert_eq!(fused_rows, unfused_rows);
+    assert_eq!(kept, unfused_rows.len(), "rows stored by the fused scan");
+    assert_eq!(unfiltered, all_rows.len(), "rows stored by the plain scan");
+    // alice is 30 in two versions (before and after the rename); bob never.
+    assert_eq!(kept, 2);
+    assert!(unfiltered > kept, "{all_rows:#?}");
+}
+
+/// A provenance leaf reads historical storage, which the scan holds locked,
+/// so such a `WHERE` stays a separate `Filter`.
+#[test]
+fn between_provenance_where_is_not_fused() {
+    use crate::query::ir::{Predicate, ProvenancePredicate};
+    let db = range_fixture();
+    let scan = PhysicalOp::TemporalNodeRangeScan {
+        label: Some("Person".into()),
+        valid_from: range_day(0),
+        valid_to: range_day(5),
+        transaction_time: crate::core::temporal::time::now(),
+    };
+    let predicate = Predicate::Provenance(ProvenancePredicate::IsNull { negated: false });
+    assert!(
+        range_executor(&db)
+            .build_filtered_range_scan(&scan, &predicate)
+            .is_none()
+    );
+    // Only a range scan input fuses.
+    let other = PhysicalOp::NodeScan {
+        label: Some("Person".into()),
+        estimated_rows: 10,
+    };
+    let eq = Predicate::Eq {
+        key: "age".into(),
+        value: crate::query::ir::PredicateValue::Int(30),
+    };
+    assert!(
+        range_executor(&db)
+            .build_filtered_range_scan(&other, &eq)
+            .is_none()
+    );
+}
+
+/// Null and missing properties, `NOT`, `OR`, `IS NULL`, string and range
+/// comparisons, deleted nodes and every window edge: the fused scan returns
+/// the rows, in the order, that `Filter` over the scan returns.
+#[test]
+fn between_fused_where_matches_separate_filter_on_edge_cases() {
+    let db = range_fixture();
+    let wheres = [
+        "n.age = 30",
+        "n.age > 30",
+        "n.age <> 30",
+        "n.name = 'alicia'",
+        "n.city IS NULL",
+        "n.city IS NOT NULL",
+        "n.city = 'x'",
+        "NOT n.city = 'x'",
+        "n.age = 30 OR n.name = 'bob'",
+        "n.age = 30 AND NOT n.name = 'carol'",
+    ];
+    for (from, to) in [(0, 1), (0, 5), (2, 3), (3, 4), (4, 9), (1, 2)] {
+        for w in wheres {
+            let aql = format!(
+                "BETWEEN '{}' AND '{}' MATCH (n:Person) WHERE {w} RETURN n",
+                range_day(from).wallclock(),
+                range_day(to).wallclock()
+            );
+            let (fused, unfused) = fused_and_unfused(&db, &aql);
+            assert_eq!(fused, unfused, "{aql}");
+        }
+    }
+}
+
+mod between_fusion_proptest {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// One write: (node, day, age, rename, delete).
+    type Write = (usize, i64, Option<i64>, bool, bool);
+
+    fn wheres() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(vec![
+            "n.age = 1",
+            "n.age > 1",
+            "n.age <= 2",
+            "n.name = 'r0'",
+            "n.name = 'n1'",
+            "n.city IS NULL",
+            "n.city = 'c'",
+            "NOT n.age = 2",
+            "n.age = 0 OR n.city = 'c'",
+            "n.age >= 1 AND n.name = 'n2'",
+        ])
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+        /// Random many-version histories (updates, renames, nulls, deletes,
+        /// two labels): the fused scan equals `Filter` over the scan.
+        #[test]
+        fn fused_between_where_equals_filter_over_scan(
+            nodes in 1_usize..5,
+            writes in prop::collection::vec(
+                (0_usize..5, 1_i64..8, prop::option::of(0_i64..3), any::<bool>(), prop::bool::weighted(0.1)),
+                0..20,
+            ),
+            from in 0_i64..8,
+            width in 1_i64..6,
+            label in prop::sample::select(vec!["Person", "Company"]),
+            w in wheres(),
+        ) {
+            let db = crate::AletheiaDB::new().expect("db");
+            let mut ids = Vec::new();
+            for i in 0..nodes {
+                let mut props = PropertyMapBuilder::new()
+                    .insert("name", format!("n{i}"))
+                    .insert("age", (i % 3) as i64);
+                if i % 2 == 0 {
+                    props = props.insert("city", "c");
+                }
+                let label = if i % 3 == 2 { "Company" } else { "Person" };
+                ids.push(
+                    db.create_node_with_valid_time(label, props.build(), Some(range_day(0)))
+                        .expect("create"),
+                );
+            }
+            // Day-ordered writes keep each valid-time chain append-only.
+            let mut writes: Vec<Write> = writes;
+            writes.sort_by_key(|w| (w.1, w.0));
+            let mut deleted = vec![false; nodes];
+            let mut last_day = vec![0_i64; nodes];
+            for (node, d, age, rename, delete) in writes {
+                let node = node % nodes;
+                if deleted[node] || d <= last_day[node] {
+                    continue;
+                }
+                last_day[node] = d;
+                if delete {
+                    db.delete_node_with_valid_time(ids[node], Some(range_day(d)))
+                        .expect("delete");
+                    deleted[node] = true;
+                    continue;
+                }
+                let mut props = PropertyMapBuilder::new();
+                if let Some(age) = age {
+                    props = props.insert("age", age);
+                }
+                if rename {
+                    props = props.insert("name", format!("r{node}"));
+                }
+                db.update_node_with_valid_time(ids[node], props.build(), Some(range_day(d)))
+                    .expect("update");
+            }
+            let aql = format!(
+                "BETWEEN '{}' AND '{}' MATCH (n:{label}) WHERE {w} RETURN n",
+                range_day(from).wallclock(),
+                range_day(from + width).wallclock()
+            );
+            let (fused, unfused) = fused_and_unfused(&db, &aql);
+            prop_assert_eq!(fused, unfused, "{}", aql);
+        }
+    }
+}
