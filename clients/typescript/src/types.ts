@@ -288,7 +288,7 @@ export interface CreateNodeRequest {
   derivedFrom?: LineageRef[];
 }
 
-/** Update a node's properties (replaces all), recording a new version. */
+/** Merge properties onto a node. Omitted keys stay. `null` is stored; it does not remove the key. */
 export interface UpdateNodeRequest {
   nodeId: number;
   properties: PropertyMap;
@@ -327,7 +327,7 @@ export interface CreateEdgeRequest {
   derivedFrom?: LineageRef[];
 }
 
-/** Update an edge's properties (replaces all), recording a new version. */
+/** Merge properties onto an edge. Omitted keys stay. `null` is stored; it does not remove the key. */
 export interface UpdateEdgeRequest {
   edgeId: number;
   properties: PropertyMap;

@@ -12,7 +12,7 @@
 //!
 //! - **Graph Pattern Matching**: `MATCH (n:Person)-[:KNOWS]->(m)`
 //! - **Vector Search**: `SIMILAR TO $embedding` or `RANK BY SIMILARITY`
-//! - **Temporal Queries**: `AS OF '2024-01-01'` or `BETWEEN t1 AND t2`
+//! - **Temporal Queries**: `AS OF '2024-01-01'` or `BETWEEN t1 AND t2` (ISO 8601 or microseconds)
 //! - **Hybrid Queries**: Combining graph traversal, vector similarity, and temporal filters.
 //!
 //! ## Example: The "Hero's Journey" Query

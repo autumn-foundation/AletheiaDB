@@ -202,7 +202,7 @@ export class AletheiaClient {
     });
   }
 
-  /** `POST /nodes/update` — replace a node's properties, recording a new version. */
+  /** `POST /nodes/update` — merge properties onto a node, recording a new version. */
   updateNode(req: UpdateNodeRequest): Promise<NodeEntity> {
     return this.transport.request<NodeEntity>({
       method: 'POST',
@@ -352,7 +352,7 @@ export class AletheiaClient {
     });
   }
 
-  /** `POST /edges/update` — replace an edge's properties, recording a new version. */
+  /** `POST /edges/update` — merge properties onto an edge, recording a new version. */
   updateEdge(req: UpdateEdgeRequest): Promise<EdgeEntity> {
     return this.transport.request<EdgeEntity>({
       method: 'POST',
