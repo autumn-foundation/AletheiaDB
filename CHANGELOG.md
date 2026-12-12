@@ -192,6 +192,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MCP writes no longer drop a property value that is a JSON object
+  (Issue #3978). `create_node`, `update_node`, `create_edge`, `update_edge`,
+  `create_node_with_embedding` and `apply_batch` dropped an object value, and
+  each object element of an array, and reported success. They now refuse the
+  call with `INVALID_ARGUMENT`, name the key in the message and in
+  `details.key`, and store nothing. The MCP and HTTP surfaces now use one
+  converter (`src/core/property/json.rs`), so MCP also gets the HTTP depth,
+  array-size and vector-dimension limits. The `property_value` lookup refuses
+  the same values. The MCP message changes from `Invalid properties: …` to
+  `Invalid property '<key>': …`. The HTTP error for a bad property value now
+  also has `details: {field, key}`. A refused write no longer uses interner
+  capacity. A scalar inside exactly 100 nested arrays was stored through MCP;
+  it is now refused.
+- HTTP `find_node` no longer skips a property filter that it cannot use (an
+  array or an object) and returns unfiltered rows. It now returns
+  `400 INVALID_ARGUMENT` with `details.key` (Issue #3978).
 - A string property no longer comes back as another string after a restart
   (#4021). The background worker saved the string interner in the live order
   of the current process, while graph and temporal index files from an
@@ -206,6 +222,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - AQL `AS OF` and `BETWEEN` now accept ISO 8601 and bare-date literals.
   They accepted only microseconds before (Issue #3979).
+
 - AQL and Cypher `AS OF` / `BETWEEN` queries with a property-equality `WHERE`
   (`WHERE n.name = 'x'` or `MATCH (n:Label {name: 'x'})`) now match the
   properties each node had at that time. The planner had fused the filter
