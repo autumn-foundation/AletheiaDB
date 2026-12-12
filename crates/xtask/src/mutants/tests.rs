@@ -78,19 +78,21 @@ fn base_ref_prefers_explicit_then_trunk() {
 
 #[test]
 fn features_name_real_features_and_compile_the_embedding_tools() {
-    let manifest = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml"),
-    )
-    .expect("root Cargo.toml");
-    let features = manifest
-        .split("\n[features]\n")
-        .nth(1)
-        .expect("[features] table");
-    let features = features.split("\n[").next().unwrap_or(features);
+    let manifest = std::fs::read_to_string(crate::workspace_root().join("Cargo.toml"))
+        .expect("root Cargo.toml");
+    // Line by line, so CRLF checkouts parse too.
+    let features: Vec<&str> = manifest
+        .lines()
+        .map(str::trim_end)
+        .skip_while(|line| *line != "[features]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .collect();
+    assert!(!features.is_empty(), "[features] table");
     for feature in FEATURES.split(',') {
         assert!(
             features
-                .lines()
+                .iter()
                 .any(|line| line.starts_with(&format!("{feature} ="))),
             "{feature} is not a feature of the root package"
         );
