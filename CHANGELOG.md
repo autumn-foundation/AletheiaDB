@@ -196,6 +196,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   properties". The update merges. The text now says so, and says that `null`
   is stored and does not remove a key (#3980).
 
+- AQL `AS OF` and `BETWEEN` now accept ISO 8601 and bare-date literals.
+  They accepted only microseconds before (Issue #3979).
 - AQL and Cypher `AS OF` / `BETWEEN` queries with a property-equality `WHERE`
   (`WHERE n.name = 'x'` or `MATCH (n:Label {name: 'x'})`) now match the
   properties each node had at that time. The planner had fused the filter

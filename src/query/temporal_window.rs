@@ -151,8 +151,8 @@ pub fn parse_boundary_micros(raw: &str) -> Result<i64, WindowError> {
     {
         return Ok(Utc.from_utc_datetime(&dt).timestamp_micros());
     }
-    // Naive date-time `YYYY-MM-DDTHH:MM:SS` interpreted as UTC.
-    for fmt in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"] {
+    // Naive date-time `YYYY-MM-DDTHH:MM:SS[.f]` interpreted as UTC.
+    for fmt in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"] {
         if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(trimmed, fmt) {
             return Ok(Utc.from_utc_datetime(&dt).timestamp_micros());
         }

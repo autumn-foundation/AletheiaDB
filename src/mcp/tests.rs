@@ -4670,6 +4670,37 @@ mod query_tool_tests {
         }
     }
 
+    /// Issue #3979: AQL `AS OF` / `BETWEEN` take ISO 8601 literals.
+    #[test]
+    fn test_query_aql_iso_temporal_literals() {
+        let server = create_test_server();
+        seed_named(&server, "Person", "Alice");
+        for clause in [
+            "AS OF '2099-01-01T00:00:00Z'",
+            "AS OF '2099-01-01T00:00:00Z', '2099-01-01T00:00:00Z'",
+            "AS OF '2099-01-01'",
+            "BETWEEN '2000-01-01' AND '2099-01-01T00:00:00+00:00'",
+        ] {
+            let q = format!("{clause} MATCH (n:Person) RETURN n");
+            let value = run_query(
+                &server,
+                QueryRequest {
+                    namespace: None,
+                    language: "aql".to_string(),
+                    query: q.clone(),
+                    params: None,
+                    limit: None,
+                    limits: None,
+                },
+            );
+            assert!(
+                value.get("error").is_none(),
+                "`{q}` must not error: {value}"
+            );
+            assert_eq!(value["row_count"].as_u64(), Some(1), "`{q}`: {value}");
+        }
+    }
+
     #[cfg(feature = "cypher")]
     #[test]
     fn test_query_cypher_invalid_temporal_timestamp_is_structured() {
