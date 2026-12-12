@@ -4024,3 +4024,97 @@ fn filter_polls_the_deadline_while_it_discards() {
     assert!(filter.next().is_none());
     assert_eq!(counters.snapshot().wall_clock_timeout, 1);
 }
+
+/// Reference BFS for [`traversal_reuses_neighbor_buffer_across_expansions`]:
+/// the nodes first reached at a depth in `1..=max_depth` from `start`.
+fn reference_reach(
+    edges: &[(usize, usize, &str)],
+    start: usize,
+    max_depth: usize,
+    direction: Direction,
+    label: Option<&str>,
+) -> Vec<usize> {
+    let mut seen = std::collections::BTreeSet::from([start]);
+    let mut frontier = vec![start];
+    let mut reached = Vec::new();
+    for _ in 0..max_depth {
+        let mut next = Vec::new();
+        for &node in &frontier {
+            for &(src, dst, edge_label) in edges {
+                if label.is_some_and(|l| l != edge_label) {
+                    continue;
+                }
+                let out = matches!(direction, Direction::Outgoing | Direction::Both);
+                let inc = matches!(direction, Direction::Incoming | Direction::Both);
+                for far in [
+                    (out && src == node).then_some(dst),
+                    (inc && dst == node).then_some(src),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if seen.insert(far) {
+                        next.push(far);
+                        reached.push(far);
+                    }
+                }
+            }
+        }
+        frontier = next;
+    }
+    reached.sort_unstable();
+    reached
+}
+
+/// A traversal expands nodes of very different degrees (a hub of 12, then
+/// nodes of 0 to 3) through one `TraversalIterator`. Every hop must list only
+/// that node's own neighbors: a reused neighbor buffer must not carry pairs
+/// from an earlier, larger expansion into a later one.
+#[test]
+fn traversal_reuses_neighbor_buffer_across_expansions() {
+    let db = crate::AletheiaDB::new().unwrap();
+    let ids: Vec<NodeId> = (0..40)
+        .map(|i| {
+            let label = if i == 0 { "Hub" } else { "P" };
+            db.create_node(
+                label,
+                PropertyMapBuilder::new().insert("i", i as i64).build(),
+            )
+            .unwrap()
+        })
+        .collect();
+    let mut edges: Vec<(usize, usize, &str)> = (1..=12).map(|t| (0, t, "KNOWS")).collect();
+    for i in 1..40 {
+        for k in 0..(i % 4) {
+            let dst = (i * 7 + k * 11 + 3) % 40;
+            let label = if (i + k) % 3 == 0 { "LIKES" } else { "KNOWS" };
+            edges.push((i, dst, label));
+        }
+    }
+    for &(src, dst, label) in &edges {
+        db.create_edge(ids[src], ids[dst], label, PropertyMapBuilder::new().build())
+            .unwrap();
+    }
+
+    for (arrow, direction) in [
+        (("-", "->"), Direction::Outgoing),
+        (("<-", "-"), Direction::Incoming),
+        (("-", "-"), Direction::Both),
+    ] {
+        for label in [Some("KNOWS"), None] {
+            let rel = label.map_or_else(|| "*1..3".to_string(), |l| format!(":{l}*1..3"));
+            let query = format!("MATCH (n:Hub){}[{rel}]{}(m) RETURN m", arrow.0, arrow.1);
+            let rows = db.execute_aql(&query).unwrap().collect_all().unwrap();
+            let mut got: Vec<usize> = rows
+                .iter()
+                .map(|row| {
+                    let id = row.entity.node_id().unwrap();
+                    ids.iter().position(|n| *n == id).unwrap()
+                })
+                .collect();
+            got.sort_unstable();
+            let want = reference_reach(&edges, 0, 3, direction, label);
+            assert_eq!(got, want, "{query}");
+        }
+    }
+}
