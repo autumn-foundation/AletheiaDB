@@ -200,8 +200,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `details.key`, and store nothing. The MCP and HTTP surfaces now use one
   converter (`src/core/property/json.rs`), so MCP also gets the HTTP depth,
   array-size and vector-dimension limits. The `property_value` lookup refuses
-  the same values. The HTTP error for a bad property value now also has
-  `details: {field, key}`.
+  the same values. The MCP message changes from `Invalid properties: …` to
+  `Invalid property '<key>': …`. The HTTP error for a bad property value now
+  also has `details: {field, key}`.
 
 - AQL and Cypher `AS OF` / `BETWEEN` queries with a property-equality `WHERE`
   (`WHERE n.name = 'x'` or `MATCH (n:Label {name: 'x'})`) now match the

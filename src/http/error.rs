@@ -472,8 +472,7 @@ impl AletheiaHttpError {
             };
         }
 
-        // --- A bad property value (Issue #3978). ---
-        // The same message and details as the MCP surface.
+        // A bad property value (Issue #3978) gets the same message and details as on MCP.
         if let E::Storage(se @ crate::core::error::StorageError::InvalidProperty { key, .. }) = e {
             return Self::Structured {
                 code: "INVALID_ARGUMENT",

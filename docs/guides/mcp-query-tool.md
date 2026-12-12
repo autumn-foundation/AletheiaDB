@@ -205,10 +205,14 @@ accept these JSON values:
 
 | JSON | Stored as |
 |------|-----------|
-| `null`, boolean, string | the same type |
-| integer / other number | `Int` / `Float` |
-| array of numbers only | vector (`f32`) |
-| other array | array |
+| null | `Null` |
+| boolean | `Bool` |
+| string | `String` |
+| integer that fits in `i64` | `Int` |
+| other number | `Float` |
+| non-empty array of numbers only | `Vector` (`f32`) |
+| other array | `Array` |
+| object | refused |
 
 A JSON object is not a property value. The tool refuses an object, and an
 array that holds an object at any depth (Issue #3978). The call stores
@@ -220,11 +224,19 @@ nothing and returns `INVALID_ARGUMENT` with the key:
   "details": {"field": "properties", "key": "meta"}}}
 ```
 
+In `apply_batch`, the message starts with `Operation N:` and `details` also
+has `failed_op_index`. For `property_value`, `details` is
+`{"field": "property_value"}`.
+
+The converter also refuses arrays that nest 100 levels or more, an array with
+more than 10,000,000 elements, and a vector with more than 100,000 dimensions.
+
 To keep nested data, flatten it (`"meta_lang": "en"`) or store it as a JSON
 string. The HTTP API (`POST /query`) uses the same converter and returns the
-same error.
+same error with HTTP status 400.
 
-`update_node` and `update_edge` merge: keys that you do not give stay.
+`update_node` and `update_edge` merge the properties. A key that you do not
+give keeps its value.
 
 ## Recording facts at a specific valid time
 

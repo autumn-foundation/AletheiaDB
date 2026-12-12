@@ -37,14 +37,14 @@ pub fn json_to_property_map(
 ///
 /// | JSON | Property value |
 /// |------|----------------|
-/// | `null` | `Null` |
-/// | `boolean` | `Bool` |
-/// | integer | `Int` |
+/// | null | `Null` |
+/// | boolean | `Bool` |
+/// | integer that fits in `i64` | `Int` |
 /// | other number | `Float` |
-/// | `string` | `String` |
-/// | array of numbers only | `Vector` (`f32`) |
+/// | string | `String` |
+/// | non-empty array of numbers only | `Vector` (`f32`) |
 /// | other array | `Array` |
-/// | `object` | error |
+/// | object | error |
 ///
 /// # Errors
 ///
@@ -81,7 +81,7 @@ fn json_to_property_value_recursive(
         }
         serde_json::Value::String(s) => Ok(PropertyValue::String(Arc::from(s.as_str()))),
         serde_json::Value::Array(arr) => {
-            // Early check for array size limit before any processing
+            // Check the array size first.
             if arr.len() > crate::core::property::MAX_ARRAY_ELEMENTS {
                 return Err(format!(
                     "Array count {} exceeds maximum allowed {}",

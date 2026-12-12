@@ -2305,9 +2305,9 @@ impl AletheiaMcpServer {
         NodeId::new(raw).map_err(|e| self.invalid_argument(&e.to_string()).into())
     }
 
-    /// Converts a caller-supplied JSON value for an exact-match property
-    /// lookup. A value that does not convert is `INVALID_ARGUMENT`; it is never
-    /// changed to match other values (Issue #3978).
+    /// Converts a JSON value for an exact-match property lookup. The tool
+    /// refuses a value that does not convert (`INVALID_ARGUMENT`). It never
+    /// drops part of the value (Issue #3978).
     fn property_value_arg(&self, value: &serde_json::Value) -> ToolResult<PropertyValue> {
         json_to_property_value(value).map_err(|reason| {
             self.error_result(
@@ -11139,9 +11139,8 @@ fn tool_definitions() -> Vec<Tool> {
         Tool::new(
             "update_node_embedding",
             "Regenerate a node's embedding from `text` and update ONLY the embedding property \
-                     (Issue #2906). Because update_node replaces all properties, this first reads \
-                     the node and MERGES its existing properties, then overrides `embedding_property` \
-                     with the freshly generated vector — every other property is preserved. \
+                     (Issue #2906). It reads the node, then overrides `embedding_property` with the \
+                     freshly generated vector. Every other property is preserved. \
                      Supports optional `valid_time`. Requires the `embeddings` feature and a \
                      configured model.",
             make_input_schema::<UpdateNodeEmbeddingRequest>(),

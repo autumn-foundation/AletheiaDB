@@ -169,9 +169,9 @@ pub struct CreateNodeRequest {
     pub label: String,
 
     /// Properties to set on the node as key-value pairs.
-    #[schemars(
-        description = "Properties to set on the node as key-value pairs. Values: string, number, boolean, null, or an array of these. A JSON object is refused."
-    )]
+    #[schemars(description = "Properties to set on the node as key-value pairs. \
+                       Values: string, number, boolean, null, or an array of these. \
+                       The tool refuses a JSON object.")]
     pub properties: Option<HashMap<String, serde_json::Value>>,
 
     /// Optional valid time: when this fact became true in the real world.
@@ -222,10 +222,11 @@ pub struct UpdateNodeRequest {
     #[schemars(description = "The unique identifier of the node to update")]
     pub node_id: u64,
 
-    /// Properties to set. They merge with the existing properties.
+    /// Properties to set. The tool merges them with the existing properties.
     #[schemars(
-        description = "Properties to set. They merge with the existing properties; keys not given \
-                       stay. Values: string, number, boolean, null, or an array of these. A JSON object is refused."
+        description = "Properties to set. The tool merges them with the existing properties. A key \
+                       that you do not give keeps its value. Values: string, number, boolean, \
+                       null, or an array of these. The tool refuses a JSON object."
     )]
     pub properties: HashMap<String, serde_json::Value>,
 
@@ -391,7 +392,7 @@ pub struct ListNodesRequest {
     pub property_key: Option<String>,
 
     /// Filter by property value (requires label and property_key).
-    /// Supports: strings, integers, floats, booleans, and null.
+    /// Supports the same values as the write tools. The tool refuses a JSON object.
     #[schemars(
         description = "Filter by property value (JSON). Must be used with 'label' and 'property_key'."
     )]
@@ -477,9 +478,9 @@ pub struct CreateEdgeRequest {
     pub label: String,
 
     /// Properties to set on the edge as key-value pairs.
-    #[schemars(
-        description = "Properties to set on the edge as key-value pairs. Values: string, number, boolean, null, or an array of these. A JSON object is refused."
-    )]
+    #[schemars(description = "Properties to set on the edge as key-value pairs. \
+                       Values: string, number, boolean, null, or an array of these. \
+                       The tool refuses a JSON object.")]
     pub properties: Option<HashMap<String, serde_json::Value>>,
 
     /// Optional valid time: when this relationship became true in the real world.
@@ -529,10 +530,11 @@ pub struct UpdateEdgeRequest {
     #[schemars(description = "The unique identifier of the edge to update")]
     pub edge_id: u64,
 
-    /// Properties to set. They merge with the existing properties.
+    /// Properties to set. The tool merges them with the existing properties.
     #[schemars(
-        description = "Properties to set. They merge with the existing properties; keys not given \
-                       stay. Values: string, number, boolean, null, or an array of these. A JSON object is refused."
+        description = "Properties to set. The tool merges them with the existing properties. A key \
+                       that you do not give keeps its value. Values: string, number, boolean, \
+                       null, or an array of these. The tool refuses a JSON object."
     )]
     pub properties: HashMap<String, serde_json::Value>,
 
@@ -957,7 +959,8 @@ pub struct CreateNodeWithEmbeddingRequest {
     /// Optional additional properties to set on the node.
     #[schemars(
         description = "Optional additional non-embedding properties to set on the node as \
-                       key-value pairs. Values: string, number, boolean, null, or an array of these. A JSON object is refused."
+                       key-value pairs. Values: string, number, boolean, null, or an array \
+                       of these. The tool refuses a JSON object."
     )]
     pub properties: Option<HashMap<String, serde_json::Value>>,
 
@@ -1134,7 +1137,7 @@ pub struct FindNodesAtTimeRequest {
     pub property_key: Option<String>,
 
     /// Filter by exact property value (requires property_key).
-    /// Supports: strings, integers, floats, booleans, and null.
+    /// Supports the same values as the write tools. The tool refuses a JSON object.
     #[schemars(
         description = "Filter by exact property value (JSON). Must be used together with 'property_key'."
     )]
