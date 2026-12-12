@@ -424,11 +424,12 @@ fn xtdb_as_of_grid() {
             crate::core::temporal::time::now(),
             None,
         ),
-        // Engineer era is NOT current knowledge (superseded).
+        // The CEO write bounds the Engineer era. The carry-forward slice keeps
+        // it current knowledge over that interval (ADR-0061).
         (
             "2022-06-01T00:00:00Z",
             crate::core::temporal::time::now(),
-            None,
+            Some("Engineer"),
         ),
     ];
     assert!(coords.len() >= 20);

@@ -192,6 +192,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `aletheia export --mode history` now writes the carry-forward slices that
+  a later `valid_time` update leaves (ADR-0061). Before, the believed slice
+  over the superseded interval was missing, so the guide's DuckDB query counted
+  the entity twice for a current date. The new `structural` column marks these
+  rows, and their `version` is null. This is a schema change: a new column,
+  and a nullable `version`. The `*_versions_exported` counts now include
+  these rows. The guide's query now adds `transaction_to IS NULL`. (Issue #3989)
 - MCP writes no longer drop a property value that is a JSON object
   (Issue #3978). `create_node`, `update_node`, `create_edge`, `update_edge`,
   `create_node_with_embedding` and `apply_batch` dropped an object value, and
@@ -215,11 +222,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   interner ids to other strings, with no error. Each index directory now keeps
   an append-only string table: a save keeps every string at its file position,
   and index files store those positions. File formats do not change.
-
 - The MCP `update_node` and `update_edge` schemas said "replaces all existing
   properties". The update merges. The text now says so, and says that `null`
   is stored and does not remove a key (#3980).
-
 - AQL `AS OF` and `BETWEEN` now accept ISO 8601 and bare-date literals.
   They accepted only microseconds before (Issue #3979).
 

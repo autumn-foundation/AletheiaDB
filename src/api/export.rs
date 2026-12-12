@@ -13,9 +13,11 @@
 //!   [`EdgeMapping`](crate::api::import::EdgeMapping) expect, so the file re-imports
 //!   losslessly for scalars, timestamps, and `list<float32>` embeddings.
 //! - **Full bi-temporal history export** ([`Exporter::node_history_to_parquet`] /
-//!   [`Exporter::edge_history_to_parquet`]) writes **one row per version** with
+//!   [`Exporter::edge_history_to_parquet`]) writes **one row per write**. It adds one
+//!   `structural` row for each still-recorded carry-forward slice (ADR-0061). Columns:
 //!   `valid_from`, `valid_to` (**null = open interval**, never a sentinel),
-//!   `transaction_time`, a `tombstone` marker, and the five provenance columns.
+//!   `transaction_time`, `transaction_to`, a `tombstone` marker, and the five
+//!   provenance columns. Filter `transaction_to IS NULL` for the current belief.
 //!
 //! # Streaming and memory
 //!
@@ -82,9 +84,9 @@ pub struct ExportReport {
     pub nodes_exported: usize,
     /// Number of current-state edges written (current-state edge export).
     pub edges_exported: usize,
-    /// Number of node **versions** written (history node export).
+    /// Number of node history **rows** written: writes and structural slices.
     pub node_versions_exported: usize,
-    /// Number of edge **versions** written (history edge export).
+    /// Number of edge history **rows** written: writes and structural slices.
     pub edge_versions_exported: usize,
 }
 
@@ -144,7 +146,7 @@ impl<'a> Exporter<'a> {
         parquet::export_edges(self.db, path.as_ref(), self.config.batch_size.max(1))
     }
 
-    /// Export the full bi-temporal history of every node — one row per version.
+    /// Export the full bi-temporal history of every node: one row per write, plus structural rows.
     ///
     /// Columns: `id: int64`, `label: string`, `version: int64`, the typed property
     /// columns, `valid_from`/`valid_to` (`valid_to` null = still-open interval),
@@ -157,7 +159,7 @@ impl<'a> Exporter<'a> {
         parquet::export_node_history(self.db, path.as_ref(), self.config.batch_size.max(1))
     }
 
-    /// Export the full bi-temporal history of every edge — one row per version.
+    /// Export the full bi-temporal history of every edge: one row per write, plus structural rows.
     ///
     /// Same shape as [`node_history_to_parquet`](Self::node_history_to_parquet) plus
     /// `edge_type`/`source_key`/`target_key`. Edges are enumerated through
