@@ -1552,6 +1552,12 @@ pub struct TraversalIterator {
     // start node and probed once per candidate neighbor, so it is on the hot
     // path of every `MATCH ... -[...]-> ...` traversal.
     visited: HashSet<NodeId, crate::core::hasher::IdHashBuilder>,
+    /// Scratch buffer for one hop's `(neighbor, edge)` pairs, reused across
+    /// every expanded node of every input row. A fresh `Vec` per expansion
+    /// grew 0 -> 4 -> 8 through the allocator on each call; this one keeps
+    /// its capacity, so an expansion allocates only when a node has more
+    /// neighbors than any node expanded before it.
+    neighbor_buf: Vec<(NodeId, EdgeId)>,
     input_exhausted: bool,
 }
 
@@ -1588,6 +1594,7 @@ impl TraversalIterator {
             frontier: VecDeque::new(),
             path_arena: Vec::new(),
             visited: HashSet::default(),
+            neighbor_buf: Vec::new(),
             input_exhausted: false,
         }
     }
@@ -1718,18 +1725,23 @@ impl TraversalIterator {
         path
     }
 
-    /// List the `(neighbor, edge)` pairs of one hop from `node_id`.
+    /// Append the `(neighbor, edge)` pairs of one hop from `node_id` to `out`.
     ///
     /// A current-state traversal uses the current adjacency. A temporal
-    /// traversal uses [`Self::temporal_neighbors`] (Issue #3964).
-    fn get_neighbors(&self, node_id: NodeId) -> Vec<(NodeId, EdgeId)> {
+    /// traversal uses [`Self::temporal_neighbors`] (Issue #3964). The caller
+    /// passes a reused buffer, so a hop allocates nothing once that buffer
+    /// has grown to the largest degree seen.
+    fn get_neighbors(&self, node_id: NodeId, out: &mut Vec<(NodeId, EdgeId)>) {
         match self.temporal_context {
-            None => self.current_neighbors(node_id),
-            Some((valid_time, tx_time)) => self.temporal_neighbors(node_id, valid_time, tx_time),
+            None => self.current_neighbors(node_id, out),
+            Some((valid_time, tx_time)) => {
+                self.temporal_neighbors(node_id, valid_time, tx_time, out);
+            }
         }
     }
 
-    /// List one hop from `node_id` at `(valid_time, tx_time)` (Issue #3964).
+    /// Append one hop from `node_id` at `(valid_time, tx_time)` to `out`
+    /// (Issue #3964).
     ///
     /// The candidates are the edges in the temporal adjacency index and the
     /// edges in the current adjacency. The index finds an edge that was deleted
@@ -1742,12 +1754,13 @@ impl TraversalIterator {
         node_id: NodeId,
         valid_time: Timestamp,
         tx_time: Timestamp,
-    ) -> Vec<(NodeId, EdgeId)> {
+        out: &mut Vec<(NodeId, EdgeId)>,
+    ) {
         // A label that is not interned matches no edge.
         let label = match self.label.as_deref() {
             Some(label) => match GLOBAL_INTERNER.get_id(label) {
                 Some(id) => Some((label, id)),
-                None => return Vec::new(),
+                None => return,
             },
             None => None,
         };
@@ -1764,7 +1777,6 @@ impl TraversalIterator {
             };
             Some((far, edge_id))
         };
-        let mut neighbors = Vec::new();
         if matches!(self.direction, Direction::Outgoing | Direction::Both) {
             let mut ids = match label {
                 Some((name, id)) => {
@@ -1785,7 +1797,7 @@ impl TraversalIterator {
             };
             ids.sort_unstable();
             ids.dedup();
-            neighbors.extend(ids.into_iter().filter_map(|id| hop(id, true)));
+            out.extend(ids.into_iter().filter_map(|id| hop(id, true)));
         }
         if matches!(self.direction, Direction::Incoming | Direction::Both) {
             let mut ids = match label {
@@ -1807,118 +1819,46 @@ impl TraversalIterator {
             };
             ids.sort_unstable();
             ids.dedup();
-            neighbors.extend(ids.into_iter().filter_map(|id| hop(id, false)));
+            out.extend(ids.into_iter().filter_map(|id| hop(id, false)));
         }
-        neighbors
     }
 
-    /// List one hop from `node_id` from the current adjacency (fast path).
-    fn current_neighbors(&self, node_id: NodeId) -> Vec<(NodeId, EdgeId)> {
-        match self.direction {
-            Direction::Outgoing => {
-                // Use iterator methods to avoid intermediate Vec allocation (Issue #187)
-                if let Some(ref label) = self.label {
-                    self.current
+    /// Append one hop from `node_id` from the current adjacency (fast path)
+    /// to `out`. Outgoing edges come before incoming ones for
+    /// [`Direction::Both`].
+    fn current_neighbors(&self, node_id: NodeId, out: &mut Vec<(NodeId, EdgeId)>) {
+        let current = &self.current;
+        // Zero-copy: only the far endpoint's NodeId is read, not the full Edge
+        // (Issue #190). Iterators avoid an intermediate Vec (Issue #187).
+        let outgoing = |edge_id| current.get_edge_target(edge_id).ok().map(|t| (t, edge_id));
+        let incoming = |edge_id| current.get_edge_source(edge_id).ok().map(|s| (s, edge_id));
+        let label = self.label.as_deref();
+        if matches!(self.direction, Direction::Outgoing | Direction::Both) {
+            match label {
+                Some(label) => out.extend(
+                    current
                         .get_outgoing_edges_with_label_iter(node_id, label)
-                        .filter_map(|edge_id| {
-                            // Zero-copy: only get target NodeId, not full Edge (Issue #190)
-                            self.current
-                                .get_edge_target(edge_id)
-                                .ok()
-                                .map(|target| (target, edge_id))
-                        })
-                        .collect()
-                } else {
-                    self.current
+                        .filter_map(outgoing),
+                ),
+                None => out.extend(
+                    current
                         .get_outgoing_edges_iter(node_id)
-                        .filter_map(|edge_id| {
-                            // Zero-copy: only get target NodeId, not full Edge (Issue #190)
-                            self.current
-                                .get_edge_target(edge_id)
-                                .ok()
-                                .map(|target| (target, edge_id))
-                        })
-                        .collect()
-                }
+                        .filter_map(outgoing),
+                ),
             }
-            Direction::Incoming => {
-                // Use iterator methods to avoid intermediate Vec allocation (Issue #187)
-                if let Some(ref label) = self.label {
-                    self.current
+        }
+        if matches!(self.direction, Direction::Incoming | Direction::Both) {
+            match label {
+                Some(label) => out.extend(
+                    current
                         .get_incoming_edges_with_label_iter(node_id, label)
-                        .filter_map(|edge_id| {
-                            // Zero-copy: only get source NodeId, not full Edge (Issue #190)
-                            self.current
-                                .get_edge_source(edge_id)
-                                .ok()
-                                .map(|source| (source, edge_id))
-                        })
-                        .collect()
-                } else {
-                    self.current
+                        .filter_map(incoming),
+                ),
+                None => out.extend(
+                    current
                         .get_incoming_edges_iter(node_id)
-                        .filter_map(|edge_id| {
-                            // Zero-copy: only get source NodeId, not full Edge (Issue #190)
-                            self.current
-                                .get_edge_source(edge_id)
-                                .ok()
-                                .map(|source| (source, edge_id))
-                        })
-                        .collect()
-                }
-            }
-            Direction::Both => {
-                // Use iterator methods to avoid intermediate Vec allocation (Issue #187)
-                // Helper closure to process edges and add to neighbors
-                // Zero-copy: only get target NodeId, not full Edge (Issue #190)
-                let process_outgoing = |edge_id, neighbors: &mut Vec<(NodeId, EdgeId)>| {
-                    if let Ok(target) = self.current.get_edge_target(edge_id) {
-                        neighbors.push((target, edge_id));
-                    }
-                };
-
-                // Zero-copy: only get source NodeId, not full Edge (Issue #190)
-                let process_incoming = |edge_id, neighbors: &mut Vec<(NodeId, EdgeId)>| {
-                    if let Ok(source) = self.current.get_edge_source(edge_id) {
-                        neighbors.push((source, edge_id));
-                    }
-                };
-
-                if let Some(ref label) = self.label {
-                    // ⚡ Bolt Optimization: Instantiate iterators once to avoid duplicate lookups,
-                    // calculate required capacity, and pre-allocate to prevent heap reallocations.
-                    let out_iter = self
-                        .current
-                        .get_outgoing_edges_with_label_iter(node_id, label);
-                    let in_iter = self
-                        .current
-                        .get_incoming_edges_with_label_iter(node_id, label);
-                    let capacity = out_iter.size_hint().0 + in_iter.size_hint().0;
-
-                    let mut neighbors = Vec::with_capacity(capacity);
-                    for edge_id in out_iter {
-                        process_outgoing(edge_id, &mut neighbors);
-                    }
-                    for edge_id in in_iter {
-                        process_incoming(edge_id, &mut neighbors);
-                    }
-                    neighbors
-                } else {
-                    // ⚡ Bolt Optimization: Instantiate iterators once to avoid duplicate lookups,
-                    // calculate required capacity, and pre-allocate to prevent heap reallocations.
-                    let out_iter = self.current.get_outgoing_edges_iter(node_id);
-                    let in_iter = self.current.get_incoming_edges_iter(node_id);
-                    let capacity = out_iter.size_hint().0 + in_iter.size_hint().0;
-
-                    let mut neighbors = Vec::with_capacity(capacity);
-                    for edge_id in out_iter {
-                        process_outgoing(edge_id, &mut neighbors);
-                    }
-                    for edge_id in in_iter {
-                        process_incoming(edge_id, &mut neighbors);
-                    }
-                    neighbors
-                }
+                        .filter_map(incoming),
+                ),
             }
         }
     }
@@ -1939,8 +1879,13 @@ impl ResultIterator for TraversalIterator {
                 // maximum depth. First expand (if we have not reached the max
                 // depth), enqueuing unvisited neighbors one hop deeper.
                 if current_depth < self.depth {
-                    let neighbors = self.get_neighbors(node_id);
-                    for (target, edge_id) in neighbors {
+                    // Borrow the scratch buffer out of `self` for the loop
+                    // (the loop body needs `&mut self`), then hand it back
+                    // with its capacity for the next expansion.
+                    let mut neighbors = std::mem::take(&mut self.neighbor_buf);
+                    neighbors.clear();
+                    self.get_neighbors(node_id, &mut neighbors);
+                    for &(target, edge_id) in &neighbors {
                         // Namespace scope boundary (Issue #3349, PR2): skip this
                         // edge entirely when the edge's or the target's namespace
                         // is out of scope, so an out-of-scope node is never
@@ -1983,6 +1928,7 @@ impl ResultIterator for TraversalIterator {
                             });
                         }
                     }
+                    self.neighbor_buf = neighbors;
                 }
 
                 // Then, if this node's depth falls within [min_depth, depth],

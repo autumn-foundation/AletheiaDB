@@ -43,6 +43,21 @@
 //! (SipHash of the key, shard lock, probe) is 17.5% of all `Ir`: every
 //! `FilterIterator` row resolved `WHERE` keys through `PropertyMap::get(&str)`.
 //! `FilterIterator` now resolves them once, in `ResolvedKeys`.
+//!
+//! Re-baseline (2026-12-12, trunk `05e75f2`, `BOLT_QUERY_ITERS=200`,
+//! callgrind): total Ir 4,234,086,711; setup only (`BOLT_QUERY_ITERS=0`)
+//! 431,979,882; query phase 3,802,106,829. `TraversalIterator::next` is
+//! 2,691.2M inclusive (63.6% of all Ir): every `Person` is expanded because
+//! the `n.age` conjunct runs after the hop (Issue #3977). Of that,
+//! `TraversalIterator::get_neighbors` is 1,028.7M for 400,000 expansions
+//! (~2,570 Ir each for 6 edges), and 252.9M of it (6.0% of all Ir) is
+//! `RawVec::reserve` growing the fresh `Vec` that each call `collect`s from a
+//! `filter_map` (size hint 0, so 0 -> 4 -> 8). DHAT (`BOLT_QUERY_ITERS=200`):
+//! 319,372,635 bytes in 3,750,052 blocks.
+//! After `TraversalIterator` reuses one neighbor buffer across expansions:
+//! total Ir 3,895,222,728 (-8.0%); setup 431,713,102; query phase
+//! 3,463,509,626 (-8.9%); `TraversalIterator::next` 2,357.2M inclusive
+//! (-12.4%). DHAT: 240,936,271 bytes (-24.6%) in 2,949,693 blocks (-21.3%).
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::property::PropertyMapBuilder;
