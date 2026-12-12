@@ -24,6 +24,8 @@ use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::state::ServerState;
+
 /// Shared authentication state: the key store plus the configured mode.
 ///
 /// Installed once into the app's extension bag by
@@ -63,6 +65,14 @@ impl ServerAuthState {
 pub trait AccessClassMarker {
     /// The access class this marker denotes.
     const CLASS: AccessClass;
+
+    /// Whether [`Authorized`] refuses this class on a read-only replica.
+    ///
+    /// True for write and admin classes: `replication-guide.md` promises that
+    /// every write and admin surface on a replica answers
+    /// `FAILED_PRECONDITION` with `details.reason: "read_only_replica"`. Only
+    /// [`ReplicaAdminClass`] opts out.
+    const REFUSED_ON_REPLICA: bool = matches!(Self::CLASS, AccessClass::Write | AccessClass::Admin);
 }
 
 /// Marker: [`AccessClass::Read`].
@@ -91,6 +101,19 @@ impl AccessClassMarker for MetricsClass {
 pub struct AdminClass;
 impl AccessClassMarker for AdminClass {
     const CLASS: AccessClass = AccessClass::Admin;
+}
+
+/// Marker: [`AccessClass::Admin`], also served on a read-only replica.
+///
+/// For the admin routes that change nothing a replica replicates:
+/// `POST /admin/promote` (the one write a replica must accept, or promotion over
+/// HTTP is impossible) and `GET /admin/keys` (a masked read). Every other admin
+/// route uses [`AdminClass`] and is refused on a replica.
+#[derive(Debug, Clone, Copy)]
+pub struct ReplicaAdminClass;
+impl AccessClassMarker for ReplicaAdminClass {
+    const CLASS: AccessClass = AccessClass::Admin;
+    const REFUSED_ON_REPLICA: bool = false;
 }
 
 /// Class-parameterized auth extractor: the verified [`Principal`] gated by the
@@ -158,6 +181,21 @@ impl<C: AccessClassMarker> FromRequestParts<AppState> for Authorized<C> {
         // `Principal::anonymous()` carries `Role::Admin`, so every class passes —
         // matching anonymous mode's documented full access.
         authorize::<C>(&principal)?;
+
+        // Read-only replica enforcement (Issue #3355): after authorization, so
+        // an unauthenticated or under-privileged caller still gets the uniform
+        // 401/403 first, and before any handler runs, so a write or admin route
+        // that changes state without a write transaction (constraint DDL, vector
+        // indexes, namespaces, keys, crypto-shred) is refused like the MCP
+        // `dispatch_tool` gate and the legacy HTTP server refuse it.
+        if C::REFUSED_ON_REPLICA {
+            let server = state
+                .extension::<ServerState>()
+                .ok_or(AletheiaHttpError::StateMissing)?;
+            if server.db_arc().is_replica() {
+                return Err(AletheiaHttpError::read_only_replica());
+            }
+        }
         Ok(Self(principal, PhantomData))
     }
 }
