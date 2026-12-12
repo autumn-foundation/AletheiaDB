@@ -54,6 +54,10 @@
 //! `RawVec::reserve` growing the fresh `Vec` that each call `collect`s from a
 //! `filter_map` (size hint 0, so 0 -> 4 -> 8). DHAT (`BOLT_QUERY_ITERS=200`):
 //! 319,372,635 bytes in 3,750,052 blocks.
+//! After `TraversalIterator` reuses one neighbor buffer across expansions:
+//! total Ir 3,895,222,728 (-8.0%); setup 431,713,102; query phase
+//! 3,463,509,626 (-8.9%); `TraversalIterator::next` 2,357.2M inclusive
+//! (-12.4%). DHAT: 240,936,271 bytes (-24.6%) in 2,949,693 blocks (-21.3%).
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::property::PropertyMapBuilder;

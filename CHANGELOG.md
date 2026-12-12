@@ -189,6 +189,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WHERE`, `RETURN` and `ORDER BY` read to interned ids once per statement,
   instead of hashing each key through the global interner on every property
   read (`bolt_cypher_workload`: query-phase instructions -17.1%).
+- An AQL/Cypher-planned traversal (`MATCH (a)-[...]->(b)`) lists each hop's
+  neighbors into one buffer that it reuses for the whole query, instead of a
+  new, growing `Vec` per expanded node (`bolt_aql_workload`: instructions
+  -8.0%, heap allocations -21.3%).
 
 ### Fixed
 
