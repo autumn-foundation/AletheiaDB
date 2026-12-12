@@ -560,6 +560,7 @@ impl AletheiaDB {
 
     /// A node's writes, then its structural slices, under one read guard.
     /// The flag is `true` for a slice. History export uses it (Issue #3989).
+    #[cfg(feature = "parquet")]
     pub(crate) fn node_history_rows(
         &self,
         node_id: NodeId,
@@ -571,6 +572,7 @@ impl AletheiaDB {
     }
 
     /// Edge counterpart of [`node_history_rows`](Self::node_history_rows).
+    #[cfg(feature = "parquet")]
     pub(crate) fn edge_history_rows(
         &self,
         edge_id: EdgeId,
@@ -777,6 +779,7 @@ mod changefeed_tests;
 mod changefeed_pushdown_tests;
 
 /// Tag writes `false` and slices `true`, writes first.
+#[cfg(feature = "parquet")]
 fn tag_rows(
     writes: Vec<crate::core::history::VersionInfo>,
     slices: Vec<crate::core::history::VersionInfo>,

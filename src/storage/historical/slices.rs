@@ -316,6 +316,7 @@ impl HistoricalStorage {
 
     /// Only the structural slices of [`get_node_valid_time_slices`](Self::get_node_valid_time_slices).
     /// Skips the property rebuild of every other slice (history export).
+    #[cfg(feature = "parquet")]
     pub(crate) fn get_node_structural_slices(&self, node_id: NodeId) -> Result<Vec<VersionInfo>> {
         self.node_slices(node_id, true)
     }
@@ -353,6 +354,7 @@ impl HistoricalStorage {
 
     /// Only the structural slices of [`get_edge_valid_time_slices`](Self::get_edge_valid_time_slices).
     /// Skips the property rebuild of every other slice (history export).
+    #[cfg(feature = "parquet")]
     pub(crate) fn get_edge_structural_slices(&self, edge_id: EdgeId) -> Result<Vec<VersionInfo>> {
         self.edge_slices(edge_id, true)
     }
