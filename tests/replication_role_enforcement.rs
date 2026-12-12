@@ -238,3 +238,37 @@ fn stats_reports_replication_role() {
     assert_eq!(db.stats().replication.role, "replica");
     assert!(db.stats().replication.replica.is_none());
 }
+
+// ---------------------------------------------------------------------------
+// 8. Constraint DDL (Warden): writes the WAL without a write transaction
+// ---------------------------------------------------------------------------
+
+/// Enabling a unique constraint appends a `DeclareUniqueConstraint` record to
+/// the WAL without going through `write_transaction`. On a replica that record
+/// lands in the replica's own WAL: the replica keeps a constraint the primary
+/// never declared across a restart, and in debug builds `promote_to_primary`
+/// panics because the WAL saw an append before it seeds the next LSN.
+#[test]
+fn unique_constraint_ddl_rejected_on_replica() {
+    let db = AletheiaDB::new().expect("create db");
+    db.enter_replica_mode();
+
+    let err = db
+        .unique_constraint("Person", "email")
+        .enable()
+        .expect_err("enable must be rejected on a replica");
+    assert_read_only_replica(&err);
+    assert!(db.list_unique_constraints().is_empty());
+
+    let err = db
+        .disable_unique_constraint("Person", "email")
+        .expect_err("disable must be rejected on a replica");
+    assert_read_only_replica(&err);
+
+    db.promote_to_primary().expect("promote");
+    db.unique_constraint("Person", "email")
+        .enable()
+        .expect("enable works after promotion");
+    db.disable_unique_constraint("Person", "email")
+        .expect("disable works after promotion");
+}
