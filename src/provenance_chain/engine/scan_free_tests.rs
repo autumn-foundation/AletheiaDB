@@ -106,3 +106,51 @@ fn entity_verify_fetches_only_the_entity_versions() {
         "entity verify must fetch only entity 1's two versions, not all five"
     );
 }
+
+#[test]
+fn sealed_seq_names_the_transaction_that_sealed_each_version() {
+    let specs: [(i64, u64, u64); 3] = [(100, 1, 1), (200, 2, 2), (300, 1, 3)];
+    let dir = tempfile::tempdir().unwrap();
+    let mut map = HashMap::new();
+    for (_, id, vid) in specs {
+        let vi = vinput(id, vid);
+        map.insert((vi.entity_kind, vi.entity_id, vi.version_id), vi);
+    }
+    let source = Arc::new(CountingSource {
+        map,
+        fetches: AtomicUsize::new(0),
+    });
+    let config = ChainConfig {
+        enabled: true,
+        fsync: ChainFsyncMode::Never,
+        dir: None,
+    };
+    let chain = ProvenanceChain::open(
+        &config,
+        dir.path(),
+        1,
+        0,
+        crate::provenance_chain::ChainHashAlgorithm::Sha256,
+        source as Arc<_>,
+    )
+    .unwrap();
+    for (commit_ts, id, vid) in specs {
+        chain
+            .seal_pending_sync(PendingTx {
+                commit_ts_micros: commit_ts,
+                commit_ts_logical: 0,
+                tx_id: vid,
+                anchor_lsn: 1,
+                entity_refs: vec![(EntityKind::Node, id, vid)],
+            })
+            .unwrap();
+    }
+
+    assert_eq!(chain.sealed_seq(EntityKind::Node, 1, 1), Some(1));
+    assert_eq!(chain.sealed_seq(EntityKind::Node, 2, 2), Some(2));
+    assert_eq!(chain.sealed_seq(EntityKind::Node, 1, 3), Some(3));
+    // A version never sealed, an unknown entity, and the wrong kind.
+    assert_eq!(chain.sealed_seq(EntityKind::Node, 1, 9), None);
+    assert_eq!(chain.sealed_seq(EntityKind::Node, 7, 1), None);
+    assert_eq!(chain.sealed_seq(EntityKind::Edge, 1, 1), None);
+}

@@ -50,6 +50,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Premise attestation (experimental, `semantic-reasoning`):
+  `AletheiaDB::attest_premises(&PremiseAttestationQuery)` answers "is the
+  evidence behind this conclusion untampered?". It walks the conclusion's
+  upstream derivation lineage and, for the conclusion and every premise
+  version, reports whether the provenance hash chain sealed that exact version
+  and whether the entity's sealed history still recomputes. One verdict
+  (`intact`, `incomplete` or `tampered`), the forged facts by name, and the
+  chain head the answer is relative to, ready to anchor. Read-only; needs the
+  provenance hash chain enabled. See `docs/guides/provenance-hash-chain.md`
+  and `docs/plans/2026-12-12-premise-attestation.md`.
 - Retraction preview (experimental, `semantic-reasoning`):
   `AletheiaDB::preview_retraction(&RetractionPreviewQuery)` answers "what loses
   trust if I retract this?" before the write. For every live conclusion

@@ -150,6 +150,27 @@ $ aletheia verify --json
 }
 ```
 
+## Attesting one conclusion's premises (experimental)
+
+With `semantic-reasoning`, `AletheiaDB::attest_premises` scopes verification
+to the evidence behind one conclusion: the conclusion version plus its upstream
+derivation lineage (see [derivation-lineage.md](derivation-lineage.md)). For
+each fact version it reports whether that exact version is sealed (`sealed`,
+`pending`, or `predates_chain`) and whether its entity's sealed history still
+recomputes, then gives one verdict:
+
+- `tampered`: some premise or the conclusion no longer matches what was
+  sealed; `tampered()` names it.
+- `intact`: every fact is sealed and verified, and the closure was not
+  truncated by its depth or entry bound.
+- `incomplete`: nothing was found altered, but the chain cannot vouch for
+  everything (a fact is unsealed, or the closure was truncated).
+
+A forged fact outside the closure does not taint it, unlike `verify_chain`.
+The returned `chain_head` is read after every check; export it as an anchor and
+call `verify_chain_against` later to prove the attested state was not rolled
+back. Code: `src/experimental/reasoning/premise_attestation.rs`.
+
 ## MCP tools
 
 Two read-class (`reader` role) tools expose the chain to an LLM/agent:

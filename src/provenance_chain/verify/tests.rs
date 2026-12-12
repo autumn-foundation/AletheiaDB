@@ -205,6 +205,19 @@ fn verify_entity_passes_clean_without_full_scan() {
 }
 
 #[test]
+fn sealed_record_names_the_transaction_that_sealed_a_version() {
+    let (records, _src, _genesis) = build_chain(&[(1, 1, "a"), (2, 1, "b"), (1, 2, "a2")]);
+    let index = EntityIndex::build(&records);
+    assert_eq!(index.sealed_record(EntityKind::Node, 1, 1), Some(0));
+    assert_eq!(index.sealed_record(EntityKind::Node, 1, 2), Some(2));
+    assert_eq!(index.sealed_record(EntityKind::Node, 2, 1), Some(1));
+    // Unknown version of a known entity, unknown entity, wrong kind.
+    assert_eq!(index.sealed_record(EntityKind::Node, 1, 9), None);
+    assert_eq!(index.sealed_record(EntityKind::Node, 7, 1), None);
+    assert_eq!(index.sealed_record(EntityKind::Edge, 1, 1), None);
+}
+
+#[test]
 fn verify_entity_catches_mutation() {
     let (records, mut src, genesis) = build_chain(&[(1, 1, "a"), (2, 1, "b"), (1, 2, "a2")]);
     let index = EntityIndex::build(&records);
