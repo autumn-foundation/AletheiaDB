@@ -75,3 +75,29 @@ fn touch_outcomes_creates_empty_files_and_keeps_existing() {
 fn base_ref_prefers_explicit_then_trunk() {
     assert_eq!(base_ref(Some("dev")), "dev");
 }
+
+#[test]
+fn features_name_real_features_and_compile_the_embedding_tools() {
+    let manifest = std::fs::read_to_string(crate::workspace_root().join("Cargo.toml"))
+        .expect("root Cargo.toml");
+    // Line by line, so CRLF checkouts parse too.
+    let features: Vec<&str> = manifest
+        .lines()
+        .map(str::trim_end)
+        .skip_while(|line| *line != "[features]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .collect();
+    assert!(!features.is_empty(), "[features] table");
+    for feature in FEATURES.split(',') {
+        assert!(
+            features
+                .iter()
+                .any(|line| line.starts_with(&format!("{feature} ="))),
+            "{feature} is not a feature of the root package"
+        );
+    }
+    // The MCP embedding tools are gated on `embeddings`; without it every
+    // mutant in them survives.
+    assert!(FEATURES.split(',').any(|f| f == "embeddings"));
+}
