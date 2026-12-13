@@ -1909,7 +1909,7 @@ impl HistoricalStorage {
     /// namespace. The sentinel matches no user scope, so the change is withheld
     /// from every user-scoped read while still surfacing under an `All` / unset
     /// scope.
-    fn node_version_namespace_id(&self, v: &NodeVersion) -> NamespaceId {
+    pub(crate) fn node_version_namespace_id(&self, v: &NodeVersion) -> NamespaceId {
         match &v.data {
             VersionData::Anchor { properties, .. } => intern_namespace(&namespace_of(properties)),
             VersionData::Delta { .. } => match self.reconstruct_node_properties(v.id) {
@@ -1930,7 +1930,7 @@ impl HistoricalStorage {
     /// Edge counterpart of [`node_version_namespace_id`](Self::node_version_namespace_id).
     /// Fail-closes to the [`crate::core::namespace::UNRESOLVED_NAMESPACE`] sentinel
     /// on a reconstruction hard-failure (see that method).
-    fn edge_version_namespace_id(&self, v: &EdgeVersion) -> NamespaceId {
+    pub(crate) fn edge_version_namespace_id(&self, v: &EdgeVersion) -> NamespaceId {
         match &v.data {
             VersionData::Anchor { properties, .. } => intern_namespace(&namespace_of(properties)),
             VersionData::Delta { .. } => match self.reconstruct_edge_properties(v.id) {

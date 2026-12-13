@@ -198,9 +198,10 @@ impl AletheiaHttpError {
     /// caller must redirect to the primary). Carries the same
     /// `{node_role: "replica", reason: "read_only_replica"}` details as the
     /// MCP surface's equivalent error, so both surfaces render
-    /// byte-identical bodies.
+    /// byte-identical bodies. Public so the autumn-web server's auth
+    /// extractor renders the same body.
     #[must_use]
-    pub(crate) fn read_only_replica() -> Self {
+    pub fn read_only_replica() -> Self {
         Self::Structured {
             code: "FAILED_PRECONDITION",
             status: StatusCode::PRECONDITION_FAILED,

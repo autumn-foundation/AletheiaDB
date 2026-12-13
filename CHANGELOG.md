@@ -17,6 +17,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which node held it from the `CONSTRAINT_VIOLATION` its `create_node` or
   `update_node` got back (`details.existing_node_id`). A value still stored in
   clear (written before its designation) stays unique.
+- `aletheia-daemon` running as a replica now refuses every write and admin
+  REST route with `FAILED_PRECONDITION` (`details.reason:
+  "read_only_replica"`), as `replication-guide.md` promises. Graph writes
+  were already refused, but `POST /constraints/unique`, `POST /vector/indexes`,
+  `POST /namespaces`, `POST /admin/keys`, `POST /admin/keys/revoke`,
+  `POST /subjects/designate` and `POST /subjects/erase` ran on a replica: a
+  writer key could put a unique-constraint record into the replica's own WAL
+  (kept across restarts, never on the primary; in debug builds the next
+  `promote_to_primary` panicked), and an admin key could mint keys there. The
+  check is in the daemon's `Authorized<C>` extractor, so it covers every
+  write-class and admin-class route; `POST /admin/promote` and
+  `GET /admin/keys` stay open on a replica. In the Rust API,
+  `unique_constraint(..).enable()` and `disable_unique_constraint` now return
+  `TransactionError::ReadOnlyReplica` on a replica.
 - The read-only `query` tool (MCP `query`, `POST /query` on `aletheia-server`
   and the daemon) no longer runs a Cypher write for a `reader` key. A write
   clause placed right after a property or label token, as in
@@ -78,6 +92,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the trust evaluator's own answer, so it matches `computed_confidence` once
   the retraction lands. Read-only. See `docs/guides/trust-propagation.md` and
   `docs/plans/2026-12-11-retraction-preview.md`.
+- Hidden premises (experimental, `semantic-temporal`):
+  `AletheiaDB::hidden_premises(&HiddenPremiseQuery)` audits a namespace scope:
+  it lists every conclusion still in force that the scope can see whose
+  upstream derivation lineage reaches facts outside the scope, such as a
+  `shared` conclusion derived from a note in an agent's private scratch. Each
+  hidden premise carries its namespace and hop depth. Cursor-paged, read-only.
+  See `docs/guides/derivation-lineage.md` and
+  `docs/plans/2026-12-13-hidden-premises.md`.
 - Stale premises (experimental, `semantic-temporal`):
   `AletheiaDB::stale_premises(&StalePremiseQuery)` lists every conclusion that
   is still in force but was derived (through derivation lineage) from a fact
@@ -134,6 +156,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The temporal index allocates half as many heap blocks per node or edge. Each
+  entity's valid-time and transaction-time timelines kept a hash map from
+  version to position, and the entity kept a second hash map from `VersionId`
+  to its slot, even for an entity with one version. Versions that arrive in
+  time order (the write path and the startup rebuild) now need no position
+  map, and the `VersionId` map is built only past 16 versions. Query results
+  are unchanged. On `bolt_recovery_workload`, `AletheiaDB::open()` runs 6.7%
+  fewer instructions and 15.9% fewer allocations, and holds 27.8% fewer heap
+  blocks (10.3% fewer bytes) once open.
 - A `BETWEEN` (valid-time range) query with a `WHERE` now tests each version
   inside the range scan instead of building a row for every version that
   overlaps the range and dropping most of them in a separate filter. The rows

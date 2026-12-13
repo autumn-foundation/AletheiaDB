@@ -30,10 +30,12 @@ env:
   # Every mutant rebuilds and links each test binary. With the `http-server`
   # feature on autumn-web 0.11, full debug info makes each test binary about
   # 700 MB, and the shards ran out of runner disk on the unmutated baseline
-  # build. Line tables still give file:line backtraces. Incremental caches
+  # build. With `parquet` and `embeddings` on as well, line tables alone
+  # still ran the shards out of disk across the ~250 integration test
+  # binaries, so the mutants build carries no debug info. Incremental caches
   # are never reused across jobs here, so they are disk spent for nothing.
-  CARGO_PROFILE_TEST_DEBUG: line-tables-only
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_INCREMENTAL: "0"
   # The mutants feature set, the shard geometry (PR_MUTANTS_PER_SHARD,
   # PR_MAX_SHARDS, TOTAL_SHARDS, JOBS_PER_WEEK) and the cargo-mutants
@@ -118,7 +120,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Free disk space
-        run: cargo xtask free-disk
+        run: cargo xtask free-disk --aggressive
 
       - name: Cache cargo registry
         uses: actions/cache@v6
@@ -245,7 +247,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Free disk space
-        run: cargo xtask free-disk
+        run: cargo xtask free-disk --aggressive
 
       - name: Cache cargo registry
         uses: actions/cache@v6

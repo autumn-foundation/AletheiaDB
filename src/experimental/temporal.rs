@@ -32,6 +32,9 @@ pub mod echo;
 /// Knowledge half-life analytics: survival analysis over fact volatility —
 /// per-cohort half-lives, per-fact freshness, staleness inventories (Issue #3377).
 pub mod half_life;
+/// Hidden premises: live conclusions a namespace scope can see whose upstream
+/// lineage reaches facts outside that scope (derivation lineage x namespaces).
+pub mod hidden_premises;
 pub mod kairos;
 pub mod mnemosyne;
 pub mod sherlock;

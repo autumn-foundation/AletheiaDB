@@ -1650,8 +1650,13 @@ impl AletheiaDB {
     /// Enable a uniqueness constraint on `(label, property)`.
     ///
     /// Fails with [`ConstraintError::DuplicateOnEnable`] if existing nodes already
-    /// violate the constraint. No constraint is enabled in that case.
+    /// violate the constraint. No constraint is enabled in that case. Fails
+    /// with `TransactionError::ReadOnlyReplica` on a replica.
     pub(crate) fn enable_unique_constraint(&self, label: &str, property: &str) -> Result<()> {
+        // The declaration is a WAL record written without a write transaction,
+        // so it needs its own replica check: a replica's WAL holds only what it
+        // applied from the primary.
+        crate::db::replication_role::reject_if_replica(&self.role)?;
         let label_id = GLOBAL_INTERNER.intern(label).record_error_metric()?;
         let prop_id = GLOBAL_INTERNER.intern(property).record_error_metric()?;
 
@@ -1693,7 +1698,14 @@ impl AletheiaDB {
     /// Disable a uniqueness constraint on `(label, property)`.
     ///
     /// Existing data is unaffected; the index slot is freed.
+    ///
+    /// # Errors
+    ///
+    /// `TransactionError::ReadOnlyReplica` on a replica, or a WAL error if the
+    /// drop record is not confirmed durable.
     pub fn disable_unique_constraint(&self, label: &str, property: &str) -> Result<()> {
+        // A WAL record, like `enable_unique_constraint`: refused on a replica.
+        crate::db::replication_role::reject_if_replica(&self.role)?;
         let label_id = match GLOBAL_INTERNER.get_id(label) {
             Some(id) => id,
             None => return Ok(()), // never declared — nothing to do

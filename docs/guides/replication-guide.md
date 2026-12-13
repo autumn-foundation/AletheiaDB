@@ -103,7 +103,12 @@ This is the part to internalize before relying on a replica for anything:
   (`src/core/error.rs`). The **one** deliberate exception is
   `POST /admin/promote` itself (see the [runbook](promotion-runbook.md)) —
   every other write path keeps rejecting on a replica, including
-  `POST /admin/keys` and `POST /admin/keys/revoke`.
+  `POST /admin/keys` and `POST /admin/keys/revoke`. On `aletheia-daemon` the
+  check sits in the REST auth extractor, so every write-class and
+  admin-class route refuses (`GET /admin/keys`, a masked read, stays open),
+  and unique-constraint DDL (`unique_constraint(..).enable()`,
+  `disable_unique_constraint`), which writes the WAL without a write
+  transaction, refuses in the Rust API too.
 - **Bounded staleness, never torn transactions.** A replica's applied
   position only ever advances past a *whole* commit frame. At any instant,
   every multi-operation transaction the primary committed is either fully
