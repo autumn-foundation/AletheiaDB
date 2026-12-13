@@ -70,6 +70,31 @@
 //!
 //! Counts from before Issue #3850 are not comparable, because `recover` now
 //! includes the tail compaction.
+//!
+//! # Baseline (2026-12-13, trunk `9b41b36`)
+//!
+//! Fixture: the `setup` command above (3000 checkpoint nodes, 800 tail
+//! nodes, out-degree 4). `recover` under callgrind, 5 runs: total Ir
+//! 383,341,897 / 383,476,453 / 383,230,304 / 383,456,562 / 383,375,171
+//! (median 383,375,171). DHAT (`valgrind --tool=dhat`): 165,357,932 bytes in
+//! 358,354 blocks; 51,543,038 bytes in 204,840 blocks live at exit.
+//!
+//! `TemporalIndexes::insert_version` (the startup rebuild of the temporal
+//! index from the 19,000 loaded versions) is 50.9M Ir inclusive (13.3%).
+//! Each entity with one version costs 6 heap blocks there: the valid and
+//! transaction `EntityTimeline`s each allocate a `Vec<TimelineEntry>` and a
+//! `HashMap` position map, and `EntityTimelines` allocates the
+//! `version_metadata` `Vec` and a `SipHash` `version_id_to_idx` map. The two
+//! position maps (38,000 blocks, 10.6%) and the reverse map (19,000 blocks,
+//! 5.3%) are 15.9% of all blocks in the process.
+//!
+//! After the position map became a dense `Vec` that stays empty in identity
+//! order and the reverse map is built only past 16 versions (same fixture,
+//! same session): total Ir 357,558,984 / 357,522,467 / 357,908,225 /
+//! 357,266,720 / 356,960,347 (median 357,522,467, -6.7%).
+//! `insert_version` 50.9M -> 24.8M Ir (-51%). DHAT: 159,552,804 bytes in
+//! 301,359 blocks (blocks -15.9%); 46,237,414 bytes in 147,840 blocks live at
+//! exit (blocks -27.8%, bytes -10.3%).
 
 use aletheiadb::prelude::*;
 use std::path::PathBuf;
