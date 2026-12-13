@@ -253,6 +253,26 @@ assert!(!visible.contains(&planner_note));
 | **Immutability** | A namespace cannot change after creation. Supplying one to an update/delete tool is `INVALID_ARGUMENT`. |
 | **Reserved names** | `all`, and any `__aletheia_*` / `__shred_*` name, are rejected at construction (`INVALID_ARGUMENT`). |
 
+### Lineage crosses namespaces (and how to audit it)
+
+Derivation lineage ignores namespaces: a `shared` conclusion may be declared
+`derived_from` a note in `agent:planner`. An agent scoped to `shared` then sees
+the conclusion but reads its premise as `NOT_FOUND`, so it cannot check what the
+conclusion rests on. With `semantic-temporal`, `hidden_premises` lists every
+live conclusion a scope can see whose upstream lineage reaches facts outside it,
+with each hidden premise's namespace and hop depth:
+
+```rust
+use aletheiadb::experimental::temporal::hidden_premises::HiddenPremiseQuery;
+
+// Did a private note get promoted into the shared knowledge base?
+let scope = NamespaceScope::single(Namespace::new("shared")?);
+let report = db.hidden_premises(&HiddenPremiseQuery::new(scope))?;
+```
+
+The report names out-of-scope entities, so it is an operator's audit. See
+[derivation-lineage.md](derivation-lineage.md#finding-hidden-premises-experimental).
+
 ### Changefeed scoping
 
 The push changefeed ([reacting-to-change.md](reacting-to-change.md)) filters by
@@ -471,3 +491,4 @@ ceiling — reject if the query *also* carries an in-query clause).
 - [mcp-query-tool.md](mcp-query-tool.md) — the `query` tool and structured error codes
 - [security-quickstart.md](security-quickstart.md) — RBAC (the real security boundary)
 - [snapshot-pin.md](snapshot-pin.md) — reproducible reads, another read-scoping axis
+- [derivation-lineage.md](derivation-lineage.md) — lineage, and the `hidden_premises` audit across namespaces

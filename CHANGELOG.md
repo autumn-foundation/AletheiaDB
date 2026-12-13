@@ -84,6 +84,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the trust evaluator's own answer, so it matches `computed_confidence` once
   the retraction lands. Read-only. See `docs/guides/trust-propagation.md` and
   `docs/plans/2026-12-11-retraction-preview.md`.
+- Hidden premises (experimental, `semantic-temporal`):
+  `AletheiaDB::hidden_premises(&HiddenPremiseQuery)` audits a namespace scope:
+  it lists every conclusion still in force that the scope can see whose
+  upstream derivation lineage reaches facts outside the scope, such as a
+  `shared` conclusion derived from a note in an agent's private scratch. Each
+  hidden premise carries its namespace and hop depth. Cursor-paged, read-only.
+  See `docs/guides/derivation-lineage.md` and
+  `docs/plans/2026-12-13-hidden-premises.md`.
 - Stale premises (experimental, `semantic-temporal`):
   `AletheiaDB::stale_premises(&StalePremiseQuery)` lists every conclusion that
   is still in force but was derived (through derivation lineage) from a fact

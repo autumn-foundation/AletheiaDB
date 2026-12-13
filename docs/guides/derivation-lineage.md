@@ -291,6 +291,37 @@ new premise versions clears the entry. Each call scans every lineage record.
 Code:
 [`src/experimental/temporal/stale_premises.rs`](../../src/experimental/temporal/stale_premises.rs).
 
+## Finding hidden premises (experimental)
+
+Lineage ignores [namespaces](namespaces-guide.md): a conclusion in `shared` can
+be derived from a note in an agent's private scratch. A reader scoped to
+`shared` sees the conclusion and cannot read what it rests on. With
+`semantic-temporal`, `hidden_premises` audits a reader scope: every conclusion
+still in force whose namespace is in the scope and whose upstream closure
+reaches a fact whose namespace is not. Each hidden premise carries its
+namespace and minimum hop depth; the walk goes through hidden facts, so a
+private chain is reported in full and a visible fact behind it counts as
+visible.
+
+```rust
+use aletheiadb::experimental::temporal::hidden_premises::HiddenPremiseQuery;
+
+// Can the planner check everything it sees?
+let scope = NamespaceScope::list(vec![Namespace::new("shared")?, Namespace::new("agent:planner")?])?;
+let report = db.hidden_premises(&HiddenPremiseQuery::new(scope))?;
+for c in &report.conclusions {
+    for p in &c.hidden {
+        println!("{:?} rests on {:?} in {} ({} hops)", c.conclusion, p.source, p.namespace.as_str(), p.depth);
+    }
+}
+```
+
+A deleted or retracted premise keeps its namespace (it is read from history).
+A namespace that cannot be derived fails closed: it is reported as hidden. The
+report names out-of-scope entities and namespaces, so run it as an operator,
+not as the scoped agent. Each call scans every lineage record. Code:
+[`src/experimental/temporal/hidden_premises.rs`](../../src/experimental/temporal/hidden_premises.rs).
+
 ## See also
 
 - [`src/core/lineage.rs`](../../src/core/lineage.rs) — the immutable lineage store and closure algorithms.
