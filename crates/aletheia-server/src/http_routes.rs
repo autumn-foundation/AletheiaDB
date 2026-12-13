@@ -12,7 +12,7 @@
 //! stateful port and is **deferred to a follow-up PR** (see the crate docs); it
 //! is intentionally NOT mounted in PR1's skeleton.
 
-use crate::security::{AdminClass, ApiKeyStore, Authorized, MetricsClass};
+use crate::security::{AdminClass, ApiKeyStore, Authorized, MetricsClass, ReplicaAdminClass};
 use aletheiadb::auth::{AuthError, Role};
 use aletheiadb::http::{AletheiaHttpError, ApiResponse};
 use autumn_web::prelude::{Json, get, post};
@@ -86,7 +86,7 @@ pub async fn create_key(
 #[get("/admin/keys")]
 #[api_doc(description = "List API-key principals (admin); masked, never key material")]
 pub async fn list_keys(
-    _auth: Authorized<AdminClass>,
+    _auth: Authorized<ReplicaAdminClass>,
     store: ApiKeyStore,
 ) -> Result<Json<ApiResponse>, AletheiaHttpError> {
     let keys = store.0.list();
@@ -139,7 +139,7 @@ pub async fn revoke_key(
 #[post("/admin/promote")]
 #[api_doc(description = "Promote this replica to primary (admin); idempotent on a primary")]
 pub async fn promote(
-    _auth: Authorized<AdminClass>,
+    _auth: Authorized<ReplicaAdminClass>,
     state: crate::state::ServerState,
 ) -> Result<Json<ApiResponse>, AletheiaHttpError> {
     let report = state

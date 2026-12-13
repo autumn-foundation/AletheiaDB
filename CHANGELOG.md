@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `aletheia-daemon` running as a replica now refuses every write and admin
+  REST route with `FAILED_PRECONDITION` (`details.reason:
+  "read_only_replica"`), as `replication-guide.md` promises. Graph writes
+  were already refused, but `POST /constraints/unique`, `POST /vector/indexes`,
+  `POST /namespaces`, `POST /admin/keys`, `POST /admin/keys/revoke`,
+  `POST /subjects/designate` and `POST /subjects/erase` ran on a replica: a
+  writer key could put a unique-constraint record into the replica's own WAL
+  (kept across restarts, never on the primary; in debug builds the next
+  `promote_to_primary` panicked), and an admin key could mint keys there. The
+  check is in the daemon's `Authorized<C>` extractor, so it covers every
+  write-class and admin-class route; `POST /admin/promote` and
+  `GET /admin/keys` stay open on a replica. In the Rust API,
+  `unique_constraint(..).enable()` and `disable_unique_constraint` now return
+  `TransactionError::ReadOnlyReplica` on a replica.
 - The read-only `query` tool (MCP `query`, `POST /query` on `aletheia-server`
   and the daemon) no longer runs a Cypher write for a `reader` key. A write
   clause placed right after a property or label token, as in
