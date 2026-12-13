@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Erasing a crypto-shred subject now also drops the unique-constraint
+  reservations of the values it sealed. The constraint check reserves a
+  designated value in plaintext before the seal, and `erase_subject` left that
+  reservation in place, so until a restart any `writer` key could confirm a
+  guessed erased value (an email under a unique `User.email`, say) and learn
+  which node held it from the `CONSTRAINT_VIOLATION` its `create_node` or
+  `update_node` got back (`details.existing_node_id`). A value still stored in
+  clear (written before its designation) stays unique.
 - The read-only `query` tool (MCP `query`, `POST /query` on `aletheia-server`
   and the daemon) no longer runs a Cypher write for a `reader` key. A write
   clause placed right after a property or label token, as in

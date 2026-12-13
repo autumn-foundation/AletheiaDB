@@ -210,6 +210,14 @@ Understand these boundaries before relying on it for compliance.
    assumed to be provided out-of-band by the filesystem or transport layer;
    whole-archive signing is a possible future slice.
 
+9. **Unique constraints release erased values.** A unique constraint checks
+   a designated value in plaintext, before it is sealed, and holds a
+   reservation for it in memory. Erasing the subject drops the reservations
+   of every value its key sealed, so a later write may take an erased value,
+   and no write is refused as a duplicate of it (a refusal would name the
+   erased node). A value written **before** the designation is still stored
+   in clear (limit 1) and stays unique.
+
 ## Master-key rotation & the subject keyring (Slice 5)
 
 Each active subject's random DEK is stored **wrapped** in

@@ -438,6 +438,30 @@ impl ConstraintRegistry {
             .retain(|k, _| !(k.label == label && k.property == property));
     }
 
+    /// Snapshot the reservations for which `select(key, owner)` is true.
+    ///
+    /// Returns clones, so the caller can inspect other state (current storage)
+    /// without holding a reservation shard. Crypto-shred erasure uses it with
+    /// [`release_if_owned`](Self::release_if_owned) (Issue #3359).
+    pub fn reservations_where<F>(&self, mut select: F) -> Vec<(ReservationKey, NodeId)>
+    where
+        F: FnMut(&ReservationKey, NodeId) -> bool,
+    {
+        self.reservation_index
+            .iter()
+            .filter(|entry| select(entry.key(), *entry.value()))
+            .map(|entry| (entry.key().clone(), *entry.value()))
+            .collect()
+    }
+
+    /// Drop the reservation `key` if `owner` still holds it, and return whether
+    /// it was dropped. A reservation another node took in the meantime stays.
+    pub fn release_if_owned(&self, key: &ReservationKey, owner: NodeId) -> bool {
+        self.reservation_index
+            .remove_if(key, |_, held_by| *held_by == owner)
+            .is_some()
+    }
+
     /// Export all declared uniqueness constraints as serializable, string-keyed
     /// descriptors (for the `.albk` backup payload, Issue #3218). Sorted
     /// deterministically by `(label, property)` so backups are reproducible.

@@ -697,6 +697,17 @@ impl CryptoShredState {
         Ok(attestation)
     }
 
+    /// The designation targets recorded for a subject, active or erased.
+    ///
+    /// Erasure keeps the designation (only the key goes), so the caller can
+    /// still find what the erased key covered.
+    #[must_use]
+    pub(crate) fn designation_of(&self, subject_id: &str) -> Option<Vec<DesignationTarget>> {
+        self.lock_keyring()
+            .get(subject_id)
+            .map(|e| e.designation.clone())
+    }
+
     /// Whether a subject is currently designated and active (test/introspection).
     #[must_use]
     pub fn is_active(&self, subject_id: &str) -> bool {
