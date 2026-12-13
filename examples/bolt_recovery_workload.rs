@@ -87,6 +87,14 @@
 //! `version_metadata` `Vec` and a `SipHash` `version_id_to_idx` map. The two
 //! position maps (38,000 blocks, 10.6%) and the reverse map (19,000 blocks,
 //! 5.3%) are 15.9% of all blocks in the process.
+//!
+//! After the position map became a dense `Vec` that stays empty in identity
+//! order and the reverse map is built only past 16 versions (same fixture,
+//! same session): total Ir 357,558,984 / 357,522,467 / 357,908,225 /
+//! 357,266,720 / 356,960,347 (median 357,522,467, -6.7%).
+//! `insert_version` 50.9M -> 24.8M Ir (-51%). DHAT: 159,552,804 bytes in
+//! 301,359 blocks (blocks -15.9%); 46,237,414 bytes in 147,840 blocks live at
+//! exit (blocks -27.8%, bytes -10.3%).
 
 use aletheiadb::prelude::*;
 use std::path::PathBuf;

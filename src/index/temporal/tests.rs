@@ -3211,3 +3211,157 @@ proptest::proptest! {
         }
     }
 }
+
+/// Checks `EntityTimeline`'s position-map invariant against a linear search:
+/// every metadata index (present or not) maps to the position a scan of
+/// `versions` finds, and the map is empty exactly when the timeline is in
+/// identity order.
+fn assert_positions_match_scan(timeline: &EntityTimeline, max_idx: u32) {
+    let identity = timeline
+        .versions
+        .iter()
+        .enumerate()
+        .all(|(pos, e)| e.metadata_idx as usize == pos);
+    assert_eq!(
+        timeline.positions.is_empty(),
+        identity,
+        "position map must be empty exactly in identity order"
+    );
+    for idx in 0..=max_idx + 2 {
+        let scanned = timeline.versions.iter().position(|e| e.metadata_idx == idx);
+        assert_eq!(timeline.position_of(idx), scanned, "metadata_idx {idx}");
+    }
+}
+
+/// Versions inserted in start order (the write path and the startup
+/// rebuild) never build a position map; the first out-of-order insert
+/// builds it, and lookups stay exact either way.
+#[test]
+fn in_order_timeline_inserts_build_no_position_map() {
+    let mut timeline = EntityTimeline::default();
+    for i in 0..8u32 {
+        timeline.insert(i64::from(i * 10).into(), TIMESTAMP_MAX, i);
+        assert!(
+            timeline.positions.is_empty(),
+            "insert {i} kept identity order"
+        );
+    }
+    assert_positions_match_scan(&timeline, 8);
+    assert!(timeline.update_end_time(3, 35.into()));
+    assert!(timeline.entry_contains_point(3, 34.into()));
+    assert!(!timeline.entry_contains_point(3, 35.into()));
+    assert!(!timeline.update_end_time(8, 99.into()));
+
+    // Retroactive insert: start 5 sorts before index 1.
+    timeline.insert(5.into(), 6.into(), 8);
+    assert!(!timeline.positions.is_empty());
+    assert_positions_match_scan(&timeline, 8);
+    assert!(timeline.entry_contains_point(8, 5.into()));
+    assert!(timeline.update_end_time(7, 80.into()));
+}
+
+/// A batch that leaves the timeline in identity order drops the map again;
+/// one that does not keeps an exact map.
+#[test]
+fn batch_insert_rebuilds_position_map_only_when_needed() {
+    let entry = |start: i64, metadata_idx: u32| TimelineEntry {
+        start: start.into(),
+        end: TIMESTAMP_MAX,
+        metadata_idx,
+    };
+    let mut timeline = EntityTimeline::default();
+    timeline.insert(50.into(), TIMESTAMP_MAX, 1); // not identity: idx 1 at pos 0
+    assert!(!timeline.positions.is_empty());
+    timeline
+        .insert_batch(vec![entry(10, 0)], DeduplicationPolicy::FirstOccurrence)
+        .unwrap();
+    assert!(
+        timeline.positions.is_empty(),
+        "sorted back into identity order"
+    );
+    assert_positions_match_scan(&timeline, 2);
+
+    timeline
+        .insert_batch(vec![entry(0, 2)], DeduplicationPolicy::Reject)
+        .unwrap();
+    assert!(!timeline.positions.is_empty());
+    assert_positions_match_scan(&timeline, 2);
+    let err = timeline.insert_batch(vec![entry(99, 2)], DeduplicationPolicy::Reject);
+    assert!(
+        err.is_err(),
+        "Reject still sees existing entries through the map"
+    );
+}
+
+/// `find_metadata_index` scans up to `REVERSE_MAP_THRESHOLD` versions and
+/// switches to the reverse map past it; duplicates are rejected on both
+/// sides of the switch.
+#[test]
+fn reverse_version_map_is_built_past_threshold() {
+    let indexes = TemporalIndexes::new();
+    let node = NodeId::new(9).unwrap();
+    let interval = |i: i64| {
+        BiTemporalInterval::new(
+            TimeRange::new(i.into(), TIMESTAMP_MAX).unwrap(),
+            TimeRange::new(i.into(), TIMESTAMP_MAX).unwrap(),
+        )
+    };
+    let total = REVERSE_MAP_THRESHOLD + 4;
+    for i in 0..total {
+        let id = VersionId::new(100 + i as u64).unwrap();
+        indexes
+            .insert_node_version(node, id, interval(i as i64))
+            .unwrap();
+        let timelines = indexes.index.get(&EntityId::Node(node)).unwrap();
+        assert_eq!(
+            timelines.version_id_to_idx.is_some(),
+            i + 1 > REVERSE_MAP_THRESHOLD,
+            "after {} versions",
+            i + 1
+        );
+        for j in 0..=i {
+            let probe = VersionId::new(100 + j as u64).unwrap();
+            assert_eq!(timelines.find_metadata_index(probe), Some(j as u32));
+        }
+        assert_eq!(
+            timelines.find_metadata_index(VersionId::new(99).unwrap()),
+            None
+        );
+        drop(timelines);
+        // Re-inserting any existing version is a duplicate at every size.
+        let dup = VersionId::new(100).unwrap();
+        assert!(indexes.insert_node_version(node, dup, interval(0)).is_err());
+    }
+}
+
+proptest::proptest! {
+    /// Any mix of single inserts (in and out of start order, with gaps in
+    /// the metadata indices) and batch inserts under every policy keeps the
+    /// position map equal to a linear scan of the timeline.
+    #[test]
+    fn timeline_position_map_matches_scan(
+        ops in proptest::collection::vec(
+            (0i64..50, 0u32..40, proptest::bool::weighted(0.3), 0u8..3),
+            0..40,
+        ),
+    ) {
+        let mut timeline = EntityTimeline::default();
+        let mut used = std::collections::HashSet::new();
+        for (start, idx, as_batch, policy) in ops {
+            let policy = match policy {
+                0 => DeduplicationPolicy::FirstOccurrence,
+                1 => DeduplicationPolicy::LastOccurrence,
+                _ => DeduplicationPolicy::Reject,
+            };
+            if as_batch {
+                let entry = TimelineEntry { start: start.into(), end: TIMESTAMP_MAX, metadata_idx: idx };
+                if timeline.insert_batch(vec![entry], policy).is_ok() {
+                    used.insert(idx);
+                }
+            } else if used.insert(idx) {
+                timeline.insert(start.into(), TIMESTAMP_MAX, idx);
+            }
+            assert_positions_match_scan(&timeline, 40);
+        }
+    }
+}

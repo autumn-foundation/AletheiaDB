@@ -126,6 +126,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The temporal index allocates half as many heap blocks per node or edge. Each
+  entity's valid-time and transaction-time timelines kept a hash map from
+  version to position, and the entity kept a second hash map from `VersionId`
+  to its slot, even for an entity with one version. Versions that arrive in
+  time order (the write path and the startup rebuild) now need no position
+  map, and the `VersionId` map is built only past 16 versions. Query results
+  are unchanged. On `bolt_recovery_workload`, `AletheiaDB::open()` runs 6.7%
+  fewer instructions and 15.9% fewer allocations, and holds 27.8% fewer heap
+  blocks (10.3% fewer bytes) once open.
 - A `BETWEEN` (valid-time range) query with a `WHERE` now tests each version
   inside the range scan instead of building a row for every version that
   overlaps the range and dropping most of them in a separate filter. The rows

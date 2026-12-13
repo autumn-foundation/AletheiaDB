@@ -325,27 +325,80 @@ impl TimelineEntry {
     }
 }
 
+/// Largest version count for which [`EntityTimelines`] finds a `VersionId`'s
+/// metadata index by scanning instead of keeping a reverse hash map.
+const REVERSE_MAP_THRESHOLD: usize = 16;
+
+/// Marks a metadata index with no entry in [`EntityTimeline::positions`].
+const NO_POSITION: usize = usize::MAX;
+
 /// Timeline for a specific entity.
 ///
 /// # Performance Optimization (Issue #209)
 ///
-/// This structure maintains a HashMap to enable O(1) lookups when updating
-/// interval end times. Without this, updating would require O(n) linear search
-/// through the versions vector, partially defeating the O(log n) query optimization.
+/// Finding the entry of a metadata index (to update its end time or test it
+/// against a point) is O(1), not an O(n) search of `versions`.
+///
+/// Metadata indices are dense per entity (`0..version_metadata.len()`), so
+/// the position map is a `Vec` indexed by metadata index, not a hash map.
+/// While the timeline is in *identity order* -- the entry at position `p`
+/// has metadata index `p`, which holds whenever versions are inserted in
+/// start order, as the write path and the startup rebuild do -- the map is
+/// left empty and the position of index `i` is `i`. The map is built only
+/// when an out-of-order insert breaks that order, so an entity whose
+/// versions arrive in order pays no allocation for it.
 #[derive(Debug, Clone, Default)]
 struct EntityTimeline {
     /// Versions sorted by start time.
     versions: Vec<TimelineEntry>,
-    /// Fast lookup: metadata_idx -> position in versions vec.
-    /// Enables O(1) updates instead of O(n) linear search.
-    metadata_to_position: std::collections::HashMap<
-        TimelineVersionMetadataIndex,
-        usize,
-        std::hash::BuildHasherDefault<crate::core::hasher::IdentityHasher>,
-    >,
+    /// metadata_idx -> position in `versions`, [`NO_POSITION`] for an index
+    /// with no entry.
+    ///
+    /// Invariant: empty if and only if `versions[p].metadata_idx == p` for
+    /// every position `p` (identity order). Otherwise it holds the position
+    /// of every entry, and its length is at most the largest metadata index
+    /// plus one, so it is bounded by `max_versions_per_entity`.
+    positions: Vec<usize>,
 }
 
 impl EntityTimeline {
+    /// Position in `versions` of the entry for `metadata_idx`, if any.
+    #[inline]
+    fn position_of(&self, metadata_idx: TimelineVersionMetadataIndex) -> Option<usize> {
+        let index = metadata_idx as usize;
+        if self.positions.is_empty() {
+            // Identity order: the entry for index `i` is at position `i`.
+            return self
+                .versions
+                .get(index)
+                .filter(|entry| entry.metadata_idx == metadata_idx)
+                .map(|_| index);
+        }
+        self.positions
+            .get(index)
+            .copied()
+            .filter(|&position| position != NO_POSITION)
+    }
+
+    /// Record that the entry for `metadata_idx` is at `position`.
+    ///
+    /// Only valid once the map is materialized (or the timeline is empty).
+    fn set_position(&mut self, metadata_idx: TimelineVersionMetadataIndex, position: usize) {
+        let index = metadata_idx as usize;
+        if self.positions.len() <= index {
+            self.positions.resize(index + 1, NO_POSITION);
+        }
+        self.positions[index] = position;
+    }
+
+    /// Build the explicit position map from identity order, before a change
+    /// that may break it.
+    fn materialize_positions(&mut self) {
+        if self.positions.is_empty() {
+            self.positions = (0..self.versions.len()).collect();
+        }
+    }
+
     /// Insert a new version into the timeline, maintaining sorted order.
     ///
     /// # Arguments
@@ -374,11 +427,18 @@ impl EntityTimeline {
             .is_none_or(|last| (last.start, last.metadata_idx) <= new_key)
         {
             let position = self.versions.len();
+            if self.positions.is_empty() && metadata_idx as usize == position {
+                // Stays in identity order: no position map needed.
+                self.versions.push(entry);
+                return;
+            }
+            self.materialize_positions();
             self.versions.push(entry);
-            self.metadata_to_position.insert(metadata_idx, position);
+            self.set_position(metadata_idx, position);
             return;
         }
 
+        self.materialize_positions();
         let idx = self
             .versions
             .partition_point(|e| (e.start, e.metadata_idx) < new_key);
@@ -387,21 +447,31 @@ impl EntityTimeline {
         // Incrementally update the position map: only entries at positions >= idx were shifted.
         // This avoids a full O(N) clear+rebuild; instead we update only the displaced entries.
         for pos in (idx + 1)..self.versions.len() {
-            self.metadata_to_position
-                .insert(self.versions[pos].metadata_idx, pos);
+            let shifted = self.versions[pos].metadata_idx;
+            self.set_position(shifted, pos);
         }
-        self.metadata_to_position.insert(metadata_idx, idx);
+        self.set_position(metadata_idx, idx);
     }
 
-    /// Rebuild the metadata_to_position HashMap after bulk operations that reorder entries.
+    /// Rebuild the position map after bulk operations that reorder entries.
     ///
     /// Called by `insert_batch()` after sort + dedup, when the full position mapping
     /// must be reconstructed. For single retroactive insertions, use the incremental
     /// position update instead to avoid the O(N) clear+rebuild cost.
     fn rebuild_position_map(&mut self) {
-        self.metadata_to_position.clear();
-        for (pos, entry) in self.versions.iter().enumerate() {
-            self.metadata_to_position.insert(entry.metadata_idx, pos);
+        let identity = self
+            .versions
+            .iter()
+            .enumerate()
+            .all(|(pos, entry)| entry.metadata_idx as usize == pos);
+        if identity {
+            self.positions = Vec::new();
+            return;
+        }
+        self.positions.clear();
+        for pos in 0..self.versions.len() {
+            let metadata_idx = self.versions[pos].metadata_idx;
+            self.set_position(metadata_idx, pos);
         }
     }
 
@@ -421,15 +491,15 @@ impl EntityTimeline {
     ///
     /// # Performance (Issue #209)
     ///
-    /// This method is O(1) thanks to the metadata_to_position HashMap. Without it,
+    /// This method is O(1) thanks to the position map. Without it,
     /// we'd need O(n) linear search, partially defeating the query optimization.
     fn update_end_time(
         &mut self,
         metadata_idx: TimelineVersionMetadataIndex,
         new_end: Timestamp,
     ) -> bool {
-        // O(1) lookup via HashMap
-        if let Some(&position) = self.metadata_to_position.get(&metadata_idx)
+        // O(1) lookup via the position map
+        if let Some(position) = self.position_of(metadata_idx)
             && let Some(entry) = self.versions.get_mut(position)
         {
             entry.end = new_end;
@@ -490,7 +560,7 @@ impl EntityTimeline {
 
             // Check for duplicates against existing versions (atomic check before mutation)
             for entry in &entries {
-                if self.metadata_to_position.contains_key(&entry.metadata_idx) {
+                if self.position_of(entry.metadata_idx).is_some() {
                     return Err(StorageError::DuplicateId {
                         id: format!("metadata_idx:{}", entry.metadata_idx),
                         kind: "version (already exists in timeline)".to_string(),
@@ -652,16 +722,15 @@ impl EntityTimeline {
     ///
     /// # Performance
     ///
-    /// O(1): one identity-hash probe of `metadata_to_position`.
+    /// O(1): one indexed read of the position map (none in identity order).
     #[inline]
     fn entry_contains_point(
         &self,
         metadata_idx: TimelineVersionMetadataIndex,
         timestamp: Timestamp,
     ) -> bool {
-        self.metadata_to_position
-            .get(&metadata_idx)
-            .and_then(|&position| self.versions.get(position))
+        self.position_of(metadata_idx)
+            .and_then(|position| self.versions.get(position))
             .is_some_and(|entry| entry.start <= timestamp && timestamp < entry.end)
     }
 }
@@ -692,10 +761,14 @@ struct EntityTimelines {
     /// Consolidated version metadata storage.
     /// Both valid and tx timelines reference this via `TimelineVersionMetadataIndex`.
     version_metadata: Vec<TimelineVersionMetadata>,
-    /// O(1) reverse lookup: VersionId → metadata index.
+    /// O(1) reverse lookup: VersionId → metadata index, built once the entity
+    /// has more than [`REVERSE_MAP_THRESHOLD`] versions.
+    ///
     /// Mirrors `version_metadata` so that `find_metadata_index` avoids O(N) linear scans,
     /// which would make batch insertion O(M × N) for M incoming versions and N existing ones.
-    version_id_to_idx: std::collections::HashMap<VersionId, TimelineVersionMetadataIndex>,
+    /// At or below the threshold `find_metadata_index` scans `version_metadata`
+    /// instead, so the common one- or two-version entity allocates no map.
+    version_id_to_idx: Option<std::collections::HashMap<VersionId, TimelineVersionMetadataIndex>>,
     /// Valid-time timeline index.
     valid: EntityTimeline,
     /// Transaction-time timeline index.
@@ -741,8 +814,18 @@ impl EntityTimelines {
             .into());
         }
         let idx = index as TimelineVersionMetadataIndex;
-        self.version_id_to_idx.insert(metadata.version_id(), idx);
         self.version_metadata.push(metadata);
+        if let Some(map) = self.version_id_to_idx.as_mut() {
+            map.insert(metadata.version_id(), idx);
+        } else if self.version_metadata.len() > REVERSE_MAP_THRESHOLD {
+            self.version_id_to_idx = Some(
+                self.version_metadata
+                    .iter()
+                    .zip(0..)
+                    .map(|(m, i)| (m.version_id(), i))
+                    .collect(),
+            );
+        }
         Ok(idx)
     }
 
@@ -786,10 +869,18 @@ impl EntityTimelines {
     /// Find the metadata index for a given VersionId.
     ///
     /// Returns `None` if the VersionId is not found in this entity's metadata.
-    /// O(1) lookup via the reverse-index map maintained by `add_version_metadata`.
+    /// O(1) lookup via the reverse-index map maintained by `add_version_metadata`
+    /// once there are more than [`REVERSE_MAP_THRESHOLD`] versions; a scan of
+    /// at most that many entries before then.
     #[inline]
     fn find_metadata_index(&self, version_id: VersionId) -> Option<TimelineVersionMetadataIndex> {
-        self.version_id_to_idx.get(&version_id).copied()
+        if let Some(map) = &self.version_id_to_idx {
+            return map.get(&version_id).copied();
+        }
+        self.version_metadata
+            .iter()
+            .zip(0..)
+            .find_map(|(m, i)| (m.version_id() == version_id).then_some(i))
     }
 
     /// Update the valid time end timestamp for a version.
@@ -1123,7 +1214,9 @@ impl TemporalIndexes {
 
         // Pre-allocate capacity for metadata storage
         timelines.version_metadata.reserve(versions.len());
-        timelines.version_id_to_idx.reserve(versions.len());
+        if let Some(map) = timelines.version_id_to_idx.as_mut() {
+            map.reserve(versions.len());
+        }
 
         let mut valid_entries = Vec::with_capacity(versions.len());
         let mut tx_entries = Vec::with_capacity(versions.len());
