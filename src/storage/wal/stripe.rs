@@ -119,6 +119,13 @@ impl WalStripe {
         self.ring_buffer.capacity()
     }
 
+    /// How many times a blocking append to this stripe found it full and
+    /// napped. See [`WalRingBuffer::blocked_naps`].
+    #[inline]
+    pub fn blocked_naps(&self) -> u64 {
+        self.ring_buffer.blocked_naps()
+    }
+
     /// Append an entry to this stripe (async mode - no waiting).
     ///
     /// # Returns

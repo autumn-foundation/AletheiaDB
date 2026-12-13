@@ -398,6 +398,12 @@ impl ConcurrentWal {
         self.total_appends.load(Ordering::Relaxed)
     }
 
+    /// How many times a blocking append found its stripe full and napped,
+    /// summed over every stripe. A work counter for backpressure.
+    pub fn backpressure_naps(&self) -> u64 {
+        self.stripes.iter().map(WalStripe::blocked_naps).sum()
+    }
+
     /// Get the stripe for the current thread.
     ///
     /// Uses thread-local affinity - each thread is assigned to a stripe

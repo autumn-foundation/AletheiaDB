@@ -1786,6 +1786,12 @@ impl ConcurrentWalSystem {
         self.wal.total_appends()
     }
 
+    /// How many times an append found its stripe full and napped before it
+    /// retried (a backpressure work counter).
+    pub fn backpressure_naps(&self) -> u64 {
+        self.wal.backpressure_naps()
+    }
+
     /// The minimum LSN still available to the replication feed (Issue
     /// #3355): `None` when no segment carries metadata AND nothing has been
     /// truncated this process lifetime (a fresh/empty WAL dir), in which

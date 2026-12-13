@@ -707,6 +707,9 @@ pub struct WalRingBuffer {
     closed: AtomicBool,
     /// Backpressure configuration.
     backpressure: BackpressureConfig,
+    /// Work counter: how many times a blocking append found the buffer full
+    /// and slept (or yielded) before it retried.
+    blocked_naps: AtomicU64,
 }
 
 // SAFETY: WalRingBuffer access is coordinated through atomic operations.
@@ -758,6 +761,7 @@ impl WalRingBuffer {
             write_pos: CacheLinePadded::new(AtomicU64::new(0)),
             read_pos: CacheLinePadded::new(AtomicU64::new(0)),
             closed: AtomicBool::new(false),
+            blocked_naps: AtomicU64::new(0),
             backpressure,
         }
     }
@@ -771,6 +775,14 @@ impl WalRingBuffer {
     #[inline]
     pub fn capacity(&self) -> usize {
         self.capacity
+    }
+
+    /// How many times a blocking append found this buffer full and slept
+    /// (or yielded) before it retried. A work counter for backpressure: it
+    /// does not depend on how long each nap took.
+    #[inline]
+    pub fn blocked_naps(&self) -> u64 {
+        self.blocked_naps.load(Ordering::Relaxed)
     }
 
     /// Check if the buffer has been closed.
@@ -988,6 +1000,7 @@ impl WalRingBuffer {
                         }
                     }
 
+                    self.blocked_naps.fetch_add(1, Ordering::Relaxed);
                     if sleep_us > 0 {
                         std::thread::sleep(nap);
                         // Double sleep time up to max
