@@ -958,6 +958,23 @@ impl WalRingBuffer {
         entry: PendingEntry,
         deadline: &mut AppendDeadline,
     ) -> Result<(), AppendBlocked> {
+        self.append_blocking_until_waking(entry, deadline, &|| {})
+    }
+
+    /// [`Self::append_blocking_until`] that calls `wake` before each nap on a
+    /// full buffer.
+    ///
+    /// The consumer of a WAL stripe is the background flush thread, which
+    /// otherwise runs only once per flush interval. An append that finds the
+    /// buffer full calls `wake` so the consumer drains now instead of at its
+    /// next timer tick. `wake` must not block and must not take a lock the
+    /// consumer holds while it drains.
+    pub fn append_blocking_until_waking(
+        &self,
+        entry: PendingEntry,
+        deadline: &mut AppendDeadline,
+        wake: &dyn Fn(),
+    ) -> Result<(), AppendBlocked> {
         let mut current_entry = entry;
         let mut sleep_us = self.backpressure.base_sleep_us;
 
@@ -1001,6 +1018,7 @@ impl WalRingBuffer {
                     }
 
                     self.blocked_naps.fetch_add(1, Ordering::Relaxed);
+                    wake();
                     if sleep_us > 0 {
                         std::thread::sleep(nap);
                         // Double sleep time up to max

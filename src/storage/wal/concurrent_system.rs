@@ -1030,6 +1030,21 @@ impl ConcurrentWalSystem {
             DurabilityMode::Synchronous => WalDrainer::CallingThread,
             _ => WalDrainer::BackgroundFlusher,
         });
+        // Create flush notifier for batch-size-triggered flushes
+        let flush_notifier = Arc::new(FlushNotifier::new());
+        // Async mode: an append that finds its stripe full wakes the
+        // flusher, which otherwise drains only once per flush interval: a
+        // writer would sleep until the next tick while it holds the commit
+        // lock. `notify` takes only the notifier's own leaf mutex, which the
+        // flusher never holds while it drains. The group-commit modes
+        // (`GroupCommit`, `AsyncBatched`) already wake the flusher before a
+        // commit frame when the ring has no room (`lock_membership_with_room`,
+        // Issue #3898), and their flush cycle fsyncs, so they keep their
+        // timer for raw appends.
+        if matches!(config.durability_mode, DurabilityMode::Async { .. }) {
+            let notifier = Arc::clone(&flush_notifier);
+            wal_inner.set_drain_waker(Arc::new(move || notifier.notify()));
+        }
         let wal = Arc::new(wal_inner);
         let coordinator = Arc::new(FlushCoordinator::new(coordinator_config)?);
         let shutdown_signal = Arc::new(AtomicBool::new(false));
@@ -1064,9 +1079,6 @@ impl ConcurrentWalSystem {
             ))),
             _ => None,
         };
-
-        // Create flush notifier for batch-size-triggered flushes
-        let flush_notifier = Arc::new(FlushNotifier::new());
 
         // Create error counter for health monitoring
         let consecutive_flush_errors = Arc::new(AtomicU64::new(0));

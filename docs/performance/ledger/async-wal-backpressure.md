@@ -41,14 +41,53 @@ and slept (or yielded) before it retried
 took. `flush_cycles` is the flusher's heartbeat count. Wall time is context
 only.
 
-## Baseline (trunk `9b41b36`, `LEDGER_MODE=write`)
+## Change
 
-| Nodes | `flush_ms` | Writes | WAL entries | `backpressure_naps` | Naps per write | Flush cycles | Wall |
+`ConcurrentWalSystem::new` installs a drain waker on the `ConcurrentWal` in
+`Async` mode: `FlushNotifier::notify`. An append whose drainer is
+`WalDrainer::BackgroundFlusher` calls it before each nap on a full stripe
+(`WalRingBuffer::append_blocking_until_waking`). `notify` takes only the
+notifier's own leaf mutex, which the flusher does not hold while it drains, so
+a writer that holds `current_timestamp` adds no lock-order edge. The
+group-commit modes are unchanged: their commit frames already wake the
+flusher (`lock_membership_with_room`), and their flush cycle fsyncs.
+
+## Measurement (`LEDGER_MODE=write`, same harness and fixture)
+
+Before: trunk `9b41b36` plus the counter. After: the fix. One writer thread.
+
+| Nodes | `flush_ms` | Writes | WAL entries | Naps before | Naps after | Flush cycles before / after | Wall before / after |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 1,000 | 1000 | 11,963 | 35,889 | 30,258 | 2.53 | 35 | 34.0 s |
-| 1,000 | 100 | 11,963 | 35,889 | 3,291 | 0.28 | 36 | 3.5 s |
+| 1,000 | 1000 | 11,963 | 35,889 | 30,258 | 37 | 35 / 35 | 34.0 s / 0.09 s |
+| 1,000 | 100 | 11,963 | 35,889 | 3,291 | 35 | 36 / 36 | 3.5 s / 0.08 s |
+| 3,000 | 1000 | 36,697 | 110,091 | 95,120 | 108 | 108 / 108 | 107.0 s / 0.34 s |
+| 3,000 | 100 | 36,697 | 110,091 | 9,936 | 119 | 108 / 108 | 10.7 s / 0.40 s |
+| 6,000 | 100 | 73,928 | 221,784 | 19,964 | 228 | 217 / 218 | 21.7 s / 0.73 s |
 
-Flush cycles track wall time, not work: the build is bound by the timer.
+Before, flush cycles tracked wall time (one per tick) and each drained one
+full stripe. After, the same number of cycles runs, each woken by a full
+stripe: about one cycle per 1,024 entries. Naps fall by 99.6% to 99.9%;
+the remaining naps are the one wait per stripe-full while the woken flusher
+drains. The writer's time inside the append with the commit lock held falls
+with them: wall time is 39x to 390x lower (context only; the counter is the
+evidence).
+
+## Equivalence
+
+- `LEDGER_MODE=dump` at 1,000 nodes: 200,508 traversal statements over every
+  day, valid-time-only and at 12 transaction-time marks plus now, 1,530,445
+  rows; digest `d803beba4d3e795f` before and after.
+- `LEDGER_MODE=verify` after the fix: 7,722 statements, 0 mismatches.
+- Durability only gets earlier: entries reach the segment no later than
+  before. WAL lib tests (457), `durability_modes`, `recovery`,
+  `wal_stall_diagnosability`, `wal_backpressure_retry`, `wal_tx_framing`,
+  `wal_torn_tail_replay`, `wal_group_commit_recovery` and the other WAL test
+  files pass unchanged.
+- `tests/havoc_loom_wal_async_wake.rs` checks every interleaving of a writer
+  that holds the commit lock and overfills a 1-slot ring against a flusher
+  with no timer: every entry is drained once, in order, and nothing
+  deadlocks. Without the wake, loom fails the model (the writer spins
+  forever).
 
 ## Reproduce
 

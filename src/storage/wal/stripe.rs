@@ -186,7 +186,7 @@ impl WalStripe {
         deadline: &mut AppendDeadline,
     ) -> Result<CompletionHandle, AppendBlocked> {
         let (entry, handle) = PendingEntry::new_sync(lsn, data);
-        self.append_entry_blocking_until(entry, deadline)
+        self.append_entry_blocking_until(entry, deadline, &|| {})
             .map(|()| handle)
     }
 
@@ -225,8 +225,21 @@ impl WalStripe {
         data: Vec<u8>,
         deadline: &mut AppendDeadline,
     ) -> Result<(), AppendBlocked> {
+        self.append_blocking_until_waking(lsn, data, deadline, &|| {})
+    }
+
+    /// [`Self::append_blocking_until`] that calls `wake` before each nap on a
+    /// full ring, to wake the stripe's drainer (see
+    /// [`WalRingBuffer::append_blocking_until_waking`]).
+    pub fn append_blocking_until_waking(
+        &self,
+        lsn: LSN,
+        data: Vec<u8>,
+        deadline: &mut AppendDeadline,
+        wake: &dyn Fn(),
+    ) -> Result<(), AppendBlocked> {
         let entry = PendingEntry::new_async(lsn, data);
-        self.append_entry_blocking_until(entry, deadline)
+        self.append_entry_blocking_until(entry, deadline, wake)
     }
 
     /// Append a pre-constructed entry (non-blocking).
@@ -250,10 +263,14 @@ impl WalStripe {
         &self,
         entry: PendingEntry,
         deadline: &mut AppendDeadline,
+        wake: &dyn Fn(),
     ) -> Result<(), AppendBlocked> {
         let data_len = entry.data.len();
 
-        match self.ring_buffer.append_blocking_until(entry, deadline) {
+        match self
+            .ring_buffer
+            .append_blocking_until_waking(entry, deadline, wake)
+        {
             Ok(()) => {
                 self.append_count.fetch_add(1, Ordering::Relaxed);
                 self.bytes_appended
