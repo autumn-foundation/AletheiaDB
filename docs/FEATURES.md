@@ -1013,6 +1013,15 @@ and after, its hop depth, and whether it loses all trust or falls below an
 optional threshold, largest drop first. Read-only. See
 [docs/guides/trust-propagation.md](docs/guides/trust-propagation.md).
 
+**Hidden premises (experimental, `semantic-temporal`):**
+`hidden_premises(&HiddenPremiseQuery)` joins derivation lineage and
+namespaces: for a reader scope it reports each live conclusion the scope can
+see whose upstream lineage reaches facts outside the scope, with each hidden
+premise's namespace and hop depth. It answers "did a private note get promoted
+into the shared knowledge base?" and "can this agent check what it sees?".
+Cursor-paged and read-only. See
+[docs/guides/derivation-lineage.md](docs/guides/derivation-lineage.md).
+
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version
 history: it reports each live conclusion with a premise that was `revised`

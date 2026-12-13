@@ -319,7 +319,7 @@ impl AletheiaDB {
     }
 
     /// `None` if `reference` is fresh, otherwise why it is not.
-    fn premise_problem(
+    pub(super) fn premise_problem(
         &self,
         historical: &HistoricalStorage,
         reference: LineageRef,
