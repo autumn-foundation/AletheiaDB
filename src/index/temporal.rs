@@ -354,10 +354,12 @@ struct EntityTimeline {
     /// metadata_idx -> position in `versions`, [`NO_POSITION`] for an index
     /// with no entry.
     ///
-    /// Invariant: empty if and only if `versions[p].metadata_idx == p` for
-    /// every position `p` (identity order). Otherwise it holds the position
+    /// Invariant: when empty, `versions[p].metadata_idx == p` for every
+    /// position `p` (identity order). When not empty, it holds the position
     /// of every entry, and its length is at most the largest metadata index
-    /// plus one, so it is bounded by `max_versions_per_entity`.
+    /// plus one, so it is bounded by `max_versions_per_entity`. A single
+    /// insert that happens to restore identity order keeps the map (still
+    /// exact); `rebuild_position_map` drops it whenever the order is identity.
     positions: Vec<usize>,
 }
 

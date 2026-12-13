@@ -3214,18 +3214,17 @@ proptest::proptest! {
 
 /// Checks `EntityTimeline`'s position-map invariant against a linear search:
 /// every metadata index (present or not) maps to the position a scan of
-/// `versions` finds, and the map is empty exactly when the timeline is in
-/// identity order.
+/// `versions` finds, and an empty map means the timeline is in identity
+/// order.
 fn assert_positions_match_scan(timeline: &EntityTimeline, max_idx: u32) {
     let identity = timeline
         .versions
         .iter()
         .enumerate()
         .all(|(pos, e)| e.metadata_idx as usize == pos);
-    assert_eq!(
-        timeline.positions.is_empty(),
-        identity,
-        "position map must be empty exactly in identity order"
+    assert!(
+        !timeline.positions.is_empty() || identity,
+        "an empty position map requires identity order"
     );
     for idx in 0..=max_idx + 2 {
         let scanned = timeline.versions.iter().position(|e| e.metadata_idx == idx);
@@ -3364,4 +3363,16 @@ proptest::proptest! {
             assert_positions_match_scan(&timeline, 40);
         }
     }
+}
+
+/// Regression (proptest shrink, PR #4028): an out-of-order single insert
+/// that restores identity order keeps an exact, non-empty map.
+#[test]
+fn out_of_order_insert_restoring_identity_keeps_exact_map() {
+    let mut timeline = EntityTimeline::default();
+    timeline.insert(2.into(), TIMESTAMP_MAX, 1);
+    timeline.insert(0.into(), TIMESTAMP_MAX, 0);
+    assert_positions_match_scan(&timeline, 1);
+    assert_eq!(timeline.position_of(0), Some(0));
+    assert_eq!(timeline.position_of(1), Some(1));
 }
