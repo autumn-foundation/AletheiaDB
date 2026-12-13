@@ -19,8 +19,9 @@ use crate::gha;
 /// are compiled and tested: without them every mutant there survives
 /// (Issues #3899, #3925, #3989).
 /// `semantic-reasoning` also turns on `semantic-diagnostics`. `embeddings`
-/// compiles the MCP embedding tools, whose mutants would survive otherwise.
-pub const FEATURES: &str = "config-toml,mcp-server,sharding-rpc,sql,cypher,http-server,parquet,semantic-temporal,semantic-characterization,semantic-reasoning,embeddings";
+/// and `semantic-retrieval-fusion` compile the MCP embedding tools and fused
+/// `find_similar`, whose mutants would survive otherwise.
+pub const FEATURES: &str = "config-toml,mcp-server,sharding-rpc,sql,cypher,http-server,parquet,semantic-temporal,semantic-characterization,semantic-reasoning,semantic-retrieval-fusion,embeddings";
 
 /// PR mode: mutants per shard job. One mutant costs about 8.5 minutes, so a
 /// shard of 10 plus its baseline fits the 150-minute job limit.
