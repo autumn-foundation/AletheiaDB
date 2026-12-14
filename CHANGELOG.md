@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The Python SDK's lockfile (`python/Cargo.lock`, which the PyPI wheels
+  build from) is refreshed past six RustSec advisories it still carried
+  while the root lockfile was already patched: `zstd` 0.13.6, `zstd-safe`
+  7.4.2 and `zstd-sys` 2.2.0 (RUSTSEC-2026-0391, -0398, -0403, -0410, plus
+  ten unsoundness notices), `crossbeam-epoch` 0.9.21 (RUSTSEC-2026-0204) and
+  `ctutils` 0.4.9 (RUSTSEC-2026-0385). RUSTSEC-2026-0403 was reachable from
+  the wheel: a failed streaming decode of a legacy zstd frame, as in a
+  crafted cold-storage or `.albk` file, could expose uninitialized memory.
+  CI's security job now scans every committed `Cargo.lock` (root, `python/`,
+  `fuzz/`) through `cargo xtask ci audit`, not just the root one.
 - Erasing a crypto-shred subject now also drops the unique-constraint
   reservations of the values it sealed. The constraint check reserves a
   designated value in plaintext before the seal, and `erase_subject` left that
