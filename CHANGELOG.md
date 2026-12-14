@@ -60,6 +60,16 @@ Highlights:
 
 ### Security
 
+- The Python SDK's lockfile (`python/Cargo.lock`, which the PyPI wheels
+  build from) is refreshed past six RustSec advisories it still carried
+  while the root lockfile was already patched: `zstd` 0.13.6, `zstd-safe`
+  7.4.2 and `zstd-sys` 2.2.0 (RUSTSEC-2026-0391, -0398, -0403, -0410, plus
+  ten unsoundness notices), `crossbeam-epoch` 0.9.21 (RUSTSEC-2026-0204) and
+  `ctutils` 0.4.9 (RUSTSEC-2026-0385). RUSTSEC-2026-0403 was reachable from
+  the wheel: a failed streaming decode of a legacy zstd frame, as in a
+  crafted cold-storage or `.albk` file, could expose uninitialized memory.
+  CI's security job now scans every committed `Cargo.lock` (root, `python/`,
+  `fuzz/`) through `cargo xtask ci audit`, not just the root one.
 - Erasing a crypto-shred subject now also drops the unique-constraint
   reservations of the values it sealed. The constraint check reserves a
   designated value in plaintext before the seal, and `erase_subject` left that
@@ -122,6 +132,16 @@ Highlights:
   any over-ceiling override.
 
 ### Added
+
+- A point-in-time MCP read (`get_node_at_time`, `get_node_at_valid_time`,
+  `get_node_at_transaction_time` and the edge twins) that finds no version of
+  an entity that exists at other times now says so. The error stays
+  `NOT_FOUND`, but the message names the entity's earliest valid and
+  transaction time and the history tool, and `details` carries
+  `reason: "no_version_at_time"`, `earliest_valid_from`,
+  `earliest_transaction_from` and `history_tool`. Before, the text was
+  `Node not found: Node(7)`, the same as for an id that never existed, and
+  agents spent a `get_node_history` call to find out why.
 
 - Premise attestation (experimental, `semantic-reasoning`):
   `AletheiaDB::attest_premises(&PremiseAttestationQuery)` answers "is the
@@ -207,6 +227,13 @@ Highlights:
 
 ### Changed
 
+- A multi-variable Cypher `MATCH` with `ORDER BY`, `SKIP` or `LIMIT` now
+  builds result rows only for the rows it returns. It sorted, skipped and
+  limited rows that were already projected, so `LIMIT 10` over 150 matches
+  built 150 rows and dropped 140. Rows, their order and errors are
+  unchanged: a `RETURN` that can fail, and `DISTINCT`, still project every
+  row first. On `bolt_cypher_workload`, `execute_cypher` runs 22.3% fewer
+  instructions and allocates 15.6% fewer heap blocks (17.7% fewer bytes).
 - The temporal index allocates half as many heap blocks per node or edge. Each
   entity's valid-time and transaction-time timelines kept a hash map from
   version to position, and the entity kept a second hash map from `VersionId`
@@ -301,6 +328,12 @@ Highlights:
   -8.0%, heap allocations -21.3%).
 
 ### Fixed
+
+- Links in `docs/FEATURES.md` open their guides again. They were written from
+  the repository root, so 54 of them pointed at `docs/docs/...` and 404'd on
+  GitHub. Three anchors into `CLAUDE.md` and the changelog's missing
+  `CONTRIBUTING.md` link are fixed too. `tests/documentation_validation.rs`
+  now fails on a dead relative link or heading anchor in a living doc.
 
 - `DurabilityMode::Async` writes no longer stall behind the flush timer. When
   a writer's WAL stripe filled, the append slept until the background
@@ -2061,7 +2094,7 @@ db.query()
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on contributing to AletheiaDB.
+See [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md) for guidelines on contributing to AletheiaDB.
 
 ## References
 
