@@ -150,6 +150,46 @@ fn fuzz_matrix_matches_the_targets() {
     }
 }
 
+/// A lockfile the `audit` lane skips ships unscanned: `python/Cargo.lock`
+/// carried six RustSec vulnerabilities while CI scanned only the root one.
+#[test]
+fn audit_lane_scans_every_committed_lockfile() {
+    let out = std::process::Command::new("git")
+        .args(["ls-files", "--", "Cargo.lock", "*/Cargo.lock"])
+        .current_dir(workspace_root())
+        .output()
+        .expect("run git ls-files");
+    assert!(out.status.success(), "git ls-files failed");
+    let mut committed: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    committed.sort();
+    let mut audited: Vec<String> = lanes::AUDITED_LOCKFILES
+        .iter()
+        .map(|l| (*l).to_owned())
+        .collect();
+    audited.sort();
+    assert_eq!(
+        committed, audited,
+        "AUDITED_LOCKFILES must list every committed Cargo.lock"
+    );
+
+    let lane = lanes::find("audit").expect("audit lane");
+    let scanned: Vec<&str> = lane
+        .steps
+        .iter()
+        .filter_map(|s| {
+            s.args
+                .iter()
+                .position(|a| a == "--file")
+                .and_then(|i| s.args.get(i + 1))
+        })
+        .map(String::as_str)
+        .collect();
+    assert_eq!(scanned, lanes::AUDITED_LOCKFILES);
+}
+
 #[test]
 fn no_workflow_calls_a_ported_script() {
     for (file, text) in workflows() {
