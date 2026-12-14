@@ -990,7 +990,7 @@ already-recorded), all non-retriable. Durable persistence of lineage is a
 [docs/guides/derivation-lineage.md](docs/guides/derivation-lineage.md).
 
 **Confidence tripwire (experimental, `semantic-reasoning`):**
-`confidence_tripwire(&TripwireQuery)` joins the changefeed, downstream lineage
+`confidence_tripwire(&TripwireQuery)` joins the changefeed, trust reach
 and trust propagation: for a transaction-time window it reports each fact whose
 computed confidence crossed a threshold, its value before and after, and the
 upstream changes (with lineage hop depth) that moved it. Cursor-resumable and
@@ -1006,11 +1006,19 @@ head to anchor it. Read-only. See
 [docs/guides/provenance-hash-chain.md](docs/guides/provenance-hash-chain.md).
 
 **Retraction preview (experimental, `semantic-reasoning`):**
-`preview_retraction(&RetractionPreviewQuery)` joins downstream lineage and
+`preview_retraction(&RetractionPreviewQuery)` joins trust reach and
 trust propagation before a write: for the facts you are about to retract it
 lists each live conclusion that would lose computed confidence, its value now
 and after, its hop depth, and whether it loses all trust or falls below an
 optional threshold, largest drop first. Read-only. See
+[docs/guides/trust-propagation.md](docs/guides/trust-propagation.md).
+
+**Trust reach (experimental, `semantic-reasoning`):**
+`trust_dependents(&TrustReachQuery)` lists every live fact whose computed
+confidence reads a given fact, with hop depth and a shortest-path predecessor,
+by walking the head-following graph the trust evaluator walks rather than
+version-pinned lineage. The tripwire and the retraction preview take their
+candidates from it (ADR-0075). Read-only, `AS OF` capable. See
 [docs/guides/trust-propagation.md](docs/guides/trust-propagation.md).
 
 **Hidden premises (experimental, `semantic-temporal`):**

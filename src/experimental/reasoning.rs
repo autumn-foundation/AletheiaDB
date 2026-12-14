@@ -25,3 +25,5 @@ pub mod retraction_preview;
 pub mod synergy;
 /// Trust propagation: computed confidence over derivation lineage (Issue #3382).
 pub mod trust_propagation;
+/// Trust reach: the facts whose computed confidence reads a fact.
+pub mod trust_reach;
