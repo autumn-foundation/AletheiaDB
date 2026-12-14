@@ -303,6 +303,12 @@ Highlights:
 
 ### Fixed
 
+- Links in `docs/FEATURES.md` open their guides again. They were written from
+  the repository root, so 54 of them pointed at `docs/docs/...` and 404'd on
+  GitHub. Three anchors into `CLAUDE.md` and the changelog's missing
+  `CONTRIBUTING.md` link are fixed too. `tests/documentation_validation.rs`
+  now fails on a dead relative link or heading anchor in a living doc.
+
 - `DurabilityMode::Async` writes no longer stall behind the flush timer. When
   a writer's WAL stripe filled, the append slept until the background
   flusher's next tick while it held the commit lock, so one writer committed
@@ -2062,7 +2068,7 @@ db.query()
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on contributing to AletheiaDB.
+See [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md) for guidelines on contributing to AletheiaDB.
 
 ## References
 

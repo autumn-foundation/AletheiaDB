@@ -403,3 +403,203 @@ fn living_docs_reference_existing_source_paths() {
         dead.join("\n  ")
     );
 }
+
+// ---------------------------------------------------------------------------
+// Relative links and anchors in living documentation
+// ---------------------------------------------------------------------------
+
+/// Docs whose links must resolve: the living docs, the SDK READMEs, and the
+/// changelog (its links are followed from the release page).
+fn linked_docs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut docs = living_docs(root);
+    for extra in [
+        "CHANGELOG.md",
+        "python/README.md",
+        "clients/typescript/README.md",
+    ] {
+        let path = root.join(extra);
+        if path.is_file() {
+            docs.push(path);
+        }
+    }
+    docs.sort();
+    docs
+}
+
+/// `text` with fenced code blocks and inline code spans blanked out, so a
+/// link-shaped string inside an example is not checked.
+fn strip_code(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            out.push('\n');
+            continue;
+        }
+        if in_fence {
+            out.push('\n');
+            continue;
+        }
+        let mut in_span = false;
+        for c in line.chars() {
+            if c == '`' {
+                in_span = !in_span;
+            } else if !in_span {
+                out.push(c);
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Every inline Markdown link target (`[text](target)`) in `text`, code
+/// excluded. A target is cut at the first space, so `(a.md "title")` yields
+/// `a.md`.
+fn markdown_link_targets(text: &str) -> Vec<String> {
+    let text = strip_code(text);
+    let mut targets = Vec::new();
+    for (start, _) in text.match_indices("](") {
+        let target: String = text[start + 2..]
+            .chars()
+            .take_while(|&c| c != ')' && !c.is_whitespace())
+            .collect();
+        if !target.is_empty() {
+            targets.push(target);
+        }
+    }
+    targets
+}
+
+/// True for a target that leaves the repository (a URL, a mail address).
+fn is_external(target: &str) -> bool {
+    target.contains("://") || target.starts_with("mailto:")
+}
+
+/// The anchor GitHub gives a heading: lower case, punctuation other than
+/// `-` and `_` dropped, spaces turned into `-`.
+fn github_heading_slug(heading: &str) -> String {
+    heading
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|&c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect()
+}
+
+/// Every anchor a Markdown document defines: one per heading (a repeated
+/// heading gets `-1`, `-2`, ...), plus explicit `<a name>` / `<a id>` tags.
+fn markdown_anchors(text: &str) -> std::collections::HashSet<String> {
+    let mut anchors = std::collections::HashSet::new();
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let hashes = line.chars().take_while(|&c| c == '#').count();
+        if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
+            let slug = github_heading_slug(&line[hashes..].replace('`', ""));
+            let count = seen.entry(slug.clone()).or_insert(0);
+            anchors.insert(if *count == 0 {
+                slug
+            } else {
+                format!("{slug}-{count}")
+            });
+            *count += 1;
+        }
+        for marker in ["<a name=\"", "<a id=\""] {
+            for (start, _) in line.match_indices(marker) {
+                let rest = &line[start + marker.len()..];
+                if let Some(end) = rest.find('"') {
+                    anchors.insert(rest[..end].to_string());
+                }
+            }
+        }
+    }
+    anchors
+}
+
+#[test]
+fn markdown_link_targets_skip_code_and_titles() {
+    let text = "[a](b.md) `[x](y.md)` [c](d.md#e \"t\")\n```\n[f](g.md)\n```\n";
+    assert_eq!(
+        markdown_link_targets(text),
+        vec!["b.md".to_string(), "d.md#e".to_string()]
+    );
+}
+
+#[test]
+fn github_heading_slug_matches_github() {
+    assert_eq!(
+        github_heading_slug(" Atomic multi-write batches (`apply_batch`)"),
+        "atomic-multi-write-batches-apply_batch"
+    );
+    assert_eq!(github_heading_slug("Tracy Profiler"), "tracy-profiler");
+    assert_eq!(
+        github_heading_slug("⚠️ Pre-Commit: Checks"),
+        "-pre-commit-checks"
+    );
+}
+
+#[test]
+fn markdown_anchors_number_repeated_headings() {
+    let anchors =
+        markdown_anchors("# Usage\n## Usage\n```\n# not a heading\n```\n<a id=\"x\"></a>\n");
+    assert!(anchors.contains("usage"));
+    assert!(anchors.contains("usage-1"));
+    assert!(anchors.contains("x"));
+    assert!(!anchors.contains("not-a-heading"));
+}
+
+/// A relative link in a living doc must name a file that exists, resolved
+/// from the doc's own directory (as GitHub resolves it), and an anchor into a
+/// Markdown file must name a heading that file has. A move or a retitled
+/// heading that leaves a dead link fails here.
+#[test]
+fn living_docs_relative_links_resolve() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut dead = Vec::new();
+    for doc in linked_docs(root) {
+        let text = fs::read_to_string(&doc).expect("linked doc is readable");
+        let dir = doc.parent().unwrap_or(root);
+        let shown = doc.strip_prefix(root).unwrap_or(&doc).display().to_string();
+        for target in markdown_link_targets(&text) {
+            if is_external(&target) {
+                continue;
+            }
+            let (path, anchor) = target.split_once('#').unwrap_or((&target, ""));
+            let file = if path.is_empty() {
+                doc.clone()
+            } else {
+                dir.join(path)
+            };
+            if !file.exists() {
+                dead.push(format!("{shown}: {target} (no such file)"));
+                continue;
+            }
+            if anchor.is_empty() || file.extension().is_none_or(|ext| ext != "md") {
+                continue;
+            }
+            let linked = fs::read_to_string(&file).expect("linked Markdown file is readable");
+            if !markdown_anchors(&linked).contains(anchor) {
+                dead.push(format!("{shown}: {target} (no such heading)"));
+            }
+        }
+    }
+    dead.sort();
+    dead.dedup();
+    assert!(
+        dead.is_empty(),
+        "{} dead relative link(s) in living docs (links resolve from the doc's \
+         own directory):\n  {}",
+        dead.len(),
+        dead.join("\n  ")
+    );
+}
