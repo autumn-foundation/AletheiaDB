@@ -1083,16 +1083,12 @@ impl AletheiaMcpServer {
 
     /// Enable a uniqueness constraint on a label+property pair.
     pub fn enable_unique_constraint(&self, req: EnableUniqueConstraintRequest) -> String {
-        Self::extract_text(self.handle_enable_unique_constraint(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_enable_unique_constraint(req).into_call_result())
     }
 
     /// List all active uniqueness constraints.
-    pub fn list_unique_constraints(&self, req: ListUniqueConstraintsRequest) -> String {
-        Self::extract_text(self.handle_list_unique_constraints(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+    pub fn list_unique_constraints(&self, _req: ListUniqueConstraintsRequest) -> String {
+        Self::extract_text(self.run_list_unique_constraints())
     }
 
     /// Get node at a specific time.
@@ -1126,9 +1122,7 @@ impl AletheiaMcpServer {
     /// either field set, returns the schema as it existed at that bi-temporal
     /// instant. Never errors on an empty database.
     pub fn get_schema(&self, req: GetSchemaRequest) -> String {
-        Self::extract_text(self.handle_get_schema(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_get_schema(req).into_call_result())
     }
 
     /// Report the dataset's queryable bi-temporal extent: earliest/latest
@@ -1144,17 +1138,13 @@ impl AletheiaMcpServer {
     /// Query the upstream derivation lineage of a fact (Issue #3371): "what
     /// was this fact derived from?", transitively — the evidence chain.
     pub fn lineage_upstream(&self, req: crate::mcp::tools::LineageQueryRequest) -> String {
-        Self::extract_text(self.handle_lineage_upstream(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_lineage_query(req, true).into_call_result())
     }
 
     /// Query the downstream derivation lineage of a fact (Issue #3371): "what
     /// has been derived from this fact?", transitively — the blast radius.
     pub fn lineage_downstream(&self, req: crate::mcp::tools::LineageQueryRequest) -> String {
-        Self::extract_text(self.handle_lineage_downstream(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_lineage_query(req, false).into_call_result())
     }
 
     /// Get a holistic database statistics snapshot.
@@ -6026,26 +6016,31 @@ impl AletheiaMcpServer {
     }
 
     fn handle_enable_unique_constraint(&self, args: serde_json::Value) -> CallToolResult {
-        let req: EnableUniqueConstraintRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_enable_unique_constraint(req))
+            .into_call_result()
+    }
 
-        match self
-            .db
+    fn run_enable_unique_constraint(
+        &self,
+        req: EnableUniqueConstraintRequest,
+    ) -> ToolResult<CallToolResult> {
+        self.db
             .unique_constraint(&req.label, &req.property)
             .enable()
-        {
-            Ok(()) => self.success_json(json!({
-                "success": true,
-                "label": req.label,
-                "property": req.property
-            })),
-            Err(e) => self.db_error(e),
-        }
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(json!({
+            "success": true,
+            "label": req.label,
+            "property": req.property
+        })))
     }
 
     fn handle_list_unique_constraints(&self, _args: serde_json::Value) -> CallToolResult {
+        self.run_list_unique_constraints()
+    }
+
+    fn run_list_unique_constraints(&self) -> CallToolResult {
         let constraints = self.db.list_unique_constraints();
         let list: Vec<serde_json::Value> = constraints
             .into_iter()
@@ -7018,27 +7013,20 @@ impl AletheiaMcpServer {
     /// optionally as of a bi-temporal instant. Never errors on an empty
     /// database — returns a well-formed, empty summary instead.
     fn handle_get_schema(&self, args: serde_json::Value) -> CallToolResult {
-        let req: GetSchemaRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_get_schema(req))
+            .into_call_result()
+    }
 
-        let temporal = match self
-            .resolve_bitemporal_as_of(&req.as_of_valid_time, &req.as_of_transaction_time)
-        {
-            Ok(t) => t,
-            Err(result) => return result.into(),
-        };
-
-        let result = match temporal {
+    fn run_get_schema(&self, req: GetSchemaRequest) -> ToolResult<CallToolResult> {
+        let temporal =
+            self.resolve_bitemporal_as_of(&req.as_of_valid_time, &req.as_of_transaction_time)?;
+        let schema = match temporal {
             None => self.db.schema(),
             Some((vt, tt)) => self.db.schema_as_of(vt, tt),
-        };
-
-        match result {
-            Ok(schema) => self.success_json(self.schema_to_json(&schema)),
-            Err(e) => self.db_error(e),
         }
+        .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(self.schema_to_json(&schema)))
     }
 
     /// Render a finite timestamp as an RFC3339 string (UTC, microsecond
@@ -7153,26 +7141,23 @@ impl AletheiaMcpServer {
     /// tools (Issue #3371): resolve the root, run the closure in `direction`,
     /// paginate, and shape the response with `has_more`/`next_offset` (#3226).
     fn handle_lineage_query(&self, args: serde_json::Value, upstream: bool) -> CallToolResult {
-        let req: crate::mcp::tools::LineageQueryRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_lineage_query(req, upstream))
+            .into_call_result()
+    }
 
-        let root_req = crate::mcp::tools::LineageRefRequest {
-            entity_kind: req.entity_kind.clone(),
+    fn run_lineage_query(
+        &self,
+        req: crate::mcp::tools::LineageQueryRequest,
+        upstream: bool,
+    ) -> ToolResult<CallToolResult> {
+        let root = self.parse_lineage_ref(&crate::mcp::tools::LineageRefRequest {
+            entity_kind: req.entity_kind,
             id: req.id,
             version: req.version,
-        };
-        let root = match self.parse_lineage_ref(&root_req) {
-            Ok(r) => r,
-            Err(result) => return result.into(),
-        };
-
+        })?;
         let as_of =
-            match self.parse_opt_timestamp("as_of_transaction_time", &req.as_of_transaction_time) {
-                Ok(v) => v,
-                Err(result) => return result.into(),
-            };
+            self.parse_opt_timestamp("as_of_transaction_time", &req.as_of_transaction_time)?;
 
         let page_limit = req.limit.unwrap_or(100);
         let offset = req.offset.unwrap_or(0);
@@ -7226,7 +7211,7 @@ impl AletheiaMcpServer {
                 );
             }
         }
-        self.success_json(response)
+        Ok(self.success_json(response))
     }
 
     /// Handle the `lineage_upstream` tool (Issue #3371): "what was this fact
@@ -11845,3 +11830,6 @@ mod property_json_tool_tests;
 
 #[cfg(test)]
 mod similar_tool_tests;
+
+#[cfg(test)]
+mod schema_lineage_tool_tests;
