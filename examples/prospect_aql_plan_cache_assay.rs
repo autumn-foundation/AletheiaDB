@@ -321,6 +321,8 @@ fn main() {
     let n = env_usize("PROSPECT_NODES", 3000);
     let iters = env_usize("PROSPECT_ITERS", 200);
     let runs = env_usize("PROSPECT_RUNS", 7);
+    // Re-charter 2: repeat each class's statements this many times per arm.
+    let repeat = env_usize("PROSPECT_REPEAT", 1);
     let fx = build_fixture(n, 100);
     eprintln!("fixture built: {} writes, {} edges", fx.writes, fx.edges.len());
     let _ = &fx.tx_marks;
@@ -393,7 +395,7 @@ fn main() {
     for run in 0..runs {
         for (c, v) in prepared.iter().enumerate() {
             let mut t = [0u128; 3];
-            for (i, p) in v.iter().enumerate() {
+            for (i, p) in std::iter::repeat_n(v.iter(), repeat).flatten().enumerate() {
                 for k in 0..3 {
                     let arm = (i + k + run) % 3;
                     let start = Instant::now();
@@ -407,10 +409,10 @@ fn main() {
                 }
             }
             for (arm, name) in ["C", "P", "PP"].iter().enumerate() {
-                println!("{run}\t{}\t{name}\t{}\t{}", CLASSES[c], t[arm], v.len());
+                println!("{run}\t{}\t{name}\t{}\t{}", CLASSES[c], t[arm], v.len() * repeat);
             }
             let start = Instant::now();
-            for p in v {
+            for p in std::iter::repeat_n(v.iter(), repeat).flatten() {
                 let out = mcp.dispatch_tool_json(
                     "query",
                     serde_json::json!({"language": "aql", "query": p.text}),
@@ -421,7 +423,7 @@ fn main() {
                 "{run}\t{}\tMCP\t{}\t{}",
                 CLASSES[c],
                 start.elapsed().as_nanos(),
-                v.len()
+                v.len() * repeat
             );
         }
     }
