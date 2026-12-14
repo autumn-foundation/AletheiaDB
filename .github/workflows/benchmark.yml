@@ -52,7 +52,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: target
-          key: ${{ runner.os }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-v3-cargo-build-benchmark-${{ hashFiles('**/Cargo.lock') }}
           # Note: This cache excludes target/criterion, which is cached separately below
 
       - name: Cache Criterion baselines

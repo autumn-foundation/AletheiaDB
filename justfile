@@ -471,3 +471,10 @@ py-examples:
 # while any first-use snippet fails to compile or run. Log: <work>/clean-room.log.
 onramp-snippets work="":
     python3 scripts/onramp/clean_room_snippets.py {{ if work != "" { "--work " + work } else { "" } }}
+
+# Semaphore cache audit: for the last <runs> successful PR runs of a workflow,
+# show per job whether the `target` cache was restored, what the save did, its
+# size, the post-job save time and how many crates were compiled anyway.
+# Read-only (`gh api` GETs); needs an authenticated gh.
+ci-cache-audit runs="6" workflow="ci.yml":
+    python3 scripts/ci_cache_audit.py --runs {{runs}} --workflow {{workflow}}

@@ -216,3 +216,105 @@ fn workspace_root_holds_the_root_manifest() {
     assert!(workspace_root().join("Cargo.toml").is_file());
     assert!(workspace_root().join("crates/xtask/Cargo.toml").is_file());
 }
+
+/// Each `actions/cache` step that caches `target`, as (workflow, job, key
+/// template, step `if:` condition).
+fn target_caches() -> Vec<(String, String, String, Option<String>)> {
+    let mut out = Vec::new();
+    for (file, text) in workflows() {
+        let mut job = String::new();
+        let mut in_jobs = false;
+        let mut step_if: Option<String> = None;
+        let mut caching_target = false;
+        for line in text.lines() {
+            if line.starts_with("jobs:") {
+                in_jobs = true;
+                continue;
+            }
+            let t = line.trim();
+            // A job id is a two-space-indented `id:` line under `jobs:`.
+            if in_jobs
+                && line.starts_with("  ")
+                && !line.starts_with("   ")
+                && t.ends_with(':')
+                && !t.contains(' ')
+            {
+                job = t.trim_end_matches(':').to_owned();
+            }
+            if t.starts_with("- name:") || t.starts_with("- uses:") {
+                step_if = None;
+                caching_target = false;
+            }
+            if let Some(cond) = t.strip_prefix("if:") {
+                step_if = Some(cond.trim().to_owned());
+            }
+            if t == "path: target" {
+                caching_target = true;
+            }
+            if caching_target && let Some(key) = t.strip_prefix("key:") {
+                out.push((
+                    file.clone(),
+                    job.clone(),
+                    key.trim().to_owned(),
+                    step_if.clone(),
+                ));
+                caching_target = false;
+            }
+        }
+    }
+    out
+}
+
+/// A `target` cache key names one job's build (one toolchain, one feature
+/// set). Before this rule six jobs in four workflows shared
+/// `<os>-v2-cargo-build-target-<lock>`: the first job to save won, the rest
+/// restored a target dir they rebuilt from scratch, and the 60-second demo
+/// restored the ~20 GB test-suite target onto a runner with no room for it
+/// (`No space left on device`, Quickstart TTFQ on trunk fa9e3d7).
+#[test]
+fn cache_keys_are_per_job() {
+    // Jobs that run the same build may share a key. Each entry is a key
+    // template and the (workflow, job) pairs allowed to use it.
+    let shared: &[(&str, &[(&str, &str)])] = &[(
+        "${{ runner.os }}-cargo-build-mcpbench-${{ hashFiles('**/Cargo.lock') }}",
+        &[
+            ("benchmark.yml", "mcp-roundtrip-nightly"),
+            ("benchmark.yml", "mcp-roundtrip-smoke"),
+        ],
+    )];
+    let caches = target_caches();
+    assert!(caches.len() >= 8, "found only {caches:?}");
+    let mut by_key: std::collections::BTreeMap<&str, Vec<(&str, &str)>> =
+        std::collections::BTreeMap::new();
+    for (file, job, key, _) in &caches {
+        by_key
+            .entry(key.as_str())
+            .or_default()
+            .push((file.as_str(), job.as_str()));
+    }
+    for (key, users) in &by_key {
+        if users.len() < 2 {
+            continue;
+        }
+        let allowed = shared.iter().find(|(k, _)| k == key).map(|(_, u)| *u);
+        assert_eq!(
+            allowed.map(<[_]>::to_vec),
+            Some(users.clone()),
+            "target cache key {key} is shared by {users:?}; give each job its own key"
+        );
+    }
+    // The test matrix runs two toolchains, and a target dir from one rustc is
+    // useless to the other, so the key must name the toolchain.
+    let test_keys: Vec<_> = caches
+        .iter()
+        .filter(|(f, j, _, _)| f == "ci.yml" && j == "test")
+        .collect();
+    assert_eq!(test_keys.len(), 1, "{test_keys:?}");
+    let (_, _, key, cond) = test_keys[0];
+    assert!(key.contains("matrix.rust"), "ci.yml test key {key}");
+    assert_eq!(
+        cond.as_deref(),
+        Some("runner.os != 'Windows'"),
+        "the Windows test cells must not save their target cache"
+    );
+}
