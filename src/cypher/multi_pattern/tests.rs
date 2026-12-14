@@ -513,3 +513,122 @@ fn borrowed_operands_keep_predicate_results() {
         assert_eq!(got, want, "{predicate}");
     }
 }
+
+#[test]
+fn return_infallible_check_accepts_safe_shapes_only() {
+    let mut params = HashMap::new();
+    params.insert("p".to_string(), CypherParameterValue::Int(1));
+    let ok = |query: &str| {
+        let (pattern, _, ret) = parse_match_return(query);
+        return_is_infallible(&ret, &pattern, &params)
+    };
+
+    assert!(ok("MATCH (a)-[r]->(b) RETURN *"));
+    assert!(ok(
+        "MATCH (a)-[r]->(b) RETURN a, r AS rel, b.name, a.k AS k, $p, 1"
+    ));
+
+    // Undeclared variable or property, unbound parameter, function call.
+    assert!(!ok("MATCH (a)-[r]->(b) RETURN z"));
+    assert!(!ok("MATCH (a)-[r]->(b) RETURN a, z AS zz"));
+    assert!(!ok("MATCH (a)-[r]->(b) RETURN z.name"));
+    assert!(!ok("MATCH (a)-[r]->(b) RETURN a, $q"));
+    assert!(!ok("MATCH (a)-[r]->(b) RETURN toUpper(a.name)"));
+}
+
+/// Projection after `LIMIT` must not hide a projection error: a `RETURN` that
+/// fails still fails when `LIMIT 0` or a large `SKIP` returns no row.
+#[test]
+fn a_failing_return_still_fails_under_limit_and_skip() {
+    let db = AletheiaDB::new().expect("db");
+    triangle(&db);
+    let limits = db.default_query_limits();
+    for query in [
+        "MATCH (a:T)-[:R]->(b:T) RETURN a, z.name LIMIT 0",
+        "MATCH (a:T)-[:R]->(b:T) RETURN a, z ORDER BY a.k SKIP 100",
+    ] {
+        match run_limited(&db, query, &limits) {
+            Err(CypherError::SemanticError(_)) => {}
+            Err(other) => panic!("{query}: unexpected error {other:?}"),
+            Ok(_) => panic!("{query}: expected an error, got rows"),
+        }
+    }
+}
+
+/// A graph of `P` nodes with `name` and a tie-heavy `k`, joined by the
+/// distinct `R` edges in `edges`.
+fn order_graph(ks: &[Option<i64>], edges: &[(usize, usize)]) -> AletheiaDB {
+    use crate::core::property::PropertyMapBuilder;
+    let db = AletheiaDB::new().expect("db");
+    let ids: Vec<NodeId> = ks
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let mut props = PropertyMapBuilder::new().insert("name", format!("P{i}"));
+            if let Some(k) = k {
+                props = props.insert("k", *k);
+            }
+            db.create_node("P", props.build()).expect("node")
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    for &(a, b) in edges {
+        let (a, b) = (a % ids.len(), b % ids.len());
+        if seen.insert((a, b)) {
+            db.create_edge(ids[a], ids[b], "R", PropertyMapBuilder::new().build())
+                .expect("edge");
+        }
+    }
+    db
+}
+
+/// Run `query` on the multi-variable evaluator and render each row.
+fn rendered_rows(db: &AletheiaDB, query: &str) -> Vec<String> {
+    let limits = db.default_query_limits();
+    run_limited(db, query, &limits)
+        .and_then(|r| {
+            r.collect_all()
+                .map_err(|e| CypherError::SemanticError(e.to_string()))
+        })
+        .unwrap_or_else(|e| panic!("{query}: {e:?}"))
+        .iter()
+        .map(|row| format!("{row:?}"))
+        .collect()
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+
+    /// Late projection (sort, skip and limit the bindings, then project)
+    /// returns the same rows, in the same order, as projecting first.
+    /// `DISTINCT` forces the project-first path; every row is unique (it
+    /// returns both endpoints of a distinct edge), so it removes nothing.
+    #[test]
+    fn late_projection_matches_project_first(
+        ks in proptest::collection::vec(proptest::option::of(0i64..4), 1..10),
+        edges in proptest::collection::vec((0usize..10, 0usize..10), 0..30),
+        order in proptest::sample::select(vec![
+            "",
+            "ORDER BY b.k",
+            "ORDER BY b.k DESC",
+            "ORDER BY b.k DESC, a.k",
+            "ORDER BY a.k, b.name DESC",
+        ]),
+        skip in proptest::option::of(0usize..6),
+        limit in proptest::option::of(0usize..8),
+    ) {
+        let db = order_graph(&ks, &edges);
+        let mut tail = order.to_string();
+        if let Some(s) = skip {
+            tail.push_str(&format!(" SKIP {s}"));
+        }
+        if let Some(l) = limit {
+            tail.push_str(&format!(" LIMIT {l}"));
+        }
+        let ret = "a, b.name, b.k AS bk";
+        let late = rendered_rows(&db, &format!("MATCH (a:P)-[:R]->(b:P) RETURN {ret} {tail}"));
+        let first =
+            rendered_rows(&db, &format!("MATCH (a:P)-[:R]->(b:P) RETURN DISTINCT {ret} {tail}"));
+        proptest::prop_assert_eq!(late, first);
+    }
+}

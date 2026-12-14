@@ -21,7 +21,7 @@ For high-throughput workloads with multiple operations, use `append_batch()` for
 - Better CPU cache locality during serialization
 - 20-50% throughput improvement for batch sizes > 10
 
-**See [docs/WAL.md](docs/WAL.md) for comprehensive WAL documentation.**
+**See [docs/WAL.md](WAL.md) for comprehensive WAL documentation.**
 
 ### Persistence Systems
 
@@ -49,9 +49,9 @@ AletheiaDB provides four persistence layers for different needs:
 - Atomic write (temp → rename); consistent point-in-time snapshot at WAL LSN
 - `AletheiaDB::backup(path)` / `::restore(path)` / `::restore_to_data_dir(path, dir)`
 - CLI: `aletheia backup <path>` / `aletheia restore <path>`
-- See [docs/guides/backup-restore.md](docs/guides/backup-restore.md)
+- See [docs/guides/backup-restore.md](guides/backup-restore.md)
 
-**See [docs/guides/PERSISTENCE.md](docs/guides/PERSISTENCE.md) for comprehensive persistence documentation.**
+**See [docs/guides/PERSISTENCE.md](guides/PERSISTENCE.md) for comprehensive persistence documentation.**
 
 ### Vector Storage & Indexing
 
@@ -104,9 +104,9 @@ let similar = db.find_similar(node_id, 10)?;
 - Full bi-temporal versioning
 
 **See:**
-- [docs/guides/vector-search-integration.md](docs/guides/vector-search-integration.md) - Complete API reference
-- [docs/guides/vector-search-performance.md](docs/guides/vector-search-performance.md) - Tuning guide
-- [docs/VECTOR_SEARCH_DESIGN.md](docs/VECTOR_SEARCH_DESIGN.md) - Architecture and roadmap
+- [docs/guides/vector-search-integration.md](guides/vector-search-integration.md) - Complete API reference
+- [docs/guides/vector-search-performance.md](guides/vector-search-performance.md) - Tuning guide
+- [docs/VECTOR_SEARCH_DESIGN.md](VECTOR_SEARCH_DESIGN.md) - Architecture and roadmap
 
 ### Hybrid Query API
 
@@ -136,7 +136,7 @@ let results = db.query()
 - Graph+Vector hybrid: <20ms
 - Full hybrid (temporal): <30ms
 
-**See [docs/guides/hybrid-query-guide.md](docs/guides/hybrid-query-guide.md) for complete guide.**
+**See [docs/guides/hybrid-query-guide.md](guides/hybrid-query-guide.md) for complete guide.**
 
 ### Tiered Storage
 
@@ -178,7 +178,7 @@ let db = AletheiaDB::with_unified_config(config)?;
 - LSN-based WAL truncation for efficient recovery
 - Latency metrics with percentiles (p50, p95, p99)
 
-**See [docs/guides/tiered-storage-guide.md](docs/guides/tiered-storage-guide.md) for complete guide.**
+**See [docs/guides/tiered-storage-guide.md](guides/tiered-storage-guide.md) for complete guide.**
 
 ### Background Adjacency Maintenance (Issue #3810)
 
@@ -232,7 +232,7 @@ with timing.
 opt-out for `AletheiaDB::new()`/`open()`, which take no config, and the switch a
 profiler flips to compare the two read paths in one binary.
 
-**See [docs/adr/0060-background-adjacency-maintenance.md](docs/adr/0060-background-adjacency-maintenance.md).**
+**See [docs/adr/0060-background-adjacency-maintenance.md](adr/0060-background-adjacency-maintenance.md).**
 
 **Buffer-reuse reads (Issue #3808).** `get_outgoing_edges` / `get_incoming_edges`
 (and `_with_label`) allocate one `Vec` on each call, on the frozen path and on
@@ -242,7 +242,7 @@ first) and returns the count appended. It does not allocate when `buf` has
 capacity. Unlike `_iter`, it keeps no shard guard. On a replica, it runs in the
 apply gate. The gate can retry a read: `ApplyGate::read_append` truncates the
 buffer before each attempt. See
-[docs/adr/0068-buffer-reuse-adjacency-reads.md](docs/adr/0068-buffer-reuse-adjacency-reads.md).
+[docs/adr/0068-buffer-reuse-adjacency-reads.md](adr/0068-buffer-reuse-adjacency-reads.md).
 
 ### MCP Server (Claude Integration)
 
@@ -299,7 +299,7 @@ on a non-loopback bind is **refused** unless
 **progressive catalog** by default (13 core tools + `search_tools` +
 `call_tool`; `ALETHEIADB_MCP_CATALOG=full` lists all). The gate checks RBAC
 against the inner tool of `call_tool` (Issue #3916). See
-[docs/guides/daemon-mode.md](docs/guides/daemon-mode.md).
+[docs/guides/daemon-mode.md](guides/daemon-mode.md).
 
 **Available Tools:**
 | Category | Tools |
@@ -309,8 +309,8 @@ against the inner tool of `call_tool` (Issue #3916). See
 | **Batch** | `apply_batch` (ordered multi-op write batch committing all-or-nothing in one transaction; edge ops may reference batch-created nodes via `$alias`/`$<index>` local refs; see below) |
 | **Traversal** | `traverse` (multi-hop graph traversal; optional bi-temporal `as_of_valid_time`/`as_of_transaction_time`) |
 | **Vector** | `find_similar`, `enable_vector_index`, `list_vector_indexes` |
-| **Embeddings** | `embed_query`, `embed_text`, `semantic_search`, `create_node_with_embedding`, `update_node_embedding` (generate embeddings from text and run text-based semantic search; require the `embeddings` feature + a configured model, else return a structured unavailable/precondition error — see [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md#mcp-embedding-tools)) |
-| **Semantic** | `semantic_path`, `concept_analogy`, `concept_mean`, `find_duplicate_candidates`, `semantic_horizon`, `context_aspects` (read-only analysis over the stable `semantic-search` cohort; gated on the `semantic-search` feature — return `FAILED_PRECONDITION` with `required_feature` when absent; see [docs/guides/mcp-semantic-search-tools.md](docs/guides/mcp-semantic-search-tools.md)) |
+| **Embeddings** | `embed_query`, `embed_text`, `semantic_search`, `create_node_with_embedding`, `update_node_embedding` (generate embeddings from text and run text-based semantic search; require the `embeddings` feature + a configured model, else return a structured unavailable/precondition error — see [docs/EMBEDDINGS.md](EMBEDDINGS.md#mcp-embedding-tools)) |
+| **Semantic** | `semantic_path`, `concept_analogy`, `concept_mean`, `find_duplicate_candidates`, `semantic_horizon`, `context_aspects` (read-only analysis over the stable `semantic-search` cohort; gated on the `semantic-search` feature — return `FAILED_PRECONDITION` with `required_feature` when absent; see [docs/guides/mcp-semantic-search-tools.md](guides/mcp-semantic-search-tools.md)) |
 | **Temporal** | `get_node_at_time`, `get_edge_at_time`, `find_nodes_at_time` (point-in-time find by label/property, no NodeId needed), `get_node_at_valid_time`, `get_node_at_transaction_time`, `get_edge_at_valid_time`, `get_edge_at_transaction_time` (single-dimension point-in-time reads), `get_node_history`, `get_edge_history`, `diff_node_versions`, `diff_edge_versions` (version history + pairwise diff), `temporal_extent` (dataset's queryable bi-temporal extent; optional by_label breakdown), `get_belief_revisions` (audit when/why the database changed its mind about a node/edge — classified revision sequence + confidence trajectory; requires the `semantic-temporal` feature; see below) |
 | **Changefeed** | `list_changes` (pull: what changed in a tx-time window), `await_changes` (push long-poll: block for the next committed changes; see below) |
 | **Drift alarms** | `create_drift_monitor`, `list_drift_monitors`, `delete_drift_monitor`, `query_drift_alarms`, `resolve_drift_alarm` (declare/manage semantic-drift monitors and query/resolve durable drift alarms; require the `semantic-temporal` feature — else `FAILED_PRECONDITION` with `required_feature`; Issue #3367) |
@@ -325,7 +325,7 @@ against the inner tool of `call_tool` (Issue #3916). See
 | **Constraints** | `enable_unique_constraint` (enable a uniqueness constraint on a label+property pair; fails fast on existing duplicates), `list_unique_constraints` (list active uniqueness constraints) |
 | **Namespaces** | `list_namespaces`, `describe_namespace`, `create_namespace` (agent-scoped namespaces — register/list/describe scopes with O(1) current-state node/edge counts; writing to an unknown namespace auto-registers it; see Namespaces guide) |
 | **Audit** | `audit_export` (produce a SIGNED, self-contained bi-temporal + provenance audit export of one node/edge, verifiable OFFLINE with only the signer's public key — for compliance, GDPR/CCPA subject-access, legal discovery; optional `redact_keys`) |
-| **GDPR crypto-shred (Admin)** | `designate_subject`, `erase_subject` (the only Admin-class tools; designate GDPR erasure targets then irreversibly destroy their key material — sealed payload becomes permanently undecryptable — returning a signed erasure attestation; require encryption configured; see [docs/guides/crypto-shred.md](docs/guides/crypto-shred.md)) |
+| **GDPR crypto-shred (Admin)** | `designate_subject`, `erase_subject` (the only Admin-class tools; designate GDPR erasure targets then irreversibly destroy their key material — sealed payload becomes permanently undecryptable — returning a signed erasure attestation; require encryption configured; see [docs/guides/crypto-shred.md](guides/crypto-shred.md)) |
 
 **Atomic multi-write batches (Issue #3231)**: `apply_batch` accepts an
 **ordered** array of write operations (`create_node`, `create_edge`,
@@ -357,7 +357,7 @@ self-loop counts once). Success returns per-op results in input order (ids +
 version ids for creates/updates) and a `ref_map` alias→committed-id. v1
 limits: no update/delete of batch-created refs, one write per committed
 entity per batch, no version_id on deletes. See
-[docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md#atomic-multi-write-batches-apply_batch).
+[docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#atomic-multi-write-batches-apply_batch).
 
 **`query` tool (read-only Cypher/AQL):** Lets an LLM answer a multi-hop,
 filtered, temporally-scoped question with **one declarative statement** instead
@@ -375,7 +375,7 @@ self-correct. When the `cypher` feature is not compiled in, `language:"cypher"`
 returns `language_unavailable` (AQL is always available). The query tool's
 `kind` field is preserved verbatim; the uniform `code`/`retriable` fields
 below are carried additively alongside it. See
-[docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md).
+[docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md).
 
 **Structured error codes with retriable flag (Issue #3234)**: Every MCP tool
 error response is `{"error": {"code", "message", "retriable", "details"?}}`.
@@ -395,7 +395,7 @@ Recovery loop: `retriable: true` -> retry with backoff; `INVALID_ARGUMENT` /
 `FAILED_PRECONDITION` / `CONSTRAINT_VIOLATION` -> repair the call from
 `message` + `details` and re-issue; otherwise escalate. Codes may be added
 over time but never change meaning; treat unknown codes as non-retriable. See
-[docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md#structured-error-codes-and-the-retriable-contract).
+[docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#structured-error-codes-and-the-retriable-contract).
 For a database error, the code table is `Error::classify` in
 `src/core/error_code.rs` (Issue #3899). MCP, the HTTP query path
 (`execute_query`, `bulk_execute_query`, `find_node`), and the Python SDK
@@ -428,8 +428,8 @@ HTTP routes and MCP `tools/call` (charged once, on the replay). The `/mcp` gate
 holds a clone of the same limiter, so the buckets are shared. It charges
 non-tool methods, refused frames, and auth failures (per peer IP). It does not
 charge a passing `tools/call` (Issue #3919). See
-[docs/adr/0069-framework-errors-and-native-rate-limiting.md](docs/adr/0069-framework-errors-and-native-rate-limiting.md)
-and [docs/adr/0070-mcp-gate-rate-limiting.md](docs/adr/0070-mcp-gate-rate-limiting.md).
+[docs/adr/0069-framework-errors-and-native-rate-limiting.md](adr/0069-framework-errors-and-native-rate-limiting.md)
+and [docs/adr/0070-mcp-gate-rate-limiting.md](adr/0070-mcp-gate-rate-limiting.md).
 
 **Database stats (Issue #3222)**: `database_stats` (no arguments) returns a
 holistic snapshot in one call so an LLM/operator can orient itself before
@@ -443,7 +443,7 @@ disk tier is not configured — never misleading zeros — or counters plus a
 `healthy`). Backed by the public `AletheiaDB::stats()` returning a
 serializable `DatabaseStats`; every field is an O(1)/cached counter read
 (no version scans; see Issue #212), so it is safe to call frequently. See
-[docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md#database-stats-and-storage-tier-health-database_stats).
+[docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#database-stats-and-storage-tier-health-database_stats).
 
 **Per-query resource limits (Issue #3368)**: the wall-clock-timeout and
 result-byte-cap enforcement that guards the `query` tool now also governs the
@@ -479,7 +479,7 @@ follow-up. `database_stats` additively surfaces a
 counted — they self-disclose via `truncated`/`has_more`). **v1 scope for these
 read tools:** server defaults only (no per-call `limits` override), **post-hoc**
 byte cap (the response is fully serialized then rejected if over cap). See
-[docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md#extended-to-the-read-tools-issue-3368-residue).
+[docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#extended-to-the-read-tools-issue-3368-residue).
 **Engine lane (landed):** the executor now enforces limits *cooperatively*
 inside its pull-based iterator pipeline via a `ResourceGuardIterator` — a
 row-granular guard checked before each `next()` that aborts the scan (no
@@ -500,7 +500,7 @@ the <1µs single-hop target measure, so 0% there), a **concurrency soak**
 The guard is skipped entirely under a fully-unlimited (`disabled()`) config
 (zero-alloc fast path). Still deferred: true per-allocation memory accounting +
 spill, HTTP-surface memory dimension, per-call overrides on the MCP read tools.
-See [docs/guides/query-resource-limits.md](docs/guides/query-resource-limits.md).
+See [docs/guides/query-resource-limits.md](guides/query-resource-limits.md).
 
 **Valid-time writes (Issue #3221)**: `create_node`, `create_edge`,
 `update_node`, `update_edge`, `delete_node`, and `delete_edge` accept an
@@ -511,7 +511,7 @@ behavior exactly (valid time defaults to the transaction time). On
 `delete_node`, `valid_time` is not supported together with `detach: true`
 (cascade delete does not support backdating). Transaction time is always
 system-assigned and cannot be set. See
-[docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md#recording-facts-at-a-specific-valid-time).
+[docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#recording-facts-at-a-specific-valid-time).
 
 **Valid-time retraction (Issue #3230)**: `retract_node` / `retract_edge`
 close an entity's valid-time interval at an optional `valid_time` (default
@@ -523,7 +523,7 @@ unless `detach: true`, which co-retracts edges and reports
 `edges_retracted`); re-retraction is an idempotent no-op returning the
 existing `[valid_from, valid_to)` interval. Rust API:
 `retract_node(_detach)` / `retract_edge` on `AletheiaDB`. See
-[docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md#retracting-a-fact-closing-valid-time).
+[docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#retracting-a-fact-closing-valid-time).
 
 **Append-only valid-time supersession on update (ADR-0061)**: an update with
 `valid_from = t` no longer leaves the superseded version's valid-time prefix
@@ -544,7 +544,7 @@ the per-entity version cap. `get_node_valid_time_slices` /
 `get_edge_valid_time_slices` return the current partition. Delete
 withdraws every slice; retraction keeps the earlier slices. Still-recorded
 versions never migrate to the cold tier. See
-[docs/adr/0061-append-only-valid-time-supersession.md](docs/adr/0061-append-only-valid-time-supersession.md).
+[docs/adr/0061-append-only-valid-time-supersession.md](adr/0061-append-only-valid-time-supersession.md).
 
 **Point-in-time (AS OF) traversal (Issue #3225)**: `traverse` accepts optional
 `as_of_valid_time` / `as_of_transaction_time` (ISO 8601 / RFC 3339 or
@@ -562,7 +562,7 @@ the *other* one is supplied but it isn't, mirroring `get_schema`'s `as_of_*`
 convention -- note that recalling a since-deleted edge requires anchoring
 *both* dimensions before the deletion, not just `as_of_valid_time` (see the
 guide below for why). See
-[docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md#point-in-time-as-of-graph-traversal).
+[docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#point-in-time-as-of-graph-traversal).
 
 **Point-in-time (AS OF) node find (Issue #3236)**: `find_nodes_at_time`
 resolves *"the Person named Alice, as of 2024-01-01"* in one call, without a
@@ -590,7 +590,7 @@ the same `max_schema_as_of_entities` limit bi-temporal `get_schema` uses
 `sampled: true` and `total_matching` counts matches within the sampled
 candidate set only. Properties are reconstructed only for label matches; a
 temporal label index is a deliberate follow-up. See
-[docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md#point-in-time-as-of-node-find-by-label-and-property).
+[docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#point-in-time-as-of-node-find-by-label-and-property).
 
 **Temporal bounds on read responses (Issue #3232)**: every node/edge read
 response (`get_node`, `create_node`, `update_node`, `get_edge`, `create_edge`,
@@ -608,7 +608,7 @@ cannot be loaded, the whole `temporal` block is omitted (mirroring
 `provenance`). The shape is identical for nodes
 and edges, current and point-in-time; `get_node_history` keeps its existing
 microseconds-as-string format. See
-[docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md#temporal-bounds-on-read-responses).
+[docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#temporal-bounds-on-read-responses).
 
 **Vector properties are elided by default (Issue #3220)**: `get_node`,
 `list_nodes`, `get_edge`, `list_edges`, `get_outgoing_edges`,
@@ -677,7 +677,7 @@ empty success. Omitting the budget parameters reproduces prior behavior exactly,
 and a **misspelled/unknown budget key** (e.g. `max_tokens`) is ignored — the
 full response is returned — so use the exact key names. Write/admin tools are out
 of scope. See
-[docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md#token-budget-aware-responses-issue-3353).
+[docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#token-budget-aware-responses-issue-3353).
 
 **Temporal extent (Issue #3238)**: `temporal_extent` reports the dataset's
 queryable bi-temporal extent — the earliest/latest valid-time and
@@ -694,7 +694,7 @@ bounds folded from hot-tier history. Overall bounds also span history
 migrated to the cold tier across restarts (Issue #3389): the cold store
 persists its per-dimension extent bounds and they are merged into the
 aggregate at startup (the per-label breakdown remains hot-tier-only). See
-[docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md#discovering-the-queryable-temporal-extent-temporal_extent).
+[docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#discovering-the-queryable-temporal-extent-temporal_extent).
 
 **Cursor continuation for large scans (Issue #3360)**: the bounded read tools
 (`list_nodes`, `find_nodes_at_time`, `get_outgoing_edges`,
@@ -742,14 +742,14 @@ remains unchanged for backward compatibility. The `query` tool returns a structu
 `unsupported_construct` error for cursor requests in v1 (no silent fallback);
 `list_edges` is not cursorable (it does not enumerate edges — use the
 adjacency tools). See
-[docs/guides/mcp-query-tool.md](docs/guides/mcp-query-tool.md#paging-large-results-cursor-continuation).
+[docs/guides/mcp-query-tool.md](guides/mcp-query-tool.md#paging-large-results-cursor-continuation).
 
 **Authentication & RBAC (Issue #3350)**: both server surfaces (MCP and
 HTTP) require an API key by default and refuse to start with zero
 credentials; anonymous access is an explicit opt-in
 (`ALETHEIADB_AUTH_MODE=anonymous`) with a prominent warning. Four roles
 (admin/writer/reader/metrics) gate every tool/route via a classification
-kept in lockstep with [docs/guides/access-control-matrix.md](docs/guides/access-control-matrix.md)
+kept in lockstep with [docs/guides/access-control-matrix.md](guides/access-control-matrix.md)
 by CI conformance tests. Keys are stored as SHA-256 hashes
 (`{data_dir}/auth/keys.json`, 0600), verified constant-time and re-verified
 per call (revocation is immediate); auth failures are a uniform
@@ -772,7 +772,7 @@ sessions authenticate via `ALETHEIADB_MCP_API_KEY`; key lifecycle is served
 by the HTTP `/admin/keys*` endpoints. Programmatic
 `AletheiaMcpServer::new()` stays anonymous (embedded API); use
 `with_auth(db, McpAuthConfig)` to serve. See
-[docs/guides/security-quickstart.md](docs/guides/security-quickstart.md).
+[docs/guides/security-quickstart.md](guides/security-quickstart.md).
 
 **Programmatic Usage:**
 ```rust
@@ -813,7 +813,7 @@ ORDER BY score DESC
 LIMIT 10
 ```
 
-**See [docs/query-language-design.md](docs/query-language-design.md) for complete grammar and semantics.**
+**See [docs/query-language-design.md](query-language-design.md) for complete grammar and semantics.**
 
 ### Cypher Query Language
 
@@ -910,7 +910,7 @@ let results = db.execute_cypher_with_params("MATCH (n:Person {name: $name}) RETU
 - `vector.cosine()`, `vector.euclidean()` distance functions
 - Hybrid: graph traversal + vector ranking in one query
 
-**See [docs/plans/2026-03-26-cypher-query-language.md](docs/plans/2026-03-26-cypher-query-language.md) for complete Cypher grammar and implementation details.**
+**See [docs/plans/2026-03-26-cypher-query-language.md](plans/2026-03-26-cypher-query-language.md) for complete Cypher grammar and implementation details.**
 
 ### Graph Sharding
 
@@ -945,13 +945,13 @@ let shard = coordinator.router().route_node("Person");
 - Need geographic distribution
 - Require isolation between domains
 
-**See [docs/guides/sharding-guide.md](docs/guides/sharding-guide.md) for complete guide.**
+**See [docs/guides/sharding-guide.md](guides/sharding-guide.md) for complete guide.**
 
 ### Embedding Generation (Optional)
 
 Optional embedding providers via feature flags (OpenAI, HuggingFace, Ollama, ONNX).
 
-**See [docs/EMBEDDINGS.md](docs/EMBEDDINGS.md) for comprehensive user guide.**
+**See [docs/EMBEDDINGS.md](EMBEDDINGS.md) for comprehensive user guide.**
 
 ### Derivation Lineage (Issue #3371)
 
@@ -987,7 +987,7 @@ entries with the version-pinned ref, `depth`, `status`, plus `has_more` /
 dangling ref, `INVALID_ARGUMENT` for self/cycle, `FAILED_PRECONDITION` for
 already-recorded), all non-retriable. Durable persistence of lineage is a
 #3413 follow-up; the #3427 attribution caveat applies. See
-[docs/guides/derivation-lineage.md](docs/guides/derivation-lineage.md).
+[docs/guides/derivation-lineage.md](guides/derivation-lineage.md).
 
 **Confidence tripwire (experimental, `semantic-reasoning`):**
 `confidence_tripwire(&TripwireQuery)` joins the changefeed, trust reach
@@ -995,7 +995,7 @@ and trust propagation: for a transaction-time window it reports each fact whose
 computed confidence crossed a threshold, its value before and after, and the
 upstream changes (with lineage hop depth) that moved it. Cursor-resumable and
 read-only. See
-[docs/guides/trust-propagation.md](docs/guides/trust-propagation.md).
+[docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
 **Premise attestation (experimental, `semantic-reasoning`):**
 `attest_premises(&PremiseAttestationQuery)` joins upstream derivation lineage
@@ -1003,7 +1003,7 @@ and the provenance hash chain: for a conclusion and every premise version it
 reports whether that exact version is sealed and whether its entity still
 verifies, with one verdict (`intact`, `incomplete`, `tampered`) and the chain
 head to anchor it. Read-only. See
-[docs/guides/provenance-hash-chain.md](docs/guides/provenance-hash-chain.md).
+[docs/guides/provenance-hash-chain.md](guides/provenance-hash-chain.md).
 
 **Retraction preview (experimental, `semantic-reasoning`):**
 `preview_retraction(&RetractionPreviewQuery)` joins trust reach and
@@ -1011,7 +1011,7 @@ trust propagation before a write: for the facts you are about to retract it
 lists each live conclusion that would lose computed confidence, its value now
 and after, its hop depth, and whether it loses all trust or falls below an
 optional threshold, largest drop first. Read-only. See
-[docs/guides/trust-propagation.md](docs/guides/trust-propagation.md).
+[docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
 **Trust reach (experimental, `semantic-reasoning`):**
 `trust_dependents(&TrustReachQuery)` lists every live fact whose computed
@@ -1019,7 +1019,7 @@ confidence reads a given fact, with hop depth and a shortest-path predecessor,
 by walking the head-following graph the trust evaluator walks rather than
 version-pinned lineage. The tripwire and the retraction preview take their
 candidates from it (ADR-0075). Read-only, `AS OF` capable. See
-[docs/guides/trust-propagation.md](docs/guides/trust-propagation.md).
+[docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
 **Hidden premises (experimental, `semantic-temporal`):**
 `hidden_premises(&HiddenPremiseQuery)` joins derivation lineage and
@@ -1028,7 +1028,7 @@ see whose upstream lineage reaches facts outside the scope, with each hidden
 premise's namespace and hop depth. It answers "did a private note get promoted
 into the shared knowledge base?" and "can this agent check what it sees?".
 Cursor-paged and read-only. See
-[docs/guides/derivation-lineage.md](docs/guides/derivation-lineage.md).
+[docs/guides/derivation-lineage.md](guides/derivation-lineage.md).
 
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version
@@ -1036,7 +1036,7 @@ history: it reports each live conclusion with a premise that was `revised`
 (a newer non-structural version exists), `retracted` (deleted or retracted),
 or `inherited` (the premise is itself a stale conclusion), with when it went
 stale, upstream conclusions first. Cursor-paged and read-only. See
-[docs/guides/derivation-lineage.md](docs/guides/derivation-lineage.md).
+[docs/guides/derivation-lineage.md](guides/derivation-lineage.md).
 
 **Drift lineage (experimental, `semantic-temporal`):**
 `explain_drift_alarm(alarm_id, LineageQueryOptions)` joins drift alarms and
@@ -1044,7 +1044,7 @@ derivation lineage: it diffs the upstream lineage of a per-entity alarm's two
 compared versions and reports each upstream fact that was `revised`, `added`
 or `dropped` between them, with hop depth and current status, nearest first.
 A label-centroid alarm is `INVALID_ARGUMENT`. Read-only. See
-[docs/guides/derivation-lineage.md](docs/guides/derivation-lineage.md).
+[docs/guides/derivation-lineage.md](guides/derivation-lineage.md).
 
 ### Schema Constraints: Property Types & Required Keys (Issue #3378)
 
@@ -1091,7 +1091,7 @@ restore). #3218 uniqueness constraints are in `.albk` too (format 6).
 **v1 scope:** Rust API + a minimal MCP error-classification hunk only. MCP/CLI
 declaration tools and AQL/Cypher DDL (#560) are follow-ups.
 
-**See [docs/guides/schema-constraints.md](docs/guides/schema-constraints.md).**
+**See [docs/guides/schema-constraints.md](guides/schema-constraints.md).**
 
 ### Changefeed Subscriptions (Issue #3375)
 
@@ -1112,7 +1112,7 @@ the last event drained); duplicates on resume dedup by that stable cursor
 `(tx_time, kind, entity_id, version_id)`. Caps are configurable via `set_changefeed_config`
 (defaults: 128 subscriptions, 1024-event buffer); exceeding the subscription cap fails
 `subscribe_changes` with `CapacityExceeded`. Dropping a `Subscription` deregisters it. v1 is
-in-memory (no WAL change). See [docs/guides/reacting-to-change.md](docs/guides/reacting-to-change.md).
+in-memory (no WAL change). See [docs/guides/reacting-to-change.md](guides/reacting-to-change.md).
 
 **MCP `await_changes` long-poll + HTTP SSE stream (changefeed surface):** the
 `await_changes` MCP tool (read-class) wraps this primitive as a **stateless**
@@ -1176,7 +1176,7 @@ proceeds with an empty registry. Caveats mirror `temporal_extent` (#3238) /
 point-in-time reads: cold-tier/truncation eviction can make a pinned version
 unreadable, and pinning "now" excludes future-valid facts. MCP exposure and an
 `AS OF SNAPSHOT <name>` query DDL are a coordinated follow-up (this wave is
-Rust-API-only). See [docs/guides/snapshot-pin.md](docs/guides/snapshot-pin.md).
+Rust-API-only). See [docs/guides/snapshot-pin.md](guides/snapshot-pin.md).
 
 ### Multi-Tenant Isolation (Issue #3365)
 
@@ -1212,7 +1212,7 @@ interner is process-global (a documented cross-tenant capacity/DoS caveat — da
 values are never shared, per-tenant interners are a follow-up), and admin *tool*
 wiring on the MCP/HTTP/CLI surfaces plus #3350 identity→tenant binding are
 coordinated follow-ups that compose directly on this core. See
-[docs/guides/multi-tenancy.md](docs/guides/multi-tenancy.md).
+[docs/guides/multi-tenancy.md](guides/multi-tenancy.md).
 
 ### Asynchronous Replication (Issue #3355)
 
@@ -1257,8 +1257,8 @@ under primary loss equals replication lag at failure, surfaced via
 `replication_progress()`/`database_stats`. Manual failover only — no
 automatic election or fencing (split-brain risk if an old primary is not
 isolated before promotion). See
-[docs/guides/replication-guide.md](docs/guides/replication-guide.md) and
-[docs/guides/promotion-runbook.md](docs/guides/promotion-runbook.md).
+[docs/guides/replication-guide.md](guides/replication-guide.md) and
+[docs/guides/promotion-runbook.md](guides/promotion-runbook.md).
 
 ### Encryption & Compliance
 
@@ -1297,7 +1297,7 @@ encryption code or write-path overhead.
   undecryptable, emitting a signed erasure attestation. Exposed as the
   Admin-class MCP tools `designate_subject` / `erase_subject`.
 
-**Start here: [docs/guides/encryption.md](docs/guides/encryption.md)** — the end-to-end encryption narrative that ties these pieces together. **See also [docs/ENCRYPTION.md](docs/ENCRYPTION.md), [docs/adr/0028-encryption-at-rest.md](docs/adr/0028-encryption-at-rest.md), and [docs/guides/crypto-shred.md](docs/guides/crypto-shred.md).**
+**Start here: [docs/guides/encryption.md](guides/encryption.md)** — the end-to-end encryption narrative that ties these pieces together. **See also [docs/ENCRYPTION.md](ENCRYPTION.md), [docs/adr/0028-encryption-at-rest.md](adr/0028-encryption-at-rest.md), and [docs/guides/crypto-shred.md](guides/crypto-shred.md).**
 
 ### Feature Flags: Stable vs Experimental
 
@@ -1316,7 +1316,7 @@ need one slice.
 
 Verify each flag still compiles standalone with `just check-features`.
 
-**See [docs/adr/0050-experimental-feature-categorization.md](docs/adr/0050-experimental-feature-categorization.md) for the categorization rationale and graduation pattern.**
+**See [docs/adr/0050-experimental-feature-categorization.md](adr/0050-experimental-feature-categorization.md) for the categorization rationale and graduation pattern.**
 
 ## Configuration
 
@@ -1342,7 +1342,7 @@ let config = AletheiaDBConfig::builder()
     .build();
 ```
 
-**See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for all configuration options and presets.**
+**See [docs/CONFIGURATION.md](CONFIGURATION.md) for all configuration options and presets.**
 
 ## Persistence Quickstart
 
@@ -1436,8 +1436,8 @@ let tiered = Arc::new(TieredStorage::new(
 ```
 
 **See:**
-- **[docs/guides/tiered-storage-guide.md](docs/guides/tiered-storage-guide.md)** - Cold storage setup
-- **[examples/file_based_persistence.rs](examples/file_based_persistence.rs)** - Working example
+- **[docs/guides/tiered-storage-guide.md](guides/tiered-storage-guide.md)** - Cold storage setup
+- **[examples/file_based_persistence.rs](../examples/file_based_persistence.rs)** - Working example
 
 ## LLM Integration
 
@@ -1479,20 +1479,20 @@ exact signatures (`get_node_at_time`, `find_nodes_at_time`, `get_node_history`,
 2. MCP Server (for Claude integration)
 3. REST/GraphQL API (for general LLM tool use)
 
-**See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for complete LLM integration patterns.**
+**See [docs/ARCHITECTURE.md](ARCHITECTURE.md) for complete LLM integration patterns.**
 
 ## Future Considerations
 
 ### Vector Search (SUPERRAG) - Remaining Phases
 
-**Status**: Phases 1-4 complete (storage, indexing, temporal, hybrid queries); Phase 5 partially landed — vector index persistence has shipped (`src/storage/index_persistence/vector.rs`; HNSW meta/mappings persistence — see [docs/guides/index-persistence-guide.md](docs/guides/index-persistence-guide.md)).
+**Status**: Phases 1-4 complete (storage, indexing, temporal, hybrid queries); Phase 5 partially landed — vector index persistence has shipped (`src/storage/index_persistence/vector.rs`; HNSW meta/mappings persistence — see [docs/guides/index-persistence-guide.md](guides/index-persistence-guide.md)).
 
 **Phase 5 remaining:**
 - Streaming temporal queries
 - Incremental index updates
 - Advanced optimization techniques
 
-**See [docs/VECTOR_SEARCH_DESIGN.md](docs/VECTOR_SEARCH_DESIGN.md) for complete roadmap.**
+**See [docs/VECTOR_SEARCH_DESIGN.md](VECTOR_SEARCH_DESIGN.md) for complete roadmap.**
 
 ### Scalability
 
