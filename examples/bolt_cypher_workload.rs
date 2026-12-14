@@ -58,6 +58,14 @@
 //! `execute_cypher` inclusive 1,219,178,938 -> 1,149,738,924 (-5.7%);
 //! `eval_predicate` 433.5M -> 345.5M (-20.3%). DHAT: 414,479,827 bytes in
 //! 1,110,250 blocks (flat).
+//!
+//! Re-baseline (2026-12-14, trunk `fa9e3d7`, same command):
+//! total Ir 1,582,547,656; setup 404,145,633; `execute_cypher` inclusive
+//! 1,145,999,705. `MultiEval::project` is 145.9M inclusive (12.7% of
+//! `execute_cypher`) for 60,000 calls: every statement projects all ~150
+//! matched rows into `QueryRow`s (formatting each `f.name` / `f.age` column
+//! name, cloning each value) and then `LIMIT 10` drops 140 of them -- only
+//! 4,000 rows reach the caller. DHAT: 410,422,423 bytes in 1,068,242 blocks.
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::property::PropertyMapBuilder;
