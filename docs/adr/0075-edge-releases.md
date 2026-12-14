@@ -61,6 +61,11 @@ checkout (never committed):
 | `0.5.0` | `0.5.1-edge.20261214181723+g331f08e` | `0.5.1.dev20261214181723` |
 | `0.6.0-rc.1` | `0.6.0-edge.20261214181723+g331f08e` | `0.6.0.dev20261214181723` |
 
+`python/Cargo.toml` gets `0.5.1-dev<stamp>`, not the Cargo edge version:
+maturin reads the crate version as PEP 440 even when `pyproject.toml` sets
+one, and rejects `-edge.<stamp>+g<sha>` (the first edge run failed on it).
+`-dev<stamp>` is valid in both and normalizes to the wheel version.
+
 The stamp is the commit time in UTC, so the same commit always gets the same
 version. A stable base is followed by its next patch, so the edge version
 sorts after the release it builds on and before any release that follows it.

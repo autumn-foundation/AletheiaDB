@@ -32,6 +32,36 @@ pub struct EdgeVersion {
     pub python: String,
 }
 
+impl EdgeVersion {
+    /// The version for `python/Cargo.toml`: `0.5.1-dev<stamp>`. maturin
+    /// reads the crate version as PEP 440 even when `pyproject.toml` sets
+    /// one, and rejects `-edge.<stamp>+g<sha>`. `-dev<stamp>` is both valid
+    /// SemVer and PEP 440 (it normalizes to [`Self::python`]). The Python
+    /// crate is never published to crates.io, so it needs no `edge` label.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when [`Self::python`] is not `<core>.dev<stamp>`.
+    pub fn python_crate(&self) -> Result<String> {
+        let (core, stamp) = self
+            .python
+            .rsplit_once(".dev")
+            .with_context(|| format!("{} is not a .dev version", self.python))?;
+        Ok(format!("{core}-dev{stamp}"))
+    }
+}
+
+/// Which edge version a stamped file takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stamp {
+    /// [`EdgeVersion::cargo`].
+    Cargo,
+    /// [`EdgeVersion::python_crate`].
+    PythonCrate,
+    /// [`EdgeVersion::python`].
+    Python,
+}
+
 /// The `(major, minor, patch)` of a SemVer version, ignoring any
 /// prerelease or build suffix, and whether it had a prerelease.
 fn core_version(version: &str) -> Result<((u64, u64, u64), bool)> {
@@ -146,10 +176,10 @@ pub fn set_table_version(text: &str, section: &str, version: &str) -> Result<Str
 
 /// The files an edge build stamps, with the table that holds each version
 /// and which of the two versions it takes.
-const STAMPED: [(&str, &str, bool); 3] = [
-    ("Cargo.toml", "package", false),
-    ("python/Cargo.toml", "package", false),
-    ("python/pyproject.toml", "project", true),
+const STAMPED: [(&str, &str, Stamp); 3] = [
+    ("Cargo.toml", "package", Stamp::Cargo),
+    ("python/Cargo.toml", "package", Stamp::PythonCrate),
+    ("python/pyproject.toml", "project", Stamp::Python),
 ];
 
 /// Rewrite the root crate, the Python crate and `pyproject.toml` to the
@@ -160,16 +190,16 @@ const STAMPED: [(&str, &str, bool); 3] = [
 /// Returns an error when a file cannot be read, has no version, or cannot
 /// be written.
 pub fn stamp(root: &Path, version: &EdgeVersion) -> Result<()> {
-    for (file, section, python) in STAMPED {
+    for (file, section, which) in STAMPED {
         let path = root.join(file);
         let text = smop::fs::read_string(&path)?;
-        let v = if python {
-            &version.python
-        } else {
-            &version.cargo
+        let v = match which {
+            Stamp::Cargo => version.cargo.clone(),
+            Stamp::PythonCrate => version.python_crate()?,
+            Stamp::Python => version.python.clone(),
         };
         let stamped =
-            set_table_version(&text, section, v).with_context(|| format!("stamping {file}"))?;
+            set_table_version(&text, section, &v).with_context(|| format!("stamping {file}"))?;
         smop::fs::write_string(&path, stamped)?;
         println!("{file}: {v}");
     }

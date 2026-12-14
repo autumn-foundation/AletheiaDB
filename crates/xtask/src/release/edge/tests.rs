@@ -96,7 +96,7 @@ fn stamps_the_three_manifests_in_a_tree() {
     stamp(root, &v).expect("stamp");
     let read = |f: &str| std::fs::read_to_string(root.join(f)).expect("read");
     assert!(read("Cargo.toml").contains(&format!("version = \"{}\"", v.cargo)));
-    assert!(read("python/Cargo.toml").contains(&format!("version = \"{}\"", v.cargo)));
+    assert!(read("python/Cargo.toml").contains("version = \"0.5.1-dev20261214181723\""));
     assert!(read("python/pyproject.toml").contains(&format!("version = \"{}\"", v.python)));
 }
 
@@ -147,4 +147,21 @@ fn the_edge_tag_matches_no_release_trigger() {
     // release.yml runs on `v*.*.*`, python-wheels.yml publishes on `python-v*`.
     assert!(!EDGE_TAG.starts_with('v'));
     assert!(!EDGE_TAG.starts_with("python-v"));
+}
+
+#[test]
+fn the_python_crate_version_is_semver_and_pep440() {
+    // maturin reads python/Cargo.toml's version as PEP 440 and rejected
+    // `0.5.1-edge.<stamp>+g<sha>` in the first edge run.
+    let v = edge_version("0.5.0", "20261214181723", SHA).expect("version");
+    let crate_version = v.python_crate().expect("python crate");
+    assert_eq!(crate_version, "0.5.1-dev20261214181723");
+    assert!(core_version(&crate_version).is_ok(), "SemVer core");
+    // PEP 440 normalizes `-dev` to `.dev`, the pyproject.toml version.
+    assert_eq!(crate_version.replace("-dev", ".dev"), v.python);
+    let bad = EdgeVersion {
+        cargo: v.cargo,
+        python: "0.5.1".to_owned(),
+    };
+    assert!(bad.python_crate().is_err());
 }
