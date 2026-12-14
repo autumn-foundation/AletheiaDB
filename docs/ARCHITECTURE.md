@@ -121,12 +121,29 @@ flowchart TD
   core --> obs
 ```
 
-Known exceptions, to remove before `core` becomes its own crate (ADR-0071,
-D5):
+Known exceptions. `tests/module_layout.rs` counts every `crate::` path in
+production code that points up this diagram and holds each pair to a budget
+(`UPWARD_EDGE_BUDGET`). A new upward pair, or a higher count, fails the test.
+Counts at trunk `23fbd32` (2026-12-14), 134 edges in 12 pairs:
 
-- `core::error` (and `core::error_code`) convert the error types of
-  `storage`, `sql`, `cypher`, `encryption`, and `config` with `From` impls.
-  These are the only code edges from `core` upward.
+| From → to | Edges | Where |
+|-----------|------:|-------|
+| `experimental` → `db` | 56 | Features that take `&AletheiaDB` |
+| `semantic_search` → `db` | 17 | Features that take `&AletheiaDB` |
+| `core` → `storage`, `sql`, `cypher`, `encryption` | 42 | `From` impls in `core::error` and `core::error_code` |
+| `api` → `db` | 6 | `src/api/export.rs`, `src/api/import.rs` |
+| `storage` → `db` | 6 | `src/storage/backup.rs`, `src/storage/replication/` |
+| `cypher` → `db` | 3 | `src/cypher/mutation.rs`, `src/cypher/multi_pattern.rs` |
+| `query` → `db` | 2 | `src/query/builder.rs`, `src/query/executor.rs` |
+| `audit` → `db`, `storage` → `api` | 2 | `src/audit/build.rs`, `src/storage/index_persistence/worker.rs` |
+
+Other facts that limit a crate split (ADR-0071, D5):
+
+- `core::error` also converts `config` errors; `config` has no layer yet.
+- `db` and `experimental` form a cycle: `AletheiaDB` holds the trust,
+  half-life, and drift registries from `experimental` as fields (12 edges,
+  `src/db.rs`, `src/db/config.rs`), and `experimental` calls `AletheiaDB`.
+  The edges exist only with the `semantic-*` features on.
 - Rustdoc links in `core::changefeed*` and `core::tenant` point at `db` and
   `tenant`. They are not code, but they break when `core` moves to its own
   crate.

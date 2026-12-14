@@ -29,7 +29,8 @@ that every change must follow, for tools that read `AGENTS.md` and not
 6. **Workspace layout** ([ADR-0071](docs/adr/0071-workspace-and-module-organization.md)):
    new modules are `foo.rs` + `foo/`, unit tests go in `foo/tests.rs`, moves
    land as a move-only commit first, and the lint ratchet in the root
-   `Cargo.toml` may only shrink.
+   `Cargo.toml` and the layer ratchet (`UPWARD_EDGE_BUDGET` in
+   `tests/module_layout.rs`) may only shrink.
 7. **Coverage stays at or above** 88% lines, 88% functions, 88% regions
    (`just coverage-check`). Performance-critical changes need a benchmark.
 
