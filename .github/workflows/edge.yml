@@ -1,0 +1,147 @@
+name: Edge
+
+# A rolling prerelease of trunk, tagged `edge` (ADR-0075). Each run that finds
+# a new trunk commit builds the CLI archives and the Python wheels, stamped
+# with a prerelease version, and replaces the `edge` release with them. It
+# never publishes to crates.io or PyPI and is never the "latest" release.
+# Stable releases are still cut by tagging vX.Y.Z (release.yml).
+
+on:
+  schedule:
+    # Daily at 06:00 UTC. A day with no new trunk commit builds nothing.
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Rebuild even if the edge release already builds trunk HEAD'
+        type: boolean
+        default: false
+
+# Queue rather than cancel: a cancelled publish can leave the release deleted.
+concurrency:
+  group: edge
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    name: Plan
+    # Edge builds are of trunk only, even when dispatched from a branch.
+    if: github.ref == 'refs/heads/trunk'
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      sha: ${{ steps.plan.outputs.sha }}
+      cargo_version: ${{ steps.plan.outputs.cargo_version }}
+      python_version: ${{ steps.plan.outputs.python_version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # Skips when the `edge` tag already points at HEAD (unless forced), and
+      # works out the stamped versions: 0.5.0 -> 0.5.1-edge.<time>+g<sha>.
+      - name: Decide whether to build
+        id: plan
+        env:
+          EDGE_FORCE: ${{ inputs.force }}
+        run: cargo xtask release edge plan
+
+  binaries:
+    name: CLI ${{ matrix.target }}
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      # The same targets and names as release.yml (RELEASE_TARGETS in
+      # crates/xtask/src/release.rs; `cargo test -p xtask` checks both).
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact_name: aletheiadb-linux-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_name: aletheiadb-windows-x86_64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact_name: aletheiadb-macos-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact_name: aletheiadb-macos-arm64
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Stamp the edge version
+        run: cargo xtask release edge stamp --cargo-version "${{ needs.plan.outputs.cargo_version }}" --python-version "${{ needs.plan.outputs.python_version }}"
+
+      - name: Build the CLI archive
+        id: asset
+        run: cargo xtask release asset --target ${{ matrix.target }} --name ${{ matrix.artifact_name }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: edge-${{ matrix.artifact_name }}
+          path: ${{ steps.asset.outputs.archive }}
+          if-no-files-found: error
+
+  wheels:
+    name: Python wheels
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    # python-wheels.yml's PyPI job asks for id-token; a called workflow may
+    # not ask for more than its caller grants. That job runs only for a
+    # python-v* tag, so it is skipped here and nothing reaches PyPI.
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/python-wheels.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      cargo_version: ${{ needs.plan.outputs.cargo_version }}
+      python_version: ${{ needs.plan.outputs.python_version }}
+
+  publish:
+    name: Publish the edge release
+    needs: [plan, binaries, wheels]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # CLI archives (edge-*), wheels (wheels-*) and the sdist, in one folder.
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      # Deletes the old `edge` release and tag, then creates both again at
+      # the planned commit, as a prerelease that is never "latest".
+      - name: Replace the edge release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: cargo xtask release edge publish --dir dist --sha ${{ needs.plan.outputs.sha }} --cargo-version "${{ needs.plan.outputs.cargo_version }}" --python-version "${{ needs.plan.outputs.python_version }}"

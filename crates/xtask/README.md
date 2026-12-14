@@ -47,6 +47,7 @@ annotation, and the lane writes a summary table to the job summary.
 | `coverage functions\|lines` | `coverage.rs` | the `coverage-gate` lane |
 | `mutants plan\|shard\|check-jobs\|gate\|weekly-setup\|weekly-shard\|summarize` | `mutants.rs`, `mutants/gate.rs` | mutants.yml |
 | `release preflight\|notes\|asset\|check-token\|publish\|bump-type\|version` | `release.rs` | release.yml, version-bump.yml |
+| `release edge plan\|stamp\|publish` | `release/edge.rs` | edge.yml, python-wheels.yml (ADR-0075) |
 | `bench criterion\|curated\|provenance\|mcp\|ldbc\|ldbc-summary\|incumbents\|tables\|report\|pages` | `bench.rs` | benchmark.yml, benchmark-selfhosted.yml, ldbc-bench-nightly.yml |
 | `fuzz <target>` | `fuzz.rs` | fuzz.yml |
 | `docker-smoke [image]` | `docker_smoke.rs` | docker.yml |

@@ -88,3 +88,42 @@ fn the_tree_passes_its_own_preflight() {
     let version = package_version(&manifest).expect("version");
     preflight(&root, &format!("v{version}")).expect("preflight");
 }
+
+#[test]
+fn only_the_listed_targets_ship() {
+    for (target, name) in RELEASE_TARGETS {
+        check_release_target(target, name).expect("listed");
+    }
+    let err = check_release_target("x86_64-unknown-linux-gnu", "aletheiadb-linux")
+        .expect_err("wrong name");
+    assert!(err.to_string().contains("RELEASE_TARGETS"), "{err}");
+    assert!(check_release_target("riscv64gc-unknown-linux-gnu", "x").is_err());
+}
+
+#[test]
+fn the_last_release_skips_the_edge_and_python_tags() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(args)
+            .current_dir(root)
+            .status()
+            .expect("git")
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    assert_eq!(last_stable_tag(root).expect("describe"), None, "no tags");
+    git(&["tag", "v0.5.0"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    git(&["tag", "python-v0.5.0"]);
+    git(&["tag", edge::EDGE_TAG]);
+    assert_eq!(
+        last_stable_tag(root).expect("describe").as_deref(),
+        Some("v0.5.0")
+    );
+}
