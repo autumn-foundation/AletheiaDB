@@ -8,6 +8,8 @@ use smop::sh;
 
 use crate::gha;
 
+pub mod edge;
+
 /// The `[package]` version of the manifest text.
 ///
 /// # Errors
@@ -118,6 +120,32 @@ pub fn notes(root: &Path, tag: &str) -> Result<()> {
     gha::set_output("changelog", &notes)
 }
 
+/// The `(target, archive name)` of every CLI archive a release ships. The
+/// `build-release` matrix of release.yml and the `binaries` matrix of
+/// edge.yml list exactly these.
+pub const RELEASE_TARGETS: [(&str, &str); 4] = [
+    ("x86_64-unknown-linux-gnu", "aletheiadb-linux-x86_64"),
+    ("x86_64-pc-windows-msvc", "aletheiadb-windows-x86_64"),
+    ("x86_64-apple-darwin", "aletheiadb-macos-x86_64"),
+    ("aarch64-apple-darwin", "aletheiadb-macos-arm64"),
+];
+
+/// Check `(target, name)` is one of [`RELEASE_TARGETS`], so a workflow
+/// cannot ship an archive under a name the other release channel lacks.
+///
+/// # Errors
+///
+/// Returns an error naming the known targets.
+pub fn check_release_target(target: &str, name: &str) -> Result<()> {
+    if RELEASE_TARGETS.contains(&(target, name)) {
+        return Ok(());
+    }
+    bail!(
+        "{target} as {name} is not a release target; RELEASE_TARGETS in \
+         crates/xtask/src/release.rs lists {RELEASE_TARGETS:?}"
+    )
+}
+
 /// The binary a release ships: the `aletheia` CLI, never the package's
 /// placeholder default binary.
 pub const RELEASE_BIN: &str = "aletheia";
@@ -155,8 +183,10 @@ pub fn archive_plan(target: &str, name: &str) -> (String, Vec<String>) {
 ///
 /// # Errors
 ///
-/// Returns an error when the build or the archiver fails.
+/// Returns an error when the pair is not in [`RELEASE_TARGETS`], or the
+/// build or the archiver fails.
 pub fn build_asset(root: &Path, target: &str, name: &str) -> Result<()> {
+    check_release_target(target, name)?;
     sh::cargo()
         .args([
             "build",
@@ -208,6 +238,10 @@ pub fn publish(root: &Path) -> Result<()> {
         .run()
 }
 
+/// The tags `git describe` may name as the last release: `v0.5.0`, never
+/// `edge` or `python-v0.5.0`.
+pub const STABLE_TAG_GLOB: &str = "v[0-9]*";
+
 /// The bump a release needs. `auto` reads the commits since the last tag:
 /// a breaking change is `major`, a `feat` is `minor`, anything else `patch`.
 /// With no tag yet, `auto` is `minor`.
@@ -238,20 +272,36 @@ fn git_log_matches(root: &Path, range: &str, patterns: &[&str]) -> Result<bool> 
     Ok(!cmd.output()?.trim().is_empty())
 }
 
+/// The newest stable `v*` tag reachable from HEAD, if any. The rolling
+/// `edge` tag and `python-v*` tags are never the last release.
+///
+/// # Errors
+///
+/// Returns an error when git cannot be run.
+pub fn last_stable_tag(root: &Path) -> Result<Option<String>> {
+    let out = sh::cmd("git")
+        .args([
+            "describe",
+            "--tags",
+            "--abbrev=0",
+            "--match",
+            STABLE_TAG_GLOB,
+        ])
+        .dir(root)
+        .capture()?;
+    Ok(out
+        .success()
+        .then(|| out.stdout().trim().to_owned())
+        .filter(|t| !t.is_empty()))
+}
+
 /// Work out the bump for `requested` and set the `bump_type` output.
 ///
 /// # Errors
 ///
 /// Returns an error when git fails or the output cannot be written.
 pub fn bump_type(root: &Path, requested: &str) -> Result<String> {
-    let last_tag = sh::cmd("git")
-        .args(["describe", "--tags", "--abbrev=0"])
-        .dir(root)
-        .capture()?;
-    let last_tag = last_tag
-        .success()
-        .then(|| last_tag.stdout().trim().to_owned())
-        .filter(|t| !t.is_empty());
+    let last_tag = last_stable_tag(root)?;
     let (breaking, feature) = match (&last_tag, requested) {
         (Some(tag), "auto") => {
             let range = format!("{tag}..HEAD");

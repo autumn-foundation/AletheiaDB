@@ -463,6 +463,20 @@ GitHub Actions run on every PR:
 5. Push tag: `git push origin v0.x.0`
 6. GitHub Actions builds and publishes to crates.io
 
+### Edge builds
+
+Between releases, the `Edge` workflow (`.github/workflows/edge.yml`,
+[ADR-0075](adr/0075-edge-releases.md)) rebuilds trunk daily at 06:00 UTC into
+one rolling GitHub prerelease tagged `edge`: the CLI archives and the Python
+wheels, versioned like `0.5.1-edge.<UTC time>+g<sha>` /
+`0.5.1.dev<UTC time>`. A day with no new trunk commit builds nothing. Run it
+by hand from the Actions tab (`force` rebuilds the same commit). It never
+publishes to crates.io or PyPI. Locally:
+
+```bash
+cargo xtask release edge plan     # would it build, and with which versions
+```
+
 ## References
 
 - [CODING_STANDARDS.md](CODING_STANDARDS.md) - Rust coding standards

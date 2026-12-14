@@ -87,6 +87,7 @@ What other options were evaluated?
 | [ADR-0072](0072-temporal-vector-snapshot-tiers.md) | Snapshot Tiers for the Temporal Vector Index | 2026-12-01 | vector, temporal, performance, memory |
 | [ADR-0073](0073-post-quantum-crypto-profile.md) | Crypto Profile and the Post-Quantum Migration | 2026-12-04 | security, crypto, configuration |
 | [ADR-0074](0074-ci-on-xtask.md) | CI Commands in a `cargo xtask` Crate on smop | 2026-12-11 | devops, build, testing |
+| [ADR-0075](0075-edge-releases.md) | Rolling Edge Prerelease of Trunk | 2026-12-14 | devops, build |
 
 ### Proposed
 
