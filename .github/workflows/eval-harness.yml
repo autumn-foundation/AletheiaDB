@@ -60,7 +60,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: target
-          key: ${{ runner.os }}-v2-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-v3-cargo-build-eval-harness-${{ hashFiles('**/Cargo.lock') }}
 
       # The crate is excluded from the workspace default-members, so it is only
       # built/tested when explicitly selected with -p.

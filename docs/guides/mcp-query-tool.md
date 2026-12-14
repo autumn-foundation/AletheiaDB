@@ -275,9 +275,24 @@ absent before it:
 
 // tools/call -> "get_node_at_time"
 { "node_id": 7, "valid_time": "2021-01-01T00:00:00Z" }
-// -> { "error": { "code": "NOT_FOUND", "retriable": false, "message": "..." } }
+// -> { "error": { "code": "NOT_FOUND", "retriable": false,
+//      "message": "Node 7 exists, but has no version at valid time 2021-01-01T00:00:00Z ...",
+//      "details": { "node_id": 7, "reason": "no_version_at_time",
+//                   "earliest_valid_from": "2021-03-01T00:00:00.000000Z",
+//                   "earliest_transaction_from": "...",
+//                   "history_tool": "get_node_history" } } }
 //    (not yet true at this valid time)
 ```
+
+The six point-in-time tools (`get_node_at_time`, `get_node_at_valid_time`,
+`get_node_at_transaction_time` and their edge twins) answer `NOT_FOUND` both
+for an id that never existed and for an entity that exists but has no
+version at the requested coordinate. In the second case `details.reason` is
+`"no_version_at_time"`, and `details` gives the entity's earliest valid and
+transaction time and the history tool that lists its versions, so an agent
+can answer "no record yet on that date" without another call. An id with no
+history, or an entity outside the read's `namespace` scope, keeps the plain
+`NOT_FOUND` with no `details` (`src/mcp/at_time_hint.rs`).
 
 `valid_time` accepts the same formats as every other MCP temporal field
 (ISO 8601 / RFC 3339, or integer microseconds since epoch). Omitting it

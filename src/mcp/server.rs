@@ -158,6 +158,7 @@ use crate::index::vector::{DistanceMetric, HnswConfig};
 use crate::query::executor::{EntityId as ResultEntityId, EntityResult};
 use crate::query::limits::QueryResourceLimits;
 
+use super::at_time_hint::{self, EntityKind, RequestedTime};
 use super::auth::{McpAuthConfig, SessionAuth, read_only_replica_error, tool_access_class};
 use super::batch::ApplyBatchRequest;
 use super::budget;
@@ -169,6 +170,13 @@ use super::limits::{
 use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::*;
 use crate::auth::{AccessClass, AuthMode, Principal};
+
+/// The entity a point-in-time read asked for (see `at_time_error`).
+#[derive(Debug, Clone, Copy)]
+enum AtTimeTarget {
+    Node(NodeId),
+    Edge(EdgeId),
+}
 
 // ============================================================================
 // Resource Limits (to prevent DoS attacks)
@@ -357,6 +365,38 @@ pub struct AletheiaMcpServer {
 /// both run identical subscribe + catch-up logic and differ only in HOW they
 /// wait. The `Immediate` result is boxed so the enum's variants stay
 /// size-balanced (`CallToolResult` is far larger than a `Subscription`).
+/// The `hybrid_query` filters parsed from the raw arguments before the typed
+/// request: the namespace scope, the provenance filter and (with
+/// `semantic-retrieval-fusion`) the fusion policy.
+struct HybridFilters {
+    scope: crate::core::namespace::NamespaceScope,
+    prov_filter: Option<ProvenanceFilter>,
+    #[cfg(feature = "semantic-retrieval-fusion")]
+    fusion_policy: Option<crate::db::fusion::FusionPolicy>,
+}
+
+/// Per-request state shared by the `hybrid_query` paths.
+struct HybridContext {
+    filters: HybridFilters,
+    scope_is_restricting: bool,
+    include_vectors: bool,
+    now: Timestamp,
+    /// The AS-OF coordinate fusion resolves confidence and recency at.
+    #[cfg(feature = "semantic-retrieval-fusion")]
+    valid_time: Option<Timestamp>,
+    #[cfg(feature = "semantic-retrieval-fusion")]
+    tx_time: Option<Timestamp>,
+}
+
+impl HybridContext {
+    fn passes_provenance(&self, node: &NodeResponse) -> bool {
+        self.filters
+            .prov_filter
+            .as_ref()
+            .is_none_or(|f| f.matches(node.provenance.as_ref()))
+    }
+}
+
 enum AwaitChangesStep {
     Immediate(Box<CallToolResult>),
     Block {
@@ -1172,13 +1212,10 @@ impl AletheiaMcpServer {
     #[must_use]
     pub fn database_stats_with_visibility(
         &self,
-        req: DatabaseStatsRequest,
+        _req: DatabaseStatsRequest,
         include_per_principal: bool,
     ) -> String {
-        Self::extract_text(self.handle_database_stats(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-            include_per_principal,
-        ))
+        Self::extract_text(self.run_database_stats(include_per_principal))
     }
 
     /// Whether the current MCP session principal may see admin-gated details
@@ -1208,9 +1245,7 @@ impl AletheiaMcpServer {
     /// discovery primitive an agent reaches for to answer "what changed since `<time>`?"
     /// without already knowing any entity IDs.
     pub fn list_changes(&self, req: ListChangesRequest) -> String {
-        Self::extract_text(self.handle_list_changes(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_list_changes(req).into_call_result())
     }
 
     /// Long-poll for the next committed changes (the push changefeed's blocking
@@ -1244,10 +1279,7 @@ impl AletheiaMcpServer {
         req: AwaitChangesRequest,
         principal_key: Option<String>,
     ) -> String {
-        Self::extract_text(self.handle_await_changes(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-            principal_key,
-        ))
+        Self::extract_text(self.run_await_changes(req, principal_key))
     }
 
     /// Event-driven async counterpart to [`await_changes_for_principal`]
@@ -1265,13 +1297,7 @@ impl AletheiaMcpServer {
         req: AwaitChangesRequest,
         principal_key: Option<String>,
     ) -> String {
-        Self::extract_text(
-            self.dispatch_await_changes_async(
-                serde_json::to_value(req).expect("request serialization should not fail"),
-                principal_key,
-            )
-            .await,
-        )
+        Self::extract_text(self.run_await_changes_async(req, principal_key).await)
     }
 
     /// Execute a hybrid query.
@@ -1315,9 +1341,18 @@ impl AletheiaMcpServer {
     /// }
     /// ```
     pub fn hybrid_query(&self, req: HybridQueryRequest) -> String {
-        Self::extract_text(self.handle_hybrid_query(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        let result = self.hybrid_scope(&req.namespace).and_then(|scope| {
+            self.run_hybrid_query(
+                req,
+                HybridFilters {
+                    scope,
+                    prov_filter: None,
+                    #[cfg(feature = "semantic-retrieval-fusion")]
+                    fusion_policy: None,
+                },
+            )
+        });
+        Self::extract_text(result.into_call_result())
     }
 
     /// Execute a read-only declarative query (Cypher or AQL).
@@ -1328,9 +1363,10 @@ impl AletheiaMcpServer {
     /// per the uniform Issue #3234 error contract). Mutating statements are
     /// rejected before execution and never write.
     pub fn query(&self, req: QueryRequest) -> String {
-        Self::extract_text(self.handle_query(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        let result = self
+            .parse_opt_scope(&req.namespace)
+            .and_then(|scope| self.run_query(req, scope, false));
+        Self::extract_text(result.into_call_result())
     }
 
     // ========================================================================
@@ -2142,7 +2178,7 @@ impl AletheiaMcpServer {
     /// Total: a wallclock value outside chrono's representable range degrades
     /// to the raw microsecond count rather than silently rendering the 1970
     /// epoch.
-    fn format_timestamp_rfc3339(ts: Timestamp) -> String {
+    pub(super) fn format_timestamp_rfc3339(ts: Timestamp) -> String {
         match DateTime::<Utc>::from_timestamp_micros(ts.wallclock()) {
             Some(dt) => dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
             None => ts.wallclock().to_string(),
@@ -2262,6 +2298,57 @@ impl AletheiaMcpServer {
             );
         }
         self.error_result(McpError::from_db_error(&e))
+    }
+
+    /// The error for a point-in-time read that failed.
+    ///
+    /// A NOT_FOUND for an entity that has history elsewhere in time gets the
+    /// [`at_time_hint`] recovery hint: the entity exists, where its recorded
+    /// time starts, and which history tool lists it. Every other error, and a
+    /// NOT_FOUND for an id with no history or outside `scope`, is unchanged.
+    fn at_time_error(
+        &self,
+        err: crate::core::error::Error,
+        target: AtTimeTarget,
+        scope: &crate::core::namespace::NamespaceScope,
+        requested: RequestedTime<'_>,
+    ) -> CallToolResult {
+        use crate::core::error::{Error, StorageError};
+        let hint = match (&err, target) {
+            (Error::Storage(StorageError::NodeNotFound(missing)), AtTimeTarget::Node(id))
+                if *missing == id =>
+            {
+                self.db.get_node_history(id).ok().and_then(|history| {
+                    at_time_hint::no_version_at_time(
+                        EntityKind::Node,
+                        id.as_u64(),
+                        &history,
+                        scope,
+                        requested,
+                        Self::format_timestamp_rfc3339,
+                    )
+                })
+            }
+            (Error::Storage(StorageError::EdgeNotFound(missing)), AtTimeTarget::Edge(id))
+                if *missing == id =>
+            {
+                self.db.get_edge_history(id).ok().and_then(|history| {
+                    at_time_hint::no_version_at_time(
+                        EntityKind::Edge,
+                        id.as_u64(),
+                        &history,
+                        scope,
+                        requested,
+                        Self::format_timestamp_rfc3339,
+                    )
+                })
+            }
+            _ => None,
+        };
+        match hint {
+            Some(hint) => self.error_result(hint),
+            None => self.db_error(err),
+        }
     }
 
     /// Deserialize a tool's raw JSON arguments into its typed request.
@@ -6076,7 +6163,17 @@ impl AletheiaMcpServer {
                 .db
                 .get_node_at_time_scoped(node_id, valid_time, tx_time, scope),
         }
-        .map_err(|e| self.db_error(e))?;
+        .map_err(|e| {
+            self.at_time_error(
+                e,
+                AtTimeTarget::Node(node_id),
+                &scope,
+                RequestedTime {
+                    valid_time: &req.valid_time,
+                    transaction_time: req.transaction_time.as_deref().unwrap_or("now"),
+                },
+            )
+        })?;
 
         Ok(self.success_json(json!({
             "node": self.node_to_response(&node, true, time::now()),
@@ -6108,7 +6205,17 @@ impl AletheiaMcpServer {
                 .db
                 .get_edge_at_time_scoped(edge_id, valid_time, tx_time, scope),
         }
-        .map_err(|e| self.db_error(e))?;
+        .map_err(|e| {
+            self.at_time_error(
+                e,
+                AtTimeTarget::Edge(edge_id),
+                &scope,
+                RequestedTime {
+                    valid_time: &req.valid_time,
+                    transaction_time: req.transaction_time.as_deref().unwrap_or("now"),
+                },
+            )
+        })?;
 
         Ok(self.success_json(json!({
             "edge": self.edge_to_response(&edge, true, time::now()),
@@ -6303,28 +6410,20 @@ impl AletheiaMcpServer {
     }
 
     fn handle_list_changes(&self, args: serde_json::Value) -> CallToolResult {
-        let req: ListChangesRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_list_changes(req))
+            .into_call_result()
+    }
 
-        let tx_from = match self.parse_timestamp(&req.tx_from) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&format!("Invalid tx_from: {}", e)),
-        };
-        let tx_to = match self.parse_timestamp(&req.tx_to) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&format!("Invalid tx_to: {}", e)),
-        };
-
-        let valid_from = match self.parse_opt_timestamp("valid_from", &req.valid_from) {
-            Ok(v) => v,
-            Err(resp) => return resp.into(),
-        };
-        let valid_to = match self.parse_opt_timestamp("valid_to", &req.valid_to) {
-            Ok(v) => v,
-            Err(resp) => return resp.into(),
-        };
+    fn run_list_changes(&self, req: ListChangesRequest) -> ToolResult<CallToolResult> {
+        let tx_from = self
+            .parse_timestamp(&req.tx_from)
+            .map_err(|e| self.invalid_argument(&format!("Invalid tx_from: {}", e)))?;
+        let tx_to = self
+            .parse_timestamp(&req.tx_to)
+            .map_err(|e| self.invalid_argument(&format!("Invalid tx_to: {}", e)))?;
+        let valid_from = self.parse_opt_timestamp("valid_from", &req.valid_from)?;
+        let valid_to = self.parse_opt_timestamp("valid_to", &req.valid_to)?;
 
         // A page must be able to carry a continuation cursor, so the limit is at least 1.
         let limit = req
@@ -6337,27 +6436,22 @@ impl AletheiaMcpServer {
             tx_to,
             valid_from,
             valid_to,
-            label: req.label.clone(),
+            label: req.label,
             limit,
-            cursor: req.cursor.clone(),
+            cursor: req.cursor,
         };
 
-        match self.db.list_changes(&query) {
-            Ok(page) => {
-                let changes: Vec<serde_json::Value> = page
-                    .changes
-                    .iter()
-                    .map(Self::changefeed_change_json)
-                    .collect();
-
-                self.success_json(json!({
-                    "changes": changes,
-                    "count": page.changes.len(),
-                    "next_cursor": page.next_cursor,
-                }))
-            }
-            Err(e) => self.db_error(e),
-        }
+        let page = self.db.list_changes(&query).map_err(|e| self.db_error(e))?;
+        let changes: Vec<serde_json::Value> = page
+            .changes
+            .iter()
+            .map(Self::changefeed_change_json)
+            .collect();
+        Ok(self.success_json(json!({
+            "changes": changes,
+            "count": page.changes.len(),
+            "next_cursor": page.next_cursor,
+        })))
     }
 
     /// Serialize a single [`ChangeRecord`](crate::core::ChangeRecord) into the
@@ -6442,9 +6536,21 @@ impl AletheiaMcpServer {
         args: serde_json::Value,
         principal_override: Option<String>,
     ) -> CallToolResult {
-        match self.await_changes_prelude(args, principal_override) {
-            AwaitChangesStep::Immediate(result) => *result,
-            AwaitChangesStep::Block { sub, timeout } => {
+        match self.parse_args(args) {
+            Ok(req) => self.run_await_changes(req, principal_override),
+            Err(e) => e.into(),
+        }
+    }
+
+    fn run_await_changes(
+        &self,
+        req: AwaitChangesRequest,
+        principal_override: Option<String>,
+    ) -> CallToolResult {
+        match self.await_changes_prelude(req, principal_override) {
+            Err(e) => e.into(),
+            Ok(AwaitChangesStep::Immediate(result)) => *result,
+            Ok(AwaitChangesStep::Block { sub, timeout }) => {
                 // Synchronous Condvar long-poll for embedded/programmatic callers
                 // (and any non-`call_tool` sync dispatch). SAFETY/why:
                 // `recv_timeout` parks this worker for up to 60s. On a multi-thread
@@ -6484,9 +6590,21 @@ impl AletheiaMcpServer {
         args: serde_json::Value,
         principal_override: Option<String>,
     ) -> CallToolResult {
-        match self.await_changes_prelude(args, principal_override) {
-            AwaitChangesStep::Immediate(result) => *result,
-            AwaitChangesStep::Block { sub, timeout } => {
+        match self.parse_args(args) {
+            Ok(req) => self.run_await_changes_async(req, principal_override).await,
+            Err(e) => e.into(),
+        }
+    }
+
+    async fn run_await_changes_async(
+        &self,
+        req: AwaitChangesRequest,
+        principal_override: Option<String>,
+    ) -> CallToolResult {
+        match self.await_changes_prelude(req, principal_override) {
+            Err(e) => e.into(),
+            Ok(AwaitChangesStep::Immediate(result)) => *result,
+            Ok(AwaitChangesStep::Block { sub, timeout }) => {
                 let recv_result = sub.recv_async(timeout).await;
                 self.finish_await_recv(&sub, recv_result)
             }
@@ -6516,18 +6634,9 @@ impl AletheiaMcpServer {
     /// in how they wait, so delivery semantics stay unchanged (AC c).
     fn await_changes_prelude(
         &self,
-        args: serde_json::Value,
+        req: AwaitChangesRequest,
         principal_override: Option<String>,
-    ) -> AwaitChangesStep {
-        let req: AwaitChangesRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => {
-                return AwaitChangesStep::Immediate(Box::new(
-                    self.invalid_argument(&format!("Invalid arguments: {}", e)),
-                ));
-            }
-        };
-
+    ) -> ToolResult<AwaitChangesStep> {
         // Resolve the per-principal quota bucket (Issue #3678): the surface-supplied
         // override (HTTP route), else the authenticated MCP session principal, else
         // the shared "anonymous" bucket — so every surface enforces the quota and no
@@ -6545,12 +6654,8 @@ impl AletheiaMcpServer {
             filter = filter.with_edge_types(types.iter().cloned());
         }
         if let Some(change_types) = &req.change_types {
-            let parsed = match Self::parse_change_types(change_types) {
-                Ok(v) => v,
-                Err(msg) => {
-                    return AwaitChangesStep::Immediate(Box::new(self.invalid_argument(&msg)));
-                }
-            };
+            let parsed = Self::parse_change_types(change_types)
+                .map_err(|msg| self.invalid_argument(&msg))?;
             filter = filter.with_change_types(parsed);
         }
 
@@ -6559,10 +6664,7 @@ impl AletheiaMcpServer {
         // tools) via `.unwrap_or_default()`; `"all"` imposes no namespace filter.
         // A malformed / empty scope is a structured INVALID_ARGUMENT (never a
         // silently-unscoped subscription).
-        let scope = match self.parse_opt_scope(&req.namespace) {
-            Ok(opt) => opt.unwrap_or_default(),
-            Err(result) => return AwaitChangesStep::Immediate(Box::new(result.into_result())),
-        };
+        let scope = self.parse_opt_scope(&req.namespace)?.unwrap_or_default();
         filter = filter.with_namespace_scope(scope);
 
         let limit = req
@@ -6576,12 +6678,10 @@ impl AletheiaMcpServer {
         // subscription so the handler retains a copy to post-filter the catch-up
         // page with (the blocking leg is filtered by the subscription itself, so
         // the catch-up leg must apply the SAME predicate — Fix 1).
-        let sub = match self
+        let sub = self
             .db
             .subscribe_changes_for_principal(Some(&principal_key), filter.clone())
-        {
-            Ok(s) => s,
-            Err(e) => {
+            .map_err(|e| {
                 // A per-principal quota breach (Issue #3678) falls through to
                 // `db_error`, which classifies it as a retriable RESOURCE_EXHAUSTED
                 // with `details {principal, current, limit}`. A GLOBAL cap breach is
@@ -6596,34 +6696,26 @@ impl AletheiaMcpServer {
                     },
                 ) = &e
                 {
-                    return AwaitChangesStep::Immediate(Box::new(
-                        self.error_result(
-                            McpError::new(McpErrorCode::Unavailable, e.to_string())
-                                .retriable(true)
-                                .details(json!({
-                                    "resource": resource,
-                                    "current": current,
-                                    "limit": limit,
-                                })),
-                        ),
-                    ));
+                    return self.error_result(
+                        McpError::new(McpErrorCode::Unavailable, e.to_string())
+                            .retriable(true)
+                            .details(json!({
+                                "resource": resource,
+                                "current": current,
+                                "limit": limit,
+                            })),
+                    );
                 }
-                return AwaitChangesStep::Immediate(Box::new(self.db_error(e)));
-            }
-        };
+                self.db_error(e)
+            })?;
 
         // Catch-up path: if the caller has a resume token, pull everything
         // committed strictly after it via the durable `list_changes` feed and
         // return immediately when anything is available.
         if let Some(token) = req.from_token.as_deref() {
-            let decoded = match ChangeCursor::decode(token) {
-                Ok(c) => c,
-                Err(_) => {
-                    return AwaitChangesStep::Immediate(Box::new(
-                        self.invalid_argument("Invalid from_token: malformed continuation token"),
-                    ));
-                }
-            };
+            let decoded = ChangeCursor::decode(token).map_err(|_| {
+                self.invalid_argument("Invalid from_token: malformed continuation token")
+            })?;
             let query = ChangeFeedQuery {
                 tx_from: Timestamp::from(decoded.tx_wallclock),
                 tx_to: time::now(),
@@ -6633,35 +6725,35 @@ impl AletheiaMcpServer {
                 limit,
                 cursor: Some(token.to_string()),
             };
-            match self.db.list_changes(&query) {
-                // The window scanned rows: post-filter them with the SAME
-                // ChangeFilter the blocking leg's subscription applies, so a
-                // filtered subscription's resume path never returns
-                // non-matching changes (Fix 1). The resume token is the last
-                // SCANNED cursor (page.next_cursor, or the last scanned row's
-                // cursor when the scan reached the window's end) — NOT the last
-                // matching row — so a page that filters down to nothing still
-                // advances the caller past every scanned row (no re-scan/stall).
-                Ok(page) if !page.changes.is_empty() => {
-                    let filtered: Vec<crate::core::ChangeRecord> = page
-                        .changes
-                        .iter()
-                        .filter(|r| filter.matches(r))
-                        .cloned()
-                        .collect();
-                    let resume = page
-                        .next_cursor
-                        .clone()
-                        .or_else(|| page.changes.last().map(|r| r.cursor().encode()));
-                    return AwaitChangesStep::Immediate(Box::new(self.await_changes_success(
+            let page = self.db.list_changes(&query).map_err(|e| self.db_error(e))?;
+            // The window scanned rows: post-filter them with the SAME
+            // ChangeFilter the blocking leg's subscription applies, so a
+            // filtered subscription's resume path never returns non-matching
+            // changes (Fix 1). The resume token is the last SCANNED cursor
+            // (page.next_cursor, or the last scanned row's cursor when the scan
+            // reached the window's end) — NOT the last matching row — so a page
+            // that filters down to nothing still advances the caller past every
+            // scanned row (no re-scan/stall). An empty page falls through to
+            // block.
+            if !page.changes.is_empty() {
+                let filtered: Vec<crate::core::ChangeRecord> = page
+                    .changes
+                    .iter()
+                    .filter(|r| filter.matches(r))
+                    .cloned()
+                    .collect();
+                let resume = page
+                    .next_cursor
+                    .clone()
+                    .or_else(|| page.changes.last().map(|r| r.cursor().encode()));
+                return Ok(AwaitChangesStep::Immediate(Box::new(
+                    self.await_changes_success(
                         &filtered,
                         resume,
                         false,
                         page.next_cursor.is_some(),
-                    )));
-                }
-                Ok(_) => { /* nothing buffered yet — fall through to block */ }
-                Err(e) => return AwaitChangesStep::Immediate(Box::new(self.db_error(e))),
+                    ),
+                )));
             }
         }
 
@@ -6669,7 +6761,7 @@ impl AletheiaMcpServer {
         // cap 60s). `recv_*(0)` returns instantly (Ok(empty)).
         let timeout_ms = req.timeout_ms.unwrap_or(25_000).min(60_000);
         let timeout = std::time::Duration::from_millis(timeout_ms);
-        AwaitChangesStep::Block { sub, timeout }
+        Ok(AwaitChangesStep::Block { sub, timeout })
     }
 
     /// Format a completed `recv` (sync `recv_timeout` or async `recv_async`) into
@@ -6728,7 +6820,17 @@ impl AletheiaMcpServer {
         let node = self
             .db
             .get_node_at_valid_time(node_id, valid_time)
-            .map_err(|e| self.db_error(e))?;
+            .map_err(|e| {
+                self.at_time_error(
+                    e,
+                    AtTimeTarget::Node(node_id),
+                    &crate::core::namespace::NamespaceScope::All,
+                    RequestedTime {
+                        valid_time: &req.valid_time,
+                        transaction_time: "now",
+                    },
+                )
+            })?;
         Ok(self.success_json(json!({
             "node": self.node_to_response(&node, true, time::now()),
             "valid_time": req.valid_time
@@ -6750,7 +6852,17 @@ impl AletheiaMcpServer {
         let node = self
             .db
             .get_node_at_transaction_time(node_id, tx_time)
-            .map_err(|e| self.db_error(e))?;
+            .map_err(|e| {
+                self.at_time_error(
+                    e,
+                    AtTimeTarget::Node(node_id),
+                    &crate::core::namespace::NamespaceScope::All,
+                    RequestedTime {
+                        valid_time: "now",
+                        transaction_time: &req.transaction_time,
+                    },
+                )
+            })?;
         Ok(self.success_json(json!({
             "node": self.node_to_response(&node, true, time::now()),
             "transaction_time": req.transaction_time
@@ -6813,7 +6925,17 @@ impl AletheiaMcpServer {
         let edge = self
             .db
             .get_edge_at_valid_time(edge_id, valid_time)
-            .map_err(|e| self.db_error(e))?;
+            .map_err(|e| {
+                self.at_time_error(
+                    e,
+                    AtTimeTarget::Edge(edge_id),
+                    &crate::core::namespace::NamespaceScope::All,
+                    RequestedTime {
+                        valid_time: &req.valid_time,
+                        transaction_time: "now",
+                    },
+                )
+            })?;
         Ok(self.success_json(json!({
             "edge": self.edge_to_response(&edge, true, time::now()),
             "valid_time": req.valid_time
@@ -6835,7 +6957,17 @@ impl AletheiaMcpServer {
         let edge = self
             .db
             .get_edge_at_transaction_time(edge_id, tx_time)
-            .map_err(|e| self.db_error(e))?;
+            .map_err(|e| {
+                self.at_time_error(
+                    e,
+                    AtTimeTarget::Edge(edge_id),
+                    &crate::core::namespace::NamespaceScope::All,
+                    RequestedTime {
+                        valid_time: "now",
+                        transaction_time: &req.transaction_time,
+                    },
+                )
+            })?;
         Ok(self.success_json(json!({
             "edge": self.edge_to_response(&edge, true, time::now()),
             "transaction_time": req.transaction_time
@@ -8432,11 +8564,13 @@ impl AletheiaMcpServer {
         } else {
             args
         };
-        let _req: DatabaseStatsRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        match self.parse_args::<DatabaseStatsRequest>(args) {
+            Ok(_) => self.run_database_stats(include_per_principal),
+            Err(e) => e.into(),
+        }
+    }
 
+    fn run_database_stats(&self, include_per_principal: bool) -> CallToolResult {
         match serde_json::to_value(self.db.stats()) {
             Ok(mut value) => {
                 // Surface the Issue #3368 over-limit termination counters
@@ -8625,41 +8759,52 @@ impl AletheiaMcpServer {
     }
 
     fn handle_hybrid_query(&self, args: serde_json::Value) -> CallToolResult {
-        // Issue #3349 (PR3d): real namespace scoping. Parse the optional
-        // `namespace` read scope (omitted ⇒ `default`-only, `"all"` ⇒ no filter),
-        // then validate it up front so unknown ns ⇒ NOT_FOUND / empty list ⇒
-        // INVALID_ARGUMENT is returned even on the single-node paths that don't
-        // route through the scope-validating executor.
-        let scope = match self.parse_opt_scope(&args.get("namespace").cloned()) {
-            Ok(s) => s,
-            Err(result) => return result.into(),
-        }
-        .unwrap_or_default();
-        if let Err(e) = self.db.validate_scope(&scope) {
-            return self.db_error(e);
-        }
-        let scope_is_restricting = !matches!(scope, crate::core::namespace::NamespaceScope::All);
+        self.hybrid_query_args(args).into_call_result()
+    }
 
-        // Issue #3348: parse the optional provenance filter before consuming args.
-        let prov_filter = match self.parse_provenance_filter(&args) {
-            Ok(f) => f,
-            Err(result) => return result.into(),
-        };
-
-        // Issue #3372: parse the optional fusion policy (feature-gated) before
-        // consuming args. When present, results are re-ranked by the fused score
-        // and each carries a `score_breakdown`; omitting it is unchanged.
+    fn hybrid_query_args(&self, args: serde_json::Value) -> ToolResult<CallToolResult> {
+        // Issue #3349 (PR3d): the read scope is parsed and validated first, so
+        // an unknown namespace is NOT_FOUND (an empty list INVALID_ARGUMENT)
+        // even on the single-node paths that don't route through the
+        // scope-validating executor.
+        let scope = self.hybrid_scope(&args.get("namespace").cloned())?;
+        // Issue #3348: the optional provenance filter.
+        let prov_filter = self.parse_provenance_filter(&args)?;
+        // Issue #3372: the optional fusion policy (feature-gated). When
+        // present, results are re-ranked by the fused score and each carries a
+        // `score_breakdown`; omitting it is unchanged.
         #[cfg(feature = "semantic-retrieval-fusion")]
-        let fusion_policy = match self.parse_fusion_policy(&args) {
-            Ok(p) => p,
-            Err(result) => return result.into(),
-        };
+        let fusion_policy = self.parse_fusion_policy(&args)?;
+        let req: HybridQueryRequest = self.parse_args(args)?;
+        self.run_hybrid_query(
+            req,
+            HybridFilters {
+                scope,
+                prov_filter,
+                #[cfg(feature = "semantic-retrieval-fusion")]
+                fusion_policy,
+            },
+        )
+    }
 
-        let req: HybridQueryRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+    /// Parse a `hybrid_query` namespace scope (omitted ⇒ `default` only,
+    /// `"all"` ⇒ no filter) and check that every named namespace exists.
+    fn hybrid_scope(
+        &self,
+        namespace: &Option<serde_json::Value>,
+    ) -> ToolResult<crate::core::namespace::NamespaceScope> {
+        let scope = self.parse_opt_scope(namespace)?.unwrap_or_default();
+        self.db
+            .validate_scope(&scope)
+            .map_err(|e| self.db_error(e))?;
+        Ok(scope)
+    }
 
+    fn run_hybrid_query(
+        &self,
+        req: HybridQueryRequest,
+        filters: HybridFilters,
+    ) -> ToolResult<CallToolResult> {
         // Apply resource limits
         let limit = req
             .limit
@@ -8668,242 +8813,131 @@ impl AletheiaMcpServer {
         let depth = req.traverse_depth.unwrap_or(1).min(MAX_TRAVERSAL_DEPTH);
         let k = req.top_k.unwrap_or(DEFAULT_VECTOR_K).min(MAX_VECTOR_K);
 
-        // Parse temporal parameters if provided
-        let valid_time = if let Some(ref vt) = req.valid_time {
-            match self.parse_timestamp(vt) {
-                Ok(t) => Some(t),
-                Err(e) => return self.invalid_argument(&format!("Invalid valid_time: {}", e)),
-            }
-        } else {
-            None
+        let valid_time = req
+            .valid_time
+            .as_deref()
+            .map(|vt| self.parse_timestamp(vt))
+            .transpose()
+            .map_err(|e| self.invalid_argument(&format!("Invalid valid_time: {}", e)))?;
+        let tx_time = req
+            .transaction_time
+            .as_deref()
+            .map(|tt| self.parse_timestamp(tt))
+            .transpose()
+            .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {}", e)))?;
+
+        let ctx = HybridContext {
+            scope_is_restricting: !matches!(
+                filters.scope,
+                crate::core::namespace::NamespaceScope::All
+            ),
+            filters,
+            include_vectors: req.include_vectors.unwrap_or(false),
+            // One request-scoped wallclock for every entity in the response
+            // (Issue #3391).
+            now: time::now(),
+            #[cfg(feature = "semantic-retrieval-fusion")]
+            valid_time,
+            #[cfg(feature = "semantic-retrieval-fusion")]
+            tx_time,
         };
 
-        let tx_time = if let Some(ref tt) = req.transaction_time {
-            match self.parse_timestamp(tt) {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    return self.invalid_argument(&format!("Invalid transaction_time: {}", e));
-                }
-            }
-        } else {
-            None
-        };
-
-        let include_vectors = req.include_vectors.unwrap_or(false);
-
-        // One request-scoped wallclock for every entity in the response
-        // (Issue #3391).
-        let now = time::now();
-
-        // Helper to convert rows to hybrid results with temporal info. Issue
-        // #3348: rows whose per-version provenance fails the filter are
-        // dropped here; ranked (similarity) order among survivors is
-        // preserved (no reordering).
-        let prov_filter_ref = prov_filter.as_ref();
-        let rows_to_results =
-            |rows: Vec<crate::query::executor::QueryRow>| -> Vec<HybridQueryResult> {
-                rows.into_iter()
-                    .filter_map(|row| {
-                        if let EntityResult::Node(node) = row.entity {
-                            let node = self.node_to_response(&node, include_vectors, now);
-                            if !prov_filter_ref.is_none_or(|f| f.matches(node.provenance.as_ref()))
-                            {
-                                return None;
-                            }
-                            Some(HybridQueryResult {
-                                node,
-                                similarity_score: row.score,
-                                traversal_path: row.path.map(|p| {
-                                    p.iter()
-                                        .map(|e| match e {
-                                            ResultEntityId::Node(id) => id.as_u64(),
-                                            ResultEntityId::Edge(id) => id.as_u64(),
-                                        })
-                                        .collect()
-                                }),
-                                timestamp: row.timestamp.map(|t| t.wallclock().to_string()),
-                                score_breakdown: None,
-                            })
-                        } else {
-                            None
-                        }
-                    })
-                    .collect()
-            };
-
-        // Use QueryBuilder for hybrid queries
         if let Some(start_id) = req.start_node_id {
-            let node_id = match NodeId::new(start_id) {
-                Ok(id) => id,
-                // Bare StorageError text verbatim — see the note on the other
-                // ID-validation sites.
-                Err(e) => return self.invalid_argument(&e.to_string()),
-            };
+            // Bare StorageError text verbatim — see the note on the other
+            // ID-validation sites.
+            let node_id =
+                NodeId::new(start_id).map_err(|e| self.invalid_argument(&e.to_string()))?;
 
-            // If temporal filtering requested, use temporal query
+            // Temporal query for a single node.
             if let (Some(vt), Some(tt)) = (valid_time, tx_time) {
-                // Temporal query for a single node
-                return match self.db.get_node_at_time(node_id, vt, tt) {
-                    Ok(node) => {
-                        // Issue #3349 (PR3d): a start node outside the read scope
-                        // is filtered out (empty result), never leaked.
-                        let in_scope = !scope_is_restricting || scope.contains(&node.namespace());
-                        let response = self.node_to_response(&node, include_vectors, now);
-                        // Issue #3348: apply the provenance filter (evaluated on
-                        // the version resolved at this coordinate) to the single
-                        // result; a fail yields an empty result set, never a
-                        // fabricated row.
-                        #[allow(unused_mut)]
-                        let mut results: Vec<HybridQueryResult> = if in_scope
-                            && prov_filter_ref
-                                .is_none_or(|f| f.matches(response.provenance.as_ref()))
-                        {
-                            vec![HybridQueryResult {
-                                node: response,
-                                similarity_score: None,
-                                traversal_path: Some(vec![node_id.as_u64()]),
-                                timestamp: Some(vt.wallclock().to_string()),
-                                score_breakdown: None,
-                            }]
-                        } else {
-                            Vec::new()
-                        };
-                        // Issue #3372 (MED-3): attach the fused `score_breakdown`
-                        // on the single-node AS-OF path too. Ranking is a no-op
-                        // for one result; AC6 confidence/recency are resolved at
-                        // the (valid, tx) coordinate here.
-                        #[cfg(feature = "semantic-retrieval-fusion")]
-                        if let Some(policy) = fusion_policy.as_ref() {
-                            self.apply_fusion_to_hybrid(&mut results, policy, valid_time, tx_time);
-                        }
-                        self.success_json(json!({
-                            "results": results,
-                            "count": results.len(),
-                            "temporal_query": {
-                                "valid_time": req.valid_time,
-                                "transaction_time": req.transaction_time
-                            }
-                        }))
+                let node = self
+                    .db
+                    .get_node_at_time(node_id, vt, tt)
+                    .map_err(|e| self.db_error(e))?;
+                // Issue #3372 (MED-3): AC6 confidence/recency are resolved at
+                // the (valid, tx) coordinate here.
+                let results =
+                    self.hybrid_start_node(&node, node_id, Some(vt.wallclock().to_string()), &ctx);
+                return Ok(self.success_json(json!({
+                    "results": results,
+                    "count": results.len(),
+                    "temporal_query": {
+                        "valid_time": req.valid_time,
+                        "transaction_time": req.transaction_time
                     }
-                    Err(e) => self.db_error(e),
-                };
+                })));
             }
 
             // Graph-first query with optional vector ranking
             let builder = crate::query::QueryBuilder::new().start(node_id);
-
-            let builder = if let Some(ref edge_label) = req.traverse_edge {
-                if depth > 1 {
-                    builder.traverse_n(edge_label, depth)
-                } else {
-                    builder.traverse(edge_label)
-                }
+            let Some(edge_label) = req.traverse_edge.as_deref() else {
+                // No traversal: just the start node. With no full (valid, tx)
+                // AS-OF set here, fusion confidence/recency resolve from the
+                // current version (documented partial-coordinate limitation).
+                let node = self.db.get_node(node_id).map_err(|e| self.db_error(e))?;
+                let results = self.hybrid_start_node(&node, node_id, None, &ctx);
+                return Ok(self.success_json(json!({
+                    "results": results,
+                    "count": results.len(),
+                })));
+            };
+            let builder = if depth > 1 {
+                builder.traverse_n(edge_label, depth)
             } else {
-                // Just return the start node
-                return match self.db.get_node(node_id) {
-                    Ok(node) => {
-                        // Issue #3349 (PR3d): filter an out-of-scope start node.
-                        let in_scope = !scope_is_restricting || scope.contains(&node.namespace());
-                        let response = self.node_to_response(&node, include_vectors, now);
-                        // Issue #3348: filter the single start node.
-                        #[allow(unused_mut)]
-                        let mut results: Vec<HybridQueryResult> = if in_scope
-                            && prov_filter_ref
-                                .is_none_or(|f| f.matches(response.provenance.as_ref()))
-                        {
-                            vec![HybridQueryResult {
-                                node: response,
-                                similarity_score: None,
-                                traversal_path: Some(vec![node_id.as_u64()]),
-                                timestamp: None,
-                                score_breakdown: None,
-                            }]
-                        } else {
-                            Vec::new()
-                        };
-                        // Issue #3372 (MED-3): attach the fused `score_breakdown`
-                        // on the single-node (no-traverse) path too. Ranking is a
-                        // no-op for one result; with no full (valid, tx) AS-OF
-                        // set here, confidence/recency resolve from the current
-                        // version (documented partial-coordinate limitation).
-                        #[cfg(feature = "semantic-retrieval-fusion")]
-                        if let Some(policy) = fusion_policy.as_ref() {
-                            self.apply_fusion_to_hybrid(&mut results, policy, valid_time, tx_time);
-                        }
-                        self.success_json(json!({
-                            "results": results,
-                            "count": results.len(),
-                        }))
-                    }
-                    Err(e) => self.db_error(e),
-                };
+                builder.traverse(edge_label)
             };
 
-            // Execute and collect results. Issue #3349 (PR3d): thread the read
-            // scope through the executor (source-leaf filter + traversal
-            // boundary) so a graph-first hybrid never crosses an out-of-scope
-            // edge/node.
-            let builder = Self::scoped_builder(builder, &scope);
-            match builder.limit(limit).execute(&self.db) {
-                Ok(results) => match results.collect_all() {
-                    Ok(rows) => {
-                        #[allow(unused_mut)]
-                        let mut hybrid_results = rows_to_results(rows);
-                        #[cfg(feature = "semantic-retrieval-fusion")]
-                        if let Some(policy) = fusion_policy.as_ref() {
-                            self.apply_fusion_to_hybrid(
-                                &mut hybrid_results,
-                                policy,
-                                valid_time,
-                                tx_time,
-                            );
-                        }
-                        self.success_json(json!({
-                            "results": hybrid_results,
-                            "count": hybrid_results.len()
-                        }))
-                    }
-                    Err(e) => self.db_error(e),
-                },
-                Err(e) => self.db_error(e),
-            }
-        } else if let Some(ref embedding) = req.query_embedding {
+            // Issue #3349 (PR3d): thread the read scope through the executor
+            // (source-leaf filter + traversal boundary) so a graph-first hybrid
+            // never crosses an out-of-scope edge/node.
+            let results = self.hybrid_execute(
+                Self::scoped_builder(builder, &ctx.filters.scope),
+                limit,
+                limit,
+                &ctx,
+            )?;
+            return Ok(self.success_json(json!({
+                "results": results,
+                "count": results.len()
+            })));
+        }
+
+        if let Some(ref embedding) = req.query_embedding {
             // Vector-first query
-            // Use vector_property if specified
             let property_name = req.vector_property.as_deref().unwrap_or("embedding");
 
-            // Check if vector index is enabled for the property
             if !self.db.is_vector_index_enabled_for(property_name) {
-                return self.failed_precondition(&format!(
-                    "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                    property_name
-                ));
+                return Err(self
+                    .failed_precondition(&format!(
+                        "Vector index not enabled for property '{}'. Use enable_vector_index first.",
+                        property_name
+                    ))
+                    .into());
             }
-
-            // Validate embedding dimensions
-            if let Err(e) = self.validate_embedding_dimensions(embedding, property_name) {
-                return self.invalid_argument(&e);
-            }
+            self.validate_embedding_dimensions(embedding, property_name)
+                .map_err(|e| self.invalid_argument(&e))?;
 
             // Issue #3372 (MED-2): with a fusion policy, reject a non-Cosine
-            // index up front — mirroring `handle_find_similar_fused` — rather
-            // than feeding a distance whose scores are not in [0,1] into the
-            // fused score.
+            // index up front — mirroring `run_find_similar_fused` — rather than
+            // feeding a distance whose scores are not in [0,1] into the fused
+            // score.
             #[cfg(feature = "semantic-retrieval-fusion")]
-            if fusion_policy.is_some()
+            if ctx.filters.fusion_policy.is_some()
                 && let Some(err) = self.fusion_metric_precondition(property_name)
             {
-                return err;
+                return Err(err.into());
             }
 
             // Issue #3372 (HIGH-1): when a fusion policy is present, over-fetch
             // the `k`-scaled fused horizon (never the similarity top-k) so a
             // geometrically-far but high-trust candidate can still enter the
             // fused ranking, rather than degenerating into a post-hoc re-sort of
-            // the similarity top-k. Mirrors `handle_find_similar_fused`'s
+            // the similarity top-k. Mirrors `run_find_similar_fused`'s
             // `fused_horizon(k)` over-fetch.
             #[cfg(feature = "semantic-retrieval-fusion")]
-            let fusion_fetch = fusion_policy
+            let fusion_fetch = ctx
+                .filters
+                .fusion_policy
                 .as_ref()
                 .map(|_| crate::db::fusion::fused_horizon(k).min(MAX_VECTOR_K));
             #[cfg(not(feature = "semantic-retrieval-fusion"))]
@@ -8919,76 +8953,146 @@ impl AletheiaMcpServer {
             // ignorant of *why* a vector is absent (e.g. a crypto-shredded
             // embedding is simply never a candidate), composing with GDPR HNSW
             // exclusion.
-            let (fetch_k, fetch_limit) = if prov_filter.is_some() || scope_is_restricting {
-                (MAX_VECTOR_K, MAX_VECTOR_K)
-            } else if let Some(horizon) = fusion_fetch {
-                (horizon, horizon)
-            } else {
-                (k, limit)
-            };
+            let (fetch_k, fetch_limit) =
+                if ctx.filters.prov_filter.is_some() || ctx.scope_is_restricting {
+                    (MAX_VECTOR_K, MAX_VECTOR_K)
+                } else if let Some(horizon) = fusion_fetch {
+                    (horizon, horizon)
+                } else {
+                    (k, limit)
+                };
             let builder = crate::query::QueryBuilder::new().find_similar(embedding, fetch_k);
-            let builder = Self::scoped_builder(builder, &scope);
+            // Issue #3372: the fused re-rank runs BEFORE the page is truncated
+            // to `limit`, so a high-trust candidate below the similarity-only
+            // page still surfaces.
+            let results = self.hybrid_execute(
+                Self::scoped_builder(builder, &ctx.filters.scope),
+                fetch_limit,
+                limit,
+                &ctx,
+            )?;
+            return Ok(self.success_json(json!({
+                "results": results,
+                "count": results.len(),
+                "vector_property": property_name
+            })));
+        }
 
-            match builder.limit(fetch_limit).execute(&self.db) {
-                Ok(results) => match results.collect_all() {
-                    Ok(rows) => {
-                        let mut hybrid_results = rows_to_results(rows);
-                        // Issue #3372: re-rank the candidate set by the fused
-                        // score BEFORE truncating to `limit`, so a high-trust
-                        // candidate below the similarity-only page still surfaces.
-                        #[cfg(feature = "semantic-retrieval-fusion")]
-                        if let Some(policy) = fusion_policy.as_ref() {
-                            self.apply_fusion_to_hybrid(
-                                &mut hybrid_results,
-                                policy,
-                                valid_time,
-                                tx_time,
-                            );
-                        }
-                        hybrid_results.truncate(limit);
-                        self.success_json(json!({
-                            "results": hybrid_results,
-                            "count": hybrid_results.len(),
-                            "vector_property": property_name
-                        }))
-                    }
-                    Err(e) => self.db_error(e),
-                },
-                Err(e) => self.db_error(e),
-            }
-        } else if let Some(ref label) = req.filter_label {
+        if let Some(ref label) = req.filter_label {
             // Label scan query. Issue #3349 (PR3d): thread the read scope.
             let builder = crate::query::QueryBuilder::new().scan_label(label);
-            let builder = Self::scoped_builder(builder, &scope);
-
-            match builder.limit(limit).execute(&self.db) {
-                Ok(results) => match results.collect_all() {
-                    Ok(rows) => {
-                        #[allow(unused_mut)]
-                        let mut hybrid_results = rows_to_results(rows);
-                        #[cfg(feature = "semantic-retrieval-fusion")]
-                        if let Some(policy) = fusion_policy.as_ref() {
-                            self.apply_fusion_to_hybrid(
-                                &mut hybrid_results,
-                                policy,
-                                valid_time,
-                                tx_time,
-                            );
-                        }
-                        self.success_json(json!({
-                            "results": hybrid_results,
-                            "count": hybrid_results.len()
-                        }))
-                    }
-                    Err(e) => self.db_error(e),
-                },
-                Err(e) => self.db_error(e),
-            }
-        } else {
-            self.invalid_argument(
-                "Must specify either start_node_id, query_embedding, or filter_label",
-            )
+            let results = self.hybrid_execute(
+                Self::scoped_builder(builder, &ctx.filters.scope),
+                limit,
+                limit,
+                &ctx,
+            )?;
+            return Ok(self.success_json(json!({
+                "results": results,
+                "count": results.len()
+            })));
         }
+
+        Err(self
+            .invalid_argument("Must specify either start_node_id, query_embedding, or filter_label")
+            .into())
+    }
+
+    /// The single-row result of a `hybrid_query` that names a start node and
+    /// does not traverse.
+    ///
+    /// Issue #3349 (PR3d): a start node outside the read scope is filtered out
+    /// (empty result), never leaked. Issue #3348: the provenance filter is
+    /// evaluated on the version resolved at the coordinate; a fail yields an
+    /// empty result set, never a fabricated row. Issue #3372 (MED-3): the fused
+    /// `score_breakdown` is attached here too; ranking is a no-op for one row.
+    fn hybrid_start_node(
+        &self,
+        node: &crate::core::Node,
+        node_id: NodeId,
+        timestamp: Option<String>,
+        ctx: &HybridContext,
+    ) -> Vec<HybridQueryResult> {
+        let in_scope = !ctx.scope_is_restricting || ctx.filters.scope.contains(&node.namespace());
+        let response = self.node_to_response(node, ctx.include_vectors, ctx.now);
+        let mut results = Vec::new();
+        if in_scope && ctx.passes_provenance(&response) {
+            results.push(HybridQueryResult {
+                node: response,
+                similarity_score: None,
+                traversal_path: Some(vec![node_id.as_u64()]),
+                timestamp,
+                score_breakdown: None,
+            });
+        }
+        self.fuse_hybrid(&mut results, ctx);
+        results
+    }
+
+    /// Run a `hybrid_query` builder with `fetch_limit` rows, convert the node
+    /// rows, apply fusion, and keep the first `limit`.
+    fn hybrid_execute<S: crate::query::builder::QueryState>(
+        &self,
+        builder: crate::query::QueryBuilder<S>,
+        fetch_limit: usize,
+        limit: usize,
+        ctx: &HybridContext,
+    ) -> ToolResult<Vec<HybridQueryResult>> {
+        let rows = builder
+            .limit(fetch_limit)
+            .execute(&self.db)
+            .and_then(|results| results.collect_all())
+            .map_err(|e| self.db_error(e))?;
+        let mut results: Vec<HybridQueryResult> = rows
+            .into_iter()
+            .filter_map(|row| self.hybrid_row(row, ctx))
+            .collect();
+        self.fuse_hybrid(&mut results, ctx);
+        results.truncate(limit);
+        Ok(results)
+    }
+
+    /// One executor row as a `hybrid_query` result. Edge rows are skipped, and
+    /// so are rows whose per-version provenance fails the filter (Issue
+    /// #3348); ranked order among the survivors is preserved.
+    fn hybrid_row(
+        &self,
+        row: crate::query::executor::QueryRow,
+        ctx: &HybridContext,
+    ) -> Option<HybridQueryResult> {
+        let EntityResult::Node(node) = row.entity else {
+            return None;
+        };
+        let node = self.node_to_response(&node, ctx.include_vectors, ctx.now);
+        if !ctx.passes_provenance(&node) {
+            return None;
+        }
+        Some(HybridQueryResult {
+            node,
+            similarity_score: row.score,
+            traversal_path: row.path.map(|p| {
+                p.iter()
+                    .map(|e| match e {
+                        ResultEntityId::Node(id) => id.as_u64(),
+                        ResultEntityId::Edge(id) => id.as_u64(),
+                    })
+                    .collect()
+            }),
+            timestamp: row.timestamp.map(|t| t.wallclock().to_string()),
+            score_breakdown: None,
+        })
+    }
+
+    /// Re-rank `results` by the fused score when the request carries a fusion
+    /// policy (Issue #3372). Without one, or without the feature, it does
+    /// nothing.
+    fn fuse_hybrid(&self, results: &mut Vec<HybridQueryResult>, ctx: &HybridContext) {
+        #[cfg(feature = "semantic-retrieval-fusion")]
+        if let Some(policy) = ctx.filters.fusion_policy.as_ref() {
+            self.apply_fusion_to_hybrid(results, policy, ctx.valid_time, ctx.tx_time);
+        }
+        #[cfg(not(feature = "semantic-retrieval-fusion"))]
+        let _ = (results, ctx);
     }
 
     /// Reject a non-Cosine vector index for a provenance-weighted fused search
@@ -9501,17 +9605,31 @@ impl AletheiaMcpServer {
             }
         };
 
+        self.run_query(req, scope, cursor_requested)
+            .into_call_result()
+    }
+
+    /// The `query` tool after its arguments are parsed: the language,
+    /// cursor, read-only and limit checks, then the timed execution.
+    fn run_query(
+        &self,
+        req: QueryRequest,
+        scope: Option<crate::core::namespace::NamespaceScope>,
+        cursor_requested: bool,
+    ) -> ToolResult<CallToolResult> {
         let language = req.language.to_ascii_lowercase();
         if language != "cypher" && language != "aql" {
-            return self.query_error(
-                "invalid_request",
-                &format!(
-                    "Unsupported query language '{}'. Use \"cypher\" or \"aql\".",
-                    req.language
-                ),
-                None,
-                Some(&language),
-            );
+            return Err(self
+                .query_error(
+                    "invalid_request",
+                    &format!(
+                        "Unsupported query language '{}'. Use \"cypher\" or \"aql\".",
+                        req.language
+                    ),
+                    None,
+                    Some(&language),
+                )
+                .into());
         }
 
         // Cursor paging (Issue #3360) is not supported for the declarative
@@ -9522,14 +9640,16 @@ impl AletheiaMcpServer {
         // needing consistent, resumable scans use `list_nodes` /
         // `find_nodes_at_time`, which are cursor-paged.
         if cursor_requested {
-            return self.query_error(
-                "unsupported_construct",
-                "Cursor paging is not supported for the `query` tool in v1. Use `list_nodes` or \
-                 `find_nodes_at_time` for snapshot-anchored, resumable cursor scans; the `query` \
-                 tool returns a single (optionally `limit`-bounded) result set.",
-                None,
-                Some(&language),
-            );
+            return Err(self
+                .query_error(
+                    "unsupported_construct",
+                    "Cursor paging is not supported for the `query` tool in v1. Use `list_nodes` \
+                     or `find_nodes_at_time` for snapshot-anchored, resumable cursor scans; the \
+                     `query` tool returns a single (optionally `limit`-bounded) result set.",
+                    None,
+                    Some(&language),
+                )
+                .into());
         }
 
         // Read-only guard: reject mutating statements BEFORE any execution.
@@ -9537,7 +9657,7 @@ impl AletheiaMcpServer {
         // grammars later gain write support.
         // The Cypher arm of `execute_query_core` checks the parsed plan again.
         if let Some(clause) = detect_mutating_clause(&req.query) {
-            return self.read_only_violation(clause, &language);
+            return Err(self.read_only_violation(clause, &language).into());
         }
 
         // Resolve the per-query resource limits (Issue #3368): fold the server
@@ -9546,11 +9666,12 @@ impl AletheiaMcpServer {
         // execution, as a structured `invalid_params`/INVALID_ARGUMENT error
         // whose `details` name the dimension, the requested value, and the
         // ceiling so the caller can shrink and retry.
-        let effective = match self.query_limits.effective(req.limits.as_ref()) {
-            Ok(eff) => eff,
-            Err(over) => {
+        let effective = self
+            .query_limits
+            .effective(req.limits.as_ref())
+            .map_err(|over| {
                 self.limit_counters.record_override_rejected();
-                return self.query_error_with_details(
+                self.query_error_with_details(
                     "invalid_params",
                     McpErrorCode::InvalidArgument,
                     false,
@@ -9566,9 +9687,8 @@ impl AletheiaMcpServer {
                         "requested": over.requested,
                         "ceiling": over.ceiling,
                     }),
-                );
-            }
-        };
+                )
+            })?;
 
         // The caller's own `limit` param keeps its existing contract (default
         // 100, absolute hard cap `MAX_RESULT_LIMIT`); the effective row cap
@@ -9584,7 +9704,7 @@ impl AletheiaMcpServer {
             requested
         };
 
-        self.run_query_under_timeout(effective, language, req, row_limit, scope)
+        Ok(self.run_query_under_timeout(effective, language, req, row_limit, scope))
     }
 
     /// Run the `query` tool's execution under the effective wall-clock timeout
@@ -11847,3 +11967,9 @@ mod similar_tool_tests;
 
 #[cfg(test)]
 mod schema_lineage_tool_tests;
+
+#[cfg(test)]
+mod changes_tool_tests;
+
+#[cfg(test)]
+mod query_tool_tests;
