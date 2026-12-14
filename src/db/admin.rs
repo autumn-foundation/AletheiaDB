@@ -364,6 +364,19 @@ impl AletheiaDB {
         self.wal.current_lsn().0
     }
 
+    /// WAL work counters (test-only helper): entries appended, appends that
+    /// found their stripe full and napped, and background flush cycles run.
+    ///
+    /// The perf harnesses read these instead of wall-clock time.
+    #[doc(hidden)]
+    pub fn __test_wal_counters(&self) -> (u64, u64, u64) {
+        (
+            self.wal.total_appends(),
+            self.wal.backpressure_naps(),
+            self.wal.flush_heartbeat(),
+        )
+    }
+
     /// Get the current transaction timestamp (test-only helper).
     ///
     /// This method provides access to the internal transaction clock for

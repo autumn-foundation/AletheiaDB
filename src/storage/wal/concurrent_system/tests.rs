@@ -2572,3 +2572,65 @@ mod issue_3804 {
         assert_eq!(wal.writer_acquire_timeouts(), 0);
     }
 }
+
+// ── Async mode: a full stripe wakes the background flusher ────────────
+
+/// An Async-mode WAL with one 4-slot stripe whose flusher ticks once a
+/// minute, so only a wake-up drains the ring within the test. The 5 s stall
+/// bound turns a writer that waits for the next tick into a test failure
+/// instead of a minute-long hang.
+fn tiny_async_wal(dir: &std::path::Path) -> ConcurrentWalSystem {
+    let mut config = ConcurrentWalSystemConfig::new(dir)
+        .with_durability_mode(DurabilityMode::Async {
+            flush_interval_ms: 60_000,
+        })
+        .with_flush_interval_ms(60_000)
+        .with_num_stripes(1)
+        .with_max_append_block_ms(5_000);
+    config.stripe_capacity = 4;
+    ConcurrentWalSystem::new(config).unwrap()
+}
+
+/// Before the fix, the fifth single append found the stripe full and slept
+/// until the flusher's next timer tick (a minute here, `flush_interval_ms`
+/// in general): Async throughput was one stripe of entries per tick.
+#[test]
+fn async_mode_full_stripe_wakes_the_flusher_for_single_appends() {
+    let dir = tempdir().unwrap();
+    let wal = tiny_async_wal(dir.path());
+    for i in 1..=32 {
+        wal.append(create_test_operation(i))
+            .unwrap_or_else(|e| panic!("append {i} must not wait for the timer tick: {e}"));
+    }
+    assert_eq!(wal.total_appends(), 32);
+    assert!(
+        wal.backpressure_naps() > 0,
+        "a 4-slot stripe must have filled at least once"
+    );
+}
+
+/// The write-transaction path appends a whole frame per commit.
+#[test]
+fn async_mode_full_stripe_wakes_the_flusher_for_commit_frames() {
+    let dir = tempdir().unwrap();
+    let wal = tiny_async_wal(dir.path());
+    for k in 0..16_u64 {
+        wal.append_batch_and_commit(ops(3 * k + 1..=3 * k + 3))
+            .unwrap_or_else(|e| panic!("frame {k} must not wait for the timer tick: {e}"));
+    }
+    assert_eq!(wal.total_appends(), 48);
+}
+
+/// A batch wider than the stripe relies on the flusher draining during the
+/// append; it must not wait one tick per stripe-full.
+#[test]
+fn async_mode_batch_wider_than_the_stripe_wakes_the_flusher() {
+    let dir = tempdir().unwrap();
+    let wal = tiny_async_wal(dir.path());
+    let lsns = wal
+        .append_batch_async(ops(1..=10))
+        .expect("a 10-entry batch on a 4-slot stripe must complete");
+    assert_eq!(lsns.len(), 10);
+    wal.flush().unwrap();
+    assert_eq!(durable_lsns(&wal), (1..=10).collect::<Vec<u64>>());
+}

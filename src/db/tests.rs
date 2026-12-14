@@ -2116,6 +2116,25 @@ fn test_test_current_wal_lsn() {
 }
 
 #[test]
+fn test_test_wal_counters_count_appends_without_naps() {
+    let db = AletheiaDB::new().unwrap();
+    let (appends_before, naps_before, _) = db.__test_wal_counters();
+
+    db.create_node("Person", PropertyMapBuilder::new().build())
+        .unwrap();
+
+    let (appends_after, naps_after, _) = db.__test_wal_counters();
+    assert!(
+        appends_after > appends_before,
+        "a write appends WAL entries"
+    );
+    assert_eq!(
+        naps_after, naps_before,
+        "one write into an empty stripe never waits for room"
+    );
+}
+
+#[test]
 fn test_test_current_timestamp() {
     let db = AletheiaDB::new().unwrap();
     let ts = db.__test_current_timestamp();

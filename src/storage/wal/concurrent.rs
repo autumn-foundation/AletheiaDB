@@ -68,6 +68,7 @@
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::lsn_allocator::LsnAllocator;
@@ -227,6 +228,13 @@ pub struct ConcurrentWal {
     /// [`WalDrainer::BackgroundFlusher`] so a directly constructed
     /// `ConcurrentWal` is unchanged.
     async_drainer: WalDrainer,
+    /// Wakes the background flusher. An append that drains through
+    /// [`WalDrainer::BackgroundFlusher`] calls it before each nap on a full
+    /// stripe, so the flusher drains now instead of at its next timer tick.
+    ///
+    /// Set by `ConcurrentWalSystem::new` in `Async` mode. `None` (a directly
+    /// constructed `ConcurrentWal`, or any other mode) wakes nothing.
+    drain_waker: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Test-only: how many stall windows the deadline of the most recent
     /// `append_batch` call opened, so the "one window per uninterrupted
     /// stall" property is assertable without a flaky wall-clock ceiling.
@@ -278,6 +286,7 @@ impl ConcurrentWal {
             shutdown_requested: AtomicBool::new(false),
             active_batches: AtomicUsize::new(0),
             async_drainer: WalDrainer::BackgroundFlusher,
+            drain_waker: None,
             #[cfg(test)]
             last_batch_deadline_arms: AtomicU64::new(0),
             #[cfg(test)]
@@ -299,6 +308,26 @@ impl ConcurrentWal {
     /// Who drains the stripes for the handle-less append paths.
     pub(crate) fn async_drainer(&self) -> WalDrainer {
         self.async_drainer
+    }
+
+    /// Install the hook that wakes the background flusher (see
+    /// `drain_waker`). It runs on a writer thread that may hold the
+    /// `current_timestamp` commit lock, so it must not block and must not
+    /// take any lock the flusher holds while it drains.
+    pub(crate) fn set_drain_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
+        self.drain_waker = Some(waker);
+    }
+
+    /// Wake the background flusher if `drainer` is the one that frees slots
+    /// during this append. A drainer that cannot drain now
+    /// ([`WalDrainer::BlockedFlusher`], [`WalDrainer::CallingThread`]) is
+    /// not woken: it would find nothing it may drain.
+    fn wake_drainer(&self, drainer: WalDrainer) {
+        if drainer.drains_during_append()
+            && let Some(wake) = &self.drain_waker
+        {
+            wake();
+        }
     }
 
     /// Test-only: stall windows opened by the most recent `append_batch`.
@@ -396,6 +425,12 @@ impl ConcurrentWal {
     #[inline]
     pub fn total_appends(&self) -> u64 {
         self.total_appends.load(Ordering::Relaxed)
+    }
+
+    /// How many times a blocking append found its stripe full and napped,
+    /// summed over every stripe. A work counter for backpressure.
+    pub fn backpressure_naps(&self) -> u64 {
+        self.stripes.iter().map(WalStripe::blocked_naps).sum()
     }
 
     /// Get the stripe for the current thread.
@@ -617,7 +652,10 @@ impl ConcurrentWal {
         let data = self.serialize_entry(lsn, &operation, capacity)?;
         let stripe = self.get_stripe();
 
-        match stripe.append_blocking_until(lsn, data, &mut self.append_deadline()) {
+        let drainer = self.async_drainer;
+        match stripe.append_blocking_until_waking(lsn, data, &mut self.append_deadline(), &|| {
+            self.wake_drainer(drainer);
+        }) {
             Ok(()) => {
                 reservation.placed();
                 self.total_appends.fetch_add(1, Ordering::Relaxed);
@@ -840,7 +878,9 @@ impl ConcurrentWal {
             lsns.push(lsn);
             let stripe = self.get_stripe();
 
-            match stripe.append_blocking_until(lsn, data, &mut deadline) {
+            match stripe.append_blocking_until_waking(lsn, data, &mut deadline, &|| {
+                self.wake_drainer(drainer);
+            }) {
                 Ok(()) => {
                     reservation.placed();
                     self.total_appends.fetch_add(1, Ordering::Relaxed);

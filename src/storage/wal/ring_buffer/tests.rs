@@ -1000,3 +1000,39 @@ fn test_with_default_capacity_uses_the_default() {
     let buf = WalRingBuffer::with_default_capacity();
     assert_eq!(buf.capacity(), DEFAULT_RING_BUFFER_CAPACITY);
 }
+
+/// A blocked append calls `wake` before each nap, so the consumer can drain
+/// now instead of at its next timer tick. Here `wake` is the consumer: it
+/// drains the full buffer, and the append then succeeds on its next retry.
+/// Every nap is counted in `blocked_naps`; an append with room neither naps
+/// nor wakes.
+#[test]
+fn test_blocked_append_wakes_the_consumer_before_each_nap() {
+    let buf = WalRingBuffer::new(2);
+    let woken = std::cell::Cell::new(0_u32);
+    let wake = || {
+        woken.set(woken.get() + 1);
+        let _ = buf.drain();
+    };
+
+    let mut deadline = AppendDeadline::from_millis(5_000);
+    for lsn in 1..=2 {
+        buf.append_blocking_until_waking(
+            PendingEntry::new_async(LSN(lsn), vec![1]),
+            &mut deadline,
+            &wake,
+        )
+        .expect("room");
+    }
+    assert_eq!((woken.get(), buf.blocked_naps()), (0, 0));
+
+    buf.append_blocking_until_waking(
+        PendingEntry::new_async(LSN(3), vec![3]),
+        &mut deadline,
+        &wake,
+    )
+    .expect("the woken consumer drained the buffer, so the retry has room");
+    assert_eq!(woken.get(), 1, "one nap, one wake");
+    assert_eq!(buf.blocked_naps(), 1);
+    assert_eq!(buf.drain().len(), 1);
+}

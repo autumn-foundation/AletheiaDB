@@ -243,6 +243,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `DurabilityMode::Async` writes no longer stall behind the flush timer. When
+  a writer's WAL stripe filled, the append slept until the background
+  flusher's next tick while it held the commit lock, so one writer committed
+  at most one stripe (1,024 entries) per `flush_interval_ms`: about 340
+  write transactions per second at a 1 s interval, about 3,400 with the
+  `bulk_import()` preset. A full stripe now wakes the flusher. A 12k-write
+  single-threaded build at a 1 s interval went from 34 s to under 0.1 s
+  (`backpressure_naps` 30,258 to 37). `ConcurrentWalSystem::backpressure_naps()`
+  counts the waits.
+
 - `aletheia export --mode history` now writes the carry-forward slices that
   a later `valid_time` update leaves (ADR-0061). Before, the believed slice
   over the superseded interval was missing, so the guide's DuckDB query counted

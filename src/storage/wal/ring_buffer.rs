@@ -707,6 +707,9 @@ pub struct WalRingBuffer {
     closed: AtomicBool,
     /// Backpressure configuration.
     backpressure: BackpressureConfig,
+    /// Work counter: how many times a blocking append found the buffer full
+    /// and slept (or yielded) before it retried.
+    blocked_naps: AtomicU64,
 }
 
 // SAFETY: WalRingBuffer access is coordinated through atomic operations.
@@ -758,6 +761,7 @@ impl WalRingBuffer {
             write_pos: CacheLinePadded::new(AtomicU64::new(0)),
             read_pos: CacheLinePadded::new(AtomicU64::new(0)),
             closed: AtomicBool::new(false),
+            blocked_naps: AtomicU64::new(0),
             backpressure,
         }
     }
@@ -771,6 +775,14 @@ impl WalRingBuffer {
     #[inline]
     pub fn capacity(&self) -> usize {
         self.capacity
+    }
+
+    /// How many times a blocking append found this buffer full and slept
+    /// (or yielded) before it retried. A work counter for backpressure: it
+    /// does not depend on how long each nap took.
+    #[inline]
+    pub fn blocked_naps(&self) -> u64 {
+        self.blocked_naps.load(Ordering::Relaxed)
     }
 
     /// Check if the buffer has been closed.
@@ -946,6 +958,23 @@ impl WalRingBuffer {
         entry: PendingEntry,
         deadline: &mut AppendDeadline,
     ) -> Result<(), AppendBlocked> {
+        self.append_blocking_until_waking(entry, deadline, &|| {})
+    }
+
+    /// [`Self::append_blocking_until`] that calls `wake` before each nap on a
+    /// full buffer.
+    ///
+    /// The consumer of a WAL stripe is the background flush thread, which
+    /// otherwise runs only once per flush interval. An append that finds the
+    /// buffer full calls `wake` so the consumer drains now instead of at its
+    /// next timer tick. `wake` must not block and must not take a lock the
+    /// consumer holds while it drains.
+    pub fn append_blocking_until_waking(
+        &self,
+        entry: PendingEntry,
+        deadline: &mut AppendDeadline,
+        wake: &dyn Fn(),
+    ) -> Result<(), AppendBlocked> {
         let mut current_entry = entry;
         let mut sleep_us = self.backpressure.base_sleep_us;
 
@@ -988,6 +1017,8 @@ impl WalRingBuffer {
                         }
                     }
 
+                    self.blocked_naps.fetch_add(1, Ordering::Relaxed);
+                    wake();
                     if sleep_us > 0 {
                         std::thread::sleep(nap);
                         // Double sleep time up to max

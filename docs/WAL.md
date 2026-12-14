@@ -817,6 +817,24 @@ coordinator through `GroupCommitCoordinator::with_config`, so it applies to the
 coordinator. It also bounds the foreground wait for the segment writer lock
 in every mode (see [Bounded segment writer lock](#bounded-segment-writer-lock-issue-3804)).
 
+### A full stripe wakes the Async flusher
+
+In `DurabilityMode::Async` only the background flusher drains the stripe ring
+buffers, once per `flush_interval_ms`. A write transaction appends its frame
+while it holds the `current_timestamp` commit lock. An append that finds its
+stripe full calls the drain waker (`FlushNotifier::notify`) before each nap,
+so the flusher drains now instead of at its next timer tick. Before this, the
+writer slept until the tick with the commit lock held, and one writer thread
+committed at most one stripe (`stripe_capacity` entries) per flush interval.
+
+The waker takes only the notifier's own mutex, which the flusher never holds
+while it drains, so it adds no lock-order edge. `ConcurrentWalSystem::
+backpressure_naps()` counts the naps. The group-commit modes (`GroupCommit`,
+`AsyncBatched`) already wake the flusher before a commit frame when the ring
+has no room (Issue #3898). `tests/havoc_loom_wal_async_wake.rs` models the
+wake-up with no flusher timer. Measurements:
+[`docs/performance/ledger/async-wal-backpressure.md`](performance/ledger/async-wal-backpressure.md).
+
 ### Bounded blocking append
 
 `ConcurrentWalSystemConfig::max_append_block_ms` (plumbed through to
