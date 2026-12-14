@@ -271,6 +271,7 @@ fn edge_never_publishes_to_a_registry() {
         std::fs::read_to_string(workspace_root().join(".github/workflows/python-wheels.yml"))
             .expect("read python-wheels.yml");
     assert!(wheels.contains("if: startsWith(github.ref, 'refs/tags/python-v')"));
+}
 
 /// Each `actions/cache` step that caches `target`, as (workflow, job, key
 /// template, step `if:` condition).
