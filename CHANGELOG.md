@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Edge builds: a rolling GitHub prerelease tagged `edge`, rebuilt daily from
+  trunk, with the `aletheia` CLI archives and the Python wheels. Never
+  published to crates.io or PyPI (ADR-0075).
+
 ### Changed
 
 - A current-state `WHERE` that combines an equality with other conditions

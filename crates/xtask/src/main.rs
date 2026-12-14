@@ -254,6 +254,47 @@ enum ReleaseCmd {
         #[arg(long, default_value = "version")]
         output: String,
     },
+    /// The rolling `edge` prerelease of trunk (ADR-0075).
+    #[command(subcommand)]
+    Edge(EdgeCmd),
+}
+
+#[derive(Subcommand)]
+enum EdgeCmd {
+    /// Decide whether trunk has a new commit to build and with which
+    /// versions; sets the `publish`, `sha`, `cargo_version` and
+    /// `python_version` outputs.
+    Plan {
+        /// Publish even when the edge tag already points at HEAD.
+        #[arg(long, env = "EDGE_FORCE")]
+        force: bool,
+    },
+    /// Stamp Cargo.toml, python/Cargo.toml and python/pyproject.toml with
+    /// the edge versions. CI only: never commit the result.
+    Stamp {
+        /// The SemVer version for the Cargo manifests.
+        #[arg(long)]
+        cargo_version: String,
+        /// The PEP 440 version for pyproject.toml.
+        #[arg(long)]
+        python_version: String,
+    },
+    /// Replace the `edge` release with one at `--sha` carrying every file
+    /// in `--dir`.
+    Publish {
+        /// The directory of assets to upload.
+        #[arg(long)]
+        dir: PathBuf,
+        /// The commit to tag.
+        #[arg(long)]
+        sha: String,
+        /// The SemVer version the assets were built with.
+        #[arg(long)]
+        cargo_version: String,
+        /// The PEP 440 version the wheels were built with.
+        #[arg(long)]
+        python_version: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -485,6 +526,38 @@ fn release(root: &Path, cmd: ReleaseCmd) -> Result<()> {
         }
         ReleaseCmd::BumpType { requested } => release::bump_type(root, &requested).map(|_| ()),
         ReleaseCmd::Version { output } => release::version(root, &output).map(|_| ()),
+        ReleaseCmd::Edge(cmd) => edge(root, cmd),
+    }
+}
+
+fn edge(root: &Path, cmd: EdgeCmd) -> Result<()> {
+    use release::edge::{self, EdgeVersion};
+    match cmd {
+        EdgeCmd::Plan { force } => edge::plan(root, force),
+        EdgeCmd::Stamp {
+            cargo_version,
+            python_version,
+        } => edge::stamp(
+            root,
+            &EdgeVersion {
+                cargo: cargo_version,
+                python: python_version,
+            },
+        ),
+        EdgeCmd::Publish {
+            dir,
+            sha,
+            cargo_version,
+            python_version,
+        } => edge::publish(
+            root,
+            &root.join(dir),
+            &sha,
+            &EdgeVersion {
+                cargo: cargo_version,
+                python: python_version,
+            },
+        ),
     }
 }
 

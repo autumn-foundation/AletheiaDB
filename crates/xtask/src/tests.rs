@@ -217,6 +217,62 @@ fn workspace_root_holds_the_root_manifest() {
     assert!(workspace_root().join("crates/xtask/Cargo.toml").is_file());
 }
 
+/// The `(target, artifact_name)` pairs of a workflow's release matrix.
+fn release_matrix(file: &str) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(workspace_root().join(".github/workflows").join(file))
+        .expect("read workflow");
+    let value = |line: &str, key: &str| {
+        line.trim_start()
+            .strip_prefix(key)
+            .map(|v| v.trim().to_owned())
+    };
+    let mut pairs = Vec::new();
+    let mut target = None;
+    for line in text.lines() {
+        if let Some(t) = value(line, "target:") {
+            target = Some(t);
+        } else if let Some(name) = value(line, "artifact_name:") {
+            pairs.push((target.take().expect("target before artifact_name"), name));
+        }
+    }
+    pairs
+}
+
+#[test]
+fn release_and_edge_ship_the_same_targets() {
+    let want: Vec<(String, String)> = release::RELEASE_TARGETS
+        .iter()
+        .map(|(t, n)| ((*t).to_owned(), (*n).to_owned()))
+        .collect();
+    for file in ["release.yml", "edge.yml"] {
+        assert_eq!(release_matrix(file), want, "{file} matrix");
+    }
+}
+
+#[test]
+fn edge_never_publishes_to_a_registry() {
+    let text = std::fs::read_to_string(workspace_root().join(".github/workflows/edge.yml"))
+        .expect("read edge.yml");
+    for banned in [
+        "cargo publish",
+        "release publish",
+        "CARGO_REGISTRY_TOKEN",
+        "pypi-publish",
+    ] {
+        assert!(
+            !text
+                .lines()
+                .any(|l| !l.trim_start().starts_with('#') && l.contains(banned)),
+            "edge.yml must not use {banned}"
+        );
+    }
+    // The PyPI job of the called wheel workflow runs only for a python-v* tag.
+    let wheels =
+        std::fs::read_to_string(workspace_root().join(".github/workflows/python-wheels.yml"))
+            .expect("read python-wheels.yml");
+    assert!(wheels.contains("if: startsWith(github.ref, 'refs/tags/python-v')"));
+}
+
 /// Each `actions/cache` step that caches `target`, as (workflow, job, key
 /// template, step `if:` condition).
 fn target_caches() -> Vec<(String, String, String, Option<String>)> {
