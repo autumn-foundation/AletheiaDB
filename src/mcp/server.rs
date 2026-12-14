@@ -4862,24 +4862,16 @@ impl AletheiaMcpServer {
 
     #[cfg(feature = "semantic-search")]
     fn handle_semantic_path(&self, args: serde_json::Value) -> CallToolResult {
-        let req: SemanticPathRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-        let start = match NodeId::new(req.start) {
-            Ok(id) => id,
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-        let end = match NodeId::new(req.end) {
-            Ok(id) => id,
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-        if !self.db.is_vector_index_enabled_for(&req.property_name) {
-            return self.failed_precondition(&format!(
-                "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                req.property_name
-            ));
-        }
+        self.parse_args(args)
+            .and_then(|req| self.run_semantic_path(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-search")]
+    fn run_semantic_path(&self, req: SemanticPathRequest) -> ToolResult<CallToolResult> {
+        let start = self.node_id_arg(req.start)?;
+        let end = self.node_id_arg(req.end)?;
+        self.require_vector_index(&req.property_name)?;
         // Clamp depth and derive a bounded expansion budget (DoS protection —
         // the plain A* search is unbounded).
         let max_depth = req
@@ -4891,48 +4883,50 @@ impl AletheiaMcpServer {
         let navigator =
             crate::semantic_search::semantic_navigator::SemanticNavigator::new(&self.db);
         use crate::semantic_search::semantic_navigator::PathSearchOutcome;
-        match navigator.find_path_bounded(start, end, &req.property_name, max_expansions) {
-            Ok(PathSearchOutcome::Found(path)) => {
-                let ids: Vec<u64> = path.iter().map(|n| n.as_u64()).collect();
-                self.success_json(json!({
-                    "path": ids,
-                    "length": path.len(),
-                    "start": req.start,
-                    "end": req.end,
-                    "property_name": req.property_name,
-                }))
-            }
-            // A genuinely disconnected pair is a NORMAL outcome, not a server
-            // bug: report NOT_FOUND (non-retriable) rather than INTERNAL, so an
-            // LLM treats it as "no such route" instead of escalating.
-            Ok(PathSearchOutcome::NoPath) => self.error_result(McpError::new(
-                McpErrorCode::NotFound,
-                format!(
-                    "no path found between nodes {} and {} within max_depth {}",
-                    req.start, req.end, max_depth
-                ),
-            )),
-            // The DoS-protection expansion budget was exhausted before a path
-            // was found. This is a resource-limit refusal (FAILED_PRECONDITION,
-            // matching StorageError::CapacityExceeded's classification), not an
-            // internal error: the caller can lower max_depth or pick closer
-            // endpoints and retry a smaller search.
-            Ok(PathSearchOutcome::BudgetExhausted { max_expansions }) => self.error_result(
-                McpError::new(
-                    McpErrorCode::FailedPrecondition,
+        Ok(
+            match navigator.find_path_bounded(start, end, &req.property_name, max_expansions) {
+                Ok(PathSearchOutcome::Found(path)) => {
+                    let ids: Vec<u64> = path.iter().map(|n| n.as_u64()).collect();
+                    self.success_json(json!({
+                        "path": ids,
+                        "length": path.len(),
+                        "start": req.start,
+                        "end": req.end,
+                        "property_name": req.property_name,
+                    }))
+                }
+                // A genuinely disconnected pair is a NORMAL outcome, not a server
+                // bug: report NOT_FOUND (non-retriable) rather than INTERNAL, so an
+                // LLM treats it as "no such route" instead of escalating.
+                Ok(PathSearchOutcome::NoPath) => self.error_result(McpError::new(
+                    McpErrorCode::NotFound,
                     format!(
-                        "semantic path search hit its expansion budget of {max_expansions} \
+                        "no path found between nodes {} and {} within max_depth {}",
+                        req.start, req.end, max_depth
+                    ),
+                )),
+                // The DoS-protection expansion budget was exhausted before a path
+                // was found. This is a resource-limit refusal (FAILED_PRECONDITION,
+                // matching StorageError::CapacityExceeded's classification), not an
+                // internal error: the caller can lower max_depth or pick closer
+                // endpoints and retry a smaller search.
+                Ok(PathSearchOutcome::BudgetExhausted { max_expansions }) => self.error_result(
+                    McpError::new(
+                        McpErrorCode::FailedPrecondition,
+                        format!(
+                            "semantic path search hit its expansion budget of {max_expansions} \
                              node expansions before finding a path; lower max_depth or choose \
                              closer endpoints"
-                    ),
-                )
-                .details(json!({
-                    "reason": "expansion_budget_exceeded",
-                    "max_expansions": max_expansions,
-                })),
-            ),
-            Err(e) => self.db_error(e),
-        }
+                        ),
+                    )
+                    .details(json!({
+                        "reason": "expansion_budget_exceeded",
+                        "max_expansions": max_expansions,
+                    })),
+                ),
+                Err(e) => self.db_error(e),
+            },
+        )
     }
 
     #[cfg(not(feature = "semantic-search"))]
@@ -4942,34 +4936,23 @@ impl AletheiaMcpServer {
 
     #[cfg(feature = "semantic-search")]
     fn handle_concept_analogy(&self, args: serde_json::Value) -> CallToolResult {
-        let req: ConceptAnalogyRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-        let a = match NodeId::new(req.a) {
-            Ok(id) => id,
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-        let b = match NodeId::new(req.b) {
-            Ok(id) => id,
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-        let c = match NodeId::new(req.c) {
-            Ok(id) => id,
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-        if !self.db.is_vector_index_enabled_for(&req.property_name) {
-            return self.failed_precondition(&format!(
-                "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                req.property_name
-            ));
-        }
+        self.parse_args(args)
+            .and_then(|req| self.run_concept_analogy(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-search")]
+    fn run_concept_analogy(&self, req: ConceptAnalogyRequest) -> ToolResult<CallToolResult> {
+        let a = self.node_id_arg(req.a)?;
+        let b = self.node_id_arg(req.b)?;
+        let c = self.node_id_arg(req.c)?;
+        self.require_vector_index(&req.property_name)?;
         let k = req.k.unwrap_or(DEFAULT_VECTOR_K).clamp(1, MAX_VECTOR_K);
         let algebra = crate::semantic_search::concept_algebra::ConceptAlgebra::new(&self.db)
             .with_property(&req.property_name);
         match algebra.analogy(a, b, c, k) {
-            Ok(results) => self.success_json(Self::rank_response(&results, &req.property_name)),
-            Err(e) => self.db_error(e),
+            Ok(results) => Ok(self.success_json(Self::rank_response(&results, &req.property_name))),
+            Err(e) => Err(self.db_error(e).into()),
         }
     }
 
@@ -4980,36 +4963,34 @@ impl AletheiaMcpServer {
 
     #[cfg(feature = "semantic-search")]
     fn handle_concept_mean(&self, args: serde_json::Value) -> CallToolResult {
-        let req: ConceptMeanRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_concept_mean(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-search")]
+    fn run_concept_mean(&self, req: ConceptMeanRequest) -> ToolResult<CallToolResult> {
         if req.nodes.len() > MAX_RESULT_LIMIT {
-            return self.invalid_argument(&format!(
-                "Too many nodes ({}); at most {} are accepted.",
-                req.nodes.len(),
-                MAX_RESULT_LIMIT
-            ));
+            return Err(self
+                .invalid_argument(&format!(
+                    "Too many nodes ({}); at most {} are accepted.",
+                    req.nodes.len(),
+                    MAX_RESULT_LIMIT
+                ))
+                .into());
         }
-        let mut nodes = Vec::with_capacity(req.nodes.len());
-        for raw in &req.nodes {
-            match NodeId::new(*raw) {
-                Ok(id) => nodes.push(id),
-                Err(e) => return self.invalid_argument(&e.to_string()),
-            }
-        }
-        if !self.db.is_vector_index_enabled_for(&req.property_name) {
-            return self.failed_precondition(&format!(
-                "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                req.property_name
-            ));
-        }
+        let nodes = req
+            .nodes
+            .iter()
+            .map(|&raw| self.node_id_arg(raw))
+            .collect::<ToolResult<Vec<_>>>()?;
+        self.require_vector_index(&req.property_name)?;
         let k = req.k.unwrap_or(DEFAULT_VECTOR_K).clamp(1, MAX_VECTOR_K);
         let algebra = crate::semantic_search::concept_algebra::ConceptAlgebra::new(&self.db)
             .with_property(&req.property_name);
         match algebra.mean(&nodes, k) {
-            Ok(results) => self.success_json(Self::rank_response(&results, &req.property_name)),
-            Err(e) => self.db_error(e),
+            Ok(results) => Ok(self.success_json(Self::rank_response(&results, &req.property_name))),
+            Err(e) => Err(self.db_error(e).into()),
         }
     }
 
@@ -5020,32 +5001,31 @@ impl AletheiaMcpServer {
 
     #[cfg(feature = "semantic-search")]
     fn handle_find_duplicate_candidates(&self, args: serde_json::Value) -> CallToolResult {
-        let req: FindDuplicateCandidatesRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_find_duplicate_candidates(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-search")]
+    fn run_find_duplicate_candidates(
+        &self,
+        req: FindDuplicateCandidatesRequest,
+    ) -> ToolResult<CallToolResult> {
+        let node_id = self.node_id_arg(req.node_id)?;
         // v1: the underlying SimilarityQuery has no property selector, so the
         // search resolves against the node's own indexed embedding. We still
         // validate that a vector index exists for `property_name` so a caller
         // gets a clear precondition error rather than a silent surprise.
-        if !self.db.is_vector_index_enabled_for(&req.property_name) {
-            return self.failed_precondition(&format!(
-                "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                req.property_name
-            ));
-        }
+        self.require_vector_index(&req.property_name)?;
         let threshold = req.threshold.unwrap_or(0.9);
         if !(0.0..=1.0).contains(&threshold) {
-            return self
-                .invalid_argument(&format!("threshold must be in [0, 1] (got {threshold})."));
+            return Err(self
+                .invalid_argument(&format!("threshold must be in [0, 1] (got {threshold})."))
+                .into());
         }
         let limit = req.limit.unwrap_or(DEFAULT_VECTOR_K).clamp(1, MAX_VECTOR_K);
         let detector = crate::semantic_search::highlander::HighlanderDetector::new(&self.db);
-        match detector.find_duplicates(node_id, threshold, limit) {
+        Ok(match detector.find_duplicates(node_id, threshold, limit) {
             Ok(results) => {
                 // The underlying similarity query resolves against the target's
                 // own embedding, so it can return the target itself (similarity
@@ -5064,7 +5044,7 @@ impl AletheiaMcpServer {
                 }))
             }
             Err(e) => self.db_error(e),
-        }
+        })
     }
 
     #[cfg(not(feature = "semantic-search"))]
@@ -5074,68 +5054,68 @@ impl AletheiaMcpServer {
 
     #[cfg(feature = "semantic-search")]
     fn handle_semantic_horizon(&self, args: serde_json::Value) -> CallToolResult {
-        let req: SemanticHorizonRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-        let seed = match NodeId::new(req.seed) {
-            Ok(id) => id,
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_semantic_horizon(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-search")]
+    fn run_semantic_horizon(&self, req: SemanticHorizonRequest) -> ToolResult<CallToolResult> {
+        let seed = self.node_id_arg(req.seed)?;
         if !(0.0..=1.0).contains(&req.threshold) {
-            return self.invalid_argument(&format!(
-                "threshold must be in [0, 1] (got {}).",
-                req.threshold
-            ));
+            return Err(self
+                .invalid_argument(&format!(
+                    "threshold must be in [0, 1] (got {}).",
+                    req.threshold
+                ))
+                .into());
         }
-        if !self.db.is_vector_index_enabled_for(&req.property_name) {
-            return self.failed_precondition(&format!(
-                "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                req.property_name
-            ));
-        }
+        self.require_vector_index(&req.property_name)?;
         let max_depth = req
             .max_depth
             .unwrap_or(MAX_TRAVERSAL_DEPTH)
             .clamp(1, MAX_TRAVERSAL_DEPTH);
         let engine = crate::semantic_search::horizon::HorizonEngine::new(&self.db);
-        match engine.map_horizon(seed, &req.property_name, req.threshold, max_depth) {
-            Ok(result) => {
-                let mut interior: Vec<u64> = result.interior.iter().map(|n| n.as_u64()).collect();
-                interior.sort_unstable();
-                let mut horizon: Vec<u64> = result.horizon.iter().map(|n| n.as_u64()).collect();
-                horizon.sort_unstable();
-                self.success_json(json!({
-                    "seed": req.seed,
-                    "threshold": req.threshold,
-                    "max_depth": max_depth,
-                    "interior_count": interior.len(),
-                    "horizon_count": horizon.len(),
-                    "interior": interior,
-                    "horizon": horizon,
-                }))
-            }
-            // The visited-node DoS cap (a resource-limit refusal) surfaces as a
-            // FAILED_PRECONDITION naming the cap, not an INTERNAL error, so a
-            // caller knows to narrow the query (lower max_depth / raise
-            // threshold) rather than escalate a server bug.
-            Err(crate::core::error::Error::Storage(
-                crate::core::error::StorageError::CapacityExceeded { limit, .. },
-            )) => self.error_result(
-                McpError::new(
-                    McpErrorCode::FailedPrecondition,
-                    format!(
-                        "semantic horizon search hit its visited-node cap of {limit} nodes; \
+        Ok(
+            match engine.map_horizon(seed, &req.property_name, req.threshold, max_depth) {
+                Ok(result) => {
+                    let mut interior: Vec<u64> =
+                        result.interior.iter().map(|n| n.as_u64()).collect();
+                    interior.sort_unstable();
+                    let mut horizon: Vec<u64> = result.horizon.iter().map(|n| n.as_u64()).collect();
+                    horizon.sort_unstable();
+                    self.success_json(json!({
+                        "seed": req.seed,
+                        "threshold": req.threshold,
+                        "max_depth": max_depth,
+                        "interior_count": interior.len(),
+                        "horizon_count": horizon.len(),
+                        "interior": interior,
+                        "horizon": horizon,
+                    }))
+                }
+                // The visited-node DoS cap (a resource-limit refusal) surfaces as a
+                // FAILED_PRECONDITION naming the cap, not an INTERNAL error, so a
+                // caller knows to narrow the query (lower max_depth / raise
+                // threshold) rather than escalate a server bug.
+                Err(crate::core::error::Error::Storage(
+                    crate::core::error::StorageError::CapacityExceeded { limit, .. },
+                )) => self.error_result(
+                    McpError::new(
+                        McpErrorCode::FailedPrecondition,
+                        format!(
+                            "semantic horizon search hit its visited-node cap of {limit} nodes; \
                          narrow the query by lowering max_depth or raising threshold"
-                    ),
-                )
-                .details(json!({
-                    "reason": "visit_cap_exceeded",
-                    "max_visited_nodes": limit,
-                })),
-            ),
-            Err(e) => self.db_error(e),
-        }
+                        ),
+                    )
+                    .details(json!({
+                        "reason": "visit_cap_exceeded",
+                        "max_visited_nodes": limit,
+                    })),
+                ),
+                Err(e) => self.db_error(e),
+            },
+        )
     }
 
     #[cfg(not(feature = "semantic-search"))]
@@ -5145,59 +5125,72 @@ impl AletheiaMcpServer {
 
     #[cfg(feature = "semantic-search")]
     fn handle_context_aspects(&self, args: serde_json::Value) -> CallToolResult {
-        let req: ContextAspectsRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-        let node_id = match NodeId::new(req.node_id) {
-            Ok(id) => id,
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-        if !self.db.is_vector_index_enabled_for(&req.property_name) {
-            return self.failed_precondition(&format!(
-                "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                req.property_name
-            ));
-        }
+        self.parse_args(args)
+            .and_then(|req| self.run_context_aspects(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-search")]
+    fn run_context_aspects(&self, req: ContextAspectsRequest) -> ToolResult<CallToolResult> {
+        let node_id = self.node_id_arg(req.node_id)?;
+        self.require_vector_index(&req.property_name)?;
         let k = req.k.unwrap_or(DEFAULT_VECTOR_K).clamp(1, MAX_VECTOR_K);
         let include_vectors = req.include_vectors.unwrap_or(false);
         let chameleon = crate::semantic_search::chameleon::Chameleon::new(&self.db);
-        match chameleon.analyze_context(node_id, &req.property_name, k) {
-            Ok(aspects) => {
-                let aspects_json: Vec<serde_json::Value> = aspects
-                    .iter()
-                    .map(|aspect| {
-                        // Sort exemplars by ascending node id for deterministic,
-                        // reproducible LLM-facing output (Chameleon clustering
-                        // order is not guaranteed stable). Mirrors the sorted
-                        // interior/horizon sets in semantic_horizon.
-                        let mut exemplars: Vec<u64> =
-                            aspect.exemplars.iter().map(|n| n.as_u64()).collect();
-                        exemplars.sort_unstable();
-                        // Elide the centroid vector by default (#3220).
-                        let centroid = if include_vectors {
-                            json!(aspect.centroid)
-                        } else {
+        Ok(
+            match chameleon.analyze_context(node_id, &req.property_name, k) {
+                Ok(aspects) => {
+                    let aspects_json: Vec<serde_json::Value> = aspects
+                        .iter()
+                        .map(|aspect| {
+                            // Sort exemplars by ascending node id for deterministic,
+                            // reproducible LLM-facing output (Chameleon clustering
+                            // order is not guaranteed stable). Mirrors the sorted
+                            // interior/horizon sets in semantic_horizon.
+                            let mut exemplars: Vec<u64> =
+                                aspect.exemplars.iter().map(|n| n.as_u64()).collect();
+                            exemplars.sort_unstable();
+                            // Elide the centroid vector by default (#3220).
+                            let centroid = if include_vectors {
+                                json!(aspect.centroid)
+                            } else {
+                                json!({
+                                    "type": "vector",
+                                    "dim": aspect.centroid.len(),
+                                    "elided": true,
+                                })
+                            };
                             json!({
-                                "type": "vector",
-                                "dim": aspect.centroid.len(),
-                                "elided": true,
+                                "weight": aspect.weight,
+                                "exemplars": exemplars,
+                                "centroid": centroid,
                             })
-                        };
-                        json!({
-                            "weight": aspect.weight,
-                            "exemplars": exemplars,
-                            "centroid": centroid,
                         })
-                    })
-                    .collect();
-                self.success_json(json!({
-                    "node_id": req.node_id,
-                    "count": aspects_json.len(),
-                    "aspects": aspects_json,
-                }))
-            }
-            Err(e) => self.db_error(e),
+                        .collect();
+                    self.success_json(json!({
+                        "node_id": req.node_id,
+                        "count": aspects_json.len(),
+                        "aspects": aspects_json,
+                    }))
+                }
+                Err(e) => self.db_error(e),
+            },
+        )
+    }
+
+    /// Refuse with `FAILED_PRECONDITION` unless a vector index covers
+    /// `property_name`.
+    #[cfg(feature = "semantic-search")]
+    fn require_vector_index(&self, property_name: &str) -> ToolResult<()> {
+        if self.db.is_vector_index_enabled_for(property_name) {
+            Ok(())
+        } else {
+            Err(self
+                .failed_precondition(&format!(
+                    "Vector index not enabled for property '{property_name}'. Use \
+                     enable_vector_index first."
+                ))
+                .into())
         }
     }
 
@@ -11931,3 +11924,6 @@ mod query_tool_tests;
 
 #[cfg(test)]
 mod provenance_reasoning_tool_tests;
+
+#[cfg(all(test, feature = "semantic-search"))]
+mod semantic_search_tool_tests;
