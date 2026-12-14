@@ -6,11 +6,14 @@
 
 use std::sync::Arc;
 
+use crate::core::constraint::ValueKey;
 use crate::core::graph::{Edge, Node};
+use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::property::PropertyMap;
 use crate::db::AletheiaDB;
 use crate::encryption::{Cipher, KeyDerivation, create_cipher};
 
+use super::designation::any_should_seal;
 use super::error::CryptoShredError;
 use super::{
     DesignationTarget, ErasureAttestation, SealingContext, ShredStatusMap, SubjectId, SubjectKey,
@@ -93,10 +96,59 @@ impl AletheiaDB {
         subject_id: impl Into<String>,
     ) -> Result<ErasureAttestation, CryptoShredError> {
         let subject_id = SubjectId::new(subject_id)?;
-        self.crypto_shred.erase(
+        let attestation = self.crypto_shred.erase(
             &subject_id,
             self.crypto_profile.preferred_signature_scheme(),
-        )
+        )?;
+        // Runs after `erase` has released the keyring lock, and holds no
+        // write-path lock: the reservation index is a DashMap below
+        // `current_timestamp` in the lock order.
+        self.release_erased_reservations(subject_id.as_str());
+        Ok(attestation)
+    }
+
+    /// Drop the unique-constraint reservations of an erased subject's sealed
+    /// values.
+    ///
+    /// The constraint check reserves the **plaintext** of a designated value
+    /// (it runs before the seal), so without this the reservation index would
+    /// keep `(label, property, plaintext) -> node` after the key is destroyed,
+    /// and any writer could confirm a guessed erased value, and learn which
+    /// node held it, from the `UniqueViolation` its write gets back.
+    ///
+    /// A reservation goes when its owner and property are ones the designation
+    /// seals, unless current storage still holds that very value in clear (a
+    /// value written before the designation, which the erasure does not cover
+    /// and which must stay unique). That also drops stale reservations of
+    /// earlier sealed values and of nodes deleted before the erase. On restart
+    /// the index is rebuilt from the stored (sealed) values, so it holds no
+    /// erased plaintext there either.
+    fn release_erased_reservations(&self, subject_id: &str) {
+        let Some(targets) = self.crypto_shred.designation_of(subject_id) else {
+            return;
+        };
+        if !targets.iter().any(DesignationTarget::is_node) {
+            return;
+        }
+        let registry = &self.constraint_registry;
+        let candidates = registry.reservations_where(|key, owner| {
+            GLOBAL_INTERNER
+                .resolve_with(key.property, |property| {
+                    any_should_seal(&targets, true, owner.as_u64(), property)
+                })
+                .unwrap_or(false)
+        });
+        for (key, owner) in candidates {
+            let stored_in_clear = self.current.get_node(owner).is_ok_and(|node| {
+                node.properties
+                    .get_by_interned_key(&key.property)
+                    .and_then(ValueKey::from_property_value)
+                    .is_some_and(|stored| stored == key.value)
+            });
+            if !stored_in_clear {
+                registry.release_if_owned(&key, owner);
+            }
+        }
     }
 
     /// Unwrap and return a subject's DEK (for the PR-1b seal/unseal path).
