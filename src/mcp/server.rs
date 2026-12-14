@@ -7272,29 +7272,30 @@ impl AletheiaMcpServer {
     /// entity's stored belief revisions and return the §9 JSON shape.
     #[cfg(feature = "semantic-temporal")]
     fn handle_get_belief_revisions(&self, args: serde_json::Value) -> CallToolResult {
+        self.parse_args(args)
+            .and_then(|req| self.run_get_belief_revisions(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-temporal")]
+    fn run_get_belief_revisions(
+        &self,
+        req: GetBeliefRevisionsRequest,
+    ) -> ToolResult<CallToolResult> {
         use crate::core::id::EntityId;
         use crate::experimental::temporal::belief_revision::RevisionOptions;
-
-        let req: GetBeliefRevisionsRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
 
         // Resolve the entity id (an out-of-range id is a caller fault →
         // INVALID_ARGUMENT with the bare id-validation message).
         let entity = match req.entity_kind.as_str() {
-            "node" => match NodeId::new(req.id) {
-                Ok(id) => EntityId::Node(id),
-                Err(e) => return self.invalid_argument(&e.to_string()),
-            },
-            "edge" => match EdgeId::new(req.id) {
-                Ok(id) => EntityId::Edge(id),
-                Err(e) => return self.invalid_argument(&e.to_string()),
-            },
+            "node" => EntityId::Node(self.node_id_arg(req.id)?),
+            "edge" => EntityId::Edge(self.edge_id_arg(req.id)?),
             other => {
-                return self.invalid_argument(&format!(
-                    "entity_kind must be 'node' or 'edge', got '{other}'"
-                ));
+                return Err(self
+                    .invalid_argument(&format!(
+                        "entity_kind must be 'node' or 'edge', got '{other}'"
+                    ))
+                    .into());
             }
         };
 
@@ -7303,20 +7304,17 @@ impl AletheiaMcpServer {
             options = options.with_property_key(key.clone());
         }
         if let Some(ref ts_str) = req.as_of_transaction_time {
-            let ts = match self.parse_timestamp(ts_str) {
-                Ok(t) => t,
-                Err(e) => return self.invalid_argument(&e),
-            };
-            options = options.with_as_of_transaction_time(ts);
+            options = options.with_as_of_transaction_time(self.timestamp_arg(ts_str)?);
         }
         if let Some(limit) = req.limit {
             options = options.with_limit(limit);
         }
 
-        match self.db.belief_revisions(entity, &options) {
-            Ok(log) => self.success_json(self.belief_revision_log_to_json(&log)),
-            Err(e) => self.db_error(e),
-        }
+        let log = self
+            .db
+            .belief_revisions(entity, &options)
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(self.belief_revision_log_to_json(&log)))
     }
 
     /// Serialize a [`BeliefRevisionLog`] into the Issue #3362 §9 JSON shape.
@@ -7589,56 +7587,58 @@ impl AletheiaMcpServer {
     /// Handle `create_drift_monitor` (Write, Issue #3367).
     #[cfg(feature = "semantic-temporal")]
     fn handle_create_drift_monitor(&self, args: serde_json::Value) -> CallToolResult {
+        self.parse_args(args)
+            .and_then(|req| self.run_create_drift_monitor(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-temporal")]
+    fn run_create_drift_monitor(
+        &self,
+        req: CreateDriftMonitorRequest,
+    ) -> ToolResult<CallToolResult> {
         use crate::experimental::temporal::drift_alarm::{DriftMonitorSpec, DriftTarget, EvalMode};
 
-        let req: CreateDriftMonitorRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-
-        let metric = match self.parse_drift_metric(&req.metric) {
-            Ok(m) => m,
-            Err(msg) => return self.invalid_argument(&msg),
-        };
+        let metric = self
+            .parse_drift_metric(&req.metric)
+            .map_err(|msg| self.invalid_argument(&msg))?;
         let target = match req.target.as_str() {
             "per_entity" => DriftTarget::PerEntity,
             "label_centroid" => DriftTarget::LabelCentroid,
             other => {
-                return self.invalid_argument(&format!(
-                    "target must be 'per_entity' or 'label_centroid', got '{other}'"
-                ));
+                return Err(self
+                    .invalid_argument(&format!(
+                        "target must be 'per_entity' or 'label_centroid', got '{other}'"
+                    ))
+                    .into());
             }
         };
-        let mode = match req.mode.as_str() {
-            "on_write" => EvalMode::OnWrite,
-            "scheduled" => match req.scheduled_interval_micros {
-                Some(us) => EvalMode::Scheduled {
-                    interval: std::time::Duration::from_micros(us),
-                },
-                None => {
-                    return self
-                        .invalid_argument("mode 'scheduled' requires scheduled_interval_micros");
-                }
+        let mode = match (req.mode.as_str(), req.scheduled_interval_micros) {
+            ("on_write", _) => EvalMode::OnWrite,
+            ("scheduled", Some(us)) => EvalMode::Scheduled {
+                interval: std::time::Duration::from_micros(us),
             },
-            other => {
-                return self.invalid_argument(&format!(
-                    "mode must be 'on_write' or 'scheduled', got '{other}'"
-                ));
+            ("scheduled", None) => {
+                return Err(self
+                    .invalid_argument("mode 'scheduled' requires scheduled_interval_micros")
+                    .into());
+            }
+            (other, _) => {
+                return Err(self
+                    .invalid_argument(&format!(
+                        "mode must be 'on_write' or 'scheduled', got '{other}'"
+                    ))
+                    .into());
             }
         };
-        let entities = match req.entities {
-            Some(ids) => {
-                let mut out = Vec::with_capacity(ids.len());
-                for raw in ids {
-                    match NodeId::new(raw) {
-                        Ok(id) => out.push(id),
-                        Err(e) => return self.invalid_argument(&e.to_string()),
-                    }
-                }
-                Some(out)
-            }
-            None => None,
-        };
+        let entities = req
+            .entities
+            .map(|ids| {
+                ids.into_iter()
+                    .map(|raw| self.node_id_arg(raw))
+                    .collect::<ToolResult<Vec<_>>>()
+            })
+            .transpose()?;
 
         let spec = DriftMonitorSpec {
             property_key: req.property_key,
@@ -7651,19 +7651,24 @@ impl AletheiaMcpServer {
             mode,
         };
 
-        match self.db.create_drift_monitor(spec) {
-            Ok(monitor) => self.success_json(self.drift_monitor_to_json(&monitor)),
-            Err(e) => self.db_error(e),
-        }
+        let monitor = self
+            .db
+            .create_drift_monitor(spec)
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(self.drift_monitor_to_json(&monitor)))
     }
 
     /// Handle `list_drift_monitors` (Read, Issue #3367).
     #[cfg(feature = "semantic-temporal")]
     fn handle_list_drift_monitors(&self, args: serde_json::Value) -> CallToolResult {
-        let _req: ListDriftMonitorsRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        match self.parse_args::<ListDriftMonitorsRequest>(args) {
+            Ok(_) => self.run_list_drift_monitors(),
+            Err(e) => e.into(),
+        }
+    }
+
+    #[cfg(feature = "semantic-temporal")]
+    fn run_list_drift_monitors(&self) -> CallToolResult {
         let monitors = self.db.list_drift_monitors();
         let list: Vec<serde_json::Value> = monitors
             .iter()
@@ -7675,48 +7680,43 @@ impl AletheiaMcpServer {
     /// Handle `delete_drift_monitor` (Write, Issue #3367).
     #[cfg(feature = "semantic-temporal")]
     fn handle_delete_drift_monitor(&self, args: serde_json::Value) -> CallToolResult {
+        self.parse_args(args)
+            .and_then(|req| self.run_delete_drift_monitor(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-temporal")]
+    fn run_delete_drift_monitor(
+        &self,
+        req: DeleteDriftMonitorRequest,
+    ) -> ToolResult<CallToolResult> {
         use crate::experimental::temporal::drift_alarm::MonitorId;
-        let req: DeleteDriftMonitorRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-        match self.db.delete_drift_monitor(MonitorId::new(req.id)) {
-            Ok(()) => self.success_json(json!({ "deleted": true, "id": req.id })),
-            Err(e) => self.db_error(e),
-        }
+        self.db
+            .delete_drift_monitor(MonitorId::new(req.id))
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(json!({ "deleted": true, "id": req.id })))
     }
 
     /// Handle `query_drift_alarms` (Read, Issue #3367).
     #[cfg(feature = "semantic-temporal")]
     fn handle_query_drift_alarms(&self, args: serde_json::Value) -> CallToolResult {
+        self.parse_args(args)
+            .and_then(|req| self.run_query_drift_alarms(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-temporal")]
+    fn run_query_drift_alarms(&self, req: QueryDriftAlarmsRequest) -> ToolResult<CallToolResult> {
         use crate::experimental::temporal::drift_alarm::{
             DEFAULT_ALARM_QUERY_LIMIT, DriftAlarmFilter, MonitorId,
         };
-        let req: QueryDriftAlarmsRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
 
-        let time_range = match (&req.time_range_start, &req.time_range_end) {
-            (Some(s), Some(e)) => {
-                let start = match self.parse_timestamp(s) {
-                    Ok(t) => t,
-                    Err(m) => return self.invalid_argument(&m),
-                };
-                let end = match self.parse_timestamp(e) {
-                    Ok(t) => t,
-                    Err(m) => return self.invalid_argument(&m),
-                };
-                Some((start, end))
-            }
-            (None, None) => None,
-            _ => {
-                return self.invalid_argument(
-                    "time_range_start and time_range_end must be provided together",
-                );
-            }
-        };
-
+        let time_range = self.timestamp_window(
+            &req.time_range_start,
+            &req.time_range_end,
+            "time_range_start",
+            "time_range_end",
+        )?;
         let filter = DriftAlarmFilter {
             monitor_id: req.monitor_id.map(MonitorId::new),
             label: req.label,
@@ -7725,31 +7725,53 @@ impl AletheiaMcpServer {
             limit: req.limit.unwrap_or(DEFAULT_ALARM_QUERY_LIMIT),
         };
 
-        match self.db.query_drift_alarms(&filter) {
-            Ok(alarms) => {
-                let list: Vec<serde_json::Value> =
-                    alarms.iter().map(|a| self.drift_alarm_to_json(a)).collect();
-                self.success_json(json!({ "alarms": list, "count": alarms.len() }))
-            }
-            Err(e) => self.db_error(e),
+        let alarms = self
+            .db
+            .query_drift_alarms(&filter)
+            .map_err(|e| self.db_error(e))?;
+        let list: Vec<serde_json::Value> =
+            alarms.iter().map(|a| self.drift_alarm_to_json(a)).collect();
+        Ok(self.success_json(json!({ "alarms": list, "count": alarms.len() })))
+    }
+
+    /// A `[start, end)` timestamp window from two optional bounds that must
+    /// be given together. A bad timestamp is INVALID_ARGUMENT with the bare
+    /// parse message.
+    #[cfg(feature = "semantic-temporal")]
+    fn timestamp_window(
+        &self,
+        start: &Option<String>,
+        end: &Option<String>,
+        start_name: &str,
+        end_name: &str,
+    ) -> ToolResult<Option<(Timestamp, Timestamp)>> {
+        match (start, end) {
+            (Some(s), Some(e)) => Ok(Some((self.timestamp_arg(s)?, self.timestamp_arg(e)?))),
+            (None, None) => Ok(None),
+            _ => Err(self
+                .invalid_argument(&format!(
+                    "{start_name} and {end_name} must be provided together"
+                ))
+                .into()),
         }
     }
 
     /// Handle `resolve_drift_alarm` (Write, Issue #3367).
     #[cfg(feature = "semantic-temporal")]
     fn handle_resolve_drift_alarm(&self, args: serde_json::Value) -> CallToolResult {
-        let req: ResolveDriftAlarmRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-        let alarm_id = match NodeId::new(req.alarm_id) {
-            Ok(id) => id,
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
-        match self.db.resolve_drift_alarm(alarm_id) {
-            Ok(a) => self.success_json(self.drift_alarm_to_json(&a)),
-            Err(e) => self.db_error(e),
-        }
+        self.parse_args(args)
+            .and_then(|req| self.run_resolve_drift_alarm(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-temporal")]
+    fn run_resolve_drift_alarm(&self, req: ResolveDriftAlarmRequest) -> ToolResult<CallToolResult> {
+        let alarm_id = self.node_id_arg(req.alarm_id)?;
+        let alarm = self
+            .db
+            .resolve_drift_alarm(alarm_id)
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(self.drift_alarm_to_json(&alarm)))
     }
 
     // ========================================================================
@@ -7886,9 +7908,9 @@ impl AletheiaMcpServer {
         })
     }
 
-    /// Parse an `entity_kind` + id into an [`EntityId`], returning a structured
-    /// `INVALID_ARGUMENT` `CallToolResult` on a bad kind or out-of-range id.
-    #[cfg(feature = "semantic-temporal")]
+    /// Parse an `entity_kind` + id into an [`EntityId`], refusing a bad kind
+    /// or an out-of-range id with `INVALID_ARGUMENT`.
+    #[cfg(any(feature = "semantic-temporal", feature = "semantic-reasoning"))]
     fn parse_entity_kind_ct(&self, kind: &str, id: u64) -> ToolResult<crate::core::id::EntityId> {
         use crate::core::id::EntityId;
         match kind.trim().to_ascii_lowercase().as_str() {
@@ -7909,66 +7931,48 @@ impl AletheiaMcpServer {
     /// Handle `contradiction_genealogy` (Read, Issue #3352).
     #[cfg(feature = "semantic-temporal")]
     fn handle_contradiction_genealogy(&self, args: serde_json::Value) -> CallToolResult {
+        self.parse_args(args)
+            .and_then(|req| self.run_contradiction_genealogy(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-temporal")]
+    fn run_contradiction_genealogy(
+        &self,
+        req: ContradictionGenealogyRequest,
+    ) -> ToolResult<CallToolResult> {
         use crate::experimental::temporal::contradiction_genealogy::{
             ClaimRef, ContradictionTarget, GenealogyOptions,
-        };
-
-        let req: ContradictionGenealogyRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
         };
 
         let target = if let Some(claims) = req.claims {
             let mut refs = Vec::with_capacity(claims.len());
             for c in &claims {
-                let entity = match self.parse_entity_kind_ct(&c.entity_kind, c.id) {
-                    Ok(e) => e,
-                    Err(r) => return r.into(),
-                };
-                let version = match VersionId::new(c.version) {
-                    Ok(v) => v,
-                    Err(e) => return self.invalid_argument(&e.to_string()),
-                };
+                let entity = self.parse_entity_kind_ct(&c.entity_kind, c.id)?;
+                let version =
+                    VersionId::new(c.version).map_err(|e| self.invalid_argument(&e.to_string()))?;
                 refs.push(ClaimRef { entity, version });
             }
             ContradictionTarget::Claims(refs)
         } else {
-            let kind = match &req.entity_kind {
-                Some(s) => s.as_str(),
-                None => {
-                    return self.invalid_argument(
-                        "provide either 'claims' or 'entity_kind' + 'id' + 'property'",
-                    );
-                }
-            };
-            let id = match req.id {
-                Some(i) => i,
-                None => {
-                    return self
-                        .invalid_argument("'id' is required when targeting a single entity");
-                }
-            };
-            let property = match req.property {
-                Some(p) => p,
-                None => {
-                    return self
-                        .invalid_argument("'property' is required when targeting a single entity");
-                }
-            };
-            let entity = match self.parse_entity_kind_ct(kind, id) {
-                Ok(e) => e,
-                Err(r) => return r.into(),
-            };
+            let kind = req.entity_kind.as_deref().ok_or_else(|| {
+                self.invalid_argument(
+                    "provide either 'claims' or 'entity_kind' + 'id' + 'property'",
+                )
+            })?;
+            let id = req.id.ok_or_else(|| {
+                self.invalid_argument("'id' is required when targeting a single entity")
+            })?;
+            let property = req.property.ok_or_else(|| {
+                self.invalid_argument("'property' is required when targeting a single entity")
+            })?;
+            let entity = self.parse_entity_kind_ct(kind, id)?;
             ContradictionTarget::EntityProperty { entity, property }
         };
 
         let mut options = GenealogyOptions::new();
         if let Some(ts) = req.as_of_transaction_time {
-            let t = match self.parse_timestamp(&ts) {
-                Ok(t) => t,
-                Err(m) => return self.invalid_argument(&m),
-            };
-            options = options.with_as_of_transaction_time(t);
+            options = options.with_as_of_transaction_time(self.timestamp_arg(&ts)?);
         }
         if let Some(m) = req.max_claims {
             options = options.with_max_claims(m);
@@ -7977,22 +7981,28 @@ impl AletheiaMcpServer {
             options = options.with_max_sources(m);
         }
 
-        match self.db.contradiction_genealogy(target, &options) {
-            Ok(g) => self.success_json(self.contradiction_genealogy_to_json(&g)),
-            Err(e) => self.db_error(e),
-        }
+        let genealogy = self
+            .db
+            .contradiction_genealogy(target, &options)
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(self.contradiction_genealogy_to_json(&genealogy)))
     }
 
     /// Handle `find_contradictions` (Read, Issue #3352).
     #[cfg(feature = "semantic-temporal")]
     fn handle_find_contradictions(&self, args: serde_json::Value) -> CallToolResult {
+        self.parse_args(args)
+            .and_then(|req| self.run_find_contradictions(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-temporal")]
+    fn run_find_contradictions(
+        &self,
+        req: FindContradictionsRequest,
+    ) -> ToolResult<CallToolResult> {
         use crate::experimental::temporal::contradiction_genealogy::{
             ContradictionScope, DEFAULT_CONTRADICTION_LIMIT, EntityKindScope,
-        };
-
-        let req: FindContradictionsRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
         };
 
         let entity_kind = match req.entity_kind.trim().to_ascii_lowercase().as_str() {
@@ -8000,51 +8010,26 @@ impl AletheiaMcpServer {
             "edges" => EntityKindScope::Edges,
             "both" => EntityKindScope::Both,
             other => {
-                return self.invalid_argument(&format!(
-                    "entity_kind must be 'nodes', 'edges', or 'both', got '{other}'"
-                ));
+                return Err(self
+                    .invalid_argument(&format!(
+                        "entity_kind must be 'nodes', 'edges', or 'both', got '{other}'"
+                    ))
+                    .into());
             }
         };
 
-        let valid_time_window = match (&req.valid_time_start, &req.valid_time_end) {
-            (Some(s), Some(e)) => {
-                let start = match self.parse_timestamp(s) {
-                    Ok(t) => t,
-                    Err(m) => return self.invalid_argument(&m),
-                };
-                let end = match self.parse_timestamp(e) {
-                    Ok(t) => t,
-                    Err(m) => return self.invalid_argument(&m),
-                };
-                Some((start, end))
-            }
-            (None, None) => None,
-            _ => {
-                return self.invalid_argument(
-                    "valid_time_start and valid_time_end must be provided together",
-                );
-            }
-        };
-        let transaction_time_window = match (&req.transaction_time_start, &req.transaction_time_end)
-        {
-            (Some(s), Some(e)) => {
-                let start = match self.parse_timestamp(s) {
-                    Ok(t) => t,
-                    Err(m) => return self.invalid_argument(&m),
-                };
-                let end = match self.parse_timestamp(e) {
-                    Ok(t) => t,
-                    Err(m) => return self.invalid_argument(&m),
-                };
-                Some((start, end))
-            }
-            (None, None) => None,
-            _ => {
-                return self.invalid_argument(
-                    "transaction_time_start and transaction_time_end must be provided together",
-                );
-            }
-        };
+        let valid_time_window = self.timestamp_window(
+            &req.valid_time_start,
+            &req.valid_time_end,
+            "valid_time_start",
+            "valid_time_end",
+        )?;
+        let transaction_time_window = self.timestamp_window(
+            &req.transaction_time_start,
+            &req.transaction_time_end,
+            "transaction_time_start",
+            "transaction_time_end",
+        )?;
 
         let scope = ContradictionScope {
             entity_kind,
@@ -8056,10 +8041,11 @@ impl AletheiaMcpServer {
             offset: req.offset.unwrap_or(0),
         };
 
-        match self.db.find_contradictions(&scope) {
-            Ok(scan) => self.success_json(self.contradiction_scan_to_json(&scan)),
-            Err(e) => self.db_error(e),
-        }
+        let scan = self
+            .db
+            .find_contradictions(&scope)
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(self.contradiction_scan_to_json(&scan)))
     }
 
     // ========================================================================
@@ -8092,6 +8078,16 @@ impl AletheiaMcpServer {
     /// Handle `counterfactual_replay` (Read, Issue #3357).
     #[cfg(feature = "semantic-temporal")]
     fn handle_counterfactual_replay(&self, args: serde_json::Value) -> CallToolResult {
+        self.parse_args(args)
+            .and_then(|req| self.run_counterfactual_replay(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-temporal")]
+    fn run_counterfactual_replay(
+        &self,
+        req: CounterfactualReplayRequest,
+    ) -> ToolResult<CallToolResult> {
         use crate::experimental::temporal::counterfactual::{
             CounterfactualConfig, CounterfactualError, ExclusionPredicate,
         };
@@ -8103,40 +8099,36 @@ impl AletheiaMcpServer {
             within_transaction_from,
             within_transaction_to,
             max_replay_versions,
-        } = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        } = req;
 
         let mut predicate = match (exclude_source, exclude_sources) {
             (Some(s), None) => ExclusionPredicate::source(s),
             (None, Some(list)) => {
                 if list.is_empty() {
-                    return self.invalid_argument("exclude_sources must be a non-empty array");
+                    return Err(self
+                        .invalid_argument("exclude_sources must be a non-empty array")
+                        .into());
                 }
                 ExclusionPredicate::sources(list)
             }
             (None, None) => {
-                return self.invalid_argument(
-                    "provide exactly one of 'exclude_source' or 'exclude_sources'",
-                );
+                return Err(self
+                    .invalid_argument(
+                        "provide exactly one of 'exclude_source' or 'exclude_sources'",
+                    )
+                    .into());
             }
             (Some(_), Some(_)) => {
-                return self.invalid_argument(
-                    "provide only one of 'exclude_source' or 'exclude_sources', not both",
-                );
+                return Err(self
+                    .invalid_argument(
+                        "provide only one of 'exclude_source' or 'exclude_sources', not both",
+                    )
+                    .into());
             }
         };
 
-        let from =
-            match self.parse_opt_timestamp("within_transaction_from", &within_transaction_from) {
-                Ok(v) => v,
-                Err(r) => return r.into(),
-            };
-        let to = match self.parse_opt_timestamp("within_transaction_to", &within_transaction_to) {
-            Ok(v) => v,
-            Err(r) => return r.into(),
-        };
+        let from = self.parse_opt_timestamp("within_transaction_from", &within_transaction_from)?;
+        let to = self.parse_opt_timestamp("within_transaction_to", &within_transaction_to)?;
         if from.is_some() || to.is_some() {
             predicate = predicate.within_transaction_time(from, to);
         }
@@ -8146,25 +8138,27 @@ impl AletheiaMcpServer {
             config.max_replay_versions = cap;
         }
 
-        match self.db.counterfactual_replay(name, predicate, config) {
-            Ok(view) => self.success_json(self.counterfactual_report_to_json(view.report())),
-            Err(CounterfactualError::HistoryTooLarge { versions, cap }) => self.error_result(
-                McpError::new(
-                    McpErrorCode::FailedPrecondition,
-                    format!(
-                        "recorded history too large for counterfactual replay: {versions} \
+        Ok(
+            match self.db.counterfactual_replay(name, predicate, config) {
+                Ok(view) => self.success_json(self.counterfactual_report_to_json(view.report())),
+                Err(CounterfactualError::HistoryTooLarge { versions, cap }) => self.error_result(
+                    McpError::new(
+                        McpErrorCode::FailedPrecondition,
+                        format!(
+                            "recorded history too large for counterfactual replay: {versions} \
                          versions exceeds cap of {cap}"
-                    ),
-                )
-                .details(json!({ "versions": versions, "cap": cap })),
-            ),
-            Err(CounterfactualError::NotFound(m)) => {
-                self.error_result(McpError::new(McpErrorCode::NotFound, m))
-            }
-            Err(CounterfactualError::Internal(m)) => {
-                self.error_result(McpError::new(McpErrorCode::Internal, m))
-            }
-        }
+                        ),
+                    )
+                    .details(json!({ "versions": versions, "cap": cap })),
+                ),
+                Err(CounterfactualError::NotFound(m)) => {
+                    self.error_result(McpError::new(McpErrorCode::NotFound, m))
+                }
+                Err(CounterfactualError::Internal(m)) => {
+                    self.error_result(McpError::new(McpErrorCode::Internal, m))
+                }
+            },
+        )
     }
 
     // ========================================================================
@@ -8235,34 +8229,18 @@ impl AletheiaMcpServer {
     /// Handle `trust_breakdown` (Read, Issue #3382).
     #[cfg(feature = "semantic-reasoning")]
     fn handle_trust_breakdown(&self, args: serde_json::Value) -> CallToolResult {
-        use crate::core::id::EntityId;
+        self.parse_args(args)
+            .and_then(|req| self.run_trust_breakdown(req))
+            .into_call_result()
+    }
+
+    #[cfg(feature = "semantic-reasoning")]
+    fn run_trust_breakdown(&self, req: TrustBreakdownRequest) -> ToolResult<CallToolResult> {
         use crate::core::lineage::LineageRef;
         use crate::experimental::reasoning::trust_propagation::TrustOptions;
 
-        let req: TrustBreakdownRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-
-        let entity = match req.entity_kind.trim().to_ascii_lowercase().as_str() {
-            "node" => match NodeId::new(req.id) {
-                Ok(id) => EntityId::Node(id),
-                Err(e) => return self.invalid_argument(&e.to_string()),
-            },
-            "edge" => match EdgeId::new(req.id) {
-                Ok(id) => EntityId::Edge(id),
-                Err(e) => return self.invalid_argument(&e.to_string()),
-            },
-            other => {
-                return self.invalid_argument(&format!(
-                    "entity_kind must be 'node' or 'edge', got '{other}'"
-                ));
-            }
-        };
-        let version = match VersionId::new(req.version) {
-            Ok(v) => v,
-            Err(e) => return self.invalid_argument(&e.to_string()),
-        };
+        let entity = self.parse_entity_kind_ct(&req.entity_kind, req.id)?;
+        let version = self.version_id_arg(req.version)?;
         let root = LineageRef::new(entity, version);
 
         let mut options = TrustOptions::new();
@@ -8273,11 +8251,7 @@ impl AletheiaMcpServer {
             options = options.with_max_nodes(n);
         }
         if let Some(ts) = req.as_of_transaction_time {
-            let t = match self.parse_timestamp(&ts) {
-                Ok(t) => t,
-                Err(m) => return self.invalid_argument(&m),
-            };
-            options = options.with_as_of(t);
+            options = options.with_as_of(self.timestamp_arg(&ts)?);
         }
 
         let breakdown = self.db.trust_breakdown(root, &options);
@@ -8288,7 +8262,7 @@ impl AletheiaMcpServer {
                 json!(Self::trust_breakdown_has_more(&breakdown)),
             );
         }
-        self.success_json(response)
+        Ok(self.success_json(response))
     }
 
     /// Handle `list_trust_policies` (Read, Issue #3382).
@@ -8298,10 +8272,9 @@ impl AletheiaMcpServer {
             MissingConfidencePolicy, TrustPolicy,
         };
 
-        let _req: ListTrustPoliciesRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        if let Err(e) = self.parse_args::<ListTrustPoliciesRequest>(args) {
+            return e.into();
+        }
 
         let view = self.db.list_trust_policies();
         let missing_str = |m: MissingConfidencePolicy| match m {
@@ -8329,41 +8302,35 @@ impl AletheiaMcpServer {
     /// variable (a 32-byte hex seed); the secret is never returned or logged —
     /// only the public key travels in the artifact.
     fn handle_audit_export(&self, args: serde_json::Value) -> CallToolResult {
+        self.parse_args(args)
+            .and_then(|req| self.run_audit_export(req))
+            .into_call_result()
+    }
+
+    fn run_audit_export(&self, req: AuditExportRequest) -> ToolResult<CallToolResult> {
         use crate::audit::{AuditScope, AuditSigningKey, ExportOptions, SIGNING_KEY_ENV};
 
-        let req: AuditExportRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-
         let scope = match req.entity_type.as_str() {
-            "node" => match NodeId::new(req.entity_id) {
-                Ok(id) => AuditScope::node(id),
-                Err(e) => return self.invalid_argument(&e.to_string()),
-            },
-            "edge" => match crate::core::id::EdgeId::new(req.entity_id) {
-                Ok(id) => AuditScope::edge(id),
-                Err(e) => return self.invalid_argument(&e.to_string()),
-            },
+            "node" => AuditScope::node(self.node_id_arg(req.entity_id)?),
+            "edge" => AuditScope::edge(self.edge_id_arg(req.entity_id)?),
             other => {
-                return self.invalid_argument(&format!(
-                    "entity_type must be 'node' or 'edge', got '{other}'"
-                ));
+                return Err(self
+                    .invalid_argument(&format!(
+                        "entity_type must be 'node' or 'edge', got '{other}'"
+                    ))
+                    .into());
             }
         };
 
         // The signing key is a precondition supplied by the operator, not a
         // caller argument — a missing key is a FAILED_PRECONDITION, never a
         // silent unsigned export.
-        let signing_key = match AuditSigningKey::from_env(SIGNING_KEY_ENV) {
-            Ok(k) => k,
-            Err(_) => {
-                return self.failed_precondition(&format!(
-                    "audit export requires an operator-provided signing key in the \
-                     {SIGNING_KEY_ENV} environment variable (32-byte hex seed)"
-                ));
-            }
-        };
+        let signing_key = AuditSigningKey::from_env(SIGNING_KEY_ENV).map_err(|_| {
+            self.failed_precondition(&format!(
+                "audit export requires an operator-provided signing key in the \
+                 {SIGNING_KEY_ENV} environment variable (32-byte hex seed)"
+            ))
+        })?;
 
         let mut options =
             ExportOptions::new(req.database_id.unwrap_or_else(|| "aletheiadb".to_string()));
@@ -8371,7 +8338,7 @@ impl AletheiaMcpServer {
             options = options.redact(req.redact_keys);
         }
 
-        match self.db.audit_export(scope, &signing_key, &options) {
+        Ok(match self.db.audit_export(scope, &signing_key, &options) {
             Ok(export) => match serde_json::to_value(&export) {
                 Ok(artifact) => self.success_json(json!({
                     "artifact": artifact,
@@ -8398,7 +8365,7 @@ impl AletheiaMcpServer {
                 McpErrorCode::Internal,
                 format!("audit export failed: {e}"),
             )),
-        }
+        })
     }
 
     /// Handle the `database_stats` tool (Issue #3222).
@@ -8509,61 +8476,64 @@ impl AletheiaMcpServer {
         } else {
             args
         };
-        let req: VerifyChainRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_verify_chain(req))
+            .into_call_result()
+    }
+
+    fn run_verify_chain(&self, req: VerifyChainRequest) -> ToolResult<CallToolResult> {
+        use crate::provenance_chain::EntityKind;
 
         // Precedence: anchor extension > entity-scoped > full.
         let (verification, scope) = if let Some(anchor_value) = req.against {
-            let anchor: crate::provenance_chain::ChainHead =
-                match serde_json::from_value(anchor_value) {
-                    Ok(a) => a,
-                    Err(e) => {
-                        return self.invalid_argument(&format!(
-                            "`against` is not a valid exported chain head (as returned by \
-                             export_chain_head): {e}"
-                        ));
-                    }
-                };
-            match self.db.verify_chain_against(&anchor) {
-                Ok(v) => (v, "anchor"),
-                Err(e) => return self.chain_not_enabled(e),
-            }
+            let anchor: crate::provenance_chain::ChainHead = serde_json::from_value(anchor_value)
+                .map_err(|e| {
+                self.invalid_argument(&format!(
+                    "`against` is not a valid exported chain head (as returned by \
+                         export_chain_head): {e}"
+                ))
+            })?;
+            let verification = self
+                .db
+                .verify_chain_against(&anchor)
+                .map_err(|e| self.chain_not_enabled(e))?;
+            (verification, "anchor")
         } else if req.entity_kind.is_some() || req.id.is_some() {
             let kind = match req.entity_kind.as_deref() {
                 Some(k) => match k.trim().to_ascii_lowercase().as_str() {
-                    "node" => crate::provenance_chain::EntityKind::Node,
-                    "edge" => crate::provenance_chain::EntityKind::Edge,
+                    "node" => EntityKind::Node,
+                    "edge" => EntityKind::Edge,
                     other => {
-                        return self.invalid_argument(&format!(
-                            "entity_kind must be 'node' or 'edge', got '{other}'"
-                        ));
+                        return Err(self
+                            .invalid_argument(&format!(
+                                "entity_kind must be 'node' or 'edge', got '{other}'"
+                            ))
+                            .into());
                     }
                 },
                 None => {
-                    return self.invalid_argument("entity_kind is required when `id` is supplied");
+                    return Err(self
+                        .invalid_argument("entity_kind is required when `id` is supplied")
+                        .into());
                 }
             };
-            let id = match req.id {
-                Some(id) => id,
-                None => {
-                    return self
-                        .invalid_argument("`id` is required when `entity_kind` is supplied");
-                }
-            };
-            match self.db.verify_entity_chain(kind, id) {
-                Ok(v) => (v, "entity"),
-                Err(e) => return self.chain_not_enabled(e),
-            }
+            let id = req.id.ok_or_else(|| {
+                self.invalid_argument("`id` is required when `entity_kind` is supplied")
+            })?;
+            let verification = self
+                .db
+                .verify_entity_chain(kind, id)
+                .map_err(|e| self.chain_not_enabled(e))?;
+            (verification, "entity")
         } else {
-            match self.db.verify_chain() {
-                Ok(v) => (v, "full"),
-                Err(e) => return self.chain_not_enabled(e),
-            }
+            let verification = self
+                .db
+                .verify_chain()
+                .map_err(|e| self.chain_not_enabled(e))?;
+            (verification, "full")
         };
 
-        self.success_json(json!({
+        Ok(self.success_json(json!({
             "scope": scope,
             "passed": verification.passed,
             "head_seq": verification.head_seq,
@@ -8571,7 +8541,7 @@ impl AletheiaMcpServer {
             "earliest_broken_seq": verification.earliest_broken_seq,
             "reason": verification.reason,
             "transactions_checked": verification.transactions_checked,
-        }))
+        })))
     }
 
     /// Handle the `export_chain_head` tool (Issue #3351): export the current
@@ -8583,10 +8553,9 @@ impl AletheiaMcpServer {
         } else {
             args
         };
-        let _req: ExportChainHeadRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        if let Err(e) = self.parse_args::<ExportChainHeadRequest>(args) {
+            return e.into();
+        }
 
         match self.db.export_chain_head() {
             Ok(head) => match serde_json::to_value(&head) {
@@ -11840,3 +11809,6 @@ mod changes_tool_tests;
 
 #[cfg(test)]
 mod query_tool_tests;
+
+#[cfg(test)]
+mod provenance_reasoning_tool_tests;
