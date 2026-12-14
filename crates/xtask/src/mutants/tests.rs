@@ -97,7 +97,9 @@ fn features_name_real_features_and_compile_the_embedding_tools() {
             "{feature} is not a feature of the root package"
         );
     }
-    // The MCP embedding tools are gated on `embeddings`; without it every
-    // mutant in them survives.
-    assert!(FEATURES.split(',').any(|f| f == "embeddings"));
+    // The MCP embedding tools and fused `find_similar` are gated on these;
+    // without them every mutant in that code survives.
+    for gated in ["embeddings", "semantic-retrieval-fusion"] {
+        assert!(FEATURES.split(',').any(|f| f == gated), "{gated}");
+    }
 }

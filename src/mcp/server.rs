@@ -1029,9 +1029,7 @@ impl AletheiaMcpServer {
     /// }
     /// ```
     pub fn find_similar(&self, req: FindSimilarRequest) -> String {
-        Self::extract_text(self.handle_find_similar(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_find_similar(req, None).into_call_result())
     }
 
     /// Enable vector index.
@@ -5146,40 +5144,47 @@ impl AletheiaMcpServer {
         // Issue #3348: parse the optional provenance filter before consuming args.
         let prov_filter = match self.parse_provenance_filter(&args) {
             Ok(f) => f,
-            Err(result) => return result.into(),
+            Err(e) => return e.into(),
         };
 
-        // Issue #3372: when a `fusion_policy` is supplied, re-rank by the fused
-        // score and return here; otherwise fall through to the unchanged
-        // similarity-only path below. Feature-gated: the param is only
+        // Issue #3372: a `fusion_policy` re-ranks by the fused score; without
+        // one the similarity-only path runs. Feature-gated: the param is only
         // advertised/parsed when `semantic-retrieval-fusion` is compiled.
         #[cfg(feature = "semantic-retrieval-fusion")]
-        {
-            match self.parse_fusion_policy(&args) {
-                Ok(Some(policy)) => {
-                    return self.handle_find_similar_fused(&args, &policy, prov_filter.as_ref());
-                }
-                Ok(None) => {}
-                Err(result) => return result.into(),
-            }
-        }
-
-        let req: FindSimilarRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
+        let policy = match self.parse_fusion_policy(&args) {
+            Ok(p) => p,
+            Err(e) => return e.into(),
         };
 
-        // Apply resource limits. A page must be able to carry a continuation
-        // cursor, so k is at least 1 (k:0 would otherwise report
-        // has_more:true with next_offset==offset, a non-progressing page).
+        let req: FindSimilarRequest = match self.parse_args(args) {
+            Ok(r) => r,
+            Err(e) => return e.into(),
+        };
+
+        #[cfg(feature = "semantic-retrieval-fusion")]
+        if let Some(policy) = policy {
+            return self
+                .run_find_similar_fused(&req, &policy, prov_filter.as_ref())
+                .into_call_result();
+        }
+
+        self.run_find_similar(req, prov_filter.as_ref())
+            .into_call_result()
+    }
+
+    /// The `(k, offset)` page window of a `find_similar` request, after the
+    /// index and embedding-dimension checks every path shares.
+    ///
+    /// A page must be able to carry a continuation cursor, so k is at least 1
+    /// (k:0 would otherwise report has_more:true with next_offset==offset, a
+    /// non-progressing page). The window (offset+k) is bounded by MAX_VECTOR_K
+    /// so the over-fetch never asks the vector index for more than
+    /// MAX_VECTOR_K+1 candidates regardless of offset. Vector-similarity
+    /// pagination is therefore bounded to the top MAX_VECTOR_K matches; an
+    /// offset beyond that horizon returns an empty, complete
+    /// (`has_more: false`) page.
+    fn find_similar_window(&self, req: &FindSimilarRequest) -> ToolResult<(usize, usize)> {
         let k = req.k.unwrap_or(DEFAULT_VECTOR_K).clamp(1, MAX_VECTOR_K);
-        // Bound the total pagination window (offset+k) by MAX_VECTOR_K so the
-        // over-fetch below never asks the vector index for more than
-        // MAX_VECTOR_K+1 candidates regardless of offset -- otherwise a large
-        // offset could force a search far past the MAX_VECTOR_K resource
-        // budget the cap is meant to enforce. Vector-similarity pagination is
-        // therefore bounded to the top MAX_VECTOR_K matches; an offset beyond
-        // that horizon returns an empty, complete (`has_more: false`) page.
         let offset = req
             .offset
             .unwrap_or(0)
@@ -5187,16 +5192,59 @@ impl AletheiaMcpServer {
             .min(MAX_VECTOR_K.saturating_sub(k));
 
         if !self.db.is_vector_index_enabled_for(&req.property_name) {
-            return self.failed_precondition(&format!(
-                "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                req.property_name
-            ));
+            return Err(self
+                .failed_precondition(&format!(
+                    "Vector index not enabled for property '{}'. Use enable_vector_index first.",
+                    req.property_name
+                ))
+                .into());
         }
+        self.validate_embedding_dimensions(&req.embedding, &req.property_name)
+            .map_err(|e| self.invalid_argument(&e))?;
+        Ok((k, offset))
+    }
 
-        // Validate embedding dimensions
-        if let Err(e) = self.validate_embedding_dimensions(&req.embedding, &req.property_name) {
-            return self.invalid_argument(&e);
-        }
+    /// One ranked candidate as a response row, or `None` when the node is gone
+    /// (a stale vector-index entry).
+    fn similarity_result(
+        &self,
+        node_id: NodeId,
+        score: f32,
+        include_vectors: bool,
+        now: Timestamp,
+    ) -> Option<SimilarityResult> {
+        self.db.get_node(node_id).ok().map(|node| SimilarityResult {
+            node: self.node_to_response(&node, include_vectors, now),
+            score,
+            score_breakdown: None,
+        })
+    }
+
+    /// The `{results, count}` page of `rows` at `offset`, with the completeness
+    /// fields. `has_more` is whether a row lies past the page.
+    fn similarity_page(
+        &self,
+        rows: Vec<SimilarityResult>,
+        offset: usize,
+        k: usize,
+    ) -> ToolResult<CallToolResult> {
+        let has_more = rows.len() > offset.saturating_add(k);
+        let page: Vec<SimilarityResult> = rows.into_iter().skip(offset).take(k).collect();
+        let count = page.len();
+        let mut response = json!({
+            "results": page,
+            "count": count,
+        });
+        Self::attach_completeness(&mut response, offset, k, has_more, None);
+        Ok(self.success_json(response))
+    }
+
+    fn run_find_similar(
+        &self,
+        req: FindSimilarRequest,
+        prov_filter: Option<&ProvenanceFilter>,
+    ) -> ToolResult<CallToolResult> {
+        let (k, offset) = self.find_similar_window(&req)?;
 
         // Issue #3349 (FIX2): an omitted scope resolves to the `default`
         // namespace only (isolated-by-default) and routes through the
@@ -5205,19 +5253,15 @@ impl AletheiaMcpServer {
         // narrowing scope. For a pre-namespace database (all data is `default`)
         // this returns the same top-k. Only the `all` selector falls through to
         // the full unscoped search below.
-        let scope = match self.parse_opt_scope(&req.namespace) {
-            Ok(s) => s,
-            Err(result) => return result.into(),
-        }
-        .unwrap_or_default();
+        let scope = self.parse_opt_scope(&req.namespace)?.unwrap_or_default();
         if !matches!(scope, crate::core::namespace::NamespaceScope::All) {
-            return self.handle_find_similar_scoped(&req, &scope, k, offset, prov_filter.as_ref());
+            return self.run_find_similar_scoped(&req, &scope, k, offset, prov_filter);
         }
 
         // Over-fetch one past the requested page (offset + k + 1, capped at
-        // MAX_VECTOR_K + 1 by the offset bound above) so we can tell whether
-        // more similar nodes exist beyond this page (`has_more`) without a
-        // second query. The matching total would need a full index scan, so
+        // MAX_VECTOR_K + 1 by the offset bound) so we can tell whether more
+        // similar nodes exist beyond this page (`has_more`) without a second
+        // query. The matching total would need a full index scan, so
         // `total_matching` is omitted.
         //
         // Issue #3348 (AC6): when a provenance filter is active, over-fetch the
@@ -5231,67 +5275,50 @@ impl AletheiaMcpServer {
         } else {
             k.saturating_add(offset).saturating_add(1)
         };
-        match self
+        let results = self
             .db
             .similarity_search(crate::SimilarityQuery::from_embedding(req.embedding).k(fetch_k))
-        {
-            Ok(results) => {
-                let include_vectors = req.include_vectors.unwrap_or(false);
-                // One request-scoped wallclock for every entity in the
-                // response (Issue #3391).
-                let now = time::now();
+            .map_err(|e| self.db_error(e))?;
+        let include_vectors = req.include_vectors.unwrap_or(false);
+        // One request-scoped wallclock for every entity in the response
+        // (Issue #3391).
+        let now = time::now();
 
-                let (similarity_results, has_more) = if let Some(filter) = &prov_filter {
-                    // Build each candidate (in descending score order), keep
-                    // only filter-passing ones, THEN page. Ranking order is
-                    // preserved; only per-candidate inclusion changes (AC6).
-                    let passing: Vec<SimilarityResult> = results
-                        .into_iter()
-                        .filter_map(|(node_id, score)| {
-                            self.db.get_node(node_id).ok().map(|node| SimilarityResult {
-                                node: self.node_to_response(&node, include_vectors, now),
-                                score,
-                                score_breakdown: None,
-                            })
-                        })
-                        .filter(|r| filter.matches(r.node.provenance.as_ref()))
-                        .collect();
-                    let has_more = passing.len() > offset.saturating_add(k);
-                    let page = passing.into_iter().skip(offset).take(k).collect();
-                    (page, has_more)
-                } else {
-                    let has_more = results.len() > offset.saturating_add(k);
-                    let page: Vec<SimilarityResult> = results
-                        .into_iter()
-                        .skip(offset)
-                        .take(k)
-                        .filter_map(|(node_id, score)| {
-                            self.db.get_node(node_id).ok().map(|node| SimilarityResult {
-                                node: self.node_to_response(&node, include_vectors, now),
-                                score,
-                                score_breakdown: None,
-                            })
-                        })
-                        .collect();
-                    (page, has_more)
-                };
-
-                let count = similarity_results.len();
-                let mut response = json!({
-                    "results": similarity_results,
-                    "count": count
-                });
-                // `next_offset` advances by the requested window `k`, not the
-                // (possibly smaller) resolved `count`: a since-deleted node
-                // behind a stale vector-index entry is still one of the `k`
-                // candidates this page consumed, so basing next_offset on
-                // `count` would re-skip into already-consumed candidates and
-                // duplicate a row on the next page.
-                Self::attach_completeness(&mut response, offset, k, has_more, None);
-                self.success_json(response)
-            }
-            Err(e) => self.db_error(e),
+        if let Some(filter) = prov_filter {
+            // Build each candidate (in descending score order), keep only
+            // filter-passing ones, THEN page. Ranking order is preserved; only
+            // per-candidate inclusion changes (AC6).
+            let passing: Vec<SimilarityResult> = results
+                .into_iter()
+                .filter_map(|(node_id, score)| {
+                    self.similarity_result(node_id, score, include_vectors, now)
+                })
+                .filter(|r| filter.matches(r.node.provenance.as_ref()))
+                .collect();
+            return self.similarity_page(passing, offset, k);
         }
+
+        // `next_offset` advances by the requested window `k`, not the
+        // (possibly smaller) resolved `count`: a since-deleted node behind a
+        // stale vector-index entry is still one of the `k` candidates this
+        // page consumed, so basing next_offset on `count` would re-skip into
+        // already-consumed candidates and duplicate a row on the next page.
+        let has_more = results.len() > offset.saturating_add(k);
+        let page: Vec<SimilarityResult> = results
+            .into_iter()
+            .skip(offset)
+            .take(k)
+            .filter_map(|(node_id, score)| {
+                self.similarity_result(node_id, score, include_vectors, now)
+            })
+            .collect();
+        let count = page.len();
+        let mut response = json!({
+            "results": page,
+            "count": count
+        });
+        Self::attach_completeness(&mut response, offset, k, has_more, None);
+        Ok(self.success_json(response))
     }
 
     /// Namespace-scoped `find_similar` (Issue #3349). Routes through the
@@ -5300,14 +5327,14 @@ impl AletheiaMcpServer {
     /// results (never k-then-drop); scores and ranking order match the unscoped
     /// search. Offset paging applies; it does not compose with the #3360 cursor
     /// or #3353 token-budget shaping in v1.
-    fn handle_find_similar_scoped(
+    fn run_find_similar_scoped(
         &self,
         req: &FindSimilarRequest,
         scope: &crate::core::namespace::NamespaceScope,
         k: usize,
         offset: usize,
-        prov_filter: Option<&crate::core::ProvenanceFilter>,
-    ) -> CallToolResult {
+        prov_filter: Option<&ProvenanceFilter>,
+    ) -> ToolResult<CallToolResult> {
         // Over-fetch one past the page window so `has_more` is exact, capped at
         // the MAX_VECTOR_K resource horizon. When a provenance filter is active
         // fetch the full horizon so the returned top-k are all filter-passing.
@@ -5319,37 +5346,21 @@ impl AletheiaMcpServer {
                 .saturating_add(1)
                 .min(MAX_VECTOR_K.saturating_add(1))
         };
-        let ranked = match self
+        let ranked = self
             .db
             .find_similar_by_embedding_scoped(&req.embedding, fetch_k, scope)
-        {
-            Ok(r) => r,
-            Err(e) => return self.db_error(e),
-        };
+            .map_err(|e| self.db_error(e))?;
 
         let include_vectors = req.include_vectors.unwrap_or(false);
         let now = time::now();
         let built: Vec<SimilarityResult> = ranked
             .into_iter()
             .filter_map(|(node_id, score)| {
-                self.db.get_node(node_id).ok().map(|node| SimilarityResult {
-                    node: self.node_to_response(&node, include_vectors, now),
-                    score,
-                    score_breakdown: None,
-                })
+                self.similarity_result(node_id, score, include_vectors, now)
             })
             .filter(|r| prov_filter.is_none_or(|f| f.matches(r.node.provenance.as_ref())))
             .collect();
-
-        let has_more = built.len() > offset.saturating_add(k);
-        let page: Vec<SimilarityResult> = built.into_iter().skip(offset).take(k).collect();
-        let count = page.len();
-        let mut response = json!({
-            "results": page,
-            "count": count,
-        });
-        Self::attach_completeness(&mut response, offset, k, has_more, None);
-        self.success_json(response)
+        self.similarity_page(built, offset, k)
     }
 
     /// Provenance-weighted fused `find_similar` (Issue #3372). Re-ranks the
@@ -5362,68 +5373,37 @@ impl AletheiaMcpServer {
     /// against the current wallclock (AS-OF fusion is satisfied on
     /// `hybrid_query`). The queried index must use the Cosine metric.
     #[cfg(feature = "semantic-retrieval-fusion")]
-    fn handle_find_similar_fused(
+    fn run_find_similar_fused(
         &self,
-        args: &serde_json::Value,
+        req: &FindSimilarRequest,
         policy: &crate::db::fusion::FusionPolicy,
-        prov_filter: Option<&crate::core::ProvenanceFilter>,
-    ) -> CallToolResult {
+        prov_filter: Option<&ProvenanceFilter>,
+    ) -> ToolResult<CallToolResult> {
         use crate::db::fusion::fused_horizon;
 
-        let req: FindSimilarRequest = match serde_json::from_value(args.clone()) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
-
-        let k = req.k.unwrap_or(DEFAULT_VECTOR_K).clamp(1, MAX_VECTOR_K);
-        let offset = req
-            .offset
-            .unwrap_or(0)
-            .min(MAX_PAGINATION_OFFSET)
-            .min(MAX_VECTOR_K.saturating_sub(k));
-
-        if !self.db.is_vector_index_enabled_for(&req.property_name) {
-            return self.failed_precondition(&format!(
-                "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                req.property_name
-            ));
-        }
-        if let Err(e) = self.validate_embedding_dimensions(&req.embedding, &req.property_name) {
-            return self.invalid_argument(&e);
-        }
+        let (k, offset) = self.find_similar_window(req)?;
         // Fusion's similarity term assumes an already-`[0,1]` score, true only
         // for Cosine; reject other metrics rather than distorting the term
         // (mirrors `FusionError::UnsupportedMetric`).
         if let Some(err) = self.fusion_metric_precondition(&req.property_name) {
-            return err;
+            return Err(err.into());
         }
 
-        let scope = match self.parse_opt_scope(&req.namespace) {
-            Ok(s) => s,
-            Err(result) => return result.into(),
-        }
-        .unwrap_or_default();
+        let scope = self.parse_opt_scope(&req.namespace)?.unwrap_or_default();
 
         // Over-fetch a `k`-scaled horizon (never a fixed page window) so a
         // geometrically-far but high-trust candidate can still win (AC4).
         let horizon = fused_horizon(k);
         let candidates: Vec<(NodeId, f32)> =
             if matches!(scope, crate::core::namespace::NamespaceScope::All) {
-                match self.db.similarity_search(
+                self.db.similarity_search(
                     crate::SimilarityQuery::from_embedding(req.embedding.clone()).k(horizon),
-                ) {
-                    Ok(r) => r,
-                    Err(e) => return self.db_error(e),
-                }
+                )
             } else {
-                match self
-                    .db
+                self.db
                     .find_similar_by_embedding_scoped(&req.embedding, horizon, &scope)
-                {
-                    Ok(r) => r,
-                    Err(e) => return self.db_error(e),
-                }
-            };
+            }
+            .map_err(|e| self.db_error(e))?;
 
         let include_vectors = req.include_vectors.unwrap_or(false);
         let now = time::now();
@@ -5463,21 +5443,8 @@ impl AletheiaMcpServer {
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| a.1.cmp(&b.1))
         });
-
-        let has_more = scored.len() > offset.saturating_add(k);
-        let page: Vec<SimilarityResult> = scored
-            .into_iter()
-            .skip(offset)
-            .take(k)
-            .map(|(_, _, r)| r)
-            .collect();
-        let count = page.len();
-        let mut response = json!({
-            "results": page,
-            "count": count,
-        });
-        Self::attach_completeness(&mut response, offset, k, has_more, None);
-        self.success_json(response)
+        let rows = scored.into_iter().map(|(_, _, r)| r).collect();
+        self.similarity_page(rows, offset, k)
     }
 
     /// Read a candidate node's fusion inputs — `(confidence, valid_from_micros,
@@ -11875,3 +11842,6 @@ mod embedding_tool_tests;
 
 #[cfg(test)]
 mod property_json_tool_tests;
+
+#[cfg(test)]
+mod similar_tool_tests;
