@@ -288,4 +288,4 @@ No manual intervention required - just push to trunk!
 - [Criterion.rs Documentation](https://bheisler.github.io/criterion.rs/book/)
 - [Criterion.rs User Guide](https://bheisler.github.io/criterion.rs/book/user_guide/user_guide.html)
 - [Rust Performance Book](https://nnethercote.github.io/perf-book/)
-- [CLAUDE.md Performance Targets](../CLAUDE.md#performance-benchmarks)
+- [CLAUDE.md Performance Targets](../CLAUDE.md#mandatory-benchmarks)
