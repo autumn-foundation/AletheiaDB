@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-14
+
+This release fixes silent data corruption and closes several authorization
+gaps. The main fix: a string property could come back as another string after
+a restart (#4021). It also fixes a reopen that reused a version id (#3967), MCP
+writes that dropped JSON-object property values (#3978), `AS OF` queries that
+answered from present-day data, a read-only `query` tool that ran Cypher
+writes, and daemon write and admin routes that ran on a replica. It has
+breaking changes (exact float `=` in `WHERE`, the audit-export artifact format,
+and provenance-chain and key-derivation Rust APIs, below), so under 0.x SemVer
+it is a minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust 1.97
+for `http-server` and `aletheia-server`.
+
+**Upgrading from 0.4.x?** Read the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md).
+In short:
+
+- A 0.4.0 data directory opens in place. The WAL, index-persistence,
+  cold-storage, `.albk` backup (v8) and replication formats are unchanged.
+- **Float `=`, `<>` and `IN` in `WHERE` are exact** (IEEE 754). Compare a
+  range where you relied on the old `f64::EPSILON` tolerance.
+- **Audit exports are format 3** (hybrid Ed25519 + ML-DSA-87 signatures).
+  Format-2 artifacts still verify; a format-3 artifact needs a 0.5.0 verifier.
+- `aletheia export --mode history` has a new `structural` column and a
+  nullable `version`.
+- Rust API: `KeyDerivation::new` takes the KDF, provenance-chain digests are
+  `ChainDigest`, `CacheMetrics` has `partial_cache_hits`, and
+  `ErasureAttestation::signature` is a `Vec<u8>`.
+
+Highlights:
+
+- **Strings survive a restart.** Each index directory keeps an append-only
+  string table, so index files never resolve to the wrong string.
+- **Post-quantum signatures and CNSA 2.0 hashing.** Audit exports and erasure
+  attestations are signed with ML-DSA-87, and `cnsa2` uses SHA-384 and
+  HKDF-SHA384 for new chains, exports and encrypted databases
+  ([ADR-0073](docs/adr/0073-post-quantum-crypto-profile.md) Phases 2 and 3).
+- **Authorization fixes.** Replicas refuse daemon writes, `reader` keys cannot
+  run Cypher writes, tenant quotas hold at commit, and the query deadline
+  stops the query.
+- **Faster temporal queries.** `AS OF` lookups, `BETWEEN` scans and temporal
+  label scans run up to 56% fewer instructions, and `open()` makes 16% fewer
+  allocations.
+- **Lineage audits** (experimental): stale premises, hidden premises, premise
+  attestation, retraction preview, drift lineage and the confidence tripwire.
+
 ### Security
 
 - Erasing a crypto-shred subject now also drops the unique-constraint
