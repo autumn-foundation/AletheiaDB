@@ -474,6 +474,9 @@ impl AuthStore {
         }
 
         // Atomic write: write to a sibling temp file, fsync, then rename.
+        // Same ordering as `crate::db::durable_write::write_sidecar`, which
+        // the other registry sidecars call; kept separate because the key
+        // store must be created owner-only (0600).
         let tmp_path = path.with_extension("tmp");
         // Remove any stale temp file first: `mode(0o600)` only applies when
         // the file is *created*, so a pre-existing temp file (e.g. from a
