@@ -201,6 +201,13 @@ Highlights:
 
 ### Changed
 
+- A multi-variable Cypher `MATCH` with `ORDER BY`, `SKIP` or `LIMIT` now
+  builds result rows only for the rows it returns. It sorted, skipped and
+  limited rows that were already projected, so `LIMIT 10` over 150 matches
+  built 150 rows and dropped 140. Rows, their order and errors are
+  unchanged: a `RETURN` that can fail, and `DISTINCT`, still project every
+  row first. On `bolt_cypher_workload`, `execute_cypher` runs 22.3% fewer
+  instructions and allocates 15.6% fewer heap blocks (17.7% fewer bytes).
 - The temporal index allocates half as many heap blocks per node or edge. Each
   entity's valid-time and transaction-time timelines kept a hash map from
   version to position, and the entity kept a second hash map from `VersionId`

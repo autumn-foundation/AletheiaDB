@@ -102,8 +102,9 @@ type ProjectedRow = (Binding, QueryRow);
 /// expression (`None` == null).
 type SortKey = Vec<Option<PropertyValue>>;
 
-/// A projected row paired with its pre-computed sort key, used while sorting.
-type KeyedRow = (SortKey, ProjectedRow);
+/// A row (a binding, or a binding with its projection) paired with its
+/// pre-computed sort key, used while sorting.
+type KeyedRow<T> = (SortKey, T);
 
 /// A candidate binding branch during matching: the `variable -> entity`
 /// assignments accumulated so far plus the set of relationship edge ids already
@@ -287,9 +288,31 @@ pub(crate) fn evaluate_limited(
     eval.resolve_return_keys(return_clause);
     let env = eval.match_env(pattern)?;
 
-    // ---- Projection: each surviving binding becomes a QueryRow.
     let entity_order = return_star_var_order(pattern);
-    let mut projected: Vec<(Binding, QueryRow)> = Vec::with_capacity(env.len());
+    let skip = return_clause.skip.unwrap_or(0);
+    let limit = return_clause.limit.unwrap_or(usize::MAX);
+
+    // ---- Late projection: ORDER BY -> SKIP -> LIMIT on the bindings, then
+    // project only the rows that are returned. `ORDER BY` reads the binding,
+    // not the projected row, so the order is the same. This is used only if
+    // projection can never fail: then projecting fewer rows cannot hide an
+    // error. `DISTINCT` needs every projected row, so it projects first.
+    if !return_clause.distinct && return_is_infallible(return_clause, pattern, params) {
+        let mut bindings: Vec<Binding> = env.into_iter().map(|b| b.vars).collect();
+        if !return_clause.order_by.is_empty() {
+            eval.order_rows(&mut bindings, |b| b, return_clause)?;
+        }
+        let rows = bindings
+            .iter()
+            .skip(skip)
+            .take(limit)
+            .map(|binding| eval.project(binding, return_clause, &entity_order))
+            .collect::<Result<Vec<QueryRow>, CypherError>>()?;
+        return Ok(QueryResults::new(Box::new(VecResultIterator::new(rows))));
+    }
+
+    // ---- Projection: each surviving binding becomes a QueryRow.
+    let mut projected: Vec<ProjectedRow> = Vec::with_capacity(env.len());
     for binding in env {
         let row = eval.project(&binding.vars, return_clause, &entity_order)?;
         projected.push((binding.vars, row));
@@ -300,13 +323,12 @@ pub(crate) fn evaluate_limited(
         projected = distinct_rows(projected);
     }
     if !return_clause.order_by.is_empty() {
-        eval.order_rows(&mut projected, return_clause)?;
+        eval.order_rows(&mut projected, |(binding, _)| binding, return_clause)?;
     }
-    let skip = return_clause.skip.unwrap_or(0);
     let rows: Vec<QueryRow> = projected
         .into_iter()
         .skip(skip)
-        .take(return_clause.limit.unwrap_or(usize::MAX))
+        .take(limit)
         .map(|(_, row)| row)
         .collect();
 
@@ -1181,24 +1203,27 @@ impl MultiEval<'_> {
 
     // -- ORDER BY ----------------------------------------------------------
 
-    /// Sort projected rows by the `ORDER BY` keys (openCypher null placement:
-    /// nulls last for ascending, first for descending).
-    fn order_rows(
+    /// Sort rows by the `ORDER BY` keys (openCypher null placement: nulls
+    /// last for ascending, first for descending). `binding_of` gives the
+    /// binding that the keys are evaluated against.
+    fn order_rows<T>(
         &self,
-        rows: &mut Vec<(Binding, QueryRow)>,
+        rows: &mut Vec<T>,
+        binding_of: impl Fn(&T) -> &Binding,
         ret: &CypherReturn,
     ) -> Result<(), CypherError> {
         // Pair each row with its pre-computed sort keys, sort the owned tuples
         // by a stable comparator, then rebuild `rows`. Computing keys up front
         // keeps the comparator infallible (evaluation errors surface here,
         // before sorting) and avoids any panicking in-place permutation (FIX #9).
-        let mut keyed: Vec<KeyedRow> = Vec::with_capacity(rows.len());
-        for (binding, row) in rows.drain(..) {
+        let mut keyed: Vec<KeyedRow<T>> = Vec::with_capacity(rows.len());
+        for row in rows.drain(..) {
+            let binding = binding_of(&row);
             let mut key = Vec::with_capacity(ret.order_by.len());
             for item in &ret.order_by {
-                key.push(self.eval_value(&item.expr, &binding)?);
+                key.push(self.eval_value(&item.expr, binding)?);
             }
-            keyed.push((key, (binding, row)));
+            keyed.push((key, row));
         }
 
         keyed.sort_by(|a, b| compare_order_keys(&a.0, &b.0, ret));
@@ -1406,6 +1431,28 @@ fn value_is_infallible(
         CypherExpr::Grouped(inner) => value_is_infallible(inner, declared, params),
         _ => false,
     }
+}
+
+/// Whether [`MultiEval::project`] can never return an error for `ret`.
+///
+/// Like [`value_is_infallible`], this check does not use the data. A returned
+/// entity variable must be declared by the pattern, and a returned expression
+/// must be an infallible value.
+fn return_is_infallible(
+    ret: &CypherReturn,
+    pattern: &[CypherPattern],
+    params: &HashMap<String, CypherParameterValue>,
+) -> bool {
+    let declared = declared_vars(pattern);
+    ret.items.iter().all(|item| match item {
+        CypherReturnItem::Star => true,
+        CypherReturnItem::Variable(v)
+        | CypherReturnItem::Expression {
+            expr: CypherExpr::Variable(v),
+            ..
+        } => declared.contains(v.as_str()),
+        CypherReturnItem::Expression { expr, .. } => value_is_infallible(expr, &declared, params),
+    })
 }
 
 /// Collect the variables that an infallible predicate reads.
