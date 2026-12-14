@@ -416,7 +416,9 @@ mod differential {
                 "MATCH (n:Person) WHERE NOT ({}) RETURN n",
                 negated.join(" OR ")
             );
-            prop_assert_eq!(sorted_ids(&db, &fused), sorted_ids(&db, &unfused), "{}", fused);
+            let got = sorted_ids(&db, &fused);
+            prop_assert!(got.is_ok(), "{} failed: {:?}", fused, got);
+            prop_assert_eq!(got, sorted_ids(&db, &unfused), "{}", fused);
         }
     }
 }

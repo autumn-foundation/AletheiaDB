@@ -234,25 +234,24 @@ fn edge_statements(probe: usize) -> Vec<String> {
             "MATCH (n:Person) WHERE n.city = '{city}' AND (n.age < 10 OR n.verified = false) \
              RETURN n"
         ),
-        format!("MATCH (n:Person) WHERE n.city = null AND n.age > 10 RETURN n"),
+        "MATCH (n:Person) WHERE n.city = null AND n.age > 10 RETURN n".to_owned(),
         format!("MATCH (n:Person) WHERE n.city = '{city}' AND n.missing > 1 RETURN n"),
         format!("MATCH (n:Person) WHERE n.city = '{city}' AND n.city IS NOT NULL RETURN n"),
-        format!("MATCH (n:Person) WHERE n.city IS NULL AND n.status = 'pending' RETURN n"),
+        "MATCH (n:Person) WHERE n.city IS NULL AND n.status = 'pending' RETURN n".to_owned(),
         format!("MATCH (n:Person) WHERE n.age = {}.0 AND n.verified = true RETURN n", probe % 80),
         format!("MATCH (n:Person) WHERE n.age = {} AND n.verified = true RETURN n", probe % 80),
-        format!("MATCH (n:Person) WHERE n.age = 0 AND n.age = 0.0 RETURN n"),
+        "MATCH (n:Person) WHERE n.age = 0 AND n.age = 0.0 RETURN n".to_owned(),
         format!("MATCH (n:Person) WHERE n.email = 'u{probe}@ex.org' AND n.email = 'u{probe}@ex.org' RETURN n"),
-        format!("MATCH (n:Person) WHERE n.email = 'nobody' AND n.age > 1 RETURN n"),
-        format!("MATCH (n:Company) WHERE n.status = 'active' AND n.age < 40 RETURN n"),
-        format!("MATCH (n:Nope) WHERE n.status = 'active' AND n.age < 40 RETURN n"),
+        "MATCH (n:Person) WHERE n.email = 'nobody' AND n.age > 1 RETURN n".to_owned(),
+        "MATCH (n:Company) WHERE n.status = 'active' AND n.age < 40 RETURN n".to_owned(),
+        "MATCH (n:Nope) WHERE n.status = 'active' AND n.age < 40 RETURN n".to_owned(),
         format!(
             "MATCH (n:Person) WHERE n.city = '{city}' AND n.age > 5 RETURN n.name, n.age \
              ORDER BY n.age DESC, n.name ASC LIMIT 7"
         ),
-        format!(
-            "MATCH (n:Person) WHERE n.status = 'pending' AND n.verified = true RETURN n \
-             ORDER BY n.email ASC LIMIT 5"
-        ),
+        "MATCH (n:Person) WHERE n.status = 'pending' AND n.verified = true RETURN n \
+         ORDER BY n.email ASC LIMIT 5"
+            .to_owned(),
         format!(
             "MATCH (n:Person) WHERE n.city = '{city}' AND n.age > 5 RETURN count(n) AS c"
         ),

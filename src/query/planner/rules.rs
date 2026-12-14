@@ -15,7 +15,7 @@
 //! | Rule | Module | Purpose |
 //! |------|--------|---------|
 //! | [`PredicatePushdown`] | `predicate_pushdown` | Moves `Filter` nodes as close to data sources as possible, reducing row count early. |
-//! | [`FilterScanFusion`] | `filter_scan_fusion` | Merges `Filter(Eq)` + `NodeScan` into a single `PropertyScan`, delegating to the storage index. |
+//! | [`FilterScanFusion`] | `filter_scan_fusion` | Merges `Filter(Eq)` + `NodeScan` into a single `PropertyScan`, delegating to the storage index. A `Filter(And)` fuses its first `Eq` conjunct and keeps the rest as a filter. |
 //! | [`LimitPushdown`] | `limit_pushdown` | Propagates `Limit` through safe operators to enable early termination (top-k). |
 //! | [`OperationReordering`] | `operation_reordering` | Reorders filters and joins by cost/selectivity to minimise total work. |
 //!

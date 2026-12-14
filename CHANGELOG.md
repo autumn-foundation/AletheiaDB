@@ -156,6 +156,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A current-state `WHERE` that combines an equality with other conditions
+  (`MATCH (n:Person) WHERE n.email = 'x' AND n.verified = true`) now uses the
+  property scan, and the equality index when one covers the property, instead
+  of building a row for every node of the label and filtering it. The planner
+  already did this for a lone equality; an `AND` now fuses its first equality
+  and keeps the other conditions as a filter. Rows are unchanged (openCypher
+  three-valued `AND`), and `AS OF` / `BETWEEN` plans are not affected. On the
+  Ledger conjunctive-filter harness, instructions fall 64% at 1,000 nodes, 68%
+  at 5,000 and 70% at 20,000; `email = X AND verified = true` drops from 2.96M
+  to 63K instructions per call and reads 1 node instead of 4,157.
 - The temporal index allocates half as many heap blocks per node or edge. Each
   entity's valid-time and transaction-time timelines kept a hash map from
   version to position, and the entity kept a second hash map from `VersionId`

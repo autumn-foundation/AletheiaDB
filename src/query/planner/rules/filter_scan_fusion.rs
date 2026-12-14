@@ -4,6 +4,13 @@
 //! fuse them into a single `Scan(PropertyScan { label, key, value })`. This avoids the full
 //! scan + per-node predicate evaluation by delegating to `CurrentStorage::find_nodes_by_property`.
 //!
+//! A `Filter(And([..]))` with an equality conjunct fuses the same way: the
+//! first such conjunct becomes the `PropertyScan`, and the other conjuncts
+//! stay in a `Filter` above it. A row passes `WHERE` only when every conjunct
+//! is TRUE (openCypher three-valued `AND`), and each conjunct is evaluated on
+//! the row alone, so checking one conjunct in the scan and the rest in the
+//! filter keeps the same rows.
+//!
 //! `PropertyScan` reads current storage only. A plan whose temporal context
 //! pins a time (`AS OF`, `BETWEEN`) is left unfused, so the label scan lowers
 //! to `TemporalNodeScan` / `TemporalNodeRangeScan` and the filter runs on the
@@ -30,7 +37,22 @@ use super::{OptimizationRule, Statistics};
 /// PropertyScan { label: "Person", key: "name", value: "Alice" }
 /// ```
 ///
-/// Non-Eq predicates and scans without a label are left unchanged, and so is
+/// An `And` whose conjuncts include an `Eq` fuses that `Eq` and keeps the
+/// rest as a filter:
+///
+/// ```text
+/// Filter(And([Eq { key: "city", .. }, Gt { key: "age", .. }]))
+///   NodeScan { label: Some("Person") }
+/// ```
+///
+/// becomes
+///
+/// ```text
+/// Filter(Gt { key: "age", .. })
+///   PropertyScan { label: "Person", key: "city", .. }
+/// ```
+///
+/// Other predicates and scans without a label are left unchanged, and so is
 /// every plan whose temporal context pins a time
 /// ([`TemporalContext::pins_time`](crate::query::plan::TemporalContext::pins_time)).
 ///
@@ -144,6 +166,42 @@ impl FilterScanFusion {
                 ))
             }
 
+            // Pattern: Filter(And([.., Eq { key, value }, ..])) over
+            // NodeScan { label: Some(l) }: fuse the first equality conjunct.
+            LogicalOp::Unary {
+                op: UnaryOp::Filter(Predicate::And(conjuncts)),
+                input,
+            } => {
+                let (optimized_input, input_changed) = self.fuse(input)?;
+                if let LogicalOp::Scan(ScanOp::NodeScan {
+                    label: Some(label), ..
+                }) = &optimized_input
+                    && let Some((pos, key, value)) = first_fusable_eq(conjuncts)
+                {
+                    let scan = LogicalOp::Scan(ScanOp::PropertyScan {
+                        label: label.clone(),
+                        key: key.clone(),
+                        value: value.clone(),
+                    });
+                    let mut rest: Vec<Predicate> = Vec::with_capacity(conjuncts.len() - 1);
+                    rest.extend(conjuncts[..pos].iter().cloned());
+                    rest.extend(conjuncts[pos + 1..].iter().cloned());
+                    let fused = match rest.len() {
+                        0 => scan,
+                        1 => LogicalOp::unary(UnaryOp::Filter(rest.swap_remove(0)), scan),
+                        _ => LogicalOp::unary(UnaryOp::Filter(Predicate::And(rest)), scan),
+                    };
+                    return Ok((fused, true));
+                }
+                Ok((
+                    LogicalOp::unary(
+                        UnaryOp::Filter(Predicate::And(conjuncts.clone())),
+                        optimized_input,
+                    ),
+                    input_changed,
+                ))
+            }
+
             // Non-filter unary: recurse
             LogicalOp::Unary { op, input } => {
                 let (optimized_input, changed) = self.fuse(input)?;
@@ -164,6 +222,21 @@ impl FilterScanFusion {
             LogicalOp::Scan(_) | LogicalOp::Empty => Ok((op.clone(), false)),
         }
     }
+}
+
+/// The first conjunct that a `PropertyScan` can answer: an `Eq` on a real
+/// property (keys starting with `_`, such as `_label`, are internal filters).
+/// Returns its position, key and value.
+fn first_fusable_eq(
+    conjuncts: &[Predicate],
+) -> Option<(usize, &String, &crate::query::ir::PredicateValue)> {
+    conjuncts
+        .iter()
+        .enumerate()
+        .find_map(|(pos, conjunct)| match conjunct {
+            Predicate::Eq { key, value } if !key.starts_with('_') => Some((pos, key, value)),
+            _ => None,
+        })
 }
 
 #[cfg(test)]
