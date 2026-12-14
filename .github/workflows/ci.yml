@@ -225,7 +225,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      checks: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -233,13 +232,15 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
+      # Scans every committed Cargo.lock (root, python/, fuzz/), with the
+      # ignore list in .cargo/audit.toml (empty: RUSTSEC-2026-0620 is fixed
+      # by vendor/curve25519-dalek). The list of lockfiles is
+      # AUDITED_LOCKFILES in crates/xtask/src/lanes.rs.
       - name: Run cargo audit
-        uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          # No ignores. RUSTSEC-2026-0620 is fixed by vendor/curve25519-dalek
-          # (see .cargo/audit.toml). Keep this list and .cargo/audit.toml in
-          # step if one is ever needed.
+        run: cargo xtask ci audit
 
   feature-matrix:
     name: Feature Matrix

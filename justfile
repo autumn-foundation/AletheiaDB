@@ -337,9 +337,10 @@ update:
 outdated:
     cargo outdated
 
-# Audit dependencies for security issues
+# Audit every committed Cargo.lock (root, python/, fuzz/) for RustSec advisories,
+# as the CI security job does
 audit:
-    cargo audit
+    cargo xtask ci audit
 
 # === Mutation Testing ===
 # CI runs these with --test-tool nextest and with
