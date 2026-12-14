@@ -28,7 +28,7 @@ That split keeps the database out of the provider treadmill. The graveyard of ha
 
 ```toml
 [dependencies]
-aletheiadb = { version = "0.4", features = ["embeddings"] }
+aletheiadb = { version = "0.5", features = ["embeddings"] }
 ```
 
 | Feature | Purpose |

@@ -344,7 +344,7 @@ cargo build --release --features tracy
 ./target/release/your-app
 ```
 
-See [CLAUDE.md](../../CLAUDE.md#profiling-with-tracy) for Tracy setup.
+See [CLAUDE.md](../../CLAUDE.md#tracy-profiler) for Tracy setup.
 
 ## Configuration Recipes
 
@@ -572,7 +572,7 @@ See [VECTOR_SEARCH_DESIGN.md](../VECTOR_SEARCH_DESIGN.md) for roadmap.
 - [HNSW Paper](https://arxiv.org/abs/1603.09320) - Original algorithm
 - [usearch Documentation](https://github.com/unum-cloud/usearch) - Index implementation
 - [ANN Benchmarks](https://ann-benchmarks.com/) - Algorithm comparisons
-- [CLAUDE.md Performance Guidelines](../../CLAUDE.md#performance-optimization-guidelines)
+- [Coding Standards: Performance Guidelines](../CODING_STANDARDS.md#performance-guidelines)
 
 ## Quick Reference
 

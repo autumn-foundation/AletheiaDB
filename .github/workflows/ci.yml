@@ -57,11 +57,18 @@ jobs:
           path: ~/.cargo/git
           key: ${{ runner.os }}-cargo-index-${{ hashFiles('**/Cargo.lock') }}
 
+      # One key per job and toolchain: a target dir built by another job or
+      # another rustc is a "hit" that cargo rebuilds from scratch. Windows
+      # skips the cache: its ~9.9 GB target fills the repo's cache quota, was
+      # never restored (0 hits in 12 sampled jobs), and saving it cost ~13 min
+      # per job on the slowest required check. The key-sharing rules are
+      # checked by `cache_keys_are_per_job` in crates/xtask/src/tests.rs.
       - name: Cache cargo build
+        if: runner.os != 'Windows'
         uses: actions/cache@v6
         with:
           path: target
-          key: ${{ runner.os }}-v2-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-v3-cargo-build-ci-test-${{ matrix.rust }}-${{ hashFiles('**/Cargo.lock') }}
 
       # Root tests, the server crate's tests (`default-members = ["."]`
       # never reaches it), doc tests, and xtask's own tests. The commands are in
@@ -98,7 +105,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: target
-          key: ${{ runner.os }}-v2-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-v3-cargo-build-ci-cypher-compat-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Run openCypher compatibility suite
         run: cargo xtask ci cypher-compat
@@ -225,7 +232,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      checks: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -233,13 +239,15 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
+      # Scans every committed Cargo.lock (root, python/, fuzz/), with the
+      # ignore list in .cargo/audit.toml (empty: RUSTSEC-2026-0620 is fixed
+      # by vendor/curve25519-dalek). The list of lockfiles is
+      # AUDITED_LOCKFILES in crates/xtask/src/lanes.rs.
       - name: Run cargo audit
-        uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          # No ignores. RUSTSEC-2026-0620 is fixed by vendor/curve25519-dalek
-          # (see .cargo/audit.toml). Keep this list and .cargo/audit.toml in
-          # step if one is ever needed.
+        run: cargo xtask ci audit
 
   feature-matrix:
     name: Feature Matrix
@@ -269,7 +277,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: target
-          key: ${{ runner.os }}-v2-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-v3-cargo-build-ci-feature-matrix-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Verify feature flags compile standalone
         run: cargo xtask ci features

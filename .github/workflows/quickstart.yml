@@ -49,7 +49,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: target
-          key: ${{ runner.os }}-v2-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-v3-cargo-build-quickstart-${{ hashFiles('**/Cargo.lock') }}
 
       # Builds the demo (reported, not counted toward TTFQ), runs it within
       # TTFQ_BUDGET_SECONDS, and checks every guided query printed its

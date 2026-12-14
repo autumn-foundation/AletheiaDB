@@ -25,7 +25,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: target
-          key: ${{ runner.os }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-v3-cargo-build-docs-${{ hashFiles('**/Cargo.lock') }}
 
       # One rustdoc build (log in doc_output.txt), then the index redirect.
       - name: Build documentation

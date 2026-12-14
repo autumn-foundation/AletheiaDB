@@ -7,8 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-14
+
+This release fixes silent data corruption and closes several authorization
+gaps. The main fix: a string property could come back as another string after
+a restart (#4021). It also fixes a reopen that reused a version id (#3967), MCP
+writes that dropped JSON-object property values (#3978), `AS OF` queries that
+answered from present-day data, a read-only `query` tool that ran Cypher
+writes, and daemon write and admin routes that ran on a replica. It has
+breaking changes (exact float `=` in `WHERE`, the audit-export artifact format,
+and provenance-chain and key-derivation Rust APIs, below), so under 0.x SemVer
+it is a minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust 1.97
+for `http-server` and `aletheia-server`.
+
+**Upgrading from 0.4.x?** Read the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md).
+In short:
+
+- A 0.4.0 data directory opens in place. The WAL, index-persistence,
+  cold-storage, `.albk` backup (v8) and replication formats are unchanged.
+- **Float `=`, `<>` and `IN` in `WHERE` are exact** (IEEE 754). Compare a
+  range where you relied on the old `f64::EPSILON` tolerance.
+- **Audit exports are format 3** (hybrid Ed25519 + ML-DSA-87 signatures).
+  Format-2 artifacts still verify; a format-3 artifact needs a 0.5.0 verifier.
+- `aletheia export --mode history` has a new `structural` column and a
+  nullable `version`.
+- Rust API: `KeyDerivation::new` takes the KDF, provenance-chain digests are
+  `ChainDigest`, `CacheMetrics` has `partial_cache_hits`, and
+  `ErasureAttestation::signature` is a `Vec<u8>`.
+
+Highlights:
+
+- **Strings survive a restart.** Each index directory keeps an append-only
+  string table, so index files never resolve to the wrong string.
+- **Post-quantum signatures and CNSA 2.0 hashing.** Audit exports and erasure
+  attestations are signed with ML-DSA-87, and `cnsa2` uses SHA-384 and
+  HKDF-SHA384 for new chains, exports and encrypted databases
+  ([ADR-0073](docs/adr/0073-post-quantum-crypto-profile.md) Phases 2 and 3).
+- **Authorization fixes.** Replicas refuse daemon writes, `reader` keys cannot
+  run Cypher writes, tenant quotas hold at commit, and the query deadline
+  stops the query.
+- **Faster temporal queries.** `AS OF` lookups, `BETWEEN` scans and temporal
+  label scans run up to 56% fewer instructions, and `open()` makes 16% fewer
+  allocations.
+- **Lineage audits** (experimental): stale premises, hidden premises, premise
+  attestation, retraction preview, drift lineage and the confidence tripwire.
+
 ### Security
 
+- The Python SDK's lockfile (`python/Cargo.lock`, which the PyPI wheels
+  build from) is refreshed past six RustSec advisories it still carried
+  while the root lockfile was already patched: `zstd` 0.13.6, `zstd-safe`
+  7.4.2 and `zstd-sys` 2.2.0 (RUSTSEC-2026-0391, -0398, -0403, -0410, plus
+  ten unsoundness notices), `crossbeam-epoch` 0.9.21 (RUSTSEC-2026-0204) and
+  `ctutils` 0.4.9 (RUSTSEC-2026-0385). RUSTSEC-2026-0403 was reachable from
+  the wheel: a failed streaming decode of a legacy zstd frame, as in a
+  crafted cold-storage or `.albk` file, could expose uninitialized memory.
+  CI's security job now scans every committed `Cargo.lock` (root, `python/`,
+  `fuzz/`) through `cargo xtask ci audit`, not just the root one.
 - Erasing a crypto-shred subject now also drops the unique-constraint
   reservations of the values it sealed. The constraint check reserves a
   designated value in plaintext before the seal, and `erase_subject` left that
@@ -71,6 +126,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any over-ceiling override.
 
 ### Added
+
+- A point-in-time MCP read (`get_node_at_time`, `get_node_at_valid_time`,
+  `get_node_at_transaction_time` and the edge twins) that finds no version of
+  an entity that exists at other times now says so. The error stays
+  `NOT_FOUND`, but the message names the entity's earliest valid and
+  transaction time and the history tool, and `details` carries
+  `reason: "no_version_at_time"`, `earliest_valid_from`,
+  `earliest_transaction_from` and `history_tool`. Before, the text was
+  `Node not found: Node(7)`, the same as for an id that never existed, and
+  agents spent a `get_node_history` call to find out why.
 
 - Premise attestation (experimental, `semantic-reasoning`):
   `AletheiaDB::attest_premises(&PremiseAttestationQuery)` answers "is the
@@ -166,6 +231,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Ledger conjunctive-filter harness, instructions fall 64% at 1,000 nodes, 68%
   at 5,000 and 70% at 20,000; `email = X AND verified = true` drops from 2.96M
   to 63K instructions per call and reads 1 node instead of 4,157.
+- A multi-variable Cypher `MATCH` with `ORDER BY`, `SKIP` or `LIMIT` now
+  builds result rows only for the rows it returns. It sorted, skipped and
+  limited rows that were already projected, so `LIMIT 10` over 150 matches
+  built 150 rows and dropped 140. Rows, their order and errors are
+  unchanged: a `RETURN` that can fail, and `DISTINCT`, still project every
+  row first. On `bolt_cypher_workload`, `execute_cypher` runs 22.3% fewer
+  instructions and allocates 15.6% fewer heap blocks (17.7% fewer bytes).
 - The temporal index allocates half as many heap blocks per node or edge. Each
   entity's valid-time and transaction-time timelines kept a hash map from
   version to position, and the entity kept a second hash map from `VersionId`
@@ -260,6 +332,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   -8.0%, heap allocations -21.3%).
 
 ### Fixed
+
+- Links in `docs/FEATURES.md` open their guides again. They were written from
+  the repository root, so 54 of them pointed at `docs/docs/...` and 404'd on
+  GitHub. Three anchors into `CLAUDE.md` and the changelog's missing
+  `CONTRIBUTING.md` link are fixed too. `tests/documentation_validation.rs`
+  now fails on a dead relative link or heading anchor in a living doc.
 
 - `DurabilityMode::Async` writes no longer stall behind the flush timer. When
   a writer's WAL stripe filled, the append slept until the background
@@ -2020,7 +2098,7 @@ db.query()
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on contributing to AletheiaDB.
+See [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md) for guidelines on contributing to AletheiaDB.
 
 ## References
 

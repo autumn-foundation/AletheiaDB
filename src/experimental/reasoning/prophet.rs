@@ -28,7 +28,7 @@
 //!
 //! ```rust
 //! // [dependencies]
-//! // aletheiadb = { version = "0.4", features = ["nova"] }
+//! // aletheiadb = { version = "0.5", features = ["nova"] }
 //!
 //! # #[cfg(feature = "semantic-reasoning")]
 //! use aletheiadb::AletheiaDB;

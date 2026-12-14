@@ -25,6 +25,7 @@
 //! server.serve_stdio().await?;
 //! ```
 
+mod at_time_hint;
 mod auth;
 mod batch;
 mod budget;
