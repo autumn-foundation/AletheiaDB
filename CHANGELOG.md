@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Revoking an API key now also stops the changefeed requests it already has
+  open, as `security-quickstart.md` promises ("revocation is immediate").
+  `GET /changes/stream` on `aletheia-daemon` checked the key only when the
+  stream opened, so a revoked reader key kept receiving every committed change
+  (entity id, label, namespace, times) for as long as its connection stayed
+  up, and a pending `await_changes` long-poll (HTTP, `/mcp` or stdio, up to
+  60s) returned changes committed after the revocation. The stream now ends
+  before it sends anything more, and the long-poll answers the uniform
+  `401 UNAUTHENTICATED` (`UNAUTHENTICATED` on MCP). Handlers get the check from
+  `Authorized::liveness()`; the store's side is `AuthStore::is_active`.
 - Erasing a crypto-shred subject now also drops the unique-constraint
   reservations of the values it sealed. The constraint check reserves a
   designated value in plaintext before the seal, and `erase_subject` left that

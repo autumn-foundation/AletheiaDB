@@ -48,7 +48,7 @@ use serde_json::{Value, json};
 use tokio_stream::Stream;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::security::{Authorized, ReadClass};
+use crate::security::{Authorized, CredentialLiveness, ReadClass};
 use crate::state::ServerState;
 
 /// Coarse keepalive re-loop interval for the SSE worker's `recv_async` wait
@@ -259,6 +259,7 @@ pub async fn changes_stream(
     // Enforce the per-principal changefeed quota (Issue #3678) keyed by the
     // authenticated principal (or the shared "anonymous" bucket in anonymous mode).
     let principal_id = auth.principal().id.clone();
+    let liveness = auth.liveness();
     let sub = db
         .subscribe_changes_for_principal(Some(&principal_id), filter)
         .map_err(map_subscribe_err)?;
@@ -295,6 +296,12 @@ pub async fn changes_stream(
                     return;
                 }
                 res = sub.recv_async(STREAM_POLL_INTERVAL) => match res {
+                    // The key was revoked after the stream opened: end the
+                    // stream (dropping `sub`) before sending anything more.
+                    // Checked on every wake, so no change committed after
+                    // the revocation is delivered, and an idle stream ends
+                    // within one keepalive interval.
+                    _ if !liveness.is_live() => return,
                     // Keepalive tick with nothing buffered: loop (the SSE
                     // keep-alive covers the wire).
                     Ok(recs) if recs.is_empty() => {}
@@ -361,11 +368,20 @@ fn cap_timeout_ms(requested: Option<u64>, remaining: Option<Duration>) -> Option
 /// `Subscription` drops immediately, releasing the per-principal slot without
 /// waiting out the timeout (the old `spawn_blocking` task was not cancelled on
 /// drop and held the slot for the full `timeout_ms`).
+///
+/// The key is checked again when the wait ends: if it was revoked while the
+/// long-poll waited, the caller gets the uniform 401 instead of the changes.
+///
+/// # Errors
+///
+/// Returns [`AletheiaHttpError::Unauthorized`] when the key was revoked
+/// during the wait.
 pub async fn await_changes_impl(
     state: ServerState,
     req: AwaitChangesRequest,
     principal_id: String,
-) -> Json<Value> {
+    liveness: CredentialLiveness,
+) -> Result<Json<Value>, AletheiaHttpError> {
     let mut req = req;
     req.timeout_ms = cap_timeout_ms(req.timeout_ms, Deadline::current().map(Deadline::remaining));
     let server = state.mcp_server();
@@ -376,7 +392,10 @@ pub async fn await_changes_impl(
     let out = server
         .await_changes_for_principal_async(req, Some(principal_id))
         .await;
-    tool_json(out)
+    if !liveness.is_live() {
+        return Err(AletheiaHttpError::Unauthorized);
+    }
+    Ok(tool_json(out))
 }
 
 /// `POST /changes/await` — long-poll for the next committed changes. [`ReadClass`].
@@ -387,6 +406,10 @@ pub async fn await_changes_impl(
 /// request deadline (30s in the `prod` profile) must not cut it short. The
 /// wait is still bounded by `timeout_ms` and ends early on server shutdown
 /// with a retriable `UNAVAILABLE` (see [`shutting_down_json`]).
+///
+/// # Errors
+///
+/// Returns the uniform 401 when the key is revoked while the call waits.
 #[post("/changes/await", timeout = "off")]
 #[api_doc(
     description = "Long-poll for the next committed changes matching an optional filter (blocking up to timeout_ms)",
@@ -397,14 +420,15 @@ pub async fn await_changes(
     state: ServerState,
     shutdown: ShutdownToken,
     Json(req): Json<AwaitChangesRequest>,
-) -> Json<Value> {
+) -> Result<Json<Value>, AletheiaHttpError> {
     let principal_id = auth.principal().id.clone();
+    let liveness = auth.liveness();
     tokio::select! {
         // Shutdown wins a tie: dropping the wait drops its `Subscription`,
         // releasing the per-principal slot.
         biased;
-        () = shutdown.cancelled() => Json(shutting_down_json()),
-        out = await_changes_impl(state, req, principal_id) => out,
+        () = shutdown.cancelled() => Ok(Json(shutting_down_json())),
+        out = await_changes_impl(state, req, principal_id, liveness) => out,
     }
 }
 

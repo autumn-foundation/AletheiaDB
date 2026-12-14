@@ -330,6 +330,17 @@ impl AuthStore {
         found
     }
 
+    /// Whether the key of principal `id` is still installed, i.e. has not
+    /// been revoked.
+    ///
+    /// A long-lived request (an SSE stream, a long-poll) verifies its key
+    /// once, when it starts. It calls this before it delivers more data, so
+    /// a revocation also ends a request that is already running.
+    #[must_use]
+    pub fn is_active(&self, id: &str) -> bool {
+        self.records.contains_key(id)
+    }
+
     /// Install a bootstrap key supplied via env/config at startup.
     ///
     /// Bootstrap keys are **memory-only**: they are never written to the

@@ -302,3 +302,58 @@ async fn await_changes_over_the_protocol_uses_the_async_path() {
         .await;
     assert_eq!(bad["error"]["code"], "INVALID_ARGUMENT", "{bad}");
 }
+
+/// A stdio session whose key is revoked while `await_changes` waits gets the
+/// uniform `UNAUTHENTICATED` error, not the changes committed after the
+/// revocation ("revocation is immediate", `security-quickstart.md`). Both the
+/// async `tools/call` path and the sync dispatch path re-check the key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn await_changes_after_key_revocation_is_unauthenticated() {
+    use crate::auth::{AuthMode, AuthStore, Role, SecretString};
+    use crate::mcp::McpAuthConfig;
+
+    let store = Arc::new(AuthStore::new());
+    let (principal, key) = store.create_key("agent", Role::Reader).expect("key");
+    let db = Arc::new(AletheiaDB::new().expect("db init"));
+    let server = AletheiaMcpServer::with_auth(
+        Arc::clone(&db),
+        McpAuthConfig::new(AuthMode::Required, Arc::clone(&store))
+            .with_credential(SecretString::new(key.as_str())),
+    );
+    let mut client = ProtocolClient::connect(server.clone()).await;
+
+    // Control: while the key is valid the long-poll answers normally.
+    let idle = client
+        .call("await_changes", serde_json::json!({"timeout_ms": 20}))
+        .await;
+    assert_eq!(idle["timed_out"], true, "{idle}");
+
+    let revoke_then_write = {
+        let store = Arc::clone(&store);
+        let db = Arc::clone(&db);
+        let id = principal.id.clone();
+        async move {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert!(store.revoke(&id).expect("revoke"));
+            db.create_node("RevokedSentinel", crate::PropertyMap::new())
+                .expect("write");
+        }
+    };
+    let (answer, ()) = tokio::join!(
+        client.call(
+            "await_changes",
+            serde_json::json!({"timeout_ms": 10000, "namespace": "all"}),
+        ),
+        revoke_then_write,
+    );
+    assert!(
+        !answer.to_string().contains("RevokedSentinel"),
+        "a change committed after revocation reached the revoked session: {answer}"
+    );
+    assert_eq!(answer["error"]["code"], "UNAUTHENTICATED", "{answer}");
+
+    // The sync dispatch path answers the same once the key is gone.
+    let sync =
+        parse(&server.dispatch_tool_json("await_changes", serde_json::json!({"timeout_ms": 20})));
+    assert_eq!(sync["error"]["code"], "UNAUTHENTICATED", "{sync}");
+}

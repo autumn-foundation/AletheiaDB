@@ -100,6 +100,29 @@ fn revoke_takes_effect_immediately() {
 }
 
 #[test]
+fn is_active_turns_false_on_revoke_for_generated_and_bootstrap_keys() {
+    let store = AuthStore::new();
+    let (generated, _key) = store.create_key("generated", Role::Reader).expect("create");
+    let bootstrap = store
+        .insert_bootstrap_key("bootstrap", Role::Writer, "bootstrap-secret")
+        .expect("bootstrap");
+
+    assert!(store.is_active(&generated.id));
+    assert!(store.is_active(&bootstrap.id));
+    assert!(!store.is_active("no-such-id"));
+
+    assert!(store.revoke(&generated.id).expect("revoke generated"));
+    assert!(!store.is_active(&generated.id), "revoked key still active");
+    assert!(store.is_active(&bootstrap.id), "unrelated key lost");
+
+    assert!(store.revoke(&bootstrap.id).expect("revoke bootstrap"));
+    assert!(
+        !store.is_active(&bootstrap.id),
+        "revoked bootstrap key still active"
+    );
+}
+
+#[test]
 fn revoke_unknown_id_returns_false() {
     let store = AuthStore::new();
     assert!(!store.revoke("no-such-id").expect("revoke"));
