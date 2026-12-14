@@ -142,6 +142,41 @@ impl AletheiaDB {
         self.execute_query_with_resolved_limits(query, limits)
     }
 
+    /// PROSPECT APPARATUS ONLY (never merges): plan a query exactly as
+    /// `execute_query_with_resolved_limits` does, and return the plan.
+    #[doc(hidden)]
+    pub fn __prospect_plan(&self, query: Query) -> Result<crate::query::PhysicalPlan> {
+        QueryPlanner::new(Arc::clone(&self.stats), Arc::clone(&self.current)).plan(query)
+    }
+
+    /// PROSPECT APPARATUS ONLY (never merges): execute an already-planned
+    /// query with the same limit resolution, scope handling and executor
+    /// construction `execute_query` uses (no namespace scope: the assay's
+    /// statements carry none).
+    #[doc(hidden)]
+    pub fn __prospect_execute_planned(
+        &self,
+        plan: crate::query::PhysicalPlan,
+    ) -> Result<QueryResults> {
+        let limits = self.query_limits.effective(None).map_err(|e| {
+            crate::core::error::Error::from(QueryError::InvalidParameter {
+                parameter: "limits".into(),
+                reason: format!("{}", e.requested),
+            })
+        })?;
+        let executor = QueryExecutor::with_config(
+            Arc::clone(&self.current),
+            Arc::clone(&self.historical),
+            ExecutionConfig {
+                limits,
+                counters: Some(Arc::clone(&self.limit_counters)),
+                ..ExecutionConfig::default()
+            },
+        );
+        let r = executor.execute(plan);
+        r.record_error_metric()
+    }
+
     /// Create a new query builder for constructing hybrid queries.
     ///
     /// This is the entry point for the fluent query API that enables

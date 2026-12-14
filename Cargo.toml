@@ -1233,3 +1233,8 @@ path = "benches/wal_batch_append.rs"
 docx-rust = { path = "vendor/docx-rust" }
 processors-rs = { path = "vendor/processors-rs" }
 curve25519-dalek = { path = "vendor/curve25519-dalek" }
+
+# PROSPECT APPARATUS (never merges): AQL plan-cache assay.
+[[example]]
+name = "prospect_aql_plan_cache_assay"
+required-features = ["mcp-server"]

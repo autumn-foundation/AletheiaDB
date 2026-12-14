@@ -1,0 +1,17 @@
+fixture built: 36697 writes, 10957 edges
+class cur_point statements with >=1 row: 200/200
+class cur_1hop statements with >=1 row: 200/200
+class asof_1hop statements with >=1 row: 187/200
+class asof_hub_in statements with >=1 row: 199/200
+class asof_2hop statements with >=1 row: 180/200
+class label_where_limit statements with >=1 row: 100/200
+mcp sample: {
+  "columns": [
+    {
+      "description": "The node or edge bound by the RETURN clause (with label and properties).",
+      "name": "entity",
+      "type": "node|edge"
+    },
+    {
+      "descriptio
+sink=2724824492580709232
