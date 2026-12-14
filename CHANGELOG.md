@@ -72,6 +72,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A point-in-time MCP read (`get_node_at_time`, `get_node_at_valid_time`,
+  `get_node_at_transaction_time` and the edge twins) that finds no version of
+  an entity that exists at other times now says so. The error stays
+  `NOT_FOUND`, but the message names the entity's earliest valid and
+  transaction time and the history tool, and `details` carries
+  `reason: "no_version_at_time"`, `earliest_valid_from`,
+  `earliest_transaction_from` and `history_tool`. Before, the text was
+  `Node not found: Node(7)`, the same as for an id that never existed, and
+  agents spent a `get_node_history` call to find out why.
+
 - Premise attestation (experimental, `semantic-reasoning`):
   `AletheiaDB::attest_premises(&PremiseAttestationQuery)` answers "is the
   evidence behind this conclusion untampered?". It walks the conclusion's

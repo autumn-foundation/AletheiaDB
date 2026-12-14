@@ -158,6 +158,7 @@ use crate::index::vector::{DistanceMetric, HnswConfig};
 use crate::query::executor::{EntityId as ResultEntityId, EntityResult};
 use crate::query::limits::QueryResourceLimits;
 
+use super::at_time_hint::{self, EntityKind, RequestedTime};
 use super::auth::{McpAuthConfig, SessionAuth, read_only_replica_error, tool_access_class};
 use super::batch::ApplyBatchRequest;
 use super::budget;
@@ -169,6 +170,13 @@ use super::limits::{
 use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::*;
 use crate::auth::{AccessClass, AuthMode, Principal};
+
+/// The entity a point-in-time read asked for (see `at_time_error`).
+#[derive(Debug, Clone, Copy)]
+enum AtTimeTarget {
+    Node(NodeId),
+    Edge(EdgeId),
+}
 
 // ============================================================================
 // Resource Limits (to prevent DoS attacks)
@@ -2142,7 +2150,7 @@ impl AletheiaMcpServer {
     /// Total: a wallclock value outside chrono's representable range degrades
     /// to the raw microsecond count rather than silently rendering the 1970
     /// epoch.
-    fn format_timestamp_rfc3339(ts: Timestamp) -> String {
+    pub(super) fn format_timestamp_rfc3339(ts: Timestamp) -> String {
         match DateTime::<Utc>::from_timestamp_micros(ts.wallclock()) {
             Some(dt) => dt.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
             None => ts.wallclock().to_string(),
@@ -2262,6 +2270,57 @@ impl AletheiaMcpServer {
             );
         }
         self.error_result(McpError::from_db_error(&e))
+    }
+
+    /// The error for a point-in-time read that failed.
+    ///
+    /// A NOT_FOUND for an entity that has history elsewhere in time gets the
+    /// [`at_time_hint`] recovery hint: the entity exists, where its recorded
+    /// time starts, and which history tool lists it. Every other error, and a
+    /// NOT_FOUND for an id with no history or outside `scope`, is unchanged.
+    fn at_time_error(
+        &self,
+        err: crate::core::error::Error,
+        target: AtTimeTarget,
+        scope: &crate::core::namespace::NamespaceScope,
+        requested: RequestedTime<'_>,
+    ) -> CallToolResult {
+        use crate::core::error::{Error, StorageError};
+        let hint = match (&err, target) {
+            (Error::Storage(StorageError::NodeNotFound(missing)), AtTimeTarget::Node(id))
+                if *missing == id =>
+            {
+                self.db.get_node_history(id).ok().and_then(|history| {
+                    at_time_hint::no_version_at_time(
+                        EntityKind::Node,
+                        id.as_u64(),
+                        &history,
+                        scope,
+                        requested,
+                        Self::format_timestamp_rfc3339,
+                    )
+                })
+            }
+            (Error::Storage(StorageError::EdgeNotFound(missing)), AtTimeTarget::Edge(id))
+                if *missing == id =>
+            {
+                self.db.get_edge_history(id).ok().and_then(|history| {
+                    at_time_hint::no_version_at_time(
+                        EntityKind::Edge,
+                        id.as_u64(),
+                        &history,
+                        scope,
+                        requested,
+                        Self::format_timestamp_rfc3339,
+                    )
+                })
+            }
+            _ => None,
+        };
+        match hint {
+            Some(hint) => self.error_result(hint),
+            None => self.db_error(err),
+        }
     }
 
     /// Deserialize a tool's raw JSON arguments into its typed request.
@@ -6076,7 +6135,17 @@ impl AletheiaMcpServer {
                 .db
                 .get_node_at_time_scoped(node_id, valid_time, tx_time, scope),
         }
-        .map_err(|e| self.db_error(e))?;
+        .map_err(|e| {
+            self.at_time_error(
+                e,
+                AtTimeTarget::Node(node_id),
+                &scope,
+                RequestedTime {
+                    valid_time: &req.valid_time,
+                    transaction_time: req.transaction_time.as_deref().unwrap_or("now"),
+                },
+            )
+        })?;
 
         Ok(self.success_json(json!({
             "node": self.node_to_response(&node, true, time::now()),
@@ -6108,7 +6177,17 @@ impl AletheiaMcpServer {
                 .db
                 .get_edge_at_time_scoped(edge_id, valid_time, tx_time, scope),
         }
-        .map_err(|e| self.db_error(e))?;
+        .map_err(|e| {
+            self.at_time_error(
+                e,
+                AtTimeTarget::Edge(edge_id),
+                &scope,
+                RequestedTime {
+                    valid_time: &req.valid_time,
+                    transaction_time: req.transaction_time.as_deref().unwrap_or("now"),
+                },
+            )
+        })?;
 
         Ok(self.success_json(json!({
             "edge": self.edge_to_response(&edge, true, time::now()),
@@ -6715,7 +6794,17 @@ impl AletheiaMcpServer {
         let node = self
             .db
             .get_node_at_valid_time(node_id, valid_time)
-            .map_err(|e| self.db_error(e))?;
+            .map_err(|e| {
+                self.at_time_error(
+                    e,
+                    AtTimeTarget::Node(node_id),
+                    &crate::core::namespace::NamespaceScope::All,
+                    RequestedTime {
+                        valid_time: &req.valid_time,
+                        transaction_time: "now",
+                    },
+                )
+            })?;
         Ok(self.success_json(json!({
             "node": self.node_to_response(&node, true, time::now()),
             "valid_time": req.valid_time
@@ -6737,7 +6826,17 @@ impl AletheiaMcpServer {
         let node = self
             .db
             .get_node_at_transaction_time(node_id, tx_time)
-            .map_err(|e| self.db_error(e))?;
+            .map_err(|e| {
+                self.at_time_error(
+                    e,
+                    AtTimeTarget::Node(node_id),
+                    &crate::core::namespace::NamespaceScope::All,
+                    RequestedTime {
+                        valid_time: "now",
+                        transaction_time: &req.transaction_time,
+                    },
+                )
+            })?;
         Ok(self.success_json(json!({
             "node": self.node_to_response(&node, true, time::now()),
             "transaction_time": req.transaction_time
@@ -6800,7 +6899,17 @@ impl AletheiaMcpServer {
         let edge = self
             .db
             .get_edge_at_valid_time(edge_id, valid_time)
-            .map_err(|e| self.db_error(e))?;
+            .map_err(|e| {
+                self.at_time_error(
+                    e,
+                    AtTimeTarget::Edge(edge_id),
+                    &crate::core::namespace::NamespaceScope::All,
+                    RequestedTime {
+                        valid_time: &req.valid_time,
+                        transaction_time: "now",
+                    },
+                )
+            })?;
         Ok(self.success_json(json!({
             "edge": self.edge_to_response(&edge, true, time::now()),
             "valid_time": req.valid_time
@@ -6822,7 +6931,17 @@ impl AletheiaMcpServer {
         let edge = self
             .db
             .get_edge_at_transaction_time(edge_id, tx_time)
-            .map_err(|e| self.db_error(e))?;
+            .map_err(|e| {
+                self.at_time_error(
+                    e,
+                    AtTimeTarget::Edge(edge_id),
+                    &crate::core::namespace::NamespaceScope::All,
+                    RequestedTime {
+                        valid_time: "now",
+                        transaction_time: &req.transaction_time,
+                    },
+                )
+            })?;
         Ok(self.success_json(json!({
             "edge": self.edge_to_response(&edge, true, time::now()),
             "transaction_time": req.transaction_time
