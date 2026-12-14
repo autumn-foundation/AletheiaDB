@@ -1172,13 +1172,10 @@ impl AletheiaMcpServer {
     #[must_use]
     pub fn database_stats_with_visibility(
         &self,
-        req: DatabaseStatsRequest,
+        _req: DatabaseStatsRequest,
         include_per_principal: bool,
     ) -> String {
-        Self::extract_text(self.handle_database_stats(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-            include_per_principal,
-        ))
+        Self::extract_text(self.run_database_stats(include_per_principal))
     }
 
     /// Whether the current MCP session principal may see admin-gated details
@@ -1208,9 +1205,7 @@ impl AletheiaMcpServer {
     /// discovery primitive an agent reaches for to answer "what changed since `<time>`?"
     /// without already knowing any entity IDs.
     pub fn list_changes(&self, req: ListChangesRequest) -> String {
-        Self::extract_text(self.handle_list_changes(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_list_changes(req).into_call_result())
     }
 
     /// Long-poll for the next committed changes (the push changefeed's blocking
@@ -1244,10 +1239,7 @@ impl AletheiaMcpServer {
         req: AwaitChangesRequest,
         principal_key: Option<String>,
     ) -> String {
-        Self::extract_text(self.handle_await_changes(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-            principal_key,
-        ))
+        Self::extract_text(self.run_await_changes(req, principal_key))
     }
 
     /// Event-driven async counterpart to [`await_changes_for_principal`]
@@ -1265,13 +1257,7 @@ impl AletheiaMcpServer {
         req: AwaitChangesRequest,
         principal_key: Option<String>,
     ) -> String {
-        Self::extract_text(
-            self.dispatch_await_changes_async(
-                serde_json::to_value(req).expect("request serialization should not fail"),
-                principal_key,
-            )
-            .await,
-        )
+        Self::extract_text(self.run_await_changes_async(req, principal_key).await)
     }
 
     /// Execute a hybrid query.
@@ -6303,28 +6289,20 @@ impl AletheiaMcpServer {
     }
 
     fn handle_list_changes(&self, args: serde_json::Value) -> CallToolResult {
-        let req: ListChangesRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        self.parse_args(args)
+            .and_then(|req| self.run_list_changes(req))
+            .into_call_result()
+    }
 
-        let tx_from = match self.parse_timestamp(&req.tx_from) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&format!("Invalid tx_from: {}", e)),
-        };
-        let tx_to = match self.parse_timestamp(&req.tx_to) {
-            Ok(t) => t,
-            Err(e) => return self.invalid_argument(&format!("Invalid tx_to: {}", e)),
-        };
-
-        let valid_from = match self.parse_opt_timestamp("valid_from", &req.valid_from) {
-            Ok(v) => v,
-            Err(resp) => return resp.into(),
-        };
-        let valid_to = match self.parse_opt_timestamp("valid_to", &req.valid_to) {
-            Ok(v) => v,
-            Err(resp) => return resp.into(),
-        };
+    fn run_list_changes(&self, req: ListChangesRequest) -> ToolResult<CallToolResult> {
+        let tx_from = self
+            .parse_timestamp(&req.tx_from)
+            .map_err(|e| self.invalid_argument(&format!("Invalid tx_from: {}", e)))?;
+        let tx_to = self
+            .parse_timestamp(&req.tx_to)
+            .map_err(|e| self.invalid_argument(&format!("Invalid tx_to: {}", e)))?;
+        let valid_from = self.parse_opt_timestamp("valid_from", &req.valid_from)?;
+        let valid_to = self.parse_opt_timestamp("valid_to", &req.valid_to)?;
 
         // A page must be able to carry a continuation cursor, so the limit is at least 1.
         let limit = req
@@ -6337,27 +6315,22 @@ impl AletheiaMcpServer {
             tx_to,
             valid_from,
             valid_to,
-            label: req.label.clone(),
+            label: req.label,
             limit,
-            cursor: req.cursor.clone(),
+            cursor: req.cursor,
         };
 
-        match self.db.list_changes(&query) {
-            Ok(page) => {
-                let changes: Vec<serde_json::Value> = page
-                    .changes
-                    .iter()
-                    .map(Self::changefeed_change_json)
-                    .collect();
-
-                self.success_json(json!({
-                    "changes": changes,
-                    "count": page.changes.len(),
-                    "next_cursor": page.next_cursor,
-                }))
-            }
-            Err(e) => self.db_error(e),
-        }
+        let page = self.db.list_changes(&query).map_err(|e| self.db_error(e))?;
+        let changes: Vec<serde_json::Value> = page
+            .changes
+            .iter()
+            .map(Self::changefeed_change_json)
+            .collect();
+        Ok(self.success_json(json!({
+            "changes": changes,
+            "count": page.changes.len(),
+            "next_cursor": page.next_cursor,
+        })))
     }
 
     /// Serialize a single [`ChangeRecord`](crate::core::ChangeRecord) into the
@@ -6442,9 +6415,21 @@ impl AletheiaMcpServer {
         args: serde_json::Value,
         principal_override: Option<String>,
     ) -> CallToolResult {
-        match self.await_changes_prelude(args, principal_override) {
-            AwaitChangesStep::Immediate(result) => *result,
-            AwaitChangesStep::Block { sub, timeout } => {
+        match self.parse_args(args) {
+            Ok(req) => self.run_await_changes(req, principal_override),
+            Err(e) => e.into(),
+        }
+    }
+
+    fn run_await_changes(
+        &self,
+        req: AwaitChangesRequest,
+        principal_override: Option<String>,
+    ) -> CallToolResult {
+        match self.await_changes_prelude(req, principal_override) {
+            Err(e) => e.into(),
+            Ok(AwaitChangesStep::Immediate(result)) => *result,
+            Ok(AwaitChangesStep::Block { sub, timeout }) => {
                 // Synchronous Condvar long-poll for embedded/programmatic callers
                 // (and any non-`call_tool` sync dispatch). SAFETY/why:
                 // `recv_timeout` parks this worker for up to 60s. On a multi-thread
@@ -6484,9 +6469,21 @@ impl AletheiaMcpServer {
         args: serde_json::Value,
         principal_override: Option<String>,
     ) -> CallToolResult {
-        match self.await_changes_prelude(args, principal_override) {
-            AwaitChangesStep::Immediate(result) => *result,
-            AwaitChangesStep::Block { sub, timeout } => {
+        match self.parse_args(args) {
+            Ok(req) => self.run_await_changes_async(req, principal_override).await,
+            Err(e) => e.into(),
+        }
+    }
+
+    async fn run_await_changes_async(
+        &self,
+        req: AwaitChangesRequest,
+        principal_override: Option<String>,
+    ) -> CallToolResult {
+        match self.await_changes_prelude(req, principal_override) {
+            Err(e) => e.into(),
+            Ok(AwaitChangesStep::Immediate(result)) => *result,
+            Ok(AwaitChangesStep::Block { sub, timeout }) => {
                 let recv_result = sub.recv_async(timeout).await;
                 self.finish_await_recv(&sub, recv_result)
             }
@@ -6503,18 +6500,9 @@ impl AletheiaMcpServer {
     /// in how they wait, so delivery semantics stay unchanged (AC c).
     fn await_changes_prelude(
         &self,
-        args: serde_json::Value,
+        req: AwaitChangesRequest,
         principal_override: Option<String>,
-    ) -> AwaitChangesStep {
-        let req: AwaitChangesRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => {
-                return AwaitChangesStep::Immediate(Box::new(
-                    self.invalid_argument(&format!("Invalid arguments: {}", e)),
-                ));
-            }
-        };
-
+    ) -> ToolResult<AwaitChangesStep> {
         // Resolve the per-principal quota bucket (Issue #3678): the surface-supplied
         // override (HTTP route), else the authenticated MCP session principal, else
         // the shared "anonymous" bucket — so every surface enforces the quota and no
@@ -6532,12 +6520,8 @@ impl AletheiaMcpServer {
             filter = filter.with_edge_types(types.iter().cloned());
         }
         if let Some(change_types) = &req.change_types {
-            let parsed = match Self::parse_change_types(change_types) {
-                Ok(v) => v,
-                Err(msg) => {
-                    return AwaitChangesStep::Immediate(Box::new(self.invalid_argument(&msg)));
-                }
-            };
+            let parsed = Self::parse_change_types(change_types)
+                .map_err(|msg| self.invalid_argument(&msg))?;
             filter = filter.with_change_types(parsed);
         }
 
@@ -6546,10 +6530,7 @@ impl AletheiaMcpServer {
         // tools) via `.unwrap_or_default()`; `"all"` imposes no namespace filter.
         // A malformed / empty scope is a structured INVALID_ARGUMENT (never a
         // silently-unscoped subscription).
-        let scope = match self.parse_opt_scope(&req.namespace) {
-            Ok(opt) => opt.unwrap_or_default(),
-            Err(result) => return AwaitChangesStep::Immediate(Box::new(result.into_result())),
-        };
+        let scope = self.parse_opt_scope(&req.namespace)?.unwrap_or_default();
         filter = filter.with_namespace_scope(scope);
 
         let limit = req
@@ -6563,12 +6544,10 @@ impl AletheiaMcpServer {
         // subscription so the handler retains a copy to post-filter the catch-up
         // page with (the blocking leg is filtered by the subscription itself, so
         // the catch-up leg must apply the SAME predicate — Fix 1).
-        let sub = match self
+        let sub = self
             .db
             .subscribe_changes_for_principal(Some(&principal_key), filter.clone())
-        {
-            Ok(s) => s,
-            Err(e) => {
+            .map_err(|e| {
                 // A per-principal quota breach (Issue #3678) falls through to
                 // `db_error`, which classifies it as a retriable RESOURCE_EXHAUSTED
                 // with `details {principal, current, limit}`. A GLOBAL cap breach is
@@ -6583,34 +6562,26 @@ impl AletheiaMcpServer {
                     },
                 ) = &e
                 {
-                    return AwaitChangesStep::Immediate(Box::new(
-                        self.error_result(
-                            McpError::new(McpErrorCode::Unavailable, e.to_string())
-                                .retriable(true)
-                                .details(json!({
-                                    "resource": resource,
-                                    "current": current,
-                                    "limit": limit,
-                                })),
-                        ),
-                    ));
+                    return self.error_result(
+                        McpError::new(McpErrorCode::Unavailable, e.to_string())
+                            .retriable(true)
+                            .details(json!({
+                                "resource": resource,
+                                "current": current,
+                                "limit": limit,
+                            })),
+                    );
                 }
-                return AwaitChangesStep::Immediate(Box::new(self.db_error(e)));
-            }
-        };
+                self.db_error(e)
+            })?;
 
         // Catch-up path: if the caller has a resume token, pull everything
         // committed strictly after it via the durable `list_changes` feed and
         // return immediately when anything is available.
         if let Some(token) = req.from_token.as_deref() {
-            let decoded = match ChangeCursor::decode(token) {
-                Ok(c) => c,
-                Err(_) => {
-                    return AwaitChangesStep::Immediate(Box::new(
-                        self.invalid_argument("Invalid from_token: malformed continuation token"),
-                    ));
-                }
-            };
+            let decoded = ChangeCursor::decode(token).map_err(|_| {
+                self.invalid_argument("Invalid from_token: malformed continuation token")
+            })?;
             let query = ChangeFeedQuery {
                 tx_from: Timestamp::from(decoded.tx_wallclock),
                 tx_to: time::now(),
@@ -6620,35 +6591,35 @@ impl AletheiaMcpServer {
                 limit,
                 cursor: Some(token.to_string()),
             };
-            match self.db.list_changes(&query) {
-                // The window scanned rows: post-filter them with the SAME
-                // ChangeFilter the blocking leg's subscription applies, so a
-                // filtered subscription's resume path never returns
-                // non-matching changes (Fix 1). The resume token is the last
-                // SCANNED cursor (page.next_cursor, or the last scanned row's
-                // cursor when the scan reached the window's end) — NOT the last
-                // matching row — so a page that filters down to nothing still
-                // advances the caller past every scanned row (no re-scan/stall).
-                Ok(page) if !page.changes.is_empty() => {
-                    let filtered: Vec<crate::core::ChangeRecord> = page
-                        .changes
-                        .iter()
-                        .filter(|r| filter.matches(r))
-                        .cloned()
-                        .collect();
-                    let resume = page
-                        .next_cursor
-                        .clone()
-                        .or_else(|| page.changes.last().map(|r| r.cursor().encode()));
-                    return AwaitChangesStep::Immediate(Box::new(self.await_changes_success(
+            let page = self.db.list_changes(&query).map_err(|e| self.db_error(e))?;
+            // The window scanned rows: post-filter them with the SAME
+            // ChangeFilter the blocking leg's subscription applies, so a
+            // filtered subscription's resume path never returns non-matching
+            // changes (Fix 1). The resume token is the last SCANNED cursor
+            // (page.next_cursor, or the last scanned row's cursor when the scan
+            // reached the window's end) — NOT the last matching row — so a page
+            // that filters down to nothing still advances the caller past every
+            // scanned row (no re-scan/stall). An empty page falls through to
+            // block.
+            if !page.changes.is_empty() {
+                let filtered: Vec<crate::core::ChangeRecord> = page
+                    .changes
+                    .iter()
+                    .filter(|r| filter.matches(r))
+                    .cloned()
+                    .collect();
+                let resume = page
+                    .next_cursor
+                    .clone()
+                    .or_else(|| page.changes.last().map(|r| r.cursor().encode()));
+                return Ok(AwaitChangesStep::Immediate(Box::new(
+                    self.await_changes_success(
                         &filtered,
                         resume,
                         false,
                         page.next_cursor.is_some(),
-                    )));
-                }
-                Ok(_) => { /* nothing buffered yet — fall through to block */ }
-                Err(e) => return AwaitChangesStep::Immediate(Box::new(self.db_error(e))),
+                    ),
+                )));
             }
         }
 
@@ -6656,7 +6627,7 @@ impl AletheiaMcpServer {
         // cap 60s). `recv_*(0)` returns instantly (Ok(empty)).
         let timeout_ms = req.timeout_ms.unwrap_or(25_000).min(60_000);
         let timeout = std::time::Duration::from_millis(timeout_ms);
-        AwaitChangesStep::Block { sub, timeout }
+        Ok(AwaitChangesStep::Block { sub, timeout })
     }
 
     /// Format a completed `recv` (sync `recv_timeout` or async `recv_async`) into
@@ -8419,11 +8390,13 @@ impl AletheiaMcpServer {
         } else {
             args
         };
-        let _req: DatabaseStatsRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
+        match self.parse_args::<DatabaseStatsRequest>(args) {
+            Ok(_) => self.run_database_stats(include_per_principal),
+            Err(e) => e.into(),
+        }
+    }
 
+    fn run_database_stats(&self, include_per_principal: bool) -> CallToolResult {
         match serde_json::to_value(self.db.stats()) {
             Ok(mut value) => {
                 // Surface the Issue #3368 over-limit termination counters
@@ -11833,3 +11806,6 @@ mod similar_tool_tests;
 
 #[cfg(test)]
 mod schema_lineage_tool_tests;
+
+#[cfg(test)]
+mod changes_tool_tests;
