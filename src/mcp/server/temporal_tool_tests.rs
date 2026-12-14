@@ -320,3 +320,175 @@ fn typed_wrappers_match_the_dispatch_path() {
     let typed = parse(&server.get_node_history(serde_json::from_value(args.clone()).expect("req")));
     assert_eq!(typed, call(&server, "get_node_history", args).0);
 }
+
+// ---------------------------------------------------------------------------
+// Point-in-time NOT_FOUND for an entity that exists at other times
+// ---------------------------------------------------------------------------
+
+/// 2024-03-01T00:00:00Z, in microseconds since the epoch.
+const MARCH_2024: i64 = 1_709_251_200_000_000;
+const MARCH_2024_RFC3339: &str = "2024-03-01T00:00:00.000000Z";
+/// Before every entity in [`seed_backdated`] was valid.
+const JANUARY_2024: &str = "2024-01-15T00:00:00Z";
+/// Before every entity in [`seed_backdated`] was recorded.
+const YEAR_2000: &str = "2000-01-01T00:00:00Z";
+
+/// A node and an edge whose valid time starts at [`MARCH_2024`].
+fn seed_backdated(db: &AletheiaDB) -> (u64, u64) {
+    let from = Some(crate::core::temporal::Timestamp::from(MARCH_2024));
+    let a = db
+        .create_node_with_valid_time("Person", props(1), from)
+        .expect("node a");
+    let b = db
+        .create_node_with_valid_time("Person", props(1), from)
+        .expect("node b");
+    let e = db
+        .create_edge_with_valid_time(a, b, "KNOWS", props(1), from)
+        .expect("edge");
+    (a.as_u64(), e.as_u64())
+}
+
+/// Every point-in-time tool, with arguments that ask for a coordinate at
+/// which the backdated entity has no version.
+fn before_creation_cases(a: u64, e: u64) -> Vec<(&'static str, Value, &'static str)> {
+    vec![
+        (
+            "get_node_at_time",
+            json!({"node_id": a, "valid_time": JANUARY_2024}),
+            "get_node_history",
+        ),
+        (
+            "get_node_at_valid_time",
+            json!({"node_id": a, "valid_time": JANUARY_2024}),
+            "get_node_history",
+        ),
+        (
+            "get_node_at_transaction_time",
+            json!({"node_id": a, "transaction_time": YEAR_2000}),
+            "get_node_history",
+        ),
+        (
+            "get_edge_at_time",
+            json!({"edge_id": e, "valid_time": JANUARY_2024}),
+            "get_edge_history",
+        ),
+        (
+            "get_edge_at_valid_time",
+            json!({"edge_id": e, "valid_time": JANUARY_2024}),
+            "get_edge_history",
+        ),
+        (
+            "get_edge_at_transaction_time",
+            json!({"edge_id": e, "transaction_time": YEAR_2000}),
+            "get_edge_history",
+        ),
+    ]
+}
+
+/// Wayfinder baseline: an agent asked "where was Ada on 2024-01-15?" got
+/// `Node not found: Node(0)` for a node that exists from 2024-03-01, the same
+/// text as for an id that never existed. In 5 of 5 agent task runs the agent
+/// spent an extra `get_node_history` call to learn why. The error must say the
+/// entity exists, where its recorded time starts, and which tool lists it.
+#[test]
+fn point_in_time_not_found_says_the_entity_exists_and_when_it_starts() {
+    let (db, server) = setup();
+    let (a, e) = seed_backdated(&db);
+
+    for (tool, args, history_tool) in before_creation_cases(a, e) {
+        let (value, is_error) = call(&server, tool, args);
+        assert!(is_error, "{tool}: {value}");
+        assert_eq!(code(&value), "NOT_FOUND", "{tool}: {value}");
+        assert_eq!(value["error"]["retriable"], false, "{tool}: {value}");
+
+        let details = &value["error"]["details"];
+        assert_eq!(details["reason"], "no_version_at_time", "{tool}: {value}");
+        assert_eq!(
+            details["earliest_valid_from"], MARCH_2024_RFC3339,
+            "{tool}: {value}"
+        );
+        assert!(
+            details["earliest_transaction_from"].is_string(),
+            "{tool}: {value}"
+        );
+        assert_eq!(details["history_tool"], history_tool, "{tool}: {value}");
+        let id_key = if history_tool == "get_node_history" {
+            ("node_id", a)
+        } else {
+            ("edge_id", e)
+        };
+        assert_eq!(details[id_key.0], id_key.1, "{tool}: {value}");
+
+        let message = value["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("exists"), "{tool}: {message}");
+        assert!(message.contains(MARCH_2024_RFC3339), "{tool}: {message}");
+        assert!(message.contains(history_tool), "{tool}: {message}");
+    }
+}
+
+/// An id that never existed keeps the plain NOT_FOUND: no `details`, and the
+/// message does not claim the entity exists.
+#[test]
+fn point_in_time_not_found_for_an_unknown_id_stays_plain() {
+    let (db, server) = setup();
+    seed_backdated(&db);
+
+    for (tool, args, _) in before_creation_cases(4242, 4242) {
+        let (value, is_error) = call(&server, tool, args);
+        assert!(is_error, "{tool}: {value}");
+        assert_eq!(code(&value), "NOT_FOUND", "{tool}: {value}");
+        assert!(value["error"].get("details").is_none(), "{tool}: {value}");
+        let message = value["error"]["message"].as_str().unwrap_or_default();
+        assert!(!message.contains("exists"), "{tool}: {message}");
+    }
+}
+
+/// A node outside the caller's namespace scope stays a plain NOT_FOUND: the
+/// hint must not point at a node the scoped read refuses to show. Inside the
+/// scope, the hint applies.
+#[test]
+fn point_in_time_not_found_hint_respects_the_namespace_scope() {
+    let (db, server) = setup();
+    let id = db
+        .create_node_in_namespace("Person", props(1), "agent:x")
+        .expect("node")
+        .as_u64();
+
+    // Out of scope (default namespace), at a time the node exists.
+    let (value, is_error) = call(
+        &server,
+        "get_node_at_time",
+        json!({"node_id": id, "valid_time": NOW_ISH}),
+    );
+    assert!(is_error, "{value}");
+    assert_eq!(code(&value), "NOT_FOUND", "{value}");
+    assert!(value["error"].get("details").is_none(), "{value}");
+
+    // Out of scope and before the node existed: still no hint.
+    let (value, _) = call(
+        &server,
+        "get_node_at_time",
+        json!({"node_id": id, "valid_time": YEAR_2000}),
+    );
+    assert!(value["error"].get("details").is_none(), "{value}");
+
+    // In scope and before the node existed: the hint applies.
+    for namespace in [json!("agent:x"), json!("all")] {
+        let (value, _) = call(
+            &server,
+            "get_edge_at_time",
+            json!({"edge_id": 4242, "valid_time": YEAR_2000, "namespace": namespace}),
+        );
+        assert!(value["error"].get("details").is_none(), "{value}");
+        let (value, _) = call(
+            &server,
+            "get_node_at_time",
+            json!({"node_id": id, "valid_time": YEAR_2000, "namespace": namespace}),
+        );
+        assert_eq!(code(&value), "NOT_FOUND", "{value}");
+        assert_eq!(
+            value["error"]["details"]["reason"], "no_version_at_time",
+            "{value}"
+        );
+    }
+}
