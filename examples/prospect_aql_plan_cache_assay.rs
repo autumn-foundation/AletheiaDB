@@ -20,7 +20,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::Instant;
 
-use aletheiadb::mcp::AletheiaMcpServer;
+use aletheiadb::mcp::{AletheiaMcpServer, QueryLimitsConfig};
 use aletheiadb::query::{PhysicalPlan, Query, QueryResults, parse_query};
 use aletheiadb::config::{AletheiaDBConfig, WalConfigBuilder};
 use aletheiadb::core::temporal::time;
@@ -338,6 +338,26 @@ fn main() {
         prepared.push(v);
     }
 
+    // Re-charter 1: callgrind mode, one (class, arm) per process.
+    if let (Ok(cls), Ok(arm)) = (std::env::var("PROSPECT_CLASS"), std::env::var("PROSPECT_ARM")) {
+        let c = CLASSES.iter().position(|x| *x == cls).expect("class");
+        let v = &prepared[c];
+        let db = Arc::new(fx.db);
+        let sink = match arm.as_str() {
+            "C" => measured_c(&db, v),
+            "P" => measured_p(&db, v),
+            "PP" => measured_pp(&db, v),
+            "MCP" => {
+                let mcp = AletheiaMcpServer::new(Arc::clone(&db))
+                    .with_query_limits(QueryLimitsConfig::disabled());
+                measured_mcp(&mcp, v)
+            }
+            _ => panic!("arm"),
+        };
+        eprintln!("class={cls} arm={arm} sink={sink}");
+        return;
+    }
+
     // Validity: identical digests across C/P/PP, and warm-up.
     let mut nonempty = vec![0usize; CLASSES.len()];
     for (c, v) in prepared.iter().enumerate() {
@@ -406,4 +426,27 @@ fn main() {
         }
     }
     eprintln!("sink={sink}");
+}
+
+#[inline(never)]
+fn measured_c(db: &AletheiaDB, v: &[Prepared]) -> u64 {
+    v.iter().fold(0, |a, p| a ^ digest(db.execute_aql(&p.text)))
+}
+#[inline(never)]
+fn measured_p(db: &AletheiaDB, v: &[Prepared]) -> u64 {
+    v.iter().fold(0, |a, p| a ^ digest(db.execute_query(p.query.clone())))
+}
+#[inline(never)]
+fn measured_pp(db: &AletheiaDB, v: &[Prepared]) -> u64 {
+    v.iter().fold(0, |a, p| a ^ digest(db.__prospect_execute_planned(p.plan.clone())))
+}
+#[inline(never)]
+fn measured_mcp(mcp: &AletheiaMcpServer, v: &[Prepared]) -> u64 {
+    v.iter().fold(0, |a, p| {
+        let out = mcp.dispatch_tool_json(
+            "query",
+            serde_json::json!({"language": "aql", "query": p.text}),
+        );
+        a ^ out.len() as u64
+    })
 }
