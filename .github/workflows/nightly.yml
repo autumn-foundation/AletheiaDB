@@ -25,7 +25,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: target
-          key: ${{ runner.os }}-nightly-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-v3-cargo-build-nightly-test-${{ hashFiles('**/Cargo.lock') }}
 
       # Informational: both steps report a failure as a warning.
       - name: Run tests and check on nightly
@@ -67,7 +67,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: target
-          key: ${{ runner.os }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-v3-cargo-build-nightly-profile-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Build benchmarks for profiling
         run: cargo xtask ci profile
