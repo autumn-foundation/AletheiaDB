@@ -251,7 +251,7 @@ pub struct TrustBreakdown {
     /// The version-pinned fact this node explains.
     pub reference: crate::core::lineage::LineageRef,
     /// The referenced fact's current-state status at the evaluation time.
-    pub status: crate::db::lineage::FactStatus,
+    pub status: crate::core::lineage::FactStatus,
     /// This node's resulting (full-accuracy) computed confidence.
     pub confidence: f64,
     /// The classification of this node's contribution.

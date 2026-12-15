@@ -21,6 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `downstream_lineage` walk reaches. Each dependent comes with its hop depth,
   a shortest-path predecessor and its visible head; `with_as_of` evaluates at
   a past transaction time. See ADR-0076.
+- Corroboration audit (experimental, `semantic-reasoning`):
+  `AletheiaDB::corroboration(fact)` and
+  `AletheiaDB::corroboration_audit(&CorroborationQuery)` answer "is the
+  agreement behind this conclusion independent?". Premises whose upstream
+  evidence overlaps form one evidence group; the adjusted confidence counts
+  each group once, so noisy-OR stops reading three summaries of one source as
+  three confirmations (the guide's `0.84` diamond adjusts to `0.6`). Each
+  group names the shared leaf facts. The audit lists every echo, largest
+  inflation first, with `limit` and `min_inflation` bounds.
 
 ### Fixed
 
@@ -38,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- History reads of an updated node or edge (`get_node_history`, the MCP
+  `get_node_history` tool, and other reads that go through versions in order)
+  now start from the cached previous write instead of walking the delta chain
+  back to the anchor. Each update also stores a structural carry-forward
+  version, which hid the cached write from the lookup. A history scan of 500
+  nodes with 50 writes each runs 75% fewer instructions.
 - A current-state `WHERE` that combines an equality with other conditions
   (`MATCH (n:Person) WHERE n.email = 'x' AND n.verified = true`) now uses the
   property scan, and the equality index when one covers the property, instead

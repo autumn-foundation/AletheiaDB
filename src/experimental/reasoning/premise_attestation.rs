@@ -92,9 +92,8 @@ use std::collections::HashMap;
 use crate::AletheiaDB;
 use crate::core::error::{Error, Result, StorageError};
 use crate::core::id::EntityId;
-use crate::core::lineage::{LineageQueryOptions, LineageRef};
+use crate::core::lineage::{FactStatus, LineageQueryOptions, LineageRef};
 use crate::core::temporal::Timestamp;
-use crate::db::lineage::FactStatus;
 use crate::provenance_chain::{ChainHead, EntityKind};
 
 /// What to attest: a conclusion's version and how far upstream to look.

@@ -42,8 +42,8 @@ pub mod constraint_builder;
 /// reuses the audit signing key, so the module needs `crate::audit`.
 #[cfg(feature = "audit-export")]
 pub mod crypto_shred;
-/// Crash-safe durable file write primitives, moved to
-/// [`crate::storage::durable_write`]; re-exported at the old path.
+/// Crash-safe durable file write primitives (temp → fsync → rename → dir fsync).
+/// Lives in `storage` so lower layers can use it; kept here under its old path.
 pub(crate) use crate::storage::durable_write;
 /// Encrypted → plaintext migration engine — `encryption disable` (Issue #3616 PR4).
 ///

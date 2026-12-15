@@ -10,6 +10,8 @@ pub mod alchemy;
 pub mod chimera;
 /// Confidence tripwire: changefeed + lineage + trust propagation.
 pub mod confidence_tripwire;
+/// Corroboration audit: lineage + trust propagation, echoes counted once.
+pub mod corroboration;
 pub mod dreamer;
 pub mod hindsight;
 pub mod luna;

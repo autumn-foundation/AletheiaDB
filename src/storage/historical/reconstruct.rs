@@ -93,7 +93,10 @@ impl HistoricalStorage {
     ///
     /// The caller looked in the caches for the target. The walk looks in the
     /// caches for a predecessor that is a delta, and for each ancestor that
-    /// is not in the hot tier. It looks in the primary cache first. For a
+    /// is not in the hot tier. When the predecessor is a structural
+    /// carry-forward (ADR-0061), it also looks past it, up to and including
+    /// the first non-structural delta: a history scan skips carry-forwards,
+    /// so that write is the version it read before. It looks in the primary cache first. For a
     /// version not in the hot tier, it then looks in the anchor cache. It
     /// stops at the first hit (Issue #3960). The depth check comes before
     /// the lookup.
@@ -122,6 +125,10 @@ impl HistoricalStorage {
             Vec::with_capacity(self.config.anchor_interval as usize);
         let mut current_id = version_id;
         let mut chain_length = 0;
+        // True while every version the walk passed after the target is a
+        // structural carry-forward (ADR-0061). A history scan skips those, so
+        // the version it read just before is the first write past them.
+        let mut only_structural_passed = true;
 
         let mut properties = loop {
             // DoS limit for long or cyclic chains.
@@ -138,13 +145,16 @@ impl HistoricalStorage {
             }
 
             // A lookup costs about as much as one hot step. Do it only where a
-            // hit is likely (a delta predecessor, after a scan read it) or
+            // hit is likely (a delta predecessor, or a carry-forward and the
+            // write behind it, after a scan read it) or
             // where a step is costly (a cold read). For a hot anchor, the next
             // step reads its record at the same cost. `peek` does not mark the
             // entry as hot, so a long scan does not push out hot entries.
             let hot = stores.hot.get(&current_id);
             let look_up = match hot {
-                Some(v) => chain_length == 1 && !v.chain_data().is_anchor(),
+                Some(v) => {
+                    chain_length > 0 && only_structural_passed && !v.chain_data().is_anchor()
+                }
                 None => chain_length > 0,
             };
             if look_up {
@@ -185,6 +195,9 @@ impl HistoricalStorage {
 
             if let VersionData::Anchor { properties, .. } = version.chain_data() {
                 break properties.clone();
+            }
+            if chain_length > 0 {
+                only_structural_passed &= current_id.is_structural();
             }
             current_id =
                 version

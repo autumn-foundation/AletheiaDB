@@ -41,6 +41,14 @@
 //!     target/release/examples/bolt_temporal_reconstruction_workload
 //! ```
 //!
+//! Query-phase-only count (the write phase is about a third of the total):
+//! add `--toggle-collect='*query_phase*'` to the callgrind command. The
+//! `get_node_history` call that reads the query timestamps reconstructs every
+//! version of the node, oldest first, so it is profiled too: it is what the
+//! MCP `get_node_history` tool does. Every ordinary update also appends a
+//! structural carry-forward version (ADR-0061), so a node's chain alternates
+//! write, carry-forward, write.
+//!
 //! Env vars: `BOLT_NODES` (default 500), `BOLT_UPDATES_PER_NODE` (default 50),
 //! `BOLT_ANCHOR_INTERVAL` (default 50).
 
@@ -139,14 +147,24 @@ fn main() {
         .expect("update round");
     }
 
-    // --- Query phase: one get_node_at_time call per recorded version, using
-    // that version's own bi-temporal interval start as the query point so it
-    // resolves to exactly that version -- never the same version_id twice,
-    // so every call is a reconstruction-cache miss into the full
-    // anchor+delta-chain walk. ---
+    // --- Query phase: per node, `get_node_history` (reconstructs every
+    // version, oldest first), then one get_node_at_time call per recorded
+    // version, using that version's own bi-temporal interval start as the
+    // query point so it resolves to exactly that version. ---
+    let (sink, reconstructions) = query_phase(&db, &node_ids);
+
+    println!(
+        "sink={sink} nodes={node_count} updates_per_node={updates_per_node} anchor_interval={anchor_interval} reconstructions={reconstructions}"
+    );
+}
+
+/// The query phase, kept out of line so callgrind can count it alone
+/// (`--toggle-collect='*query_phase*'`).
+#[inline(never)]
+fn query_phase(db: &AletheiaDB, node_ids: &[NodeId]) -> (u64, u64) {
     let mut sink: u64 = 0;
     let mut reconstructions: u64 = 0;
-    for &node_id in &node_ids {
+    for &node_id in node_ids {
         let history = db.get_node_history(node_id).expect("get_node_history");
         for version in &history.versions {
             let valid_time = version.temporal.valid_time().start();
@@ -159,7 +177,5 @@ fn main() {
         }
     }
 
-    println!(
-        "sink={sink} nodes={node_count} updates_per_node={updates_per_node} anchor_interval={anchor_interval} reconstructions={reconstructions}"
-    );
+    (sink, reconstructions)
 }
