@@ -338,3 +338,25 @@ fn install_index_keyring_concurrent_double_install_rejected() {
         "the survivor keyring must be installed"
     );
 }
+
+#[test]
+fn first_open_of_an_empty_dir_reports_the_missing_manifest_as_not_found() {
+    // Onramp: the first `AletheiaDB::open` of a new path has no index files
+    // yet. The loader reports that as `MissingIndex { "manifest.idx" }`, and
+    // `load_indexes_startup` prints a warning for every error that is not
+    // `is_not_found()`. The README's first program printed
+    // "Warning: Failed to load manifest" on every first run.
+    let dir = tempdir().unwrap();
+    let mgr = IndexPersistenceManager::new(dir.path());
+
+    let err = mgr.load_manifest_and_strings_with_remap().unwrap_err();
+
+    assert!(
+        matches!(&err, super::super::error::IndexPersistenceError::MissingIndex { name } if name == "manifest.idx"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        err.is_not_found(),
+        "first run must read as not-found: {err}"
+    );
+}
