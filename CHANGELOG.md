@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The first `AletheiaDB::open` of a new path no longer prints
+  `Warning: Failed to load manifest: Missing required index file: manifest.idx`
+  to stderr. A directory with no index files yet is a first run, not a fault;
+  `IndexPersistenceError::is_not_found()` now covers `MissingIndex`. The
+  README's first program printed it on every first run.
 - `preview_retraction` and `confidence_tripwire` (experimental,
   `semantic-reasoning`) no longer miss a conclusion that cites an older version
   of an intermediate fact whose newer version derives from the retracted or
