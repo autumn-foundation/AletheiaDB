@@ -125,13 +125,53 @@ impl AccessClassMarker for ReplicaAdminClass {
 /// PR1 performs **authentication** (uniform 401 on a missing/invalid credential
 /// in required mode; anonymous mode yields a synthetic anonymous principal via
 /// the store). RBAC-class enforcement is NOT yet done here.
-pub struct Authorized<C>(pub Principal, PhantomData<fn() -> C>);
+pub struct Authorized<C>(pub Principal, PhantomData<fn() -> C>, CredentialLiveness);
 
 impl<C> Authorized<C> {
     /// The verified principal.
     #[must_use]
     pub fn principal(&self) -> &Principal {
         &self.0
+    }
+
+    /// A handle that tells whether this request's key is still valid.
+    ///
+    /// The extractor verifies the key once, when the request starts. A
+    /// handler that keeps sending data after that (an SSE stream, a
+    /// long-poll) checks this handle before each delivery, so revoking the
+    /// key also ends a request that is already running, as
+    /// `security-quickstart.md` promises.
+    #[must_use]
+    pub fn liveness(&self) -> CredentialLiveness {
+        self.2.clone()
+    }
+}
+
+/// Tells whether the key that authorized a request has been revoked since.
+///
+/// Obtained from [`Authorized::liveness`]. In anonymous mode there is no key
+/// to revoke, so it always reports live.
+#[derive(Clone)]
+pub struct CredentialLiveness {
+    /// The store and principal id to re-check. `None` in anonymous mode.
+    key: Option<(Arc<AuthStore>, String)>,
+}
+
+impl CredentialLiveness {
+    fn for_mode(mode: AuthMode, store: &Arc<AuthStore>, principal: &Principal) -> Self {
+        let key = match mode {
+            AuthMode::Anonymous => None,
+            AuthMode::Required => Some((Arc::clone(store), principal.id.clone())),
+        };
+        Self { key }
+    }
+
+    /// Whether the request's key is still installed (not revoked).
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        self.key
+            .as_ref()
+            .is_none_or(|(store, id)| store.is_active(id))
     }
 }
 
@@ -196,7 +236,8 @@ impl<C: AccessClassMarker> FromRequestParts<AppState> for Authorized<C> {
                 return Err(AletheiaHttpError::read_only_replica());
             }
         }
-        Ok(Self(principal, PhantomData))
+        let liveness = CredentialLiveness::for_mode(auth.mode(), auth.store(), &principal);
+        Ok(Self(principal, PhantomData, liveness))
     }
 }
 

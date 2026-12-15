@@ -6611,6 +6611,19 @@ impl AletheiaMcpServer {
         }
     }
 
+    /// Check the session key again after an `await_changes` wait.
+    ///
+    /// The tool call was authorized when it started, but the wait can last up
+    /// to 60s. If the key was revoked meanwhile, the caller gets the uniform
+    /// `UNAUTHENTICATED` error instead of changes committed after the
+    /// revocation ("revocation is immediate", `security-quickstart.md`).
+    fn reauthorize_after_wait(&self, result: CallToolResult) -> CallToolResult {
+        match self.auth.authorize_tool("await_changes") {
+            Ok(()) => result,
+            Err(err) => self.error_result(err),
+        }
+    }
+
     /// The synchronous prelude shared by [`handle_await_changes`] (sync Condvar
     /// wait) and [`dispatch_await_changes_async`] (event-driven Notify wait),
     /// Issue #3673: it resolves the principal bucket, builds the filter,
@@ -10299,7 +10312,7 @@ impl AletheiaMcpServer {
             "get_edge_at_time" => self.handle_get_edge_at_time(args),
             "find_nodes_at_time" => self.handle_find_nodes_at_time(args),
             "list_changes" => self.handle_list_changes(args),
-            "await_changes" => self.handle_await_changes(args, None),
+            "await_changes" => self.reauthorize_after_wait(self.handle_await_changes(args, None)),
             "get_node_at_valid_time" => self.handle_get_node_at_valid_time(args),
             "get_node_at_transaction_time" => self.handle_get_node_at_transaction_time(args),
             "get_node_history" => self.handle_get_node_history(args),
@@ -11872,7 +11885,8 @@ impl ServerHandler for AletheiaMcpServer {
             if let Err(err) = self.auth.authorize_tool("await_changes") {
                 return Ok(self.error_result(err).into());
             }
-            return Ok(self.dispatch_await_changes_async(args, None).await.into());
+            let result = self.dispatch_await_changes_async(args, None).await;
+            return Ok(self.reauthorize_after_wait(result).into());
         }
 
         Ok(self.dispatch_tool(request.name.as_ref(), args).into())

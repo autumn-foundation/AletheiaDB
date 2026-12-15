@@ -73,6 +73,16 @@ Highlights:
 
 ### Security
 
+- Revoking an API key now also stops the changefeed requests it already has
+  open, as `security-quickstart.md` promises ("revocation is immediate").
+  `GET /changes/stream` on `aletheia-daemon` checked the key only when the
+  stream opened, so a revoked reader key kept receiving every committed change
+  (entity id, label, namespace, times) for as long as its connection stayed
+  up, and a pending `await_changes` long-poll (HTTP, `/mcp` or stdio, up to
+  60s) returned changes committed after the revocation. The stream now ends
+  before it sends anything more, and the long-poll answers the uniform
+  `401 UNAUTHENTICATED` (`UNAUTHENTICATED` on MCP). Handlers get the check from
+  `Authorized::liveness()`; the store's side is `AuthStore::is_active`.
 - The Python SDK's lockfile (`python/Cargo.lock`, which the PyPI wheels
   build from) is refreshed past six RustSec advisories it still carried
   while the root lockfile was already patched: `zstd` 0.13.6, `zstd-safe`
