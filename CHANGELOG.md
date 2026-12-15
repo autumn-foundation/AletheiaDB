@@ -21,6 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `downstream_lineage` walk reaches. Each dependent comes with its hop depth,
   a shortest-path predecessor and its visible head; `with_as_of` evaluates at
   a past transaction time. See ADR-0076.
+- Corroboration audit (experimental, `semantic-reasoning`):
+  `AletheiaDB::corroboration(fact)` and
+  `AletheiaDB::corroboration_audit(&CorroborationQuery)` answer "is the
+  agreement behind this conclusion independent?". Premises whose upstream
+  evidence overlaps form one evidence group; the adjusted confidence counts
+  each group once, so noisy-OR stops reading three summaries of one source as
+  three confirmations (the guide's `0.84` diamond adjusts to `0.6`). Each
+  group names the shared leaf facts. The audit lists every echo, largest
+  inflation first, with `limit` and `min_inflation` bounds.
 
 ### Fixed
 

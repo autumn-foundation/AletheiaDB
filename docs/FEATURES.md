@@ -1021,6 +1021,15 @@ version-pinned lineage. The tripwire and the retraction preview take their
 candidates from it (ADR-0076). Read-only, `AS OF` capable. See
 [docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
+**Corroboration audit (experimental, `semantic-reasoning`):**
+`corroboration(fact)` and `corroboration_audit(&CorroborationQuery)` join
+trust propagation and the evaluator's reads graph: they group a derived fact's
+premises by overlapping upstream evidence and recompute its noisy-OR
+confidence with each group counted once, so three summaries of one source no
+longer read as three independent confirmations. The audit lists every echo,
+largest inflation first. Read-only. See
+[docs/guides/trust-propagation.md](guides/trust-propagation.md).
+
 **Hidden premises (experimental, `semantic-temporal`):**
 `hidden_premises(&HiddenPremiseQuery)` joins derivation lineage and
 namespaces: for a reader scope it reports each live conclusion the scope can
