@@ -757,7 +757,7 @@ impl TrustRegistry {
         })
         .map_err(|e| Error::Other(format!("failed to serialize trust-policy registry: {e}")))?;
 
-        crate::db::durable_write::write_sidecar(path, &serialized)?;
+        crate::storage::durable_write::write_sidecar(path, &serialized)?;
         Ok(())
     }
 }

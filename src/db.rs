@@ -43,7 +43,8 @@ pub mod constraint_builder;
 #[cfg(feature = "audit-export")]
 pub mod crypto_shred;
 /// Crash-safe durable file write primitives (temp → fsync → rename → dir fsync).
-pub(crate) mod durable_write;
+/// Lives in `storage` so lower layers can use it; kept here under its old path.
+pub(crate) use crate::storage::durable_write;
 /// Encrypted → plaintext migration engine — `encryption disable` (Issue #3616 PR4).
 ///
 /// Disk/encryption migration engine (redb cold tier + index re-encryption);

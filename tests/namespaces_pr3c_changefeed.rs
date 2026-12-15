@@ -285,7 +285,7 @@ fn reconstruction_failure_derives_sentinel_not_default() {
         )
         .historical(
             HistoricalConfigBuilder::new()
-                .max_reconstruction_depth(5)
+                .max_reconstruction_depth(2)
                 .unwrap()
                 .anchor_interval(1_000_000)
                 .unwrap()
@@ -300,6 +300,11 @@ fn reconstruction_failure_derives_sentinel_not_default() {
     // The small reconstruction cache evicts older mid-chain deltas, so their later
     // reconstruction (during the pull `list_changes` scan) must walk past the depth
     // cap and hard-fail — the derivation-failure the fix must fail *closed*.
+    //
+    // The cap is 2 because each update also appends a structural carry-forward
+    // (ADR-0061): a scan in version order finds the previous write in the cache
+    // two steps back (Issue #3960), and the depth check comes before that
+    // lookup, so a cap of 2 still fails where a larger one would succeed.
     //
     // NOTE: the reconstruction failure only manifests on the **pull** path. The
     // push (subscription) broadcast reconstructs at commit time, when the just-
