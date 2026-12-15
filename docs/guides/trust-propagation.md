@@ -311,6 +311,41 @@ candidates from this walk, so neither misses a conclusion that sits behind a
 correction (Issue #4042). Design: [plan](../plans/2026-12-14-trust-reach.md),
 [ADR-0076](../adr/0076-trust-candidates-follow-the-evaluator.md).
 
+## Corroboration audit: is this agreement independent?
+
+Noisy-OR treats every premise as independent evidence, so a shared ancestor is
+counted once per premise that reads it (the approximation documented above).
+An agent that writes three summaries of one press release and concludes from
+the three reports `1 - 0.4^3 = 0.936` for what is one `0.6` source.
+`AletheiaDB::corroboration` and `AletheiaDB::corroboration_audit`
+([`corroboration.rs`](../../src/experimental/reasoning/corroboration.rs))
+find those echoes:
+
+```rust
+use aletheiadb::experimental::reasoning::corroboration::CorroborationQuery;
+
+// One fact: its premises grouped by overlapping evidence.
+if let Some(c) = db.corroboration(fact)? {
+    // c.computed (what computed_confidence says), c.adjusted (each evidence
+    // group counted once), c.inflation, c.independent_lines(),
+    // c.groups[i].shared_evidence (the leaf facts the group's members share)
+}
+
+// The whole store: echoes, largest inflation first.
+let audit = db.corroboration_audit(&CorroborationQuery::new().with_min_inflation(0.05))?;
+```
+
+Two premises are correlated when the facts the evaluator reads to compute them
+(each followed through its visible head, the walk `trust_dependents` makes in
+reverse) intersect; evidence groups are the connected components of that
+relation. The adjusted value combines each group's strongest contribution once.
+Under weakest-link a duplicate cannot lower a minimum, so `adjusted ==
+computed`; under noisy-OR `adjusted <= computed`. When a group's members are
+copies of one source the adjusted value is exact: the `0.84` diamond above
+adjusts to `0.6`. It corrects only the fact's own combination; an inflated
+noisy-OR premise is reported as its own finding. Read-only. Design:
+[plan](../plans/2026-12-15-corroboration-audit.md).
+
 ## Performance
 
 Computed confidence for a fact with a ≤100-node lineage closure completes well
