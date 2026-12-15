@@ -67,6 +67,7 @@ use crate::core::id::{EntityId, VersionId};
 use crate::core::property::PropertyValue;
 use crate::core::provenance::Provenance;
 use crate::core::temporal::{TIMESTAMP_MAX, Timestamp, time};
+use crate::db::schema::cap_ids;
 
 use super::belief_revision::{self, RevisionClass};
 
@@ -607,7 +608,7 @@ impl<'a> ContradictionGenealogyEngine<'a> {
             EntityKindScope::Nodes | EntityKindScope::Both
         ) {
             let mut ids = historical.versioned_node_ids();
-            sampled |= crate::db::schema::cap_ids(&mut ids, cap);
+            sampled |= cap_ids(&mut ids, cap);
             ids.sort_unstable();
             out.extend(ids.into_iter().map(EntityId::Node));
         }
@@ -616,7 +617,7 @@ impl<'a> ContradictionGenealogyEngine<'a> {
             EntityKindScope::Edges | EntityKindScope::Both
         ) {
             let mut ids = historical.versioned_edge_ids();
-            sampled |= crate::db::schema::cap_ids(&mut ids, cap);
+            sampled |= cap_ids(&mut ids, cap);
             ids.sort_unstable();
             out.extend(ids.into_iter().map(EntityId::Edge));
         }
