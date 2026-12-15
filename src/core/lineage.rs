@@ -69,6 +69,34 @@ impl LineageRef {
     }
 }
 
+/// The current-state status of a fact version referenced by a lineage record.
+///
+/// Resolved at query time against current storage; a lineage record itself is
+/// immutable and does not change when the fact it points at is superseded or
+/// retracted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactStatus {
+    /// The referenced version is the entity's live current version.
+    Current,
+    /// The entity still exists but has a newer version than the one
+    /// referenced (the referenced version was superseded by an update).
+    Superseded,
+    /// The entity is absent from current state (deleted or retracted). The
+    /// lineage reference still resolves against recorded history.
+    Absent,
+}
+
+impl FactStatus {
+    /// Lowercase string form for JSON/display surfaces.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            FactStatus::Current => "current",
+            FactStatus::Superseded => "superseded",
+            FactStatus::Absent => "absent",
+        }
+    }
+}
+
 /// An immutable record declaring that one fact version was derived from a set
 /// of source fact versions, recorded at a transaction time.
 #[derive(Debug, Clone, PartialEq, Eq)]
