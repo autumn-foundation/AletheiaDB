@@ -136,6 +136,12 @@ pub const FEATURE_CHECKS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Every committed `Cargo.lock`, scanned by the `audit` lane. `python/` and
+/// `fuzz/` build outside the workspace, so they resolve their own versions,
+/// and the Python lockfile is the one the PyPI wheels are built from.
+/// `tests.rs` fails when a committed lockfile is missing from this list.
+pub const AUDITED_LOCKFILES: &[&str] = &["Cargo.lock", "python/Cargo.lock", "fuzz/Cargo.lock"];
+
 /// The program a step runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program {
@@ -257,6 +263,7 @@ pub fn all() -> Vec<Lane> {
         lint(),
         features(),
         wasm(),
+        audit(),
         coverage(),
         coverage_gate(),
         docs(),
@@ -380,6 +387,28 @@ fn wasm() -> Lane {
                 "--no-default-features",
             ],
         )],
+    }
+}
+
+fn audit() -> Lane {
+    Lane {
+        name: "audit",
+        job: "ci.yml security",
+        about: "RustSec advisory scan of every committed Cargo.lock",
+        keep_going: true,
+        // `.cargo/audit.toml` (no ignores) applies to every file. A
+        // vulnerability fails the step; unmaintained, unsound and yanked
+        // crates are reported as warnings, as `rustsec/audit-check` did.
+        steps: AUDITED_LOCKFILES
+            .iter()
+            .map(|&lockfile| {
+                Step::cargo(
+                    lockfile,
+                    format!("cargo audit: {lockfile}"),
+                    &["audit", "--file", lockfile],
+                )
+            })
+            .collect(),
     }
 }
 

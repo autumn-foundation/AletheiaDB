@@ -150,6 +150,46 @@ fn fuzz_matrix_matches_the_targets() {
     }
 }
 
+/// A lockfile the `audit` lane skips ships unscanned: `python/Cargo.lock`
+/// carried six RustSec vulnerabilities while CI scanned only the root one.
+#[test]
+fn audit_lane_scans_every_committed_lockfile() {
+    let out = std::process::Command::new("git")
+        .args(["ls-files", "--", "Cargo.lock", "*/Cargo.lock"])
+        .current_dir(workspace_root())
+        .output()
+        .expect("run git ls-files");
+    assert!(out.status.success(), "git ls-files failed");
+    let mut committed: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    committed.sort();
+    let mut audited: Vec<String> = lanes::AUDITED_LOCKFILES
+        .iter()
+        .map(|l| (*l).to_owned())
+        .collect();
+    audited.sort();
+    assert_eq!(
+        committed, audited,
+        "AUDITED_LOCKFILES must list every committed Cargo.lock"
+    );
+
+    let lane = lanes::find("audit").expect("audit lane");
+    let scanned: Vec<&str> = lane
+        .steps
+        .iter()
+        .filter_map(|s| {
+            s.args
+                .iter()
+                .position(|a| a == "--file")
+                .and_then(|i| s.args.get(i + 1))
+        })
+        .map(String::as_str)
+        .collect();
+    assert_eq!(scanned, lanes::AUDITED_LOCKFILES);
+}
+
 #[test]
 fn no_workflow_calls_a_ported_script() {
     for (file, text) in workflows() {
@@ -175,4 +215,162 @@ fn docs_redirect_points_at_the_crate() {
 fn workspace_root_holds_the_root_manifest() {
     assert!(workspace_root().join("Cargo.toml").is_file());
     assert!(workspace_root().join("crates/xtask/Cargo.toml").is_file());
+}
+
+/// The `(target, artifact_name)` pairs of a workflow's release matrix.
+fn release_matrix(file: &str) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(workspace_root().join(".github/workflows").join(file))
+        .expect("read workflow");
+    let value = |line: &str, key: &str| {
+        line.trim_start()
+            .strip_prefix(key)
+            .map(|v| v.trim().to_owned())
+    };
+    let mut pairs = Vec::new();
+    let mut target = None;
+    for line in text.lines() {
+        if let Some(t) = value(line, "target:") {
+            target = Some(t);
+        } else if let Some(name) = value(line, "artifact_name:") {
+            pairs.push((target.take().expect("target before artifact_name"), name));
+        }
+    }
+    pairs
+}
+
+#[test]
+fn release_and_edge_ship_the_same_targets() {
+    let want: Vec<(String, String)> = release::RELEASE_TARGETS
+        .iter()
+        .map(|(t, n)| ((*t).to_owned(), (*n).to_owned()))
+        .collect();
+    for file in ["release.yml", "edge.yml"] {
+        assert_eq!(release_matrix(file), want, "{file} matrix");
+    }
+}
+
+#[test]
+fn edge_never_publishes_to_a_registry() {
+    let text = std::fs::read_to_string(workspace_root().join(".github/workflows/edge.yml"))
+        .expect("read edge.yml");
+    for banned in [
+        "cargo publish",
+        "release publish",
+        "CARGO_REGISTRY_TOKEN",
+        "pypi-publish",
+    ] {
+        assert!(
+            !text
+                .lines()
+                .any(|l| !l.trim_start().starts_with('#') && l.contains(banned)),
+            "edge.yml must not use {banned}"
+        );
+    }
+    // The PyPI job of the called wheel workflow runs only for a python-v* tag.
+    let wheels =
+        std::fs::read_to_string(workspace_root().join(".github/workflows/python-wheels.yml"))
+            .expect("read python-wheels.yml");
+    assert!(wheels.contains("if: startsWith(github.ref, 'refs/tags/python-v')"));
+}
+
+/// Each `actions/cache` step that caches `target`, as (workflow, job, key
+/// template, step `if:` condition).
+fn target_caches() -> Vec<(String, String, String, Option<String>)> {
+    let mut out = Vec::new();
+    for (file, text) in workflows() {
+        let mut job = String::new();
+        let mut in_jobs = false;
+        let mut step_if: Option<String> = None;
+        let mut caching_target = false;
+        for line in text.lines() {
+            if line.starts_with("jobs:") {
+                in_jobs = true;
+                continue;
+            }
+            let t = line.trim();
+            // A job id is a two-space-indented `id:` line under `jobs:`.
+            if in_jobs
+                && line.starts_with("  ")
+                && !line.starts_with("   ")
+                && t.ends_with(':')
+                && !t.contains(' ')
+            {
+                job = t.trim_end_matches(':').to_owned();
+            }
+            if t.starts_with("- name:") || t.starts_with("- uses:") {
+                step_if = None;
+                caching_target = false;
+            }
+            if let Some(cond) = t.strip_prefix("if:") {
+                step_if = Some(cond.trim().to_owned());
+            }
+            if t == "path: target" {
+                caching_target = true;
+            }
+            if caching_target && let Some(key) = t.strip_prefix("key:") {
+                out.push((
+                    file.clone(),
+                    job.clone(),
+                    key.trim().to_owned(),
+                    step_if.clone(),
+                ));
+                caching_target = false;
+            }
+        }
+    }
+    out
+}
+
+/// A `target` cache key names one job's build (one toolchain, one feature
+/// set). Before this rule six jobs in four workflows shared
+/// `<os>-v2-cargo-build-target-<lock>`: the first job to save won, the rest
+/// restored a target dir they rebuilt from scratch, and the 60-second demo
+/// restored the ~20 GB test-suite target onto a runner with no room for it
+/// (`No space left on device`, Quickstart TTFQ on trunk fa9e3d7).
+#[test]
+fn cache_keys_are_per_job() {
+    // Jobs that run the same build may share a key. Each entry is a key
+    // template and the (workflow, job) pairs allowed to use it.
+    let shared: &[(&str, &[(&str, &str)])] = &[(
+        "${{ runner.os }}-cargo-build-mcpbench-${{ hashFiles('**/Cargo.lock') }}",
+        &[
+            ("benchmark.yml", "mcp-roundtrip-nightly"),
+            ("benchmark.yml", "mcp-roundtrip-smoke"),
+        ],
+    )];
+    let caches = target_caches();
+    assert!(caches.len() >= 8, "found only {caches:?}");
+    let mut by_key: std::collections::BTreeMap<&str, Vec<(&str, &str)>> =
+        std::collections::BTreeMap::new();
+    for (file, job, key, _) in &caches {
+        by_key
+            .entry(key.as_str())
+            .or_default()
+            .push((file.as_str(), job.as_str()));
+    }
+    for (key, users) in &by_key {
+        if users.len() < 2 {
+            continue;
+        }
+        let allowed = shared.iter().find(|(k, _)| k == key).map(|(_, u)| *u);
+        assert_eq!(
+            allowed.map(<[_]>::to_vec),
+            Some(users.clone()),
+            "target cache key {key} is shared by {users:?}; give each job its own key"
+        );
+    }
+    // The test matrix runs two toolchains, and a target dir from one rustc is
+    // useless to the other, so the key must name the toolchain.
+    let test_keys: Vec<_> = caches
+        .iter()
+        .filter(|(f, j, _, _)| f == "ci.yml" && j == "test")
+        .collect();
+    assert_eq!(test_keys.len(), 1, "{test_keys:?}");
+    let (_, _, key, cond) = test_keys[0];
+    assert!(key.contains("matrix.rust"), "ci.yml test key {key}");
+    assert_eq!(
+        cond.as_deref(),
+        Some("runner.os != 'Windows'"),
+        "the Windows test cells must not save their target cache"
+    );
 }

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Edge builds: a rolling GitHub prerelease tagged `edge`, rebuilt daily from
+  trunk, with the `aletheia` CLI archives and the Python wheels. Never
+  published to crates.io or PyPI (ADR-0075).
 - Trust reach (experimental, `semantic-reasoning`):
   `AletheiaDB::trust_dependents(&TrustReachQuery)` answers "whose computed
   confidence reads this fact?". It walks the graph the trust evaluator walks
@@ -17,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the root as its justification, which no version-pinned
   `downstream_lineage` walk reaches. Each dependent comes with its hop depth,
   a shortest-path predecessor and its visible head; `with_as_of` evaluates at
-  a past transaction time. See ADR-0075.
+  a past transaction time. See ADR-0076.
 
 ### Fixed
 
@@ -75,6 +78,16 @@ Highlights:
 
 ### Security
 
+- The Python SDK's lockfile (`python/Cargo.lock`, which the PyPI wheels
+  build from) is refreshed past six RustSec advisories it still carried
+  while the root lockfile was already patched: `zstd` 0.13.6, `zstd-safe`
+  7.4.2 and `zstd-sys` 2.2.0 (RUSTSEC-2026-0391, -0398, -0403, -0410, plus
+  ten unsoundness notices), `crossbeam-epoch` 0.9.21 (RUSTSEC-2026-0204) and
+  `ctutils` 0.4.9 (RUSTSEC-2026-0385). RUSTSEC-2026-0403 was reachable from
+  the wheel: a failed streaming decode of a legacy zstd frame, as in a
+  crafted cold-storage or `.albk` file, could expose uninitialized memory.
+  CI's security job now scans every committed `Cargo.lock` (root, `python/`,
+  `fuzz/`) through `cargo xtask ci audit`, not just the root one.
 - Erasing a crypto-shred subject now also drops the unique-constraint
   reservations of the values it sealed. The constraint check reserves a
   designated value in plaintext before the seal, and `erase_subject` left that
@@ -137,6 +150,16 @@ Highlights:
   any over-ceiling override.
 
 ### Added
+
+- A point-in-time MCP read (`get_node_at_time`, `get_node_at_valid_time`,
+  `get_node_at_transaction_time` and the edge twins) that finds no version of
+  an entity that exists at other times now says so. The error stays
+  `NOT_FOUND`, but the message names the entity's earliest valid and
+  transaction time and the history tool, and `details` carries
+  `reason: "no_version_at_time"`, `earliest_valid_from`,
+  `earliest_transaction_from` and `history_tool`. Before, the text was
+  `Node not found: Node(7)`, the same as for an id that never existed, and
+  agents spent a `get_node_history` call to find out why.
 
 - Premise attestation (experimental, `semantic-reasoning`):
   `AletheiaDB::attest_premises(&PremiseAttestationQuery)` answers "is the

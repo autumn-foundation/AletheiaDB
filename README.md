@@ -56,6 +56,11 @@ Requires Rust 1.92+ (1.97+ with the `http-server` feature).
 Upgrading from 0.4.x? See the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md)
 (from 0.3.x: the [0.3 → 0.4 guide](docs/guides/migration-0.3-to-0.4.md) first).
 
+To try trunk without building it, the rolling
+[`edge` prerelease](https://github.com/autumn-foundation/AletheiaDB/releases/tag/edge)
+has the `aletheia` CLI and the Python wheels, rebuilt daily. It is not a stable
+release.
+
 ---
 
 ## Quick Start

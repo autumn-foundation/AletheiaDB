@@ -87,13 +87,14 @@ What other options were evaluated?
 | [ADR-0072](0072-temporal-vector-snapshot-tiers.md) | Snapshot Tiers for the Temporal Vector Index | 2026-12-01 | vector, temporal, performance, memory |
 | [ADR-0073](0073-post-quantum-crypto-profile.md) | Crypto Profile and the Post-Quantum Migration | 2026-12-04 | security, crypto, configuration |
 | [ADR-0074](0074-ci-on-xtask.md) | CI Commands in a `cargo xtask` Crate on smop | 2026-12-11 | devops, build, testing |
+| [ADR-0075](0075-edge-releases.md) | Rolling Edge Prerelease of Trunk | 2026-12-14 | devops, build |
 
 ### Proposed
 
 | ID | Title | Date | Categories |
 |----|-------|------|------------|
 | [ADR-0012](0012-configurable-durability-modes.md) | Configurable Durability Modes | 2026-01-01 | storage, durability, performance |
-| [ADR-0075](0075-trust-candidates-follow-the-evaluator.md) | Trust Candidate Sets Follow the Evaluator's Head-Following Graph | 2026-12-14 | trust propagation, lineage, experimental |
+| [ADR-0076](0076-trust-candidates-follow-the-evaluator.md) | Trust Candidate Sets Follow the Evaluator's Head-Following Graph | 2026-12-14 | trust propagation, lineage, experimental |
 | [ADR-0013](0013-tiered-storage-architecture.md) | Tiered Storage Architecture | 2026-01-01 | storage, scalability, performance |
 | [ADR-0014](0014-graph-sharding-strategy.md) | Graph Sharding Strategy | 2026-01-01 | storage, scalability, distributed |
 | [ADR-0028](0028-encryption-at-rest.md) | Encryption-at-Rest Architecture | 2026-01-27 | security, storage, durability, encryption |

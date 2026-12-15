@@ -14,6 +14,22 @@ on:
       - "python/**"
       - "src/**"
   workflow_dispatch:
+  # edge.yml builds the edge wheels with this workflow (ADR-0075). With the
+  # versions set, each build job stamps them before it builds.
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Commit to build'
+        type: string
+        required: true
+      cargo_version:
+        description: 'SemVer for the Cargo manifests'
+        type: string
+        required: true
+      python_version:
+        description: 'PEP 440 version for pyproject.toml'
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -34,6 +50,14 @@ jobs:
         target: [x86_64, aarch64]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: inputs.cargo_version
+      - name: Stamp the edge version
+        if: inputs.cargo_version
+        working-directory: .
+        run: cargo xtask release edge stamp --cargo-version "${{ inputs.cargo_version }}" --python-version "${{ inputs.python_version }}"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -73,6 +97,14 @@ jobs:
         target: [x86_64, aarch64]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: inputs.cargo_version
+      - name: Stamp the edge version
+        if: inputs.cargo_version
+        working-directory: .
+        run: cargo xtask release edge stamp --cargo-version "${{ inputs.cargo_version }}" --python-version "${{ inputs.python_version }}"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -95,6 +127,14 @@ jobs:
         target: [x64]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: inputs.cargo_version
+      - name: Stamp the edge version
+        if: inputs.cargo_version
+        working-directory: .
+        run: cargo xtask release edge stamp --cargo-version "${{ inputs.cargo_version }}" --python-version "${{ inputs.python_version }}"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -113,6 +153,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: inputs.cargo_version
+      - name: Stamp the edge version
+        if: inputs.cargo_version
+        working-directory: .
+        run: cargo xtask release edge stamp --cargo-version "${{ inputs.cargo_version }}" --python-version "${{ inputs.python_version }}"
       - uses: PyO3/maturin-action@v1
         with:
           working-directory: python
@@ -136,6 +184,8 @@ jobs:
         python: ["3.9", "3.12"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}

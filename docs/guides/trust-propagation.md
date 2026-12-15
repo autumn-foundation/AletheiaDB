@@ -309,7 +309,7 @@ walk, because the evaluator stops there too, and a head-following cycle is
 visited once. The retraction preview and the confidence tripwire take their
 candidates from this walk, so neither misses a conclusion that sits behind a
 correction (Issue #4042). Design: [plan](../plans/2026-12-14-trust-reach.md),
-[ADR-0075](../adr/0075-trust-candidates-follow-the-evaluator.md).
+[ADR-0076](../adr/0076-trust-candidates-follow-the-evaluator.md).
 
 ## Performance
 

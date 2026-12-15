@@ -1,4 +1,4 @@
-# ADR-0075: Trust candidate sets follow the evaluator's head-following graph
+# ADR-0076: Trust candidate sets follow the evaluator's head-following graph
 
 **Status:** Proposed
 **Date:** 2026-12-14

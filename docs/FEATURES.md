@@ -1018,7 +1018,7 @@ optional threshold, largest drop first. Read-only. See
 confidence reads a given fact, with hop depth and a shortest-path predecessor,
 by walking the head-following graph the trust evaluator walks rather than
 version-pinned lineage. The tripwire and the retraction preview take their
-candidates from it (ADR-0075). Read-only, `AS OF` capable. See
+candidates from it (ADR-0076). Read-only, `AS OF` capable. See
 [docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
 **Hidden premises (experimental, `semantic-temporal`):**
