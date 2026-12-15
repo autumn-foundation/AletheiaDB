@@ -1,12 +1,21 @@
-//! Crash-safe durable file write helper.
+//! Crash-safe durable file write helpers.
 //!
-//! A single ordered "temp file → `sync_all` → atomic rename → parent-dir fsync"
-//! primitive shared by the encryption-state authority (Issue #3616), the
-//! rotation ledger (Issue #488 P0.2), and the crypto-shred keyring. Kept in its
-//! own always-compiled module so the small set of durable-breadcrumb writers can
-//! share the exact same crash-safe ordering without pulling in the (large,
-//! disk/encryption-only) rotation engine.
+//! Both helpers follow one ordering, "temp file → `sync_all` → atomic rename →
+//! parent-dir fsync" (Issue #488 P0.2):
+//!
+//! - [`write_durable`] is shared by the encryption-state authority (Issue
+//!   #3616), the rotation ledger, and the crypto-shred keyring. It writes the
+//!   file owner-only (0600) and treats the directory fsync as best-effort.
+//! - [`write_sidecar`] is shared by the JSON registry sidecars (named
+//!   snapshots, namespaces, tenants, trust policy, drift monitors). It creates
+//!   a missing parent directory and fails the save if the directory fsync
+//!   fails, so a registry never reports a change that a crash could undo.
+//!
+//! Kept in its own module so these writers share the exact same crash-safe
+//! ordering without pulling in the (large, disk/encryption-only) rotation
+//! engine.
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::core::error::{Result, StorageError};
 
 /// Durable, ordered file write: temp file → `sync_all` → atomic rename → fsync
@@ -16,6 +25,7 @@ use crate::core::error::{Result, StorageError};
 ///
 /// `pub(crate)` so the encryption-state authority (Issue #3616) can flip its
 /// durable file with the exact same crash-safe ordering as the rotation ledger.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_durable(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let parent = path.parent().ok_or_else(|| {
@@ -53,3 +63,43 @@ pub(crate) fn write_durable(path: &std::path::Path, bytes: &[u8]) -> Result<()> 
     crate::storage::index_persistence::fsync_dir(parent);
     Ok(())
 }
+
+/// Crash-safe write of a JSON registry sidecar (`snapshots.json`,
+/// `namespaces.json`, `tenants.json`, `trust_policy.json`,
+/// `drift_monitors.json`).
+///
+/// Creates a missing parent directory, removes a stale `{stem}.tmp` left by a
+/// crashed save, writes and fsyncs `{stem}.tmp`, renames it over `path`, and
+/// (unix only) fsyncs the parent directory so the rename survives a crash.
+/// Every step's error fails the save, so a registry that rolls back its
+/// in-memory change on `Err` never diverges from disk.
+///
+/// # Errors
+///
+/// Returns the first I/O error from any step.
+#[cfg(feature = "serde")]
+pub(crate) fn write_sidecar(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp_path = path.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp_path);
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        let mut file = options.open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&tmp_path, path)?;
+    #[cfg(unix)]
+    if let Some(parent) = parent {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

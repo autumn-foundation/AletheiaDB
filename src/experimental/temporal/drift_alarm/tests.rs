@@ -1332,3 +1332,32 @@ fn twelve_week_demo_fires_one_entity_and_one_label_alarm() {
     assert_eq!(entity_alarms[0].alarm_id, entity_alarm.alarm_id);
     assert_eq!(label_alarms[0].alarm_id, label_alarm.alarm_id);
 }
+
+/// Characterization of the sidecar write (clone class "registry sidecar
+/// write", shared with snapshot, namespace, trust-policy and tenant
+/// registries): a missing parent directory is created, a stale `*.tmp`
+/// sibling from a crashed save is replaced and gone afterwards, and a second
+/// save overwrites the first.
+#[cfg(feature = "serde")]
+#[test]
+fn sidecar_save_creates_parent_and_replaces_stale_tmp() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let parent = dir.path().join("missing").join("nested");
+    let path = parent.join("drift_monitors.json");
+    let reg = DriftMonitorRegistry::open(Some(path.clone())).expect("open registry");
+
+    reg.register(per_entity_monitor_for("Doc", 0.5, 60).spec, ts(1))
+        .expect("register first monitor");
+    assert!(path.is_file(), "save creates the missing parent directory");
+
+    let stale_tmp = parent.join("drift_monitors.tmp");
+    std::fs::write(&stale_tmp, b"left by a crashed save").expect("write stale tmp");
+    reg.register(per_entity_monitor_for("Doc", 0.5, 60).spec, ts(2))
+        .expect("register second monitor");
+    assert!(!stale_tmp.exists(), "no temp file is left after a save");
+
+    let on_disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("read sidecar")).expect("json");
+    assert_eq!(on_disk["version"], PERSIST_FORMAT_VERSION);
+    assert_eq!(on_disk["monitors"].as_array().map(Vec::len), Some(2));
+}

@@ -467,3 +467,29 @@ fn per_tenant_backup_restore_is_independent() {
     // The unrelated tenant is unaffected by the restore.
     assert_eq!(other.usage().node_count, 1);
 }
+
+/// Characterization of the sidecar write (clone class "registry sidecar
+/// write", shared with snapshot, namespace, trust-policy and drift-monitor
+/// registries): a stale `tenants.tmp` sibling from a crashed save is replaced
+/// and gone afterwards, and a second save overwrites the first.
+#[cfg(all(feature = "serde", not(target_arch = "wasm32")))]
+#[test]
+fn sidecar_save_replaces_stale_tmp() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tenants.json");
+    let mgr = TenantManager::open(dir.path()).unwrap();
+
+    mgr.create_tenant("acme", TenantQuota::unlimited()).unwrap();
+    assert!(path.is_file(), "first save writes the sidecar");
+
+    let stale_tmp = dir.path().join("tenants.tmp");
+    std::fs::write(&stale_tmp, b"left by a crashed save").unwrap();
+    mgr.create_tenant("globex", TenantQuota::unlimited())
+        .unwrap();
+    assert!(!stale_tmp.exists(), "no temp file is left after a save");
+
+    let on_disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(on_disk["version"], 1);
+    assert_eq!(on_disk["tenants"].as_array().unwrap().len(), 2);
+}
