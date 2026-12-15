@@ -226,7 +226,9 @@ impl FilterScanFusion {
 
 /// The first conjunct that a `PropertyScan` can answer: an `Eq` on a real
 /// property (keys starting with `_`, such as `_label`, are internal filters).
-/// Returns its position, key and value.
+/// Returns its position, key and value. This rule cannot see which keys are
+/// indexed; physical planning may move the scan to a later conjunct whose
+/// equality index holds fewer nodes (`super::super::index_choice`).
 fn first_fusable_eq(
     conjuncts: &[Predicate],
 ) -> Option<(usize, &String, &crate::query::ir::PredicateValue)> {

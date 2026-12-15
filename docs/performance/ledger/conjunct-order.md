@@ -98,6 +98,96 @@ is about 87% of the workload.
 | 1,000 | 5,760 | 99,728 | 120 | `f1da039ec9b9146d` |
 | 5,000 | 5,760 | 519,007 | 120 | `183776a251ef3072` |
 
+## After: physical planning re-picks the fused equality
+
+`FilterScanFusion` is unchanged and still fuses the first equality. When
+the planner turns `Filter(P)` over that `PropertyScan` into a physical plan,
+it now asks current storage how many rows each equality conjunct of `P`
+would return from an equality index
+(`CurrentStorage::indexed_property_match_count`, the length of the index
+bucket; `None` when no index answers it). If one returns fewer rows than
+the fused scan, or the fused scan has no index, the scan answers that
+conjunct and the old one takes its place in the filter
+(`src/query/planner/index_choice.rs`). Ties keep the fused scan, then the
+earliest conjunct. The current scan is only probed once some other
+conjunct is indexed, so a `WHERE` with no second indexed equality costs no
+extra lookup. No index was added and nothing on the write path changed.
+
+### Plan (`LEDGER_MODE=explain`, 5,000 nodes)
+
+```text
+-- o0
+Filter [Eq { key: "status", value: String("pending") }]
+  └─ PropertyScan (rows: ~100) [label=Person, key=email]
+-- o1
+Filter [Eq { key: "verified", value: Bool(true) }]
+  └─ PropertyScan (rows: ~100) [label=Person, key=city]
+-- o2
+Filter [Eq { key: "city", value: String("city10") }]
+  └─ PropertyScan (rows: ~100) [label=Person, key=email]
+-- o3
+Filter [And([Eq { key: "verified", value: Bool(true) }, Eq { key: "status", value: String("active") }])]
+  └─ PropertyScan (rows: ~100) [label=Person, key=email]
+```
+
+### Work counter: nodes the scan returns (`PROFILE` actual rows, before → after)
+
+| Nodes | o0 | o1 | o2 | o3 |
+|---:|---:|---:|---:|---:|
+| 1,000 | 190 → 1 | 551 → 23 | 23 → 1 | 448 → 1 |
+| 5,000 | 955 → 1 | 2,771 → 109 | 109 → 1 | 2,248 → 1 |
+| 20,000 | 3,816 → 1 | 11,090 → 445 | 445 → 1 | 9,002 → 1 |
+
+o0, o1 and o3 no longer walk the label at all: the scan is an index probe.
+
+### Profile (callgrind, same harness and flags)
+
+| Nodes | Before | After | Change |
+|---:|---:|---:|---:|
+| 1,000 | 81,144,340 | 22,426,018 | **-72.4%** |
+| 5,000 | 352,450,434 | 57,298,637 | **-83.7%** |
+| 20,000 | 1,357,659,006 | 186,303,974 | **-86.3%** |
+
+| Statement (5,000 nodes) | Before | After | Change |
+|---|---:|---:|---:|
+| o0 `status = 'pending' AND email = e` | 67,809,704 | 3,376,259 | -95.0% |
+| o1 `verified = true AND city = c` | 144,599,195 | 46,635,564 | -67.7% |
+| o2 `city = c AND email = e` | 12,665,691 | 3,406,490 | -73.1% |
+| o3 `status = 'active' AND verified = true AND email = e` | 126,819,836 | 4,313,394 | -96.6% |
+
+Control, the `and` set at 5,000 nodes (three runs each): before
+179,904,828 / 179,968,891 / 182,156,457, after 177,976,323 / 178,799,472 /
+180,711,866. The runs overlap; callgrind spread on this harness is about 2%
+(hash seeds), so the control shows no change.
+
+### Equivalence
+
+- `verify`: 544 statements, 67,125 oracle rows, 0 mismatches (unchanged).
+- `dump` digests identical before and after: 1,000 nodes
+  `f1da039ec9b9146d`, 5,000 nodes `183776a251ef3072` (5,760 statements each:
+  36 statements × 40 probes × {unscoped, `agent_a`, all namespaces,
+  Cypher}). Besides the cases listed in `conjunctive-filter.md`, they cover
+  an indexed equality that matches nothing behind an unindexed one, `= null`
+  on an indexed key, two equalities on one indexed key, a `Float` literal
+  next to an indexed equality, three equalities, `NOT`, a label without an
+  index (`Company`) and `ORDER BY` + `LIMIT` behind a re-picked scan.
+- Differential proptest
+  (`index_choice::tests::differential::reselected_scan_equals_the_unfused_filter`):
+  random nodes with absent, null, `Int`, `Float`, string and bool values on
+  three keys, deletes, an equality index on any subset of the keys, and two
+  to four conjuncts (mostly equalities). The `AND` form must equal its De
+  Morgan form, which is never fused. 5,000 cases clean locally, and the
+  #4051 proptest likewise.
+- The unit tests in `index_choice/tests.rs` pin the choice rules: smallest
+  bucket wins, ties keep the scan then the earliest conjunct, pseudo-keys
+  and non-equalities are never candidates, `OR` is left alone.
+
+### Write cost
+
+None: no index added, no write-path code changed. Planning adds one
+index-bucket length lookup per indexed equality conjunct of a fused
+`WHERE` (a `DashMap` read, no lock held by the planner).
+
 ## Reproduce
 
 ```text
