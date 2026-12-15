@@ -215,3 +215,41 @@ fn restore_into_reused_id_holds_only_the_artifact() {
         .dispatch_tool_json("get_node", json!({ "node_id": secret.as_u64() }));
     assert!(!fetched.contains(SENTINEL), "leak after restore: {fetched}");
 }
+
+/// A directory left at an unregistered tenant's path (a crash between the
+/// registry save and the directory removal) is moved aside, not opened.
+#[test]
+fn leftover_directory_of_unregistered_id_is_not_opened() {
+    let root = tempfile::tempdir().expect("tempdir");
+    {
+        let mgr = TenantManager::open(root.path()).expect("open");
+        let first = mgr
+            .create_tenant("acme", TenantQuota::unlimited())
+            .expect("first tenant");
+        seed_secret(&first);
+    }
+    // Simulate the crash: the registry no longer names `acme`, the data stays.
+    std::fs::write(
+        root.path().join("tenants.json"),
+        br#"{"version":1,"tenants":[]}"#,
+    )
+    .expect("rewrite registry");
+
+    let mgr = TenantManager::open(root.path()).expect("reopen");
+    assert!(mgr.get_tenant("acme").is_err(), "acme must be unregistered");
+    let second = mgr
+        .create_tenant("acme", TenantQuota::unlimited())
+        .expect("second tenant");
+    assert_eq!(second.db().stats().current.node_count, 0);
+    let moved: Vec<String> = std::fs::read_dir(root.path().join("tenants"))
+        .expect("read tenants dir")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".orphaned-acme-"))
+        .collect();
+    assert_eq!(
+        moved.len(),
+        1,
+        "the leftover directory is kept aside: {moved:?}"
+    );
+}
