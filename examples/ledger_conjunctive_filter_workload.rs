@@ -51,7 +51,9 @@
 //! ```
 //!
 //! Env vars: `LEDGER_NODES` (default 5000), `LEDGER_QUERY_ITERS` (default 50),
-//! `LEDGER_ONLY` (`0`..`3`: run one workload statement only).
+//! `LEDGER_ONLY` (`0`..`3`: run one workload statement only), `LEDGER_SET`
+//! (`and`, the default, or `order`: the same lookups with the indexed or more
+//! selective equality written after an unindexed one).
 //! Baselines and results: `docs/performance/ledger/conjunctive-filter.md`.
 
 use aletheiadb::config::{AletheiaDBConfig, WalConfigBuilder};
@@ -220,10 +222,71 @@ fn statements(probe: usize) -> [String; 4] {
     ]
 }
 
+/// The `order` workload (`LEDGER_SET=order`): the same lookups with the
+/// indexed or more selective equality written second. An LLM caller writes
+/// conjuncts in whatever order the question came in.
+///
+/// 0. unindexed `status` first, unique indexed `email` second;
+/// 1. unindexed `verified` first, indexed `city` second;
+/// 2. both indexed, the low-cardinality `city` first, unique `email` second;
+/// 3. three conjuncts, the only indexed one last.
+fn order_statements(probe: usize) -> [String; 4] {
+    let city = city_of(probe | 3).unwrap_or_else(|| "city0".to_owned());
+    [
+        format!(
+            "MATCH (n:Person) WHERE n.status = 'pending' AND n.email = 'u{probe}@ex.org' \
+             RETURN n.name"
+        ),
+        format!("MATCH (n:Person) WHERE n.verified = true AND n.city = '{city}' RETURN n.name"),
+        format!(
+            "MATCH (n:Person) WHERE n.city = '{city}' AND n.email = 'u{probe}@ex.org' \
+             RETURN n.name"
+        ),
+        format!(
+            "MATCH (n:Person) WHERE n.status = 'active' AND n.verified = true \
+             AND n.email = 'u{probe}@ex.org' RETURN n.name"
+        ),
+    ]
+}
+
+/// The workload statements of the set named by `LEDGER_SET`.
+fn workload_statements(set: &str, probe: usize) -> [String; 4] {
+    if set == "order" {
+        order_statements(probe)
+    } else {
+        statements(probe)
+    }
+}
+
 /// Edge-case statements for the equivalence digest.
 fn edge_statements(probe: usize) -> Vec<String> {
     let city = city_of(probe | 3).unwrap_or_else(|| "city0".to_owned());
     let mut out: Vec<String> = statements(probe).into();
+    out.extend(order_statements(probe));
+    out.extend([
+        "MATCH (n:Person) WHERE n.status = 'pending' AND n.email = 'nobody' RETURN n".to_owned(),
+        "MATCH (n:Person) WHERE n.verified = true AND n.city = null RETURN n".to_owned(),
+        format!("MATCH (n:Person) WHERE n.city = '{city}' AND n.city = 'city0' RETURN n"),
+        format!(
+            "MATCH (n:Person) WHERE n.age = {}.0 AND n.email = 'u{probe}@ex.org' RETURN n",
+            probe % 80
+        ),
+        format!(
+            "MATCH (n:Person) WHERE n.city = '{city}' AND n.email = 'u{probe}@ex.org' \
+             AND n.status = 'active' RETURN n"
+        ),
+        format!(
+            "MATCH (n:Person) WHERE n.status = 'active' AND n.city = '{city}' \
+             AND NOT n.verified = true RETURN n"
+        ),
+        format!(
+            "MATCH (n:Company) WHERE n.status = 'active' AND n.email = 'u{probe}@ex.org' RETURN n"
+        ),
+        format!(
+            "MATCH (n:Person) WHERE n.verified = true AND n.city = '{city}' RETURN n.name, n.age \
+             ORDER BY n.age DESC, n.name ASC LIMIT 7"
+        ),
+    ]);
     out.extend([
         format!("MATCH (n:Person) WHERE n.city = '{city}' AND n.age > 40 AND n.verified = false RETURN n"),
         format!("MATCH (n:Person) WHERE n.age > 40 AND n.city = '{city}' RETURN n"),
@@ -268,11 +331,17 @@ struct Work {
 
 // Not inlined, so `--toggle-collect='*run_queries*'` always finds it.
 #[inline(never)]
-fn run_queries(db: &AletheiaDB, node_count: usize, iters: usize, only: Option<usize>) -> Work {
+fn run_queries(
+    db: &AletheiaDB,
+    set: &str,
+    node_count: usize,
+    iters: usize,
+    only: Option<usize>,
+) -> Work {
     let mut work = Work::default();
     for i in 0..iters {
         let probe = (i * 37 + 3) % node_count;
-        for (k, q) in statements(probe).into_iter().enumerate() {
+        for (k, q) in workload_statements(set, probe).into_iter().enumerate() {
             if only.is_some_and(|o| o != k) {
                 continue;
             }
@@ -363,6 +432,42 @@ fn oracle(fx: &Fixture, probe: usize) -> [Vec<u64>; 4] {
     out
 }
 
+/// Independent oracle for the `order` set, in the same style as [`oracle`].
+fn order_oracle(fx: &Fixture, probe: usize) -> [Vec<u64>; 4] {
+    let city = city_of(probe | 3).unwrap_or_else(|| "city0".to_owned());
+    let email = format!("u{probe}@ex.org");
+    let mut out: [Vec<u64>; 4] = Default::default();
+    for (i, id) in fx.ids.iter().enumerate() {
+        let Ok(n) = fx.db.get_node(*id) else { continue };
+        if label_of(i) != "Person" {
+            continue;
+        }
+        let p = &n.properties;
+        let verified = match p.get("verified") {
+            Some(PropertyValue::Bool(b)) => Some(*b),
+            Some(PropertyValue::Null) | None => None,
+            Some(_) => Some(false),
+        };
+        let email_eq = eq_str(p, "email", &email);
+        if and3(eq_str(p, "status", "pending"), email_eq) {
+            out[0].push(id.as_u64());
+        }
+        if and3(verified, eq_str(p, "city", &city)) {
+            out[1].push(id.as_u64());
+        }
+        if and3(eq_str(p, "city", &city), email_eq) {
+            out[2].push(id.as_u64());
+        }
+        if and3(eq_str(p, "status", "active"), verified) && email_eq == Some(true) {
+            out[3].push(id.as_u64());
+        }
+    }
+    for v in &mut out {
+        v.sort_unstable();
+    }
+    out
+}
+
 fn verify(fx: &Fixture, node_count: usize) {
     let mut checked = 0_usize;
     let mut mismatched = 0_usize;
@@ -373,8 +478,11 @@ fn verify(fx: &Fixture, node_count: usize) {
         .filter(|p| *p < node_count)
         .collect();
     for &probe in &probes {
-        let want = oracle(fx, probe);
-        for (q, want) in statements(probe).iter().zip(want.iter()) {
+        let sets = [
+            (statements(probe), oracle(fx, probe)),
+            (order_statements(probe), order_oracle(fx, probe)),
+        ];
+        for (q, want) in sets.iter().flat_map(|(qs, ws)| qs.iter().zip(ws.iter())) {
             let got = node_ids_of(
                 &fx.db
                     .execute_aql(q)
@@ -483,7 +591,7 @@ fn dump(fx: &Fixture, node_count: usize) {
 
 #[cfg(feature = "cypher")]
 fn explain(fx: &Fixture) {
-    for q in statements(3) {
+    for q in statements(3).into_iter().chain(order_statements(3)) {
         for prefix in ["EXPLAIN", "PROFILE"] {
             let rows = fx
                 .db
@@ -519,8 +627,12 @@ fn main() {
             let only = std::env::var("LEDGER_ONLY")
                 .ok()
                 .and_then(|s| s.parse().ok());
-            let work = run_queries(&fx.db, node_count, iters, only);
-            println!("rows={} nodes={node_count} iters={iters}", work.rows);
+            let set = std::env::var("LEDGER_SET").unwrap_or_else(|_| "and".to_owned());
+            let work = run_queries(&fx.db, &set, node_count, iters, only);
+            println!(
+                "rows={} set={set} nodes={node_count} iters={iters}",
+                work.rows
+            );
         }
     }
 }

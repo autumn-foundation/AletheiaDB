@@ -142,6 +142,10 @@ it reads the property in place and clones only the 23% of nodes that match.
 
 ### Equivalence
 
+(The harness later gained the `order` set and more edge cases, which change
+`verify` and `dump` totals; current digests are in
+[conjunct-order.md](conjunct-order.md).)
+
 - `verify`: 272 statements, 50,738 oracle rows, 0 mismatches (unchanged).
 - `dump` digests identical before and after: 1,000 nodes
   `55bca91555912de7`, 5,000 nodes `fe4d5158e0965881` (3,840 statements each:
