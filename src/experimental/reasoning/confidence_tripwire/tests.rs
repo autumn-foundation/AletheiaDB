@@ -430,3 +430,32 @@ proptest! {
         prop_assert!(falling.is_none() || rising.is_none());
     }
 }
+
+// ---- Issue #4042: a fact behind a correction ----
+
+/// `C` cites `B@v1`; `B` is corrected with `A` as its justification, then `A`
+/// is retracted. `C` crosses with `A`'s retraction as the cause, two hops
+/// away.
+#[test]
+fn a_fact_citing_an_old_version_of_a_corrected_intermediate_trips() {
+    let db = AletheiaDB::new().unwrap();
+    let a = mk(&db, Some(0.9), &[]);
+    let b = mk(&db, Some(0.8), &[]);
+    let c = mk(&db, None, &[b]);
+    db.update_node_with_lineage(node(b), PropertyMap::new(), &[a])
+        .unwrap();
+    let since = time::now();
+    db.retract_node(node(a), time::now()).unwrap();
+
+    let report = db
+        .confidence_tripwire(&TripwireQuery::new(0.5, since, time::now()))
+        .unwrap();
+
+    let crossing = crossing_for(&report, c);
+    approx(crossing.before, 0.9);
+    approx(crossing.after, 0.0);
+    assert_eq!(crossing.causes.len(), 1);
+    assert_eq!(crossing.causes[0].change.entity_id, node(a).as_u64());
+    assert_eq!(crossing.causes[0].depth, 2);
+    assert!(has_crossing(&report, b));
+}

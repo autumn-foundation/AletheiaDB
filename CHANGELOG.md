@@ -12,6 +12,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Edge builds: a rolling GitHub prerelease tagged `edge`, rebuilt daily from
   trunk, with the `aletheia` CLI archives and the Python wheels. Never
   published to crates.io or PyPI (ADR-0075).
+- Trust reach (experimental, `semantic-reasoning`):
+  `AletheiaDB::trust_dependents(&TrustReachQuery)` answers "whose computed
+  confidence reads this fact?". It walks the graph the trust evaluator walks
+  (each reference resolved to its visible head, the head's lineage followed),
+  so it finds a conclusion that cites an old version of a fact later corrected
+  with the root as its justification, which no version-pinned
+  `downstream_lineage` walk reaches. Each dependent comes with its hop depth,
+  a shortest-path predecessor and its visible head; `with_as_of` evaluates at
+  a past transaction time. See ADR-0076.
+
+### Fixed
+
+- `preview_retraction` and `confidence_tripwire` (experimental,
+  `semantic-reasoning`) no longer miss a conclusion that cites an older version
+  of an intermediate fact whose newer version derives from the retracted or
+  changed fact (#4042). Both now take their candidates from trust reach. The
+  preview also stops counting, as `unchanged`, facts the evaluator never reads
+  the target for, and `MAX_DOWNSTREAM_PER_VERSION` is gone from both modules.
 
 ### Changed
 

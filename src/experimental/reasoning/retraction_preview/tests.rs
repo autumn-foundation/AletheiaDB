@@ -562,3 +562,42 @@ proptest! {
         }
     }
 }
+
+// ---- Issue #4042: a conclusion behind a correction ----
+
+/// `C` cites `B@v1`; `B` is corrected with `A` as its justification. Trust
+/// runs `C -> B@v2 -> A`, so retracting `A` zeroes `C` too.
+#[test]
+fn a_conclusion_citing_an_old_version_of_a_corrected_intermediate_moves() {
+    let db = AletheiaDB::new().unwrap();
+    let a = mk(&db, "Fact", Some(0.9), &[]);
+    let b = mk(&db, "Fact", Some(0.8), &[]);
+    let c = mk(&db, "Fact", None, &[b]);
+    db.update_node_with_lineage(node(b), PropertyMap::new(), &[a])
+        .unwrap();
+
+    let report = preview(&db, &[a]);
+
+    let impact = impact_for(&report, c);
+    approx(impact.before, 0.9);
+    approx(impact.after, 0.0);
+    assert_eq!(impact.depth, 2);
+    assert!(has_impact(&report, b));
+    assert_preview_matches_real_retraction(&db, &[a]);
+}
+
+/// `B@v1` was derived from `A`, but `B`'s head is not: the evaluator no
+/// longer reads `A` for `B`, so `B` is neither an impact nor "unchanged".
+#[test]
+fn a_superseded_justification_is_not_a_candidate() {
+    let db = AletheiaDB::new().unwrap();
+    let a = mk(&db, "Fact", Some(0.9), &[]);
+    let other = mk(&db, "Fact", Some(0.7), &[]);
+    let b = mk(&db, "Fact", None, &[a]);
+    db.update_node_with_lineage(node(b), PropertyMap::new(), &[other])
+        .unwrap();
+
+    let report = preview(&db, &[a]);
+
+    assert_eq!(report, RetractionPreview::default());
+}

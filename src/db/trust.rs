@@ -820,6 +820,43 @@ impl AletheiaDB {
         ))
     }
 
+    /// The inputs the trust evaluator reads for each fact in `facts` at
+    /// transaction time `tt` (valid time now): the fact's visible head and the
+    /// sources of that head's visible lineage record.
+    ///
+    /// This is the edge set [`computed_confidence_as_of`] walks, one hop at a
+    /// time: a reference resolves to the visible head, and only the head's
+    /// lineage is followed. A fact whose head is terminal (retracted, deleted,
+    /// or not yet recorded at `tt`) evaluates to `0.0` without reading its
+    /// sources, and a head with no visible lineage is a leaf; neither is
+    /// returned. Each entry of `facts` only names an entity (its version is
+    /// not used to pick the head). One `historical` read guard covers the
+    /// batch.
+    ///
+    /// [`computed_confidence_as_of`]: Self::computed_confidence_as_of
+    pub(crate) fn trust_inputs_as_of(
+        &self,
+        facts: &[LineageRef],
+        tt: Timestamp,
+    ) -> Vec<(LineageRef, Vec<LineageRef>)> {
+        let now = time::now();
+        let historical = self.historical.read();
+        facts
+            .iter()
+            .filter_map(|reference| {
+                let resolved = self.resolve_ref(*reference, tt, now, &historical);
+                if resolved.terminal.is_some() {
+                    return None;
+                }
+                let record = self.visible_lineage(resolved.version, tt)?;
+                Some((
+                    LineageRef::new(reference.entity, resolved.version),
+                    record.sources,
+                ))
+            })
+            .collect()
+    }
+
     // ===================================================================
     // Explainable breakdown (AC3)
     // ===================================================================
