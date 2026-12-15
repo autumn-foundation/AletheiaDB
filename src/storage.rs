@@ -14,6 +14,8 @@
 pub mod backup;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod checkpoint;
+/// Crash-safe durable file write primitives (temp → fsync → rename → dir fsync).
+pub(crate) mod durable_write;
 // Only reached from the (gated) tiered cold-storage tier.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod cold_change_directory;
