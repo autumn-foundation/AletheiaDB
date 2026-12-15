@@ -436,6 +436,10 @@ Priority (lines without tests):
       `TenantHandle::mcp_server` moves).
 - [ ] Each extracted crate gets `publish = false` until a release decides
       otherwise.
+- The edges a split must remove are counted by
+  `upward_layer_edges_stay_within_the_ratchet` in `tests/module_layout.rs`
+  (added 2026-12-14 at 134 edges in 12 pairs; the count grew from 82 in
+  March 2026). A crate can move out when no budgeted pair starts in it.
 
 ### Phase 7 (optional) — Verified core
 
