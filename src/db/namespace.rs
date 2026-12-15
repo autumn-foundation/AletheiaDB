@@ -357,7 +357,7 @@ impl NamespaceRegistry {
         })
         .map_err(|e| Error::Other(format!("failed to serialize namespace registry: {e}")))?;
 
-        crate::db::durable_write::write_sidecar(path, &serialized)?;
+        crate::storage::durable_write::write_sidecar(path, &serialized)?;
         Ok(())
     }
 }

@@ -22,6 +22,8 @@ pub(crate) mod cold_change_directory;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod compression;
 pub mod current;
+/// Crash-safe durable file write primitives (temp → fsync → rename → dir fsync).
+pub(crate) mod durable_write;
 pub mod historical;
 pub mod index_persistence;
 #[cfg(not(target_arch = "wasm32"))]

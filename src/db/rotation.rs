@@ -2004,13 +2004,13 @@ fn serialize_ledger(ledger: &RotationLedger) -> Result<String> {
 /// Durable, ordered file write: temp file → `sync_all` → atomic rename → fsync
 /// of the parent directory.
 ///
-/// Moved to [`crate::db::durable_write`] (an always-compiled module) so the
+/// Moved to [`crate::storage::durable_write`] (an always-compiled module) so the
 /// small set of durable-breadcrumb writers can share it without depending on the
 /// disk/encryption-only rotation engine. Re-exported here so the historical
 /// `crate::db::rotation::write_durable` path (and this module's internal ledger
 /// writers) keep working unchanged.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use crate::db::durable_write::write_durable;
+pub(crate) use crate::storage::durable_write::write_durable;
 
 pub(crate) fn clear_rotation_state(manager: &IndexPersistenceManager) {
     let path = rotation_state_path(manager);

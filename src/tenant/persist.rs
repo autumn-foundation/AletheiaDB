@@ -135,7 +135,7 @@ impl TenantManager {
         })
         .map_err(|e| Error::Other(format!("failed to serialize tenant registry: {e}")))?;
 
-        crate::db::durable_write::write_sidecar(&path, &serialized).map_err(Error::Io)?;
+        crate::storage::durable_write::write_sidecar(&path, &serialized).map_err(Error::Io)?;
         Ok(())
     }
 }
