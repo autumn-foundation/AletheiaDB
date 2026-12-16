@@ -72,7 +72,7 @@ pub(crate) fn read_key_derivation(data_dir: &Path) -> Result<Option<KeyDerivatio
 pub(crate) fn write_key_derivation(data_dir: &Path, kdf: KeyDerivationAlgorithm) -> Result<()> {
     std::fs::create_dir_all(data_dir)
         .map_err(|e| StorageError::io_error(format!("Failed to create data dir: {e}")))?;
-    crate::storage::durable_write::write_durable(
+    crate::db::durable_write::write_durable(
         &key_derivation_state_path(data_dir),
         format!("kdf={}\n", kdf.id()).as_bytes(),
     )

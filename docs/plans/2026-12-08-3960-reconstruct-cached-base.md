@@ -136,3 +136,24 @@ the time for each read is fixed: the map copy on the first edit and the cache
 insert. The gain is larger when each step is a cold read, which this
 benchmark does not measure. `cache_miss_reconstruction` has a primary cache
 of capacity 0, so the one lookup always misses. That is the worst case.
+
+## Addendum: structural carry-forwards (2026-12-15)
+
+Every ordinary update appends a structural carry-forward before the new
+write (ADR-0061), so a real chain alternates write, carry-forward, write.
+`get_node_history` and other history scans skip carry-forwards, so the
+version a scan read just before is two steps back, not one. The lookup at
+the predecessor always missed, and each history read walked to the anchor.
+The benchmark above calls `add_node_version` directly and has no
+carry-forwards, so it did not show this.
+
+Change: the walk also looks up each hot delta while every version it passed
+after the target is structural. The window ends at the first non-structural
+delta, so a chain without carry-forwards does exactly the lookups it did
+before. S1 to S4 are unchanged. The property test now marks random versions
+structural.
+
+`examples/bolt_temporal_reconstruction_workload.rs` (500 nodes, 50 writes
+each, `anchor_interval` 50), callgrind: query phase 755.4M to 189.1M
+instructions (-75.0%), whole run 2,003.3M to 1,437.0M (-28.3%).
+

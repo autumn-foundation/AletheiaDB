@@ -226,6 +226,67 @@ fn hot_ancestor_past_predecessor_is_not_looked_up() {
     assert_eq!(storage.cache_metrics().partial_cache_hits, 0);
 }
 
+/// Adds a node chain shaped like ordinary updates (ADR-0061): writes
+/// `1, 3, 5, ...` with a structural carry-forward between each pair. The
+/// carry-forward before write `k` restates write `k - 2`.
+fn add_node_chain_with_carry_forwards(storage: &mut HistoricalStorage, writes: u64) {
+    let node = NodeId::new(1).unwrap();
+    let label = GLOBAL_INTERNER.intern("Item").unwrap();
+    for w in 0..writes {
+        let seq = 2 * w + 1;
+        if w > 0 {
+            let t = Timestamp::from(1000 * (seq as i64 - 1));
+            let id = VersionId::structural(seq - 1).unwrap();
+            storage
+                .add_node_version(node, id, t, t, label, props(seq as i64 - 2), false)
+                .unwrap();
+        }
+        let t = Timestamp::from(1000 * seq as i64);
+        storage
+            .add_node_version(node, vid(seq), t, t, label, props(seq as i64), false)
+            .unwrap();
+    }
+}
+
+/// A history scan skips structural carry-forwards, so the cached version is
+/// the previous write, behind the carry-forward. The walk looks past
+/// structural versions to it.
+#[test]
+fn predecessor_behind_structural_carry_forward_is_looked_up() {
+    let config = AnchorConfig {
+        anchor_interval: 50,
+        max_delta_chain: 100,
+    };
+    let mut storage = HistoricalStorage::with_config(config);
+    add_node_chain_with_carry_forwards(&mut storage, 5);
+    storage.__test_clear_property_cache();
+    storage.reconstruct_node_properties(vid(7)).unwrap();
+
+    let v9 = storage.reconstruct_node_properties(vid(9)).unwrap();
+    assert_eq!(n_of(&v9), Some(9));
+    let metrics = storage.cache_metrics();
+    assert_eq!(metrics.partial_cache_hits, 1);
+    assert_eq!(metrics.full_reconstructions, 2);
+}
+
+/// The window ends at the first write: a cached write two writes back is
+/// not looked up, as for a chain without carry-forwards.
+#[test]
+fn write_past_structural_window_is_not_looked_up() {
+    let config = AnchorConfig {
+        anchor_interval: 50,
+        max_delta_chain: 100,
+    };
+    let mut storage = HistoricalStorage::with_config(config);
+    add_node_chain_with_carry_forwards(&mut storage, 5);
+    storage.__test_clear_property_cache();
+    storage.reconstruct_node_properties(vid(5)).unwrap();
+
+    let v9 = storage.reconstruct_node_properties(vid(9)).unwrap();
+    assert_eq!(n_of(&v9), Some(9));
+    assert_eq!(storage.cache_metrics().partial_cache_hits, 0);
+}
+
 /// A hot anchor predecessor is not looked up: the walk reads its record in
 /// the next step, at the same cost.
 #[test]
@@ -408,7 +469,17 @@ proptest! {
         warm in prop::collection::vec(any::<prop::sample::Index>(), 0..10),
         removed in prop::collection::vec(any::<prop::sample::Index>(), 0..4),
         order in prop::collection::vec(any::<prop::sample::Index>(), 1..40),
+        structural_mask in any::<u64>(),
     ) {
+        // Version `k` (0-based) gets a structural id when bit `k % 64` is set.
+        let id_of = |k: usize| {
+            let seq = k as u64 + 1;
+            if structural_mask & (1 << (k % 64)) != 0 {
+                VersionId::structural(seq).unwrap()
+            } else {
+                vid(seq)
+            }
+        };
         let config = AnchorConfig { anchor_interval, max_delta_chain: 100 };
         let cache_size = if no_primary_cache { 0 } else { 10_000 };
         let new_storage = || HistoricalStorage::with_config_retention_and_cache_size(
@@ -435,7 +506,7 @@ proptest! {
                 }
             }
             let map = builder.build();
-            let id = vid(k as u64 + 1);
+            let id = id_of(k);
             let t = Timestamp::from(1000 * (k as i64 + 1));
             node_storage
                 .add_node_version(node, id, t, t, label, map.clone(), false)
@@ -450,18 +521,18 @@ proptest! {
         edge_storage.__test_clear_edge_property_cache();
         for i in &warm {
             let k = i.index(written.len());
-            node_storage.reconstruct_node_properties(vid(k as u64 + 1)).unwrap();
-            edge_storage.reconstruct_edge_properties(vid(k as u64 + 1)).unwrap();
+            node_storage.reconstruct_node_properties(id_of(k)).unwrap();
+            edge_storage.reconstruct_edge_properties(id_of(k)).unwrap();
         }
         for i in &removed {
-            let id = vid(i.index(written.len()) as u64 + 1);
+            let id = id_of(i.index(written.len()));
             node_storage.__test_remove_node_version(id);
             edge_storage.__test_remove_edge_version(id);
         }
 
         for i in &order {
             let k = i.index(written.len());
-            let id = vid(k as u64 + 1);
+            let id = id_of(k);
             for is_node in [true, false] {
                 let storage = if is_node { &node_storage } else { &edge_storage };
                 let before = storage.cache_metrics();

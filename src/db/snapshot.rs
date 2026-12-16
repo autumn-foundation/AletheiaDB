@@ -474,7 +474,7 @@ impl SnapshotRegistry {
         })
         .map_err(|e| Error::Other(format!("failed to serialize snapshot registry: {e}")))?;
 
-        crate::storage::durable_write::write_sidecar(path, &serialized)?;
+        crate::db::durable_write::write_sidecar(path, &serialized)?;
         Ok(())
     }
 }

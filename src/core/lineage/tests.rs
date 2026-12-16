@@ -357,3 +357,13 @@ fn records_returns_every_derivation() {
     assert_eq!(records[1].sources, vec![a, b]);
     assert_eq!(records[1].recorded_at, ts(2));
 }
+
+#[test]
+fn fact_status_tokens_are_stable() {
+    assert_eq!(FactStatus::Current.as_str(), "current");
+    assert_eq!(FactStatus::Superseded.as_str(), "superseded");
+    assert_eq!(FactStatus::Absent.as_str(), "absent");
+    // The old path keeps naming the same type.
+    let old: crate::db::lineage::FactStatus = FactStatus::Absent;
+    assert_eq!(old, FactStatus::Absent);
+}

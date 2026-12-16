@@ -44,6 +44,9 @@ pub mod constraint_builder;
 /// reuses the audit signing key, so the module needs `crate::audit`.
 #[cfg(feature = "audit-export")]
 pub mod crypto_shred;
+/// Crash-safe durable file write primitives (temp → fsync → rename → dir fsync).
+/// Lives in `storage` so lower layers can use it; kept here under its old path.
+pub(crate) use crate::storage::durable_write;
 /// Encrypted → plaintext migration engine — `encryption disable` (Issue #3616 PR4).
 ///
 /// Disk/encryption migration engine (redb cold tier + index re-encryption);
@@ -99,7 +102,7 @@ pub mod replication_role;
 ///
 /// Disk/encryption key-rotation engine (redb cold tier + index re-encryption);
 /// absent on the wasm32 ephemeral profile. The shared crash-safe file-write
-/// primitive lives in [`crate::storage::durable_write`].
+/// primitive lives in [`durable_write`].
 #[cfg(not(target_arch = "wasm32"))]
 pub mod rotation;
 /// Graph schema discovery (labels, edge types, property keys).
