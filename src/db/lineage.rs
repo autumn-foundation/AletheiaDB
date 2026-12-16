@@ -28,52 +28,13 @@
 use crate::api::transaction::{WriteOps, WriteRequestOptions};
 use crate::core::error::{Error, Result, ResultExt};
 use crate::core::id::{EdgeId, EntityId, NodeId, VersionId};
-/// Moved to [`crate::core::lineage`]; re-exported so the old path keeps working.
-pub use crate::core::lineage::FactStatus;
+/// Moved to [`crate::core::lineage`]; re-exported so the old paths keep working.
+pub use crate::core::lineage::{FactStatus, LineageView, LineageViewEntry};
 use crate::core::lineage::{
     LineageClosure, LineageError, LineageQueryOptions, LineageRecord, LineageRef,
 };
 use crate::core::property::PropertyMap;
 use crate::db::AletheiaDB;
-
-/// One entry in a resolved lineage closure: a referenced fact version, the
-/// minimum hop distance from the query root, and the referenced fact's
-/// current-state status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LineageViewEntry {
-    /// The reached fact version (entity + version).
-    pub reference: LineageRef,
-    /// Minimum hop distance from the query root (`1` = direct
-    /// parent/child).
-    pub depth: usize,
-    /// Current-state status of the referenced fact.
-    pub status: FactStatus,
-}
-
-/// A resolved lineage closure returned by the database API.
-///
-/// Like [`LineageClosure`] but with each entry's current-state
-/// [`FactStatus`] resolved. Entries are ordered breadth-first (increasing
-/// depth) and exclude the query root.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LineageView {
-    /// The fact the closure was computed from.
-    pub root: LineageRef,
-    /// The reachable fact versions with depth and status.
-    pub entries: Vec<LineageViewEntry>,
-    /// `true` if traversal stopped at the entry `limit` or `max_depth` bound
-    /// with more of the graph unexplored (mirrors the `has_more` pagination
-    /// convention, Issue #3226).
-    pub has_more: bool,
-}
-
-impl LineageView {
-    /// Number of distinct fact versions in the closure (excludes the root).
-    #[inline]
-    pub fn count(&self) -> usize {
-        self.entries.len()
-    }
-}
 
 impl AletheiaDB {
     /// Create a node declared as derived from `derived_from` — a set of
