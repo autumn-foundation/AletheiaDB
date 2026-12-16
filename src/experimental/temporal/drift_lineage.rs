@@ -35,8 +35,9 @@ use std::collections::BTreeMap;
 use crate::AletheiaDB;
 use crate::core::error::Result;
 use crate::core::id::{EntityId, NodeId, VersionId};
-use crate::core::lineage::{LineageQueryOptions, LineageRef};
-use crate::db::lineage::{FactStatus, LineageView, LineageViewEntry};
+use crate::core::lineage::{
+    FactStatus, LineageQueryOptions, LineageRef, LineageView, LineageViewEntry,
+};
 
 use super::drift_alarm::{DRIFT_ALARM_LABEL, alarm_from_node, invalid_argument, not_found};
 
