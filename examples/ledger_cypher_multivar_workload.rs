@@ -41,8 +41,10 @@
 //!   values and labels, two labels, `OR`, `NOT`, conjuncts on both ends, two
 //!   comma patterns, a repeated variable, self-loops, deleted, retracted,
 //!   re-emailed and namespaced nodes, `ORDER BY` with a tiebreaker, `LIMIT`,
-//!   `DISTINCT`). Two builds that print the same digest returned the same
-//!   rows in the same order.
+//!   `DISTINCT`). Rows of a statement without `ORDER BY` are sorted first,
+//!   because adjacency order is not stable from run to run. Two builds that
+//!   print the same digest returned the same rows (in the same order where
+//!   the statement orders them).
 //!
 //! ```text
 //! cargo build --profile bench --features cypher --example ledger_cypher_multivar_workload
@@ -497,14 +499,20 @@ fn dump(fx: &Fixture, node_count: usize) {
         .chain([17, 34, 58, 89, 97]);
     for probe in probes.filter(|p| *p < node_count) {
         for q in edge_statements(probe, node_count) {
-            let lines: Vec<String> = match fx.db.execute_cypher(&q).and_then(|r| r.collect_all())
-            {
-                Ok(rows) => rows.iter().map(row_line).collect(),
-                Err(e) => {
-                    errors.insert(format!("{e}"));
-                    vec![format!("err {e}")]
-                }
-            };
+            let mut lines: Vec<String> =
+                match fx.db.execute_cypher(&q).and_then(|r| r.collect_all()) {
+                    Ok(rows) => rows.iter().map(row_line).collect(),
+                    Err(e) => {
+                        errors.insert(format!("{e}"));
+                        vec![format!("err {e}")]
+                    }
+                };
+            // Adjacency order differs run to run, so rows without `ORDER BY`
+            // are compared as a sorted multiset. Every `ORDER BY` here ends
+            // with a tiebreaker, or ties render the same line.
+            if !q.contains("ORDER BY") {
+                lines.sort_unstable();
+            }
             rows_total += lines.len();
             statements_run += 1;
             (&q, lines).hash(&mut h);

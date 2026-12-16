@@ -64,7 +64,15 @@ inline `{email: ...}` check on every node); `drop_glue::<PropertyValue>`
 
 ### Equivalence digests (`LEDGER_MODE=dump`)
 
+Adjacency order is not stable from run to run, so `dump` sorts the rows of a
+statement without `ORDER BY` before hashing (the first baseline commit hashed
+them unsorted and printed a different digest each run). Every `ORDER BY` in
+the set ends with a tiebreaker, or tied rows render the same line.
+
 | Nodes | statements | rows | digest |
 |---:|---:|---:|---|
-| 1,000 | 1,440 | 76,919 | `202535b386e1dc98` |
-| 5,000 | 1,440 | 413,917 | `a81d47ce3517d279` |
+| 1,000 | 1,440 | 76,919 | `908cb2ddbe55041c` |
+| 5,000 | 1,440 | 413,917 | `732a53f41ad44be4` |
+| 20,000 | 1,440 | 1,282,302 | `dfcc47b2580295b6` |
+
+`verify` at 20,000 nodes: 216 statements, 413 oracle pairs, 0 mismatches.
