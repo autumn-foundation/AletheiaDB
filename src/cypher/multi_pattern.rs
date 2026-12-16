@@ -45,6 +45,13 @@
 //!   if no conjunct can cause an error. If a conjunct can cause an error, the
 //!   matcher applies the full predicate after the match. The result rows and
 //!   their order do not change.
+//! * **Index anchors.** When a pattern's first node has a string or bool
+//!   equality on an indexed `(label, property)` -- an inline property or a
+//!   pushed `WHERE` conjunct on that node alone -- its candidates come from
+//!   the index bucket instead of a scan of every node. The element check and
+//!   the pushed conjuncts still run on each candidate, so the rows do not
+//!   change. A number never anchors: `=` coerces `Int` and `Float`, and the
+//!   index holds no floats.
 //! * **Parameters.** An unbound `$param` in a pattern or in `WHERE` always
 //!   causes an error, before the match starts.
 //!
@@ -566,7 +573,7 @@ impl MultiEval<'_> {
                         .as_deref()
                         .is_some_and(|v| bound_vars.contains(v)) =>
                 {
-                    let mut memo = self.scan_node_candidates(first)?;
+                    let mut memo = self.first_node_candidates(first)?;
                     if let Some(var) = &first.variable {
                         self.retain_passing(&mut memo, var)?;
                     }
@@ -837,11 +844,118 @@ impl MultiEval<'_> {
         Ok(())
     }
 
+    /// The candidates for a pattern's first node: every node that satisfies
+    /// the node element's labels and inline properties.
+    ///
+    /// When an equality on the node has an index (see
+    /// [`Self::index_anchors`]), the candidates come from the index bucket of
+    /// the smallest anchor, then the same element check as the scan. Every
+    /// node the scan keeps has the anchor's label and value, so it is in the
+    /// bucket: the result holds the same nodes. Its order differs; the caller
+    /// sorts by id. Without an anchor, this is [`Self::scan_node_candidates`].
+    fn first_node_candidates(&self, patt: &CypherNodePattern) -> Result<Vec<Node>, CypherError> {
+        let Some(ids) = self
+            .index_anchors(patt)
+            .iter()
+            .map(|a| {
+                self.db
+                    .current
+                    .find_nodes_by_property(a.label, a.key, &a.value)
+            })
+            .min_by_key(Vec::len)
+        else {
+            return self.scan_node_candidates(patt);
+        };
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            // A node deleted since the probe is gone from the scan too.
+            let Ok(node) = self.db.current.get_node(id) else {
+                continue;
+            };
+            if self.node_element_matches(&node, patt)? {
+                out.push(node);
+            }
+        }
+        Ok(out)
+    }
+
     /// The equalities on a pattern's first node that an equality index can
-    /// answer exactly. Not implemented yet: the first node is always scanned.
-    #[allow(clippy::unused_self)]
-    fn index_anchors<'s>(&'s self, _patt: &'s CypherNodePattern) -> Vec<IndexAnchor<'s>> {
-        Vec::new()
+    /// answer exactly: `(label, key) = value` where the node element has
+    /// `label`, `(label, key)` has an index, and `value` is a string or a
+    /// bool. The equality comes from an inline property (`{key: value}`) or
+    /// from a pushed `WHERE` conjunct `var.key = value` (either side) that
+    /// reads only the node's variable.
+    ///
+    /// Not an anchor:
+    ///
+    /// - a number: `=` coerces `Int` and `Float` and the index has no
+    ///   `Float`s, so the bucket can miss a node the scan keeps;
+    /// - `null` and other types, which the index does not hold;
+    /// - a conjunct when pushdown is off ([`WhereFilter::Post`]): the full
+    ///   predicate then runs after the match on every candidate, and a
+    ///   smaller candidate set could hide its error.
+    fn index_anchors<'s>(&'s self, patt: &'s CypherNodePattern) -> Vec<IndexAnchor<'s>> {
+        let mut equalities: Vec<(&str, PropertyValue)> = Vec::new();
+        for (key, value) in &patt.properties {
+            if let Ok(value) = self.cypher_value_to_property(value) {
+                equalities.push((key.as_str(), value));
+            }
+        }
+        if let (WhereFilter::Push(push), Some(var)) = (&self.filter, patt.variable.as_deref()) {
+            for (conjunct, reads) in &push.bound {
+                if reads.as_slice() != [var] {
+                    continue;
+                }
+                if let Some((key, value)) = self.equality_on(conjunct, var) {
+                    equalities.push((key, value));
+                }
+            }
+        }
+        let mut anchors = Vec::new();
+        for (key, value) in equalities {
+            if !matches!(value, PropertyValue::String(_) | PropertyValue::Bool(_)) {
+                continue;
+            }
+            for label in &patt.labels {
+                if self.db.current.has_property_index(label, key) {
+                    anchors.push(IndexAnchor {
+                        label: label.as_str(),
+                        key,
+                        value: value.clone(),
+                    });
+                }
+            }
+        }
+        anchors
+    }
+
+    /// `(key, value)` if `conjunct` is `var.key = value` or `value = var.key`
+    /// with a literal or bound-parameter `value`.
+    fn equality_on<'q>(
+        &self,
+        conjunct: &'q CypherExpr,
+        var: &str,
+    ) -> Option<(&'q str, PropertyValue)> {
+        let CypherExpr::Comparison {
+            left,
+            op: CypherCompOp::Eq,
+            right,
+        } = ungroup(conjunct)
+        else {
+            return None;
+        };
+        let (prop, value) = match (ungroup(left), ungroup(right)) {
+            (CypherExpr::Property { variable, property }, CypherExpr::Value(v))
+            | (CypherExpr::Value(v), CypherExpr::Property { variable, property })
+                if variable == var =>
+            {
+                (property.as_str(), v)
+            }
+            _ => return None,
+        };
+        self.cypher_value_to_property(value)
+            .ok()
+            .map(|value| (prop, value))
     }
 
     /// Every node satisfying a node element's labels and inline properties.
@@ -1256,11 +1370,18 @@ enum WhereFilter<'q> {
 /// An equality on a pattern's first node that a property index answers:
 /// the node has `label` and `key = value` (see [`MultiEval::index_anchors`]).
 #[derive(Debug)]
-#[allow(dead_code)]
 struct IndexAnchor<'p> {
     label: &'p str,
     key: &'p str,
     value: PropertyValue,
+}
+
+/// `expr` without its enclosing parentheses.
+fn ungroup(mut expr: &CypherExpr) -> &CypherExpr {
+    while let CypherExpr::Grouped(inner) = expr {
+        expr = inner;
+    }
+    expr
 }
 
 /// The top-level `AND` conjuncts of a `WHERE` clause, ready for pushdown.

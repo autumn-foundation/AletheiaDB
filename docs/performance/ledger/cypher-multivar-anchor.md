@@ -76,3 +76,78 @@ the set ends with a tiebreaker, or tied rows render the same line.
 | 20,000 | 1,440 | 1,282,302 | `dfcc47b2580295b6` |
 
 `verify` at 20,000 nodes: 216 statements, 413 oracle pairs, 0 mismatches.
+
+In q0 at 5,000 nodes, `extend_from` (the hop that builds the 3 answer rows)
+is 0.25% of the statement's instructions; the other 99.7% is the first-node
+scan.
+
+## Change: answer the first node from the index
+
+`MultiEval::first_node_candidates` replaces the scan for a pattern's first
+node when `MultiEval::index_anchors` finds an equality the index can answer
+exactly: the node element has `label`, `(label, key)` has an equality index,
+and the value is a string or a bool, from an inline property or from a pushed
+`WHERE` conjunct `var.key = value` (either side, literal or bound parameter)
+that reads only that variable. With several anchors, the smallest bucket
+wins. Each node of the bucket still goes through the element check (all
+labels, all inline properties) and the pushed conjuncts, then the memo is
+sorted by id as before, so the candidate list is the same list.
+
+Not anchors: numbers (`=` coerces `Int` and `Float`; the index holds no
+`Float`, so the `Int` bucket misses a stored `1.0`), `null`, a conjunct that
+reads another variable, `OR`/`NOT`, and any conjunct when pushdown is off
+(a fallible conjunct: the full predicate then runs on every candidate, and a
+smaller set could hide its error). No index is added; this uses the
+`(Person, email)` and `(Person, city)` indexes the fixture already enables,
+so there is no new write cost.
+
+## After
+
+### Instructions (same harness, same command)
+
+| Nodes | total | q0 | q1 | q2 | q3 | q4 (control) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 48,231,228 (-59.6%) | 1,380,888 (-90.9%) | 1,678,698 (-90.1%) | 26,890,337 (-34.8%) | 1,188,320 (-95.8%) | 17,308,721 (+0.4%) |
+| 5,000 | 222,873,229 (-62.1%) | 1,385,480 (-98.0%) | 1,770,794 (-97.9%) | 129,855,031 (-37.1%) | 1,158,046 (-99.2%) | 86,973,830 (+1.1%) |
+| 20,000 | 891,294,439 (-60.8%) | 1,504,685 (-99.4%) | 1,809,308 (-99.4%) | 544,592,055 (-35.3%) | 1,302,487 (-99.8%) | 328,822,854 (+0.4%) |
+
+q0, q1 and q3 no longer grow with the node count (69K to 90K instructions
+per call at every size). q2's anchor is `city`, a bucket of several hundred
+nodes at 20,000, so it keeps the hop work and loses only the scan. q4's
+`Int` equality is not an anchor and stays within callgrind noise.
+
+Profile at 5,000 nodes (inclusive): `match_env` 77.6%, of which
+`extend_from` 40.5% (the hops of q2 and q4), `eval_predicate` 23.5%,
+`order_rows` 13.4%.
+
+### Equivalence
+
+- `dump` digests are identical to the baseline at all three sizes
+  (`908cb2ddbe55041c`, `732a53f41ad44be4`, `dfcc47b2580295b6`): 1,440
+  statements each, including deleted, retracted, re-emailed (old and new
+  address) and namespaced nodes, self-loops, two labels, unknown labels and
+  values, `Int`/`Float`/bool/null literals on indexed keys, `OR`, `NOT`, a
+  repeated variable, two comma patterns, `DISTINCT`, `ORDER BY` with
+  tiebreakers, `SKIP` and `LIMIT`.
+- `verify`: 0 mismatches against the Rust oracle at 1,000, 5,000 and 20,000
+  nodes.
+- `indexed_first_node_matches_the_scan` (proptest, in
+  `src/cypher/multi_pattern/tests.rs`): a generated history of creates,
+  updates (to every value type, and to null), deletes and edges, run with and
+  without the `(P, k)` index, must give the same rows for 7 statements and 9
+  literals (`'s0'`, `'s1'`, `'1'`, `1`, `1.0`, `true`, `false`, `null`, `0`).
+  Passed 1,000 cases. With `Int` allowed as an anchor it fails at once
+  (`MATCH (a:P {k: 1}), (b:Q) ...` misses the node storing `1.0`).
+
+## Reproduce
+
+```text
+cargo build --profile bench --features cypher --example ledger_cypher_multivar_workload
+for n in 1000 5000 20000; do
+  LEDGER_NODES=$n LEDGER_MODE=dump   target/release/examples/ledger_cypher_multivar_workload
+  LEDGER_NODES=$n LEDGER_MODE=verify target/release/examples/ledger_cypher_multivar_workload
+  LEDGER_NODES=$n valgrind --tool=callgrind --toggle-collect='*run_queries*' \
+    --callgrind-out-file=/tmp/ledger_$n.cg target/release/examples/ledger_cypher_multivar_workload
+done
+# one statement: LEDGER_ONLY=0..4
+```

@@ -645,7 +645,7 @@ fn anchor_db() -> AletheiaDB {
 }
 
 /// The `(label, key, value)` anchors that `query`'s first node gets.
-fn anchors_of(db: &AletheiaDB, query: &str) -> Vec<(String, String, PropertyValue)> {
+fn anchors_of(db: &AletheiaDB, query: &str) -> Vec<AnchorTriple> {
     let (pattern, where_clause) = parse_match(query);
     let mut params = HashMap::new();
     params.insert(
@@ -671,7 +671,10 @@ fn anchors_of(db: &AletheiaDB, query: &str) -> Vec<(String, String, PropertyValu
         .collect()
 }
 
-fn email(value: &str) -> (String, String, PropertyValue) {
+/// An anchor as `(label, key, value)`.
+type AnchorTriple = (String, String, PropertyValue);
+
+fn email(value: &str) -> AnchorTriple {
     (
         "P".to_string(),
         "email".to_string(),
@@ -685,7 +688,7 @@ fn email(value: &str) -> (String, String, PropertyValue) {
 #[test]
 fn string_and_bool_equalities_on_an_indexed_key_are_anchors() {
     let db = anchor_db();
-    let cases: [(&str, Vec<(String, String, PropertyValue)>); 7] = [
+    let cases: [(&str, Vec<AnchorTriple>); 7] = [
         (
             "MATCH (a:P {email: 'x'})-[:R]->(b) RETURN a, b",
             vec![email("x")],
