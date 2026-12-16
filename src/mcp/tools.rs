@@ -107,14 +107,15 @@ pub struct LineageQueryRequest {
 
     /// Maximum number of entries to return in this page.
     #[schemars(
-        description = "Maximum number of closure entries to return (default 100). Hitting the \
-                       limit sets has_more and next_offset."
+        description = "Maximum number of closure entries to return (default 100, capped at \
+                       10000). Hitting the limit sets has_more and next_offset."
     )]
     pub limit: Option<usize>,
 
     /// Number of entries to skip (breadth-first order) for pagination.
     #[schemars(
-        description = "Number of closure entries to skip (breadth-first order) for pagination (default 0)."
+        description = "Number of closure entries to skip (breadth-first order) for pagination \
+                       (default 0, capped at 10000)."
     )]
     pub offset: Option<usize>,
 

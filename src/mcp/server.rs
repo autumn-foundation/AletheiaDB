@@ -7304,8 +7304,11 @@ impl AletheiaMcpServer {
         let as_of =
             self.parse_opt_timestamp("as_of_transaction_time", &req.as_of_transaction_time)?;
 
-        let page_limit = req.limit.unwrap_or(100);
-        let offset = req.offset.unwrap_or(0);
+        // The same caps as every other paginated read tool: the store walks
+        // `offset + limit` entries before the page is cut, so both bound the
+        // work and the response.
+        let page_limit = req.limit.unwrap_or(100).min(MAX_RESULT_LIMIT);
+        let offset = req.offset.unwrap_or(0).min(MAX_PAGINATION_OFFSET);
         // Fetch enough to cover the requested page window; slicing happens
         // below so `offset` paginates a stable breadth-first ordering.
         let fetch_limit = offset.saturating_add(page_limit);

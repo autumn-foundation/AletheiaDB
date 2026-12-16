@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `lineage_upstream` / `lineage_downstream` (MCP and `aletheia-daemon`
+  `POST /lineage/*`) now cap `limit` and `offset` at 10,000 each, like every
+  other paginated read tool. Before, any value walked and serialized a fact's
+  whole derivation closure in one call.
 - `preview_retraction` and `confidence_tripwire` (experimental,
   `semantic-reasoning`) no longer miss a conclusion that cites an older version
   of an intermediate fact whose newer version derives from the retracted or
