@@ -1579,7 +1579,7 @@ impl AletheiaDB {
             let mut ids = historical.versioned_node_ids();
             let cap = historical.max_schema_as_of_entities();
             drop(historical);
-            let sampled = crate::db::schema::cap_ids(&mut ids, cap);
+            let sampled = crate::core::id::cap_ids(&mut ids, cap);
             ids.sort_unstable();
             (ids, sampled)
         };
