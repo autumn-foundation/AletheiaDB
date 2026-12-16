@@ -837,6 +837,13 @@ impl MultiEval<'_> {
         Ok(())
     }
 
+    /// The equalities on a pattern's first node that an equality index can
+    /// answer exactly. Not implemented yet: the first node is always scanned.
+    #[allow(clippy::unused_self)]
+    fn index_anchors<'s>(&'s self, _patt: &'s CypherNodePattern) -> Vec<IndexAnchor<'s>> {
+        Vec::new()
+    }
+
     /// Every node satisfying a node element's labels and inline properties.
     ///
     /// Base-independent (it does not consult any binding), so a pattern's first
@@ -1244,6 +1251,16 @@ enum WhereFilter<'q> {
     Post(&'q CypherExpr),
     /// Check each conjunct while the matcher binds.
     Push(Pushdown<'q>),
+}
+
+/// An equality on a pattern's first node that a property index answers:
+/// the node has `label` and `key = value` (see [`MultiEval::index_anchors`]).
+#[derive(Debug)]
+#[allow(dead_code)]
+struct IndexAnchor<'p> {
+    label: &'p str,
+    key: &'p str,
+    value: PropertyValue,
 }
 
 /// The top-level `AND` conjuncts of a `WHERE` clause, ready for pushdown.

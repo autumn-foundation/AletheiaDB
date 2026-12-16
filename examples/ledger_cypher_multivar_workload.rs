@@ -232,9 +232,7 @@ fn statements(probe: usize, node_count: usize) -> [String; 5] {
     let email = email_of(probe);
     let other = email_of((probe * 7 + 5) % node_count);
     [
-        format!(
-            "MATCH (a:Person {{email: '{email}'}})-[:KNOWS]->(b:Person) RETURN a.name, b.name"
-        ),
+        format!("MATCH (a:Person {{email: '{email}'}})-[:KNOWS]->(b:Person) RETURN a.name, b.name"),
         format!(
             "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE a.email = '{email}' \
              RETURN a.name, b.name ORDER BY b.name"
