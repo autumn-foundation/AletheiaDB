@@ -63,11 +63,10 @@
 use crate::AletheiaDB;
 use crate::core::error::{Error, QueryError, Result};
 use crate::core::history::{EntityHistory, VersionInfo};
-use crate::core::id::{EntityId, VersionId};
+use crate::core::id::{EntityId, VersionId, cap_ids};
 use crate::core::property::PropertyValue;
 use crate::core::provenance::Provenance;
 use crate::core::temporal::{TIMESTAMP_MAX, Timestamp, time};
-use crate::db::schema::cap_ids;
 
 use super::belief_revision::{self, RevisionClass};
 

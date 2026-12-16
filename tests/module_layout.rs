@@ -198,7 +198,7 @@ const LAYERS: &[(&str, u8)] = &[
 /// (delete the pair at zero) in the same PR.
 const UPWARD_EDGE_BUDGET: &[(&str, &str, usize)] = &[
     // `AletheiaDB` consumers placed below `db` in the diagram.
-    ("experimental", "db", 56),
+    ("experimental", "db", 52),
     ("semantic_search", "db", 17),
     // `From` impls in `core::error` and `core::error_code` (ADR-0071 D5,
     // Phase 6e).
@@ -210,7 +210,7 @@ const UPWARD_EDGE_BUDGET: &[(&str, &str, usize)] = &[
     ("api", "db", 6),
     ("storage", "db", 6),
     ("cypher", "db", 3),
-    ("query", "db", 2),
+    ("query", "db", 1),
     ("audit", "db", 1),
     ("storage", "api", 1),
 ];

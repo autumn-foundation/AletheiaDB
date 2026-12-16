@@ -351,7 +351,7 @@ impl QueryExecutor {
         drop(historical);
         // History exceeds the cap => incomplete result (lowest ids kept).
         // Surface it rather than silently dropping the signal.
-        let truncated = crate::db::schema::cap_ids(&mut ids, cap);
+        let truncated = crate::core::id::cap_ids(&mut ids, cap);
         #[cfg(feature = "observability")]
         if truncated {
             tracing::warn!(
