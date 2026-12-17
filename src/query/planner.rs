@@ -53,6 +53,7 @@
 //! ```
 
 pub mod cost;
+mod index_choice;
 pub mod physical;
 pub mod rules;
 pub mod stats;
@@ -626,6 +627,9 @@ impl QueryPlanner {
                 if matches!(op, UnaryOp::Sort { .. }) {
                     return self.fold_sort_chain(logical, temporal);
                 }
+                if let Some(fused) = self.reselect_fused_scan(op, input, temporal)? {
+                    return Ok(fused);
+                }
                 let physical_input = self.to_physical_op(input, temporal)?;
                 self.unary_to_physical(op, physical_input, temporal)
             }
@@ -874,6 +878,52 @@ impl QueryPlanner {
                 estimated_rows: DEFAULT_PROPERTY_SCAN_ROWS,
             }),
         }
+    }
+
+    /// Re-pick the equality a fused `PropertyScan` answers, by what the
+    /// equality indexes hold (see [`index_choice`]).
+    ///
+    /// `FilterScanFusion` fuses the first equality of a `WHERE`; when a later
+    /// one has an index that returns fewer rows (or the first has no index at
+    /// all), the scan answers that one instead and the first moves into the
+    /// filter. Returns `None` for any other shape, or when the fused equality
+    /// is already the cheapest.
+    fn reselect_fused_scan(
+        &self,
+        op: &UnaryOp,
+        input: &LogicalOp,
+        temporal: &Option<TemporalContext>,
+    ) -> Result<Option<PhysicalOp>> {
+        let (
+            UnaryOp::Filter(predicate),
+            LogicalOp::Scan(ScanOp::PropertyScan { label, key, value }),
+        ) = (op, input)
+        else {
+            return Ok(None);
+        };
+        let Some(choice) =
+            index_choice::reselect_scan_conjunct(key, value, predicate, |key, value| {
+                self.storage.indexed_property_match_count(
+                    label,
+                    key,
+                    &crate::query::executor::iterators::predicate_to_property_value(value),
+                )
+            })
+        else {
+            return Ok(None);
+        };
+        let scan = self.scan_to_physical(
+            &ScanOp::PropertyScan {
+                label: label.clone(),
+                key: choice.key,
+                value: choice.value,
+            },
+            temporal,
+        )?;
+        Ok(Some(PhysicalOp::Filter {
+            input: Box::new(scan),
+            predicate: choice.predicate,
+        }))
     }
 
     /// Convert a unary operation to physical

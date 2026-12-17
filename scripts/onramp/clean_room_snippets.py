@@ -17,7 +17,9 @@ Each binary is built with `cargo build` in a fresh project outside the repo
 that depends on this checkout by path, then run from an empty directory.
 Every compiler error is attributed to the doc block whose lines it points at.
 
-Exit status is 0 only when every block compiles and every binary exits 0.
+Exit status is 0 only when every block compiles, every binary exits 0, and no
+binary that exits 0 prints anything to stderr (the docs show no stderr output,
+so a reader cannot tell a stray warning from a real fault).
 
 Usage:
     python3 scripts/onramp/clean_room_snippets.py [--work DIR] [--log FILE] [DOC ...]
@@ -199,6 +201,11 @@ def main() -> int:
 
     summary: dict = {"programs": [], "blocks_total": 0, "blocks_broken": 0}
     warnings: list[str] = []
+    # Lines a snippet that exits 0 prints to stderr. The docs show no stderr
+    # output for any first-use snippet, so a reader who sees one (for example
+    # "Warning: Failed to load manifest" on the first open of a new path)
+    # cannot tell a false alarm from a real fault. Counted as a failure.
+    stray_stderr: list[str] = []
     broken: dict[tuple[str, int], list[str]] = {}
     all_blocks = {(b.doc, b.line): b for p in programs for _, _, b in p.spans}
     summary["blocks_total"] = len(all_blocks)
@@ -247,11 +254,16 @@ def main() -> int:
                 for _, _, b in p.spans:
                     broken.setdefault((b.doc, b.line), []).append(f"runtime: {tail}")
                     break
+            else:
+                for ln in r.stderr.splitlines():
+                    if ln.strip():
+                        stray_stderr.append(f"{p.name}: {ln.strip()}")
         summary["programs"].append(entry)
 
     summary["blocks_broken"] = len(broken)
     summary["broken"] = {f"{d}:{l}": msgs for (d, l), msgs in sorted(broken.items())}
     summary["warnings"] = warnings
+    summary["stray_stderr"] = stray_stderr
     summary["steps"] = steps
     summary["minutes"] = round((time.monotonic() - t_start) / 60, 2)
     summary["log"] = str(log_path)
@@ -259,7 +271,8 @@ def main() -> int:
 
     print(f"Onramp clean-room: {len(programs)} binaries, "
           f"{summary['blocks_total']} rust blocks, {summary['blocks_broken']} broken, "
-          f"{len(warnings)} deprecated-API warnings, {steps} steps, {summary['minutes']} min")
+          f"{len(warnings)} deprecated-API warnings, "
+          f"{len(stray_stderr)} stray stderr lines, {steps} steps, {summary['minutes']} min")
     for p in summary["programs"]:
         state = ("compile FAIL" if not p["compiled"]
                  else f"run exit {p['run_exit']}")
@@ -270,10 +283,12 @@ def main() -> int:
             print(f"    runtime: {p['run_error']}")
     for w in warnings:
         print(f"  warning (not a failure): {w}")
+    for e in stray_stderr:
+        print(f"  stray stderr on a successful run: {e}")
     print(f"log: {log_path}")
     if args.json:
         args.json.write_text(json.dumps(summary, indent=2) + "\n")
-    ok = summary["blocks_broken"] == 0 and all(
+    ok = summary["blocks_broken"] == 0 and not stray_stderr and all(
         p["compiled"] and p["run_exit"] == 0 for p in summary["programs"])
     return 0 if ok else 1
 
