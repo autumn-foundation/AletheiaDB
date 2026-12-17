@@ -75,7 +75,9 @@ pub struct LineageRefRequest {
     #[schemars(
         description = "The specific version id of the entity that was read. Lineage pins the \
                        exact version, not just the entity, so it stays precise across later updates. \
-                       Obtain it from get_node_history / get_edge_history (each entry's version_id)."
+                       Take it from the version_id field of the node or edge in any write or read \
+                       response (create_*, update_*, get_*, get_*_at_time, list_nodes), or from a \
+                       get_node_history / get_edge_history entry."
     )]
     pub version: u64,
 }
@@ -107,14 +109,15 @@ pub struct LineageQueryRequest {
 
     /// Maximum number of entries to return in this page.
     #[schemars(
-        description = "Maximum number of closure entries to return (default 100). Hitting the \
-                       limit sets has_more and next_offset."
+        description = "Maximum number of closure entries to return (default 100, capped at \
+                       10000). Hitting the limit sets has_more and next_offset."
     )]
     pub limit: Option<usize>,
 
     /// Number of entries to skip (breadth-first order) for pagination.
     #[schemars(
-        description = "Number of closure entries to skip (breadth-first order) for pagination (default 0)."
+        description = "Number of closure entries to skip (breadth-first order) for pagination \
+                       (default 0, capped at 10000)."
     )]
     pub offset: Option<usize>,
 
@@ -1939,6 +1942,13 @@ impl From<&crate::core::temporal::BiTemporalInterval> for TemporalBounds {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeResponse {
     pub id: u64,
+    /// The fact version this body reflects (Issue #4043): the id to pass as
+    /// `version` in a `derived_from` reference, and the `version_id` that
+    /// `get_*_history` lists for it. For a structural version (ADR-0061) it
+    /// is the write that version restates. Omitted only if that write can no
+    /// longer be found in the hot tier.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub version_id: Option<u64>,
     pub label: String,
     pub properties: HashMap<String, serde_json::Value>,
     /// The node's immutable namespace (Issue #3349), surfaced as a first-class
@@ -1963,6 +1973,13 @@ pub struct NodeResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EdgeResponse {
     pub id: u64,
+    /// The fact version this body reflects (Issue #4043): the id to pass as
+    /// `version` in a `derived_from` reference, and the `version_id` that
+    /// `get_*_history` lists for it. For a structural version (ADR-0061) it
+    /// is the write that version restates. Omitted only if that write can no
+    /// longer be found in the hot tier.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub version_id: Option<u64>,
     pub source_id: u64,
     pub target_id: u64,
     pub label: String,

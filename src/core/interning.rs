@@ -34,8 +34,15 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 /// [`MAX_INTERNED_STRINGS_ENV`] environment variable.
 pub const DEFAULT_MAX_INTERNED_STRINGS: usize = 10_000_000;
 
-/// Maximum spin iterations in get_all_strings() before assuming deadlock.
-const MAX_SPIN_WAIT_ITERATIONS: usize = 100_000;
+/// How long get_all_strings() waits for a reserved ID to appear before it
+/// assumes the interner is broken.
+///
+/// A wall-clock bound, not an iteration count: the writer holds the slot
+/// between `next_id.fetch_add` and the reverse-map insert, and if the OS
+/// deschedules it there a fixed number of `yield_now` spins can run out in a
+/// fraction of a millisecond on a loaded machine (seen on a macOS CI runner
+/// in `tests/havoc_interner.rs`).
+const MAX_SPIN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Common strings that are pre-interned at startup for optimal performance.
 ///
@@ -444,7 +451,7 @@ impl StringInterner {
             if val.is_none() {
                 // Spin-wait for the missing ID to appear.
                 // In practice this is very short (just the time for a DashMap insert).
-                let mut spins = 0;
+                let started = std::time::Instant::now();
                 loop {
                     // Check if ID is still within valid range. If next_id has been rolled back
                     // (e.g. due to capacity exceeded), we should stop waiting.
@@ -463,14 +470,13 @@ impl StringInterner {
 
                     // Yield to allow the writer thread to proceed
                     std::thread::yield_now();
-                    spins += 1;
 
                     // Safety valve: don't spin forever if something is truly broken
-                    if spins > MAX_SPIN_WAIT_ITERATIONS {
+                    if started.elapsed() > MAX_SPIN_WAIT {
                         panic!(
-                            "Deadlock detected in get_all_strings: ID {} never appeared after {} spins. \
+                            "Deadlock detected in get_all_strings: ID {} never appeared after {:?}. \
                              This indicates a bug in the interner logic (e.g. rolled back ID not properly handled).",
-                            id, MAX_SPIN_WAIT_ITERATIONS
+                            id, MAX_SPIN_WAIT
                         );
                     }
                 }

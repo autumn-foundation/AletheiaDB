@@ -1462,6 +1462,10 @@ impl AletheiaMcpServer {
         let (provenance, temporal) = self.lookup_node_read_metadata(node.current_version, now);
         NodeResponse {
             id: node.id.as_u64(),
+            version_id: self
+                .db
+                .node_fact_version(node.current_version)
+                .map(VersionId::as_u64),
             label: self.interned_to_string(node.label),
             properties: self.property_map_to_json(&node.properties, include_vectors),
             namespace: Self::namespace_field(node.namespace()),
@@ -1491,6 +1495,10 @@ impl AletheiaMcpServer {
         let (provenance, temporal) = self.lookup_edge_read_metadata(edge.current_version, now);
         EdgeResponse {
             id: edge.id.as_u64(),
+            version_id: self
+                .db
+                .edge_fact_version(edge.current_version)
+                .map(VersionId::as_u64),
             source_id: edge.source.as_u64(),
             target_id: edge.target.as_u64(),
             label: self.interned_to_string(edge.label),
@@ -7304,8 +7312,11 @@ impl AletheiaMcpServer {
         let as_of =
             self.parse_opt_timestamp("as_of_transaction_time", &req.as_of_transaction_time)?;
 
-        let page_limit = req.limit.unwrap_or(100);
-        let offset = req.offset.unwrap_or(0);
+        // The same caps as every other paginated read tool: the store walks
+        // `offset + limit` entries before the page is cut, so both bound the
+        // work and the response.
+        let page_limit = req.limit.unwrap_or(100).min(MAX_RESULT_LIMIT);
+        let offset = req.offset.unwrap_or(0).min(MAX_PAGINATION_OFFSET);
         // Fetch enough to cover the requested page window; slicing happens
         // below so `offset` paginates a stable breadth-first ordering.
         let fetch_limit = offset.saturating_add(page_limit);
@@ -11945,3 +11956,6 @@ mod query_tool_tests;
 
 #[cfg(test)]
 mod provenance_reasoning_tool_tests;
+
+#[cfg(test)]
+mod version_id_tool_tests;

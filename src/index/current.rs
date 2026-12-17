@@ -1223,6 +1223,22 @@ impl CurrentIndexes {
             .unwrap_or_default()
     }
 
+    /// How many node ids the equality index holds for `value` under
+    /// `(label, prop_key)`: the row count of
+    /// [`find_nodes_by_property_indexed`](Self::find_nodes_by_property_indexed)
+    /// without collecting it. Caller must have checked
+    /// [`has_property_index`](Self::has_property_index).
+    pub fn property_index_bucket_len(
+        &self,
+        label: InternedString,
+        prop_key: InternedString,
+        value: &ValueKey,
+    ) -> usize {
+        self.prop_index
+            .get(&(label, prop_key, value.clone()))
+            .map_or(0, |set| set.len())
+    }
+
     // ========================================================================
     // Namespace membership index (Issue #3349, PR2)
     // ========================================================================
