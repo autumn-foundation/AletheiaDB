@@ -41,7 +41,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the database closes. Until then `create_tenant` / `restore_tenant` with that
   id answer `AlreadyExists`, and a directory left at an unregistered id's path
   is moved to `tenants/.orphaned-{id}-{micros}` instead of being opened.
-
+- MCP node and edge bodies (`create_*`, `update_*`, `get_*`, `get_*_at_time`,
+  `list_nodes` and every other tool that returns a node or edge) now carry
+  `version_id`, the fact version the body shows, so a client can pass it
+  straight to `derived_from` as the derivation-lineage guide describes
+  (#4043). Before, only `get_*_history` and `batch_write` returned it. A
+  structural version (ADR-0061) reports the write it restates; Rust callers
+  get the same mapping from `AletheiaDB::node_fact_version` /
+  `edge_fact_version`.
 - The first `AletheiaDB::open` of a new path no longer prints
   `Warning: Failed to load manifest: Missing required index file: manifest.idx`
   to stderr. A directory with no index files yet is a first run, not a fault;
@@ -72,6 +79,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Ledger conjunctive-filter harness, instructions fall 64% at 1,000 nodes, 68%
   at 5,000 and 70% at 20,000; `email = X AND verified = true` drops from 2.96M
   to 63K instructions per call and reads 1 node instead of 4,157.
+- A Cypher `MATCH` that returns more than one variable now reads its first
+  node from the equality index when the node has a string or bool equality on
+  an indexed `(label, property)`, inline (`(a:Person {email: 'x'})`) or in
+  `WHERE` (`a.email = 'x'`, `a.email = $e`). It used to visit every node in
+  the database for that variable, so a one-row lookup cost grew with the
+  graph. Rows are unchanged. A number does not use the index, because `=`
+  also matches the other numeric type (`1` = `1.0`) and the index holds no
+  floats. On the Ledger multi-variable harness, `MATCH (a:Person {email: 'x'})
+  -[:KNOWS]->(b:Person) RETURN a.name, b.name` runs 69K instructions per call
+  at 1,000 nodes and 75K at 20,000 (was 755K and 13.5M); the whole workload
+  falls 60% to 62% at 1,000, 5,000 and 20,000 nodes.
 - A `WHERE` with more than one equality now answers the one with an equality
   index from the index, whatever order the conditions are written in. The
   planner used to take the first equality: `WHERE n.status = 'pending' AND
