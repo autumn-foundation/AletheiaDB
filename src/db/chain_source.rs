@@ -34,7 +34,8 @@ use parking_lot::RwLock;
 
 use crate::core::id::VersionId;
 use crate::core::interning::GLOBAL_INTERNER;
-use crate::provenance_chain::{EntityKind, VersionHashInput, VersionSource};
+use crate::provenance_chain::canonical::temporal_micros;
+use crate::provenance_chain::{EntityKind, StoredIntervalEnds, VersionHashInput, VersionSource};
 use crate::storage::historical::HistoricalStorage;
 
 /// A [`VersionSource`] backed by the database's historical storage.
@@ -53,6 +54,16 @@ impl VersionSource for DbVersionSource {
     fn fetch(&self, kind: EntityKind, _id: u64, version_id: u64) -> Option<VersionHashInput> {
         let historical = self.historical.read();
         fetch_locked(&historical, kind, version_id)
+    }
+
+    fn fetch_stored_ends(
+        &self,
+        kind: EntityKind,
+        _id: u64,
+        version_id: u64,
+    ) -> Option<StoredIntervalEnds> {
+        let historical = self.historical.read();
+        stored_ends_locked(&historical, kind, version_id)
     }
 
     /// Hold the historical **read lock once** for the whole verification pass
@@ -79,6 +90,15 @@ struct LockedDbVersionSource<'a> {
 impl VersionSource for LockedDbVersionSource<'_> {
     fn fetch(&self, kind: EntityKind, _id: u64, version_id: u64) -> Option<VersionHashInput> {
         fetch_locked(self.historical, kind, version_id)
+    }
+
+    fn fetch_stored_ends(
+        &self,
+        kind: EntityKind,
+        _id: u64,
+        version_id: u64,
+    ) -> Option<StoredIntervalEnds> {
+        stored_ends_locked(self.historical, kind, version_id)
     }
     // `scoped` default (call `f(self)`): the read lock is already held.
 }
@@ -136,6 +156,36 @@ fn fetch_locked(
     };
     normalize_immutable(&mut input);
     Some(input)
+}
+
+/// The stored (un-normalized) interval ends of a version, for the
+/// timeline-consistency check in `provenance_chain::verify`.
+fn stored_ends_locked(
+    historical: &HistoricalStorage,
+    kind: EntityKind,
+    version_id: u64,
+) -> Option<StoredIntervalEnds> {
+    let vid = VersionId::new(version_id).ok()?;
+    let (_, valid_to, _, transaction_to) = match kind {
+        EntityKind::Node => temporal_micros(
+            &historical
+                .get_node_version_tiered(vid)
+                .ok()
+                .flatten()?
+                .temporal,
+        ),
+        EntityKind::Edge => temporal_micros(
+            &historical
+                .get_edge_version_tiered(vid)
+                .ok()
+                .flatten()?
+                .temporal,
+        ),
+    };
+    Some(StoredIntervalEnds {
+        valid_to,
+        transaction_to,
+    })
 }
 
 /// Resolve an interned-keyed property map into `(String, value)` pairs. Key

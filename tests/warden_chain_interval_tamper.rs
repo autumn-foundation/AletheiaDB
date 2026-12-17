@@ -262,3 +262,67 @@ fn opening_a_transaction_time_gap_on_disk_fails_verification() {
         "a transaction-time gap must fail verification: {verdict:?}"
     );
 }
+
+/// Regression gate for the stricter timeline check: an untampered history with
+/// every kind of write (updates, a backdated update, a valid-time-dated create,
+/// a future-dated and a "now" retraction, deletes, a cascade, edge updates and
+/// several writes in one transaction) verifies before and after a reopen.
+#[test]
+fn untampered_mixed_history_still_verifies_after_reopen() {
+    use aletheiadb::WriteOps;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    {
+        let db = open(dir.path());
+        let now = time::now();
+        let a = db.create_node("Person", person("a")).expect("a");
+        let b = db
+            .create_node_with_valid_time("Person", person("b"), Some(at(now, -10 * DAY_MICROS)))
+            .expect("b");
+        let c = db.create_node("Person", person("c")).expect("c");
+        let ab = db
+            .create_edge(a, b, "KNOWS", PropertyMapBuilder::new().build())
+            .expect("ab");
+        let bc = db
+            .create_edge(b, c, "KNOWS", PropertyMapBuilder::new().build())
+            .expect("bc");
+        db.update_node_with_valid_time(a, person("a2"), None)
+            .expect("update a");
+        db.update_node_with_valid_time(b, person("b1"), Some(at(now, -5 * DAY_MICROS)))
+            .expect("backdated update b");
+        db.update_edge_with_valid_time(ab, person("weight"), None)
+            .expect("update ab");
+        db.write(|tx| -> aletheiadb::Result<()> {
+            tx.update_node(b, person("b2"))?;
+            tx.update_node(b, person("b3"))?;
+            Ok(())
+        })
+        .expect("two updates in one transaction");
+        db.retract_edge(bc, at(now, 7 * DAY_MICROS))
+            .expect("future edge retraction");
+        db.retract_node(c, time::now()).expect("now retraction");
+        let d = db.create_node("Person", person("d")).expect("d");
+        db.write(|tx| tx.delete_node(d)).expect("delete d");
+        let e = db.create_node("Person", person("e")).expect("e");
+        let f = db.create_node("Person", person("f")).expect("f");
+        db.create_edge(e, f, "KNOWS", PropertyMapBuilder::new().build())
+            .expect("ef");
+        db.write(|tx| tx.delete_node_cascade(e)).expect("cascade e");
+        db.write(|tx| tx.delete_edge(ab)).expect("delete ab");
+        db.update_node_with_valid_time(a, person("a4"), None)
+            .expect("update a again");
+
+        let head = db.export_chain_head().expect("chain").seq;
+        assert!(head > 0);
+        std::thread::sleep(Duration::from_millis(50));
+        let verdict = db.verify_chain().expect("verify");
+        assert!(verdict.passed, "untampered history verifies: {verdict:?}");
+        db.persist_indexes().expect("persist");
+    }
+    let db = open(dir.path());
+    let verdict = db.verify_chain().expect("verify");
+    assert!(
+        verdict.passed,
+        "untampered history verifies after reopen: {verdict:?}"
+    );
+}

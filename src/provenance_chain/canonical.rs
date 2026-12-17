@@ -263,7 +263,7 @@ impl From<&EdgeVersion> for VersionHashInput {
 /// Decompose a bi-temporal interval into `(valid_from, valid_to, tx_from,
 /// tx_to)` micros, mapping the open-interval sentinel (`TIMESTAMP_MAX`) to
 /// `None`.
-fn temporal_micros(
+pub(crate) fn temporal_micros(
     interval: &crate::core::temporal::BiTemporalInterval,
 ) -> (Option<i64>, Option<i64>, Option<i64>, Option<i64>) {
     use crate::core::temporal::TIMESTAMP_MAX;
