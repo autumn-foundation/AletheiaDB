@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The first `AletheiaDB::open` of a new path no longer prints
+  `Warning: Failed to load manifest: Missing required index file: manifest.idx`
+  to stderr. A directory with no index files yet is a first run, not a fault;
+  `IndexPersistenceError::is_not_found()` now covers `MissingIndex`. The
+  README's first program printed it on every first run.
 - `preview_retraction` and `confidence_tripwire` (experimental,
   `semantic-reasoning`) no longer miss a conclusion that cites an older version
   of an intermediate fact whose newer version derives from the retracted or
@@ -69,6 +74,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   -[:KNOWS]->(b:Person) RETURN a.name, b.name` runs 69K instructions per call
   at 1,000 nodes and 75K at 20,000 (was 755K and 13.5M); the whole workload
   falls 60% to 62% at 1,000, 5,000 and 20,000 nodes.
+- A `WHERE` with more than one equality now answers the one with an equality
+  index from the index, whatever order the conditions are written in. The
+  planner used to take the first equality: `WHERE n.status = 'pending' AND
+  n.email = 'x'` with only `email` indexed walked every `Person` to match
+  `status`. It now picks the indexed equality whose index holds the fewest
+  nodes for its value and filters the rest. Rows are unchanged. On the Ledger
+  harness with the indexed equality written second, instructions fall 72% at
+  1,000 nodes, 84% at 5,000 and 86% at 20,000.
 
 ## [0.5.0] - 2026-12-14
 
