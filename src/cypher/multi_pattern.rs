@@ -120,7 +120,8 @@ type KeyedRow<T> = (SortKey, T);
 /// The `used_edges` set enforces openCypher **relationship-uniqueness**: an edge
 /// may be traversed at most once per `MATCH` clause. It is threaded through the
 /// whole clause -- across every pattern element AND across the comma-separated
-/// patterns -- by cloning it into each extended branch.
+/// patterns. The edge walk shares one binding across its branches (push,
+/// recurse, pop) and clones it only into a completed row.
 #[derive(Clone, Default)]
 struct PartialBinding {
     vars: Binding,
@@ -754,7 +755,7 @@ impl MultiEval<'_> {
         &self,
         elements: &[CypherPatternElement],
         idx: usize,
-        binding: PartialBinding,
+        mut binding: PartialBinding,
         current: NodeId,
         out: &mut Vec<PartialBinding>,
     ) -> Result<(), CypherError> {
@@ -762,6 +763,45 @@ impl MultiEval<'_> {
         if idx >= elements.len() {
             return self.push_binding(out, binding);
         }
+        self.extend_edges(elements, idx, &mut binding, current, out)
+    }
+
+    /// [`Self::extend_from`] on a borrowed binding: the recursive step.
+    ///
+    /// A completed binding is cloned into `out`. Every branch that does not
+    /// complete (an edge whose far node or pushed conjunct fails) costs no
+    /// clone of the binding.
+    fn extend_into(
+        &self,
+        elements: &[CypherPatternElement],
+        idx: usize,
+        binding: &mut PartialBinding,
+        current: NodeId,
+        out: &mut Vec<PartialBinding>,
+    ) -> Result<(), CypherError> {
+        self.tick()?;
+        if idx >= elements.len() {
+            return self.push_binding(out, binding.clone());
+        }
+        self.extend_edges(elements, idx, binding, current, out)
+    }
+
+    /// Try each edge of the relationship at `elements[idx]` from `current`.
+    ///
+    /// The branches share `binding`: each edge pushes the variables it binds
+    /// and its edge id, recurses, then takes them off again, so `binding` is
+    /// unchanged when this returns `Ok`. Before this, each edge cloned the
+    /// whole binding (every bound node with its properties) and its
+    /// `used_edges` set, also the edges that the pushed `WHERE` then dropped.
+    /// The branches and their order are the same, so the rows are the same.
+    fn extend_edges(
+        &self,
+        elements: &[CypherPatternElement],
+        idx: usize,
+        binding: &mut PartialBinding,
+        current: NodeId,
+        out: &mut Vec<PartialBinding>,
+    ) -> Result<(), CypherError> {
         let CypherPatternElement::Relationship(rel) = &elements[idx] else {
             return Err(CypherError::SemanticError(
                 "expected a relationship element in the pattern".to_string(),
@@ -784,6 +824,8 @@ impl MultiEval<'_> {
             let mut new_vars: [&str; 2] = [""; 2];
             let mut new_count = 0;
             let edge_id = edge.id;
+            // Where this step's variables start: truncating to it undoes them.
+            let mark = binding.vars.len();
             // A repeated far-node variable must resolve to the same node id.
             // Check the pattern on the bound copy, so that both checks see the
             // same node version.
@@ -791,7 +833,7 @@ impl MultiEval<'_> {
                 .variable
                 .as_deref()
                 .and_then(|nv| lookup(&binding.vars, nv));
-            let mut vars = match bound_far {
+            match bound_far {
                 Some(existing) => {
                     let EntityResult::Node(bound) = existing else {
                         continue;
@@ -799,7 +841,6 @@ impl MultiEval<'_> {
                     if bound.id != far_id || !self.node_element_matches(bound, next_patt)? {
                         continue;
                     }
-                    binding.vars.clone()
                 }
                 None => {
                     let Ok(far_node) = self.db.current.get_node(far_id) else {
@@ -809,37 +850,58 @@ impl MultiEval<'_> {
                     if !self.node_element_matches(&far_node, next_patt)? {
                         continue;
                     }
-                    let mut vars = binding.vars.clone();
                     if let Some(nv) = &next_patt.variable {
-                        vars.push((nv.clone(), EntityResult::Node(far_node)));
+                        binding
+                            .vars
+                            .push((nv.clone(), EntityResult::Node(far_node)));
                         new_vars[new_count] = nv;
                         new_count += 1;
                     }
-                    vars
                 }
-            };
+            }
             // Bind (and unify) the relationship variable.
             if let Some(rv) = &rel.variable {
-                match lookup(&vars, rv) {
+                match lookup(&binding.vars, rv) {
                     Some(existing) => {
                         if entity_edge_id(existing) != Some(edge_id) {
+                            binding.vars.truncate(mark);
                             continue;
                         }
                     }
                     None => {
-                        vars.push((rv.clone(), EntityResult::Edge(edge)));
+                        binding.vars.push((rv.clone(), EntityResult::Edge(edge)));
                         new_vars[new_count] = rv;
                         new_count += 1;
                     }
                 }
             }
-            if !self.passes(&vars, &new_vars[..new_count], None)? {
-                continue;
-            }
-            let mut used_edges = binding.used_edges.clone();
-            used_edges.insert(edge_id);
-            let next = PartialBinding { vars, used_edges };
-            self.extend_from(elements, idx + 2, next, far_id, out)?;
+            let step = match self.passes(&binding.vars, &new_vars[..new_count], None) {
+                Ok(false) => Ok(()),
+                Ok(true) if idx + 2 >= elements.len() => {
+                    // The last step: the row is complete. Move this step's
+                    // own variables into it and clone only the prefix that
+                    // the other branches still share.
+                    self.tick().and_then(|()| {
+                        let mut vars = Vec::with_capacity(binding.vars.len());
+                        vars.extend_from_slice(&binding.vars[..mark]);
+                        vars.extend(binding.vars.drain(mark..));
+                        let mut used_edges = binding.used_edges.clone();
+                        used_edges.insert(edge_id);
+                        self.push_binding(out, PartialBinding { vars, used_edges })
+                    })
+                }
+                Ok(true) => {
+                    // The edge is new on this branch (checked above), so
+                    // removing it afterwards restores the set exactly.
+                    binding.used_edges.insert(edge_id);
+                    let step = self.extend_into(elements, idx + 2, binding, far_id, out);
+                    binding.used_edges.remove(&edge_id);
+                    step
+                }
+                Err(e) => Err(e),
+            };
+            binding.vars.truncate(mark);
+            step?;
         }
         Ok(())
     }

@@ -100,6 +100,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nodes for its value and filters the rest. Rows are unchanged. On the Ledger
   harness with the indexed equality written second, instructions fall 72% at
   1,000 nodes, 84% at 5,000 and 86% at 20,000.
+- A Cypher `MATCH` that returns more than one variable no longer copies its
+  bound nodes for every edge it walks. It copied them for each edge, also for
+  the edges that `WHERE` then dropped; it now copies them only into a row it
+  keeps. Rows are unchanged. On the Ledger multi-variable harness, the
+  friend-of-a-friend read `MATCH (a:Person)-[:KNOWS]->(b)-[:KNOWS]->(c) WHERE
+  a.city = 'c' AND c.age > 40 ... LIMIT 20` runs 23% fewer instructions at
+  1,000, 5,000 and 20,000 nodes, and the queries allocate 43% fewer blocks.
 
 ## [0.5.0] - 2026-12-14
 
