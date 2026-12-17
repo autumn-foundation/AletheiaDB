@@ -227,3 +227,61 @@ fn update_capacity_counts_logical_versions_and_is_checked_first() {
     );
     assert_eq!(storage.node_open_slices(node).len(), 1);
 }
+
+mod fact_version_walk {
+    use super::super::fact_version;
+    use crate::core::hlc::HybridTimestamp;
+    use crate::core::id::VersionId;
+    use crate::core::temporal::Timestamp;
+
+    fn ts(micros: i64) -> Timestamp {
+        HybridTimestamp::new(micros, 0).expect("valid timestamp")
+    }
+
+    fn plain(n: u64) -> VersionId {
+        VersionId::new(n).expect("id")
+    }
+
+    fn structural(n: u64) -> VersionId {
+        VersionId::structural(n).expect("structural id")
+    }
+
+    #[test]
+    fn an_ordinary_version_maps_to_itself_without_a_lookup() {
+        let looked_up = std::cell::Cell::new(false);
+        let got = fact_version(plain(7), |_| {
+            looked_up.set(true);
+            None
+        });
+        assert_eq!(got, Some(plain(7)));
+        assert!(!looked_up.get());
+    }
+
+    #[test]
+    fn a_structural_version_skips_writes_with_another_valid_start() {
+        // chain: 1 (start 10) <- 2 (start 20) <- S (start 10)
+        let s = structural(3);
+        let got = fact_version(s, |v| match v.as_u64() {
+            1 => Some((ts(10), None)),
+            2 => Some((ts(20), Some(plain(1)))),
+            _ if v == s => Some((ts(10), Some(plain(2)))),
+            _ => None,
+        });
+        assert_eq!(got, Some(plain(1)));
+    }
+
+    #[test]
+    fn a_structural_version_without_its_write_resolves_to_nothing() {
+        let s = structural(3);
+        // The chain ends before a write with the same valid start.
+        let ended = fact_version(s, |v| match v.as_u64() {
+            2 => Some((ts(20), None)),
+            _ if v == s => Some((ts(10), Some(plain(2)))),
+            _ => None,
+        });
+        assert_eq!(ended, None);
+        // A link points at a version that is no longer available.
+        let missing = fact_version(s, |v| (v == s).then(|| (ts(10), Some(plain(2)))));
+        assert_eq!(missing, None);
+    }
+}
