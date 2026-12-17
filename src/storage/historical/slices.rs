@@ -66,6 +66,32 @@ pub(crate) fn is_open_slice(temporal: &BiTemporalInterval) -> bool {
     temporal.is_currently_recorded() && temporal.valid_time().start() < temporal.valid_time().end()
 }
 
+/// Resolve `version` to the write it restates (see
+/// [`HistoricalStorage::node_fact_version`]). `lookup(v)` gives the valid
+/// start and `prev_version` of `v`, or `None` if `v` is not available.
+///
+/// Every structural version copies a version with the same valid start (a
+/// carry-forward copies the slice it shortens, a re-assertion copies the
+/// head), and that version is earlier on the chain, so the walk back ends at
+/// the newest such write.
+pub(crate) fn fact_version(
+    version: VersionId,
+    lookup: impl Fn(VersionId) -> Option<(Timestamp, Option<VersionId>)>,
+) -> Option<VersionId> {
+    if !version.is_structural() {
+        return Some(version);
+    }
+    let (start, mut cursor) = lookup(version)?;
+    while let Some(candidate) = cursor {
+        let (candidate_start, prev) = lookup(candidate)?;
+        if !candidate.is_structural() && candidate_start == start {
+            return Some(candidate);
+        }
+        cursor = prev;
+    }
+    None
+}
+
 /// How an update with a given `valid_from` supersedes an entity's slices.
 ///
 /// Computed read-only by [`HistoricalStorage::plan_node_update`] /
@@ -299,6 +325,33 @@ impl HistoricalStorage {
             .copied()
             .unwrap_or(0);
         all.saturating_sub(structural)
+    }
+
+    // --- Fact versions -----------------------------------------------------
+
+    /// The write whose fact a node version carries (Issue #4043).
+    ///
+    /// An ordinary version is its own write and is returned as is. A
+    /// structural version (a carry-forward or a re-assertion) restates an
+    /// earlier write over the same valid start; this returns that write, the
+    /// newest one on the chain before it with the same valid start. That is
+    /// the id history lists and the one to cite in derivation lineage.
+    ///
+    /// `None` when a structural version's write cannot be found in the hot
+    /// tier (it was migrated to cold storage).
+    pub fn node_fact_version(&self, version_id: VersionId) -> Option<VersionId> {
+        fact_version(version_id, |id| {
+            self.get_node_version(id)
+                .map(|v| (v.temporal.valid_time().start(), v.prev_version))
+        })
+    }
+
+    /// Edge counterpart of [`node_fact_version`](Self::node_fact_version).
+    pub fn edge_fact_version(&self, version_id: VersionId) -> Option<VersionId> {
+        fact_version(version_id, |id| {
+            self.get_edge_version(id)
+                .map(|v| (v.temporal.valid_time().start(), v.prev_version))
+        })
     }
 
     // --- Current-belief view -----------------------------------------------

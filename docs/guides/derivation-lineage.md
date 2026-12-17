@@ -160,8 +160,20 @@ reference fails the write with a structured error **before any commit**.
 ```
 
 The write response is the usual node/edge body (with the #3232 `temporal`
-block); obtain the `version` of a source from any prior write/read response's
-`version_id`.
+block). Every node and edge body carries `version_id`, the fact version it
+shows (#4043), so the `version` of a source comes straight from the response
+that wrote or read it:
+
+```json
+// create_node response
+{ "id": 12, "version_id": 34, "label": "Doc", "properties": { "t": "A" }, "temporal": { ... } }
+```
+
+An as-of read (`get_node_at_time`) names the version visible at that time,
+not the head. `version_id` is always a write that `get_node_history` /
+`get_edge_history` lists: a structural version (ADR-0061 carry-forward or
+re-assertion) reports the write it restates, which
+`AletheiaDB::node_fact_version` / `edge_fact_version` also expose in Rust.
 
 **Querying the closure.** `lineage_upstream` ("what was this derived from?")
 and `lineage_downstream` ("what has been derived from this?" — the blast
