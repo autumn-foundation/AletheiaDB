@@ -12,6 +12,94 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Edge builds: a rolling GitHub prerelease tagged `edge`, rebuilt daily from
   trunk, with the `aletheia` CLI archives and the Python wheels. Never
   published to crates.io or PyPI (ADR-0075).
+- Trust reach (experimental, `semantic-reasoning`):
+  `AletheiaDB::trust_dependents(&TrustReachQuery)` answers "whose computed
+  confidence reads this fact?". It walks the graph the trust evaluator walks
+  (each reference resolved to its visible head, the head's lineage followed),
+  so it finds a conclusion that cites an old version of a fact later corrected
+  with the root as its justification, which no version-pinned
+  `downstream_lineage` walk reaches. Each dependent comes with its hop depth,
+  a shortest-path predecessor and its visible head; `with_as_of` evaluates at
+  a past transaction time. See ADR-0076.
+- Corroboration audit (experimental, `semantic-reasoning`):
+  `AletheiaDB::corroboration(fact)` and
+  `AletheiaDB::corroboration_audit(&CorroborationQuery)` answer "is the
+  agreement behind this conclusion independent?". Premises whose upstream
+  evidence overlaps form one evidence group; the adjusted confidence counts
+  each group once, so noisy-OR stops reading three summaries of one source as
+  three confirmations (the guide's `0.84` diamond adjusts to `0.6`). Each
+  group names the shared leaf facts. The audit lists every echo, largest
+  inflation first, with `limit` and `min_inflation` bounds.
+
+### Fixed
+
+- `lineage_upstream` / `lineage_downstream` (MCP and `aletheia-daemon`
+  `POST /lineage/*`) now cap `limit` and `offset` at 10,000 each, like every
+  other paginated read tool. Before, any value walked and serialized a fact's
+  whole derivation closure in one call.
+- MCP node and edge bodies (`create_*`, `update_*`, `get_*`, `get_*_at_time`,
+  `list_nodes` and every other tool that returns a node or edge) now carry
+  `version_id`, the fact version the body shows, so a client can pass it
+  straight to `derived_from` as the derivation-lineage guide describes
+  (#4043). Before, only `get_*_history` and `batch_write` returned it. A
+  structural version (ADR-0061) reports the write it restates; Rust callers
+  get the same mapping from `AletheiaDB::node_fact_version` /
+  `edge_fact_version`.
+
+- The first `AletheiaDB::open` of a new path no longer prints
+  `Warning: Failed to load manifest: Missing required index file: manifest.idx`
+  to stderr. A directory with no index files yet is a first run, not a fault;
+  `IndexPersistenceError::is_not_found()` now covers `MissingIndex`. The
+  README's first program printed it on every first run.
+- `preview_retraction` and `confidence_tripwire` (experimental,
+  `semantic-reasoning`) no longer miss a conclusion that cites an older version
+  of an intermediate fact whose newer version derives from the retracted or
+  changed fact (#4042). Both now take their candidates from trust reach. The
+  preview also stops counting, as `unchanged`, facts the evaluator never reads
+  the target for, and `MAX_DOWNSTREAM_PER_VERSION` is gone from both modules.
+
+### Changed
+
+- Lineage closure queries (`downstream_lineage`, `upstream_lineage`, and the
+  MCP `lineage_downstream` / `lineage_upstream` tools) no longer allocate for
+  each fact they visit: the walk reuses its neighbour buffers. A blast-radius
+  query over a 10,000-fact derivation graph makes 92.6% fewer allocations and
+  runs 28% fewer instructions.
+- History reads of an updated node or edge (`get_node_history`, the MCP
+  `get_node_history` tool, and other reads that go through versions in order)
+  now start from the cached previous write instead of walking the delta chain
+  back to the anchor. Each update also stores a structural carry-forward
+  version, which hid the cached write from the lookup. A history scan of 500
+  nodes with 50 writes each runs 75% fewer instructions.
+- A current-state `WHERE` that combines an equality with other conditions
+  (`MATCH (n:Person) WHERE n.email = 'x' AND n.verified = true`) now uses the
+  property scan, and the equality index when one covers the property, instead
+  of building a row for every node of the label and filtering it. The planner
+  already did this for a lone equality; an `AND` now fuses its first equality
+  and keeps the other conditions as a filter. Rows are unchanged (openCypher
+  three-valued `AND`), and `AS OF` / `BETWEEN` plans are not affected. On the
+  Ledger conjunctive-filter harness, instructions fall 64% at 1,000 nodes, 68%
+  at 5,000 and 70% at 20,000; `email = X AND verified = true` drops from 2.96M
+  to 63K instructions per call and reads 1 node instead of 4,157.
+- A Cypher `MATCH` that returns more than one variable now reads its first
+  node from the equality index when the node has a string or bool equality on
+  an indexed `(label, property)`, inline (`(a:Person {email: 'x'})`) or in
+  `WHERE` (`a.email = 'x'`, `a.email = $e`). It used to visit every node in
+  the database for that variable, so a one-row lookup cost grew with the
+  graph. Rows are unchanged. A number does not use the index, because `=`
+  also matches the other numeric type (`1` = `1.0`) and the index holds no
+  floats. On the Ledger multi-variable harness, `MATCH (a:Person {email: 'x'})
+  -[:KNOWS]->(b:Person) RETURN a.name, b.name` runs 69K instructions per call
+  at 1,000 nodes and 75K at 20,000 (was 755K and 13.5M); the whole workload
+  falls 60% to 62% at 1,000, 5,000 and 20,000 nodes.
+- A `WHERE` with more than one equality now answers the one with an equality
+  index from the index, whatever order the conditions are written in. The
+  planner used to take the first equality: `WHERE n.status = 'pending' AND
+  n.email = 'x'` with only `email` indexed walked every `Person` to match
+  `status`. It now picks the indexed equality whose index holds the fewest
+  nodes for its value and filters the rest. Rows are unchanged. On the Ledger
+  harness with the indexed equality written second, instructions fall 72% at
+  1,000 nodes, 84% at 5,000 and 86% at 20,000.
 
 ## [0.5.0] - 2026-12-14
 
@@ -60,6 +148,16 @@ Highlights:
 
 ### Security
 
+- Revoking an API key now also stops the changefeed requests it already has
+  open, as `security-quickstart.md` promises ("revocation is immediate").
+  `GET /changes/stream` on `aletheia-daemon` checked the key only when the
+  stream opened, so a revoked reader key kept receiving every committed change
+  (entity id, label, namespace, times) for as long as its connection stayed
+  up, and a pending `await_changes` long-poll (HTTP, `/mcp` or stdio, up to
+  60s) returned changes committed after the revocation. The stream now ends
+  before it sends anything more, and the long-poll answers the uniform
+  `401 UNAUTHENTICATED` (`UNAUTHENTICATED` on MCP). Handlers get the check from
+  `Authorized::liveness()`; the store's side is `AuthStore::is_active`.
 - The Python SDK's lockfile (`python/Cargo.lock`, which the PyPI wheels
   build from) is refreshed past six RustSec advisories it still carried
   while the root lockfile was already patched: `zstd` 0.13.6, `zstd-safe`

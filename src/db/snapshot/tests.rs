@@ -214,3 +214,37 @@ fn insert_rolls_back_on_save_failure() {
     );
     assert!(reg.list().is_empty());
 }
+
+/// Characterization of the sidecar write (clone class "registry sidecar
+/// write", shared with namespace, trust-policy, drift-monitor and tenant
+/// registries): a missing parent directory is created, a stale `*.tmp`
+/// sibling from a crashed save is replaced and gone afterwards, and a second
+/// save overwrites the first.
+#[cfg(feature = "serde")]
+#[test]
+fn sidecar_save_creates_parent_and_replaces_stale_tmp() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("missing").join("nested");
+    let path = parent.join("snapshots.json");
+    let reg = SnapshotRegistry::open(Some(path.clone())).unwrap();
+    let snap = |name: &str| NamedSnapshot {
+        name: name.to_string(),
+        valid_time: Timestamp::from(1000),
+        transaction_time: Timestamp::from(1000),
+        created_at: Timestamp::from(1000),
+        description: None,
+    };
+
+    reg.insert(snap("run1")).unwrap();
+    assert!(path.is_file(), "save creates the missing parent directory");
+
+    let stale_tmp = parent.join("snapshots.tmp");
+    std::fs::write(&stale_tmp, b"left by a crashed save").unwrap();
+    reg.insert(snap("run2")).unwrap();
+    assert!(!stale_tmp.exists(), "no temp file is left after a save");
+
+    let on_disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(on_disk["version"], PERSIST_FORMAT_VERSION);
+    assert_eq!(on_disk["snapshots"].as_array().unwrap().len(), 2);
+}

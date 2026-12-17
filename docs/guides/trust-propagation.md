@@ -226,7 +226,8 @@ Computed confidence is never stored, so nothing announces when it moves.
 ([`confidence_tripwire.rs`](../../src/experimental/reasoning/confidence_tripwire.rs))
 answers "between T1 and T2, which facts' computed confidence crossed θ, and which
 upstream changes moved them?" It reads one changefeed page, follows the
-downstream lineage of every changed fact, and compares each reached fact's
+[trust reach](#trust-reach-whose-confidence-reads-this-fact) of every changed
+fact, and compares each reached fact's
 computed confidence just before and at the change:
 
 ```rust
@@ -253,8 +254,9 @@ Design: [plan](../plans/2026-12-08-confidence-tripwire.md).
 
 The tripwire reports a drop after it happens. `AletheiaDB::preview_retraction`
 ([`retraction_preview.rs`](../../src/experimental/reasoning/retraction_preview.rs))
-answers before the write: for every live conclusion downstream of the facts you
-are about to retract, its computed confidence now and what it would be after.
+answers before the write: for every live conclusion whose confidence reads the
+facts you are about to retract
+([trust reach](#trust-reach-whose-confidence-reads-this-fact)), its computed confidence now and what it would be after.
 
 ```rust
 use aletheiadb::core::id::EntityId;
@@ -267,7 +269,7 @@ for i in &preview.impacts {
     // i.fact falls from i.before to i.after, i.depth hops below a target;
     // i.loses_all_trust, i.crosses_threshold.
 }
-// preview.unchanged counts downstream conclusions that keep their value.
+// preview.unchanged counts conclusions that read a target but keep their value.
 ```
 
 The targets are treated exactly like recorded retractions: each contributes
@@ -277,6 +279,72 @@ two hops away with independent evidence keeps part of its trust. The "after"
 value comes from the same evaluator as `computed_confidence`, so it is what
 that call reports once the retraction lands. Nothing is written.
 Design: [plan](../plans/2026-12-11-retraction-preview.md).
+
+## Trust reach: whose confidence reads this fact?
+
+Derivation lineage is version-pinned; computed confidence is not. The evaluator
+resolves every reference to the entity's visible head and follows the head's
+lineage, so once a fact is corrected with new justification the two graphs
+part ways: if `C` cites `B@v1` and `B` is corrected to `B@v2` derived from `A`,
+`C`'s confidence runs `C -> B@v2 -> A`, yet `downstream_lineage(A)` never
+reaches `C`. `AletheiaDB::trust_dependents`
+([`trust_reach.rs`](../../src/experimental/reasoning/trust_reach.rs)) walks the
+graph the evaluator walks:
+
+```rust
+use aletheiadb::core::id::EntityId;
+use aletheiadb::experimental::reasoning::trust_reach::TrustReachQuery;
+
+let reach = db.trust_dependents(&TrustReachQuery::new([EntityId::Node(a)]))?;
+for d in &reach.dependents {
+    // d.fact reads `a` at d.depth hops, through d.via; d.head is its visible head.
+}
+// .with_as_of(tt) evaluates the graph at a past transaction time;
+// reach.truncated says max_depth left readers unvisited.
+```
+
+A fact reads another iff its visible head is live and that head's visible
+lineage cites some version of it. A retracted or deleted intermediate stops the
+walk, because the evaluator stops there too, and a head-following cycle is
+visited once. The retraction preview and the confidence tripwire take their
+candidates from this walk, so neither misses a conclusion that sits behind a
+correction (Issue #4042). Design: [plan](../plans/2026-12-14-trust-reach.md),
+[ADR-0076](../adr/0076-trust-candidates-follow-the-evaluator.md).
+
+## Corroboration audit: is this agreement independent?
+
+Noisy-OR treats every premise as independent evidence, so a shared ancestor is
+counted once per premise that reads it (the approximation documented above).
+An agent that writes three summaries of one press release and concludes from
+the three reports `1 - 0.4^3 = 0.936` for what is one `0.6` source.
+`AletheiaDB::corroboration` and `AletheiaDB::corroboration_audit`
+([`corroboration.rs`](../../src/experimental/reasoning/corroboration.rs))
+find those echoes:
+
+```rust
+use aletheiadb::experimental::reasoning::corroboration::CorroborationQuery;
+
+// One fact: its premises grouped by overlapping evidence.
+if let Some(c) = db.corroboration(fact)? {
+    // c.computed (what computed_confidence says), c.adjusted (each evidence
+    // group counted once), c.inflation, c.independent_lines(),
+    // c.groups[i].shared_evidence (the leaf facts the group's members share)
+}
+
+// The whole store: echoes, largest inflation first.
+let audit = db.corroboration_audit(&CorroborationQuery::new().with_min_inflation(0.05))?;
+```
+
+Two premises are correlated when the facts the evaluator reads to compute them
+(each followed through its visible head, the walk `trust_dependents` makes in
+reverse) intersect; evidence groups are the connected components of that
+relation. The adjusted value combines each group's strongest contribution once.
+Under weakest-link a duplicate cannot lower a minimum, so `adjusted ==
+computed`; under noisy-OR `adjusted <= computed`. When a group's members are
+copies of one source the adjusted value is exact: the `0.84` diamond above
+adjusts to `0.6`. It corrects only the fact's own combination; an inflated
+noisy-OR premise is reported as its own finding. Read-only. Design:
+[plan](../plans/2026-12-15-corroboration-audit.md).
 
 ## Performance
 

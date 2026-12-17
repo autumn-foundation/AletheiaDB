@@ -632,3 +632,283 @@ proptest::proptest! {
         proptest::prop_assert_eq!(late, first);
     }
 }
+
+// -- First-node index anchors (Ledger, ledger_cypher_multivar_workload) -----
+
+/// A database with an equality index on `(P, email)` and `(P, flag)`, and
+/// none on `(P, name)` or `(P, n)`.
+fn anchor_db() -> AletheiaDB {
+    let db = AletheiaDB::new().expect("db");
+    db.property_index("P", "email").enable().expect("email");
+    db.property_index("P", "flag").enable().expect("flag");
+    db
+}
+
+/// The `(label, key, value)` anchors that `query`'s first node gets.
+fn anchors_of(db: &AletheiaDB, query: &str) -> Vec<AnchorTriple> {
+    let (pattern, where_clause) = parse_match(query);
+    let mut params = HashMap::new();
+    params.insert(
+        "e".to_string(),
+        CypherParameterValue::String("x@ex.org".to_string()),
+    );
+    params.insert("i".to_string(), CypherParameterValue::Int(3));
+    let eval = MultiEval::new(
+        db,
+        &params,
+        &pattern,
+        where_clause.as_ref(),
+        MatchKind::Read,
+        None,
+    )
+    .expect("plans");
+    let Some(CypherPatternElement::Node(first)) = pattern[0].elements.first() else {
+        panic!("{query} has no first node");
+    };
+    eval.index_anchors(first)
+        .into_iter()
+        .map(|a| (a.label.to_string(), a.key.to_string(), a.value))
+        .collect()
+}
+
+/// An anchor as `(label, key, value)`.
+type AnchorTriple = (String, String, PropertyValue);
+
+fn email(value: &str) -> AnchorTriple {
+    (
+        "P".to_string(),
+        "email".to_string(),
+        PropertyValue::String(value.into()),
+    )
+}
+
+/// String and bool equalities on an indexed `(label, key)` are anchors, from
+/// an inline property, a pushed `WHERE` conjunct (either side, parenthesized)
+/// or a bound parameter.
+#[test]
+fn string_and_bool_equalities_on_an_indexed_key_are_anchors() {
+    let db = anchor_db();
+    let cases: [(&str, Vec<AnchorTriple>); 7] = [
+        (
+            "MATCH (a:P {email: 'x'})-[:R]->(b) RETURN a, b",
+            vec![email("x")],
+        ),
+        (
+            "MATCH (a:P)-[:R]->(b) WHERE a.email = 'x' RETURN a, b",
+            vec![email("x")],
+        ),
+        (
+            "MATCH (a:P)-[:R]->(b) WHERE 'x' = a.email RETURN a, b",
+            vec![email("x")],
+        ),
+        (
+            "MATCH (a:P)-[:R]->(b) WHERE (a.email = 'x') AND b.n > 1 RETURN a, b",
+            vec![email("x")],
+        ),
+        (
+            "MATCH (a:P {email: $e})-[:R]->(b) RETURN a, b",
+            vec![email("x@ex.org")],
+        ),
+        (
+            "MATCH (a:P)-[:R]->(b) WHERE a.flag = true RETURN a, b",
+            vec![(
+                "P".to_string(),
+                "flag".to_string(),
+                PropertyValue::Bool(true),
+            )],
+        ),
+        (
+            "MATCH (a:P {email: 'x'})-[:R]->(b) WHERE a.email = 'y' RETURN a, b",
+            vec![email("x"), email("y")],
+        ),
+    ];
+    for (query, want) in cases {
+        assert_eq!(anchors_of(&db, query), want, "{query}");
+    }
+}
+
+/// No anchor where the index cannot give every node that `=` matches, or
+/// where using it could change an error or a row.
+#[test]
+fn other_equalities_are_not_anchors() {
+    let db = anchor_db();
+    for query in [
+        // `=` on a number also matches the other numeric type (Float is not
+        // indexed), and `= null` matches nothing.
+        "MATCH (a:P {email: 5})-[:R]->(b) RETURN a, b",
+        "MATCH (a:P)-[:R]->(b) WHERE a.email = 5.0 RETURN a, b",
+        "MATCH (a:P)-[:R]->(b) WHERE a.email = $i RETURN a, b",
+        "MATCH (a:P)-[:R]->(b) WHERE a.email = null RETURN a, b",
+        // No index on the key, no label, another label.
+        "MATCH (a:P {name: 'x'})-[:R]->(b) RETURN a, b",
+        "MATCH (a {email: 'x'})-[:R]->(b) RETURN a, b",
+        "MATCH (a:Q {email: 'x'})-[:R]->(b) RETURN a, b",
+        // Not an equality on `a` alone.
+        "MATCH (a:P)-[:R]->(b) WHERE a.email <> 'x' RETURN a, b",
+        "MATCH (a:P)-[:R]->(b) WHERE a.email = b.email RETURN a, b",
+        "MATCH (a:P)-[:R]->(b) WHERE b.email = 'x' RETURN a, b",
+        "MATCH (a:P)-[:R]->(b) WHERE a.email = 'x' OR a.flag = true RETURN a, b",
+        "MATCH (a:P)-[:R]->(b) WHERE NOT a.email = 'x' RETURN a, b",
+        // A conjunct that can fail turns pushdown off: the full predicate
+        // runs after the match, on every candidate.
+        "MATCH (a:P)-[:R]->(b) WHERE a.email = 'x' AND a.name RETURN a, b",
+    ] {
+        assert_eq!(anchors_of(&db, query), Vec::new(), "{query}");
+    }
+}
+
+/// Run `query` and render its rows without version ids or timestamps, which
+/// differ between two databases. Rows of a statement without `ORDER BY` are
+/// sorted: adjacency order is not part of the contract and can differ
+/// between two databases with the same history.
+fn row_lines(db: &AletheiaDB, query: &str) -> Vec<String> {
+    let entity = |e: &EntityResult| match e {
+        EntityResult::Node(n) => {
+            let mut kv: Vec<String> = n
+                .properties
+                .iter()
+                .map(|(k, v)| format!("{k}={v:?}"))
+                .collect();
+            kv.sort_unstable();
+            format!("n{}[{}]", n.id.as_u64(), kv.join(","))
+        }
+        EntityResult::Edge(e) => format!("e{}", e.id.as_u64()),
+        other => format!("{other:?}"),
+    };
+    let mut lines = match db.execute_cypher(query).and_then(|r| r.collect_all()) {
+        Ok(rows) => rows
+            .iter()
+            .map(|r| {
+                let bindings: Vec<String> = r
+                    .bindings
+                    .iter()
+                    .flatten()
+                    .map(|(k, e)| format!("{k}={}", entity(e)))
+                    .collect();
+                format!("{} {bindings:?} {:?}", entity(&r.entity), r.columns)
+            })
+            .collect(),
+        Err(e) => vec![format!("error: {e}")],
+    };
+    if !query.contains("ORDER BY") {
+        lines.sort_unstable();
+    }
+    lines
+}
+
+/// One step of a generated history: create a node, update one, delete one,
+/// or add an edge.
+#[derive(Debug, Clone)]
+enum AnchorOp {
+    Create(u8, Option<u8>),
+    Update(usize, Option<u8>),
+    Delete(usize),
+    Edge(usize, usize),
+}
+
+/// A generated `k` value. Strings, ints, floats, bools and nulls collide on
+/// purpose (`"1"`, `1`, `1.0`, `true`) so a probe can only be exact.
+fn anchor_value(v: u8) -> PropertyValue {
+    match v % 9 {
+        0 => PropertyValue::String("s0".into()),
+        1 => PropertyValue::String("s1".into()),
+        2 => PropertyValue::String("1".into()),
+        3 => PropertyValue::Int(1),
+        4 => PropertyValue::Float(1.0),
+        5 => PropertyValue::Bool(true),
+        6 => PropertyValue::Bool(false),
+        7 => PropertyValue::Null,
+        _ => PropertyValue::Int(0),
+    }
+}
+
+fn apply_anchor_ops(db: &AletheiaDB, ops: &[AnchorOp]) {
+    use crate::core::property::PropertyMapBuilder;
+    let mut ids: Vec<NodeId> = Vec::new();
+    for op in ops {
+        match op {
+            AnchorOp::Create(label, v) => {
+                let mut props = PropertyMapBuilder::new().insert("name", ids.len() as i64);
+                if let Some(v) = v {
+                    props = props.insert("k", anchor_value(*v));
+                }
+                let label = ["P", "P", "Q"][usize::from(*label) % 3];
+                ids.push(db.create_node(label, props.build()).expect("create"));
+            }
+            AnchorOp::Update(i, v) if !ids.is_empty() => {
+                let id = ids[i % ids.len()];
+                let value = v.map_or(PropertyValue::Null, anchor_value);
+                let props = PropertyMapBuilder::new().insert("k", value).build();
+                let _ = db.update_node_with_valid_time(id, props, None);
+            }
+            AnchorOp::Delete(i) if !ids.is_empty() => {
+                let _ = db.delete_node_with_valid_time(ids[i % ids.len()], None);
+            }
+            AnchorOp::Edge(a, b) if !ids.is_empty() => {
+                let (a, b) = (ids[a % ids.len()], ids[b % ids.len()]);
+                let _ = db.create_edge(a, b, "R", crate::core::property::PropertyMap::new());
+            }
+            _ => {}
+        }
+    }
+}
+
+fn anchor_op() -> impl proptest::strategy::Strategy<Value = AnchorOp> {
+    use proptest::prelude::*;
+    prop_oneof![
+        3 => (0..3_u8, proptest::option::of(0..9_u8)).prop_map(|(l, v)| AnchorOp::Create(l, v)),
+        2 => (0..64_usize, proptest::option::of(0..9_u8)).prop_map(|(i, v)| AnchorOp::Update(i, v)),
+        1 => (0..64_usize).prop_map(AnchorOp::Delete),
+        3 => (0..64_usize, 0..64_usize).prop_map(|(a, b)| AnchorOp::Edge(a, b)),
+    ]
+}
+
+/// The statements the differential test runs, for literal `lit`. Each
+/// returns two variables, so it runs in this evaluator.
+fn anchor_queries(lit: &str) -> Vec<String> {
+    vec![
+        format!("MATCH (a:P {{k: {lit}}})-[:R]->(b) RETURN a, b"),
+        format!("MATCH (a:P)-[:R]->(b) WHERE a.k = {lit} RETURN a.name, b.name"),
+        format!("MATCH (a:P)-[:R]-(b:P) WHERE {lit} = a.k AND b.k IS NOT NULL RETURN a, b"),
+        format!("MATCH (a:P {{k: {lit}}}), (b:Q) RETURN a.name, b.name ORDER BY b.name LIMIT 3"),
+        format!("MATCH (a:P:Q {{k: {lit}}})-[r]->(b) RETURN a, r"),
+        format!("MATCH (a:P {{k: {lit}}})-[r:R]->(a) RETURN a.name, r"),
+        format!("MATCH (a:P)-[:R]->(b) WHERE a.k = {lit} AND a.k = {lit} RETURN DISTINCT b.k, a.k"),
+    ]
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+    /// Answering the first node from the property index returns the same
+    /// rows, in the same order, as scanning every node: the same history
+    /// with and without the `(P, k)` index, for every literal type.
+    #[test]
+    fn indexed_first_node_matches_the_scan(
+        ops in proptest::collection::vec(anchor_op(), 1..80),
+    ) {
+        let scanned = AletheiaDB::new().expect("db");
+        let indexed = AletheiaDB::new().expect("db");
+        indexed.property_index("P", "k").enable().expect("index");
+        apply_anchor_ops(&scanned, &ops);
+        apply_anchor_ops(&indexed, &ops);
+        for lit in ["'s0'", "'s1'", "'1'", "1", "1.0", "true", "false", "null", "0"] {
+            for query in anchor_queries(lit) {
+                proptest::prop_assert!(
+                    matches!(
+                        crate::cypher::plan_cypher(&query),
+                        Ok(crate::cypher::CypherExecution::MultiPattern { .. })
+                    ),
+                    "{} does not run in this evaluator",
+                    query
+                );
+                proptest::prop_assert_eq!(
+                    row_lines(&indexed, &query),
+                    row_lines(&scanned, &query),
+                    "{}",
+                    query
+                );
+            }
+        }
+    }
+}

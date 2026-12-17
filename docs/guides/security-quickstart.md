@@ -49,7 +49,11 @@ kept in lockstep with the code by CI conformance tests.
   roles get `403 PERMISSION_DENIED` naming the required class.
 - **Revocation is immediate.** Credentials are re-verified on every
   call (HTTP request / MCP tool call); revoking a key takes effect on
-  the very next call, with no cached sessions to wait out.
+  the very next call, with no cached sessions to wait out. A request
+  that is already open stops too: a `GET /changes/stream` SSE stream
+  ends, and a pending `await_changes` long-poll answers `401` instead
+  of the changes (see
+  [reacting-to-change.md](reacting-to-change.md)).
 - **Writes are attributed — on the structured write paths.** A write
   made with an authenticated key stamps the principal's name into that
   version's provenance (`provenance.principal`), composing with any

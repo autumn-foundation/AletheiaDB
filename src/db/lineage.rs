@@ -28,78 +28,13 @@
 use crate::api::transaction::{WriteOps, WriteRequestOptions};
 use crate::core::error::{Error, Result, ResultExt};
 use crate::core::id::{EdgeId, EntityId, NodeId, VersionId};
+/// Moved to [`crate::core::lineage`]; re-exported so the old paths keep working.
+pub use crate::core::lineage::{FactStatus, LineageView, LineageViewEntry};
 use crate::core::lineage::{
     LineageClosure, LineageError, LineageQueryOptions, LineageRecord, LineageRef,
 };
 use crate::core::property::PropertyMap;
 use crate::db::AletheiaDB;
-
-/// The current-state status of a fact version referenced by a lineage record.
-///
-/// Resolved at query time against current storage; a lineage record itself is
-/// immutable and does not change when the fact it points at is superseded or
-/// retracted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FactStatus {
-    /// The referenced version is the entity's live current version.
-    Current,
-    /// The entity still exists but has a newer version than the one
-    /// referenced (the referenced version was superseded by an update).
-    Superseded,
-    /// The entity is absent from current state (deleted or retracted). The
-    /// lineage reference still resolves against recorded history.
-    Absent,
-}
-
-impl FactStatus {
-    /// Lowercase string form for JSON/display surfaces.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            FactStatus::Current => "current",
-            FactStatus::Superseded => "superseded",
-            FactStatus::Absent => "absent",
-        }
-    }
-}
-
-/// One entry in a resolved lineage closure: a referenced fact version, the
-/// minimum hop distance from the query root, and the referenced fact's
-/// current-state status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LineageViewEntry {
-    /// The reached fact version (entity + version).
-    pub reference: LineageRef,
-    /// Minimum hop distance from the query root (`1` = direct
-    /// parent/child).
-    pub depth: usize,
-    /// Current-state status of the referenced fact.
-    pub status: FactStatus,
-}
-
-/// A resolved lineage closure returned by the database API.
-///
-/// Like [`LineageClosure`] but with each entry's current-state
-/// [`FactStatus`] resolved. Entries are ordered breadth-first (increasing
-/// depth) and exclude the query root.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LineageView {
-    /// The fact the closure was computed from.
-    pub root: LineageRef,
-    /// The reachable fact versions with depth and status.
-    pub entries: Vec<LineageViewEntry>,
-    /// `true` if traversal stopped at the entry `limit` or `max_depth` bound
-    /// with more of the graph unexplored (mirrors the `has_more` pagination
-    /// convention, Issue #3226).
-    pub has_more: bool,
-}
-
-impl LineageView {
-    /// Number of distinct fact versions in the closure (excludes the root).
-    #[inline]
-    pub fn count(&self) -> usize {
-        self.entries.len()
-    }
-}
 
 impl AletheiaDB {
     /// Create a node declared as derived from `derived_from` — a set of
@@ -311,6 +246,28 @@ impl AletheiaDB {
             .map(|version| LineageRef::new(node_id, version))
     }
 
+    /// The write whose fact node version `version_id` carries: the id to cite
+    /// in a `derived_from` list (Issue #4043).
+    ///
+    /// An ordinary version maps to itself. A structural version (an ADR-0061
+    /// carry-forward, or the head re-asserted after a backfill) maps to the
+    /// write it restates, which is the id history lists. `None` when that
+    /// write is no longer in the hot tier.
+    pub fn node_fact_version(&self, version_id: VersionId) -> Option<VersionId> {
+        if !version_id.is_structural() {
+            return Some(version_id);
+        }
+        self.historical.read().node_fact_version(version_id)
+    }
+
+    /// Edge counterpart of [`node_fact_version`](Self::node_fact_version).
+    pub fn edge_fact_version(&self, version_id: VersionId) -> Option<VersionId> {
+        if !version_id.is_structural() {
+            return Some(version_id);
+        }
+        self.historical.read().edge_fact_version(version_id)
+    }
+
     /// The lineage reference for an edge's *current* version, or `None`.
     pub fn edge_lineage_ref(&self, edge_id: EdgeId) -> Option<LineageRef> {
         self.historical
@@ -472,3 +429,6 @@ impl AletheiaDB {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

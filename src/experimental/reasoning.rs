@@ -10,6 +10,8 @@ pub mod alchemy;
 pub mod chimera;
 /// Confidence tripwire: changefeed + lineage + trust propagation.
 pub mod confidence_tripwire;
+/// Corroboration audit: lineage + trust propagation, echoes counted once.
+pub mod corroboration;
 pub mod dreamer;
 pub mod hindsight;
 pub mod luna;
@@ -25,3 +27,5 @@ pub mod retraction_preview;
 pub mod synergy;
 /// Trust propagation: computed confidence over derivation lineage (Issue #3382).
 pub mod trust_propagation;
+/// Trust reach: the facts whose computed confidence reads a fact.
+pub mod trust_reach;

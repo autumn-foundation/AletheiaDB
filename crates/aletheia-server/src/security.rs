@@ -43,9 +43,10 @@ use std::time::Duration;
 use tower::ServiceBuilder;
 
 pub use auth::{
-    AccessClassMarker, AdminClass, ApiKeyStore, AuthStoreTokenAdapter, Authorized, MetricsClass,
-    RateLimitSettings, ReadClass, ReplicaAdminClass, ServerAuthState, WriteClass, authorize,
-    authorize_class, extract_credential, extract_credential_headers,
+    AccessClassMarker, AdminClass, ApiKeyStore, AuthStoreTokenAdapter, Authorized,
+    CredentialLiveness, MetricsClass, RateLimitSettings, ReadClass, ReplicaAdminClass,
+    ServerAuthState, WriteClass, authorize, authorize_class, extract_credential,
+    extract_credential_headers,
 };
 pub use cursor::{CursorSecret, LiveCursorRegistry};
 pub use mcp_gate::{

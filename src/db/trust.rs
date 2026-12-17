@@ -75,8 +75,8 @@ use crate::db::AletheiaDB;
 use crate::db::lineage::FactStatus;
 use crate::experimental::reasoning::trust_propagation::{
     ComputedConfidence, ComputedConfidenceFilter, ConfidenceSource, MissingConfidencePolicy,
-    NEUTRAL, SCALAR_MAX_DEPTH, TrustBreakdown, TrustOptions, TrustPolicy, TrustPolicyView, clamp01,
-    combine_values,
+    NEUTRAL, SCALAR_MAX_DEPTH, TrustBreakdown, TrustCombinator, TrustOptions, TrustPolicy,
+    TrustPolicyView, clamp01, combine_values,
 };
 use crate::storage::historical::HistoricalStorage;
 
@@ -127,6 +127,32 @@ struct ScalarEval {
     has_retracted: bool,
     /// Whether a hard depth/cycle bound truncated this subtree.
     truncated: bool,
+}
+
+/// One cited source of a derived fact, as the trust evaluator combined it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CombinationInput {
+    /// The source as the derived fact's lineage record cites it.
+    pub(crate) source: LineageRef,
+    /// What it contributed; `None` when a missing confidence was dropped by
+    /// [`MissingConfidencePolicy::Ignore`].
+    pub(crate) contribution: Option<f64>,
+    /// It is retracted or absent, which forces the combination to `0.0`.
+    pub(crate) dominating: bool,
+}
+
+/// The top-level combination of one derived fact (see
+/// [`AletheiaDB::trust_combination`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TrustCombination {
+    /// The visible head whose lineage was combined.
+    pub(crate) head: LineageRef,
+    /// The combinator its label's policy applies.
+    pub(crate) combinator: TrustCombinator,
+    /// The computed confidence.
+    pub(crate) value: f64,
+    /// Its cited sources, in declaration order.
+    pub(crate) inputs: Vec<CombinationInput>,
 }
 
 /// Facts to treat as retracted during one evaluation (a retraction preview).
@@ -818,6 +844,109 @@ impl AletheiaDB {
             after.value,
             before.truncated || after.truncated,
         ))
+    }
+
+    /// The inputs the trust evaluator reads for each fact in `facts` at
+    /// transaction time `tt` (valid time now): the fact's visible head and the
+    /// sources of that head's visible lineage record.
+    ///
+    /// This is the edge set [`computed_confidence_as_of`] walks, one hop at a
+    /// time: a reference resolves to the visible head, and only the head's
+    /// lineage is followed. A fact whose head is terminal (retracted, deleted,
+    /// or not yet recorded at `tt`) evaluates to `0.0` without reading its
+    /// sources, and a head with no visible lineage is a leaf; neither is
+    /// returned. Each entry of `facts` only names an entity (its version is
+    /// not used to pick the head). One `historical` read guard covers the
+    /// batch.
+    ///
+    /// [`computed_confidence_as_of`]: Self::computed_confidence_as_of
+    pub(crate) fn trust_inputs_as_of(
+        &self,
+        facts: &[LineageRef],
+        tt: Timestamp,
+    ) -> Vec<(LineageRef, Vec<LineageRef>)> {
+        let now = time::now();
+        let historical = self.historical.read();
+        facts
+            .iter()
+            .filter_map(|reference| {
+                let resolved = self.resolve_ref(*reference, tt, now, &historical);
+                if resolved.terminal.is_some() {
+                    return None;
+                }
+                let record = self.visible_lineage(resolved.version, tt)?;
+                Some((
+                    LineageRef::new(reference.entity, resolved.version),
+                    record.sources,
+                ))
+            })
+            .collect()
+    }
+
+    /// The top-level combination of `reference`'s visible head at transaction
+    /// time `tt` (valid time now): the combinator applied, the resulting
+    /// value, and each cited source's contribution, all from one scalar
+    /// evaluation with one memo.
+    ///
+    /// `None` when the head is terminal (retracted, deleted, or not yet
+    /// recorded at `tt`) or has no visible lineage (a leaf combines nothing).
+    /// The returned `value` is what
+    /// [`computed_confidence_as_of`](Self::computed_confidence_as_of) reports.
+    pub(crate) fn trust_combination(
+        &self,
+        reference: LineageRef,
+        tt: Timestamp,
+    ) -> Option<TrustCombination> {
+        let now = time::now();
+        let historical = self.historical.read();
+        let resolved = self.resolve_ref(reference, tt, now, &historical);
+        if resolved.terminal.is_some() {
+            return None;
+        }
+        let record = self.visible_lineage(resolved.version, tt)?;
+        let head = LineageRef::new(reference.entity, resolved.version);
+        let combinator = self.trust_policy_for_label(&resolved.label).combinator;
+        let mut memo: HashMap<VersionId, ScalarEval> = HashMap::new();
+        let mut stack: HashSet<VersionId> = HashSet::new();
+        let value = self
+            .eval_scalar(
+                head,
+                tt,
+                now,
+                &historical,
+                &mut memo,
+                &mut stack,
+                0,
+                NO_HYPOTHESIS,
+            )
+            .value;
+        let inputs = record
+            .sources
+            .iter()
+            .map(|source| {
+                let eval = self.eval_scalar(
+                    *source,
+                    tt,
+                    now,
+                    &historical,
+                    &mut memo,
+                    &mut stack,
+                    1,
+                    NO_HYPOTHESIS,
+                );
+                CombinationInput {
+                    source: *source,
+                    contribution: (!eval.excluded).then_some(eval.value),
+                    dominating: eval.dominating,
+                }
+            })
+            .collect();
+        Some(TrustCombination {
+            head,
+            combinator,
+            value,
+            inputs,
+        })
     }
 
     // ===================================================================

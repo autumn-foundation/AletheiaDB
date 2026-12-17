@@ -63,7 +63,7 @@
 use crate::AletheiaDB;
 use crate::core::error::{Error, QueryError, Result};
 use crate::core::history::{EntityHistory, VersionInfo};
-use crate::core::id::{EntityId, VersionId};
+use crate::core::id::{EntityId, VersionId, cap_ids};
 use crate::core::property::PropertyValue;
 use crate::core::provenance::Provenance;
 use crate::core::temporal::{TIMESTAMP_MAX, Timestamp, time};
@@ -607,7 +607,7 @@ impl<'a> ContradictionGenealogyEngine<'a> {
             EntityKindScope::Nodes | EntityKindScope::Both
         ) {
             let mut ids = historical.versioned_node_ids();
-            sampled |= crate::db::schema::cap_ids(&mut ids, cap);
+            sampled |= cap_ids(&mut ids, cap);
             ids.sort_unstable();
             out.extend(ids.into_iter().map(EntityId::Node));
         }
@@ -616,7 +616,7 @@ impl<'a> ContradictionGenealogyEngine<'a> {
             EntityKindScope::Edges | EntityKindScope::Both
         ) {
             let mut ids = historical.versioned_edge_ids();
-            sampled |= crate::db::schema::cap_ids(&mut ids, cap);
+            sampled |= cap_ids(&mut ids, cap);
             ids.sort_unstable();
             out.extend(ids.into_iter().map(EntityId::Edge));
         }

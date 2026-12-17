@@ -82,6 +82,10 @@ The workspace is being reorganized in phases
   in `[workspace.dependencies]`.
 - The lint ratchet is the `"allow"` block in `[workspace.lints]`. Never add an
   entry; delete one when you fix that lint everywhere.
+- The layer ratchet is `UPWARD_EDGE_BUDGET` in `tests/module_layout.rs`: a
+  `crate::` path that points up the layer map fails unless its pair has
+  budget. Never add a pair or raise a count; lower the count when you remove
+  edges.
 
 ## Rust Coding Standards
 

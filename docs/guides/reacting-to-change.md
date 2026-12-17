@@ -335,6 +335,18 @@ caps its wait to the time left minus 250 ms and returns `timed_out: true`. Poll
 again with `resume_token`. See
 [daemon-mode.md](daemon-mode.md#request-deadline-and-await_changes).
 
+**Revoking a key ends its changefeed requests.** A request checks its key when it
+starts, and the changefeed requests check it again before they deliver anything more:
+
+- `GET /changes/stream` ends without sending another frame. It checks the key each time
+  it wakes: on the next committed change, or within one `STREAM_POLL_INTERVAL` (≤15s)
+  when the feed is idle. Its slot is released at the same time.
+- `POST /changes/await` (and the `await_changes` tool over the daemon's `/mcp` or over
+  stdio) answers the uniform `401 UNAUTHENTICATED` (`UNAUTHENTICATED` on MCP) when its
+  wait ends, instead of the changes.
+
+No change committed after the revocation reaches the revoked key.
+
 **Operator note — reconnect churn transiently inflates the effective quota.** A slot is released
 via the `Subscription` drop hook, but an SSE client that disconnects is only reaped when its
 worker next notices the closed channel — within one `STREAM_POLL_INTERVAL` (≤15s) for an idle

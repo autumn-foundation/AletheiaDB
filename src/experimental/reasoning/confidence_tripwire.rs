@@ -24,9 +24,12 @@
 //! 1. `Created` rows are skipped: nothing is derived from a fact before it
 //!    exists.
 //! 2. The candidates are the changed fact itself (hop depth 0) for a
-//!    `Modified` row, and the downstream lineage closure, `AS OF t`, of every
-//!    version of the changed fact. Trust resolves a version-pinned reference
-//!    to the visible head, so a fact that cites an old version still moves.
+//!    `Modified` row, and its trust dependents
+//!    ([`AletheiaDB::trust_dependents`]) as of `t` and as of just before `t`:
+//!    every fact whose computed confidence reads it, following each reference
+//!    to its visible head as the evaluator does. A fact that cites an old
+//!    version of the changed fact, or of an intermediate corrected with it as
+//!    justification (Issue #4042), is one.
 //! 3. A candidate counts only if it had a version recorded before `t`.
 //! 4. `before` is the computed confidence at `t` minus one HLC tick, `after`
 //!    is the computed confidence at `t` (both at valid time now).
@@ -66,7 +69,7 @@
 //! # fn main() {}
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::AletheiaDB;
 use crate::core::changefeed::{ChangeFeedQuery, ChangeRecord, ChangeType, EntityKind};
@@ -75,16 +78,13 @@ use crate::core::history::EntityHistory;
 use crate::core::id::{EdgeId, EntityId, NodeId, VersionId};
 use crate::core::lineage::{LineageQueryOptions, LineageRef};
 use crate::core::temporal::Timestamp;
+use crate::experimental::reasoning::trust_reach::ReachIndex;
 
 /// Changefeed rows scanned per call when the caller sets no limit.
 pub const DEFAULT_TRIPWIRE_SCAN_LIMIT: usize = 100;
 
 /// Largest number of changefeed rows one call scans; larger limits clamp.
 pub const MAX_TRIPWIRE_SCAN_LIMIT: usize = 1000;
-
-/// Largest downstream closure followed for one version of a changed fact.
-/// Hitting it sets [`TripwireReport::truncated`].
-pub const MAX_DOWNSTREAM_PER_VERSION: usize = LineageQueryOptions::DEFAULT_LIMIT;
 
 /// Which way a fact's computed confidence crossed the threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -142,7 +142,7 @@ pub struct TripwireQuery {
     pub watch: TripwireWatch,
     /// Changefeed rows to scan in this call; see [`Self::effective_limit`].
     pub limit: usize,
-    /// Lineage hops followed downstream from a changed fact.
+    /// Trust hops followed from a changed fact.
     pub max_depth: usize,
     /// Continuation token from a previous [`TripwireReport::next_cursor`].
     pub cursor: Option<String>,
@@ -240,8 +240,8 @@ pub struct TripwireReport {
     pub changes_scanned: usize,
     /// Token for the next call, or `None` when the window is exhausted.
     pub next_cursor: Option<String>,
-    /// A lineage walk stopped at `max_depth` or
-    /// [`MAX_DOWNSTREAM_PER_VERSION`]; some facts may not have been checked.
+    /// A trust-reach walk stopped at `max_depth` with readers left unvisited;
+    /// some facts may not have been checked.
     pub truncated: bool,
 }
 
@@ -302,12 +302,14 @@ impl AletheiaDB {
         // (transaction time, fact) -> index in `report.crossings`, or `None`
         // once evaluated without a crossing.
         let mut seen: HashMap<(Timestamp, EntityId), Option<usize>> = HashMap::new();
+        let mut indexes: HashMap<Timestamp, ReachIndex> = HashMap::new();
         for change in page.changes {
             if change.change_type == ChangeType::Created {
                 continue;
             }
             let at = change.transaction_time();
-            let candidates = self.tripwire_candidates(&change, query.max_depth, &mut report)?;
+            let candidates =
+                self.tripwire_candidates(&change, query.max_depth, &mut indexes, &mut report)?;
             for (reference, depth) in candidates {
                 let cause = TripwireCause {
                     change: change.clone(),
@@ -331,23 +333,22 @@ impl AletheiaDB {
     }
 
     /// The facts `change` can move, each with one reference and its minimum
-    /// hop depth, in a deterministic order.
+    /// hop depth, in a deterministic order: the changed fact itself for a
+    /// `Modified` row, and every fact whose computed confidence reads it just
+    /// before or at the change ([`AletheiaDB::trust_dependents`]'s
+    /// head-following walk, Issue #4042). `indexes` caches the trust-reach
+    /// graph per transaction time for the rows of one call.
     fn tripwire_candidates(
         &self,
         change: &ChangeRecord,
         max_depth: usize,
+        indexes: &mut HashMap<Timestamp, ReachIndex>,
         report: &mut TripwireReport,
     ) -> Result<Vec<(LineageRef, usize)>> {
         let at = change.transaction_time();
-        let (entity, history) = match change.kind {
-            EntityKind::Node => {
-                let id = NodeId::new(change.entity_id)?;
-                (EntityId::Node(id), self.get_node_history(id)?)
-            }
-            EntityKind::Edge => {
-                let id = EdgeId::new(change.entity_id)?;
-                (EntityId::Edge(id), self.get_edge_history(id)?)
-            }
+        let entity = match change.kind {
+            EntityKind::Node => EntityId::Node(NodeId::new(change.entity_id)?),
+            EntityKind::Edge => EntityId::Edge(EdgeId::new(change.entity_id)?),
         };
 
         let mut best: HashMap<EntityId, (LineageRef, usize)> = HashMap::new();
@@ -355,22 +356,20 @@ impl AletheiaDB {
             let own = LineageRef::new(entity, VersionId::new(change.version_id)?);
             best.insert(entity, (own, 0));
         }
-        let options = LineageQueryOptions::new()
-            .with_max_depth(max_depth)
-            .with_limit(MAX_DOWNSTREAM_PER_VERSION)
-            .with_as_of(at);
-        for version in recorded_by(&history, at) {
-            let view = self.downstream_lineage(LineageRef::new(entity, version), options);
-            report.truncated |= view.has_more;
-            for entry in view.entries {
-                let key = entry.reference.entity;
-                if key == entity {
-                    continue;
-                }
+        let roots = BTreeSet::from([entity]);
+        for tt in [at, just_before(at)] {
+            let index = indexes
+                .entry(tt)
+                .or_insert_with(|| self.trust_reach_index(tt));
+            let reach = index.reach(&roots, max_depth);
+            report.truncated |= reach.truncated;
+            for dependent in reach.dependents {
                 // Any reference to the fact evaluates the same (trust resolves
                 // it to the visible head), so only the depth needs the minimum.
-                let slot = best.entry(key).or_insert((entry.reference, entry.depth));
-                slot.1 = slot.1.min(entry.depth);
+                let slot = best
+                    .entry(dependent.fact)
+                    .or_insert((dependent.head, dependent.depth));
+                slot.1 = slot.1.min(dependent.depth);
             }
         }
         let mut candidates: Vec<_> = best.into_values().collect();

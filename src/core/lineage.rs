@@ -69,6 +69,73 @@ impl LineageRef {
     }
 }
 
+/// The current-state status of a fact version referenced by a lineage record.
+///
+/// Resolved at query time against current storage; a lineage record itself is
+/// immutable and does not change when the fact it points at is superseded or
+/// retracted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactStatus {
+    /// The referenced version is the entity's live current version.
+    Current,
+    /// The entity still exists but has a newer version than the one
+    /// referenced (the referenced version was superseded by an update).
+    Superseded,
+    /// The entity is absent from current state (deleted or retracted). The
+    /// lineage reference still resolves against recorded history.
+    Absent,
+}
+
+impl FactStatus {
+    /// Lowercase string form for JSON/display surfaces.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            FactStatus::Current => "current",
+            FactStatus::Superseded => "superseded",
+            FactStatus::Absent => "absent",
+        }
+    }
+}
+
+/// One entry in a resolved lineage closure: a referenced fact version, the
+/// minimum hop distance from the query root, and the referenced fact's
+/// current-state status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineageViewEntry {
+    /// The reached fact version (entity + version).
+    pub reference: LineageRef,
+    /// Minimum hop distance from the query root (`1` = direct
+    /// parent/child).
+    pub depth: usize,
+    /// Current-state status of the referenced fact.
+    pub status: FactStatus,
+}
+
+/// A resolved lineage closure returned by the database API.
+///
+/// Like [`LineageClosure`] but with each entry's current-state
+/// [`FactStatus`] resolved. Entries are ordered breadth-first (increasing
+/// depth) and exclude the query root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineageView {
+    /// The fact the closure was computed from.
+    pub root: LineageRef,
+    /// The reachable fact versions with depth and status.
+    pub entries: Vec<LineageViewEntry>,
+    /// `true` if traversal stopped at the entry `limit` or `max_depth` bound
+    /// with more of the graph unexplored (mirrors the `has_more` pagination
+    /// convention, Issue #3226).
+    pub has_more: bool,
+}
+
+impl LineageView {
+    /// Number of distinct fact versions in the closure (excludes the root).
+    #[inline]
+    pub fn count(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 /// An immutable record declaring that one fact version was derived from a set
 /// of source fact versions, recorded at a transaction time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -450,17 +517,16 @@ impl LineageStore {
         let mut frontier: Vec<LineageRef> = vec![root];
         let mut depth = 0usize;
 
+        // Reused across every visited node so a walk allocates per buffer
+        // doubling, not per node (see `NeighbourBuffers`).
+        let mut buffers = NeighbourBuffers::default();
+
         'outer: while !frontier.is_empty() && depth < options.max_depth {
             depth += 1;
             let mut next: Vec<LineageRef> = Vec::new();
             for node in &frontier {
-                let neighbours = match direction {
-                    Direction::Upstream => self.neighbours_upstream(node.version, options.as_of),
-                    Direction::Downstream => {
-                        self.neighbours_downstream(node.version, options.as_of)
-                    }
-                };
-                for neighbour in neighbours {
+                self.neighbours(node.version, options.as_of, direction, &mut buffers);
+                for &neighbour in &buffers.neighbours {
                     if !visited.insert(neighbour.version) {
                         continue;
                     }
@@ -483,7 +549,13 @@ impl LineageStore {
             // false (returning exactly the chain at its own length is not
             // "truncated").
             if depth == options.max_depth
-                && self.frontier_has_unvisited_neighbour(&next, direction, options.as_of, &visited)
+                && self.frontier_has_unvisited_neighbour(
+                    &next,
+                    direction,
+                    options.as_of,
+                    &visited,
+                    &mut buffers,
+                )
             {
                 has_more = true;
             }
@@ -508,58 +580,91 @@ impl LineageStore {
         direction: Direction,
         as_of: Option<Timestamp>,
         visited: &HashSet<VersionId, IdHashBuilder>,
+        buffers: &mut NeighbourBuffers,
     ) -> bool {
         frontier.iter().any(|node| {
-            let neighbours = match direction {
-                Direction::Upstream => self.neighbours_upstream(node.version, as_of),
-                Direction::Downstream => self.neighbours_downstream(node.version, as_of),
-            };
-            neighbours.iter().any(|nb| !visited.contains(&nb.version))
+            self.neighbours(node.version, as_of, direction, buffers);
+            buffers
+                .neighbours
+                .iter()
+                .any(|nb| !visited.contains(&nb.version))
         })
     }
 
-    /// Upstream neighbours of `version` (its declared sources), filtered by the
-    /// optional `as_of` transaction-time bound.
-    fn neighbours_upstream(&self, version: VersionId, as_of: Option<Timestamp>) -> Vec<LineageRef> {
-        match self.upstream.get(&version) {
-            Some(record) => {
-                let record = record.value();
-                if let Some(as_of) = as_of
-                    && record.recorded_at > as_of
-                {
-                    return Vec::new();
-                }
-                record.sources.clone()
+    /// Replace `buffers.neighbours` with the neighbours of `version` in
+    /// `direction`, filtered by the optional `as_of` transaction-time bound,
+    /// in recorded order.
+    fn neighbours(
+        &self,
+        version: VersionId,
+        as_of: Option<Timestamp>,
+        direction: Direction,
+        buffers: &mut NeighbourBuffers,
+    ) {
+        buffers.neighbours.clear();
+        match direction {
+            Direction::Upstream => {
+                self.neighbours_upstream(version, as_of, &mut buffers.neighbours)
             }
-            None => Vec::new(),
+            Direction::Downstream => self.neighbours_downstream(version, as_of, buffers),
         }
     }
 
-    /// Downstream neighbours of `version` (versions derived from it), filtered
-    /// by the optional `as_of` transaction-time bound.
+    /// Append the upstream neighbours of `version` (its declared sources) to
+    /// `out`, unless its record is later than `as_of`.
+    fn neighbours_upstream(
+        &self,
+        version: VersionId,
+        as_of: Option<Timestamp>,
+        out: &mut Vec<LineageRef>,
+    ) {
+        if let Some(record) = self.upstream.get(&version) {
+            let record = record.value();
+            if as_of.is_some_and(|as_of| record.recorded_at > as_of) {
+                return;
+            }
+            out.extend_from_slice(&record.sources);
+        }
+    }
+
+    /// Append the downstream neighbours of `version` (versions derived from
+    /// it) to `buffers.neighbours`, skipping records later than `as_of`.
+    ///
+    /// The derived-version list is copied into `buffers.derived` and the
+    /// `downstream` guard dropped before any `upstream` lookup, so this never
+    /// holds guards on both maps at once.
     fn neighbours_downstream(
         &self,
         version: VersionId,
         as_of: Option<Timestamp>,
-    ) -> Vec<LineageRef> {
-        let derived_versions = match self.downstream.get(&version) {
-            Some(list) => list.value().clone(),
-            None => return Vec::new(),
-        };
-        let mut out = Vec::with_capacity(derived_versions.len());
-        for dv in derived_versions {
-            if let Some(record) = self.upstream.get(&dv) {
+        buffers: &mut NeighbourBuffers,
+    ) {
+        buffers.derived.clear();
+        match self.downstream.get(&version) {
+            Some(list) => buffers.derived.extend_from_slice(list.value()),
+            None => return,
+        }
+        for dv in &buffers.derived {
+            if let Some(record) = self.upstream.get(dv) {
                 let record = record.value();
-                if let Some(as_of) = as_of
-                    && record.recorded_at > as_of
-                {
+                if as_of.is_some_and(|as_of| record.recorded_at > as_of) {
                     continue;
                 }
-                out.push(record.derived);
+                buffers.neighbours.push(record.derived);
             }
         }
-        out
     }
+}
+
+/// Scratch buffers one closure walk reuses for every node it expands, so
+/// reading a node's neighbours allocates only when a buffer must grow.
+#[derive(Default)]
+struct NeighbourBuffers {
+    /// The current node's neighbours, filled by [`LineageStore::neighbours`].
+    neighbours: Vec<LineageRef>,
+    /// Copy of a node's derived-version list, read before the `upstream`
+    /// lookups in [`LineageStore::neighbours_downstream`].
+    derived: Vec<VersionId>,
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -928,28 +928,7 @@ impl DriftMonitorRegistry {
                 monitors,
             })
             .map_err(|e| Error::Other(format!("failed to serialize drift monitors: {e}")))?;
-            if let Some(parent) = path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent)?;
-            }
-            let tmp_path = path.with_extension("tmp");
-            let _ = std::fs::remove_file(&tmp_path);
-            {
-                use std::io::Write as _;
-                let mut options = std::fs::OpenOptions::new();
-                options.write(true).create(true).truncate(true);
-                let mut file = options.open(&tmp_path)?;
-                file.write_all(&serialized)?;
-                file.sync_all()?;
-            }
-            std::fs::rename(&tmp_path, path)?;
-            #[cfg(unix)]
-            if let Some(parent) = path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::File::open(parent)?.sync_all()?;
-            }
+            crate::storage::durable_write::write_sidecar(path, &serialized)?;
             Ok(())
         }
     }

@@ -1462,6 +1462,10 @@ impl AletheiaMcpServer {
         let (provenance, temporal) = self.lookup_node_read_metadata(node.current_version, now);
         NodeResponse {
             id: node.id.as_u64(),
+            version_id: self
+                .db
+                .node_fact_version(node.current_version)
+                .map(VersionId::as_u64),
             label: self.interned_to_string(node.label),
             properties: self.property_map_to_json(&node.properties, include_vectors),
             namespace: Self::namespace_field(node.namespace()),
@@ -1491,6 +1495,10 @@ impl AletheiaMcpServer {
         let (provenance, temporal) = self.lookup_edge_read_metadata(edge.current_version, now);
         EdgeResponse {
             id: edge.id.as_u64(),
+            version_id: self
+                .db
+                .edge_fact_version(edge.current_version)
+                .map(VersionId::as_u64),
             source_id: edge.source.as_u64(),
             target_id: edge.target.as_u64(),
             label: self.interned_to_string(edge.label),
@@ -6604,6 +6612,19 @@ impl AletheiaMcpServer {
         }
     }
 
+    /// Check the session key again after an `await_changes` wait.
+    ///
+    /// The tool call was authorized when it started, but the wait can last up
+    /// to 60s. If the key was revoked meanwhile, the caller gets the uniform
+    /// `UNAUTHENTICATED` error instead of changes committed after the
+    /// revocation ("revocation is immediate", `security-quickstart.md`).
+    fn reauthorize_after_wait(&self, result: CallToolResult) -> CallToolResult {
+        match self.auth.authorize_tool("await_changes") {
+            Ok(()) => result,
+            Err(err) => self.error_result(err),
+        }
+    }
+
     /// The synchronous prelude shared by [`handle_await_changes`] (sync Condvar
     /// wait) and [`dispatch_await_changes_async`] (event-driven Notify wait),
     /// Issue #3673: it resolves the principal bucket, builds the filter,
@@ -7284,8 +7305,11 @@ impl AletheiaMcpServer {
         let as_of =
             self.parse_opt_timestamp("as_of_transaction_time", &req.as_of_transaction_time)?;
 
-        let page_limit = req.limit.unwrap_or(100);
-        let offset = req.offset.unwrap_or(0);
+        // The same caps as every other paginated read tool: the store walks
+        // `offset + limit` entries before the page is cut, so both bound the
+        // work and the response.
+        let page_limit = req.limit.unwrap_or(100).min(MAX_RESULT_LIMIT);
+        let offset = req.offset.unwrap_or(0).min(MAX_PAGINATION_OFFSET);
         // Fetch enough to cover the requested page window; slicing happens
         // below so `offset` paginates a stable breadth-first ordering.
         let fetch_limit = offset.saturating_add(page_limit);
@@ -10292,7 +10316,7 @@ impl AletheiaMcpServer {
             "get_edge_at_time" => self.handle_get_edge_at_time(args),
             "find_nodes_at_time" => self.handle_find_nodes_at_time(args),
             "list_changes" => self.handle_list_changes(args),
-            "await_changes" => self.handle_await_changes(args, None),
+            "await_changes" => self.reauthorize_after_wait(self.handle_await_changes(args, None)),
             "get_node_at_valid_time" => self.handle_get_node_at_valid_time(args),
             "get_node_at_transaction_time" => self.handle_get_node_at_transaction_time(args),
             "get_node_history" => self.handle_get_node_history(args),
@@ -11865,7 +11889,8 @@ impl ServerHandler for AletheiaMcpServer {
             if let Err(err) = self.auth.authorize_tool("await_changes") {
                 return Ok(self.error_result(err).into());
             }
-            return Ok(self.dispatch_await_changes_async(args, None).await.into());
+            let result = self.dispatch_await_changes_async(args, None).await;
+            return Ok(self.reauthorize_after_wait(result).into());
         }
 
         Ok(self.dispatch_tool(request.name.as_ref(), args).into())
@@ -11927,3 +11952,6 @@ mod provenance_reasoning_tool_tests;
 
 #[cfg(all(test, feature = "semantic-search"))]
 mod semantic_search_tool_tests;
+
+#[cfg(test)]
+mod version_id_tool_tests;
