@@ -92,11 +92,16 @@ impl From<bitcode::Error> for IndexPersistenceError {
 
 impl IndexPersistenceError {
     /// Check if this error is due to a file not being found.
+    ///
+    /// True for an I/O `NotFound` and for [`Self::MissingIndex`], which the
+    /// loader returns when a directory has no index files yet (the first open
+    /// of a new path). Startup treats both as "nothing to load", not a fault.
     pub fn is_not_found(&self) -> bool {
-        matches!(
-            self,
-            IndexPersistenceError::Io(e) if e.kind() == std::io::ErrorKind::NotFound
-        )
+        match self {
+            IndexPersistenceError::Io(e) => e.kind() == std::io::ErrorKind::NotFound,
+            IndexPersistenceError::MissingIndex { .. } => true,
+            _ => false,
+        }
     }
 
     /// Convert this persistence error into a core [`Error`](crate::core::error::Error)

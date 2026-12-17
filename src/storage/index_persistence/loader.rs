@@ -329,7 +329,17 @@ impl IndexPersistenceManager {
                 return Ok((super::formats::IndexManifest::new(0), remap));
             }
 
-            // No index files exist at all - this is expected on first run
+            // No manifest and no interner. With no graph or temporal index
+            // either, this is the first open of a new path: the caller treats
+            // `MissingIndex` as not-found and stays quiet. Index files without
+            // a manifest or interner are a partial save, so say so here.
+            if self.graph_path().join("adjacency.idx").exists()
+                || self.temporal_path().join("versions.idx").exists()
+            {
+                eprintln!(
+                    "Warning: Manifest and string interner missing but index files exist - restoring without them"
+                );
+            }
             return Err(super::error::IndexPersistenceError::MissingIndex {
                 name: "manifest.idx".to_string(),
             });

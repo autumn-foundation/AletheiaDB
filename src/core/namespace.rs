@@ -38,6 +38,7 @@ use crate::core::hasher::IdHashBuilder;
 use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::property::{PropertyMap, PropertyMapBuilder, PropertyValue};
 use dashmap::DashMap;
+use std::borrow::Cow;
 use std::hash::BuildHasherDefault;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -102,7 +103,7 @@ pub fn is_reserved_property_key(key: &str) -> bool {
 /// most [`MAX_NAMESPACE_LEN`] bytes, charset `[A-Za-z0-9._:/-]`, case-sensitive.
 /// The read-selector keyword `all` is **not** a creatable name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Namespace(String);
+pub struct Namespace(Cow<'static, str>);
 
 impl Namespace {
     /// The implicit default namespace. Any entity created without an explicit
@@ -166,7 +167,7 @@ impl Namespace {
                 name,
             });
         }
-        Ok(Namespace(name))
+        Ok(Namespace(Cow::Owned(name)))
     }
 
     /// The namespace as a string slice.
@@ -187,7 +188,7 @@ impl Namespace {
     #[inline]
     #[must_use]
     pub fn into_string(self) -> String {
-        self.0
+        self.0.into_owned()
     }
 
     /// Construct the reserved [`UNRESOLVED_NAMESPACE`] fail-closed sentinel,
@@ -198,13 +199,15 @@ impl Namespace {
     /// that matches the sentinel.
     #[must_use]
     pub(crate) fn unresolved() -> Self {
-        Namespace(UNRESOLVED_NAMESPACE.to_string())
+        Namespace(Cow::Borrowed(UNRESOLVED_NAMESPACE))
     }
 }
 
 impl Default for Namespace {
+    /// Borrows the static name: the default namespace is the one every
+    /// unstamped entity resolves to, so building it must not allocate.
     fn default() -> Self {
-        Namespace(Self::DEFAULT.to_string())
+        Namespace(Cow::Borrowed(Self::DEFAULT))
     }
 }
 
@@ -603,9 +606,9 @@ pub(crate) fn unresolved_namespace_id() -> NamespaceId {
 /// sentinel to [`Namespace::DEFAULT`] and re-open the fail-open leak).
 #[must_use]
 pub fn resolve_namespace_id(id: NamespaceId) -> Option<Namespace> {
-    NAMESPACE_INTERNER
-        .resolve(id)
-        .map(|s| Namespace::new(s.as_ref()).unwrap_or_else(|_| Namespace(s.to_string())))
+    NAMESPACE_INTERNER.resolve(id).map(|s| {
+        Namespace::new(s.as_ref()).unwrap_or_else(|_| Namespace(Cow::Owned(s.to_string())))
+    })
 }
 
 /// A [`NamespaceScope`] resolved to interned [`NamespaceId`]s **once per query**
@@ -694,14 +697,13 @@ pub(crate) fn first_reserved_key(properties: &PropertyMap) -> Option<String> {
     if properties.is_empty() {
         return None;
     }
-    for (key, _) in properties.iter() {
-        if let Some(name) = GLOBAL_INTERNER.resolve_with(*key, |s| s.to_string())
-            && is_reserved_property_key(&name)
-        {
-            return Some(name);
-        }
-    }
-    None
+    // Copy a key out only once it is known to be reserved: the scan runs on
+    // every write and every `user_properties` read, and almost no key is.
+    properties.iter().find_map(|(key, _)| {
+        GLOBAL_INTERNER
+            .resolve_with(*key, |s| is_reserved_property_key(s).then(|| s.to_string()))
+            .flatten()
+    })
 }
 
 /// Reject an incoming user property map that carries any engine-reserved key.

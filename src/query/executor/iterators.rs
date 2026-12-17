@@ -3955,7 +3955,7 @@ impl ResultIterator for ProjectIterator {
 }
 
 /// Convert a `PredicateValue` to a `PropertyValue` for storage-level lookups.
-fn predicate_to_property_value(pv: &PredicateValue) -> PropertyValue {
+pub(crate) fn predicate_to_property_value(pv: &PredicateValue) -> PropertyValue {
     match pv {
         PredicateValue::Null => PropertyValue::Null,
         PredicateValue::Bool(b) => PropertyValue::Bool(*b),

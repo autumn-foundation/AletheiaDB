@@ -1584,3 +1584,88 @@ fn test_optional_traverse_inherits_temporal_context() {
         other => panic!("expected OptionalApply root, got {other:?}"),
     }
 }
+
+// ==================== Index-aware fused equality (Ledger) ====================
+
+/// A planner over storage holding `Person` nodes with unique `email`, a
+/// two-valued `status` and a ten-valued `city`, and an equality index on each
+/// pair in `indexed`.
+fn indexed_person_planner(indexed: &[&str]) -> QueryPlanner {
+    use crate::core::property::PropertyMapBuilder;
+    use crate::storage::CurrentStorage;
+
+    let storage = Arc::new(CurrentStorage::new());
+    for key in indexed {
+        storage.enable_property_index("Person", key).unwrap();
+    }
+    for i in 0..40 {
+        let props = PropertyMapBuilder::new()
+            .insert("email", format!("u{i}@ex.org"))
+            .insert("status", if i % 2 == 0 { "active" } else { "pending" })
+            .insert("city", format!("c{}", i % 10))
+            .build();
+        storage.create_node("Person", props).unwrap();
+    }
+    QueryPlanner::new(Arc::new(Statistics::default()), storage)
+}
+
+fn plan_text(planner: &QueryPlanner, aql: &str) -> String {
+    planner
+        .plan(crate::query::parse_query(aql).unwrap())
+        .unwrap()
+        .explain()
+}
+
+#[test]
+fn property_scan_answers_the_indexed_equality_when_the_first_is_unindexed() {
+    let planner = indexed_person_planner(&["email"]);
+    let text = plan_text(
+        &planner,
+        "MATCH (n:Person) WHERE n.status = 'active' AND n.email = 'u4@ex.org' RETURN n",
+    );
+    assert!(text.contains("PropertyScan"), "{text}");
+    assert!(text.contains("key=email"), "{text}");
+    assert!(text.contains(r#"Eq { key: "status""#), "{text}");
+}
+
+#[test]
+fn property_scan_answers_the_equality_with_the_smaller_index_bucket() {
+    let planner = indexed_person_planner(&["email", "city"]);
+    let text = plan_text(
+        &planner,
+        "MATCH (n:Person) WHERE n.city = 'c4' AND n.age > 3 AND n.email = 'u4@ex.org' RETURN n",
+    );
+    assert!(text.contains("key=email"), "{text}");
+    assert!(
+        text.contains(
+            r#"And([Gt { key: "age", value: Int(3) }, Eq { key: "city", value: String("c4") }])"#
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn property_scan_keeps_the_first_equality_without_a_better_index() {
+    // Nothing indexed: the first equality stays the scan.
+    let planner = indexed_person_planner(&[]);
+    let text = plan_text(
+        &planner,
+        "MATCH (n:Person) WHERE n.status = 'active' AND n.email = 'u4@ex.org' RETURN n",
+    );
+    assert!(text.contains("key=status"), "{text}");
+
+    // The first equality is already the smallest bucket.
+    let planner = indexed_person_planner(&["email", "city"]);
+    let text = plan_text(
+        &planner,
+        "MATCH (n:Person) WHERE n.email = 'u4@ex.org' AND n.city = 'c4' RETURN n",
+    );
+    assert!(text.contains("key=email"), "{text}");
+
+    // A Float literal is not held by the index, so it never takes the scan.
+    let text = plan_text(
+        &planner,
+        "MATCH (n:Person) WHERE n.status = 'active' AND n.city = 1.5 RETURN n",
+    );
+    assert!(text.contains("key=status"), "{text}");
+}

@@ -2911,6 +2911,39 @@ impl CurrentStorage {
             .node_ids_by_label_property_scan(label_id, key_id, property_value)
     }
 
+    /// How many nodes [`find_nodes_by_property`](Self::find_nodes_by_property)
+    /// would return for `label.property_key = property_value` when an
+    /// equality index answers it, or `None` when it would scan the label (no
+    /// index on the pair, or a value type the index does not hold, such as
+    /// `Float`).
+    ///
+    /// A label or key that was never interned matches no node, so the answer
+    /// is `Some(0)`: the lookup returns empty without a scan. The query
+    /// planner uses this to pick which equality conjunct of a `WHERE` the
+    /// property scan answers.
+    #[must_use]
+    pub fn indexed_property_match_count(
+        &self,
+        label: &str,
+        property_key: &str,
+        property_value: &PropertyValue,
+    ) -> Option<usize> {
+        let (Some(label_id), Some(key_id)) = (
+            GLOBAL_INTERNER.get_id(label),
+            GLOBAL_INTERNER.get_id(property_key),
+        ) else {
+            return Some(0);
+        };
+        if !self.indexes.has_property_index(label_id, key_id) {
+            return None;
+        }
+        let vk = crate::index::property_index::value_key(property_value)?;
+        Some(
+            self.indexes
+                .property_index_bucket_len(label_id, key_id, &vk),
+        )
+    }
+
     // ========================================================================
     // Secondary property (equality) index — opt-in, node-only, current-state.
     // See `crate::index::property_index` for the design and scope boundaries.
