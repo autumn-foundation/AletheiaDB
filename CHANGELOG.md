@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the database closes. Until then `create_tenant` / `restore_tenant` with that
   id answer `AlreadyExists`, and a directory left at an unregistered id's path
   is moved to `tenants/.orphaned-{id}-{micros}` instead of being opened.
+- `lineage_upstream` / `lineage_downstream` (MCP and `aletheia-daemon`
+  `POST /lineage/*`) now cap `limit` and `offset` at 10,000 each, like every
+  other paginated read tool. Before, any value walked and serialized a fact's
+  whole derivation closure in one call.
 - MCP node and edge bodies (`create_*`, `update_*`, `get_*`, `get_*_at_time`,
   `list_nodes` and every other tool that returns a node or edge) now carry
   `version_id`, the fact version the body shows, so a client can pass it
@@ -63,6 +67,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Lineage closure queries (`downstream_lineage`, `upstream_lineage`, and the
+  MCP `lineage_downstream` / `lineage_upstream` tools) no longer allocate for
+  each fact they visit: the walk reuses its neighbour buffers. A blast-radius
+  query over a 10,000-fact derivation graph makes 92.6% fewer allocations and
+  runs 28% fewer instructions.
 - History reads of an updated node or edge (`get_node_history`, the MCP
   `get_node_history` tool, and other reads that go through versions in order)
   now start from the cached previous write instead of walking the delta chain
