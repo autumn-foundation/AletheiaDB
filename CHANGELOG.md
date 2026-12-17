@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `lineage_upstream` / `lineage_downstream` (MCP and `aletheia-daemon`
+  `POST /lineage/*`) now cap `limit` and `offset` at 10,000 each, like every
+  other paginated read tool. Before, any value walked and serialized a fact's
+  whole derivation closure in one call.
 - MCP node and edge bodies (`create_*`, `update_*`, `get_*`, `get_*_at_time`,
   `list_nodes` and every other tool that returns a node or edge) now carry
   `version_id`, the fact version the body shows, so a client can pass it

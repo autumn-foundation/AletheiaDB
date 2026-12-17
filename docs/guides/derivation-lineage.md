@@ -192,7 +192,9 @@ radius) share one request shape:
 ```
 
 `max_depth`, `limit`, `offset`, and `as_of_transaction_time` are all optional
-(`limit` defaults to 100). The response is:
+(`limit` defaults to 100). As on every other paginated MCP read tool, `limit`
+is capped at 10,000 and `offset` at 10,000; a larger value is clamped to the
+cap, so a page never walks more than 20,000 closure entries. The response is:
 
 ```json
 {
