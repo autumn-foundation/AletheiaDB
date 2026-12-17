@@ -39,6 +39,9 @@
 //!     target/release/examples/bolt_lineage_workload
 //! ```
 //!
+//! Query-phase-only count (graph construction is about two thirds of the
+//! total): add `--toggle-collect='*query_phase*'` to the callgrind command.
+//!
 //! Env vars: `BOLT_LEVELS` (default 5), `BOLT_PER_LEVEL` (default 2000),
 //! `BOLT_DOWNSTREAM_QUERIES` (default 10), `BOLT_UPSTREAM_QUERIES` (default
 //! 2000).
@@ -99,7 +102,33 @@ fn main() {
     let (db, root_ref, waves) = build_graph(levels, per_level);
     let total_facts = levels * per_level;
 
+    let sink = query_phase(
+        &db,
+        root_ref,
+        &waves,
+        levels,
+        downstream_queries,
+        upstream_queries,
+    );
+
+    println!(
+        "sink={sink} levels={levels} per_level={per_level} total_facts={total_facts} downstream_queries={downstream_queries} upstream_queries={upstream_queries}"
+    );
+}
+
+/// The query phase, kept out of line so callgrind can count it alone
+/// (`--toggle-collect='*query_phase*'`).
+#[inline(never)]
+fn query_phase(
+    db: &AletheiaDB,
+    root_ref: LineageRef,
+    waves: &[Vec<LineageRef>],
+    levels: usize,
+    downstream_queries: usize,
+    upstream_queries: usize,
+) -> u64 {
     let mut sink: u64 = 0;
+    let total_facts = levels * waves.first().map_or(0, Vec::len);
 
     // Blast radius from the root: spans the whole graph every call.
     let full_opts = LineageQueryOptions::new()
@@ -127,8 +156,5 @@ fn main() {
         let view = db.upstream_lineage(leaf, one_hop);
         sink = sink.wrapping_add(view.count() as u64);
     }
-
-    println!(
-        "sink={sink} levels={levels} per_level={per_level} total_facts={total_facts} downstream_queries={downstream_queries} upstream_queries={upstream_queries}"
-    );
+    sink
 }
