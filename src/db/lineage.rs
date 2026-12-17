@@ -246,6 +246,28 @@ impl AletheiaDB {
             .map(|version| LineageRef::new(node_id, version))
     }
 
+    /// The write whose fact node version `version_id` carries: the id to cite
+    /// in a `derived_from` list (Issue #4043).
+    ///
+    /// An ordinary version maps to itself. A structural version (an ADR-0061
+    /// carry-forward, or the head re-asserted after a backfill) maps to the
+    /// write it restates, which is the id history lists. `None` when that
+    /// write is no longer in the hot tier.
+    pub fn node_fact_version(&self, version_id: VersionId) -> Option<VersionId> {
+        if !version_id.is_structural() {
+            return Some(version_id);
+        }
+        self.historical.read().node_fact_version(version_id)
+    }
+
+    /// Edge counterpart of [`node_fact_version`](Self::node_fact_version).
+    pub fn edge_fact_version(&self, version_id: VersionId) -> Option<VersionId> {
+        if !version_id.is_structural() {
+            return Some(version_id);
+        }
+        self.historical.read().edge_fact_version(version_id)
+    }
+
     /// The lineage reference for an edge's *current* version, or `None`.
     pub fn edge_lineage_ref(&self, edge_id: EdgeId) -> Option<LineageRef> {
         self.historical
@@ -407,3 +429,6 @@ impl AletheiaDB {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MCP node and edge bodies (`create_*`, `update_*`, `get_*`, `get_*_at_time`,
+  `list_nodes` and every other tool that returns a node or edge) now carry
+  `version_id`, the fact version the body shows, so a client can pass it
+  straight to `derived_from` as the derivation-lineage guide describes
+  (#4043). Before, only `get_*_history` and `batch_write` returned it. A
+  structural version (ADR-0061) reports the write it restates; Rust callers
+  get the same mapping from `AletheiaDB::node_fact_version` /
+  `edge_fact_version`.
+
 - The first `AletheiaDB::open` of a new path no longer prints
   `Warning: Failed to load manifest: Missing required index file: manifest.idx`
   to stderr. A directory with no index files yet is a first run, not a fault;

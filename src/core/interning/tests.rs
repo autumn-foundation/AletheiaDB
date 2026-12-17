@@ -664,3 +664,29 @@ fn test_display_impl() {
     let id = InternedString::from_raw(raw_id);
     assert_eq!(format!("{}", id), format!("Interned({})", raw_id));
 }
+
+/// A writer descheduled between reserving an ID and publishing it must not
+/// make `get_all_strings` panic: it waits for the slot, however many times it
+/// has to yield first. (The old 100k-spin budget ran out in well under the
+/// 200 ms stall below and panicked with "Deadlock detected", seen on a
+/// macOS CI runner in `tests/havoc_interner.rs`.)
+#[test]
+fn get_all_strings_waits_out_a_stalled_writer() {
+    let interner = Arc::new(StringInterner::new());
+    let base = interner.get_all_strings().len();
+    // Reserve the next ID the way `intern` does, then publish it late.
+    let id = interner.next_id.fetch_add(1, Ordering::Relaxed);
+    let writer = {
+        let interner = Arc::clone(&interner);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            interner
+                .id_to_string
+                .insert(InternedString::from_raw(id), Arc::from("late"));
+        })
+    };
+    let all = interner.get_all_strings();
+    writer.join().expect("writer thread");
+    assert_eq!(all.len(), base + 1);
+    assert_eq!(all.last().map(String::as_str), Some("late"));
+}
