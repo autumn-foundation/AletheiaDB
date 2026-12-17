@@ -734,6 +734,11 @@ required-features = ["testing"]
 name = "bolt_cypher_workload"
 required-features = ["cypher"]
 
+# Ledger harness: multi-variable Cypher MATCH anchored on an indexed property.
+[[example]]
+name = "ledger_cypher_multivar_workload"
+required-features = ["cypher"]
+
 # Bolt profiling workload for the MCP apply_batch write path.
 [[example]]
 name = "bolt_batch_workload"
