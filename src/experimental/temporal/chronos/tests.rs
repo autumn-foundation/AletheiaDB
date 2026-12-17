@@ -137,11 +137,13 @@ fn test_node_volatility() {
 
     let vol = chronos.node_volatility(node, window).unwrap();
 
-    // Duration ~50ms = 0.05s.
-    // Updates: 1 (creation) + 5 (updates) = 6 versions.
-    // Volatility = 6 / 0.05 = 120.
-
-    assert!(vol > 0.0);
-    // Loose check because time is non-deterministic
-    assert!(vol > 10.0, "Volatility should be high (got {})", vol);
+    // 1 creation + 5 updates = 6 versions overlap the window. Compare with the
+    // window actually measured: the sleeps can run far past 10 ms on a loaded
+    // CI runner, so a fixed floor (the old `> 10.0`) failed at 9.4/s.
+    let window_secs = (t_end.wallclock() - t_start.wallclock()) as f32 / 1_000_000.0;
+    let expected = 6.0 / window_secs;
+    assert!(
+        (vol - expected).abs() <= expected * 1e-3,
+        "volatility {vol} != 6 versions / {window_secs}s = {expected}"
+    );
 }
