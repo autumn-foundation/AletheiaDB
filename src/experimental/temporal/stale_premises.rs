@@ -31,14 +31,31 @@
 //! written before what is derived from it, so a conclusion is listed before
 //! anything that inherits staleness from it.
 //!
+//! # As of a past time, and since a checkpoint
+//!
+//! [`StalePremiseQuery::as_of`] runs the same audit at a past transaction time
+//! `t`: only lineage recorded at or before `t`, only versions committed at or
+//! before `t`, and an entity counts as live when a version of it is visible at
+//! valid time `t` and transaction time `t` (the point
+//! `get_node_at_time(id, t, t)` reads). The result is the report the audit
+//! would have given at `t`.
+//!
+//! [`AletheiaDB::stale_premises_since`] diffs two of those audits: the one at
+//! `since` and the one at the database's read point now. It answers the
+//! question an agent asks when it comes back: which of my conclusions went
+//! stale while I was away, and which of the stale ones I left have been dealt
+//! with. Its [`StalenessDelta::until`] is the next call's `since`, so a chain of
+//! calls misses nothing and repeats nothing.
+//!
 //! Read-only: one copy of the lineage records, then one `historical` read guard
 //! (current-storage membership checks under it, as `upstream_lineage` does).
-//! No write, no new lock, no on-disk state. Compiled only with
-//! `semantic-temporal`.
+//! The read point comes from the commit clock's lock-free snapshot. No write,
+//! no new lock, no on-disk state. Compiled only with `semantic-temporal`.
 //!
-//! Plan: `docs/plans/2026-12-10-stale-premises.md`.
+//! Plans: `docs/plans/2026-12-10-stale-premises.md`,
+//! `docs/plans/2026-12-18-stale-premises-since.md`.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use crate::AletheiaDB;
 use crate::core::error::Result;
@@ -117,6 +134,9 @@ pub struct StalePremiseQuery {
     pub limit: usize,
     /// Resume after this derived version (a previous `next_cursor`).
     pub after: Option<VersionId>,
+    /// Audit as of this transaction time instead of current state (see the
+    /// [module docs](self)). `None` audits current state.
+    pub as_of: Option<Timestamp>,
 }
 
 impl Default for StalePremiseQuery {
@@ -132,6 +152,7 @@ impl StalePremiseQuery {
         Self {
             limit: DEFAULT_STALE_PREMISE_LIMIT,
             after: None,
+            as_of: None,
         }
     }
 
@@ -148,6 +169,13 @@ impl StalePremiseQuery {
         self.after = Some(cursor);
         self
     }
+
+    /// Audit as of transaction time `at`, inclusive.
+    #[must_use]
+    pub const fn as_of(mut self, at: Timestamp) -> Self {
+        self.as_of = Some(at);
+        self
+    }
 }
 
 /// Result of [`AletheiaDB::stale_premises`].
@@ -160,6 +188,195 @@ pub struct StalePremiseReport {
     pub next_cursor: Option<VersionId>,
     /// Conclusions in force, stale or not, across the whole store.
     pub conclusions_checked: usize,
+}
+
+/// Bounds for [`AletheiaDB::stale_premises_since`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StalenessSinceQuery {
+    /// The checkpoint: compare the audit as of this transaction time with the
+    /// audit now. A previous delta's [`StalenessDelta::until`].
+    pub since: Timestamp,
+    /// Most changes to return (`1..=MAX_STALE_PREMISE_LIMIT`).
+    pub limit: usize,
+    /// Resume after this derived version (a previous `next_cursor`).
+    pub after: Option<VersionId>,
+}
+
+impl StalenessSinceQuery {
+    /// First page since `since`, default limit.
+    #[must_use]
+    pub const fn new(since: Timestamp) -> Self {
+        Self {
+            since,
+            limit: DEFAULT_STALE_PREMISE_LIMIT,
+            after: None,
+        }
+    }
+
+    /// Set the page size.
+    #[must_use]
+    pub const fn with_limit(mut self, limit: usize) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// Resume after `cursor` (a previous delta's `next_cursor`).
+    #[must_use]
+    pub const fn after(mut self, cursor: VersionId) -> Self {
+        self.after = Some(cursor);
+        self
+    }
+}
+
+/// What became of a conclusion that was stale at the checkpoint and is not
+/// stale now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolution {
+    /// A newer non-structural version of the conclusion was written (it was
+    /// re-derived, or overwritten).
+    Superseded {
+        /// The first non-structural version after the stale one; `None` when
+        /// the stale version is no longer on the in-memory chain.
+        by: Option<VersionId>,
+        /// Commit time of `by`.
+        at: Option<Timestamp>,
+    },
+    /// The conclusion's entity is gone (deleted or retracted).
+    Withdrawn {
+        /// Commit time of the deletion or retraction write, when known.
+        at: Option<Timestamp>,
+    },
+    /// Still in force, and none of its premises is stale any more.
+    Refreshed,
+}
+
+impl Resolution {
+    /// Lowercase token for JSON / display surfaces.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Superseded { .. } => "superseded",
+            Self::Withdrawn { .. } => "withdrawn",
+            Self::Refreshed => "refreshed",
+        }
+    }
+}
+
+/// One difference between the audit at the checkpoint and the audit now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StalenessChange {
+    /// Stale now, and not stale at the checkpoint (fresh then, or not yet
+    /// written). Carries the audit's entry as of now.
+    NewlyStale(StaleConclusion),
+    /// Stale at the checkpoint, and not stale now.
+    Resolved {
+        /// The conclusion version that was stale.
+        conclusion: LineageRef,
+        /// Its stale premises at the checkpoint.
+        stale_then: Vec<StalePremise>,
+        /// What became of it.
+        fate: Resolution,
+    },
+}
+
+impl StalenessChange {
+    /// The conclusion version this change is about.
+    #[must_use]
+    pub const fn conclusion(&self) -> LineageRef {
+        match self {
+            Self::NewlyStale(stale) => stale.conclusion,
+            Self::Resolved { conclusion, .. } => *conclusion,
+        }
+    }
+
+    /// Lowercase token for JSON / display surfaces.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::NewlyStale(_) => "newly_stale",
+            Self::Resolved { .. } => "resolved",
+        }
+    }
+}
+
+/// Result of [`AletheiaDB::stale_premises_since`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StalenessDelta {
+    /// Changes on this page, by conclusion version ascending.
+    pub changes: Vec<StalenessChange>,
+    /// Pass to [`StalenessSinceQuery::after`] for the next page; `None` when
+    /// this page is the last.
+    pub next_cursor: Option<VersionId>,
+    /// The read point the "now" side was audited at. Pass it as the next
+    /// call's `since`.
+    pub until: Timestamp,
+    /// Stale conclusions at the checkpoint, across the whole store.
+    pub stale_then: usize,
+    /// Stale conclusions now, across the whole store.
+    pub stale_now: usize,
+}
+
+/// Merge two audits (each ordered by conclusion version) into the changes
+/// between them, ordered by conclusion version. A conclusion stale in both is
+/// not a change. `fate` is asked once for each conclusion stale only `then`.
+pub fn diff_staleness(
+    then: Vec<StaleConclusion>,
+    now: Vec<StaleConclusion>,
+    mut fate: impl FnMut(LineageRef) -> Resolution,
+) -> Vec<StalenessChange> {
+    let mut by_version: BTreeMap<VersionId, (Option<StaleConclusion>, Option<StaleConclusion>)> =
+        BTreeMap::new();
+    for old in then {
+        let version = old.conclusion.version;
+        by_version.entry(version).or_default().0 = Some(old);
+    }
+    for new in now {
+        let version = new.conclusion.version;
+        by_version.entry(version).or_default().1 = Some(new);
+    }
+    by_version
+        .into_values()
+        .filter_map(|pair| match pair {
+            (None, Some(new)) => Some(StalenessChange::NewlyStale(new)),
+            (Some(old), None) => Some(StalenessChange::Resolved {
+                conclusion: old.conclusion,
+                fate: fate(old.conclusion),
+                stale_then: old.stale,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// One page of `items` after `after`, at most `limit` long, and the cursor for
+/// the next page (`None` when this page is the last).
+fn page<T>(
+    items: Vec<T>,
+    after: Option<VersionId>,
+    limit: usize,
+    key: impl Fn(&T) -> VersionId,
+) -> (Vec<T>, Option<VersionId>) {
+    let mut remaining = items
+        .into_iter()
+        .filter(|item| after.is_none_or(|after| key(item) > after))
+        .peekable();
+    let taken: Vec<T> = remaining.by_ref().take(limit).collect();
+    let next_cursor = if remaining.peek().is_some() {
+        taken.last().map(&key)
+    } else {
+        None
+    };
+    (taken, next_cursor)
+}
+
+fn check_limit(limit: usize) -> Result<()> {
+    if limit == 0 || limit > MAX_STALE_PREMISE_LIMIT {
+        return Err(invalid_argument(
+            "limit",
+            format!("must be between 1 and {MAX_STALE_PREMISE_LIMIT}, got {limit}"),
+        ));
+    }
+    Ok(())
 }
 
 /// Every stale conclusion in force among `records`, ordered by derived version,
@@ -251,9 +468,21 @@ enum Successor {
 /// Walk an entity's chain from `head` back to `pinned` and find the first
 /// non-structural version written after `pinned`. `step(v)` returns
 /// `(prev_version, commit_time)` of version `v`, or `None` if it is unknown.
+#[cfg(test)]
 fn successor_of(
     head: Option<VersionId>,
     pinned: VersionId,
+    step: impl Fn(VersionId) -> Option<(Option<VersionId>, Timestamp)>,
+) -> Successor {
+    successor_of_at(head, pinned, None, step)
+}
+
+/// [`successor_of`] as of transaction time `as_of`: a version committed after
+/// it is not a successor. `None` reads the whole chain.
+fn successor_of_at(
+    head: Option<VersionId>,
+    pinned: VersionId,
+    as_of: Option<Timestamp>,
     step: impl Fn(VersionId) -> Option<(Option<VersionId>, Timestamp)>,
 ) -> Successor {
     let mut first_after: Option<(VersionId, Timestamp)> = None;
@@ -267,7 +496,7 @@ fn successor_of(
         let Some((prev, committed)) = step(version) else {
             break;
         };
-        if !version.is_structural() {
+        if !version.is_structural() && as_of.is_none_or(|at| committed <= at) {
             first_after = Some((version, committed));
         }
         cursor = prev;
@@ -277,45 +506,100 @@ fn successor_of(
 
 impl AletheiaDB {
     /// Audit every live conclusion for stale premises (see the
-    /// [module docs](self) for the rule).
+    /// [module docs](self) for the rule), now or as of a past transaction
+    /// time.
     ///
     /// # Errors
     ///
     /// `INVALID_ARGUMENT` on `limit` when it is `0` or above
     /// [`MAX_STALE_PREMISE_LIMIT`].
     pub fn stale_premises(&self, query: &StalePremiseQuery) -> Result<StalePremiseReport> {
-        if query.limit == 0 || query.limit > MAX_STALE_PREMISE_LIMIT {
-            return Err(invalid_argument(
-                "limit",
-                format!(
-                    "must be between 1 and {MAX_STALE_PREMISE_LIMIT}, got {}",
-                    query.limit
-                ),
-            ));
-        }
+        check_limit(query.limit)?;
         let records = self.lineage.records();
         let (all, conclusions_checked) = {
             let historical = self.historical.read();
-            find_stale_conclusions(&records, |reference| {
-                self.premise_problem(&historical, reference)
-            })
+            self.stale_conclusions_at(&historical, &records, query.as_of)
         };
-
-        let mut remaining = all
-            .into_iter()
-            .filter(|c| query.after.is_none_or(|after| c.conclusion.version > after))
-            .peekable();
-        let conclusions: Vec<StaleConclusion> = remaining.by_ref().take(query.limit).collect();
-        let next_cursor = if remaining.peek().is_some() {
-            conclusions.last().map(|c| c.conclusion.version)
-        } else {
-            None
-        };
+        let (conclusions, next_cursor) =
+            page(all, query.after, query.limit, |c| c.conclusion.version);
         Ok(StalePremiseReport {
             conclusions,
             next_cursor,
             conclusions_checked,
         })
+    }
+
+    /// Which conclusions went stale since `query.since`, and what became of
+    /// the ones that were stale then (see the [module docs](self)). Both
+    /// sides are audited as of a transaction time, under one read guard.
+    ///
+    /// # Errors
+    ///
+    /// `INVALID_ARGUMENT` on `limit` when it is `0` or above
+    /// [`MAX_STALE_PREMISE_LIMIT`]; a commit-clock error if no read point can
+    /// be taken.
+    pub fn stale_premises_since(&self, query: &StalenessSinceQuery) -> Result<StalenessDelta> {
+        check_limit(query.limit)?;
+        // The read snapshot hides commits stamped at or after it, and a commit
+        // stamped exactly there may still be applying. Every commit at or
+        // before the instant just before it has applied, so that instant is a
+        // checkpoint the next call can start from without a gap.
+        let until = self.current_timestamp.snapshot_for_read()?.just_before();
+        let records = self.lineage.records();
+        let (changes, stale_then, stale_now) = {
+            let historical = self.historical.read();
+            let (then, _) = self.stale_conclusions_at(&historical, &records, Some(query.since));
+            let (now, _) = self.stale_conclusions_at(&historical, &records, Some(until));
+            let (stale_then, stale_now) = (then.len(), now.len());
+            let changes = diff_staleness(then, now, |conclusion| {
+                match self.premise_problem_at(&historical, conclusion, Some(until)) {
+                    Some(PremiseProblem::Revised {
+                        superseded_by,
+                        since,
+                    }) => Resolution::Superseded {
+                        by: superseded_by,
+                        at: since,
+                    },
+                    Some(PremiseProblem::Retracted { since }) => {
+                        Resolution::Withdrawn { at: since }
+                    }
+                    Some(PremiseProblem::Inherited) | None => Resolution::Refreshed,
+                }
+            });
+            (changes, stale_then, stale_now)
+        };
+        let (changes, next_cursor) = page(changes, query.after, query.limit, |c| {
+            c.conclusion().version
+        });
+        Ok(StalenessDelta {
+            changes,
+            next_cursor,
+            until,
+            stale_then,
+            stale_now,
+        })
+    }
+
+    /// Stale conclusions in force among the `records` visible at `as_of`
+    /// (all of them for `None`), and the number of conclusions in force.
+    fn stale_conclusions_at(
+        &self,
+        historical: &HistoricalStorage,
+        records: &[LineageRecord],
+        as_of: Option<Timestamp>,
+    ) -> (Vec<StaleConclusion>, usize) {
+        let freshness = |reference| self.premise_problem_at(historical, reference, as_of);
+        match as_of {
+            None => find_stale_conclusions(records, freshness),
+            Some(at) => {
+                let visible: Vec<LineageRecord> = records
+                    .iter()
+                    .filter(|record| record.recorded_at <= at)
+                    .cloned()
+                    .collect();
+                find_stale_conclusions(&visible, freshness)
+            }
+        }
     }
 
     /// `None` if `reference` is fresh, otherwise why it is not.
@@ -324,12 +608,32 @@ impl AletheiaDB {
         historical: &HistoricalStorage,
         reference: LineageRef,
     ) -> Option<PremiseProblem> {
+        self.premise_problem_at(historical, reference, None)
+    }
+
+    /// [`premise_problem`](Self::premise_problem) as of transaction time
+    /// `as_of`: liveness is visibility at valid and transaction time `as_of`,
+    /// and only versions committed by then count as successors.
+    fn premise_problem_at(
+        &self,
+        historical: &HistoricalStorage,
+        reference: LineageRef,
+        as_of: Option<Timestamp>,
+    ) -> Option<PremiseProblem> {
         let (live, successor) = match reference.entity {
             EntityId::Node(node_id) => (
-                self.current.contains_node(node_id.as_u64()),
-                successor_of(
+                as_of.map_or_else(
+                    || self.current.contains_node(node_id.as_u64()),
+                    |at| {
+                        historical
+                            .find_node_version_at_time(node_id, at, at)
+                            .is_some()
+                    },
+                ),
+                successor_of_at(
                     historical.get_current_node_version(node_id),
                     reference.version,
+                    as_of,
                     |v| {
                         historical
                             .get_node_version(v)
@@ -338,10 +642,18 @@ impl AletheiaDB {
                 ),
             ),
             EntityId::Edge(edge_id) => (
-                self.current.get_edge(edge_id).is_ok(),
-                successor_of(
+                as_of.map_or_else(
+                    || self.current.get_edge(edge_id).is_ok(),
+                    |at| {
+                        historical
+                            .find_edge_version_at_time(edge_id, at, at)
+                            .is_some()
+                    },
+                ),
+                successor_of_at(
                     historical.get_current_edge_version(edge_id),
                     reference.version,
+                    as_of,
                     |v| {
                         historical
                             .get_edge_version(v)

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Stale premises since a checkpoint (experimental, `semantic-temporal`):
+  `StalePremiseQuery::as_of(t)` runs the stale-premises audit as of a past
+  transaction time, and `AletheiaDB::stale_premises_since(&StalenessSinceQuery)`
+  answers "what went stale while I was away?": each conclusion that is
+  `newly_stale` since the checkpoint, each one that was stale then and is
+  `resolved` now with its fate (`superseded`, `withdrawn` or `refreshed`), and
+  `until`, the checkpoint for the next call. Read-only, cursor-paged.
+
 - Edge builds: a rolling GitHub prerelease tagged `edge`, rebuilt daily from
   trunk, with the `aletheia` CLI archives and the Python wheels. Never
   published to crates.io or PyPI (ADR-0075).

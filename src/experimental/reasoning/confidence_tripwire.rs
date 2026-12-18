@@ -263,12 +263,8 @@ pub fn classify_crossing(
 }
 
 /// The HLC instant just before `t` (`t` itself at the origin).
-pub(crate) fn just_before(t: Timestamp) -> Timestamp {
-    match (t.logical(), t.wallclock()) {
-        (0, 0) => t,
-        (0, wallclock) => Timestamp::new_unchecked(wallclock - 1, u32::MAX),
-        (logical, wallclock) => Timestamp::new_unchecked(wallclock, logical - 1),
-    }
+pub(crate) const fn just_before(t: Timestamp) -> Timestamp {
+    t.just_before()
 }
 
 impl AletheiaDB {
