@@ -29,6 +29,7 @@ use crate::storage::index_persistence::formats::{
     GraphIndexData, StringInternerData, TemporalIndexData,
 };
 use crate::storage::index_persistence::graph::{persist_property_map, save_graph_index};
+use crate::storage::index_persistence::strings::{for_each_graph_id, for_each_temporal_id};
 use crate::storage::index_persistence::temporal::{
     convert_edge_version, convert_node_version, save_temporal_index,
 };
@@ -754,9 +755,38 @@ fn build_edge_anchor_entry(
     )
 }
 
-/// Capture current string interner state as `StringInternerData`.
-fn capture_interner_data() -> StringInternerData {
-    let strings = GLOBAL_INTERNER.get_all_strings();
+/// Capture the string table of one backup: the strings that `graph` and
+/// `temporal` reference, at their live interner ids.
+///
+/// The interner is process-global, so it holds the labels, property keys and
+/// string values of every database in the process: every tenant of a
+/// `TenantManager`. A backup is one database's artifact, so writing the whole
+/// table handed each tenant's backup the strings of every other tenant. Each
+/// position this backup's data does not reference holds an empty string
+/// instead.
+///
+/// Positions keep their ids. The payload stores live ids, restore translates
+/// them through the table position by position (`restore_string_interner`),
+/// and legacy point-in-time restore range-checks raw WAL ids against the
+/// table (see `src/db/pitr.rs`, which treats an emptied position as missing).
+fn capture_interner_data(
+    graph: &mut GraphIndexData,
+    temporal: &mut TemporalIndexData,
+) -> StringInternerData {
+    let mut strings = GLOBAL_INTERNER.get_all_strings();
+    let mut referenced = vec![false; strings.len()];
+    let mut mark = |id: &mut u32| {
+        if let Some(slot) = referenced.get_mut(*id as usize) {
+            *slot = true;
+        }
+    };
+    for_each_graph_id(graph, &mut mark);
+    for_each_temporal_id(temporal, &mut mark);
+    for (string, keep) in strings.iter_mut().zip(referenced) {
+        if !keep {
+            string.clear();
+        }
+    }
     StringInternerData {
         magic: INTERNER_MAGIC,
         version: MANIFEST_VERSION,
@@ -1058,13 +1088,13 @@ pub(crate) fn build_payload(
     let current_node_count = current_snapshot.node_count() as u64;
     let current_edge_count = current_snapshot.edge_count() as u64;
 
-    let graph = build_graph_data(&current_snapshot)?;
-    let temporal =
+    let mut graph = build_graph_data(&current_snapshot)?;
+    let mut temporal =
         build_temporal_data(&historical_snapshot, cold_node_versions, cold_edge_versions)?;
 
     let node_version_count = temporal.node_versions.len() as u64;
     let edge_version_count = temporal.edge_versions.len() as u64;
-    let interner = capture_interner_data();
+    let interner = capture_interner_data(&mut graph, &mut temporal);
 
     Ok(BackupPayload {
         created_at_micros,

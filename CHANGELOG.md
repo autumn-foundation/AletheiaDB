@@ -101,6 +101,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   harness with the indexed equality written second, instructions fall 72% at
   1,000 nodes, 84% at 5,000 and 86% at 20,000.
 
+### Security
+
+- A tenant's `.albk` backup (`TenantHandle::backup`) now holds only the
+  strings its own data references. The string interner is process-global, and
+  the backup wrote the whole table, so each tenant's backup carried every other
+  tenant's labels and property keys, and the string property values of any
+  tenant that had saved its indexes or been backed up. The artifact format is
+  unchanged; the positions a backup does not use hold empty strings. Re-take
+  any tenant backup you hand outside the operator team.
+
 ## [0.5.0] - 2026-12-14
 
 This release fixes silent data corruption and closes several authorization

@@ -99,7 +99,9 @@ legacy shape to the current one. See `BACKUP_FORMAT_VERSION`'s version history
 in `src/storage/backup.rs`.
 
 The payload is a `BackupPayload` struct containing:
-- `StringInternerData` — the complete string interner table
+- `StringInternerData` — the string interner table, holding only the strings
+  this database's data references (every other position is an empty string, so
+  a tenant's backup carries no other tenant's labels, keys or values)
 - `GraphIndexData` — current-state nodes and edges
 - `TemporalIndexData` — all node/edge versions with bi-temporal intervals
 - `schema_constraints` — declared property-type / required-key constraints (#3378)
@@ -397,15 +399,16 @@ your original (pre-incident) data directory. The recommended incident flow:
 
 ## Limitations
 
-### Single-process restore constraint
+### Shared string interner
 
-`restore` and `restore_to_data_dir` call `GLOBAL_INTERNER.clear()` to reset the
-process-wide string interner before re-loading strings from the backup. This is
-safe only when the process contains **exactly one** AletheiaDB instance and restore
-runs **before any queries begin**. Calling restore while other live instances share
-the same process will invalidate their interned string IDs, causing data corruption.
+The string interner is process-wide. Restore does not reset it: it interns the
+artifact's strings and translates the artifact's ids through them, so a restore
+may run while other databases are open in the same process. A backup keeps only
+the strings its own data references, at their ids; the other positions of its
+table are empty strings.
 
-> **Future work**: making the string interner instance-local will lift this restriction.
+> **Future work**: making the string interner instance-local will remove the
+> empty positions from the table.
 
 ### Cold-tier memory usage
 

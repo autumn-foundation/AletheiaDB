@@ -162,24 +162,34 @@ struct FilteredBands {
     resolved_stop: Option<PitrCoord>,
 }
 
+/// Whether the raw interner id `raw` names a string the base backup carries.
+///
+/// An id past the end of the table is missing, and so is a position that the
+/// backup emptied: a backup keeps only the strings its own data references
+/// (`capture_interner_data` in `src/storage/backup.rs`), and no label or
+/// property key is the empty string.
+fn is_unresolved(raw: u32, base: &[String]) -> bool {
+    base.get(raw as usize).is_none_or(String::is_empty)
+}
+
 /// Scan a WAL operation's **label / property-key** positions for the first
-/// interner id that is `>= restored_count` — i.e. references a string the base
-/// backup's interner (ids `0..restored_count`) does not contain. Property
-/// *values* are self-contained (never interned) and are deliberately excluded.
+/// interner id that references a string the base backup's interner `base`
+/// does not carry ([`is_unresolved`]). Property *values* are self-contained
+/// (never interned) and are deliberately excluded.
 ///
 /// A `Some` result means this operation would replay a dangling id and silently
 /// mislabel/drop data (see the module-level vocabulary guard); `None` means every
 /// id it references resolves against the base interner.
-fn first_out_of_range_id(op: &WalOperation, restored_count: u32) -> Option<u32> {
+fn first_out_of_range_id(op: &WalOperation, base: &[String]) -> Option<u32> {
     let check = |id: crate::core::interning::InternedString| -> Option<u32> {
         let raw = id.as_u32();
-        (raw >= restored_count).then_some(raw)
+        is_unresolved(raw, base).then_some(raw)
     };
     let check_keys = |properties: &crate::core::property::PropertyMap| -> Option<u32> {
         properties
             .keys()
             .map(|k| k.as_u32())
-            .find(|&raw| raw >= restored_count)
+            .find(|&raw| is_unresolved(raw, base))
     };
     match op {
         // Create/update of nodes and edges all carry a `label` and a
@@ -208,15 +218,15 @@ fn first_out_of_range_id(op: &WalOperation, restored_count: u32) -> Option<u32> 
 }
 
 /// Return the first interner id, across all `entries`, that references a string
-/// the base backup's interner does not define (`>= restored_count`), or `None`
-/// if the whole stream resolves against the base vocabulary.
+/// the base backup's interner `base` does not carry, or `None` if the whole
+/// stream resolves against the base vocabulary.
 fn first_unresolved_interned_id<'a>(
     entries: impl IntoIterator<Item = &'a WalEntry>,
-    restored_count: u32,
+    base: &[String],
 ) -> Option<u32> {
     entries
         .into_iter()
-        .find_map(|e| first_out_of_range_id(&e.operation, restored_count))
+        .find_map(|e| first_out_of_range_id(&e.operation, base))
 }
 
 /// Whether a replay-window entry must be range-checked by the vocabulary-drift
@@ -758,7 +768,7 @@ impl AletheiaDB {
                     .iter()
                     .chain(constraint_slice.iter())
                     .filter(|e| entry_needs_vocab_check(e)),
-                restored_interner_count,
+                &payload.interner.strings,
             )
         {
             return Err(Error::Backup(BackupError::WindowCrossesVocabularyChange {

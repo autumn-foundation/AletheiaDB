@@ -378,7 +378,7 @@ fn vocabulary_guard_predicate_still_flags_out_of_range_raw_label() {
     use crate::core::interning::InternedString;
 
     // Base interner defines file-space ids 0..5.
-    let restored_count = 5u32;
+    let base: Vec<String> = (0..5).map(|i| format!("s{i}")).collect();
 
     let make_op = |label_raw: u32| WalOperation::CreateNode {
         node_id: crate::core::NodeId::new(1).unwrap(),
@@ -389,16 +389,35 @@ fn vocabulary_guard_predicate_still_flags_out_of_range_raw_label() {
     };
 
     // In-range label id (< restored_count): fully resolvable, no drift.
-    assert_eq!(first_out_of_range_id(&make_op(3), restored_count), None);
+    assert_eq!(first_out_of_range_id(&make_op(3), &base), None);
 
     // Out-of-range label id (>= restored_count): references a string the base
     // backup does not carry — MUST be flagged (fail-closed).
-    assert_eq!(first_out_of_range_id(&make_op(7), restored_count), Some(7));
+    assert_eq!(first_out_of_range_id(&make_op(7), &base), Some(7));
 
     // And the stream aggregator surfaces the first offending id.
     let entries = vec![framed(1, make_op(2), ts(1)), framed(2, make_op(9), ts(1))];
-    assert_eq!(
-        first_unresolved_interned_id(&entries, restored_count),
-        Some(9)
-    );
+    assert_eq!(first_unresolved_interned_id(&entries, &base), Some(9));
+}
+
+/// A backup empties each interner position its own data does not reference
+/// (it keeps other tenants' strings out of the artifact). A raw legacy id at
+/// an emptied position names a string the backup does not carry, so the
+/// guard refuses it like an id past the end of the table.
+#[test]
+fn vocabulary_guard_flags_a_raw_id_at_an_emptied_position() {
+    use crate::core::interning::InternedString;
+
+    let base = vec!["Person".to_owned(), String::new(), "name".to_owned()];
+    let make_op = |label_raw: u32| WalOperation::CreateNode {
+        node_id: crate::core::NodeId::new(1).unwrap(),
+        label: InternedString::from_raw(label_raw),
+        properties: PropertyMap::new(),
+        valid_from: ts(1),
+        provenance: None,
+    };
+
+    assert_eq!(first_out_of_range_id(&make_op(0), &base), None);
+    assert_eq!(first_out_of_range_id(&make_op(1), &base), Some(1));
+    assert_eq!(first_out_of_range_id(&make_op(3), &base), Some(3));
 }
