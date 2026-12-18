@@ -1,0 +1,157 @@
+//! Allocation guard for the typed `apply_batch` entry point (Issue #3231, Bolt).
+//!
+//! `AletheiaMcpServer::apply_batch` is the typed method the autumn-web server
+//! forwards an `ApplyBatchRequest` to. It must not cost more than the raw MCP
+//! dispatch of the same operations: the request already holds the raw
+//! operation values, so the typed entry has nothing to copy. Before this
+//! guard, it serialized the whole request into a fresh `serde_json::Value`
+//! tree (one allocation per string and per object in every operation) only to
+//! deserialize it back.
+//!
+//! Counts allocations made on the calling thread only, so the database's
+//! background WAL flusher does not disturb the count.
+
+#![cfg(feature = "mcp-server")]
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::sync::Arc;
+
+use aletheiadb::AletheiaDB;
+use aletheiadb::mcp::{AletheiaMcpServer, ApplyBatchRequest};
+use serde_json::json;
+
+struct CountingAlloc;
+
+thread_local! {
+    static ALLOCS: Cell<usize> = const { Cell::new(0) };
+}
+
+// SAFETY: every method forwards to `System` with the caller's arguments
+// unchanged; the only addition is a thread-local counter bump, which neither
+// allocates nor touches the returned memory.
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCS.with(|c| c.set(c.get() + 1));
+        // SAFETY: forwarded unchanged from our caller's contract.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        ALLOCS.with(|c| c.set(c.get() + 1));
+        // SAFETY: forwarded unchanged from our caller's contract.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOCS.with(|c| c.set(c.get() + 1));
+        // SAFETY: forwarded unchanged from our caller's contract.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: forwarded unchanged from our caller's contract.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: CountingAlloc = CountingAlloc;
+
+fn allocs_during<R>(f: impl FnOnce() -> R) -> (R, usize) {
+    let before = ALLOCS.with(Cell::get);
+    let out = f();
+    let after = ALLOCS.with(Cell::get);
+    (out, after - before)
+}
+
+/// A star-shaped subgraph like `examples/bolt_batch_workload.rs` builds:
+/// nodes with a handful of properties, then edges linking them by alias.
+fn operations(nodes: usize) -> Vec<serde_json::Value> {
+    let mut ops = Vec::new();
+    for i in 0..nodes {
+        ops.push(json!({
+            "op": "create_node",
+            "label": "Person",
+            "properties": {
+                "name": format!("Person-{i}"),
+                "category": format!("cat_{}", i % 10),
+                "age": i,
+            },
+            "ref": format!("n{i}"),
+        }));
+    }
+    for i in 0..nodes {
+        ops.push(json!({
+            "op": "create_edge",
+            "source_id": format!("$n{i}"),
+            "target_id": format!("$n{}", (i + 1) % nodes),
+            "label": "KNOWS",
+        }));
+    }
+    ops
+}
+
+fn fresh_server() -> AletheiaMcpServer {
+    AletheiaMcpServer::new(Arc::new(AletheiaDB::new().expect("create ephemeral db")))
+}
+
+/// The raw MCP arguments for `operations`, built without `json!`: the macro
+/// serializes an interpolated `Vec<Value>` into a fresh copy.
+fn raw_args(operations: Vec<serde_json::Value>) -> serde_json::Value {
+    let mut args = serde_json::Map::new();
+    args.insert(
+        "operations".to_owned(),
+        serde_json::Value::Array(operations),
+    );
+    serde_json::Value::Object(args)
+}
+
+/// Run `call` once to warm lazily built per-server state, then count the
+/// allocations of a second call on the same server. The operations are built
+/// before counting starts, so only the entry point's own work is counted.
+fn steady_allocs<A>(
+    build: impl Fn() -> A,
+    call: impl Fn(&AletheiaMcpServer, A) -> String,
+) -> usize {
+    let server = fresh_server();
+    let warm = call(&server, build());
+    assert!(warm.contains("\"success\": true"), "warm-up failed: {warm}");
+    let input = build();
+    let (out, allocs) = allocs_during(|| call(&server, input));
+    assert!(out.contains("\"success\": true"), "batch failed: {out}");
+    allocs
+}
+
+#[test]
+fn typed_apply_batch_allocates_no_more_than_raw_dispatch() {
+    const NODES: usize = 40;
+
+    let typed = steady_allocs(
+        || ApplyBatchRequest {
+            operations: operations(NODES),
+        },
+        |server, req| server.apply_batch(req),
+    );
+    let raw = steady_allocs(
+        || raw_args(operations(NODES)),
+        |server, args| server.dispatch_tool_json("apply_batch", args),
+    );
+
+    // Before the fix the typed entry copied every operation (about 900
+    // allocations for this batch) on top of the raw path's work.
+    assert!(
+        typed <= raw,
+        "typed apply_batch made {typed} allocations, raw dispatch {raw}: \
+         the typed entry must not copy the request"
+    );
+}
+
+#[test]
+fn typed_apply_batch_matches_raw_dispatch() {
+    let typed = fresh_server().apply_batch(ApplyBatchRequest {
+        operations: operations(5),
+    });
+    let raw = fresh_server().dispatch_tool_json("apply_batch", raw_args(operations(5)));
+    assert_eq!(typed, raw);
+}
