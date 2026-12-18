@@ -76,6 +76,59 @@ calls; `PropertyMap::get` 52.7%, of which the interner's `DashMap::get`
 `QueryRow` vectors through the sort's merges). `ProjectIterator::next` is
 20.2% inclusive: it rebuilds every scanned row before the sort (#4084).
 
+## After: the sort keeps the rows the limit returns
+
+`LimitIterator::new` now calls `limit_hint(offset + count)` on its input
+(`ResultIterator::limit_hint`, a no-op by default). A nested limit forwards
+`offset + min(count, hint)`, and the deadline-poll and profiling wrappers
+forward the hint unchanged, so `SKIP 20 LIMIT 20` reaches the sort as 40.
+`SortIterator` with a hint and no provenance key holds rows until it has more
+than `keep`; it then turns them into a max-heap ordered by (sort keys, input
+position) and compares each later row once with the largest kept row,
+replacing it only if the new row orders before it. A tie orders after the
+kept row, as in a stable sort, so the kept rows are exactly the stable
+sort's first `keep`. If the input fits in `keep` rows, the same stable
+`sort_by` runs as before. Every input row is still pulled, so input errors
+and the deadline poll are unchanged. The plan text is unchanged: the change
+is inside `Sort`.
+
+### Instructions (same harness, same fixture)
+
+| Nodes | before | after | delta |
+|---:|---:|---:|---:|
+| 1,000 | 434,727,261 | 178,302,412 | -59.0% |
+| 5,000 | 2,602,784,929 | 761,260,563 | -70.8% |
+| 20,000 | 11,987,344,662 | 2,904,849,397 | -75.8% |
+
+| 5,000 nodes | before | after | delta |
+|---|---:|---:|---:|
+| q0 (4,157 rows, top 10) | 1,753,906,863 | 401,902,114 | -77.1% |
+| q1 (~100 rows, top 10) | 121,148,675 | 38,490,327 | -68.2% |
+| q2 (skip 20, top 20) | 469,388,563 | 138,316,769 | -70.5% |
+| q3 (range, top 5) | 258,224,218 | 182,532,209 | -29.3% |
+
+Work counters at 5,000 nodes (callgrind call counts): sort-key lookups
+(`property_sort_value`) 3,945,662 -> 415,698 (-89.5%); `cmp_by_key`
+inclusive 1,594.8M -> 166.9M Ir. Rows held by the sort: the whole input
+(4,157 for q0) -> at most `keep + 1` (11), asserted by
+`top_n_sort_holds_only_the_rows_the_limit_returns`. The gap between q3 and
+the rest is the filter and `ProjectIterator`, which run before the sort on
+every row (`ProjectIterator::next` is now 63% of the 5k run, #4084).
+
+### Equivalence
+
+- `verify`: 272 statements, 0 mismatches against the ordered oracle, before
+  and after.
+- `dump` digest identical before and after: `376025d48f1c551b` at 5,000
+  nodes (4,160 statements, 623,828 rows), `1a0bedb61eee77aa` at 1,000.
+- `top_n_matches_a_full_stable_sort` (proptest, 512 cases): `Limit(Sort)`
+  and `Limit(Limit(Sort))` against the unhinted full sort, with `Int`,
+  `Float`, string and absent keys, 1 to 2 keys in either direction, offsets
+  0 to 39, counts 0 to 39 and unbounded. With the input-position tiebreak
+  removed it fails, as do the tie and peak tests.
+- Keys whose values mix types (#4075) have no total order; the full sort and
+  the top-N sort may order them differently, and both are wrong today.
+
 ## Reproduce
 
 ```bash

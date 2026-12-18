@@ -60,6 +60,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `ORDER BY ... LIMIT k` (and `SKIP s LIMIT k`) in AQL and single-variable
+  Cypher keeps only the first `k` (or `s + k`) sorted rows instead of sorting
+  every matched row: most rows are compared once, against the largest row
+  kept. The rows and their order are unchanged, ties included. A top-10 over
+  4,157 nodes runs 77% fewer instructions. `ResultIterator` gains a
+  `limit_hint` method with a no-op default; `LimitIterator` sends it to its
+  input.
 - Lineage closure queries (`downstream_lineage`, `upstream_lineage`, and the
   MCP `lineage_downstream` / `lineage_upstream` tools) no longer allocate for
   each fact they visit: the walk reuses its neighbour buffers. A blast-radius
