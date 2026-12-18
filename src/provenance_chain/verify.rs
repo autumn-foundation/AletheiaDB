@@ -25,6 +25,22 @@ pub trait VersionSource {
     /// Fetch the normalized hash input for `(kind, id, version_id)`.
     fn fetch(&self, kind: EntityKind, id: u64, version_id: u64) -> Option<VersionHashInput>;
 
+    /// The version's interval **ends** as stored, before the leaf
+    /// normalization in [`fetch`](Self::fetch) drops them.
+    ///
+    /// The leaf cannot bind an end a later write changes, so the
+    /// timeline-consistency check compares the stored ends with the
+    /// successor's leaf-bound start instead. `None` (the default) means the
+    /// source cannot tell, and the check falls back to the normalized input.
+    fn fetch_stored_ends(
+        &self,
+        _kind: EntityKind,
+        _id: u64,
+        _version_id: u64,
+    ) -> Option<StoredIntervalEnds> {
+        None
+    }
+
     /// Run `f` against a fetch view for the duration of one verification pass,
     /// giving a lock-backed source the chance to acquire its underlying shared
     /// lock **once** for the whole pass instead of re-locking on every
@@ -48,6 +64,14 @@ pub trait VersionSource {
             ) -> Option<VersionHashInput> {
                 self.0.fetch(kind, id, version_id)
             }
+            fn fetch_stored_ends(
+                &self,
+                kind: EntityKind,
+                id: u64,
+                version_id: u64,
+            ) -> Option<StoredIntervalEnds> {
+                self.0.fetch_stored_ends(kind, id, version_id)
+            }
             // `Reborrow` is `Sized`, so `&self` coerces to `&dyn` directly here —
             // overriding avoids the default rebuilding `Reborrow<Reborrow<..>>`.
             fn scoped(&self, f: &mut dyn FnMut(&dyn VersionSource)) {
@@ -56,6 +80,16 @@ pub trait VersionSource {
         }
         f(&Reborrow(self));
     }
+}
+
+/// A stored version's interval ends (micros; `None` == open), as returned by
+/// [`VersionSource::fetch_stored_ends`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StoredIntervalEnds {
+    /// Valid-time end.
+    pub valid_to: Option<i64>,
+    /// Transaction-time end.
+    pub transaction_to: Option<i64>,
 }
 
 /// Outcome of a chain verification pass.
@@ -243,12 +277,13 @@ fn check_timeline_consistency(
     for rec in ordered {
         for (kind, id, vid) in &rec.entity_refs {
             if let Some(input) = src.fetch(*kind, *id, *vid) {
+                let stored = src.fetch_stored_ends(*kind, *id, *vid);
                 by_entity.entry((kind.tag(), *id)).or_default().push(Iv {
                     seq: rec.seq,
                     valid_from: input.valid_from,
-                    valid_to: input.valid_to,
+                    valid_to: stored.map_or(input.valid_to, |e| e.valid_to),
                     tx_from: input.transaction_from,
-                    tx_to: input.transaction_to,
+                    tx_to: stored.map_or(input.transaction_to, |e| e.transaction_to),
                 });
             }
         }
@@ -256,7 +291,30 @@ fn check_timeline_consistency(
 
     for ivs in by_entity.values() {
         let mut prev_tx_from: Option<i64> = None;
+        let mut prev: Option<&Iv> = None;
         for iv in ivs {
+            // A version's transaction-time end is written by the commit of
+            // the entity's next version, so it must equal that version's
+            // leaf-bound transaction start: no gap (an `AS OF` read finding
+            // nothing) and no overlap (two versions current at once). Every
+            // committed non-structural version is sealed in commit order, so
+            // the next sealed version of the entity is that next version; an
+            // unsealed tail only ever follows the last one.
+            if let Some(p) = prev
+                && iv.tx_from.is_some()
+                && p.tx_to != iv.tx_from
+            {
+                return Some(ChainVerification::broken(
+                    iv.seq.saturating_sub(1),
+                    String::new(),
+                    iv.seq,
+                    "timeline inconsistency: a superseded version's transaction_to does not \
+                     meet its successor's transaction_from"
+                        .to_string(),
+                    0,
+                ));
+            }
+            prev = Some(iv);
             // Each version's own interval must be well-formed.
             if let (Some(vf), Some(vt)) = (iv.valid_from, iv.valid_to)
                 && vt < vf

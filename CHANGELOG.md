@@ -101,6 +101,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   harness with the indexed equality written second, instructions fall 72% at
   1,000 nodes, 84% at 5,000 and 86% at 20,000.
 
+### Security
+
+- Provenance hash chain: `verify_chain` and `aletheia verify` now detect an
+  at-rest edit to a version's interval end. Before, someone who could write
+  the data directory could rewrite the persisted temporal index to erase a
+  future-dated retraction, end a live fact, or open a gap in an entity's
+  transaction time, and verification still passed. Every version's `valid_to`
+  is now bound into its leaf, and a superseded version's `transaction_to` must
+  equal the next version's `transaction_from`. A chain sealed by 0.5.0 or
+  earlier that holds a future-dated retraction reports that version as broken:
+  check the retraction is genuine, then rebuild the chain and export a new
+  anchor (see the provenance hash chain guide).
+
 ## [0.5.0] - 2026-12-14
 
 This release fixes silent data corruption and closes several authorization

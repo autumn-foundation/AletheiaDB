@@ -328,7 +328,8 @@ rewrite up to the anchor point.
 | Threat | Guarantee |
 |--------|-----------|
 | Edit a stored version's properties, **label**, **edge source/target**, provenance, or creation coordinates | Detected by full/entity verify (earliest seq localized). The per-version leaf binds all of these. |
-| Un-delete a version (re-open a delete tombstone) or re-validate a retraction (extend its `valid_to`) | Detected: the leaf binds the tombstone flag and the born-closed terminal `valid_to`; a per-entity timeline-consistency check backs this up. |
+| Un-delete a version (re-open a delete tombstone), re-validate a retraction (extend or remove its `valid_to`, also a future-dated one), or end a live fact (give it a `valid_to`) | Detected: the leaf binds the tombstone flag and every version's `valid_to`. |
+| Open a gap or an overlap in an entity's transaction time (move a superseded version's `transaction_to`) | Detected by full verify: a superseded version's `transaction_to` must equal the next version's bound `transaction_from`. |
 | Delete / reorder / insert a transaction | Detected by full verify. |
 | Truncate the tail | Detected by verify-against an exported anchor (rollback). |
 | Fork to an alternate history | Detected by verify-against an exported anchor (fork). The anchor check **re-folds the log from genesis** up to the anchor sequence and requires the chain's genesis digest to match the anchor's, so a fabricated log that merely parrots the anchor digest at that sequence is rejected. |
@@ -347,14 +348,13 @@ verifies), regardless of the order in which commits were originally enqueued.
 
 A byte-edit of a stored version is caught if it changes any of: entity id +
 kind, version id / `prev_version_id`, node **label**, edge **source/target**,
-`valid_from`, `transaction_from`, provenance, the **sorted** property set, the
-`is_tombstone` flag, and — for a *born-closed terminal* version (delete
-tombstone or retraction) — its `valid_to`. Interior (still-live, later
-superseded) versions' interval **ends** are **not** hashed directly (a later
-write mutates them); they are instead protected by the per-entity
-timeline-consistency check that `verify_full` runs (monotonic transaction
-starts + per-version interval well-formedness). See the born-closed
-false-positive note below.
+`valid_from`, `valid_to`, `transaction_from`, provenance, the **sorted**
+property set, and the `is_tombstone` flag. A version's `valid_to` is fixed when
+the version is written (a later update leaves the prior valid interval open), so
+it is bound directly. A version's `transaction_to` is written by the next
+version's commit, so it is not hashed; `verify_full` instead requires it to
+equal the next sealed version's `transaction_from`, and checks that transaction
+starts are monotonic and each interval is well-formed.
 
 ### The unsealed-tail / offline-tamper boundary
 
@@ -380,13 +380,12 @@ mutation goes undetected," not "no mutation is ever possible."
   state is re-derived on recovery rather than loaded from a durable
   chain-specific WAL payload (durable rehydration is a tracked follow-up that
   will not change the verification contract).
-- The born-closed-terminal `valid_to` binding uses the stable predicate
-  `valid_to <= transaction_from` (plus the tombstone flag). A *heavily backdated*
-  supersession — two backdated writes to one entity where the successor's valid
-  start lands at or before the prior version's own transaction start — can make a
-  legitimately superseded (open-at-seal) version look born-closed at verify and
-  produce a **false positive**, not a missed tamper. This is a rare edge; a
-  stored born-closed discriminator is a follow-up.
+- A chain sealed before every `valid_to` was bound (0.5.0 and earlier) holds
+  leaves without the `valid_to` of a **future-dated** retraction (one whose
+  end is later than its write). Verifying such a chain reports the first of
+  those versions as broken. Check that the retraction is genuine, then start a
+  new chain: move the chain directory aside, reopen to rebuild it from history,
+  and export a new anchor.
 - Cold tier: verification reads versions through the tiered (hot **and** cold)
   path, so it does not false-fail after a sealed version migrates to the Redb
   cold tier. The startup **tail rebuild** scans hot history only; a version
