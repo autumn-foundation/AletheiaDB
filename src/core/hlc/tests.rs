@@ -494,3 +494,31 @@ fn test_hybrid_timestamp_receive_exact_wallclock_logic() {
     // Actual `&&` code: evaluates F, moves to `new == local` -> returns local.logical + 1 = 11.
     assert_eq!(next3.logical(), 11);
 }
+
+#[test]
+fn just_before_is_the_greatest_earlier_instant() {
+    let t = HybridTimestamp::new_unchecked(100, 3);
+    assert_eq!(t.just_before(), HybridTimestamp::new_unchecked(100, 2));
+    let t = HybridTimestamp::new_unchecked(100, 0);
+    assert_eq!(
+        t.just_before(),
+        HybridTimestamp::new_unchecked(99, u32::MAX)
+    );
+    let origin = HybridTimestamp::new_unchecked(0, 0);
+    assert_eq!(origin.just_before(), origin);
+    for t in [
+        HybridTimestamp::new_unchecked(7, 0),
+        HybridTimestamp::new_unchecked(7, 1),
+        HybridTimestamp::new_unchecked(7, u32::MAX),
+    ] {
+        let before = t.just_before();
+        assert!(before < t);
+        // Nothing sits strictly between them.
+        let after_before = if before.logical() == u32::MAX {
+            HybridTimestamp::new_unchecked(before.wallclock() + 1, 0)
+        } else {
+            HybridTimestamp::new_unchecked(before.wallclock(), before.logical() + 1)
+        };
+        assert_eq!(after_before, t);
+    }
+}

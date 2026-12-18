@@ -1044,7 +1044,11 @@ Cursor-paged and read-only. See
 history: it reports each live conclusion with a premise that was `revised`
 (a newer non-structural version exists), `retracted` (deleted or retracted),
 or `inherited` (the premise is itself a stale conclusion), with when it went
-stale, upstream conclusions first. Cursor-paged and read-only. See
+stale, upstream conclusions first. `StalePremiseQuery::as_of(t)` runs the audit
+as of a past transaction time, and `stale_premises_since(&StalenessSinceQuery)`
+lists what went stale since a checkpoint and what became of the conclusions
+that were stale then (`superseded`, `withdrawn`, `refreshed`), with the next
+checkpoint. Cursor-paged and read-only. See
 [docs/guides/derivation-lineage.md](guides/derivation-lineage.md).
 
 **Drift lineage (experimental, `semantic-temporal`):**

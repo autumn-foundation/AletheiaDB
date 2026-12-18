@@ -44,6 +44,18 @@ pub trait ResultIterator: Send {
     fn size_hint(&self) -> (usize, Option<usize>) {
         (0, None)
     }
+
+    /// Tell this iterator that its consumer will pull at most `max_rows`
+    /// more rows from it.
+    ///
+    /// [`LimitIterator`] sends it to its input when it is built, so an
+    /// `ORDER BY ... LIMIT k` sort keeps the `k` first rows instead of
+    /// sorting every row ([`SortIterator`]). An iterator may use the hint to
+    /// do less work, but the rows it returns, their order and its errors
+    /// must be the same as without the hint, for the first `max_rows` rows.
+    /// A one-row-in, one-row-out wrapper forwards the hint to its input;
+    /// anything else ignores it, which is always correct (the default).
+    fn limit_hint(&mut self, _max_rows: usize) {}
 }
 
 /// Empty iterator that produces no results.
@@ -3505,7 +3517,9 @@ pub struct LimitIterator {
 
 impl LimitIterator {
     /// Create a new LimitIterator that applies offset and limit to the input.
-    pub fn new(input: Box<dyn ResultIterator>, offset: usize, count: usize) -> Self {
+    pub fn new(mut input: Box<dyn ResultIterator>, offset: usize, count: usize) -> Self {
+        // `next` pulls at most `offset + count` rows from the input.
+        input.limit_hint(offset.saturating_add(count));
         LimitIterator {
             input,
             offset,
@@ -3545,6 +3559,14 @@ impl ResultIterator for LimitIterator {
         let remaining = self.count.saturating_sub(self.returned);
         let (lower, upper) = self.input.size_hint();
         (lower.min(remaining), upper.map(|u| u.min(remaining)))
+    }
+
+    /// The consumer pulls at most `max_rows` rows, so this iterator returns
+    /// at most `min(count, max_rows)` and pulls the `offset` rows before
+    /// them. Only called before the first `next`.
+    fn limit_hint(&mut self, max_rows: usize) {
+        let pulled = self.offset.saturating_add(self.count.min(max_rows));
+        self.input.limit_hint(pulled);
     }
 }
 
@@ -3893,6 +3915,11 @@ impl ResultIterator for DeadlinePollIterator {
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.inner.size_hint()
+    }
+
+    /// One row out per row in: the inner iterator sees the same demand.
+    fn limit_hint(&mut self, max_rows: usize) {
+        self.inner.limit_hint(max_rows);
     }
 }
 
@@ -5243,7 +5270,20 @@ pub struct SortIterator {
     /// is rooted at an `EdgeScan` (the SQL `FROM edges` lane). Defaults to
     /// `false`, preserving the node-only sort-key extraction for AQL/Cypher.
     edge_mode: bool,
+    /// The most rows the consumer will pull, from [`ResultIterator::limit_hint`]
+    /// (an `ORDER BY ... LIMIT` puts `offset + count` here). `None` sorts
+    /// every row.
+    keep: Option<usize>,
+    /// The most input rows held at once while draining. Tests read it to
+    /// check that a top-N sort holds `keep` rows, not the whole input.
+    #[cfg(test)]
+    pub(crate) peak_held: usize,
 }
+
+/// A row held by a top-N [`SortIterator`] drain, with its input position.
+/// The position breaks key ties, so the top `keep` rows are the ones a
+/// stable sort puts first.
+type SeqRow = (usize, QueryRow);
 
 impl SortIterator {
     /// Create a new ORDER BY iterator sorting by `keys` (first = primary).
@@ -5259,6 +5299,9 @@ impl SortIterator {
             drained: false,
             historical: None,
             edge_mode: false,
+            keep: None,
+            #[cfg(test)]
+            peak_held: 0,
         }
     }
 
@@ -5315,6 +5358,9 @@ impl SortIterator {
             drained: false,
             historical: Some(historical),
             edge_mode: false,
+            keep: None,
+            #[cfg(test)]
+            peak_held: 0,
         }
     }
 
@@ -5323,9 +5369,20 @@ impl SortIterator {
             Some(i) => i,
             None => return Ok(()),
         };
+        let has_provenance_key = self
+            .keys
+            .iter()
+            .any(|(k, _)| matches!(k, SortKey::Provenance(_)));
+        if let (Some(keep), false) = (self.keep, has_provenance_key) {
+            return self.drain_top(input.as_mut(), keep);
+        }
         let mut rows: Vec<QueryRow> = Vec::new();
         while let Some(row) = input.next() {
             rows.push(row?);
+        }
+        #[cfg(test)]
+        {
+            self.peak_held = rows.len();
         }
 
         // Decorate-sort-undecorate for provenance sort keys (Issue #3354): a
@@ -5337,11 +5394,7 @@ impl SortIterator {
         // per-row memoization. Null placement and stable ordering are identical
         // to the on-the-fly path. When no provenance key is present (the common
         // case) the ordinary comparator runs and historical is never touched.
-        if self
-            .keys
-            .iter()
-            .any(|(k, _)| matches!(k, SortKey::Provenance(_)))
-        {
+        if has_provenance_key {
             let mut decorated: Vec<(Option<Provenance>, QueryRow)> = rows
                 .into_iter()
                 .map(|row| {
@@ -5365,6 +5418,99 @@ impl SortIterator {
             self.output = rows.into_iter();
         }
         Ok(())
+    }
+
+    /// Drain the input keeping only the `keep` rows a stable sort would put
+    /// first, in that order (`ORDER BY ... LIMIT`).
+    ///
+    /// Rows are held as they come until there are more than `keep`. If the
+    /// input ends first, they are stable-sorted exactly as [`Self::drain`]
+    /// sorts them. Otherwise they become a max-heap on (sort keys, input
+    /// position), and each later row is compared with the heap's largest
+    /// row: it replaces that row if it orders before it, else it is dropped.
+    /// A later row that ties with a kept row orders after it, as in a stable
+    /// sort, so the kept rows and their order are the stable sort's first
+    /// `keep` rows. The sort holds at most `keep + 1` rows and compares most
+    /// rows once, not `log n` times.
+    ///
+    /// Every input row is still pulled, so an input error is returned as
+    /// before, and `keep == 0` still drains the input.
+    fn drain_top(&mut self, input: &mut dyn ResultIterator, keep: usize) -> Result<()> {
+        let mut rows: Vec<QueryRow> = Vec::new();
+        let mut heap: Vec<SeqRow> = Vec::new();
+        let mut seq = 0_usize;
+        while let Some(row) = input.next() {
+            let row = row?;
+            if heap.is_empty() {
+                if rows.len() < keep {
+                    rows.push(row);
+                    seq += 1;
+                    continue;
+                }
+                if keep == 0 {
+                    continue;
+                }
+                // One row past `keep`: from here on, only the top rows matter.
+                heap = std::mem::take(&mut rows).into_iter().enumerate().collect();
+                for i in (0..heap.len() / 2).rev() {
+                    self.sift_down(&mut heap, i);
+                }
+            }
+            let candidate = (seq, row);
+            seq += 1;
+            if self.cmp_seq(&candidate, &heap[0]).is_lt() {
+                heap[0] = candidate;
+                self.sift_down(&mut heap, 0);
+            }
+        }
+        #[cfg(test)]
+        {
+            self.peak_held = rows.len().max(heap.len() + usize::from(!heap.is_empty()));
+        }
+        if heap.is_empty() {
+            // The input fit in `keep` rows: the same stable sort as `drain`.
+            rows.sort_by(|a, b| self.cmp_rows(a, b));
+            self.output = rows.into_iter();
+            return Ok(());
+        }
+        // Heap sort: move the largest row to the end until the heap is empty.
+        for end in (1..heap.len()).rev() {
+            heap.swap(0, end);
+            self.sift_down(&mut heap[..end], 0);
+        }
+        self.output = heap
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect::<Vec<_>>()
+            .into_iter();
+        Ok(())
+    }
+
+    /// Order two held rows by the sort keys, then by input position.
+    fn cmp_seq(&self, a: &SeqRow, b: &SeqRow) -> std::cmp::Ordering {
+        self.cmp_rows(&a.1, &b.1).then(a.0.cmp(&b.0))
+    }
+
+    /// Restore the max-heap order ([`Self::cmp_seq`]) below `i`.
+    fn sift_down(&self, heap: &mut [SeqRow], mut i: usize) {
+        loop {
+            let left = 2 * i + 1;
+            if left >= heap.len() {
+                return;
+            }
+            let right = left + 1;
+            let child = if right < heap.len() && self.cmp_seq(&heap[right], &heap[left]).is_gt() {
+                right
+            } else {
+                left
+            };
+            if self.cmp_seq(&heap[child], &heap[i]).is_gt() {
+                heap.swap(i, child);
+                i = child;
+            } else {
+                return;
+            }
+        }
     }
 
     fn cmp_rows(&self, a: &QueryRow, b: &QueryRow) -> std::cmp::Ordering {
@@ -5502,6 +5648,14 @@ impl ResultIterator for SortIterator {
         }
         self.output.next().map(Ok)
     }
+
+    /// Keep only the first `max_rows` sorted rows (see [`Self::drain_top`]).
+    /// The smallest hint wins; a hint after the first `next` is ignored.
+    fn limit_hint(&mut self, max_rows: usize) {
+        if !self.drained {
+            self.keep = Some(self.keep.map_or(max_rows, |k| k.min(max_rows)));
+        }
+    }
 }
 
 /// Provenance-projection iterator (Issue #3354): for each input row, resolves
@@ -5638,5 +5792,7 @@ impl ResultIterator for CountIterator {
 
 #[cfg(test)]
 mod count_tests;
+#[cfg(test)]
+mod sort_limit_tests;
 #[cfg(test)]
 mod tests;

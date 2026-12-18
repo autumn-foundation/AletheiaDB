@@ -168,3 +168,57 @@ fn tampering_tombstone_reopen_is_detected() {
     assert!(!v.passed, "re-opening a tombstone must be detected");
     assert!(v.earliest_broken_seq.is_some());
 }
+
+/// The database version source reports a version's stored interval ends (the
+/// values the leaf normalization drops) for the timeline-consistency check,
+/// through both the per-call and the single-lock (`scoped`) paths.
+#[test]
+fn version_source_reports_stored_interval_ends() {
+    use crate::db::chain_source::DbVersionSource;
+    use crate::provenance_chain::{EntityKind, StoredIntervalEnds, VersionSource};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = enabled_db(dir.path());
+    let a = db.create_node("Person", props("Alice")).unwrap();
+    let b = db.create_node("Person", props("Bob")).unwrap();
+    let edge = db.create_edge(a, b, "KNOWS", props("")).unwrap();
+    let first = db.historical.read().get_current_node_version(a).unwrap();
+    db.update_node_with_valid_time(a, props("Alicia"), None)
+        .unwrap();
+    let second = db.historical.read().get_current_node_version(a).unwrap();
+    let edge_vid = db.historical.read().get_current_edge_version(edge).unwrap();
+
+    let src = DbVersionSource::new(std::sync::Arc::clone(&db.historical));
+    let first_ends = src
+        .fetch_stored_ends(EntityKind::Node, a.as_u64(), first.as_u64())
+        .expect("superseded node version");
+    let second_from = src
+        .fetch(EntityKind::Node, a.as_u64(), second.as_u64())
+        .expect("current node version")
+        .transaction_from;
+    assert_eq!(
+        first_ends.valid_to, None,
+        "#3504: valid interval stays open"
+    );
+    assert_eq!(
+        first_ends.transaction_to, second_from,
+        "a superseded version's transaction end is its successor's start"
+    );
+    assert_eq!(
+        src.fetch_stored_ends(EntityKind::Edge, edge.as_u64(), edge_vid.as_u64()),
+        Some(StoredIntervalEnds::default()),
+        "a live edge version has open ends"
+    );
+    assert_eq!(
+        src.fetch_stored_ends(EntityKind::Node, a.as_u64(), u64::MAX),
+        None,
+        "an invalid version id has no stored ends"
+    );
+
+    // The single-lock view answers the same.
+    let mut seen = None;
+    src.scoped(&mut |view| {
+        seen = view.fetch_stored_ends(EntityKind::Edge, edge.as_u64(), edge_vid.as_u64());
+    });
+    assert_eq!(seen, Some(StoredIntervalEnds::default()));
+}

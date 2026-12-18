@@ -912,3 +912,131 @@ proptest::proptest! {
         }
     }
 }
+
+// -- Shared-binding edge walk (Ledger, ledger_cypher_multivar_workload) -----
+
+/// A graph of `P` nodes (`name` = index, optional `k`) and the `R` edges in
+/// `edges`, parallel edges and self-loops kept. Returns the edges as
+/// `(edge id, source index, target index)`.
+fn walk_graph(
+    ks: &[Option<i64>],
+    edges: &[(usize, usize)],
+) -> (AletheiaDB, Vec<(u64, usize, usize)>) {
+    use crate::core::property::PropertyMapBuilder;
+    let db = AletheiaDB::new().expect("db");
+    let ids: Vec<NodeId> = ks
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let mut props = PropertyMapBuilder::new().insert("name", i as i64);
+            if let Some(k) = k {
+                props = props.insert("k", *k);
+            }
+            db.create_node("P", props.build()).expect("node")
+        })
+        .collect();
+    let made = edges
+        .iter()
+        .map(|&(a, b)| {
+            let (a, b) = (a % ids.len(), b % ids.len());
+            let id = db
+                .create_edge(ids[a], ids[b], "R", PropertyMapBuilder::new().build())
+                .expect("edge");
+            (id.as_u64(), a, b)
+        })
+        .collect();
+    (db, made)
+}
+
+/// The `name` columns of each row of `query`, sorted (no `ORDER BY`).
+fn name_rows(db: &AletheiaDB, query: &str) -> Vec<Vec<i64>> {
+    let rows = db
+        .execute_cypher(query)
+        .and_then(|r| r.collect_all())
+        .unwrap_or_else(|e| panic!("{query}: {e}"));
+    let mut out: Vec<Vec<i64>> = rows
+        .iter()
+        .map(|row| {
+            row.columns
+                .iter()
+                .flatten()
+                .map(|(_, v)| match v {
+                    PropertyValue::Int(i) => *i,
+                    other => panic!("{query}: unexpected column {other:?}"),
+                })
+                .collect()
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+    /// The edge walk shares one binding across its branches (push, recurse,
+    /// pop). A branch that fails after it pushed a variable (far node fails
+    /// the pushed `WHERE`, a repeated far variable or relationship variable
+    /// does not unify) must leave nothing behind for the next edge. Each
+    /// statement is checked against an oracle that enumerates the trails
+    /// directly from the edge list: relationship uniqueness, parallel edges,
+    /// self-loops, and openCypher null (an absent `k` fails `>` and `<`).
+    #[test]
+    fn shared_binding_walk_matches_a_trail_oracle(
+        ks in proptest::collection::vec(proptest::option::of(0i64..4), 1..7),
+        edges in proptest::collection::vec((0usize..7, 0usize..7), 0..16),
+    ) {
+        let (db, es) = walk_graph(&ks, &edges);
+        let k = |i: usize| ks[i];
+        let gt1 = |i: usize| k(i).is_some_and(|v| v > 1);
+        let lt2 = |i: usize| k(i).is_some_and(|v| v < 2);
+        let sorted = |mut v: Vec<Vec<i64>>| { v.sort_unstable(); v };
+        let n = |i: usize| i as i64;
+
+        // Two hops, pushed conjunct on the last node.
+        let two_hop = sorted(es.iter().flat_map(|&(r, a, b)| {
+            es.iter()
+                .filter(move |&&(s, b2, c)| s != r && b2 == b && gt1(c))
+                .map(move |&(_, _, c)| vec![n(a), n(b), n(c)])
+        }).collect());
+        proptest::prop_assert_eq!(
+            name_rows(&db, "MATCH (a:P)-[:R]->(b:P)-[:R]->(c:P) WHERE c.k > 1 \
+                            RETURN a.name, b.name, c.name"),
+            two_hop
+        );
+
+        // A trail back to its start: the far node is a bound variable.
+        let cycle = sorted(es.iter().flat_map(|&(r, a, b)| {
+            es.iter()
+                .filter(move |&&(s, b2, c)| s != r && b2 == b && c == a)
+                .map(move |_| vec![n(a), n(b)])
+        }).collect());
+        proptest::prop_assert_eq!(
+            name_rows(&db, "MATCH (a:P)-[:R]->(b:P)-[:R]->(a) RETURN a.name, b.name"),
+            cycle
+        );
+
+        // Named relationships with a conjunct that reads both ends of the
+        // second hop, and a comma pattern that rebinds `b`.
+        let named = sorted(es.iter().flat_map(|&(r, a, b)| {
+            es.iter()
+                .filter(move |&&(s, b2, c)| {
+                    s != r && b2 == b && lt2(b) && k(c).is_some() && k(c) >= k(b)
+                })
+                .map(move |&(_, _, c)| vec![n(a), n(c)])
+        }).collect());
+        proptest::prop_assert_eq!(
+            name_rows(&db, "MATCH (a:P)-[r:R]->(b:P), (b)-[s:R]->(c:P) \
+                            WHERE b.k < 2 AND c.k >= b.k RETURN a.name, c.name"),
+            named
+        );
+
+        // A relationship variable repeated across patterns never unifies
+        // under relationship uniqueness: no rows, whatever the graph.
+        proptest::prop_assert_eq!(
+            name_rows(&db, "MATCH (a:P)-[r:R]->(b:P), (c:P)-[r:R]->(d:P) \
+                            RETURN a.name, d.name"),
+            Vec::<Vec<i64>>::new()
+        );
+    }
+}

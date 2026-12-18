@@ -135,6 +135,11 @@ impl ResultIterator for ProfilingIterator {
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.inner.size_hint()
     }
+
+    /// One row out per row in: the inner iterator sees the same demand.
+    fn limit_hint(&mut self, max_rows: usize) {
+        self.inner.limit_hint(max_rows);
+    }
 }
 
 #[cfg(test)]

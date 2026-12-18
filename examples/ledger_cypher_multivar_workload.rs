@@ -30,7 +30,7 @@
 //!
 //! Modes (`LEDGER_MODE`):
 //!
-//! - `run` (default): `LEDGER_QUERY_ITERS` rounds of the five workload
+//! - `run` (default): `LEDGER_QUERY_ITERS` rounds of the six workload
 //!   statements inside `run_queries`, the function to profile with
 //!   `--toggle-collect`.
 //! - `verify`: compares the `(a, b)` pairs of every workload statement
@@ -55,8 +55,10 @@
 //! ```
 //!
 //! Env vars: `LEDGER_NODES` (default 5000), `LEDGER_QUERY_ITERS` (default 20),
-//! `LEDGER_ONLY` (`0`..`4`: run one workload statement only).
-//! Baselines and results: `docs/performance/ledger/cypher-multivar-anchor.md`.
+//! `LEDGER_ONLY` (`0`..`5`: run one workload statement only).
+//! Baselines and results: `docs/performance/ledger/cypher-multivar-anchor.md`
+//! (first-node index) and `docs/performance/ledger/cypher-multivar-hops.md`
+//! (the edge walk).
 
 use std::collections::BTreeSet;
 
@@ -226,8 +228,10 @@ fn build_fixture(node_count: usize) -> Fixture {
     Fixture { db, ids, _dir: dir }
 }
 
-/// The five workload statements for one probe index.
-fn statements(probe: usize, node_count: usize) -> [String; 5] {
+/// The six workload statements for one probe index. q5 (friend of a
+/// friend) was added by the shared-binding edge walk run
+/// (`docs/performance/ledger/cypher-multivar-hops.md`).
+fn statements(probe: usize, node_count: usize) -> [String; 6] {
     let city = city_of(probe | 3).unwrap_or_else(|| "city0".to_owned());
     let email = email_of(probe);
     let other = email_of((probe * 7 + 5) % node_count);
@@ -249,6 +253,10 @@ fn statements(probe: usize, node_count: usize) -> [String; 5] {
             "MATCH (a:Person)-[:KNOWS]->(b:Person) WHERE a.age = {} \
              RETURN a.name, b.name ORDER BY a.name, b.name LIMIT 10",
             probe % 80
+        ),
+        format!(
+            "MATCH (a:Person)-[:KNOWS]->(b)-[:KNOWS]->(c) WHERE a.city = '{city}' AND c.age > 40 \
+             RETURN a.name, c.name ORDER BY a.name, c.name LIMIT 20"
         ),
     ]
 }

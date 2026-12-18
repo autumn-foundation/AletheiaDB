@@ -30,8 +30,10 @@ pub mod backup;
 pub mod chain;
 /// A `VersionSource` over historical storage for the provenance chain.
 pub(crate) mod chain_source;
+
 /// Push-changefeed subscription API (Issue #3375).
 pub mod changefeed_sub;
+pub(crate) mod close_dir;
 /// Configuration and initialization.
 pub mod config;
 /// Uniqueness constraint builder.
@@ -503,6 +505,10 @@ pub struct AletheiaDB {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) replication_server:
         Option<crate::storage::replication::tcp::ReplicationServerHandle>,
+    /// A directory to remove after everything above has dropped: the data
+    /// directory of a deleted tenant (see [`close_dir`]). Declared after every
+    /// field that can write to the data directory.
+    pub(crate) remove_dir_on_close: close_dir::RemoveDirOnClose,
     /// Backing tempdir for ephemeral databases created via [`AletheiaDB::new`].
     /// Declared last so it is dropped last (Rust drops struct fields in
     /// declaration order); this guarantees the WAL/persistence file handles

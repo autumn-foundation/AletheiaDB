@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Stale premises since a checkpoint (experimental, `semantic-temporal`):
+  `StalePremiseQuery::as_of(t)` runs the stale-premises audit as of a past
+  transaction time, and `AletheiaDB::stale_premises_since(&StalenessSinceQuery)`
+  answers "what went stale while I was away?": each conclusion that is
+  `newly_stale` since the checkpoint, each one that was stale then and is
+  `resolved` now with its fate (`superseded`, `withdrawn` or `refreshed`), and
+  `until`, the checkpoint for the next call. Read-only, cursor-paged.
+
 - Edge builds: a rolling GitHub prerelease tagged `edge`, rebuilt daily from
   trunk, with the `aletheia` CLI archives and the Python wheels. Never
   published to crates.io or PyPI (ADR-0075).
@@ -36,6 +44,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A retracted node no longer keeps its unique-constraint value reserved.
   Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
   naming the retracted node until the process restarted (Issue #4081).
+- **Security (multi-tenancy):** deleting a durable tenant now deletes its data.
+  `TenantManager::delete_tenant` used to remove the tenant directory while the
+  tenant's database was still open, and the database's final index persist
+  wrote the deleted tenant's indexes back. A tenant created later under the
+  same id read the deleted tenant's nodes. The directory is now removed when
+  the database closes. Until then `create_tenant` / `restore_tenant` with that
+  id answer `AlreadyExists`, and a directory left at an unregistered id's path
+  is moved to `tenants/.orphaned-{id}-{micros}` instead of being opened.
 - `lineage_upstream` / `lineage_downstream` (MCP and `aletheia-daemon`
   `POST /lineage/*`) now cap `limit` and `offset` at 10,000 each, like every
   other paginated read tool. Before, any value walked and serialized a fact's
@@ -48,7 +64,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   structural version (ADR-0061) reports the write it restates; Rust callers
   get the same mapping from `AletheiaDB::node_fact_version` /
   `edge_fact_version`.
-
 - The first `AletheiaDB::open` of a new path no longer prints
   `Warning: Failed to load manifest: Missing required index file: manifest.idx`
   to stderr. A directory with no index files yet is a first run, not a fault;
@@ -63,6 +78,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `ORDER BY ... LIMIT k` (and `SKIP s LIMIT k`) in AQL and single-variable
+  Cypher keeps only the first `k` (or `s + k`) sorted rows instead of sorting
+  every matched row: most rows are compared once, against the largest row
+  kept. The rows and their order are unchanged, ties included. A top-10 over
+  4,157 nodes runs 77% fewer instructions. `ResultIterator` gains a
+  `limit_hint` method with a no-op default; `LimitIterator` sends it to its
+  input.
 - Lineage closure queries (`downstream_lineage`, `upstream_lineage`, and the
   MCP `lineage_downstream` / `lineage_upstream` tools) no longer allocate for
   each fact they visit: the walk reuses its neighbour buffers. A blast-radius
@@ -103,6 +125,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nodes for its value and filters the rest. Rows are unchanged. On the Ledger
   harness with the indexed equality written second, instructions fall 72% at
   1,000 nodes, 84% at 5,000 and 86% at 20,000.
+- A Cypher `MATCH` that returns more than one variable no longer copies its
+  bound nodes for every edge it walks. It copied them for each edge, also for
+  the edges that `WHERE` then dropped; it now copies them only into a row it
+  keeps. Rows are unchanged. On the Ledger multi-variable harness, the
+  friend-of-a-friend read `MATCH (a:Person)-[:KNOWS]->(b)-[:KNOWS]->(c) WHERE
+  a.city = 'c' AND c.age > 40 ... LIMIT 20` runs 23% fewer instructions at
+  1,000, 5,000 and 20,000 nodes, and the queries allocate 43% fewer blocks.
+
+### Security
+
+- Provenance hash chain: `verify_chain` and `aletheia verify` now detect an
+  at-rest edit to a version's interval end. Before, someone who could write
+  the data directory could rewrite the persisted temporal index to erase a
+  future-dated retraction, end a live fact, or open a gap in an entity's
+  transaction time, and verification still passed. Every version's `valid_to`
+  is now bound into its leaf, and a superseded version's `transaction_to` must
+  equal the next version's `transaction_from`. A chain sealed by 0.5.0 or
+  earlier that holds a future-dated retraction reports that version as broken:
+  check the retraction is genuine, then rebuild the chain and export a new
+  anchor (see the provenance hash chain guide).
+
+### Security
+
+- A tenant's `.albk` backup (`TenantHandle::backup`) now holds only the
+  strings its own data references. The string interner is process-global, and
+  the backup wrote the whole table, so each tenant's backup carried every other
+  tenant's labels and property keys, and the string property values of any
+  tenant that had saved its indexes or been backed up. The artifact format is
+  unchanged; the positions a backup does not use hold empty strings. Re-take
+  any tenant backup you hand outside the operator team.
 
 ## [0.5.0] - 2026-12-14
 

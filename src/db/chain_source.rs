@@ -34,7 +34,8 @@ use parking_lot::RwLock;
 
 use crate::core::id::VersionId;
 use crate::core::interning::GLOBAL_INTERNER;
-use crate::provenance_chain::{EntityKind, VersionHashInput, VersionSource};
+use crate::provenance_chain::canonical::temporal_micros;
+use crate::provenance_chain::{EntityKind, StoredIntervalEnds, VersionHashInput, VersionSource};
 use crate::storage::historical::HistoricalStorage;
 
 /// A [`VersionSource`] backed by the database's historical storage.
@@ -53,6 +54,16 @@ impl VersionSource for DbVersionSource {
     fn fetch(&self, kind: EntityKind, _id: u64, version_id: u64) -> Option<VersionHashInput> {
         let historical = self.historical.read();
         fetch_locked(&historical, kind, version_id)
+    }
+
+    fn fetch_stored_ends(
+        &self,
+        kind: EntityKind,
+        _id: u64,
+        version_id: u64,
+    ) -> Option<StoredIntervalEnds> {
+        let historical = self.historical.read();
+        stored_ends_locked(&historical, kind, version_id)
     }
 
     /// Hold the historical **read lock once** for the whole verification pass
@@ -79,6 +90,15 @@ struct LockedDbVersionSource<'a> {
 impl VersionSource for LockedDbVersionSource<'_> {
     fn fetch(&self, kind: EntityKind, _id: u64, version_id: u64) -> Option<VersionHashInput> {
         fetch_locked(self.historical, kind, version_id)
+    }
+
+    fn fetch_stored_ends(
+        &self,
+        kind: EntityKind,
+        _id: u64,
+        version_id: u64,
+    ) -> Option<StoredIntervalEnds> {
+        stored_ends_locked(self.historical, kind, version_id)
     }
     // `scoped` default (call `f(self)`): the read lock is already held.
 }
@@ -138,6 +158,36 @@ fn fetch_locked(
     Some(input)
 }
 
+/// The stored (un-normalized) interval ends of a version, for the
+/// timeline-consistency check in `provenance_chain::verify`.
+fn stored_ends_locked(
+    historical: &HistoricalStorage,
+    kind: EntityKind,
+    version_id: u64,
+) -> Option<StoredIntervalEnds> {
+    let vid = VersionId::new(version_id).ok()?;
+    let (_, valid_to, _, transaction_to) = match kind {
+        EntityKind::Node => temporal_micros(
+            &historical
+                .get_node_version_tiered(vid)
+                .ok()
+                .flatten()?
+                .temporal,
+        ),
+        EntityKind::Edge => temporal_micros(
+            &historical
+                .get_edge_version_tiered(vid)
+                .ok()
+                .flatten()?
+                .temporal,
+        ),
+    };
+    Some(StoredIntervalEnds {
+        valid_to,
+        transaction_to,
+    })
+}
+
 /// Resolve an interned-keyed property map into `(String, value)` pairs. Key
 /// ordering is irrelevant — the canonical encoder sorts by key.
 fn resolve_properties(
@@ -157,43 +207,24 @@ fn resolve_properties(
 ///
 /// `transaction_to` and `is_current` are ALWAYS normalized out: a successor
 /// version closes the prior version's open transaction interval and flips
-/// `is_current`, so neither can be bound into an append-only leaf.
+/// `is_current`, so neither can be bound into an append-only leaf. The
+/// timeline-consistency check in `provenance_chain::verify` covers
+/// `transaction_to` instead: it must equal the next version's bound
+/// `transaction_from`.
 ///
-/// The valid-time **end** (`valid_to`) is handled per finding 2c:
-/// - For a *live* version it starts open and is closed by a later supersession
-///   (before #3504; `chain::supersede` now leaves valid intervals open),
-///   so it is mutable and MUST be normalized out — otherwise a legitimately
-///   superseded version would fail verification.
-/// - For a **born-closed terminal** version (a delete tombstone, or a
-///   retraction) the valid end is immutable: it is closed at creation and never
-///   re-closed (an already-closed valid interval fails the
-///   `is_currently_valid()` guard in supersession). Binding it directly makes a
-///   re-validation tamper (extending a retraction's `valid_to`, or re-opening a
-///   tombstone) change the leaf and break verification.
+/// The valid-time **end** (`valid_to`) is bound as stored. Since #3504
+/// `chain::supersede` leaves the prior version's valid interval open, so a
+/// version's `valid_to` is fixed when the version is written: open for an
+/// ordinary write, closed for a tombstone or a retraction (also one dated in
+/// the future). Binding it makes ending a live fact, or undoing a retraction,
+/// change the leaf.
 ///
-/// We detect "born-closed / historical closure" as `valid_to <= transaction_from`
-/// (the fact stopped being true at or before it was recorded — a tombstone has
-/// `valid_to == valid_from <= tx_from`, a default retraction has
-/// `valid_to == now == tx_from`) plus the explicit tombstone flag. This is a
-/// stable seal==verify predicate for the common case.
-///
-/// # Known limitation (documented v1)
-///
-/// A *backdated* supersession — two heavily backdated writes to the same entity
-/// where the successor's `valid_start` lands at or before the prior version's
-/// own `transaction_from` — closes the prior (live) version's `valid_to` to a
-/// point `<= tx_from`, which this predicate would then treat as born-closed and
-/// bind, while it was open at seal time. That is a rare false-positive class, not
-/// a missed tamper; the timeline-consistency check does not add false negatives.
+/// Before this, only a "born-closed" end (`valid_to <= transaction_from`, or a
+/// tombstone) was bound, so a future-dated retraction could be erased on disk
+/// and a live fact ended on disk without failing verification. A chain sealed
+/// by such a build holds leaves without the `valid_to` of a future-dated
+/// retraction; those versions fail verification here (see CHANGELOG).
 fn normalize_immutable(input: &mut VersionHashInput) {
-    let born_closed = input.is_tombstone
-        || matches!(
-            (input.valid_to, input.transaction_from),
-            (Some(vt), Some(tf)) if vt <= tf
-        );
-    if !born_closed {
-        input.valid_to = None;
-    }
     input.transaction_to = None;
     input.is_current = true;
 }

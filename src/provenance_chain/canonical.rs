@@ -138,13 +138,10 @@ pub struct VersionHashInput {
     pub valid_from: Option<i64>,
     /// Valid-time end (micros); `None` == open.
     ///
-    /// A *live* version's valid end is closed by a later supersession, so it is
-    /// normalized out of the leaf (see `db::chain_source::normalize_immutable`).
-    /// A **born-closed terminal** version (delete tombstone or retraction) has an
-    /// immutable valid end (`chain::supersede` does not change a valid
-    /// interval), so
-    /// for those it is retained and bound — closing the un-retract / re-validate
-    /// tamper hole (Issue #3351 finding 2).
+    /// Bound into the leaf. A version's valid end is set when the version is
+    /// written and no later write changes it (`chain::supersede` leaves the
+    /// prior valid interval open, #3504), so an at-rest edit that ends a live
+    /// fact or undoes a retraction, future-dated or not, changes the leaf.
     pub valid_to: Option<i64>,
     /// Transaction-time start (micros).
     pub transaction_from: Option<i64>,
@@ -263,7 +260,7 @@ impl From<&EdgeVersion> for VersionHashInput {
 /// Decompose a bi-temporal interval into `(valid_from, valid_to, tx_from,
 /// tx_to)` micros, mapping the open-interval sentinel (`TIMESTAMP_MAX`) to
 /// `None`.
-fn temporal_micros(
+pub(crate) fn temporal_micros(
     interval: &crate::core::temporal::BiTemporalInterval,
 ) -> (Option<i64>, Option<i64>, Option<i64>, Option<i64>) {
     use crate::core::temporal::TIMESTAMP_MAX;

@@ -140,6 +140,32 @@ the same atomic temp→fsync→rename write and quarantine-on-corrupt load as th
 namespace/snapshot registries: a corrupt sidecar is moved aside (`*.corrupt`) and
 startup proceeds rather than bricking.
 
+## Deleting a tenant and reusing its id
+
+`delete_tenant(id)` deregisters the tenant at once. For a durable deployment
+its directory `{root}/tenants/{id}` is removed when the tenant's database
+closes, because the database writes to that directory until then (its final
+index persist runs as it closes):
+
+- If nothing else holds the database, it closes inside `delete_tenant` and the
+  directory is gone when the call returns.
+- If a caller still holds a `TenantHandle`, a clone of `handle.db()`, or a
+  tenant MCP server, the directory is removed when the last of them drops.
+  Until then the id stays taken: `create_tenant` and `restore_tenant` with it
+  answer `AlreadyExists` (`CONFLICT`), so a new tenant never opens the deleted
+  tenant's directory.
+
+A new tenant always starts empty. If a directory is left at an unregistered
+id's path (a crash during `delete_tenant`, or a quarantined registry), the
+next `create_tenant` / `restore_tenant` with that id moves it aside to
+`{root}/tenants/.orphaned-{id}-{micros}` instead of opening it. Remove those
+directories once you have checked them.
+
+Before this change the directory was removed while the database was still
+open, and the database's final persist wrote the deleted tenant's indexes back.
+A tenant created later under the same id recovered the deleted tenant's nodes
+and could read them through its own handle and MCP server.
+
 ## Binding a connection/session to one tenant
 
 A connection binds to exactly one tenant by holding one [`TenantHandle`]. The
