@@ -126,15 +126,15 @@
 <thead><tr><th>Metric</th><th>Target</th><th>Actual</th><th>Status</th></tr></thead>
 <tbody>
 <tr>
-                <td>Current-state 3-hop traversal</td>
-                <td><100µs</td>
-                <td>154.78 ns <em>(99.8% faster than target)</em></td>
+                <td>Current-state single-hop traversal</td>
+                <td><1µs</td>
+                <td>17.30 ns <em>(98.3% faster than target)</em></td>
                 <td>✅ PASS</td>
             </tr>
 <tr>
-                <td>Current-state single-hop traversal</td>
-                <td><1µs</td>
-                <td>17.35 ns <em>(98.3% faster than target)</em></td>
+                <td>Current-state 3-hop traversal</td>
+                <td><100µs</td>
+                <td>155.73 ns <em>(99.8% faster than target)</em></td>
                 <td>✅ PASS</td>
             </tr>
 </tbody></table>
@@ -155,9 +155,9 @@
 
             <tr>
                 <td><code>target_3_hop/traverse_three_hops</code></td>
-                <td>154.78 ns</td>
-                <td>± 1.95 ns</td>
-                <td>155.26 ns</td>
+                <td>155.73 ns</td>
+                <td>± 2.23 ns</td>
+                <td>155.93 ns</td>
             </tr>
 
         </tbody>
@@ -179,9 +179,9 @@
 
             <tr>
                 <td><code>target_batch_insertion/insert_1000_edges</code></td>
-                <td>339.23 µs</td>
-                <td>± 3.87 µs</td>
-                <td>337.92 µs</td>
+                <td>339.61 µs</td>
+                <td>± 6.44 µs</td>
+                <td>336.78 µs</td>
             </tr>
 
         </tbody>
@@ -203,8 +203,8 @@
 
             <tr>
                 <td><code>target_single_hop/traverse_one_hop</code></td>
-                <td>17.35 ns</td>
-                <td>± 0.58 ns</td>
+                <td>17.30 ns</td>
+                <td>± 0.39 ns</td>
                 <td>17.19 ns</td>
             </tr>
 
@@ -227,23 +227,23 @@
 
             <tr>
                 <td><code>target_time_travel/at_anchor</code></td>
-                <td>154.28 ns</td>
-                <td>± 4.15 ns</td>
-                <td>153.24 ns</td>
+                <td>154.71 ns</td>
+                <td>± 4.22 ns</td>
+                <td>153.64 ns</td>
             </tr>
 
             <tr>
                 <td><code>target_time_travel/with_5_deltas</code></td>
-                <td>139.52 ns</td>
-                <td>± 2.65 ns</td>
-                <td>138.50 ns</td>
+                <td>140.49 ns</td>
+                <td>± 3.90 ns</td>
+                <td>139.06 ns</td>
             </tr>
 
             <tr>
                 <td><code>target_time_travel/worst_case_9_deltas</code></td>
-                <td>159.53 ns</td>
-                <td>± 2.95 ns</td>
-                <td>158.73 ns</td>
+                <td>159.28 ns</td>
+                <td>± 3.61 ns</td>
+                <td>157.86 ns</td>
             </tr>
 
         </tbody>
