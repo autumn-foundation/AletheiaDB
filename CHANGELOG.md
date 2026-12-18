@@ -33,6 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A retracted node no longer keeps its unique-constraint value reserved.
+  Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
+  naming the retracted node until the process restarted (Issue #4081).
 - `lineage_upstream` / `lineage_downstream` (MCP and `aletheia-daemon`
   `POST /lineage/*`) now cap `limit` and `offset` at 10,000 each, like every
   other paginated read tool. Before, any value walked and serialized a fact's

@@ -88,8 +88,12 @@ pub(crate) fn check_constraints(
                     removed_nodes.push(current_node);
                 }
             }
-            BufferedWrite::DeleteNode { node_id, .. } => {
-                // All constraint keys for this node are freed on commit.
+            BufferedWrite::DeleteNode { node_id, .. }
+            | BufferedWrite::RetractNode { node_id, .. } => {
+                // All constraint keys for this node are freed on commit: a
+                // retraction removes the node from current state just like a
+                // delete, and startup rebuilds reservations from current state
+                // (Issue #4081).
                 if let Ok(current_node) = tx.current.get_node(*node_id) {
                     removed_nodes.push(current_node);
                 }
