@@ -487,21 +487,26 @@ impl AletheiaMcpServer {
     ///
     /// See the [module docs](self) for the contract; returns the JSON
     /// response as a string, like the other typed tool wrappers.
+    ///
+    /// The request already holds the raw operation values, so they move
+    /// straight into the run: no round trip through a `serde_json::Value`.
     pub fn apply_batch(&self, req: ApplyBatchRequest) -> String {
-        Self::extract_text(self.handle_apply_batch(
-            serde_json::to_value(req).expect("request serialization should not fail"),
-        ))
+        Self::extract_text(self.run_apply_batch(req))
     }
 
     /// Single dispatch entry for the `apply_batch` tool.
     pub(crate) fn handle_apply_batch(&self, args: serde_json::Value) -> CallToolResult {
+        match serde_json::from_value(args) {
+            Ok(req) => self.run_apply_batch(req),
+            Err(e) => self.invalid_argument(&format!("Invalid arguments: {}", e)),
+        }
+    }
+
+    /// Run a parsed batch: the one path both entry points share.
+    fn run_apply_batch(&self, req: ApplyBatchRequest) -> CallToolResult {
         // AUTHZ SEAM: a future authorization check / principal stamp for
         // batched writes belongs here — one choke point before any operation
         // is parsed, validated, or executed.
-        let req: ApplyBatchRequest = match serde_json::from_value(args) {
-            Ok(r) => r,
-            Err(e) => return self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        };
 
         // Phase 1: static pre-validation. No database access; a rejected
         // batch never opens a transaction and never burns entity IDs.
@@ -528,12 +533,16 @@ impl AletheiaMcpServer {
         });
 
         match outcome {
-            Ok((results, ref_map)) => self.success_json(json!({
-                "success": true,
-                "operation_count": planned.len(),
-                "results": results,
-                "ref_map": ref_map
-            })),
+            Ok((results, ref_map)) => {
+                // Built by hand: `json!` would serialize `results` and
+                // `ref_map` into fresh copies instead of moving them.
+                let mut body = serde_json::Map::new();
+                body.insert("success".to_owned(), true.into());
+                body.insert("operation_count".to_owned(), planned.len().into());
+                body.insert("results".to_owned(), serde_json::Value::Array(results));
+                body.insert("ref_map".to_owned(), serde_json::Value::Object(ref_map));
+                self.success_json(serde_json::Value::Object(body))
+            }
             Err(abort) => self.batch_abort_result(abort),
         }
     }
