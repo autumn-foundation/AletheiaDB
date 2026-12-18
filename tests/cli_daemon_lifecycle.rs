@@ -49,11 +49,31 @@ fn run_with(exe: &Path, args: &[&str], env: &[(&str, &Path)], admin_key: bool) -
     if admin_key {
         cmd.env("ALETHEIADB_BOOTSTRAP_ADMIN_KEY", ADMIN_KEY);
     }
-    let output = cmd.output().expect("spawn aletheia");
+    let output = spawn_retrying_busy(&mut cmd);
     CliRun {
         code: output.status.code().expect("aletheia killed by a signal"),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+}
+
+/// Run `cmd`, retrying while the kernel reports the executable busy.
+///
+/// [`lone_cli`] copies the CLI into a temp dir. While the copy's write handle
+/// is open, another test thread may fork to spawn its own process; the child
+/// holds a duplicate of that handle until it execs, and an exec of the copy in
+/// that window fails with `ETXTBSY`. The window closes as soon as the other
+/// child execs, so a short retry is enough.
+fn spawn_retrying_busy(cmd: &mut Command) -> std::process::Output {
+    let mut attempts = 0;
+    loop {
+        match cmd.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            other => return other.expect("spawn aletheia"),
+        }
     }
 }
 

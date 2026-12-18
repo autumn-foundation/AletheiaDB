@@ -33,6 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Security (multi-tenancy):** deleting a durable tenant now deletes its data.
+  `TenantManager::delete_tenant` used to remove the tenant directory while the
+  tenant's database was still open, and the database's final index persist
+  wrote the deleted tenant's indexes back. A tenant created later under the
+  same id read the deleted tenant's nodes. The directory is now removed when
+  the database closes. Until then `create_tenant` / `restore_tenant` with that
+  id answer `AlreadyExists`, and a directory left at an unregistered id's path
+  is moved to `tenants/.orphaned-{id}-{micros}` instead of being opened.
 - `lineage_upstream` / `lineage_downstream` (MCP and `aletheia-daemon`
   `POST /lineage/*`) now cap `limit` and `offset` at 10,000 each, like every
   other paginated read tool. Before, any value walked and serialized a fact's
@@ -45,7 +53,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   structural version (ADR-0061) reports the write it restates; Rust callers
   get the same mapping from `AletheiaDB::node_fact_version` /
   `edge_fact_version`.
-
 - The first `AletheiaDB::open` of a new path no longer prints
   `Warning: Failed to load manifest: Missing required index file: manifest.idx`
   to stderr. A directory with no index files yet is a first run, not a fault;

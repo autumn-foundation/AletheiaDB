@@ -852,6 +852,7 @@ impl AletheiaDB {
                 startup_manifest_lsn: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 #[cfg(not(target_arch = "wasm32"))]
                 replication_server: None,
+                remove_dir_on_close: crate::db::close_dir::RemoveDirOnClose::default(),
                 _tempdir: None,
             };
             // Recover what the WAL directory already holds, as the unified

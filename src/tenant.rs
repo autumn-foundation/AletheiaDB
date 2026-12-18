@@ -589,6 +589,11 @@ pub struct TenantManager {
     root: Option<PathBuf>,
     /// Serializes registry mutations + sidecar saves.
     save_lock: parking_lot::Mutex<()>,
+    /// Deleted tenants whose database may still be open (a caller kept a
+    /// handle). Their id stays taken until the database closes, because the
+    /// database writes to `{root}/tenants/{id}` until then and removes it as it
+    /// closes. Guarded by `save_lock` for check-then-create.
+    closing: parking_lot::Mutex<HashMap<TenantId, std::sync::Weak<AletheiaDB>>>,
 }
 
 impl TenantManager {
@@ -601,6 +606,7 @@ impl TenantManager {
             tenants: RwLock::new(HashMap::new()),
             root: None,
             save_lock: parking_lot::Mutex::new(()),
+            closing: parking_lot::Mutex::new(HashMap::new()),
         }
     }
 
@@ -625,6 +631,7 @@ impl TenantManager {
             tenants: RwLock::new(HashMap::new()),
             root: Some(root.clone()),
             save_lock: parking_lot::Mutex::new(()),
+            closing: parking_lot::Mutex::new(HashMap::new()),
         };
         #[cfg(feature = "serde")]
         manager.load_registry()?;
@@ -662,6 +669,40 @@ impl TenantManager {
         }
     }
 
+    /// Make `id` ready for a new database. The caller holds `save_lock` and has
+    /// checked that `id` is not registered.
+    ///
+    /// A deleted tenant whose database is still open keeps its id: refused with
+    /// [`TenantError::AlreadyExists`]. A directory left at the tenant's path by a
+    /// tenant that is no longer registered (a crash during `delete_tenant`, or a
+    /// quarantined registry) is moved aside to `{root}/tenants/.orphaned-{id}-{micros}`
+    /// rather than opened, so a new tenant always starts empty. Tenant ids
+    /// cannot start with `.`, so the moved directory never collides with one.
+    fn claim_unregistered_id(&self, id: &TenantId) -> Result<()> {
+        {
+            let mut closing = self.closing.lock();
+            closing.retain(|_, db| db.strong_count() > 0);
+            if closing.contains_key(id) {
+                return Err(Error::Tenant(TenantError::AlreadyExists {
+                    id: id.as_str().to_string(),
+                }));
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(root) = &self.root {
+            let dir = root.join("tenants").join(id.as_str());
+            if dir.exists() {
+                let aside = root.join("tenants").join(format!(
+                    ".orphaned-{}-{}",
+                    id.as_str(),
+                    time::now().wallclock()
+                ));
+                std::fs::rename(&dir, &aside).map_err(Error::Io)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Create a new tenant with the given quota, returning a bound handle.
     ///
     /// Provisioning is process-restart-free and fast (a single database open).
@@ -681,6 +722,7 @@ impl TenantManager {
                 id: id.into_string(),
             }));
         }
+        self.claim_unregistered_id(&id)?;
         let (db, data_dir) = self.build_tenant_db(&id)?;
         let tenant = Tenant::new(id.clone(), db, time::now().wallclock(), data_dir, quota);
         self.tenants.write().insert(id, Arc::clone(&tenant));
@@ -769,13 +811,18 @@ impl TenantManager {
     }
 
     /// Delete a tenant: deregister it (so no further access resolves) and, for a
-    /// durable deployment, reclaim its on-disk directory best-effort.
+    /// durable deployment, remove its on-disk directory when its database closes.
     ///
     /// Deleting tenant A has **no effect** on any other tenant — each is a
     /// separate database with a separate directory. A caller still holding a
-    /// [`TenantHandle`] keeps its `AletheiaDB` alive until that handle drops
-    /// (so an in-flight read never tears); the *registry* entry is gone
-    /// immediately, which is what isolation requires.
+    /// [`TenantHandle`] (or a clone of [`TenantHandle::db`], or a tenant MCP
+    /// server) keeps its `AletheiaDB` alive until that handle drops (so an
+    /// in-flight read never tears); the *registry* entry is gone immediately.
+    /// The directory is removed when the database closes: at once when nothing
+    /// else holds it, else when the last handle drops. Until then the id stays
+    /// taken, and `create_tenant` / `restore_tenant` with it answer
+    /// [`TenantError::AlreadyExists`], so a new tenant never opens the deleted
+    /// tenant's directory.
     ///
     /// # Errors
     ///
@@ -804,14 +851,20 @@ impl TenantManager {
             self.tenants.write().insert(removed.id.clone(), removed);
             return Err(e);
         }
-        // Best-effort disk reclamation. On unix an open database's files are
-        // unlinked here and freed when the last handle drops; the directory
-        // itself is removed once nothing holds it open. Ignore errors — the
-        // tenant is already logically gone and every other tenant is untouched.
-        #[cfg(not(target_arch = "wasm32"))]
+        // Reclaim the directory once the database has closed, never before: an
+        // open database writes to it until its last handle drops (its final
+        // index persist would put the deleted data back). The id stays taken
+        // until then, so no new tenant opens the same directory.
         if let Some(dir) = &removed.data_dir {
-            let _ = std::fs::remove_dir_all(dir);
+            removed.db.remove_dir_on_close.arm(dir.clone());
+            self.closing
+                .lock()
+                .insert(removed.id.clone(), Arc::downgrade(&removed.db));
         }
+        // Usually the last reference: the database closes and its directory is
+        // removed here.
+        drop(removed);
+        self.closing.lock().retain(|_, db| db.strong_count() > 0);
         Ok(())
     }
 
@@ -838,6 +891,7 @@ impl TenantManager {
                 id: id.into_string(),
             }));
         }
+        self.claim_unregistered_id(&id)?;
         let (db, data_dir) = match &self.root {
             // Durable: restore into the tenant's canonical data dir, then reopen
             // via the normal durable path so it persists across restarts.
