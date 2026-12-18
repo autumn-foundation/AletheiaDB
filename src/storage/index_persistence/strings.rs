@@ -150,17 +150,6 @@ impl InternerRemap {
             .unwrap_or(UNMAPPABLE_FILE_ID)
     }
 
-    /// Rewrite every interner id embedded in a persisted property map from
-    /// file space to live space (property keys and any `String` values).
-    fn remap_property_map(&self, map: &mut PersistedPropertyMap) {
-        for (key_idx, value) in map.entries.iter_mut() {
-            *key_idx = self.remap_id(*key_idx);
-            if let PersistedPropertyValue::String(value_idx) = value {
-                *value_idx = self.remap_id(*value_idx);
-            }
-        }
-    }
-
     /// Rewrite every persisted interner id in a loaded [`GraphIndexData`] in
     /// place, so the existing restore path (which resolves ids against the live
     /// interner) sees live ids. Covers node/edge labels and node/edge property
@@ -171,14 +160,7 @@ impl InternerRemap {
         if self.mapping.is_none() {
             return;
         }
-        for node in data.nodes.iter_mut() {
-            node.label_idx = self.remap_id(node.label_idx);
-            self.remap_property_map(&mut node.properties);
-        }
-        for edge in data.edges.iter_mut() {
-            edge.label_idx = self.remap_id(edge.label_idx);
-            self.remap_property_map(&mut edge.properties);
-        }
+        for_each_graph_id(data, |id| *id = self.remap_id(*id));
     }
 
     /// Rewrite every persisted interner id in a loaded [`TemporalIndexData`] in
@@ -191,30 +173,7 @@ impl InternerRemap {
         if self.mapping.is_none() {
             return;
         }
-        for version in data.node_versions.iter_mut() {
-            version.label_idx = self.remap_id(version.label_idx);
-            self.remap_property_map(&mut version.properties);
-            if let PersistedVersionType::Delta { removed_keys, .. } = &mut version.version_type {
-                for key_idx in removed_keys.iter_mut() {
-                    *key_idx = self.remap_id(*key_idx);
-                }
-            }
-        }
-        for version in data.edge_versions.iter_mut() {
-            version.label_idx = self.remap_id(version.label_idx);
-            self.remap_property_map(&mut version.properties);
-            if let PersistedVersionType::Delta { removed_keys, .. } = &mut version.version_type {
-                for key_idx in removed_keys.iter_mut() {
-                    *key_idx = self.remap_id(*key_idx);
-                }
-            }
-        }
-        for anchor in data.node_anchors.iter_mut() {
-            self.remap_property_map(&mut anchor.full_state);
-        }
-        for anchor in data.edge_anchors.iter_mut() {
-            self.remap_property_map(&mut anchor.full_state);
-        }
+        for_each_temporal_id(data, |id| *id = self.remap_id(*id));
     }
 
     /// Rewrite every persisted edge-type interner id in a loaded
@@ -239,6 +198,63 @@ impl InternerRemap {
                 entry.label = self.remap_id(entry.label);
             }
         }
+    }
+}
+
+/// Call `f` on every interner id embedded in a persisted property map:
+/// each property key and each `String` value.
+fn for_each_property_map_id(map: &mut PersistedPropertyMap, f: &mut impl FnMut(&mut u32)) {
+    for (key_idx, value) in map.entries.iter_mut() {
+        f(key_idx);
+        if let PersistedPropertyValue::String(value_idx) = value {
+            f(value_idx);
+        }
+    }
+}
+
+/// Call `f` on every interner id in a [`GraphIndexData`]: node/edge labels and
+/// node/edge property maps (keys + string values).
+///
+/// This is the one list of where graph data stores interner ids. The remap
+/// and the backup's string table (`src/storage/backup.rs`) both walk it, so a
+/// new id-bearing field added here reaches both.
+pub(crate) fn for_each_graph_id(data: &mut GraphIndexData, mut f: impl FnMut(&mut u32)) {
+    for node in data.nodes.iter_mut() {
+        f(&mut node.label_idx);
+        for_each_property_map_id(&mut node.properties, &mut f);
+    }
+    for edge in data.edges.iter_mut() {
+        f(&mut edge.label_idx);
+        for_each_property_map_id(&mut edge.properties, &mut f);
+    }
+}
+
+/// Call `f` on every interner id in a [`TemporalIndexData`]: node/edge version
+/// labels, version property maps (keys + string values), the `removed_keys` of
+/// delta versions, and the anchor `full_state` property maps.
+///
+/// The one list of where temporal data stores interner ids, shared like
+/// [`for_each_graph_id`].
+pub(crate) fn for_each_temporal_id(data: &mut TemporalIndexData, mut f: impl FnMut(&mut u32)) {
+    for version in data.node_versions.iter_mut() {
+        f(&mut version.label_idx);
+        for_each_property_map_id(&mut version.properties, &mut f);
+        if let PersistedVersionType::Delta { removed_keys, .. } = &mut version.version_type {
+            removed_keys.iter_mut().for_each(&mut f);
+        }
+    }
+    for version in data.edge_versions.iter_mut() {
+        f(&mut version.label_idx);
+        for_each_property_map_id(&mut version.properties, &mut f);
+        if let PersistedVersionType::Delta { removed_keys, .. } = &mut version.version_type {
+            removed_keys.iter_mut().for_each(&mut f);
+        }
+    }
+    for anchor in data.node_anchors.iter_mut() {
+        for_each_property_map_id(&mut anchor.full_state, &mut f);
+    }
+    for anchor in data.edge_anchors.iter_mut() {
+        for_each_property_map_id(&mut anchor.full_state, &mut f);
     }
 }
 

@@ -27,9 +27,14 @@
 //! One thing is *not* per-tenant: the string interner
 //! ([`GLOBAL_INTERNER`](crate::core::GLOBAL_INTERNER)) that maps labels,
 //! edge-types, and property **keys** to ids is shared across every `AletheiaDB`
-//! in the process. This never leaks **data** — property *values* are stored
-//! inline per instance (not interned), and no read surface enumerates the
-//! interner, so a tenant's storage only ever references ids it interned itself.
+//! in the process. Saving a tenant's indexes (and taking its backup) also
+//! interns its string property *values*. No read surface enumerates the
+//! interner, and a tenant's storage only ever references ids it interned
+//! itself. A tenant's `.albk` backup ([`TenantHandle::backup`]) carries only
+//! the strings that tenant's data references; every other position of its
+//! string table is empty. A durable tenant's own index and checkpoint files
+//! under `{root}/tenants/{id}` still hold the whole table, so they are
+//! operator-only files: do not hand them to a tenant.
 //! But the interner's capacity is a *shared* resource: a tenant writing an
 //! unbounded number of *distinct* labels/keys could exhaust the process-wide cap
 //! and make other tenants' schema-introducing writes fail, and interner ids are

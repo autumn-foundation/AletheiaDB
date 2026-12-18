@@ -447,16 +447,21 @@ fn raw_entry_in_window_in_range_is_allowed() {
 
     let archive = tmp.path().join("archive");
     std::fs::create_dir_all(&archive).unwrap();
-    // A ≤v12 raw band IN the window whose raw label id is 0 — always within
-    // any non-empty base interner (`0 < restored_interner_count`), so it
-    // resolves and the guard permits the restore.
+    // A ≤v12 raw band IN the window whose raw label id is the base node's
+    // label: in range, and a string the backup carries (a backup empties the
+    // positions its own data does not reference, and the guard refuses
+    // those), so it resolves and the guard permits the restore.
+    let base_label = crate::core::GLOBAL_INTERNER
+        .get_id("PitrBase3745")
+        .expect("the base node's label is interned")
+        .as_u32();
     write_band_segment(
         &archive.join("0.log"),
         WAL_VERSION_DESTRUCTIVE_PROVENANCE,
         source_lsn + 1,
         3745,
         t_v11,
-        &|b| write_create_node_raw(b, NodeId::new(3745).unwrap(), 0, t_v11),
+        &|b| write_create_node_raw(b, NodeId::new(3745).unwrap(), base_label, t_v11),
     );
 
     let dst = TempDir::new().unwrap();
