@@ -302,6 +302,35 @@ Conclusions come in derived-version order, so a conclusion is listed before
 anything that inherits staleness from it: re-derive in report order and you fix
 causes before effects. Re-deriving with `update_node_with_lineage` against the
 new premise versions clears the entry. Each call scans every lineage record.
+
+### What went stale since I last looked
+
+`StalePremiseQuery::new().as_of(t)` runs the same audit as of transaction time
+`t`: lineage recorded by `t`, revisions committed by `t`, and an entity counts
+as live when it is visible at valid and transaction time `t`. It returns the
+report the audit would have given then.
+
+`stale_premises_since` diffs the audit at a checkpoint with the audit now.
+Each change is `newly_stale` (with the current entry) or `resolved`, with the
+conclusion's fate: `superseded` (a newer version was written, for example it
+was re-derived), `withdrawn` (deleted or retracted) or `refreshed`.
+
+```rust
+use aletheiadb::experimental::temporal::stale_premises::{StalenessChange, StalenessSinceQuery};
+
+let delta = db.stale_premises_since(&StalenessSinceQuery::new(last_checked))?;
+for change in &delta.changes {
+    if let StalenessChange::NewlyStale(c) = change {
+        println!("re-derive {:?}", c.conclusion);
+    }
+}
+let last_checked = delta.until; // the next call's checkpoint
+```
+
+`delta.until` is the read point of the "now" side, so a chain of calls misses
+no change and reports none twice. `Timestamp` zero as the checkpoint lists
+everything stale now. Plan:
+[`docs/plans/2026-12-18-stale-premises-since.md`](../plans/2026-12-18-stale-premises-since.md).
 Code:
 [`src/experimental/temporal/stale_premises.rs`](../../src/experimental/temporal/stale_premises.rs).
 

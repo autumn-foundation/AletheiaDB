@@ -545,3 +545,446 @@ proptest! {
         }
     }
 }
+
+// ---- AS OF and "since" ------------------------------------------------------
+
+/// The database's read point: later than every commit so far, and earlier
+/// than every commit to come.
+fn checkpoint(db: &AletheiaDB) -> Timestamp {
+    db.current_timestamp
+        .snapshot_for_read()
+        .expect("read snapshot")
+}
+
+fn audit_as_of(db: &AletheiaDB, at: Timestamp) -> StalePremiseReport {
+    db.stale_premises(&StalePremiseQuery::new().as_of(at))
+        .expect("stale premises as of")
+}
+
+fn since(db: &AletheiaDB, at: Timestamp) -> StalenessDelta {
+    db.stale_premises_since(&StalenessSinceQuery::new(at))
+        .expect("stale premises since")
+}
+
+fn change_versions(delta: &StalenessDelta) -> Vec<(VersionId, &'static str)> {
+    delta
+        .changes
+        .iter()
+        .map(|c| (c.conclusion().version, c.kind()))
+        .collect()
+}
+
+#[test]
+fn as_of_before_the_revision_reports_the_conclusion_fresh() {
+    let db = AletheiaDB::new().expect("db");
+    let a = fact(&db, "a");
+    let summary = conclude(&db, "from a", &[a]);
+    let before = checkpoint(&db);
+    revise(&db, a, "a v2");
+
+    let then = audit_as_of(&db, before);
+    assert!(then.conclusions.is_empty(), "{then:?}");
+    assert_eq!(then.conclusions_checked, 1);
+    assert_eq!(versions(&audit(&db)), vec![summary.version]);
+    assert_eq!(
+        versions(&audit_as_of(&db, checkpoint(&db))),
+        vec![summary.version]
+    );
+}
+
+#[test]
+fn as_of_ignores_conclusions_recorded_later() {
+    let db = AletheiaDB::new().expect("db");
+    let a = fact(&db, "a");
+    let before = checkpoint(&db);
+    conclude(&db, "from a", &[a]);
+    revise(&db, a, "a v2");
+
+    let then = audit_as_of(&db, before);
+    assert_eq!(then, StalePremiseReport::default());
+}
+
+#[test]
+fn as_of_sees_a_deletion_only_after_it() {
+    let db = AletheiaDB::new().expect("db");
+    let a = fact(&db, "a");
+    let summary = conclude(&db, "from a", &[a]);
+    let before = checkpoint(&db);
+    db.write(|tx| tx.delete_node(node(a))).expect("delete");
+    let after = checkpoint(&db);
+
+    assert!(audit_as_of(&db, before).conclusions.is_empty());
+    let then = audit_as_of(&db, after);
+    assert_eq!(versions(&then), vec![summary.version]);
+    assert!(matches!(
+        then.conclusions[0].stale[0].problem,
+        PremiseProblem::Retracted { since: Some(_) }
+    ));
+}
+
+#[test]
+fn as_of_names_the_revision_visible_then() {
+    let db = AletheiaDB::new().expect("db");
+    let a = fact(&db, "a");
+    let summary = conclude(&db, "from a", &[a]);
+    let v2 = revise(&db, a, "a v2");
+    let mid = checkpoint(&db);
+    // Re-derive the summary: it leaves force now, but was stale at `mid`.
+    db.update_node_with_lineage(node(summary), props("from a v2"), &[v2])
+        .expect("rederive");
+
+    let then = audit_as_of(&db, mid);
+    assert_eq!(versions(&then), vec![summary.version]);
+    let PremiseProblem::Revised {
+        superseded_by,
+        since,
+    } = then.conclusions[0].stale[0].problem
+    else {
+        panic!("expected revised: {then:?}");
+    };
+    assert_eq!(superseded_by, Some(v2.version));
+    assert!(since.is_some_and(|t| t <= mid));
+    assert!(audit(&db).conclusions.is_empty());
+}
+
+#[test]
+fn since_reports_newly_stale_and_resolved_in_version_order() {
+    let db = AletheiaDB::new().expect("db");
+    let a = fact(&db, "a");
+    let b = fact(&db, "b");
+    let c = fact(&db, "c");
+    let from_a = conclude(&db, "from a", &[a]);
+    let from_b = conclude(&db, "from b", &[b]);
+    let from_c = conclude(&db, "from c", &[c]);
+    let a2 = revise(&db, a, "a v2");
+    revise(&db, c, "c v2");
+    let monday = checkpoint(&db);
+    assert_eq!(
+        versions(&audit_as_of(&db, monday)),
+        vec![from_a.version, from_c.version]
+    );
+
+    // Tuesday: b changes, from_a is re-derived, from_c is withdrawn.
+    revise(&db, b, "b v2");
+    let rederived = db
+        .update_node_with_lineage(node(from_a), props("from a v2"), &[a2])
+        .expect("rederive");
+    db.write(|tx| tx.delete_node(node(from_c)))
+        .expect("withdraw");
+
+    let delta = since(&db, monday);
+    assert_eq!(
+        change_versions(&delta),
+        vec![
+            (from_a.version, "resolved"),
+            (from_b.version, "newly_stale"),
+            (from_c.version, "resolved"),
+        ]
+    );
+    assert_eq!(delta.stale_then, 2);
+    assert_eq!(delta.stale_now, 1);
+    assert_eq!(delta.next_cursor, None);
+    assert!(delta.until > monday);
+
+    let StalenessChange::Resolved {
+        stale_then, fate, ..
+    } = &delta.changes[0]
+    else {
+        panic!("expected resolved: {delta:?}");
+    };
+    assert_eq!(stale_then[0].source, a);
+    assert!(
+        matches!(fate, Resolution::Superseded { by: Some(v), at: Some(_) } if *v == rederived),
+        "{fate:?}"
+    );
+    assert_eq!(fate.as_str(), "superseded");
+    let StalenessChange::NewlyStale(newly) = &delta.changes[1] else {
+        panic!("expected newly stale: {delta:?}");
+    };
+    assert_eq!(newly.stale[0].source, b);
+    let StalenessChange::Resolved { fate, .. } = &delta.changes[2] else {
+        panic!("expected resolved: {delta:?}");
+    };
+    assert!(
+        matches!(fate, Resolution::Withdrawn { at: Some(_) }),
+        "{fate:?}"
+    );
+    assert_eq!(fate.as_str(), "withdrawn");
+
+    // Chaining: nothing changed since the delta's own read point.
+    let again = since(&db, delta.until);
+    assert!(again.changes.is_empty(), "{again:?}");
+    assert_eq!(again.stale_then, 1);
+}
+
+#[test]
+fn since_the_beginning_lists_everything_stale_now() {
+    let db = AletheiaDB::new().expect("db");
+    let a = fact(&db, "a");
+    let summary = conclude(&db, "from a", &[a]);
+    let inherited = conclude(&db, "from summary", &[summary]);
+    revise(&db, a, "a v2");
+
+    let delta = since(&db, Timestamp::new_unchecked(0, 0));
+    assert_eq!(
+        change_versions(&delta),
+        vec![
+            (summary.version, "newly_stale"),
+            (inherited.version, "newly_stale")
+        ]
+    );
+    assert_eq!(delta.stale_then, 0);
+}
+
+#[test]
+fn since_pages_resume_from_the_cursor() {
+    let db = AletheiaDB::new().expect("db");
+    let a = fact(&db, "a");
+    let monday = checkpoint(&db);
+    let expected: Vec<VersionId> = (0..5)
+        .map(|i| conclude(&db, &format!("c{i}"), &[a]).version)
+        .collect();
+    revise(&db, a, "a v2");
+
+    let first = db
+        .stale_premises_since(&StalenessSinceQuery::new(monday).with_limit(3))
+        .expect("page 1");
+    let cursor = first.next_cursor.expect("more pages");
+    let second = db
+        .stale_premises_since(&StalenessSinceQuery::new(monday).with_limit(3).after(cursor))
+        .expect("page 2");
+    assert_eq!(second.next_cursor, None);
+    let got: Vec<VersionId> = first
+        .changes
+        .iter()
+        .chain(&second.changes)
+        .map(|c| c.conclusion().version)
+        .collect();
+    assert_eq!(got, expected);
+    assert_eq!(second.stale_now, 5);
+}
+
+#[test]
+fn since_limit_out_of_range_is_invalid_argument() {
+    let db = AletheiaDB::new().expect("db");
+    let at = checkpoint(&db);
+    for limit in [0, MAX_STALE_PREMISE_LIMIT + 1] {
+        let err = db
+            .stale_premises_since(&StalenessSinceQuery::new(at).with_limit(limit))
+            .expect_err("bad limit");
+        assert!(
+            matches!(
+                &err,
+                Error::Query(QueryError::InvalidParameter { parameter, .. }) if parameter == "limit"
+            ),
+            "{err:?}"
+        );
+    }
+    let query = StalenessSinceQuery::new(at);
+    assert_eq!(query.limit, DEFAULT_STALE_PREMISE_LIMIT);
+    assert_eq!(query.after, None);
+    assert_eq!(StalePremiseQuery::new().as_of, None);
+}
+
+#[test]
+fn successor_as_of_ignores_versions_committed_later() {
+    let chain: BTreeMap<VersionId, (Option<VersionId>, Timestamp)> = [
+        (vid(1), (None, ts(10))),
+        (vid(2), (Some(vid(1)), ts(20))),
+        (vid(3), (Some(vid(2)), ts(30))),
+    ]
+    .into_iter()
+    .collect();
+    let step = |v: VersionId| chain.get(&v).copied();
+    assert_eq!(
+        successor_of_at(Some(vid(3)), vid(1), Some(ts(25)), step),
+        Successor::Changed(Some(vid(2)), Some(ts(20)))
+    );
+    assert_eq!(
+        successor_of_at(Some(vid(3)), vid(1), Some(ts(19)), step),
+        Successor::None
+    );
+    assert_eq!(
+        successor_of_at(Some(vid(3)), vid(1), Some(ts(20)), step),
+        Successor::Changed(Some(vid(2)), Some(ts(20))),
+        "as_of is inclusive"
+    );
+}
+
+#[test]
+fn diff_orders_by_version_and_fates_only_resolved() {
+    let premise = StalePremise {
+        source: nref(1, 1),
+        problem: PremiseProblem::Retracted { since: None },
+    };
+    let stale = |v: u64| StaleConclusion {
+        conclusion: nref(v, v),
+        recorded_at: ts(1),
+        stale: vec![premise],
+        fresh_premises: 0,
+    };
+    let then = vec![stale(2), stale(4), stale(6)];
+    let now = vec![stale(3), stale(4), stale(5)];
+    let mut asked = Vec::new();
+    let changes = diff_staleness(then, now, |r| {
+        asked.push(r.version);
+        Resolution::Refreshed
+    });
+    assert_eq!(asked, vec![vid(2), vid(6)]);
+    let got: Vec<(u64, &str)> = changes
+        .iter()
+        .map(|c| (c.conclusion().version.as_u64(), c.kind()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (2, "resolved"),
+            (3, "newly_stale"),
+            (5, "newly_stale"),
+            (6, "resolved")
+        ]
+    );
+    assert_eq!(Resolution::Refreshed.as_str(), "refreshed");
+}
+
+/// One step of a random lineage workload.
+#[derive(Debug, Clone)]
+enum Op {
+    Fact,
+    Conclude(Vec<usize>),
+    Revise(usize),
+    Rederive(usize, Vec<usize>),
+    Delete(usize),
+    Retract(usize),
+}
+
+fn op_strategy() -> impl Strategy<Value = Op> {
+    let picks = || proptest::collection::vec(0usize..64, 1..4);
+    prop_oneof![
+        2 => Just(Op::Fact),
+        3 => picks().prop_map(Op::Conclude),
+        2 => (0usize..64).prop_map(Op::Revise),
+        2 => (0usize..64, picks()).prop_map(|(i, s)| Op::Rederive(i, s)),
+        1 => (0usize..64).prop_map(Op::Delete),
+        1 => (0usize..64).prop_map(Op::Retract),
+    ]
+}
+
+/// Apply `op` to the live entities; returns false when it had nothing to act on.
+fn apply(db: &AletheiaDB, live: &mut Vec<NodeId>, op: &Op) -> bool {
+    let pick = |i: usize| live.get(i % live.len().max(1)).copied();
+    let refs = |picks: &[usize]| -> Vec<LineageRef> {
+        let mut out: Vec<LineageRef> = picks
+            .iter()
+            .filter_map(|i| pick(*i))
+            .filter_map(|id| db.node_lineage_ref(id))
+            .collect();
+        out.dedup();
+        out
+    };
+    match op {
+        Op::Fact => {
+            let id = db.create_node("Fact", props("f")).expect("fact");
+            live.push(id);
+        }
+        Op::Conclude(picks) => {
+            let sources = refs(picks);
+            if sources.is_empty() {
+                return false;
+            }
+            let id = db
+                .create_node_with_lineage("Conclusion", props("c"), &sources)
+                .expect("conclude");
+            live.push(id);
+        }
+        Op::Revise(i) => {
+            let Some(id) = pick(*i) else { return false };
+            db.update_node_with_lineage(id, props("r"), &[])
+                .expect("revise");
+        }
+        Op::Rederive(i, picks) => {
+            let Some(id) = pick(*i) else { return false };
+            let sources: Vec<LineageRef> =
+                refs(picks).into_iter().filter(|r| node(*r) != id).collect();
+            if sources.is_empty() {
+                return false;
+            }
+            db.update_node_with_lineage(id, props("d"), &sources)
+                .expect("rederive");
+        }
+        Op::Delete(i) | Op::Retract(i) => {
+            let Some(id) = pick(*i) else { return false };
+            if matches!(op, Op::Delete(_)) {
+                db.write(|tx| tx.delete_node(id)).expect("delete");
+            } else {
+                db.retract_node(id, time::now()).expect("retract");
+            }
+            live.retain(|n| *n != id);
+        }
+    }
+    true
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    /// AS OF `t` reproduces exactly the report the database gave at `t`, and
+    /// `since(t)` is exactly the set difference between that report and now.
+    #[test]
+    fn as_of_replays_what_the_audit_said_then(
+        ops in proptest::collection::vec(op_strategy(), 1..24),
+    ) {
+        let db = AletheiaDB::new().expect("db");
+        let mut live = Vec::new();
+        let mut seen: Vec<(Timestamp, StalePremiseReport)> = Vec::new();
+        for op in &ops {
+            if apply(&db, &mut live, op) {
+                let report = db
+                    .stale_premises(&StalePremiseQuery::new().with_limit(MAX_STALE_PREMISE_LIMIT))
+                    .expect("audit");
+                seen.push((checkpoint(&db), report));
+            }
+        }
+        let final_report = db
+            .stale_premises(&StalePremiseQuery::new().with_limit(MAX_STALE_PREMISE_LIMIT))
+            .expect("audit");
+        let final_set: BTreeSet<VersionId> =
+            final_report.conclusions.iter().map(|c| c.conclusion.version).collect();
+
+        for (at, then) in &seen {
+            let replay = db
+                .stale_premises(
+                    &StalePremiseQuery::new()
+                        .with_limit(MAX_STALE_PREMISE_LIMIT)
+                        .as_of(*at),
+                )
+                .expect("audit as of");
+            prop_assert_eq!(&replay, then);
+
+            let delta = db
+                .stale_premises_since(
+                    &StalenessSinceQuery::new(*at).with_limit(MAX_STALE_PREMISE_LIMIT),
+                )
+                .expect("since");
+            let then_set: BTreeSet<VersionId> =
+                then.conclusions.iter().map(|c| c.conclusion.version).collect();
+            let expected: Vec<(VersionId, &str)> = then_set
+                .symmetric_difference(&final_set)
+                .map(|v| (*v, if final_set.contains(v) { "newly_stale" } else { "resolved" }))
+                .collect();
+            prop_assert_eq!(change_versions(&delta), expected);
+            prop_assert_eq!(delta.stale_then, then_set.len());
+            prop_assert_eq!(delta.stale_now, final_set.len());
+            for change in &delta.changes {
+                if let StalenessChange::NewlyStale(c) = change {
+                    let now = final_report
+                        .conclusions
+                        .iter()
+                        .find(|f| f.conclusion == c.conclusion)
+                        .expect("in the final report");
+                    prop_assert_eq!(c, now);
+                }
+            }
+        }
+    }
+}

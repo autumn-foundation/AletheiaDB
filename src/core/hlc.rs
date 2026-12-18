@@ -281,6 +281,26 @@ impl HybridTimestamp {
         self.logical
     }
 
+    /// The instant just before this one: the greatest timestamp that orders
+    /// strictly below it (`self` itself at the origin `(0, 0)`).
+    ///
+    /// A read point that hides commits stamped at `t` sees exactly the commits
+    /// at or before `t.just_before()`.
+    #[must_use]
+    pub const fn just_before(&self) -> Self {
+        match (self.logical, self.wallclock) {
+            (0, 0) => *self,
+            (0, wallclock) => HybridTimestamp {
+                wallclock: wallclock - 1,
+                logical: u32::MAX,
+            },
+            (logical, wallclock) => HybridTimestamp {
+                wallclock,
+                logical: logical - 1,
+            },
+        }
+    }
+
     /// Get the wallclock component in seconds since Unix epoch.
     #[inline]
     pub const fn as_secs(&self) -> i64 {
