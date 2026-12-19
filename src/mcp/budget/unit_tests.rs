@@ -329,3 +329,203 @@ fn parse_budget_cap_inert_without_priority() {
         .expect("budget present");
     assert!(parsed.priority_properties.is_empty());
 }
+
+/// The ladder as first specified (Issue #3353): every rung is built from a
+/// fresh copy of the handler's response and measured on its own. The shaper
+/// may reach the same answer by a cheaper route, but it must return exactly
+/// what this returns, value for value and error for error.
+fn reference_shape_response(
+    value: Value,
+    budget: &BudgetRequest,
+    tool: &str,
+    args: &Value,
+) -> Result<Value, McpError> {
+    let ladder: &[Rung] = if is_ranked_tool(tool) {
+        &[Rung::Full, Rung::ElideProperties, Rung::Summaries]
+    } else {
+        &[
+            Rung::Full,
+            Rung::ElideProperties,
+            Rung::Summaries,
+            Rung::CountsAndHandles,
+        ]
+    };
+    let cap = budget.effective_bytes();
+    for &rung in ladder {
+        let candidate = build_candidate(value.clone(), rung, budget, tool, args, cap);
+        if measured_bytes(&candidate) as u64 <= cap {
+            return Ok(candidate);
+        }
+    }
+    let minimal_rung = ladder[ladder.len() - 1];
+    let mut min_bytes = measured_bytes(&build_candidate(
+        value.clone(),
+        minimal_rung,
+        budget,
+        tool,
+        args,
+        cap,
+    ));
+    let mut min_tokens = (min_bytes as u64).div_ceil(BYTES_PER_TOKEN);
+    for _ in 0..8 {
+        let probe_cap = min_tokens.saturating_mul(BYTES_PER_TOKEN);
+        let probe = BudgetRequest {
+            effective_bytes: probe_cap,
+            max_tokens: Some(min_tokens),
+            max_bytes: None,
+            priority_properties: budget.priority_properties.clone(),
+        };
+        let b = measured_bytes(&build_candidate(
+            value.clone(),
+            minimal_rung,
+            &probe,
+            tool,
+            args,
+            probe_cap,
+        ));
+        min_bytes = b;
+        if b as u64 <= probe_cap {
+            break;
+        }
+        min_tokens = (b as u64).div_ceil(BYTES_PER_TOKEN);
+    }
+    let report_bytes = (min_tokens.saturating_mul(BYTES_PER_TOKEN)).max(min_bytes as u64) as usize;
+    Err(too_small_error(report_bytes, budget))
+}
+
+mod ladder_equivalence {
+    use super::*;
+    use proptest::prelude::*;
+
+    const PROP_KEYS: [&str; 5] = ["name", "bio", "age", "tags", "nested"];
+    const TOOLS: [&str; 6] = [
+        "list_nodes",
+        "traverse",
+        "query",
+        "get_node_history",
+        "find_similar",
+        "get_node",
+    ];
+
+    /// A property value: small scalars, strings either side of the bulky
+    /// threshold, arrays, and (at depth 0) an embedded entity so nested
+    /// shaping is exercised too.
+    fn prop_value(depth: u32) -> BoxedStrategy<Value> {
+        let leaf = prop_oneof![
+            any::<i64>().prop_map(Value::from),
+            any::<bool>().prop_map(Value::from),
+            (0usize..400).prop_map(|n| Value::from("x".repeat(n))),
+            prop::collection::vec(0u32..1000, 0..60).prop_map(|v| json!(v)),
+        ];
+        if depth == 0 {
+            prop_oneof![4 => leaf, 1 => entity(1)].boxed()
+        } else {
+            leaf.boxed()
+        }
+    }
+
+    fn props(depth: u32) -> BoxedStrategy<Map<String, Value>> {
+        prop::collection::vec((0usize..PROP_KEYS.len(), prop_value(depth)), 0..5)
+            .prop_map(|kvs| {
+                kvs.into_iter()
+                    .map(|(k, v)| (PROP_KEYS[k].to_string(), v))
+                    .collect()
+            })
+            .boxed()
+    }
+
+    fn entity(depth: u32) -> BoxedStrategy<Value> {
+        (0u64..10_000, any::<bool>(), props(depth))
+            .prop_map(|(id, is_edge, props)| {
+                let mut m = Map::new();
+                m.insert("id".into(), json!(id));
+                m.insert("label".into(), json!("Person"));
+                if is_edge {
+                    m.insert("source_id".into(), json!(id + 1));
+                    m.insert("target_id".into(), json!(id + 2));
+                }
+                m.insert("properties".into(), Value::Object(props));
+                Value::Object(m)
+            })
+            .boxed()
+    }
+
+    fn history_version() -> impl Strategy<Value = Value> {
+        (0u64..100, props(1)).prop_map(|(v, props)| {
+            json!({
+                "version_id": v,
+                "valid_from": v * 10,
+                "transaction_from": v * 10 + 1,
+                "properties": Value::Object(props),
+            })
+        })
+    }
+
+    /// A handler response shaped like the budgetable read tools emit: an
+    /// entity array with its count/pagination siblings, sometimes a history
+    /// wrapper, sometimes a second array, sometimes a stray `budget` key.
+    fn response() -> impl Strategy<Value = Value> {
+        (
+            prop::collection::vec(entity(0), 0..24),
+            prop::collection::vec(entity(0), 0..6),
+            prop::collection::vec(history_version(), 0..6),
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+            0u64..50,
+        )
+            .prop_map(
+                |(nodes, edges, versions, paged, stray_budget, has_edges, offset)| {
+                    let mut m = Map::new();
+                    m.insert("count".into(), json!(nodes.len()));
+                    m.insert("nodes".into(), Value::Array(nodes));
+                    if has_edges {
+                        m.insert("edges".into(), Value::Array(edges));
+                    }
+                    if !versions.is_empty() {
+                        m.insert("node_id".into(), json!(7));
+                        m.insert("versions".into(), Value::Array(versions));
+                    }
+                    if paged {
+                        m.insert("offset".into(), json!(offset));
+                        m.insert("has_more".into(), json!(false));
+                        m.insert("truncated".into(), json!(false));
+                    }
+                    if stray_budget {
+                        m.insert("budget".into(), json!({"from": "handler"}));
+                    }
+                    Value::Object(m)
+                },
+            )
+    }
+
+    fn outcome(r: Result<Value, McpError>) -> Result<Value, String> {
+        r.map_err(|e| format!("{e:?}"))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        /// Whatever route `shape_response` takes through the ladder, it
+        /// returns what rebuilding every rung from scratch returns.
+        #[test]
+        fn shape_response_matches_the_rebuild_every_rung_reference(
+            value in response(),
+            tool in 0usize..TOOLS.len(),
+            priority in prop::collection::vec(0usize..PROP_KEYS.len(), 0..3),
+            cap in prop_oneof![64u64..1_000, 1_000u64..8_000, 8_000u64..60_000],
+            offset in prop::option::of(0u64..100),
+        ) {
+            let tool = TOOLS[tool];
+            let priority: Vec<&str> = priority.into_iter().map(|i| PROP_KEYS[i]).collect();
+            let budget = budget_req(cap, &priority);
+            let args = match offset {
+                Some(o) => json!({"offset": o, "max_response_bytes": cap}),
+                None => json!({"max_response_bytes": cap}),
+            };
+            let expected = outcome(reference_shape_response(value.clone(), &budget, tool, &args));
+            let actual = outcome(shape_response(value, &budget, tool, &args));
+            prop_assert_eq!(actual, expected);
+        }
+    }
+}
