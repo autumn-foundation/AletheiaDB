@@ -633,6 +633,52 @@ proptest::proptest! {
     }
 }
 
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+    /// `ORDER BY ... SKIP s LIMIT n` returns rows `s..s + n` of the same
+    /// statement without `SKIP` and `LIMIT` (Ledger, top-N `ORDER BY`).
+    ///
+    /// The keys have few values and nulls, so most rows tie on the keys:
+    /// tied rows must come back in the order the full stable sort gives
+    /// them. Up to 60 rows, so a small `LIMIT` keeps far fewer rows than the
+    /// match produces.
+    #[test]
+    fn order_by_limit_returns_a_slice_of_the_full_sort(
+        ks in proptest::collection::vec(proptest::option::of(0i64..4), 1..14),
+        edges in proptest::collection::vec((0usize..14, 0usize..14), 0..60),
+        order in proptest::sample::select(vec![
+            "ORDER BY b.k",
+            "ORDER BY b.k DESC",
+            "ORDER BY a.k DESC, b.k",
+            "ORDER BY a.k, b.name DESC",
+            "ORDER BY b.name",
+        ]),
+        skip in proptest::option::of(0usize..10),
+        limit in proptest::option::of(0usize..12),
+        distinct in proptest::bool::ANY,
+    ) {
+        let db = order_graph(&ks, &edges);
+        let ret = if distinct { "DISTINCT a, b, b.k AS bk" } else { "a, b, b.k AS bk" };
+        let base = format!("MATCH (a:P)-[:R]->(b:P) RETURN {ret} {order}");
+        let full = rendered_rows(&db, &base);
+        let mut tail = String::new();
+        if let Some(s) = skip {
+            tail.push_str(&format!(" SKIP {s}"));
+        }
+        if let Some(l) = limit {
+            tail.push_str(&format!(" LIMIT {l}"));
+        }
+        let limited = rendered_rows(&db, &format!("{base}{tail}"));
+        let expected: Vec<String> = full
+            .into_iter()
+            .skip(skip.unwrap_or(0))
+            .take(limit.unwrap_or(usize::MAX))
+            .collect();
+        proptest::prop_assert_eq!(limited, expected);
+    }
+}
+
 // -- First-node index anchors (Ledger, ledger_cypher_multivar_workload) -----
 
 /// A database with an equality index on `(P, email)` and `(P, flag)`, and
