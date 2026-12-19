@@ -339,29 +339,84 @@ struct ShapeCtx {
 /// error naming the minimum viable budget when even the minimal rung cannot fit
 /// (Issue #3353 AC6) — never a silently emptied success.
 pub(crate) fn shape_response(
-    value: Value,
+    mut value: Value,
     budget: &BudgetRequest,
     tool: &str,
     args: &Value,
 ) -> Result<Value, McpError> {
     let ranked = is_ranked_tool(tool);
     let cap = budget.effective_bytes();
+    let ctx = derive_ctx(&value, tool);
+    // Build the protected-key lookup once (Issue #3583): the elide and
+    // summarize rungs consult it per-property-per-entity, so an O(1) `HashSet`
+    // lookup replaces an O(len(priority_properties)) linear scan.
+    let priority: HashSet<&str> = budget
+        .priority_properties
+        .iter()
+        .map(String::as_str)
+        .collect();
 
-    let ladder: &[Rung] = if ranked {
-        &[Rung::Full, Rung::ElideProperties, Rung::Summaries]
+    // The ladder walks one copy of the response, degrading it in place, rather
+    // than rebuilding each rung from a fresh clone. Each step is exactly the
+    // rung the original ladder built from scratch:
+    //
+    // * Rung 2 (elide) only rewrites values stored under *unprotected* keys of
+    //   an entity's `properties`.
+    // * Rung 3 (summarize) drops every value stored under an unprotected key of
+    //   an entity's `properties`, and reads nothing else that rung 2 changed
+    //   (keys, ids and protected values are untouched by rung 2). So
+    //   summarizing the elided response gives the same value as summarizing
+    //   the original.
+    // * Rung 4 is rung 3's summaries with arrays truncated.
+    //
+    // `shape_response_matches_the_rebuild_every_rung_reference` in
+    // `budget/unit_tests.rs` checks the result against the rebuild-every-rung
+    // ladder.
+
+    // Rung 1: full.
+    if attach_if_fits(&mut value, Rung::Full, budget, cap, Vec::new()) {
+        return Ok(value);
+    }
+
+    // Rung 2: elide bulky property values.
+    let elided = elide_bulky_properties(&mut value, &priority, &ctx);
+    let sections = if elided > 0 {
+        vec![json!({
+            "section": "properties",
+            "rung": "elided_properties",
+            "elided_values": elided,
+        })]
     } else {
-        &[
-            Rung::Full,
-            Rung::ElideProperties,
-            Rung::Summaries,
-            Rung::CountsAndHandles,
-        ]
+        Vec::new()
     };
+    if attach_if_fits(&mut value, Rung::ElideProperties, budget, cap, sections) {
+        return Ok(value);
+    }
 
-    for &rung in ladder {
-        let candidate = build_candidate(value.clone(), rung, budget, tool, args, cap);
-        let bytes = measured_bytes(&candidate);
-        if bytes as u64 <= cap {
+    // Rung 3: per-entity summaries.
+    let summarized = summarize_entities(&mut value, &priority, &ctx) > 0;
+    if attach_if_fits(
+        &mut value,
+        Rung::Summaries,
+        budget,
+        cap,
+        summaries_sections(Rung::Summaries, summarized),
+    ) {
+        return Ok(value);
+    }
+
+    // Rung 4 (unranked tools only): truncate arrays of the summaries. The
+    // summaries are kept so the too-small path below can re-truncate them at
+    // other caps.
+    let minimal_rung = if ranked {
+        Rung::Summaries
+    } else {
+        Rung::CountsAndHandles
+    };
+    if !ranked {
+        let candidate =
+            minimal_candidate(&value, minimal_rung, summarized, budget, tool, args, cap);
+        if measured_bytes(&candidate) as u64 <= cap {
             return Ok(candidate);
         }
     }
@@ -373,10 +428,10 @@ pub(crate) fn shape_response(
     // the current tiny cap" underestimates. Iterate to a fixpoint, simulating
     // the caller re-issuing `max_response_tokens = min_tokens`, until the
     // minimal-rung candidate actually fits that budget (Issue #3353 AC6/T6).
-    let minimal_rung = *ladder.last().expect("ladder is non-empty");
-    let mut min_bytes = measured_bytes(&build_candidate(
-        value.clone(),
+    let mut min_bytes = measured_bytes(&minimal_candidate(
+        &value,
         minimal_rung,
+        summarized,
         budget,
         tool,
         args,
@@ -391,7 +446,15 @@ pub(crate) fn shape_response(
             max_bytes: None,
             priority_properties: budget.priority_properties.clone(),
         };
-        let cand = build_candidate(value.clone(), minimal_rung, &probe, tool, args, probe_cap);
+        let cand = minimal_candidate(
+            &value,
+            minimal_rung,
+            summarized,
+            &probe,
+            tool,
+            args,
+            probe_cap,
+        );
         let b = measured_bytes(&cand);
         min_bytes = b;
         if b as u64 <= probe_cap {
@@ -403,6 +466,78 @@ pub(crate) fn shape_response(
     // `min_viable_tokens` — or `min_viable_bytes` — succeeds.
     let report_bytes = (min_tokens.saturating_mul(BYTES_PER_TOKEN)).max(min_bytes as u64) as usize;
     Err(too_small_error(report_bytes, budget))
+}
+
+/// Attach the `budget` block for `rung` and keep it if the response then fits
+/// `cap`. Otherwise put back the `budget` key the response had before (if any)
+/// and return `false`, leaving `value` as it was.
+fn attach_if_fits(
+    value: &mut Value,
+    rung: Rung,
+    budget: &BudgetRequest,
+    cap: u64,
+    sections: Vec<Value>,
+) -> bool {
+    let Value::Object(map) = value else {
+        // `attach_budget_block` leaves a non-object unchanged.
+        return measured_bytes(value) as u64 <= cap;
+    };
+    let previous = map.insert(
+        "budget".to_string(),
+        budget_block(rung, budget, cap, sections),
+    );
+    if measured_bytes_map(map) as u64 <= cap {
+        return true;
+    }
+    match previous {
+        Some(prev) => {
+            map.insert("budget".to_string(), prev);
+        }
+        None => {
+            map.remove("budget");
+        }
+    }
+    false
+}
+
+/// The disclosure sections of a candidate built from per-entity summaries:
+/// rung 3 names the summaries only when some entity dropped a property, rung 4
+/// always does (its array truncations are appended after).
+fn summaries_sections(rung: Rung, summarized: bool) -> Vec<Value> {
+    if rung == Rung::CountsAndHandles || summarized {
+        vec![json!({
+            "section": "properties",
+            "rung": "entity_summaries",
+        })]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Build the minimal-rung candidate (`Summaries` for ranked tools,
+/// `CountsAndHandles` otherwise) at `cap` from the already-summarized
+/// response, with the disclosed `budget` block attached.
+fn minimal_candidate(
+    summaries: &Value,
+    rung: Rung,
+    summarized: bool,
+    budget: &BudgetRequest,
+    tool: &str,
+    args: &Value,
+    cap: u64,
+) -> Value {
+    let mut value = summaries.clone();
+    let mut sections = summaries_sections(rung, summarized);
+    if rung == Rung::CountsAndHandles {
+        // Truncation measures the fully-assembled candidate (object plus the
+        // budget/disclosure block) against `cap`, so the finalized response
+        // is guaranteed to fit even though the budget block is appended
+        // afterward (Issue #3353 F4).
+        let truncations = truncate_arrays_to_fit(&mut value, tool, args, cap, budget, &sections);
+        sections.extend(truncations);
+    }
+    attach_budget_block(&mut value, rung, budget, cap, sections);
+    value
 }
 
 fn is_ranked_tool(tool: &str) -> bool {
@@ -422,70 +557,6 @@ fn is_ranked_tool(tool: &str) -> bool {
             | "concept_analogy"
             | "concept_mean"
     )
-}
-
-/// Build a candidate response value at `rung`, with the disclosed `budget`
-/// metadata block attached.
-fn build_candidate(
-    mut value: Value,
-    rung: Rung,
-    budget: &BudgetRequest,
-    tool: &str,
-    args: &Value,
-    cap: u64,
-) -> Value {
-    let ctx = derive_ctx(&value, tool);
-    // Build the protected-key lookup once per candidate (Issue #3583): the elide
-    // and summarize rungs consult it per-property-per-entity, so an O(1)
-    // `HashSet` lookup replaces the previous O(len(priority_properties)) linear
-    // scan and keeps shaping cost independent of the array length.
-    let priority: HashSet<&str> = budget
-        .priority_properties
-        .iter()
-        .map(String::as_str)
-        .collect();
-    let mut sections: Vec<Value> = Vec::new();
-    match rung {
-        Rung::Full => {}
-        Rung::ElideProperties => {
-            let n = elide_bulky_properties(&mut value, &priority, &ctx);
-            if n > 0 {
-                sections.push(json!({
-                    "section": "properties",
-                    "rung": "elided_properties",
-                    "elided_values": n,
-                }));
-            }
-        }
-        Rung::Summaries => {
-            let n = summarize_entities(&mut value, &priority, &ctx);
-            if n > 0 {
-                sections.push(json!({
-                    "section": "properties",
-                    "rung": "entity_summaries",
-                }));
-            }
-        }
-        Rung::CountsAndHandles => {
-            // First reduce every entity to its summary, then truncate arrays.
-            summarize_entities(&mut value, &priority, &ctx);
-            let mut sections_so_far = vec![json!({
-                "section": "properties",
-                "rung": "entity_summaries",
-            })];
-            // Truncation measures the fully-assembled candidate (object plus the
-            // budget/disclosure block) against `cap`, so the finalized response
-            // is guaranteed to fit even though the budget block is appended
-            // afterward (Issue #3353 F4).
-            let truncations =
-                truncate_arrays_to_fit(&mut value, tool, args, cap, budget, &sections_so_far);
-            sections_so_far.extend(truncations);
-            sections = sections_so_far;
-        }
-    }
-
-    attach_budget_block(&mut value, rung, budget, cap, sections);
-    value
 }
 
 /// Attach the disclosed `budget` metadata block to a response object.
