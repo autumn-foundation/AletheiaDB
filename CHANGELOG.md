@@ -41,6 +41,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stale premises as of a time, and since a checkpoint (experimental,
+  `semantic-temporal`): an entity now counts as live when it was in current
+  state then, as in the audit now. Before, a premise valid from a later time
+  was reported `retracted`, a premise retracted from a later time was reported
+  `revised`, and `stale_premises_since` reported changes that no write caused
+  (#4088).
+
 - **Security (multi-tenancy):** deleting a durable tenant now deletes its data.
   `TenantManager::delete_tenant` used to remove the tenant directory while the
   tenant's database was still open, and the database's final index persist
