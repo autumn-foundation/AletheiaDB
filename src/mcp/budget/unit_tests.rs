@@ -330,6 +330,70 @@ fn parse_budget_cap_inert_without_priority() {
     assert!(parsed.priority_properties.is_empty());
 }
 
+/// Build a candidate response value at `rung`, with the disclosed `budget`
+/// metadata block attached.
+fn build_candidate(
+    mut value: Value,
+    rung: Rung,
+    budget: &BudgetRequest,
+    tool: &str,
+    args: &Value,
+    cap: u64,
+) -> Value {
+    let ctx = derive_ctx(&value, tool);
+    // Build the protected-key lookup once per candidate (Issue #3583): the elide
+    // and summarize rungs consult it per-property-per-entity, so an O(1)
+    // `HashSet` lookup replaces the previous O(len(priority_properties)) linear
+    // scan and keeps shaping cost independent of the array length.
+    let priority: HashSet<&str> = budget
+        .priority_properties
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut sections: Vec<Value> = Vec::new();
+    match rung {
+        Rung::Full => {}
+        Rung::ElideProperties => {
+            let n = elide_bulky_properties(&mut value, &priority, &ctx);
+            if n > 0 {
+                sections.push(json!({
+                    "section": "properties",
+                    "rung": "elided_properties",
+                    "elided_values": n,
+                }));
+            }
+        }
+        Rung::Summaries => {
+            let n = summarize_entities(&mut value, &priority, &ctx);
+            if n > 0 {
+                sections.push(json!({
+                    "section": "properties",
+                    "rung": "entity_summaries",
+                }));
+            }
+        }
+        Rung::CountsAndHandles => {
+            // First reduce every entity to its summary, then truncate arrays.
+            summarize_entities(&mut value, &priority, &ctx);
+            let mut sections_so_far = vec![json!({
+                "section": "properties",
+                "rung": "entity_summaries",
+            })];
+            // Truncation measures the fully-assembled candidate (object plus the
+            // budget/disclosure block) against `cap`, so the finalized response
+            // is guaranteed to fit even though the budget block is appended
+            // afterward (Issue #3353 F4).
+            let truncations =
+                truncate_arrays_to_fit(&mut value, tool, args, cap, budget, &sections_so_far);
+            sections_so_far.extend(truncations);
+            sections = sections_so_far;
+        }
+    }
+
+    attach_budget_block(&mut value, rung, budget, cap, sections);
+    value
+}
+
 /// The ladder as first specified (Issue #3353): every rung is built from a
 /// fresh copy of the handler's response and measured on its own. The shaper
 /// may reach the same answer by a cheaper route, but it must return exactly
