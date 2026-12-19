@@ -41,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stale premises as of a time, and since a checkpoint (experimental,
+  `semantic-temporal`): an entity now counts as live when it was in current
+  state then, as in the audit now. Before, a premise valid from a later time
+  was reported `retracted`, a premise retracted from a later time was reported
+  `revised`, and `stale_premises_since` reported changes that no write caused
+  (#4088).
 - A retracted node no longer keeps its unique-constraint value reserved.
   Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
   naming the retracted node until the process restarted (Issue #4081).
