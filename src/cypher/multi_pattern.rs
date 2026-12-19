@@ -109,10 +109,6 @@ type ProjectedRow = (Binding, QueryRow);
 /// expression (`None` == null).
 type SortKey = Vec<Option<PropertyValue>>;
 
-/// A row (a binding, or a binding with its projection) paired with its
-/// pre-computed sort key, used while sorting.
-type KeyedRow<T> = (SortKey, T);
-
 /// A candidate binding branch during matching: the `variable -> entity`
 /// assignments accumulated so far plus the set of relationship edge ids already
 /// traversed by this branch.
@@ -308,7 +304,12 @@ pub(crate) fn evaluate_limited(
     if !return_clause.distinct && return_is_infallible(return_clause, pattern, params) {
         let mut bindings: Vec<Binding> = env.into_iter().map(|b| b.vars).collect();
         if !return_clause.order_by.is_empty() {
-            eval.order_rows(&mut bindings, |b| b, return_clause)?;
+            eval.order_rows(
+                &mut bindings,
+                |b| b,
+                return_clause,
+                skip.saturating_add(limit),
+            )?;
         }
         let rows = bindings
             .iter()
@@ -331,7 +332,12 @@ pub(crate) fn evaluate_limited(
         projected = distinct_rows(projected);
     }
     if !return_clause.order_by.is_empty() {
-        eval.order_rows(&mut projected, |(binding, _)| binding, return_clause)?;
+        eval.order_rows(
+            &mut projected,
+            |(binding, _)| binding,
+            return_clause,
+            skip.saturating_add(limit),
+        )?;
     }
     let rows: Vec<QueryRow> = projected
         .into_iter()
@@ -1387,31 +1393,139 @@ impl MultiEval<'_> {
     // -- ORDER BY ----------------------------------------------------------
 
     /// Sort rows by the `ORDER BY` keys (openCypher null placement: nulls
-    /// last for ascending, first for descending). `binding_of` gives the
-    /// binding that the keys are evaluated against.
+    /// last for ascending, first for descending) and keep the first `keep`.
+    /// `binding_of` gives the binding that the keys are evaluated against.
+    ///
+    /// The kept rows are the first `keep` rows of a stable sort: rows that tie
+    /// on every key stay in input order. Pass `usize::MAX` to keep every row.
+    /// When `keep` is smaller than `rows`, only `keep` rows are held at once
+    /// (see [`TopRows`]), so `ORDER BY ... LIMIT k` costs about one
+    /// comparison per row instead of a full sort.
     fn order_rows<T>(
         &self,
         rows: &mut Vec<T>,
         binding_of: impl Fn(&T) -> &Binding,
         ret: &CypherReturn,
+        keep: usize,
     ) -> Result<(), CypherError> {
-        // Pair each row with its pre-computed sort keys, sort the owned tuples
-        // by a stable comparator, then rebuild `rows`. Computing keys up front
-        // keeps the comparator infallible (evaluation errors surface here,
-        // before sorting) and avoids any panicking in-place permutation (FIX #9).
-        let mut keyed: Vec<KeyedRow<T>> = Vec::with_capacity(rows.len());
+        // Compute every row's keys before comparing any. This keeps the
+        // comparator infallible (evaluation errors surface here, in input
+        // order, before any row is dropped) and avoids any panicking in-place
+        // permutation (FIX #9).
+        let mut top = TopRows::new(keep, rows.len(), |a: &SortKey, b: &SortKey| {
+            compare_order_keys(a, b, ret)
+        });
         for row in rows.drain(..) {
             let binding = binding_of(&row);
             let mut key = Vec::with_capacity(ret.order_by.len());
             for item in &ret.order_by {
                 key.push(self.eval_value(&item.expr, binding)?);
             }
-            keyed.push((key, row));
+            top.offer(key, row);
         }
-
-        keyed.sort_by(|a, b| compare_order_keys(&a.0, &b.0, ret));
-        rows.extend(keyed.into_iter().map(|(_, row)| row));
+        rows.extend(top.into_sorted());
         Ok(())
+    }
+}
+
+/// The first `keep` rows of a stable sort by `cmp`, collected one row at a
+/// time (the `ORDER BY ... LIMIT` of the multi-variable evaluator).
+///
+/// Until more than `keep` rows arrive, `TopRows` only collects them, and
+/// [`into_sorted`](Self::into_sorted) runs the same stable sort that a plain
+/// `ORDER BY` runs. When one more row arrives, the held rows become a
+/// max-heap ordered by `(key, input position)`: its root is the row that a
+/// stable sort puts last among the held rows. A new row replaces the root
+/// only if it sorts before it. A row that ties with the root on the keys
+/// never does, because its input position is larger, so tied rows keep
+/// input order as a stable sort keeps them.
+struct TopRows<K, T, C> {
+    keep: usize,
+    cmp: C,
+    /// Held rows with their input positions. A max-heap once `heap` is set.
+    held: Vec<(K, usize, T)>,
+    heap: bool,
+    /// The input position of the next offered row.
+    seq: usize,
+}
+
+impl<K, T, C: Fn(&K, &K) -> Ordering> TopRows<K, T, C> {
+    /// Keep the first `keep` rows; `expected` is how many rows will be offered
+    /// (a capacity hint).
+    fn new(keep: usize, expected: usize, cmp: C) -> Self {
+        Self {
+            keep,
+            cmp,
+            held: Vec::with_capacity(keep.min(expected)),
+            heap: false,
+            seq: 0,
+        }
+    }
+
+    /// Order two held rows by key, then by input position.
+    fn cmp_held(&self, a: &(K, usize, T), b: &(K, usize, T)) -> Ordering {
+        (self.cmp)(&a.0, &b.0).then(a.1.cmp(&b.1))
+    }
+
+    /// Offer the next row in input order.
+    fn offer(&mut self, key: K, row: T) {
+        let entry = (key, self.seq, row);
+        self.seq += 1;
+        if !self.heap {
+            if self.held.len() < self.keep {
+                self.held.push(entry);
+                return;
+            }
+            if self.keep == 0 {
+                return;
+            }
+            // One row past `keep`: from here on, only the top rows matter.
+            self.heap = true;
+            for i in (0..self.held.len() / 2).rev() {
+                self.sift_down(self.held.len(), i);
+            }
+        }
+        if self.cmp_held(&entry, &self.held[0]).is_lt() {
+            self.held[0] = entry;
+            self.sift_down(self.held.len(), 0);
+        }
+    }
+
+    /// Restore the max-heap order of `held[..len]` below `i`.
+    fn sift_down(&mut self, len: usize, mut i: usize) {
+        loop {
+            let left = 2 * i + 1;
+            if left >= len {
+                return;
+            }
+            let right = left + 1;
+            let mut largest = left;
+            if right < len && self.cmp_held(&self.held[right], &self.held[left]).is_gt() {
+                largest = right;
+            }
+            if self.cmp_held(&self.held[largest], &self.held[i]).is_le() {
+                return;
+            }
+            self.held.swap(i, largest);
+            i = largest;
+        }
+    }
+
+    /// The held rows in sort order.
+    fn into_sorted(mut self) -> impl Iterator<Item = T> {
+        if self.heap {
+            // Heap sort: move the largest row to the end until the heap is empty.
+            for end in (1..self.held.len()).rev() {
+                self.held.swap(0, end);
+                self.sift_down(end, 0);
+            }
+        } else {
+            // Every row fit: the stable sort of a plain `ORDER BY`. Rows are
+            // held in input order, so ties keep it.
+            let cmp = &self.cmp;
+            self.held.sort_by(|a, b| cmp(&a.0, &b.0));
+        }
+        self.held.into_iter().map(|(_, _, row)| row)
     }
 }
 

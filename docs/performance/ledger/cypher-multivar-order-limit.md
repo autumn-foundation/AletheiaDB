@@ -90,6 +90,75 @@ values and nulls, so most rows tie) that `ORDER BY ... SKIP s LIMIT n`
 returns rows `s..s + n` of the same statement without `SKIP`/`LIMIT`, with
 and without `DISTINCT`. It passes on the baseline (1,000 cases).
 
+## Change
+
+`MultiEval::order_rows` takes `keep` = `SKIP + LIMIT` (saturating; no
+`LIMIT` keeps every row) and offers each keyed row to `TopRows`
+(`src/cypher/multi_pattern.rs`). Up to `keep` rows it only collects; past
+that the held rows become a max-heap on `(keys, input position)`, and a row
+replaces the root only if it sorts before it. The input position is the
+tiebreaker, so the kept rows and their order are exactly the first `keep`
+rows of the stable sort. When every row fits, the same stable
+`slice::sort_by` as before runs. Keys are still evaluated for every row in
+input order before any row is dropped, so a key error surfaces exactly as
+before. The `DISTINCT` path uses it too, after deduplication.
+
+No index, no on-disk format, no lock.
+
+## After
+
+### Instructions (callgrind, same harness and fixture)
+
+| Nodes | statement | before | after | delta |
+|---:|---|---:|---:|---:|
+| 1,000 | all | 125,950,916 | 115,726,235 | -8.1% |
+| 1,000 | q2 | 22,663,865 | 21,331,612 | -5.9% |
+| 1,000 | q4 | 16,840,756 | 16,312,644 | -3.1% |
+| 1,000 | q5 | 82,374,794 | 73,812,920 | -10.4% |
+| 5,000 | all | 645,356,369 | 564,817,559 | -12.5% |
+| 5,000 | q2 | 108,585,737 | 96,238,965 | -11.4% |
+| 5,000 | q4 | 85,169,887 | 82,595,201 | -3.0% |
+| 5,000 | q5 | 449,416,209 | 382,991,788 | -14.8% |
+| 20,000 | all | 2,743,305,203 | 2,323,758,963 | -15.3% |
+| 20,000 | q2 | 459,814,598 | 394,467,113 | -14.2% |
+| 20,000 | q4 | 321,759,499 | 306,421,397 | -4.8% |
+| 20,000 | q5 | 1,944,124,215 | 1,578,483,540 | -18.8% |
+
+The stable sort (`driftsort_main`, 78.3M at 5,000 nodes and 402.1M at
+20,000) is gone from every profile. `TopRows::sift_down` is 1.2M at 5,000
+nodes for q5. What is left in `order_rows` is the key evaluation (21.0M) and
+dropping the rows that do not make the cut, which the caller used to drop
+after the slice.
+
+### Comparisons
+
+`top_rows_compares_each_row_about_once`: keeping 20 of 2,000 pseudo-random
+rows (q5's shape at 5,000 nodes) takes 2,622 comparisons; the full stable
+sort takes 22,464 (-88.3%). The test fails if the selection takes a quarter
+of the full sort's comparisons or more.
+
+### Equivalence
+
+- `LEDGER_MODE=dump` digests are unchanged: 1,000 nodes `01c13aa214352301`
+  (77,819 rows), 5,000 nodes `957d31af80416218` (414,817 rows), over 1,485
+  statements with string, int, float, bool and null keys, deletions,
+  retractions, re-emailed and namespaced nodes, self-loops, `ORDER BY` with a
+  tiebreaker, `LIMIT` and `DISTINCT`.
+- `LEDGER_MODE=verify` at 5,000 nodes: 0 mismatched of 216 queries.
+- `order_by_limit_returns_a_slice_of_the_full_sort` (committed with the
+  baseline, before the change) passes with `PROPTEST_CASES=2000`, as does the
+  existing `late_projection_matches_project_first`.
+- `top_rows_is_a_stable_sort_prefix` compares `TopRows` with a truncated
+  stable sort on keys with 6 values (heavy ties), `keep` from 0 to past the
+  input length.
+- Mutation check: with the input-position tiebreaker removed from
+  `TopRows::cmp_held`, all three of those tests fail.
+
+A comparator that is not a total order (keys of mixed types, such as a
+string and an int on the same key, which `partial_cmp` treats as equal) has
+no defined stable-sort answer; the full sort may panic on it
+(`slice::sort_by` checks), the selection does not.
+
 ## Reproduce
 
 ```text

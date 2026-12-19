@@ -679,6 +679,85 @@ proptest::proptest! {
     }
 }
 
+// -- Top-N ORDER BY (Ledger, ledger_cypher_multivar_workload) ---------------
+
+/// Run [`TopRows`] over `keys` (each row is its input position) and count the
+/// comparisons it makes.
+fn top_rows(keys: &[u8], keep: usize) -> (Vec<usize>, usize) {
+    let count = std::cell::Cell::new(0_usize);
+    let mut top = TopRows::new(keep, keys.len(), |a: &u8, b: &u8| {
+        count.set(count.get() + 1);
+        a.cmp(b)
+    });
+    for (pos, key) in keys.iter().enumerate() {
+        top.offer(*key, pos);
+    }
+    let rows = top.into_sorted().collect();
+    (rows, count.get())
+}
+
+/// The first `keep` positions of a stable sort of `keys`.
+fn stable_prefix(keys: &[u8], keep: usize) -> Vec<usize> {
+    let mut rows: Vec<usize> = (0..keys.len()).collect();
+    rows.sort_by_key(|&pos| keys[pos]);
+    rows.truncate(keep);
+    rows
+}
+
+/// `keep` of 0, a `keep` larger than the input, and an empty input.
+#[test]
+fn top_rows_edges() {
+    let keys = [3, 1, 2, 1, 3];
+    assert_eq!(top_rows(&keys, 0).0, Vec::<usize>::new());
+    assert_eq!(top_rows(&keys, 5).0, vec![1, 3, 2, 0, 4]);
+    assert_eq!(top_rows(&keys, usize::MAX).0, vec![1, 3, 2, 0, 4]);
+    assert_eq!(top_rows(&[], 3).0, Vec::<usize>::new());
+    assert_eq!(top_rows(&keys, 1).0, vec![1]);
+    assert_eq!(top_rows(&keys, 3).0, vec![1, 3, 2]);
+}
+
+/// Keeping 20 of 2,000 rows (q5's shape at 5,000 nodes) takes about one
+/// comparison per row (2,622 on this input); the full stable sort that it
+/// replaces takes 22,464. The input is a fixed pseudo-random sequence.
+#[test]
+fn top_rows_compares_each_row_about_once() {
+    let mut state = 0x2545_f491_u32;
+    let keys: Vec<u8> = (0..2000)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 24) as u8
+        })
+        .collect();
+    let (rows, comparisons) = top_rows(&keys, 20);
+    assert_eq!(rows, stable_prefix(&keys, 20));
+    let full = std::cell::Cell::new(0_usize);
+    let mut sorted = keys.clone();
+    sorted.sort_by(|a, b| {
+        full.set(full.get() + 1);
+        a.cmp(b)
+    });
+    assert!(
+        comparisons * 4 < full.get(),
+        "{comparisons} comparisons, the full sort takes {}",
+        full.get()
+    );
+    assert!(comparisons < 3 * keys.len(), "{comparisons} comparisons");
+}
+
+proptest::proptest! {
+    /// [`TopRows`] keeps the same rows, in the same order, as a stable sort
+    /// truncated to `keep`, with heavy ties (keys have 6 values).
+    #[test]
+    fn top_rows_is_a_stable_sort_prefix(
+        keys in proptest::collection::vec(0u8..6, 0..80),
+        keep in 0usize..90,
+    ) {
+        proptest::prop_assert_eq!(top_rows(&keys, keep).0, stable_prefix(&keys, keep));
+    }
+}
+
 // -- First-node index anchors (Ledger, ledger_cypher_multivar_workload) -----
 
 /// A database with an equality index on `(P, email)` and `(P, flag)`, and
