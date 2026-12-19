@@ -5,9 +5,10 @@ use std::path::Path;
 use crate::config::AletheiaDBConfig;
 use crate::core::error::{Error, Result};
 use crate::db::AletheiaDB;
+use crate::encryption::config::EncryptionConfig;
 use crate::storage::backup::{
-    BackupError, BackupSummary, build_payload, check_target_empty, materialize_to_dir,
-    read_artifact, write_artifact,
+    ArtifactKey, BackupError, BackupSummary, build_payload, check_target_empty, materialize_to_dir,
+    read_artifact_with_key, write_artifact,
 };
 use crate::storage::index_persistence::PersistenceConfig;
 use crate::storage::wal::DurabilityMode;
@@ -23,6 +24,16 @@ impl AletheiaDB {
     /// The file is written atomically (temp → rename) so an interrupted backup
     /// never leaves a partial artifact at `path`.
     ///
+    /// # Encryption
+    ///
+    /// When the database runs with encryption at rest, the artifact is
+    /// encrypted under the database's index key (the key that protects the
+    /// index files it is built from), so a copy of the file is no more
+    /// readable than the data directory. Restore it with
+    /// [`restore_encrypted`](Self::restore_encrypted) or
+    /// [`restore_to_data_dir_encrypted`](Self::restore_to_data_dir_encrypted)
+    /// and the same master key; the keyless restores refuse it.
+    ///
     /// # Consistency
     ///
     /// Takes an Arc-COW snapshot at the current WAL LSN so that the backup
@@ -35,6 +46,22 @@ impl AletheiaDB {
     /// `Error::FailedPrecondition` after a failed commit left writes in memory
     /// that the WAL does not keep (Issue #3799; reopen to clear).
     pub fn backup(&self, path: &Path) -> Result<BackupSummary> {
+        let key = self.backup_artifact_key();
+        self.backup_with_key(path, key.as_ref())
+    }
+
+    /// A plaintext snapshot artifact for replica bootstrap (Issue #3355).
+    ///
+    /// The replication channel ships the snapshot to a replica that holds no
+    /// copy of the primary's master key, just as it ships decrypted WAL
+    /// entries, so the snapshot keeps the plaintext form whatever this
+    /// database's encryption. [`backup`](Self::backup) is the operator path
+    /// and is encrypted.
+    pub(crate) fn backup_unencrypted(&self, path: &Path) -> Result<BackupSummary> {
+        self.backup_with_key(path, None)
+    }
+
+    fn backup_with_key(&self, path: &Path, key: Option<&ArtifactKey>) -> Result<BackupSummary> {
         // Issue #3799: refuse while a failed commit's writes are in memory.
         self.in_flight.check_not_diverged("take a backup")?;
 
@@ -167,7 +194,7 @@ impl AletheiaDB {
             source_lsn,
         };
 
-        let bytes_written = write_artifact(&payload, path).map_err(Error::Backup)?;
+        let bytes_written = write_artifact(&payload, path, key).map_err(Error::Backup)?;
 
         Ok(BackupSummary {
             bytes_written,
@@ -187,14 +214,40 @@ impl AletheiaDB {
     /// - `Error::Backup(BackupError::BadMagic)` — file is not a valid backup artifact.
     /// - `Error::Backup(BackupError::IncompatibleVersion { .. })` — artifact format too new.
     /// - `Error::Backup(BackupError::Corrupt(_))` — corrupted or truncated data.
+    /// - `Error::Backup(BackupError::EncryptedArtifact)` — the artifact is the
+    ///   backup of an encrypted database; use
+    ///   [`restore_encrypted`](Self::restore_encrypted).
     pub fn restore(path: &Path) -> Result<AletheiaDB> {
-        let payload = read_artifact(path).map_err(Error::Backup)?;
+        Self::restore_ephemeral(path, None)
+    }
+
+    /// Restore an **encrypted** backup artifact (the backup of a database with
+    /// encryption at rest) into a fresh ephemeral database.
+    ///
+    /// `encryption` must source the source database's master key. The KDF and
+    /// AEAD algorithm come from the artifact, so only the key provider
+    /// matters. The restored database is encrypted at rest under that key, so
+    /// the restore never writes the backup's plaintext to disk. A plaintext
+    /// artifact restores as with [`restore`](Self::restore).
+    ///
+    /// # Errors
+    ///
+    /// As [`restore`](Self::restore), and:
+    /// - `Error::Backup(BackupError::DecryptionFailed(_))` — the key does not
+    ///   open the artifact (a different master key, or a tampered artifact).
+    /// - `Error::Backup(BackupError::Io(_))` — the key provider failed.
+    pub fn restore_encrypted(path: &Path, encryption: &EncryptionConfig) -> Result<AletheiaDB> {
+        Self::restore_ephemeral(path, Some(encryption))
+    }
+
+    fn restore_ephemeral(path: &Path, encryption: Option<&EncryptionConfig>) -> Result<AletheiaDB> {
+        let (payload, key) = read_backup(path, encryption)?;
 
         // Materialise into a fresh temp dir, then open via the normal startup path.
         let tmp =
             tempfile::TempDir::new().map_err(|e| Error::Backup(BackupError::Io(e.to_string())))?;
 
-        materialize_to_dir(&payload, tmp.path()).map_err(Error::Backup)?;
+        materialize_to_dir(&payload, tmp.path(), key.as_ref()).map_err(Error::Backup)?;
 
         // Restore schema constraints (Issue #3378) by writing the sidecar into
         // the data dir (parent of the reopen WAL dir = tmp root), so the
@@ -213,7 +266,11 @@ impl AletheiaDB {
 
         // Use an isolated WAL dir inside the temp dir to avoid cross-test contamination
         // from the default "aletheiadb/wal" path.
-        let config = build_restore_config(tmp.path(), tmp.path().join("wal"));
+        let mut config = build_restore_config(tmp.path(), tmp.path().join("wal"));
+        if let (Some(encryption), Some(key)) = (encryption, key.as_ref()) {
+            config.encryption = restored_encryption_config(encryption, key);
+            crate::db::key_derivation_state::write_key_derivation(tmp.path(), key.kdf)?;
+        }
         let mut db = AletheiaDB::with_unified_config(config)?;
 
         // Re-declare uniqueness constraints (Issue #3218) after the data is
@@ -259,7 +316,43 @@ impl AletheiaDB {
     /// - `Error::Backup(BackupError::TargetNotEmpty)` — target already has data.
     /// - `Error::Backup(BackupError::BadMagic)` — invalid artifact.
     /// - `Error::Backup(BackupError::IncompatibleVersion { .. })` — format too new.
+    /// - `Error::Backup(BackupError::EncryptedArtifact)` — the artifact is the
+    ///   backup of an encrypted database; use
+    ///   [`restore_to_data_dir_encrypted`](Self::restore_to_data_dir_encrypted).
     pub fn restore_to_data_dir(path: &Path, data_dir: &Path) -> Result<AletheiaDB> {
+        Self::restore_durable(path, data_dir, None)
+    }
+
+    /// Restore an **encrypted** backup artifact (the backup of a database with
+    /// encryption at rest) into a **durable** database at `data_dir`.
+    ///
+    /// `encryption` must source the source database's master key; the KDF and
+    /// AEAD algorithm come from the artifact. The restored database is
+    /// encrypted at rest: its index files are written under the backup's key,
+    /// and `data_dir/indexes` records the key source (`encryption.state`) and
+    /// KDF (`key_derivation.state`), so [`AletheiaDB::open`]`(data_dir)` reopens
+    /// it encrypted. A plaintext artifact restores as with
+    /// [`restore_to_data_dir`](Self::restore_to_data_dir).
+    ///
+    /// # Errors
+    ///
+    /// As [`restore_to_data_dir`](Self::restore_to_data_dir), and:
+    /// - `Error::Backup(BackupError::DecryptionFailed(_))` — the key does not
+    ///   open the artifact (a different master key, or a tampered artifact).
+    /// - `Error::Backup(BackupError::Io(_))` — the key provider failed.
+    pub fn restore_to_data_dir_encrypted(
+        path: &Path,
+        data_dir: &Path,
+        encryption: &EncryptionConfig,
+    ) -> Result<AletheiaDB> {
+        Self::restore_durable(path, data_dir, Some(encryption))
+    }
+
+    fn restore_durable(
+        path: &Path,
+        data_dir: &Path,
+        encryption: Option<&EncryptionConfig>,
+    ) -> Result<AletheiaDB> {
         // Canonical index-persistence root: the same base that
         // `durable_config_for_data_dir` assigns to `PersistenceConfig::data_dir`
         // (the `IndexPersistenceManager` appends its own `indexes/` under this).
@@ -267,8 +360,17 @@ impl AletheiaDB {
 
         check_target_empty(&index_root).map_err(Error::Backup)?;
 
-        let payload = read_artifact(path).map_err(Error::Backup)?;
-        materialize_to_dir(&payload, &index_root).map_err(Error::Backup)?;
+        let (payload, key) = read_backup(path, encryption)?;
+        materialize_to_dir(&payload, &index_root, key.as_ref()).map_err(Error::Backup)?;
+
+        // An encrypted backup restores encrypted: record the key source and
+        // KDF where the durable open reads them, so `open(data_dir)` decrypts.
+        if let (Some(encryption), Some(key)) = (encryption, key.as_ref())
+            && let Err(e) = record_restored_encryption(&index_root, encryption, key)
+        {
+            let _ = std::fs::remove_dir_all(&index_root);
+            return Err(e);
+        }
 
         // Restore schema constraints (Issue #3378): the durable reopen derives
         // its data dir as the parent of its WAL dir (`data_dir/wal` → `data_dir`),
@@ -320,6 +422,86 @@ fn finish_durable_restore(
         db.persist_vector_indexes_now()?;
     }
     Ok(db)
+}
+
+/// Read a backup artifact, decrypting it with `encryption`'s master key when
+/// it is encrypted. Without `encryption` an encrypted artifact is refused.
+fn read_backup(
+    path: &Path,
+    encryption: Option<&EncryptionConfig>,
+) -> Result<(crate::storage::backup::BackupPayload, Option<ArtifactKey>)> {
+    let Some(encryption) = encryption else {
+        return read_artifact_with_key(path, None).map_err(Error::Backup);
+    };
+    let resolve = |kdf, algorithm| -> std::result::Result<_, BackupError> {
+        let mut config = encryption.clone();
+        config.key_derivation = kdf;
+        config.algorithm = algorithm;
+        let manager = crate::encryption::EncryptionManager::from_config(&config).map_err(|e| {
+            BackupError::Io(format!("could not load the backup's encryption key: {e}"))
+        })?;
+        Ok(std::sync::Arc::clone(manager.index_cipher()))
+    };
+    read_artifact_with_key(path, Some(&resolve)).map_err(Error::Backup)
+}
+
+/// The encryption config a restored database opens with: the caller's key
+/// provider, under the artifact's KDF and AEAD algorithm.
+fn restored_encryption_config(
+    encryption: &EncryptionConfig,
+    key: &ArtifactKey,
+) -> EncryptionConfig {
+    let mut config = encryption.clone();
+    config.enabled = true;
+    config.key_derivation = key.kdf;
+    if let Some(algorithm) =
+        crate::encryption::factory::algorithm_from_id(key.cipher.algorithm_id())
+    {
+        config.algorithm = algorithm;
+    }
+    config
+}
+
+/// Record, in a durable restore's index root, that the database is encrypted
+/// (`encryption.state`: key source and algorithm) and the KDF its keys come
+/// from (`key_derivation.state`).
+fn record_restored_encryption(
+    index_root: &Path,
+    encryption: &EncryptionConfig,
+    key: &ArtifactKey,
+) -> Result<()> {
+    use crate::db::encryption_state::{EncryptionState, write_encryption_state_durable};
+    let config = restored_encryption_config(encryption, key);
+    crate::db::key_derivation_state::write_key_derivation(index_root, key.kdf)?;
+    write_encryption_state_durable(
+        index_root,
+        &EncryptionState::enabled_with_algorithm(config.key_provider, config.algorithm),
+    )
+}
+
+impl AletheiaDB {
+    /// The key a backup of this database is sealed with: the current index
+    /// key generation, or `None` for a database without encryption at rest.
+    ///
+    /// The persistence manager's keyring is the authority, so a backup is
+    /// encrypted exactly when this database's index files are written
+    /// encrypted (after a hot enable, and under the newest key after a
+    /// rotation). A database with encryption but no index persistence uses
+    /// the encryption manager's index cipher.
+    fn backup_artifact_key(&self) -> Option<ArtifactKey> {
+        let current = match &self.persistence_manager {
+            Some(manager) => manager.keyring().and_then(|keyring| keyring.current()),
+            None => self
+                .encryption_manager
+                .as_ref()
+                .map(|manager| (std::sync::Arc::clone(manager.index_cipher()), 1)),
+        };
+        current.map(|(cipher, key_version)| ArtifactKey {
+            cipher,
+            key_version,
+            kdf: self.key_derivation,
+        })
+    }
 }
 
 /// Re-declare each restored uniqueness constraint (Issue #3218) against a

@@ -499,7 +499,9 @@ Usage:\n\
                     .arg(Arg::new("as-of").long("as-of"))
                     .arg(Arg::new("lsn").long("lsn"))
                     .arg(Arg::new("latest").long("latest").num_args(0))
-                    .arg(Arg::new("dry-run").long("dry-run").num_args(0)),
+                    .arg(Arg::new("dry-run").long("dry-run").num_args(0))
+                    .arg(Arg::new("key-file").long("key-file"))
+                    .arg(Arg::new("env-var").long("env-var")),
             )
             .subcommand({
                 // `--entity`/`--json` are always accepted by `handle_verify`; the
@@ -703,7 +705,10 @@ Usage:\n\
     ///
     /// Two modes:
     /// * **Plain restore** (no `--wal-archive`): materialize the base `.albk` into
-    ///   `ALETHEIADB_DATA_DIR` (unchanged #3217 behavior).
+    ///   `ALETHEIADB_DATA_DIR` (unchanged #3217 behavior). The backup of an
+    ///   encrypted database needs its master key: `--key-file`, `--env-var`, or
+    ///   the `[encryption]` section of `ALETHEIADB_CONFIG`. The restored database
+    ///   is encrypted at rest under that key.
     /// * **Point-in-time restore** (`--wal-archive <dir>`, Issue #3374): replay the
     ///   archived WAL chain over the base to a target transaction-time coordinate
     ///   (`--as-of <iso8601|micros>` XOR `--lsn <n>`). An in-window target does a
@@ -714,7 +719,7 @@ Usage:\n\
         let path = args
         .first()
         .filter(|a| !a.starts_with("--"))
-        .ok_or_else(|| "usage: aletheia restore <input_path> [--wal-archive DIR [--as-of TS | --lsn N] [--dry-run]]".to_string())?;
+        .ok_or_else(|| "usage: aletheia restore <input_path> [--key-file PATH | --env-var NAME] [--wal-archive DIR [--as-of TS | --lsn N] [--dry-run]]".to_string())?;
         let albk = std::path::Path::new(path);
 
         let wal_archive = arg_value(&args, "--wal-archive");
@@ -726,8 +731,13 @@ Usage:\n\
         // Plain (#3217) restore: no PITR flags at all.
         if wal_archive.is_none() && as_of.is_none() && lsn.is_none() && !latest && !dry_run {
             let data_dir = required_data_dir()?;
-            AletheiaDB::restore_to_data_dir(albk, &data_dir)
-                .map_err(|e| format!("restore failed: {e}"))?;
+            let encryption = resolve_encryption_config(&args)?;
+            if encryption.enabled {
+                AletheiaDB::restore_to_data_dir_encrypted(albk, &data_dir, &encryption)
+            } else {
+                AletheiaDB::restore_to_data_dir(albk, &data_dir)
+            }
+            .map_err(|e| format!("restore failed: {e}"))?;
             println!("{}", restore_success_json(&data_dir)?);
             return Ok(());
         }

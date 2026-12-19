@@ -123,3 +123,188 @@ fn encrypted_db_backup_bytes_hold_no_plaintext() {
         );
     }
 }
+
+// ── After the fix: the operator, who holds the key, still restores ──────────
+
+fn mek_config(operator: &Path) -> EncryptionConfig {
+    EncryptionConfig::file_based(operator.join("mek.key"))
+}
+
+fn sentinel_of(db: &AletheiaDB, node: NodeId) -> Option<String> {
+    db.get_node(node).ok().and_then(|n| {
+        n.properties
+            .get(SENTINEL_KEY)
+            .and_then(|v| v.as_str().map(str::to_owned))
+    })
+}
+
+/// Every file under `root` whose bytes hold the sentinel value in clear.
+fn files_holding_sentinel(root: &Path) -> Vec<PathBuf> {
+    let mut hits = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("list dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if std::fs::read(&path).is_ok_and(|bytes| contains(&bytes, SENTINEL_VALUE)) {
+                hits.push(path);
+            }
+        }
+    }
+    hits
+}
+
+/// The key holder restores the encrypted backup into an ephemeral database.
+#[test]
+fn encrypted_db_backup_restores_with_the_key() {
+    let operator = tempfile::tempdir().expect("operator dir");
+    let offsite = tempfile::tempdir().expect("offsite dir");
+    let (backup, node) = back_up_encrypted_db(operator.path(), offsite.path());
+
+    let restored = AletheiaDB::restore_encrypted(&backup, &mek_config(operator.path()))
+        .expect("restore with the key");
+    assert_eq!(
+        sentinel_of(&restored, node).as_deref(),
+        Some(SENTINEL_VALUE)
+    );
+}
+
+/// A durable restore with the key comes back encrypted at rest: no file in
+/// the restored directory holds the sentinel, and a plain `open(data_dir)`
+/// reopens it (the restore recorded the key source).
+#[test]
+fn encrypted_db_backup_restores_durably_and_stays_encrypted() {
+    let operator = tempfile::tempdir().expect("operator dir");
+    let offsite = tempfile::tempdir().expect("offsite dir");
+    let target = tempfile::tempdir().expect("restore target");
+    let (backup, node) = back_up_encrypted_db(operator.path(), offsite.path());
+
+    {
+        let restored = AletheiaDB::restore_to_data_dir_encrypted(
+            &backup,
+            target.path(),
+            &mek_config(operator.path()),
+        )
+        .expect("durable restore with the key");
+        assert_eq!(
+            sentinel_of(&restored, node).as_deref(),
+            Some(SENTINEL_VALUE)
+        );
+        restored
+            .persist_indexes()
+            .expect("persist restored indexes");
+    }
+
+    assert_eq!(
+        files_holding_sentinel(target.path()),
+        Vec::<PathBuf>::new(),
+        "a durable restore of an encrypted backup wrote plaintext to disk"
+    );
+
+    let reopened = AletheiaDB::open(target.path()).expect("reopen the restored database");
+    assert_eq!(
+        sentinel_of(&reopened, node).as_deref(),
+        Some(SENTINEL_VALUE)
+    );
+}
+
+/// A different master key does not open the backup.
+#[test]
+fn encrypted_db_backup_refuses_another_key() {
+    let operator = tempfile::tempdir().expect("operator dir");
+    let offsite = tempfile::tempdir().expect("offsite dir");
+    let (backup, _) = back_up_encrypted_db(operator.path(), offsite.path());
+
+    let other_key = offsite.path().join("other.key");
+    FileKeyProvider::generate_key_file(&other_key).expect("generate another MEK");
+    let err = AletheiaDB::restore_encrypted(&backup, &EncryptionConfig::file_based(&other_key))
+        .expect_err("another key must not open the backup");
+    assert!(
+        matches!(
+            err,
+            aletheiadb::Error::Backup(aletheiadb::storage::backup::BackupError::DecryptionFailed(
+                _
+            ))
+        ),
+        "expected DecryptionFailed, got {err:?}"
+    );
+}
+
+/// The keyless durable restore (what `aletheia restore` runs without an
+/// encryption config) refuses too, and leaves no plaintext behind.
+#[test]
+fn encrypted_db_backup_durable_restore_without_the_key_is_refused() {
+    let operator = tempfile::tempdir().expect("operator dir");
+    let offsite = tempfile::tempdir().expect("offsite dir");
+    let target = tempfile::tempdir().expect("restore target");
+    let (backup, _) = back_up_encrypted_db(operator.path(), offsite.path());
+
+    let err = AletheiaDB::restore_to_data_dir(&backup, target.path())
+        .expect_err("a keyless durable restore must be refused");
+    assert!(
+        matches!(
+            err,
+            aletheiadb::Error::Backup(aletheiadb::storage::backup::BackupError::EncryptedArtifact)
+        ),
+        "expected EncryptedArtifact, got {err:?}"
+    );
+    assert!(files_holding_sentinel(target.path()).is_empty());
+}
+
+// ── The same contract through the CLI (`aletheia restore`) ──────────────────
+
+fn run_cli(args: &[&str], data_dir: &Path) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_aletheia"))
+        .args(args)
+        .env_remove("ALETHEIADB_CONFIG")
+        .env("ALETHEIADB_DATA_DIR", data_dir)
+        .output()
+        .expect("run aletheia")
+}
+
+/// `aletheia restore` without a key refuses the encrypted backup and leaves
+/// no plaintext; with `--key-file` it restores a database that reopens.
+#[test]
+fn cli_restore_of_encrypted_backup_needs_the_key() {
+    let operator = tempfile::tempdir().expect("operator dir");
+    let offsite = tempfile::tempdir().expect("offsite dir");
+    let (backup, node) = back_up_encrypted_db(operator.path(), offsite.path());
+    let backup_arg = backup.to_str().expect("utf-8 path");
+
+    let keyless_target = tempfile::tempdir().expect("keyless target");
+    let keyless = run_cli(&["restore", backup_arg], keyless_target.path());
+    assert!(
+        !keyless.status.success(),
+        "a keyless `aletheia restore` of an encrypted backup succeeded"
+    );
+    assert!(
+        String::from_utf8_lossy(&keyless.stderr).contains("encrypted at rest"),
+        "the refusal should say the backup is encrypted: {}",
+        String::from_utf8_lossy(&keyless.stderr)
+    );
+    assert!(files_holding_sentinel(keyless_target.path()).is_empty());
+
+    let target = tempfile::tempdir().expect("keyed target");
+    let key_file = operator.path().join("mek.key");
+    let keyed = run_cli(
+        &[
+            "restore",
+            backup_arg,
+            "--key-file",
+            key_file.to_str().expect("utf-8 path"),
+        ],
+        target.path(),
+    );
+    assert!(
+        keyed.status.success(),
+        "`aletheia restore --key-file` failed: {}",
+        String::from_utf8_lossy(&keyed.stderr)
+    );
+    assert!(files_holding_sentinel(target.path()).is_empty());
+    let reopened = AletheiaDB::open(target.path()).expect("reopen the restored database");
+    assert_eq!(
+        sentinel_of(&reopened, node).as_deref(),
+        Some(SENTINEL_VALUE)
+    );
+}
