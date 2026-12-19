@@ -96,6 +96,21 @@ fn chain_enabled_db() -> (tempfile::TempDir, Arc<AletheiaDB>) {
     (dir, Arc::new(db))
 }
 
+/// Wait for the asynchronous provenance sealer to reach at least `expected`
+/// sealed transactions (same helper as `tests/provenance_chain_integration.rs`).
+fn wait_for_head_seq(db: &AletheiaDB, expected: u64) {
+    for _ in 0..500 {
+        if db.export_chain_head().expect("chain enabled").seq >= expected {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!(
+        "chain head did not reach seq {expected} (stuck at {})",
+        db.export_chain_head().expect("chain enabled").seq
+    );
+}
+
 /// Recursively drop the per-request `trace_id` and wall-clock-volatile
 /// bi-temporal timestamps so an autumn response and a legacy reference compare.
 fn normalize(v: Value) -> Value {
@@ -444,6 +459,9 @@ async fn verify_and_export_chain_parity_on_enabled_chain() {
         db.create_node("Person", PropertyMapBuilder::new().build())
             .expect("seed node");
     }
+    // The sealer is asynchronous: wait until all five are sealed, so the
+    // autumn and legacy reads below see the same head.
+    wait_for_head_seq(&db, 5);
     let client = build_server_client(db.clone(), make_store(), AuthMode::Required);
 
     // export_chain_head (GET) — deterministic head digest on the same DB.

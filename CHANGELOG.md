@@ -41,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A retracted node no longer keeps its unique-constraint value reserved.
+  Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
+  naming the retracted node until the process restarted (Issue #4081).
 - **Security (multi-tenancy):** deleting a durable tenant now deletes its data.
   `TenantManager::delete_tenant` used to remove the tenant directory while the
   tenant's database was still open, and the database's final index persist

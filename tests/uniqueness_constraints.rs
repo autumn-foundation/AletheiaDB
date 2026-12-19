@@ -171,6 +171,25 @@ fn deleted_key_is_reusable() {
         .expect("key reuse after deletion must be allowed");
 }
 
+/// A retracted node is not currently valid either, so its key is free at once,
+/// not only after a restart rebuilds the reservations (Issue #4081).
+#[test]
+fn retracted_key_is_reusable() {
+    let db = in_memory_db();
+
+    db.unique_constraint("Person", "email").enable().unwrap();
+
+    let alice_id = db
+        .create_node("Person", properties! { "email" => "alice@x" })
+        .unwrap();
+
+    db.retract_node(alice_id, aletheiadb::core::temporal::time::now())
+        .expect("retract must succeed");
+
+    db.create_node("Person", properties! { "email" => "alice@x" })
+        .expect("key reuse after retraction must be allowed");
+}
+
 // ──────────────────────────────────────────────────────────────
 // 4. Pre-flight scan on enable
 // ──────────────────────────────────────────────────────────────
