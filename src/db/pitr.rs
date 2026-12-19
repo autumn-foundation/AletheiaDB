@@ -780,7 +780,7 @@ impl AletheiaDB {
         // Materialize the base snapshot and open the base-state database. The
         // open path fully finalizes the base (id generators, temporal index,
         // extent, HLC seed) from the snapshot at `source_lsn`.
-        materialize_to_dir(&payload, &index_root).map_err(Error::Backup)?;
+        materialize_to_dir(&payload, &index_root, None).map_err(Error::Backup)?;
         // Issue #3890: keep the vector index configs. Apply them after the
         // replay, so that the indexes include the replayed writes.
         let vector_indexes = payload.vector_indexes.clone();

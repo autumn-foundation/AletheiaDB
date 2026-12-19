@@ -10,6 +10,21 @@
 //! and compressed with zstd.  A single file is written atomically (temp + rename) so an
 //! interrupted backup never leaves a partial file at the target path.
 //!
+//! # Encrypted artifacts
+//!
+//! A backup of a database with encryption at rest is encrypted too
+//! ([`ENCRYPTED_BACKUP_FORMAT_VERSION`]):
+//!
+//! ```text
+//! [MAGIC "ALBK"][9: u16 LE][KDF: u8][AEIX header: 10][AEAD(zstd(bitcode payload))]
+//! ```
+//!
+//! The body is sealed with the database's index cipher, the key that already
+//! protects the index files the payload is built from, in the same `AEIX`
+//! framing (header as AAD) the index files use. `KDF` names the HKDF the DEK
+//! came from, so a restore derives the same key. A restore without the key is
+//! refused ([`BackupError::EncryptedArtifact`]).
+//!
 //! # Restore
 //!
 //! Restore materialises the payload as a set of index-persistence files in a temp/target
@@ -19,19 +34,28 @@
 
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 use bitcode::{Decode, Encode};
 use thiserror::Error;
 
 use crate::core::GLOBAL_INTERNER;
+use crate::encryption::KeyDerivationAlgorithm;
+use crate::encryption::cipher::Cipher;
+use crate::encryption::factory::{Algorithm, algorithm_from_id};
+use crate::storage::index_persistence::common::{
+    decrypt_index_bytes, encrypt_index_bytes_versioned, index_file_key_version, is_encrypted_index,
+};
 use crate::storage::index_persistence::formats::IndexManifest;
 use crate::storage::index_persistence::formats::{
     GraphIndexData, StringInternerData, TemporalIndexData,
 };
-use crate::storage::index_persistence::graph::{persist_property_map, save_graph_index};
+use crate::storage::index_persistence::graph::{
+    persist_property_map, save_graph_index_with_keyring,
+};
 use crate::storage::index_persistence::strings::{for_each_graph_id, for_each_temporal_id};
 use crate::storage::index_persistence::temporal::{
-    convert_edge_version, convert_node_version, save_temporal_index,
+    convert_edge_version, convert_node_version, save_temporal_index_with_keyring,
 };
 use crate::storage::index_persistence::{
     INTERNER_MAGIC, IndexPersistenceManager, MANIFEST_VERSION, TEMPORAL_MAGIC,
@@ -77,6 +101,27 @@ pub const BACKUP_MAGIC: [u8; 4] = *b"ALBK";
 /// `read_artifact`.
 pub const BACKUP_FORMAT_VERSION: u16 = 8;
 
+/// Format version of an **encrypted** backup artifact: a version-8 payload
+/// sealed under the source database's index cipher (see the module docs).
+///
+/// Only a backup of a database with encryption at rest carries it; a
+/// plaintext database still writes [`BACKUP_FORMAT_VERSION`]. A build that
+/// predates encrypted backups refuses it as a too-new version instead of
+/// misreading the ciphertext.
+pub const ENCRYPTED_BACKUP_FORMAT_VERSION: u16 = 9;
+
+/// The newest artifact version this build reads.
+const NEWEST_READABLE_VERSION: u16 = ENCRYPTED_BACKUP_FORMAT_VERSION;
+
+/// Length of the fixed artifact header: magic plus format version.
+const ARTIFACT_HEADER_LEN: usize = 6;
+
+/// Largest encrypted artifact a restore reads into memory to authenticate.
+///
+/// An AEAD body has to be read whole before it can be checked. zstd keeps the
+/// compressed body well below the decompressed cap, so the same bound applies.
+const MAX_ENCRYPTED_ARTIFACT_BYTES: u64 = MAX_DECOMPRESSED_PAYLOAD_BYTES;
+
 /// Maximum allowed decompressed payload size (5 GiB).
 ///
 /// Enforced during restore to mitigate decompression-bomb denial-of-service:
@@ -120,6 +165,18 @@ pub enum BackupError {
     /// The backup artifact is corrupt (bad checksum, truncated, or invalid data).
     #[error("Corrupt backup data: {0}")]
     Corrupt(String),
+    /// The artifact is the backup of a database with encryption at rest, and
+    /// the restore was given no key.
+    #[error(
+        "This backup is encrypted at rest. Restore it with the source database's encryption \
+         config: AletheiaDB::restore_encrypted / restore_to_data_dir_encrypted, or \
+         `aletheia restore` with an ALETHEIADB_CONFIG whose [encryption] section names the key."
+    )]
+    EncryptedArtifact,
+    /// The artifact is encrypted and the supplied key does not open it: a
+    /// different master key, or a tampered artifact.
+    #[error("Could not decrypt the backup (wrong key, or the artifact was altered): {0}")]
+    DecryptionFailed(String),
     /// A point-in-time restore (PITR, Issue #3374) target lies outside the
     /// achievable recovery window (base backup + archived WAL chain).
     ///
@@ -799,43 +856,127 @@ fn capture_interner_data(
 // Artifact I/O
 // ============================================================================
 
+/// The key an encrypted backup artifact is sealed with.
+///
+/// Built from the source database's index cipher on backup, and from the
+/// caller's [`EncryptionConfig`](crate::encryption::config::EncryptionConfig)
+/// on restore.
+#[derive(Clone)]
+pub(crate) struct ArtifactKey {
+    /// The index cipher of the source database.
+    pub(crate) cipher: Arc<dyn Cipher>,
+    /// The index key generation, stamped into the `AEIX` header.
+    pub(crate) key_version: u32,
+    /// The KDF the cipher's DEK was derived with.
+    pub(crate) kdf: KeyDerivationAlgorithm,
+}
+
+impl std::fmt::Debug for ArtifactKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never print key material: name the algorithm and generation only.
+        f.debug_struct("ArtifactKey")
+            .field("algorithm", &self.cipher.algorithm_name())
+            .field("key_version", &self.key_version)
+            .field("kdf", &self.kdf.id())
+            .finish()
+    }
+}
+
+/// Builds the cipher that opens an encrypted artifact, given the KDF and AEAD
+/// algorithm its header names.
+pub(crate) type ArtifactKeyResolver<'a> =
+    &'a dyn Fn(KeyDerivationAlgorithm, Algorithm) -> Result<Arc<dyn Cipher>, BackupError>;
+
+/// The header byte that names a KDF in an encrypted artifact.
+const fn kdf_tag(kdf: KeyDerivationAlgorithm) -> u8 {
+    match kdf {
+        KeyDerivationAlgorithm::HkdfSha256 => 1,
+        KeyDerivationAlgorithm::HkdfSha384 => 2,
+    }
+}
+
+/// The KDF an encrypted artifact's header byte names.
+fn kdf_from_tag(tag: u8) -> Option<KeyDerivationAlgorithm> {
+    match tag {
+        1 => Some(KeyDerivationAlgorithm::HkdfSha256),
+        2 => Some(KeyDerivationAlgorithm::HkdfSha384),
+        _ => None,
+    }
+}
+
 /// Serialize a `BackupPayload` into a compressed backup artifact.
 ///
-/// Format: `[ALBK magic 4B][version 2B u16 LE][zstd-compressed bitcode]`
-pub(crate) fn encode_artifact(payload: &BackupPayload) -> Result<Vec<u8>, BackupError> {
+/// Format: `[ALBK magic 4B][version 2B u16 LE][zstd-compressed bitcode]`, or,
+/// with a `key`, the encrypted form described in the module docs.
+pub(crate) fn encode_artifact(
+    payload: &BackupPayload,
+    key: Option<&ArtifactKey>,
+) -> Result<Vec<u8>, BackupError> {
     let encoded = bitcode::encode(payload);
 
     let compressed = zstd::encode_all(encoded.as_slice(), 3)
         .map_err(|e| BackupError::Io(format!("zstd compression failed: {e}")))?;
 
-    let mut out = Vec::with_capacity(6 + compressed.len());
+    let Some(key) = key else {
+        let mut out = Vec::with_capacity(ARTIFACT_HEADER_LEN + compressed.len());
+        out.extend_from_slice(&BACKUP_MAGIC);
+        out.extend_from_slice(&BACKUP_FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&compressed);
+        return Ok(out);
+    };
+
+    let sealed = encrypt_index_bytes_versioned(&compressed, &key.cipher, key.key_version)
+        .map_err(|e| BackupError::Io(format!("backup encryption failed: {e}")))?;
+    let mut out = Vec::with_capacity(ARTIFACT_HEADER_LEN + 1 + sealed.len());
     out.extend_from_slice(&BACKUP_MAGIC);
-    out.extend_from_slice(&BACKUP_FORMAT_VERSION.to_le_bytes());
-    out.extend_from_slice(&compressed);
+    out.extend_from_slice(&ENCRYPTED_BACKUP_FORMAT_VERSION.to_le_bytes());
+    out.push(kdf_tag(key.kdf));
+    out.extend_from_slice(&sealed);
     Ok(out)
 }
 
 /// Write a backup artifact to `path` using an atomic temp-write-then-rename.
 ///
-/// Returns the number of bytes written.
-pub(crate) fn write_artifact(payload: &BackupPayload, path: &Path) -> Result<usize, BackupError> {
-    let data = encode_artifact(payload)?;
+/// With a `key` the artifact is encrypted. Returns the number of bytes
+/// written.
+pub(crate) fn write_artifact(
+    payload: &BackupPayload,
+    path: &Path,
+    key: Option<&ArtifactKey>,
+) -> Result<usize, BackupError> {
+    let data = encode_artifact(payload, key)?;
     let bytes_written = data.len();
     crate::storage::index_persistence::atomic_write(path, &data)
         .map_err(|e| BackupError::Io(e.to_string()))?;
     Ok(bytes_written)
 }
 
-/// Read and validate a backup artifact from `path`.
+/// Read and validate a plaintext backup artifact from `path`.
+///
+/// An encrypted artifact is refused with [`BackupError::EncryptedArtifact`];
+/// use [`read_artifact_with_key`] to open one.
+pub(crate) fn read_artifact(path: &Path) -> Result<BackupPayload, BackupError> {
+    read_artifact_with_key(path, None).map(|(payload, _)| payload)
+}
+
+/// Read and validate a backup artifact from `path`, decrypting it with the
+/// cipher `resolve` builds when it is encrypted.
 ///
 /// Validates magic bytes and format version before decompressing and decoding.
-/// Uses streaming decompression so peak memory is the decompressed payload only,
-/// not compressed + decompressed simultaneously.
-pub(crate) fn read_artifact(path: &Path) -> Result<BackupPayload, BackupError> {
+/// A plaintext artifact is stream-decompressed, so peak memory is the
+/// decompressed payload only. An encrypted one is read whole, because its AEAD
+/// tag covers the whole body.
+///
+/// Returns the payload and, for an encrypted artifact, the key that opened
+/// it, so a restore can seal the files it writes under the same key.
+pub(crate) fn read_artifact_with_key(
+    path: &Path,
+    resolve: Option<ArtifactKeyResolver<'_>>,
+) -> Result<(BackupPayload, Option<ArtifactKey>), BackupError> {
     let mut file = std::fs::File::open(path).map_err(|e| BackupError::Io(e.to_string()))?;
 
     // Read the 6-byte header with read_exact — avoids buffering the full file.
-    let mut header = [0u8; 6];
+    let mut header = [0u8; ARTIFACT_HEADER_LEN];
     file.read_exact(&mut header).map_err(|e| {
         if e.kind() == std::io::ErrorKind::UnexpectedEof {
             BackupError::Corrupt("Artifact too short to contain header".to_string())
@@ -854,15 +995,85 @@ pub(crate) fn read_artifact(path: &Path) -> Result<BackupPayload, BackupError> {
     // (Issue #3224); only a version newer than this build understands is
     // rejected.
     let found_version = u16::from_le_bytes([header[4], header[5]]);
-    if found_version > BACKUP_FORMAT_VERSION {
+    if found_version > NEWEST_READABLE_VERSION {
         return Err(BackupError::IncompatibleVersion {
             found: found_version,
-            supported: BACKUP_FORMAT_VERSION,
+            supported: NEWEST_READABLE_VERSION,
         });
     }
 
+    if found_version == ENCRYPTED_BACKUP_FORMAT_VERSION {
+        let resolve = resolve.ok_or(BackupError::EncryptedArtifact)?;
+        let (compressed, key) = open_encrypted_body(file, path, resolve)?;
+        let decoded_bytes = decompress_bounded(compressed.as_slice())?;
+        let payload = decode_payload(BACKUP_FORMAT_VERSION, &decoded_bytes)?;
+        return Ok((payload, Some(key)));
+    }
+
     // Stream-decompress the payload — peak memory = decompressed size only.
-    let mut decoder = zstd::stream::Decoder::new(file)
+    let decoded_bytes = decompress_bounded(file)?;
+    let payload = decode_payload(found_version, &decoded_bytes)?;
+    Ok((payload, None))
+}
+
+/// Read, authenticate and decrypt the body of an encrypted artifact (after
+/// its 6-byte header). Returns the zstd-compressed payload and the key.
+fn open_encrypted_body(
+    mut file: std::fs::File,
+    path: &Path,
+    resolve: ArtifactKeyResolver<'_>,
+) -> Result<(Vec<u8>, ArtifactKey), BackupError> {
+    let mut body = Vec::new();
+    file.by_ref()
+        .take(MAX_ENCRYPTED_ARTIFACT_BYTES.saturating_add(1))
+        .read_to_end(&mut body)
+        .map_err(|e| BackupError::Io(e.to_string()))?;
+    if body.len() as u64 > MAX_ENCRYPTED_ARTIFACT_BYTES {
+        return Err(BackupError::Corrupt(
+            "Encrypted artifact exceeds size limit".to_string(),
+        ));
+    }
+
+    let (&tag, sealed) = body.split_first().ok_or_else(|| {
+        BackupError::Corrupt("Encrypted artifact has no key-derivation byte".to_string())
+    })?;
+    let kdf = kdf_from_tag(tag).ok_or_else(|| {
+        BackupError::Corrupt(format!(
+            "Unknown key-derivation id {tag} in encrypted artifact"
+        ))
+    })?;
+    if !is_encrypted_index(sealed) {
+        return Err(BackupError::Corrupt(
+            "Encrypted artifact body has no AEIX header".to_string(),
+        ));
+    }
+    let algorithm_id = sealed[5];
+    let algorithm = algorithm_from_id(algorithm_id).ok_or_else(|| {
+        BackupError::Corrupt(format!(
+            "Unknown encryption algorithm id {algorithm_id} in encrypted artifact"
+        ))
+    })?;
+    let key_version = index_file_key_version(sealed).ok_or_else(|| {
+        BackupError::Corrupt("Encrypted artifact body has no AEIX header".to_string())
+    })?;
+
+    let cipher = resolve(kdf, algorithm)?;
+    let compressed = decrypt_index_bytes(sealed, path, Some(&cipher))
+        .map_err(|e| BackupError::DecryptionFailed(e.to_string()))?;
+    Ok((
+        compressed,
+        ArtifactKey {
+            cipher,
+            key_version,
+            kdf,
+        },
+    ))
+}
+
+/// zstd-decompress `reader` up to [`MAX_DECOMPRESSED_PAYLOAD_BYTES`]
+/// (decompression-bomb guard).
+fn decompress_bounded<R: Read>(reader: R) -> Result<Vec<u8>, BackupError> {
+    let mut decoder = zstd::stream::Decoder::new(reader)
         .map_err(|e| BackupError::Corrupt(format!("zstd stream init failed: {e}")))?;
     let mut decoded_bytes = Vec::new();
     decoder
@@ -878,77 +1089,47 @@ pub(crate) fn read_artifact(path: &Path) -> Result<BackupPayload, BackupError> {
             "Decompressed payload exceeds size limit (possible decompression bomb)".to_string(),
         ));
     }
+    Ok(decoded_bytes)
+}
 
-    // Decode bitcode. The header's `found_version` (already validated above,
-    // and not itself part of the bitcode blob) tells us unambiguously which
-    // payload shape to expect -- no try-decode-and-fallback needed here,
-    // unlike the temporal index file's embedded version (Issue #3224).
-    //
-    // This matches exhaustively on every version this build actually knows
-    // how to decode, rather than treating "not the legacy version" as
-    // synonymous with "current version": a corrupted or hand-crafted header
-    // claiming an unassigned value (e.g. 0, or a version skipped by a future
-    // release) is rejected with a clear `IncompatibleVersion` error instead
-    // of being silently routed through the current-shape decoder.
-    match found_version {
-        1 => {
-            let legacy: BackupPayloadV1 = bitcode::decode(&decoded_bytes).map_err(|e| {
-                BackupError::Serialization(format!("bitcode deserialization failed: {e}"))
-            })?;
-            Ok(legacy.into())
-        }
-        2 => {
-            let legacy: BackupPayloadV2 = bitcode::decode(&decoded_bytes).map_err(|e| {
-                BackupError::Serialization(format!("bitcode deserialization failed: {e}"))
-            })?;
-            Ok(legacy.into())
-        }
-        3 => {
-            let legacy: BackupPayloadV3 = bitcode::decode(&decoded_bytes).map_err(|e| {
-                BackupError::Serialization(format!("bitcode deserialization failed: {e}"))
-            })?;
-            Ok(legacy.into())
-        }
-        4 => {
-            let legacy: BackupPayloadV4 = bitcode::decode(&decoded_bytes).map_err(|e| {
-                BackupError::Serialization(format!("bitcode deserialization failed: {e}"))
-            })?;
-            Ok(legacy.into())
-        }
-        5 => {
-            let legacy: BackupPayloadV5 = bitcode::decode(&decoded_bytes).map_err(|e| {
-                BackupError::Serialization(format!("bitcode deserialization failed: {e}"))
-            })?;
-            Ok(legacy.into())
-        }
-        6 => {
-            let legacy: BackupPayloadV6 = bitcode::decode(&decoded_bytes).map_err(|e| {
-                BackupError::Serialization(format!("bitcode deserialization failed: {e}"))
-            })?;
-            Ok(legacy.into())
-        }
-        7 => {
-            let legacy: BackupPayloadV7 = bitcode::decode(&decoded_bytes).map_err(|e| {
-                BackupError::Serialization(format!("bitcode deserialization failed: {e}"))
-            })?;
-            Ok(legacy.into())
-        }
-        v if v == BACKUP_FORMAT_VERSION => {
-            let payload: BackupPayload = bitcode::decode(&decoded_bytes).map_err(|e| {
-                BackupError::Serialization(format!("bitcode deserialization failed: {e}"))
-            })?;
-            Ok(payload)
-        }
+/// Decode the bitcode payload of a format-`version` artifact.
+///
+/// The header's version (already validated, and not itself part of the
+/// bitcode blob) tells us unambiguously which payload shape to expect -- no
+/// try-decode-and-fallback needed here, unlike the temporal index file's
+/// embedded version (Issue #3224).
+///
+/// This matches exhaustively on every version this build actually knows how
+/// to decode, rather than treating "not the legacy version" as synonymous
+/// with "current version": a corrupted or hand-crafted header claiming an
+/// unassigned value (e.g. 0, or a version skipped by a future release) is
+/// rejected with a clear `IncompatibleVersion` error instead of being
+/// silently routed through the current-shape decoder.
+fn decode_payload(version: u16, decoded_bytes: &[u8]) -> Result<BackupPayload, BackupError> {
+    fn decode<T: for<'a> Decode<'a>>(bytes: &[u8]) -> Result<T, BackupError> {
+        bitcode::decode(bytes)
+            .map_err(|e| BackupError::Serialization(format!("bitcode deserialization failed: {e}")))
+    }
+    match version {
+        1 => decode::<BackupPayloadV1>(decoded_bytes).map(Into::into),
+        2 => decode::<BackupPayloadV2>(decoded_bytes).map(Into::into),
+        3 => decode::<BackupPayloadV3>(decoded_bytes).map(Into::into),
+        4 => decode::<BackupPayloadV4>(decoded_bytes).map(Into::into),
+        5 => decode::<BackupPayloadV5>(decoded_bytes).map(Into::into),
+        6 => decode::<BackupPayloadV6>(decoded_bytes).map(Into::into),
+        7 => decode::<BackupPayloadV7>(decoded_bytes).map(Into::into),
+        v if v == BACKUP_FORMAT_VERSION => decode::<BackupPayload>(decoded_bytes),
         other => Err(BackupError::IncompatibleVersion {
             found: other,
-            supported: BACKUP_FORMAT_VERSION,
+            supported: NEWEST_READABLE_VERSION,
         }),
     }
 }
 
 /// Test-only helper: read an `.albk` artifact, validate its magic + version,
-/// strip the 6-byte header, and zstd-decompress the body to the **raw bitcode
-/// payload bytes**.
+/// strip the 6-byte header, decrypt an encrypted body with the cipher
+/// `resolve` builds, and zstd-decompress it to the **raw bitcode payload
+/// bytes**.
 ///
 /// The `.albk` body is zstd-compressed, so a raw byte scan of the on-disk file
 /// can pass **vacuously** — a plaintext/DEK needle would not match the
@@ -959,24 +1140,31 @@ pub(crate) fn read_artifact(path: &Path) -> Result<BackupPayload, BackupError> {
 /// Gated on `audit-export`: its only callers are the crypto-shred integration
 /// tests, and `crate::db::crypto_shred` itself is `#[cfg(feature = "audit-export")]`.
 #[cfg(all(test, feature = "audit-export"))]
-pub(crate) fn decompress_artifact_payload(path: &Path) -> Result<Vec<u8>, BackupError> {
-    let bytes = std::fs::read(path).map_err(|e| BackupError::Io(e.to_string()))?;
-    if bytes.len() < 6 {
-        return Err(BackupError::Corrupt(
-            "Artifact too short to contain header".to_string(),
-        ));
-    }
-    if bytes[..4] != BACKUP_MAGIC {
+pub(crate) fn decompress_artifact_payload(
+    path: &Path,
+    resolve: Option<ArtifactKeyResolver<'_>>,
+) -> Result<Vec<u8>, BackupError> {
+    let mut file = std::fs::File::open(path).map_err(|e| BackupError::Io(e.to_string()))?;
+    let mut header = [0u8; ARTIFACT_HEADER_LEN];
+    file.read_exact(&mut header)
+        .map_err(|_| BackupError::Corrupt("Artifact too short to contain header".to_string()))?;
+    if header[..4] != BACKUP_MAGIC {
         return Err(BackupError::BadMagic);
     }
-    let found_version = u16::from_le_bytes([bytes[4], bytes[5]]);
-    if found_version > BACKUP_FORMAT_VERSION {
+    let found_version = u16::from_le_bytes([header[4], header[5]]);
+    if found_version > NEWEST_READABLE_VERSION {
         return Err(BackupError::IncompatibleVersion {
             found: found_version,
-            supported: BACKUP_FORMAT_VERSION,
+            supported: NEWEST_READABLE_VERSION,
         });
     }
-    zstd::decode_all(&bytes[6..])
+    if found_version == ENCRYPTED_BACKUP_FORMAT_VERSION {
+        let resolve = resolve.ok_or(BackupError::EncryptedArtifact)?;
+        let (compressed, _) = open_encrypted_body(file, path, resolve)?;
+        return zstd::decode_all(compressed.as_slice())
+            .map_err(|e| BackupError::Corrupt(format!("zstd decompression failed: {e}")));
+    }
+    zstd::decode_all(file)
         .map_err(|e| BackupError::Corrupt(format!("zstd decompression failed: {e}")))
 }
 
@@ -991,11 +1179,23 @@ pub(crate) fn decompress_artifact_payload(path: &Path) -> Result<Vec<u8>, Backup
 /// the manifest is committed).  Any crash between those two points leaves the
 /// sentinel in place, which `check_target_empty` treats as a non-empty target —
 /// preventing a future restore from silently overwriting partially-written data.
+///
+/// With a `key` (an encrypted artifact) every file is written encrypted under
+/// it, so a restore never puts the plaintext of an encrypted backup on disk.
 pub(crate) fn materialize_to_dir(
     payload: &BackupPayload,
     data_dir: &Path,
+    key: Option<&ArtifactKey>,
 ) -> Result<(), BackupError> {
-    let manager = IndexPersistenceManager::new(data_dir);
+    let manager = match key {
+        Some(key) => IndexPersistenceManager::with_cipher_versioned(
+            data_dir,
+            Some(Arc::clone(&key.cipher)),
+            key.key_version,
+        ),
+        None => IndexPersistenceManager::new(data_dir),
+    };
+    let keyring = manager.keyring();
     manager
         .ensure_directories()
         .map_err(|e| BackupError::Io(e.to_string()))?;
@@ -1028,19 +1228,21 @@ pub(crate) fn materialize_to_dir(
 
     // 2. Write interner file.
     let interner_path = manager.interner_path();
-    crate::storage::index_persistence::common::save_encoded_with_crc(
+    crate::storage::index_persistence::common::save_encoded_maybe_encrypted_with_keyring(
         &payload.interner,
         &interner_path,
+        keyring.as_ref(),
     )
     .map_err(|e| BackupError::Io(e.to_string()))?;
 
     // 3. Graph index.
     let graph_path = manager.graph_path().join("adjacency.idx");
-    save_graph_index(&payload.graph, &graph_path).map_err(|e| BackupError::Io(e.to_string()))?;
+    save_graph_index_with_keyring(&payload.graph, &graph_path, keyring.as_ref())
+        .map_err(|e| BackupError::Io(e.to_string()))?;
 
     // 4. Temporal index.
     let temporal_path = manager.temporal_path().join("versions.idx");
-    save_temporal_index(&payload.temporal, &temporal_path)
+    save_temporal_index_with_keyring(&payload.temporal, &temporal_path, keyring.as_ref())
         .map_err(|e| BackupError::Io(e.to_string()))?;
 
     // 5. Manifest (written last — acts as the committed marker).

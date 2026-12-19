@@ -46,6 +46,51 @@ ALETHEIADB_DATA_DIR=/var/lib/myapp/db aletheia backup /backups/snapshot.albk
 ALETHEIADB_DATA_DIR=/var/lib/myapp/db-restored aletheia restore /backups/snapshot.albk
 ```
 
+## Encrypted backups
+
+The backup of a database with encryption at rest is encrypted too, so a
+copied or stolen `.albk` is no more readable than the data directory
+([ADR-0028](../adr/0028-encryption-at-rest.md), "backup exposure"). The body
+is sealed with the database's index key, in the same `AEIX` framing the index
+files use, and the artifact records the KDF that key came from (format
+version `9`).
+
+A restore needs the same master key. The keyless `restore` and
+`restore_to_data_dir` refuse an encrypted artifact with
+`BackupError::EncryptedArtifact`; a different key fails with
+`BackupError::DecryptionFailed`.
+
+```rust
+use aletheiadb::encryption::config::EncryptionConfig;
+
+let key = EncryptionConfig::file_based("/etc/aletheiadb/mek.key");
+let restored = AletheiaDB::restore_encrypted(Path::new("/backups/snapshot.albk"), &key)?;
+AletheiaDB::restore_to_data_dir_encrypted(
+    Path::new("/backups/snapshot.albk"),
+    Path::new("/var/lib/myapp/db"),
+    &key,
+)?;
+```
+
+```bash
+ALETHEIADB_DATA_DIR=/var/lib/myapp/db-restored \
+  aletheia restore /backups/snapshot.albk --key-file /etc/aletheiadb/mek.key
+# or --env-var NAME, or the [encryption] section of ALETHEIADB_CONFIG
+```
+
+Only the key provider of the config matters: the KDF and algorithm come from
+the artifact. A restored database is encrypted at rest under the same key:
+`restore_to_data_dir_encrypted` writes its index files encrypted and records
+the key source (`encryption.state`) and KDF (`key_derivation.state`) in
+`data_dir/indexes`, so `AletheiaDB::open(data_dir)` reopens it. After a key
+rotation, a backup is sealed with the newest index key; keep the master key
+an older backup was taken under for as long as you keep that backup.
+
+Point-in-time restore reads plaintext artifacts and WAL archives only, so it
+refuses an encrypted base backup. Replica bootstrap keeps the plaintext
+snapshot form, because the replica holds no copy of the primary's key
+(protect the replication channel with TLS).
+
 ## API Reference
 
 ### `AletheiaDB::backup(&self, path: &Path) -> Result<BackupSummary>`
@@ -183,6 +228,8 @@ Limits:
 | `BackupError::IncompatibleVersion { found, supported }` | Artifact was written by a newer AletheiaDB version |
 | `BackupError::TargetNotEmpty` | `restore_to_data_dir` called on a non-empty directory |
 | `BackupError::Corrupt(String)` | Data integrity check failed |
+| `BackupError::EncryptedArtifact` | A keyless restore of the backup of an encrypted database |
+| `BackupError::DecryptionFailed(String)` | The supplied master key does not open an encrypted backup, or the artifact was altered |
 
 ## Consistency and Atomicity Guarantees
 
@@ -208,14 +255,18 @@ instance without cold storage (and vice versa) with no version loss.
   version history in `src/storage/backup.rs`).
 - Older artifacts (versions `1`–`7`) still restore: `read_artifact` decodes each
   frozen legacy payload shape and upgrades it to the current one.
+- Version `9` is an encrypted version-8 payload (see
+  [Encrypted backups](#encrypted-backups)). A database without encryption
+  still writes version `8`.
 - Artifacts with an unknown (higher) `format_version` are rejected with
-  `BackupError::IncompatibleVersion { found, supported: 8 }`.
+  `BackupError::IncompatibleVersion { found, supported: 9 }`.
 
 ## CLI Integration
 
 ```text
 aletheia backup  <output_path>   # backup → prints JSON summary
 aletheia restore <input_path>    # restore → ALETHEIADB_DATA_DIR must be set and empty
+aletheia restore <input_path> --key-file <path>   # an encrypted backup (or --env-var NAME)
 
 # Point-in-time restore (Issue #3374): replay an archived WAL over the base
 # to a target transaction-time coordinate (see "Point-in-Time Restore" below).

@@ -352,6 +352,7 @@ Master Encryption Key (MEK) -- 256-bit, from provider
 | Index files | Full serialized/compressed buffer (incl. CRC) | 10-byte header (`AEIX`, format, algorithm id, key version) | Whole-file AEAD; header is authenticated via AAD. Includes the native `current.usearch` HNSW file + `.usearch.mappings` sidecar (decrypt-to-temp shuffle around the native loader; Issue #481). Encrypted files can't be mmapped, so `use_mmap` graph reads and the native HNSW load fall back to buffered decrypt. |
 | Cold storage | Historical version data | -- | Encrypted before Redb insertion |
 | Checkpoints | Full snapshot data | -- | Encrypted before writing to disk |
+| Backups (`.albk`) | zstd-compressed payload | 6-byte `ALBK` header, KDF byte, 10-byte `AEIX` header | Sealed with the index DEK (header as AAD); a restore needs the same MEK. See [backup-restore.md](guides/backup-restore.md#encrypted-backups). |
 
 ### Enabling Encryption Over an Existing Dataset (Lazy Migration)
 

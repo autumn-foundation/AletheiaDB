@@ -99,15 +99,16 @@ impl ReplicationFeed {
     }
 
     /// Take a consistent point-in-time snapshot of the primary at `path`,
-    /// suitable for bootstrapping a fresh replica. Delegates to
-    /// [`AletheiaDB::backup`]; the returned summary's `source_lsn` is the
+    /// suitable for bootstrapping a fresh replica. Like [`AletheiaDB::backup`],
+    /// but always in the plaintext form: the replica holds no copy of the
+    /// primary's master key. The returned summary's `source_lsn` is the
     /// replica's replay start coordinate (see [`BackupSummary::source_lsn`]).
     ///
     /// # Errors
     ///
     /// Propagates any error from [`AletheiaDB::backup`].
     pub fn snapshot_to(&self, path: &Path) -> Result<BackupSummary> {
-        self.primary.backup(path)
+        self.primary.backup_unencrypted(path)
     }
 }
 

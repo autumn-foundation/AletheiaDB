@@ -1143,6 +1143,45 @@ fn reopen_encrypted(data_dir: &Path, key_file: &Path) -> AletheiaDB {
     AletheiaDB::with_unified_config(config).unwrap()
 }
 
+/// Restore an encrypted database's backup durably with its MEK. A backup of
+/// an encrypted database is itself encrypted, so the keyless restores refuse
+/// it (Warden: encrypted backups).
+fn restore_encrypted_to(albk: &Path, data_dir: &Path, key_file: &Path) -> AletheiaDB {
+    AletheiaDB::restore_to_data_dir_encrypted(
+        albk,
+        data_dir,
+        &EncryptionConfig::file_based(key_file),
+    )
+    .unwrap()
+}
+
+/// The cipher resolver that opens an encrypted artifact sealed under the MEK
+/// in `key_file`.
+fn key_resolver(
+    key_file: &Path,
+) -> impl Fn(
+    crate::encryption::KeyDerivationAlgorithm,
+    crate::encryption::Algorithm,
+) -> Result<Arc<dyn crate::encryption::cipher::Cipher>, crate::storage::backup::BackupError> {
+    let key_file = key_file.to_path_buf();
+    move |kdf, algorithm| {
+        let mut config = EncryptionConfig::file_based(&key_file);
+        config.key_derivation = kdf;
+        config.algorithm = algorithm;
+        let manager = crate::encryption::EncryptionManager::from_config(&config)
+            .map_err(|e| crate::storage::backup::BackupError::Io(e.to_string()))?;
+        Ok(Arc::clone(manager.index_cipher()))
+    }
+}
+
+/// Decode an encrypted database's backup with its MEK.
+fn read_albk(albk: &Path, key_file: &Path) -> crate::storage::backup::BackupPayload {
+    let resolve = key_resolver(key_file);
+    crate::storage::backup::read_artifact_with_key(albk, Some(&resolve))
+        .expect("read encrypted archive")
+        .0
+}
+
 /// T1: an ACTIVE subject's designated property is readable again after a
 /// backup→restore, because its wrapped DEK travels in the v7 archive.
 #[test]
@@ -1180,7 +1219,7 @@ fn active_subject_designated_property_readable_after_restore() {
 
     // Restore materializes indexes + keyring into `dst`; its own reopen is
     // unencrypted (cannot unseal), so drop it and reopen WITH the MEK.
-    let restored = AletheiaDB::restore_to_data_dir(&albk, dst.path()).unwrap();
+    let restored = restore_encrypted_to(&albk, dst.path(), &key_file);
     drop(restored);
 
     // The keyring sidecar landed in the data dir (parent of the WAL dir).
@@ -1237,7 +1276,7 @@ fn erased_subject_stays_erased_after_restore() {
         drop(db);
     }
 
-    let restored = AletheiaDB::restore_to_data_dir(&albk, dst.path()).unwrap();
+    let restored = restore_encrypted_to(&albk, dst.path(), &key_file);
     drop(restored);
 
     let db = reopen_encrypted(dst.path(), &key_file);
@@ -1302,7 +1341,7 @@ fn attestation_survives_restore_and_verifies() {
         drop(db);
     }
 
-    let restored = AletheiaDB::restore_to_data_dir(&albk, dst.path()).unwrap();
+    let restored = restore_encrypted_to(&albk, dst.path(), &key_file);
     drop(restored);
 
     let db = reopen_encrypted(dst.path(), &key_file);
@@ -1320,6 +1359,7 @@ fn attestation_survives_restore_and_verifies() {
 fn erased_dek_bytes_absent_from_v7_archive() {
     let src = tempfile::tempdir().unwrap();
     let albk = src.path().join("backup.albk");
+    let key_file = src.path().join("mek.key");
 
     // Capture the wrapped-DEK ciphertext BEFORE erasing (never printed).
     let wrapped_dek;
@@ -1351,7 +1391,7 @@ fn erased_dek_bytes_absent_from_v7_archive() {
 
     // STRUCTURAL proof: decode the archive and its keyring sidecar, and assert
     // the erased subject's entry carries NO wrapped key (physically removed).
-    let payload = crate::storage::backup::read_artifact(&albk).expect("read v7 archive");
+    let payload = read_albk(&albk, &key_file);
     assert!(
         !payload.keyring_sidecar.is_empty(),
         "v7 archive of a crypto-shred DB must carry a keyring sidecar"
@@ -1383,8 +1423,11 @@ fn erased_dek_bytes_absent_from_v7_archive() {
 
     // BYTE proof (decompressed payload): scan the DECOMPRESSED payload too, so
     // the absence is not vacuously true against the compressed bytes.
-    let payload_bytes =
-        crate::storage::backup::decompress_artifact_payload(&albk).expect("decompress .albk");
+    let payload_bytes = {
+        let resolve = key_resolver(&key_file);
+        crate::storage::backup::decompress_artifact_payload(&albk, Some(&resolve))
+            .expect("decompress .albk")
+    };
     assert!(
         !payload_bytes
             .windows(wrapped_dek.len())
@@ -1404,6 +1447,7 @@ fn erased_dek_bytes_absent_from_v7_archive() {
 #[test]
 fn sentinel_scan_albk_zero_designated_plaintext() {
     let src = tempfile::tempdir().unwrap();
+    let key_file = src.path().join("mek.key");
     // Put the backup in its own dir so the scan targets the artifact directly.
     let backup_dir = tempfile::tempdir().unwrap();
     let albk = backup_dir.path().join("backup.albk");
@@ -1437,8 +1481,11 @@ fn sentinel_scan_albk_zero_designated_plaintext() {
 
     // PRIMARY: scan the DECOMPRESSED payload — this is the real proof of
     // absence (the raw-file scan alone can pass vacuously on compressed bytes).
-    let payload_bytes =
-        crate::storage::backup::decompress_artifact_payload(&albk).expect("decompress .albk");
+    let payload_bytes = {
+        let resolve = key_resolver(&key_file);
+        crate::storage::backup::decompress_artifact_payload(&albk, Some(&resolve))
+            .expect("decompress .albk")
+    };
     let sentinel = SENTINEL.as_bytes();
     let emb_bytes = embedding_bytes(&embedding);
     assert!(
@@ -1530,13 +1577,14 @@ fn keyless_restore_of_sealed_property_seals_unreadable() {
 
     // Simulate a pre-v7 (keyless) archive: read the v7 payload, strip the
     // keyring, and re-encode. The sealed property bytes remain in the graph.
-    let mut payload = crate::storage::backup::read_artifact(&albk).expect("read v7 archive");
+    let mut payload = read_albk(&albk, &key_file);
     assert!(
         !payload.keyring_sidecar.is_empty(),
         "the v7 archive must carry a keyring to strip"
     );
     payload.keyring_sidecar = Vec::new();
-    crate::storage::backup::write_artifact(&payload, &keyless_albk).expect("write keyless archive");
+    crate::storage::backup::write_artifact(&payload, &keyless_albk, None)
+        .expect("write keyless archive");
 
     // Restore succeeds (the warning branch fires; the sealed prop cannot be
     // recovered without the keyring).
@@ -1626,7 +1674,7 @@ fn oversized_keyring_sidecar_rejected_on_restore() {
     let mut payload =
         crate::storage::backup::read_artifact(&plain_albk).expect("read plain archive");
     payload.keyring_sidecar = vec![0u8; (MAX_KEYRING_BYTES + 1) as usize];
-    crate::storage::backup::write_artifact(&payload, &evil_albk).expect("write evil archive");
+    crate::storage::backup::write_artifact(&payload, &evil_albk, None).expect("write evil archive");
 
     let result = AletheiaDB::restore_to_data_dir(&evil_albk, dst.path());
     assert!(
