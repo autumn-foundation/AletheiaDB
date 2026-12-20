@@ -90,3 +90,81 @@ node per matched row.
 
 Allocations in the query phase (DHAT, 20 iterations minus a 0-iteration run
 at 5k): 6,497 blocks, **126.9 MB** allocated.
+
+## Change
+
+`convert_count` in `src/query/converter.rs` lowers the sole `RETURN COUNT(...)`
+item before the projection:
+
+- `COUNT(*)` and `COUNT(v)` -> `QueryOp::Count` (AQL has no optional match,
+  so a bound variable is never null and `COUNT(v)` is the row count);
+- `COUNT(v.key)` -> a global `QueryOp::Aggregate` counting non-null `key`
+  values, column `count`;
+- `COUNT` of a literal or an undeclared variable -> `SyntaxError`; of a
+  relationship property -> `UnsupportedFeature`. Both used to return rows.
+
+No index, storage or executor change. `SKIP`, `LIMIT` and `DISTINCT` apply to
+the count row (openCypher).
+
+## After
+
+Plans: the same scans, each under a `Count`:
+
+```text
+q0  Count
+      └─ NodeScan [label=Person]
+q1  Count
+      └─ PropertyScan [label=Person, key=city]
+q2  Count
+      └─ PropertyScan [label=Person, key=status]
+q3  Count
+      └─ IndexedTraversal (depth=1, dir=Outgoing) [label=KNOWS]
+        └─ PropertyScan [label=Person, key=email]
+```
+
+`verify` at 5,000 nodes: 272 statements, **0 mismatched**, 0 oracle
+disagreements. `dump`: count checks 2,160, **0 mismatches** (every scope,
+`AS OF` included). Row digests unchanged: 1k `6a24ec6091032299`, 5k
+`49b7a2af76400b2c`.
+
+| Nodes | Statement | Ir before | Ir after | Delta | Rows before | Rows after |
+|---:|---|---:|---:|---:|---:|---:|
+| 1k | all | 26,475,858 | 16,194,120 | -38.8% | 24,460 | 80 |
+| 1k | q0 | 14,964,059 | 7,855,795 | -47.5% | 16,620 | 20 |
+| 1k | q1 | 1,853,329 | 1,313,329 | -29.1% | 1,398 | 20 |
+| 1k | q2 | 9,038,433 | 6,368,436 | -29.5% | 6,380 | 20 |
+| 1k | q3 | 1,137,641 | 1,201,199 | +5.6% | 62 | 20 |
+| 5k | all | 152,489,201 | 68,922,608 | **-54.8%** | 122,176 | 80 |
+| 5k | q0 | 92,439,094 | 36,976,198 | -60.0% | 83,140 | 20 |
+| 5k | q1 | 6,110,369 | 3,158,893 | -48.3% | 6,942 | 20 |
+| 5k | q2 | 53,268,692 | 28,061,046 | -47.3% | 32,030 | 20 |
+| 5k | q3 | 1,161,123 | 1,222,103 | +5.3% | 64 | 20 |
+| 20k | all | 489,649,551 | 266,155,284 | -45.6% | 488,727 | 80 |
+| 20k | q0 | 297,573,370 | 146,256,431 | -50.9% | 332,720 | 20 |
+| 20k | q1 | 21,920,717 | 10,122,784 | -53.8% | 27,761 | 20 |
+| 20k | q2 | 168,012,715 | 109,175,070 | -35.0% | 128,180 | 20 |
+| 20k | q3 | 1,167,318 | 1,221,777 | +4.7% | 66 | 20 |
+
+q3 matches 0 to 4 rows, so the count row (a `String` column name and a
+`Vec`) costs more than the rows it replaces: +3,000 Ir per statement.
+
+Allocations in the query phase (DHAT, same method): **3.4 MB** allocated, from
+126.9 MB (-97.3%). Block counts are within the ~4K-block setup noise of the
+0-iteration run and are not claimed.
+
+What is left: the scan still builds a whole `Node` row per match for `Count`
+to drop (`NodeScanIterator` is most of q0). A count that never materializes
+rows is a separate change.
+
+## Reproduce
+
+```text
+cargo build --profile bench --example ledger_count_workload
+LEDGER_MODE=verify  target/release/examples/ledger_count_workload
+LEDGER_NODES=5000 LEDGER_MODE=dump target/release/examples/ledger_count_workload
+LEDGER_MODE=explain target/release/examples/ledger_count_workload
+LEDGER_NODES=5000 valgrind --tool=callgrind --toggle-collect='*run_queries*' \
+    target/release/examples/ledger_count_workload
+LEDGER_QUERY_ITERS=20 valgrind --tool=dhat target/release/examples/ledger_count_workload
+LEDGER_QUERY_ITERS=0  valgrind --tool=dhat target/release/examples/ledger_count_workload
+```

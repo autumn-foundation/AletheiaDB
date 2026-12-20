@@ -114,7 +114,7 @@ function_call   = identifier "(" [ expression { "," expression } ] ")" ;
 (* Return Clause - Projection *)
 return_clause   = "RETURN" return_item { "," return_item }
                 | "RETURN" "DISTINCT" return_item { "," return_item }
-                | "RETURN" "COUNT" "(" ( "*" | identifier ) ")" ;
+                | "RETURN" [ "DISTINCT" ] "COUNT" "(" ( "*" | identifier | property_access ) ")" ;
 return_item     = expression [ "AS" identifier ] ;
 
 (* Order Clause - Sorting *)
@@ -432,7 +432,8 @@ RETURN n
 | `LIMIT N` | `QueryOp::Limit(N)` |
 | `SKIP N` | `QueryOp::Skip(N)` |
 | `RETURN DISTINCT` | `QueryOp::Distinct` |
-| `RETURN COUNT(*)` | `QueryOp::Count` |
+| `RETURN COUNT(*)`, `RETURN COUNT(n)` | `QueryOp::Count` (one row, column `count`) |
+| `RETURN COUNT(n.key)` | `QueryOp::Aggregate` counting non-null `key` values (column `count`) |
 | `RETURN a, b` | `QueryOp::Project(vec!["a", "b"])` |
 
 ### Predicate Mapping
