@@ -76,21 +76,25 @@
 //! non-blocking [`std::net::TcpListener`] so it notices
 //! [`ReplicationServerHandle::shutdown`] promptly and releases the listening
 //! port for a subsequent rebind (needed for reconnect/resume tests). Each
-//! accepted connection is handled on its own spawned thread (capped at
-//! [`MAX_CONCURRENT_CONNECTIONS`]; connections beyond the cap are refused
-//! immediately with no response) and is registered in a shared table so
-//! [`ReplicationServerHandle::shutdown`]/`Drop` can force-close every live
+//! accepted connection is handled on its own spawned thread and is
+//! registered in a shared table (`slots::ConnectionTable`). A connection is
+//! pending until its `Hello` carries the right token: pending connections
+//! and authenticated sessions have separate caps
+//! ([`MAX_PENDING_HANDSHAKES`], [`MAX_CONCURRENT_CONNECTIONS`]), and a new
+//! connection that finds the pending set full closes the oldest pending one,
+//! so a peer without the token can never hold a slot a replica needs. The
+//! table also lets
+//! [`ReplicationServerHandle::shutdown`]/`Drop` force-close every live
 //! socket (`TcpStream::shutdown`), unblocking any in-flight read/write on
 //! both this end and the peer's immediately -- this is what makes "stop the
 //! server mid-stream" actually observable to a connected [`TcpSource`]
 //! instead of leaving a stale connection quietly still serving requests.
 
-use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -144,9 +148,17 @@ pub const MAX_FRAME_SIZE: u32 = (crate::storage::wal::entry::MAX_WAL_ENTRY_SIZE 
 /// prefix could pin ~1 GiB of allocation before ever presenting a token.
 const MAX_HELLO_FRAME_SIZE: u32 = 64 * 1024;
 
-/// Maximum concurrently-served connections per [`ReplicationServer`].
-/// Connections beyond this are refused (socket dropped, no response).
+/// Maximum concurrently-served authenticated sessions per
+/// [`ReplicationServer`]. A connection that presents the right token when
+/// every session slot is taken is closed with no response.
 pub const MAX_CONCURRENT_CONNECTIONS: usize = 16;
+
+/// Maximum connections per [`ReplicationServer`] that have not yet
+/// authenticated. These never count against [`MAX_CONCURRENT_CONNECTIONS`];
+/// a new connection that arrives when this many are pending closes the
+/// oldest pending one, so silent or slow unauthenticated sockets cannot keep
+/// a replica out.
+pub const MAX_PENDING_HANDSHAKES: usize = 16;
 
 /// Server-side per-request cap on `FetchEntriesMsg::max_entries`, regardless
 /// of what a client requests -- defensive against a buggy/hostile client
@@ -729,7 +741,7 @@ impl FeedBackend {
 pub struct ReplicationServerHandle {
     local_addr: SocketAddr,
     shutdown: Arc<AtomicBool>,
-    connections: Arc<Mutex<HashMap<u64, TcpStream>>>,
+    connections: Arc<ConnectionTable>,
     accept_handle: Option<JoinHandle<()>>,
 }
 
@@ -747,11 +759,7 @@ impl ReplicationServerHandle {
     /// called by `Drop`).
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::Release);
-        if let Ok(mut conns) = self.connections.lock() {
-            for (_, stream) in conns.drain() {
-                let _ = stream.shutdown(std::net::Shutdown::Both);
-            }
-        }
+        self.connections.close_all();
     }
 }
 
@@ -849,7 +857,7 @@ impl ReplicationServer {
         let local_addr = listener.local_addr()?;
 
         let shutdown = Arc::new(AtomicBool::new(false));
-        let connections: Arc<Mutex<HashMap<u64, TcpStream>>> = Arc::new(Mutex::new(HashMap::new()));
+        let connections = Arc::new(ConnectionTable::default());
         let token_hash = digest_token(&token);
         drop(token); // never retain the plaintext token past hashing
 
@@ -883,34 +891,16 @@ fn accept_loop(
     token_hash: [u8; 32],
     tls: Option<ServerTls>,
     shutdown: Arc<AtomicBool>,
-    connections: Arc<Mutex<HashMap<u64, TcpStream>>>,
+    connections: Arc<ConnectionTable>,
 ) {
-    let next_conn_id = Arc::new(AtomicU64::new(1));
-
     while !shutdown.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _peer_addr)) => {
-                let too_many = connections
-                    .lock()
-                    .map(|c| c.len() >= MAX_CONCURRENT_CONNECTIONS)
-                    .unwrap_or(true);
-                if too_many {
-                    // Refuse silently: drop the accepted socket with no
-                    // response, per the module docs.
-                    drop(stream);
-                    continue;
-                }
-
-                let conn_id = next_conn_id.fetch_add(1, Ordering::Relaxed);
                 let registered_stream = match stream.try_clone() {
                     Ok(s) => s,
                     Err(_) => continue,
                 };
-                if let Ok(mut conns) = connections.lock() {
-                    conns.insert(conn_id, registered_stream);
-                } else {
-                    continue;
-                }
+                let conn_id = connections.admit(registered_stream);
 
                 let backend = Arc::clone(&backend);
                 let shutdown_for_conn = Arc::clone(&shutdown);
@@ -919,10 +909,15 @@ fn accept_loop(
                 #[cfg(feature = "pq-tls")]
                 let tls = tls.clone();
                 thread::spawn(move || {
-                    handle_connection(stream, &backend, token_hash, tls, &shutdown_for_conn);
-                    if let Ok(mut conns) = connections_for_conn.lock() {
-                        conns.remove(&conn_id);
-                    }
+                    handle_connection(
+                        stream,
+                        &backend,
+                        token_hash,
+                        tls,
+                        &shutdown_for_conn,
+                        &|| connections_for_conn.authenticate(conn_id),
+                    );
+                    connections_for_conn.remove(conn_id);
                 });
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -946,6 +941,7 @@ fn handle_connection(
     token_hash: [u8; 32],
     tls: Option<ServerTls>,
     shutdown: &AtomicBool,
+    take_session_slot: &dyn Fn() -> bool,
 ) {
     // The listener is non-blocking (so the accept loop can poll shutdown).
     // On BSD/macOS an accepted socket INHERITS the listener's non-blocking
@@ -970,7 +966,7 @@ fn handle_connection(
         Some(never) => match never {},
     };
 
-    let Some(peer_version) = perform_handshake(&mut stream, token_hash) else {
+    let Some(peer_version) = perform_handshake(&mut stream, token_hash, take_session_slot) else {
         return;
     };
 
@@ -998,7 +994,16 @@ fn handle_connection(
 
 /// Returns the agreed protocol version if the handshake succeeded, or `None`
 /// if the connection should be closed.
-fn perform_handshake(stream: &mut Conn, token_hash: [u8; 32]) -> Option<u32> {
+///
+/// `take_session_slot` runs once the token matches, before the ack: only an
+/// authenticated connection counts against [`MAX_CONCURRENT_CONNECTIONS`].
+/// It returns `false` when the connection was evicted while handshaking or
+/// every session slot is taken; the connection then closes with no ack.
+fn perform_handshake(
+    stream: &mut Conn,
+    token_hash: [u8; 32],
+    take_session_slot: &dyn Fn() -> bool,
+) -> Option<u32> {
     // Pre-auth: cap the allocation at the hello-sized limit.
     let (msg_type, payload) = read_frame_capped(stream, MAX_HELLO_FRAME_SIZE).ok()?;
     if msg_type != MSG_HELLO {
@@ -1009,6 +1014,9 @@ fn perform_handshake(stream: &mut Conn, token_hash: [u8; 32]) -> Option<u32> {
     let presented_hash = digest_token(&hello.token);
     if !bool::from(presented_hash.ct_eq(&token_hash)) {
         let _ = write_frame(stream, MSG_AUTH_FAILED, &[]);
+        return None;
+    }
+    if !take_session_slot() {
         return None;
     }
 
@@ -1346,6 +1354,9 @@ impl ReplicationSource for TcpSource {
         })
     }
 }
+
+mod slots;
+use slots::ConnectionTable;
 
 #[cfg(test)]
 mod tests;

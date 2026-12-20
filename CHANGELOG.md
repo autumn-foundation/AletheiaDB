@@ -135,6 +135,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Replication: a client without the replication token can no longer keep
+  replicas from connecting to the primary. The listener counted a connection
+  against its 16-connection cap from `accept()`, before the token was checked,
+  so sixteen silent sockets on the replication port dropped every replica
+  connection after them, for as long as they sent a byte now and then. Now
+  only authenticated replicas count against `MAX_CONCURRENT_CONNECTIONS`;
+  connections still handshaking have their own cap, `MAX_PENDING_HANDSHAKES`
+  (16), and a new connection that finds it full closes the oldest one.
+
 - Provenance hash chain: `verify_chain` and `aletheia verify` now detect an
   at-rest edit to a version's interval end. Before, someone who could write
   the data directory could rewrite the persisted temporal index to erase a

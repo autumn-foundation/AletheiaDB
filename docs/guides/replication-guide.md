@@ -424,9 +424,15 @@ before failing over (see the [Promotion Runbook](promotion-runbook.md)).
   recorded holes. If it removes one, a replica behind it waits there (a
   diagnostic is logged once). A crash right after a failed append can lose
   that hole. Entries that a failed WAL flush drops are not recorded.
-- **Server connection cap.** A `ReplicationServer` serves at most
-  `MAX_CONCURRENT_CONNECTIONS` (16) connections concurrently; connections
-  beyond that are refused immediately with no response. Frame payloads are
+- **Server connection caps.** A `ReplicationServer` serves at most
+  `MAX_CONCURRENT_CONNECTIONS` (16) authenticated replicas concurrently; a
+  replica that presents the right token past that is closed with no response.
+  Connections that have not yet presented a token have their own cap,
+  `MAX_PENDING_HANDSHAKES` (16), and never take a replica's slot: a new
+  connection that finds the pending set full closes the oldest pending one.
+  A peer without the token can still flood the port with new connections; put
+  the replication port behind a firewall that admits only your replicas.
+  Frame payloads are
   capped at `MAX_FRAME_SIZE` (64 MiB) on both sides as a sanity bound against
   a malformed/hostile peer.
 
