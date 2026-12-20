@@ -28,6 +28,9 @@
 //!     target/release/examples/bolt_adjacency_iterator_workload
 //! ```
 //!
+//! To count the read phase alone, add `--toggle-collect='*query_phase*'` to
+//! the callgrind command.
+//!
 //! Env vars: `BOLT_NODES` (default 3000), `BOLT_OUT_DEGREE` (default 8),
 //! `BOLT_START_ITERS` (default 3000, number of distinct 2-hop traversals
 //! issued).
@@ -84,6 +87,16 @@ fn main() {
     // pattern, 2 hops deep, over many distinct start nodes -- the same
     // "who did Alice know, and who did they know" pattern an LLM agent
     // issues via the MCP `traverse` tool. ---
+    let sink = query_phase(&db, &node_ids, start_iters);
+
+    println!("sink={sink} nodes={node_count} out_degree={out_degree} start_iters={start_iters}");
+}
+
+/// The read phase, out of line so a callgrind run can count it alone
+/// (`--toggle-collect='*query_phase*'`).
+#[inline(never)]
+fn query_phase(db: &AletheiaDB, node_ids: &[NodeId], start_iters: usize) -> u64 {
+    let node_count = node_ids.len();
     let mut sink: u64 = 0;
     for i in 0..start_iters {
         let start = node_ids[i % node_count];
@@ -92,7 +105,7 @@ fn main() {
             .start(start)
             .traverse("KNOWS")
             .traverse("KNOWS")
-            .execute(&db)
+            .execute(db)
             .expect("traverse query");
         for row in results.flatten() {
             let id = match row.entity {
@@ -106,6 +119,5 @@ fn main() {
             sink = sink.wrapping_add(id);
         }
     }
-
-    println!("sink={sink} nodes={node_count} out_degree={out_degree} start_iters={start_iters}");
+    sink
 }
