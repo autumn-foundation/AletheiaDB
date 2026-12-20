@@ -865,8 +865,8 @@ impl AletheiaDB {
         self.computed_confidence_under(reference, time::now(), Hypothesis::retracting(retracted))
     }
 
-    /// The computed confidence of `reference` at transaction time `tt` (valid
-    /// time now), and what it would be if every leaf version for which
+    /// The computed confidence of `reference` at transaction time and valid
+    /// time `tt`, and what it would be if every leaf version for which
     /// `rerated` returns a value had declared that confidence, with whether
     /// either walk hit the hard depth backstop (a source re-rating preview).
     ///
@@ -887,8 +887,8 @@ impl AletheiaDB {
         self.computed_confidence_under(reference, tt, Hypothesis::rerating(rerated))
     }
 
-    /// The computed confidence of `reference` at transaction time `tt` (valid
-    /// time now), and what it would be under `hypothesis`, with whether either
+    /// The computed confidence of `reference` at transaction time and valid
+    /// time `tt`, and what it would be under `hypothesis`, with whether either
     /// walk hit the hard depth backstop. Both walks share one evaluation
     /// coordinate and the scalar evaluator itself. Nothing is written.
     ///
@@ -903,7 +903,6 @@ impl AletheiaDB {
         hypothesis: Hypothesis<'_>,
     ) -> Result<(f64, f64, bool)> {
         self.ensure_ref_exists(reference)?;
-        let now = time::now();
         let historical = self.historical.read();
         let eval = |hypothesis: Hypothesis<'_>| {
             let mut memo: HashMap<VersionId, ScalarEval> = HashMap::new();
@@ -911,7 +910,7 @@ impl AletheiaDB {
             self.eval_scalar(
                 reference,
                 tt,
-                now,
+                tt,
                 &historical,
                 &mut memo,
                 &mut stack,
@@ -929,7 +928,7 @@ impl AletheiaDB {
     }
 
     /// Every fact some lineage record cites whose visible head at transaction
-    /// time `tt` (valid time now) is a live leaf (no visible lineage) with
+    /// time and valid time `tt` is a live leaf (no visible lineage) with
     /// provenance source `source`, with that head and its declared
     /// confidence, in entity order.
     ///
@@ -950,7 +949,6 @@ impl AletheiaDB {
             .flat_map(|record| record.sources)
             .map(|reference| reference.entity)
             .collect();
-        let now = time::now();
         let historical = self.historical.read();
         cited
             .into_iter()
@@ -958,7 +956,7 @@ impl AletheiaDB {
                 // `resolve_ref` follows the entity to its head; the pinned
                 // version only sets the returned status, which is unused here.
                 let pin = LineageRef::new(entity, VersionId::new_unchecked(0));
-                let resolved = self.resolve_ref(pin, tt, now, &historical);
+                let resolved = self.resolve_ref(pin, tt, tt, &historical);
                 if resolved.terminal.is_some()
                     || self.visible_lineage(resolved.version, tt).is_some()
                 {
