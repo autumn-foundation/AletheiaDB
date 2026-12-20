@@ -78,6 +78,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Graph traversals (`db.query().start(..).traverse(..)`, AQL `MATCH` hops,
+  the MCP `hybrid_query` hop) no longer build a path for each row when nothing
+  reads it: a query without `with_provenance()` drops the path at the top of
+  the plan, so the traversal now leaves `QueryRow::path` empty from the start.
+  Queries with `with_provenance()`, a temporal align, or an edge variable
+  still get the path. A 2-hop traversal workload makes 52% fewer allocations
+  and runs 12.5% fewer instructions. `TraversalIterator` gains an
+  `emit_paths` builder (on by default).
 - `ORDER BY ... LIMIT k` (and `SKIP s LIMIT k`) in AQL and single-variable
   Cypher keeps only the first `k` (or `s + k`) sorted rows instead of sorting
   every matched row: most rows are compared once, against the largest row
