@@ -81,11 +81,14 @@ impl Error {
             Self::Namespace(e) => namespace(e),
             Self::Tenant(e) => tenant(e),
             // A PITR target outside the window is a caller fault. A window
-            // that crosses a vocabulary change is also a caller fault.
+            // that crosses a vocabulary change is also a caller fault. So is
+            // restoring an encrypted backup without its key, or with another.
             #[cfg(not(target_arch = "wasm32"))]
             Self::Backup(
                 BackupError::TargetOutsideWindow { .. }
-                | BackupError::WindowCrossesVocabularyChange { .. },
+                | BackupError::WindowCrossesVocabularyChange { .. }
+                | BackupError::EncryptedArtifact
+                | BackupError::DecryptionFailed(_),
             ) => (ErrorCode::FailedPrecondition, false),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Backup(_) => (ErrorCode::Internal, false),

@@ -187,7 +187,7 @@ fn empty_payload() -> BackupPayload {
 #[test]
 fn encode_artifact_produces_valid_header() {
     let payload = empty_payload();
-    let bytes = encode_artifact(&payload).unwrap();
+    let bytes = encode_artifact(&payload, None).unwrap();
     assert!(bytes.len() >= 6);
     assert_eq!(&bytes[..4], &BACKUP_MAGIC);
     assert_eq!(
@@ -201,7 +201,7 @@ fn encode_then_decode_roundtrip() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("rt.albk");
     let payload = empty_payload();
-    write_artifact(&payload, &path).unwrap();
+    write_artifact(&payload, &path, None).unwrap();
     let restored = read_artifact(&path).unwrap();
     assert_eq!(restored.source_lsn, 0);
     assert_eq!(restored.current_node_count, 0);
@@ -818,7 +818,7 @@ fn vector_index_configs_round_trip_through_artifact() {
     assert_eq!(payload.vector_indexes.current.len(), 1);
     assert_eq!(payload.vector_indexes.temporal.len(), 1);
 
-    write_artifact(&payload, &path).unwrap();
+    write_artifact(&payload, &path, None).unwrap();
     let restored = read_artifact(&path).unwrap();
     assert_eq!(restored.vector_indexes, payload.vector_indexes);
 }
@@ -850,9 +850,9 @@ fn read_artifact_rejects_corrupt_v2_payload() {
 fn read_artifact_rejects_future_version() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("future.albk");
-    let mut bytes = encode_artifact(&empty_payload()).unwrap();
+    let mut bytes = encode_artifact(&empty_payload(), None).unwrap();
     // Corrupt the header to claim a version newer than this build supports.
-    bytes[4..6].copy_from_slice(&(BACKUP_FORMAT_VERSION + 1).to_le_bytes());
+    bytes[4..6].copy_from_slice(&(ENCRYPTED_BACKUP_FORMAT_VERSION + 1).to_le_bytes());
     std::fs::write(&path, &bytes).unwrap();
 
     let err = read_artifact(&path).unwrap_err();
@@ -867,7 +867,7 @@ fn read_artifact_rejects_future_version() {
 fn read_artifact_rejects_unassigned_version_zero() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("zero.albk");
-    let mut bytes = encode_artifact(&empty_payload()).unwrap();
+    let mut bytes = encode_artifact(&empty_payload(), None).unwrap();
     // Corrupt the header to claim an unassigned version (below the
     // legacy version-1 floor, not a valid value in either scheme).
     bytes[4..6].copy_from_slice(&0u16.to_le_bytes());
@@ -918,7 +918,7 @@ fn write_artifact_reports_unwritable_target() {
     // The parent of the target is a regular file, so the atomic write fails.
     let blocker = dir.path().join("blocker");
     std::fs::write(&blocker, b"").unwrap();
-    let err = write_artifact(&empty_payload(), &blocker.join("out.albk")).unwrap_err();
+    let err = write_artifact(&empty_payload(), &blocker.join("out.albk"), None).unwrap_err();
     assert!(
         matches!(err, BackupError::Io(_)),
         "unexpected error {err:?}"
@@ -944,7 +944,7 @@ fn materialize_failure_leaves_restore_sentinel() {
         // A directory where the file must go makes that one write fail.
         std::fs::create_dir_all(blocked(&manager)).unwrap();
 
-        let err = materialize_to_dir(&empty_payload(), dir.path()).unwrap_err();
+        let err = materialize_to_dir(&empty_payload(), dir.path(), None).unwrap_err();
         assert!(matches!(err, BackupError::Io(_)), "{name}: {err:?}");
         assert!(
             manager.indexes_path().join(".restore-in-progress").exists(),
@@ -962,9 +962,154 @@ fn materialize_into_a_file_path_yields_io() {
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("not_a_dir");
     std::fs::write(&file, b"").unwrap();
-    let err = materialize_to_dir(&empty_payload(), &file).unwrap_err();
+    let err = materialize_to_dir(&empty_payload(), &file, None).unwrap_err();
     assert!(
         matches!(err, BackupError::Io(_)),
         "unexpected error {err:?}"
     );
+}
+
+// ── Encrypted artifacts (Warden: backups of an encrypted database) ──────────
+
+fn test_artifact_key(seed: u8) -> ArtifactKey {
+    let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
+    bytes[0] = seed;
+    bytes[7] = seed.wrapping_mul(3);
+    ArtifactKey {
+        cipher: Arc::new(crate::encryption::cipher::Aes256GcmCipher::new(&bytes)),
+        key_version: 4,
+        kdf: KeyDerivationAlgorithm::HkdfSha384,
+    }
+}
+
+fn resolver_for(
+    key: &ArtifactKey,
+) -> impl Fn(KeyDerivationAlgorithm, Algorithm) -> Result<Arc<dyn Cipher>, BackupError> + '_ {
+    move |kdf, algorithm| {
+        assert_eq!(kdf, key.kdf, "the header must name the backup's KDF");
+        assert_eq!(algorithm, Algorithm::Aes256Gcm);
+        Ok(Arc::clone(&key.cipher))
+    }
+}
+
+#[test]
+fn encrypted_artifact_round_trips_and_reports_its_key() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("enc.albk");
+    let key = test_artifact_key(1);
+    write_artifact(&empty_payload(), &path, Some(&key)).unwrap();
+
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(&bytes[..4], &BACKUP_MAGIC);
+    assert_eq!(
+        u16::from_le_bytes([bytes[4], bytes[5]]),
+        ENCRYPTED_BACKUP_FORMAT_VERSION
+    );
+
+    let resolve = resolver_for(&key);
+    let (payload, opened) = read_artifact_with_key(&path, Some(&resolve)).unwrap();
+    assert_eq!(payload.source_lsn, empty_payload().source_lsn);
+    let opened = opened.expect("an encrypted artifact reports its key");
+    assert_eq!(opened.key_version, 4);
+    assert_eq!(opened.kdf, KeyDerivationAlgorithm::HkdfSha384);
+    assert!(format!("{opened:?}").contains("key_version: 4"));
+}
+
+#[test]
+fn encrypted_artifact_without_a_key_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("enc.albk");
+    write_artifact(&empty_payload(), &path, Some(&test_artifact_key(1))).unwrap();
+    assert_eq!(
+        read_artifact(&path).unwrap_err(),
+        BackupError::EncryptedArtifact
+    );
+}
+
+#[test]
+fn encrypted_artifact_with_another_key_fails_decryption() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("enc.albk");
+    write_artifact(&empty_payload(), &path, Some(&test_artifact_key(1))).unwrap();
+    let other = test_artifact_key(2);
+    let resolve = resolver_for(&other);
+    assert!(matches!(
+        read_artifact_with_key(&path, Some(&resolve)).unwrap_err(),
+        BackupError::DecryptionFailed(_)
+    ));
+}
+
+#[test]
+fn encrypted_artifact_header_tampering_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("enc.albk");
+    let key = test_artifact_key(1);
+    let good = encode_artifact(&empty_payload(), Some(&key)).unwrap();
+    let permissive = |_: KeyDerivationAlgorithm, _: Algorithm| Ok(Arc::clone(&key.cipher));
+
+    // An unknown KDF byte.
+    let mut bytes = good.clone();
+    bytes[6] = 0xEE;
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(matches!(
+        read_artifact_with_key(&path, Some(&permissive)).unwrap_err(),
+        BackupError::Corrupt(_)
+    ));
+
+    // A key generation edited in the AEIX header (authenticated as AAD).
+    let mut bytes = good.clone();
+    bytes[7 + 6] ^= 0x01;
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(matches!(
+        read_artifact_with_key(&path, Some(&permissive)).unwrap_err(),
+        BackupError::DecryptionFailed(_)
+    ));
+
+    // An unknown algorithm id.
+    let mut bytes = good.clone();
+    bytes[7 + 5] = 0xEE;
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(matches!(
+        read_artifact_with_key(&path, Some(&permissive)).unwrap_err(),
+        BackupError::Corrupt(_)
+    ));
+
+    // A version-9 header over a plaintext body.
+    let mut bytes = encode_artifact(&empty_payload(), None).unwrap();
+    bytes[4..6].copy_from_slice(&ENCRYPTED_BACKUP_FORMAT_VERSION.to_le_bytes());
+    bytes.insert(6, 1);
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(matches!(
+        read_artifact_with_key(&path, Some(&permissive)).unwrap_err(),
+        BackupError::Corrupt(_)
+    ));
+
+    // A body cut off after the version.
+    std::fs::write(&path, &good[..ARTIFACT_HEADER_LEN]).unwrap();
+    assert!(matches!(
+        read_artifact_with_key(&path, Some(&permissive)).unwrap_err(),
+        BackupError::Corrupt(_)
+    ));
+}
+
+#[test]
+fn encrypted_materialize_writes_no_plaintext_index_file() {
+    let dir = TempDir::new().unwrap();
+    let key = test_artifact_key(5);
+    materialize_to_dir(&empty_payload(), dir.path(), Some(&key)).unwrap();
+    let manager = IndexPersistenceManager::new(dir.path());
+    for path in [
+        manager.interner_path(),
+        manager.graph_path().join("adjacency.idx"),
+        manager.temporal_path().join("versions.idx"),
+        manager.manifest_path(),
+    ] {
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            is_encrypted_index(&bytes),
+            "{} must be written encrypted",
+            path.display()
+        );
+        assert_eq!(index_file_key_version(&bytes), Some(4));
+    }
 }

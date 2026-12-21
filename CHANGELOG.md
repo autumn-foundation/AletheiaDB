@@ -149,6 +149,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Backups of an encrypted database are encrypted. Before, `AletheiaDB::backup`
+  and `aletheia backup` wrote the `.albk` artifact as plain zstd whatever the
+  database's encryption at rest, so anyone holding a copy of the file could
+  read every node, edge, property value and version with
+  `AletheiaDB::restore` and no key. The artifact is now sealed with the
+  database's index key (format version `9`; a database without encryption
+  still writes version `8`). Restore one with the new
+  `AletheiaDB::restore_encrypted` / `restore_to_data_dir_encrypted`, or
+  `aletheia restore --key-file` / `--env-var` / `ALETHEIADB_CONFIG`; the
+  restored database is encrypted under the same key. The keyless restores
+  answer the new `BackupError::EncryptedArtifact`, and a wrong key
+  `BackupError::DecryptionFailed` (both `FAILED_PRECONDITION`). Backups taken
+  before this release stay plaintext: replace them and destroy the old copies.
+  An older build refuses a version-9 artifact as too new.
+
 - Provenance hash chain: `verify_chain` and `aletheia verify` now detect an
   at-rest edit to a version's interval end. Before, someone who could write
   the data directory could rewrite the persisted temporal index to erase a
