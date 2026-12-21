@@ -20,6 +20,7 @@
 //! If the interner is not restored to the exact same state, these IDs will map to incorrect strings,
 //! causing data corruption.
 
+use crate::core::interning::StringInterner;
 use crate::core::{GLOBAL_INTERNER, InternedString};
 use std::collections::HashMap;
 use std::path::Path;
@@ -310,8 +311,14 @@ impl FileSpace {
     /// Appends each live string that the table lacks, in live order.
     /// Returns whether the table grew.
     pub(crate) fn extend_from_live(&mut self) -> bool {
+        self.extend_from(&GLOBAL_INTERNER)
+    }
+
+    /// [`Self::extend_from_live`] against `interner` instead of the global
+    /// one, so tests can drive an interner of their own.
+    pub(crate) fn extend_from(&mut self, interner: &StringInterner) -> bool {
         let before = self.strings.len();
-        for string in GLOBAL_INTERNER.get_all_strings() {
+        for string in interner.get_all_strings() {
             if !self.ids.contains_key(string.as_str()) {
                 self.push(Arc::from(string));
             }

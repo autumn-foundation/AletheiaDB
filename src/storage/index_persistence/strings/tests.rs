@@ -521,3 +521,90 @@ fn file_space_maps_a_missing_live_id_to_the_unmappable_id() {
         "got {mapped:?}"
     );
 }
+
+/// One step of the [`FileSpace`] differential below.
+#[derive(Debug, Clone)]
+enum SpaceOp {
+    /// Interns string `n` of a small pool (may hit the capacity cap).
+    Intern(u8),
+    /// Extends the table from the interner.
+    Extend,
+    /// Clears the interner (a fresh id space, as tests do to the global one).
+    Clear,
+}
+
+fn space_op() -> impl proptest::strategy::Strategy<Value = SpaceOp> {
+    use proptest::prelude::*;
+    prop_oneof![
+        6 => (0u8..24).prop_map(SpaceOp::Intern),
+        3 => Just(SpaceOp::Extend),
+        1 => Just(SpaceOp::Clear),
+    ]
+}
+
+proptest::proptest! {
+    /// `FileSpace::extend_from` appends exactly what a full rescan of the
+    /// interner would append: each live string it lacks, in live id order,
+    /// across capacity rollbacks and interner clears. The reference rescans
+    /// `get_all_strings` on every extend.
+    #[test]
+    fn file_space_extend_matches_a_full_rescan(
+        seed in proptest::collection::vec("[a-c]{1,2}", 0..4),
+        cap in 4usize..20,
+        ops in proptest::collection::vec(space_op(), 1..80),
+    ) {
+        let interner = StringInterner::with_max_capacity(cap);
+        let mut space = FileSpace::default();
+        space.seed(seed.iter().map(|s| Arc::from(s.as_str())));
+        let mut reference: Vec<String> = seed.clone();
+        for op in ops {
+            match op {
+                SpaceOp::Intern(n) => {
+                    let _ = interner.intern(format!("pool-{n}"));
+                }
+                SpaceOp::Clear => interner.clear(),
+                SpaceOp::Extend => {
+                    let before = reference.len();
+                    for string in interner.get_all_strings() {
+                        if !reference.contains(&string) {
+                            reference.push(string);
+                        }
+                    }
+                    let grew = space.extend_from(&interner);
+                    proptest::prop_assert_eq!(grew, reference.len() != before);
+                    proptest::prop_assert_eq!(&space.data().strings, &reference);
+                }
+            }
+        }
+    }
+}
+
+/// Strings interned on other threads while a table extends are all in the
+/// table after a final extend, each once.
+#[test]
+fn file_space_extend_keeps_every_string_interned_during_it() {
+    let interner = Arc::new(StringInterner::new());
+    let mut space = FileSpace::default();
+    space.seed(std::iter::empty());
+    let writers: Vec<_> = (0..4)
+        .map(|t| {
+            let interner = Arc::clone(&interner);
+            std::thread::spawn(move || {
+                for i in 0..500 {
+                    interner.intern(format!("w{t}-{i}")).expect("intern");
+                }
+            })
+        })
+        .collect();
+    for _ in 0..50 {
+        space.extend_from(&interner);
+    }
+    for writer in writers {
+        writer.join().expect("writer");
+    }
+    space.extend_from(&interner);
+    let strings = space.data().strings;
+    assert_eq!(strings.len(), 2000);
+    let unique: std::collections::HashSet<&String> = strings.iter().collect();
+    assert_eq!(unique.len(), 2000);
+}
