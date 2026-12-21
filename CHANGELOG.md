@@ -92,6 +92,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The `aletheia` CLI's graph verbs (`node`, `edge`, `traverse`, `backup`,
+  `verify`, `import`, `export`, `audit-export`) exit 1 when neither
+  `ALETHEIADB_DATA_DIR` nor `ALETHEIADB_CONFIG` is set, and the error names
+  both variables. They used to run on a throwaway database deleted at exit:
+  `node create` printed an id nothing could read back, `backup` wrote an empty
+  `.albk` with `"ok": true`, and reads said "not found". Scripts that relied
+  on that throwaway database should set `ALETHEIADB_DATA_DIR` to a temporary
+  directory; `aletheia demo` still needs no database.
 - Graph traversals (`db.query().start(..).traverse(..)`, AQL `MATCH` hops,
   the MCP `hybrid_query` hop) no longer build a path for each row when nothing
   reads it: a query without `with_provenance()` drops the path at the top of
