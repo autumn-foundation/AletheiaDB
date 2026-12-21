@@ -5812,6 +5812,8 @@ impl ResultIterator for CountIterator {
 #[cfg(test)]
 mod count_tests;
 #[cfg(test)]
+mod project_tests;
+#[cfg(test)]
 mod sort_limit_tests;
 #[cfg(test)]
 mod tests;
