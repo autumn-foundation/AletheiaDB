@@ -137,46 +137,21 @@ impl NamespaceRegistry {
             save_lock: parking_lot::Mutex::new(()),
         };
         #[cfg(feature = "serde")]
-        if let Some(path) = path {
-            match std::fs::read_to_string(&path) {
-                Ok(contents) => match serde_json::from_str::<PersistedRegistry>(&contents) {
-                    Ok(parsed) if parsed.version <= PERSIST_FORMAT_VERSION => {
-                        let mut entries = registry.entries.write();
-                        for entry in parsed.namespaces {
-                            let info: NamespaceInfo = entry.into();
-                            // Never let a persisted `default` shadow the synthetic one.
-                            if info.name != Namespace::DEFAULT {
-                                entries.insert(info.name.clone(), info);
-                            }
-                        }
-                    }
-                    Ok(parsed) => {
-                        log_registry_warning(&format!(
-                            "namespace registry at {} has unsupported future version {} (this \
-                             build understands up to {}); quarantining it and starting empty",
-                            path.display(),
-                            parsed.version,
-                            PERSIST_FORMAT_VERSION
-                        ));
-                        quarantine_corrupt_registry(&path);
-                    }
-                    Err(e) => {
-                        log_registry_warning(&format!(
-                            "failed to parse namespace registry at {} ({e}); quarantining it and \
-                             starting empty",
-                            path.display()
-                        ));
-                        quarantine_corrupt_registry(&path);
-                    }
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    log_registry_warning(&format!(
-                        "failed to read namespace registry at {} ({e}); quarantining it and \
-                         starting empty",
-                        path.display()
-                    ));
-                    quarantine_corrupt_registry(&path);
+        if let Some(path) = path
+            && let crate::db::durable_write::SidecarRead::Loaded(parsed) =
+                crate::db::durable_write::read_sidecar::<PersistedRegistry>(
+                    &path,
+                    "namespace registry",
+                    PERSIST_FORMAT_VERSION,
+                    |p| p.version,
+                )
+        {
+            let mut entries = registry.entries.write();
+            for entry in parsed.namespaces {
+                let info: NamespaceInfo = entry.into();
+                // Never let a persisted `default` shadow the synthetic one.
+                if info.name != Namespace::DEFAULT {
+                    entries.insert(info.name.clone(), info);
                 }
             }
         }
@@ -359,32 +334,6 @@ impl NamespaceRegistry {
 
         crate::db::durable_write::write_sidecar(path, &serialized)?;
         Ok(())
-    }
-}
-
-/// Emit a namespace-registry warning under either logging configuration
-/// (mirrors the snapshot registry).
-#[cfg(feature = "serde")]
-fn log_registry_warning(message: &str) {
-    #[cfg(feature = "observability")]
-    tracing::warn!("{}", message);
-    #[cfg(not(feature = "observability"))]
-    eprintln!("WARNING: {}", message);
-}
-
-/// Move a corrupt/unreadable sidecar aside (`*.corrupt`) so startup proceeds
-/// with an empty registry while preserving the bad bytes for inspection.
-#[cfg(feature = "serde")]
-fn quarantine_corrupt_registry(path: &std::path::Path) {
-    let mut corrupt = path.as_os_str().to_owned();
-    corrupt.push(".corrupt");
-    let corrupt = PathBuf::from(corrupt);
-    if let Err(e) = std::fs::rename(path, &corrupt) {
-        log_registry_warning(&format!(
-            "could not quarantine corrupt namespace registry {} -> {}: {e}",
-            path.display(),
-            corrupt.display()
-        ));
     }
 }
 

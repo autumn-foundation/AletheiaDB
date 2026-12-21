@@ -48,6 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Drift monitors (experimental, `semantic-temporal`): a corrupt, unreadable or
+  newer-version `drift_monitors.json` now logs a warning when it is moved
+  aside to `drift_monitors.json.corrupt`, as the snapshot, namespace, tenant
+  and trust-policy registries already did. Before, the monitors vanished with
+  no message.
+
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
   returned every matched node instead of the number (4,157 whole nodes for

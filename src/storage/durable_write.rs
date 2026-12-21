@@ -11,6 +11,11 @@
 //!   a missing parent directory and fails the save if the directory fsync
 //!   fails, so a registry never reports a change that a crash could undo.
 //!
+//! [`read_sidecar`] is the matching load for those sidecars: a missing file
+//! is the first run, and a file that cannot be read, parsed, or understood is
+//! logged and moved aside to `{path}.corrupt` so startup never bricks
+//! (Issue #3370).
+//!
 //! Kept in its own module so these writers share the exact same crash-safe
 //! ordering without pulling in the (large, disk/encryption-only) rotation
 //! engine.
@@ -99,6 +104,75 @@ pub(crate) fn write_sidecar(path: &std::path::Path, bytes: &[u8]) -> std::io::Re
         std::fs::File::open(parent)?.sync_all()?;
     }
     Ok(())
+}
+
+/// What [`read_sidecar`] found at a registry sidecar path.
+#[cfg(feature = "serde")]
+pub(crate) enum SidecarRead<T> {
+    /// No file at the path: the first-run case. Nothing is logged or moved.
+    Missing,
+    /// The file parsed, and its version is one this build understands.
+    Loaded(T),
+    /// The file could not be read or parsed, or names a newer version than
+    /// this build understands. A warning was logged and the file was moved to
+    /// `{path}.corrupt`; the registry starts empty.
+    Quarantined,
+}
+
+/// Load a JSON registry sidecar written by [`write_sidecar`].
+///
+/// `registry` names the registry in warnings (for example `"snapshot
+/// registry"`). `version_of` reads the format version from the parsed file;
+/// a version above `max_version` is quarantined like corruption, so a newer
+/// file is never misread. A failed quarantine rename is logged, never fatal:
+/// the next save overwrites the file atomically.
+#[cfg(feature = "serde")]
+pub(crate) fn read_sidecar<T: serde::de::DeserializeOwned>(
+    path: &std::path::Path,
+    registry: &str,
+    max_version: u32,
+    version_of: impl FnOnce(&T) -> u32,
+) -> SidecarRead<T> {
+    let problem = match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return SidecarRead::Missing,
+        Err(e) => format!("failed to read {registry} at {} ({e})", path.display()),
+        Ok(contents) => match serde_json::from_str::<T>(&contents) {
+            Err(e) => format!("failed to parse {registry} at {} ({e})", path.display()),
+            Ok(parsed) => {
+                let version = version_of(&parsed);
+                if version <= max_version {
+                    return SidecarRead::Loaded(parsed);
+                }
+                format!(
+                    "{registry} at {} has unsupported future version {version} (this build \
+                     understands up to {max_version})",
+                    path.display()
+                )
+            }
+        },
+    };
+    log_sidecar_warning(&format!(
+        "{problem}; quarantining it and starting with an empty registry"
+    ));
+    let mut corrupt = path.as_os_str().to_owned();
+    corrupt.push(".corrupt");
+    let corrupt = std::path::PathBuf::from(corrupt);
+    if let Err(e) = std::fs::rename(path, &corrupt) {
+        log_sidecar_warning(&format!(
+            "could not quarantine corrupt {registry} {} -> {}: {e}",
+            path.display(),
+            corrupt.display()
+        ));
+    }
+    SidecarRead::Quarantined
+}
+
+#[cfg(feature = "serde")]
+fn log_sidecar_warning(message: &str) {
+    #[cfg(feature = "observability")]
+    tracing::warn!("{}", message);
+    #[cfg(not(feature = "observability"))]
+    eprintln!("WARNING: {}", message);
 }
 
 #[cfg(test)]
