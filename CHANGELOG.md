@@ -48,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `find_similar` (MCP) and `find_similar_scoped` /
+  `find_similar_by_embedding_scoped` no longer collect every node of the scope
+  before each search; they probe each candidate's namespace in O(1). With no
+  `namespace` argument the MCP tool searches the `default` namespace, so every
+  call paid for the whole namespace: on the 10K-node nightly fixture the p50
+  drops from 1430.6 µs to 533.9 µs (-63%).
+
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
   returned every matched node instead of the number (4,157 whole nodes for
