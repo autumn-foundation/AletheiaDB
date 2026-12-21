@@ -161,6 +161,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   multi-variable harness the friend-of-a-friend read (about 2,000 matched rows
   for `LIMIT 20` at 5,000 nodes) runs 10% fewer instructions at 1,000 nodes,
   15% at 5,000 and 19% at 20,000; the whole workload falls 8%, 12% and 15%.
+- An AQL `RETURN n.name, n.age` now looks up each returned property name once
+  per query instead of twice per row. It turned each name into the database's
+  internal key through a shared lookup table, once to read the value and once
+  more to build the returned row. Rows are unchanged. On the Ledger
+  `ORDER BY ... LIMIT` harness, instructions fall 26% at 1,000 nodes, 31% at
+  5,000 and 32% at 20,000; `MATCH (n:Person) RETURN n.name, n.age, n.email
+  ORDER BY ... LIMIT 10` falls 39%.
 
 ### Security
 

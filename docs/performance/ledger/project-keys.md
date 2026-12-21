@@ -58,6 +58,60 @@ At 5,000 nodes each projected key costs ~312 Ir in `get` and ~552 Ir in
   only after, keys never interned, duplicate and empty projections,
   non-node rows, input errors and a value too deep to size.
 
+## After: each projected key is resolved once per iterator
+
+`ProjectIterator::new` resolves each projected key to its interned id with
+one `get_id` (`ProjectedKey`). Per row, it reads the value with
+`PropertyMap::get_by_interned_key` and inserts it with
+`PropertyMapBuilder::try_insert_known_key`, which takes the key's length
+from the name the iterator holds instead of the interner. A key with no id
+yet is looked up again on each later row until it has one, so a key that a
+concurrent write interns mid-query is still projected. The size check that
+fails on a too-deep value runs as before, so the same rows error. The plan
+is unchanged.
+
+### Instructions (same harness, same fixture)
+
+| Nodes | before | after | delta | project own before | after | delta |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 178,075,359 | 131,901,559 | -25.9% | 76,840,522 | 29,879,002 | -61.1% |
+| 5,000 | 762,917,352 | 528,017,970 | -30.8% | 380,285,926 | 146,786,844 | -61.4% |
+| 20,000 | 2,914,672,107 | 1,974,836,955 | -32.2% | 1,536,398,571 | 587,308,675 | -61.8% |
+
+| 5,000 nodes | before | after | delta |
+|---|---:|---:|---:|
+| q0 (3 keys, 4,157 rows) | 402,079,256 | 245,599,749 | -38.9% |
+| q1 (3 keys, ~100 rows) | 38,591,616 | 25,420,274 | -34.1% |
+| q2 (1 key) | 138,389,992 | 117,706,441 | -14.9% |
+| q3 (2 keys, `WHERE n.age > k`) | 183,578,034 | 137,012,568 | -25.4% |
+
+### Work counter: by-name interner lookups
+
+Calls into the interner's `DashMap<Arc<str>, _>::get` (callgrind call
+counts, whole `run_queries`):
+
+| Nodes | before | after | delta |
+|---:|---:|---:|---:|
+| 1,000 | 293,852 | 138,765 | -52.8% |
+| 5,000 | 1,263,436 | 485,535 | -61.6% |
+| 20,000 | 4,818,519 | 1,701,847 | -64.7% |
+
+In `ProjectIterator` they go from 2 per projected key per row (752,452 at
+5,000 nodes) to one per key per query. Most of what is left is the sort:
+`SortIterator::property_sort_value` reads each sort key by name
+(`PropertyMap::get`, 415,698 calls, 24.7% of the 5k run after this change).
+
+### Equivalence
+
+- `verify`: 272 statements, 0 mismatches against the ordered oracle, before
+  and after.
+- `dump` digests unchanged: 1,000 nodes `1a0bedb61eee77aa`, 5,000 nodes
+  `376025d48f1c551b` (4,160 statements: ties, absent keys, `Int`/`Float`
+  keys, `DISTINCT`, aggregation, a traversal, `AS OF`, deleted, retracted
+  and namespaced nodes, three namespace scopes, and Cypher).
+- `project_tests.rs` passes unchanged against the new code, including the
+  late-interned key and the too-deep value.
+
 ### Reproduce
 
 ```text

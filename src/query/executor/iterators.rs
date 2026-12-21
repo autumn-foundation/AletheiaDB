@@ -3954,7 +3954,36 @@ fn is_resource_exhausted(e: &crate::core::error::Error) -> bool {
 /// Iterator for projecting specific properties from query results.
 pub struct ProjectIterator {
     input: Box<dyn ResultIterator>,
-    properties: Vec<String>,
+    /// The projected keys, sorted and deduplicated, each with its interned
+    /// id once the global interner has one. See [`ProjectedKey`].
+    keys: Vec<ProjectedKey>,
+}
+
+/// One key of a [`ProjectIterator`], resolved to its interned id at most
+/// once per iterator instead of twice per row.
+///
+/// By name, each row would pay two lookups in the global interner's
+/// `DashMap<Arc<str>, _>` per key (SipHash, shard lock, probe): one in
+/// [`PropertyMap::get`] and one more when the builder interns the key for
+/// the projected map. An interned id never changes for its string, so it
+/// stays valid for the life of the iterator. A key with no id yet cannot be
+/// in any node's map; it is looked up again on later rows, so a key that a
+/// concurrent write interns mid-query is still projected, as before.
+struct ProjectedKey {
+    name: String,
+    id: Option<PropertyKey>,
+}
+
+impl ProjectedKey {
+    /// The key's interned id, resolving it now if it was not interned
+    /// before. `None` while no string with this name has been interned.
+    #[inline]
+    fn id(&mut self) -> Option<PropertyKey> {
+        if self.id.is_none() {
+            self.id = GLOBAL_INTERNER.get_id(&self.name);
+        }
+        self.id
+    }
 }
 
 impl ProjectIterator {
@@ -3963,7 +3992,14 @@ impl ProjectIterator {
         // Deduplicate properties to prevent errors when projecting same property multiple times
         properties.sort();
         properties.dedup();
-        ProjectIterator { input, properties }
+        let keys = properties
+            .into_iter()
+            .map(|name| {
+                let id = GLOBAL_INTERNER.get_id(&name);
+                ProjectedKey { name, id }
+            })
+            .collect();
+        ProjectIterator { input, keys }
     }
 }
 
@@ -3973,12 +4009,14 @@ impl ResultIterator for ProjectIterator {
             Some(Ok(mut row)) => {
                 if let Some(node) = row.entity.as_node() {
                     let mut new_props = crate::core::PropertyMapBuilder::new();
-                    for prop in &self.properties {
-                        if let Some(val) = node.properties.get(prop) {
-                            new_props = match new_props.try_insert(prop, val.clone()) {
-                                Ok(p) => p,
-                                Err(e) => return Some(Err(e)),
-                            };
+                    for key in &mut self.keys {
+                        let Some(id) = key.id() else { continue };
+                        if let Some(val) = node.properties.get_by_interned_key(&id) {
+                            new_props =
+                                match new_props.try_insert_known_key(id, &key.name, val.clone()) {
+                                    Ok(p) => p,
+                                    Err(e) => return Some(Err(e)),
+                                };
                         }
                     }
                     let new_node = crate::core::graph::Node::new(
