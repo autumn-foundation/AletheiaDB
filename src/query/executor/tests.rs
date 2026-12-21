@@ -591,6 +591,80 @@ fn test_plan_needs_edge_binding_detects_edge_var_references() {
     assert!(!plan_needs_edge_binding(&traversal(node_scan())));
 }
 
+#[test]
+fn test_row_needs_builds_paths_only_when_a_reader_sees_them() {
+    use crate::query::ir::{
+        AlignNodeSource, AlignParticipant, Direction, Predicate, TemporalAlignSpec,
+    };
+    use crate::query::planner::physical::PhysicalPlan;
+    use crate::query::temporal_join::AlignMode;
+
+    let traversal = |input: PhysicalOp| PhysicalOp::IndexedTraversal {
+        input: Box::new(input),
+        direction: Direction::Outgoing,
+        label: Some("KNOWS".to_string()),
+        min_depth: 1,
+        depth: 2,
+        temporal_context: None,
+    };
+    let node_scan = || PhysicalOp::NodeScan {
+        label: Some("Person".to_string()),
+        estimated_rows: 0,
+    };
+    let plan = |root: PhysicalOp, include_provenance: bool| PhysicalPlan {
+        root,
+        estimated_cost: Default::default(),
+        temporal_context: None,
+        parallel: false,
+        include_provenance,
+    };
+
+    // A traversal under a WHERE: nothing reads the path, and the top of the
+    // plan drops it without provenance.
+    let filtered = || PhysicalOp::Filter {
+        input: Box::new(traversal(traversal(node_scan()))),
+        predicate: Predicate::True,
+    };
+    let needs = RowNeeds::of(&plan(filtered(), false));
+    assert!(!needs.paths);
+    assert!(!needs.bind_edge);
+    assert!(!plan_reads_paths(&filtered()));
+
+    // With provenance the caller sees the path.
+    assert!(RowNeeds::of(&plan(filtered(), true)).paths);
+
+    // A temporal align reads path positions, wherever it sits.
+    let align = PhysicalOp::Limit {
+        input: Box::new(PhysicalOp::TemporalAlign {
+            input: Box::new(traversal(node_scan())),
+            spec: TemporalAlignSpec {
+                mode: AlignMode::Events,
+                driver_index: 0,
+                range_start_micros: 0,
+                range_end_micros: 1,
+                as_of_system_time: 1.into(),
+                participants: vec![AlignParticipant {
+                    var: "a".to_string(),
+                    node_source: AlignNodeSource::PathIndex(0),
+                    edge_gate_path_index: None,
+                }],
+                output_items: Vec::new(),
+            },
+        }),
+        offset: 0,
+        count: 10,
+    };
+    assert!(plan_reads_paths(&align));
+    assert!(RowNeeds::of(&plan(align, false)).paths);
+
+    // Either branch of a binary operator counts.
+    let union = PhysicalOp::Union {
+        left: Box::new(node_scan()),
+        right: Box::new(filtered()),
+    };
+    assert!(!plan_reads_paths(&union));
+}
+
 /// Planner-invariant guard (Issue #3622 review fix): every `Filter`/`Sort`
 /// node in the physical plan for a SQL `FROM edges WHERE ... ORDER BY ...`
 /// query must root an `EdgeScan` stream (through only row-preserving unary

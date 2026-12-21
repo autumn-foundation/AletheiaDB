@@ -1580,6 +1580,10 @@ pub struct TraversalIterator {
     /// an edge variable (a `Predicate::EdgeScoped` / `SortKey::EdgeProperty`),
     /// so the overwhelming common case pays zero extra edge fetches.
     bind_edge: bool,
+    /// Whether emitted rows carry their path (`QueryRow::path`). Defaults
+    /// on. The executor turns it off when no reader in the plan sees the
+    /// path, so a row does not allocate a path that is then dropped.
+    emit_paths: bool,
     /// Optional namespace scope (Issue #3349, PR2). When set, the traversal never
     /// crosses an edge whose namespace ∉ scope, nor enqueues a target node whose
     /// namespace ∉ scope — so an out-of-scope node is never reached, emitted, or
@@ -1642,6 +1646,7 @@ impl TraversalIterator {
             historical,
             temporal_context,
             bind_edge: false,
+            emit_paths: true,
             scope: None,
             resolved_scope: ResolvedScope::All,
             frontier: VecDeque::new(),
@@ -1709,6 +1714,15 @@ impl TraversalIterator {
     #[must_use]
     pub fn bind_edges(mut self, enabled: bool) -> Self {
         self.bind_edge = enabled;
+        self
+    }
+
+    /// Set whether emitted rows carry their path in [`QueryRow::path`].
+    /// Defaults on. With it off, a row's path is `None`, unless the
+    /// traversal binds edges ([`Self::bind_edges`]), which reads the path.
+    #[must_use]
+    pub fn emit_paths(mut self, enabled: bool) -> Self {
+        self.emit_paths = enabled;
         self
     }
 
@@ -2004,9 +2018,14 @@ impl ResultIterator for TraversalIterator {
                         Err(e) => return Some(Err(e)),
                     };
                     // Issue #3794: the path is reconstructed from the arena
-                    // only for rows that are actually emitted.
-                    let path = self.materialize_path(path_head);
-                    let mut row = QueryRow::with_path(EntityResult::Node(node), path);
+                    // only for rows that are actually emitted, and only when
+                    // a reader sees it (the bound-edge lookup below reads it).
+                    let mut row = if self.emit_paths || self.bind_edge {
+                        let path = self.materialize_path(path_head);
+                        QueryRow::with_path(EntityResult::Node(node), path)
+                    } else {
+                        QueryRow::from_entity(EntityResult::Node(node))
+                    };
                     // Edge-property WHERE / ORDER BY (Issue #3622): attach the
                     // immediately-traversed edge (the last edge in the path),
                     // reconstructed at the query coordinate. Only when the plan

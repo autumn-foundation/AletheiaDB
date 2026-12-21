@@ -256,8 +256,8 @@ impl QueryExecutor {
     /// ```
     pub fn execute(&self, plan: PhysicalPlan) -> Result<QueryResults> {
         let iterator = {
-            let bind_edge = plan_needs_edge_binding(&plan.root);
-            self.build_op(&plan.root, &mut None, 0, bind_edge)?
+            let needs = RowNeeds::of(&plan);
+            self.build_op(&plan.root, &mut None, 0, needs)?
         };
         // Namespace scope (Issue #3349, PR2) is enforced at the source operators
         // during `build_op` (see `maybe_scope_source`), so everything downstream --
@@ -300,8 +300,8 @@ impl QueryExecutor {
     pub fn execute_profiled(&self, plan: &PhysicalPlan) -> Result<(QueryResults, ProfileRegistry)> {
         let mut registry: Option<ProfileRegistry> = Some(Vec::new());
         let iterator = {
-            let bind_edge = plan_needs_edge_binding(&plan.root);
-            self.build_op(&plan.root, &mut registry, 0, bind_edge)?
+            let needs = RowNeeds::of(plan);
+            self.build_op(&plan.root, &mut registry, 0, needs)?
         };
         // Scope is applied at the source operators (see `maybe_scope_source`).
         let filtered: Box<dyn ResultIterator> = Box::new(iterators::ProvenanceFilterIterator::new(
@@ -377,16 +377,15 @@ impl QueryExecutor {
     /// is `None` (the ordinary [`Self::execute`] path) no wrapping occurs and
     /// there is no measurable overhead.
     ///
-    /// `bind_edge` is computed once at the plan root: it is set when the plan
-    /// reads an edge variable (`Predicate::EdgeScoped` / `SortKey::EdgeProperty`).
-    /// When it is set, `IndexedTraversal` attaches the traversed edge to each row
-    /// (Issue #3622).
+    /// `needs` is computed once at the plan root (see [`RowNeeds`]): it says
+    /// whether `IndexedTraversal` attaches the traversed edge to each row
+    /// (Issue #3622) and whether it builds each row's path.
     fn build_op(
         &self,
         op: &PhysicalOp,
         profile: &mut Option<ProfileRegistry>,
         depth: usize,
-        bind_edge: bool,
+        needs: RowNeeds,
     ) -> Result<Box<dyn ResultIterator>> {
         // Reserve this slot before the children are built: the registry
         // stays in pre-order.
@@ -424,9 +423,9 @@ impl QueryExecutor {
             | PhysicalOp::Sort { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
             | PhysicalOp::Count { input } => {
-                let input_iter = self.build_op(input, profile, depth + 1, bind_edge)?;
+                let input_iter = self.build_op(input, profile, depth + 1, needs)?;
                 let input_iter = self.poll_deadline_between(op, input_iter);
-                self.build_pipe(op, input_iter, bind_edge)?
+                self.build_pipe(op, input_iter, needs)?
             }
             _ => self.build_source(op)?,
         };
@@ -676,12 +675,10 @@ impl QueryExecutor {
         &self,
         op: &PhysicalOp,
         input_iter: Box<dyn ResultIterator>,
-        bind_edge: bool,
+        needs: RowNeeds,
     ) -> Result<Box<dyn ResultIterator>> {
         Ok(match op {
-            PhysicalOp::IndexedTraversal { .. } => {
-                self.build_traversal(op, input_iter, bind_edge)?
-            }
+            PhysicalOp::IndexedTraversal { .. } => self.build_traversal(op, input_iter, needs)?,
             PhysicalOp::OptionalApply { steps, .. } => self.build_optional_apply(input_iter, steps),
             PhysicalOp::Filter { input, predicate } => {
                 // Edge-property WHERE (Issue #3622): over an `EdgeScan`
@@ -785,7 +782,7 @@ impl QueryExecutor {
         &self,
         op: &PhysicalOp,
         input_iter: Box<dyn ResultIterator>,
-        bind_edge: bool,
+        needs: RowNeeds,
     ) -> Result<Box<dyn ResultIterator>> {
         let PhysicalOp::IndexedTraversal {
             direction,
@@ -808,7 +805,8 @@ impl QueryExecutor {
             Arc::clone(&self.historical),
             *temporal_context,
         )
-        .bind_edges(bind_edge);
+        .bind_edges(needs.bind_edge)
+        .emit_paths(needs.paths);
         if self.scope_is_restricting()
             && let Some(scope) = &self.scope
         {
@@ -1040,6 +1038,73 @@ fn subtree_yields_edges(op: &PhysicalOp) -> bool {
         | PhysicalOp::Distinct { input, .. }
         | PhysicalOp::VectorRerank { input, .. } => subtree_yields_edges(input),
         _ => false,
+    }
+}
+
+/// What the rows of a plan must carry, computed once at the plan root.
+#[derive(Debug, Clone, Copy)]
+struct RowNeeds {
+    /// The plan references an edge variable (see [`plan_needs_edge_binding`]).
+    bind_edge: bool,
+    /// Some reader sees `QueryRow::path` (see [`plan_reads_paths`]). When
+    /// `false`, `IndexedTraversal` does not build a path for each row.
+    paths: bool,
+}
+
+impl RowNeeds {
+    fn of(plan: &PhysicalPlan) -> Self {
+        Self {
+            bind_edge: plan_needs_edge_binding(&plan.root),
+            paths: plan.include_provenance || plan_reads_paths(&plan.root),
+        }
+    }
+}
+
+/// Whether an operator inside the plan reads `QueryRow::path`.
+///
+/// Without `include_provenance`, [`iterators::ProvenanceFilterIterator`]
+/// drops every path at the top of the plan, so a path is seen only by an
+/// operator in the plan that reads it: `TemporalAlign` (its participants and
+/// gating edges can name path positions). `IndexedTraversal`'s own bound-edge
+/// lookup also reads the path; the traversal keeps the path when it binds an
+/// edge. Every other operator ignores the path or passes it on unchanged.
+fn plan_reads_paths(op: &PhysicalOp) -> bool {
+    match op {
+        PhysicalOp::TemporalAlign { .. } => true,
+        PhysicalOp::IndexedTraversal { input, .. }
+        | PhysicalOp::Filter { input, .. }
+        | PhysicalOp::Sort { input, .. }
+        | PhysicalOp::Limit { input, .. }
+        | PhysicalOp::Project { input, .. }
+        | PhysicalOp::ProjectProvenance { input, .. }
+        | PhysicalOp::Distinct { input, .. }
+        | PhysicalOp::Count { input, .. }
+        | PhysicalOp::Aggregate { input, .. }
+        | PhysicalOp::VectorRerank { input, .. }
+        | PhysicalOp::TemporalTrack { input, .. }
+        | PhysicalOp::TemporalWindowAggregate { input, .. }
+        | PhysicalOp::Materialize { input, .. }
+        | PhysicalOp::OptionalApply { input, .. } => plan_reads_paths(input),
+        PhysicalOp::HashJoin { left, right, .. }
+        | PhysicalOp::Union { left, right, .. }
+        | PhysicalOp::Intersect { left, right, .. }
+        | PhysicalOp::Except { left, right, .. } => {
+            plan_reads_paths(left) || plan_reads_paths(right)
+        }
+        // Leaf sources build no path from an input. Keep this list
+        // exhaustive with the enum, as in `plan_needs_edge_binding`: a new
+        // input-bearing operator must decide here whether it reads paths.
+        PhysicalOp::Empty
+        | PhysicalOp::NodeLookup { .. }
+        | PhysicalOp::NodeScan { .. }
+        | PhysicalOp::EdgeScan { .. }
+        | PhysicalOp::HnswSearch { .. }
+        | PhysicalOp::TemporalNodeLookup { .. }
+        | PhysicalOp::TemporalVectorSearch { .. }
+        | PhysicalOp::TemporalNodeScan { .. }
+        | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::SimilarToNode { .. }
+        | PhysicalOp::PropertyScan { .. } => false,
     }
 }
 
