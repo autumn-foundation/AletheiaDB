@@ -368,9 +368,13 @@ fn cache_keys_are_per_job() {
     assert_eq!(test_keys.len(), 1, "{test_keys:?}");
     let (_, _, key, cond) = test_keys[0];
     assert!(key.contains("matrix.rust"), "ci.yml test key {key}");
+    // Only macOS keeps a target cache. Windows never restored one and paid
+    // ~13 min to save it. On Linux the target dir outgrows the runner's disk:
+    // in 24 ubuntu test cells (2026-12-17..21) the save's tar ran the disk
+    // out 22 times, never saved, never restored, and twice killed the runner.
     assert_eq!(
         cond.as_deref(),
-        Some("runner.os != 'Windows'"),
-        "the Windows test cells must not save their target cache"
+        Some("runner.os == 'macOS'"),
+        "only the macOS test cells may save their target cache"
     );
 }
