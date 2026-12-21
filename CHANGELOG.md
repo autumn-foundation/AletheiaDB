@@ -48,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
+  language design documents. The converter dropped the call, so the query
+  returned every matched node instead of the number (4,157 whole nodes for
+  "how many people are there" on a 5,000-node graph). `COUNT(n)` counts the
+  matched rows too, and `COUNT(n.key)` counts the rows whose node stores a
+  non-null `key`. `COUNT` of a literal, of an undeclared variable or of a
+  relationship property is now an error instead of a list of rows.
 - A retracted node no longer keeps its unique-constraint value reserved.
   Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
   naming the retracted node until the process restarted (Issue #4081).
