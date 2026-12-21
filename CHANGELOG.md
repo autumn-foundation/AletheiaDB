@@ -139,6 +139,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   friend-of-a-friend read `MATCH (a:Person)-[:KNOWS]->(b)-[:KNOWS]->(c) WHERE
   a.city = 'c' AND c.age > 40 ... LIMIT 20` runs 23% fewer instructions at
   1,000, 5,000 and 20,000 nodes, and the queries allocate 43% fewer blocks.
+- A Cypher `MATCH` that returns more than one variable with `ORDER BY ...
+  LIMIT k` (or `SKIP s LIMIT k`) now keeps only the `s + k` best rows while it
+  orders them, instead of sorting every matched row and then cutting the list.
+  Rows and their order are unchanged, ties included. On the Ledger
+  multi-variable harness the friend-of-a-friend read (about 2,000 matched rows
+  for `LIMIT 20` at 5,000 nodes) runs 10% fewer instructions at 1,000 nodes,
+  15% at 5,000 and 19% at 20,000; the whole workload falls 8%, 12% and 15%.
 
 ### Security
 
