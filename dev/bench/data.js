@@ -1,5 +1,5 @@
 {
-  "lastUpdate": 1797703245331,
+  "lastUpdate": 1797825413086,
   "repoUrl": "https://github.com/autumn-foundation/AletheiaDB",
   "entries": {
     "AletheiaDB Benchmarks": [
@@ -16,43 +16,43 @@
             "username": "web-flow"
           },
           "distinct": true,
-          "id": "29d8ade943074a09330e3275d10175d497f81d85",
-          "message": "⚡ Bolt: walk one copy of the response down the token-budget ladder (instructions -28.2%, allocs -41.4%) (#4087)\n\n<!-- claude-projects-attribution: {\"github_login\":\"madmax983\"} -->\n_Requested by **Mark** · [project\nthread](https://claude.ai/code/project/chan_012twavUzhMdehf8AdP9TR5R?thread=cmsg_012twavUzhMdehf8AdP9TR5RLxJPMjvK6xZnnyC4Qx2EnK)_\n\n## 🎯 Workload\n\n`examples/bolt_budget_truncation_workload.rs` (already on trunk,\nunchanged): `list_nodes` over 3,000 nodes through\n`AletheiaMcpServer::dispatch_tool_json` with `max_response_tokens: 400`,\n30 iterations. That is the token-budget shaper (Issue #3353) walking the\nwhole ladder down to `counts_and_handles`, the case for an LLM agent\nthat says \"list these, but spend at most N tokens\".\n\n## 📈 Profile (callgrind, baseline at acb2cda, total 13,587,960,405 Ir)\n\n| Inclusive cost | Share |\n|---|---|\n| `Value` drop glue | 28.3% |\n| `BTreeMap` clone (the `value.clone()` per rung in `shape_response`) |\n24.2% |\n| `build_candidate` (120 calls = 4 rungs × 30) | 30.4% |\n| `run_list_nodes` (the handler itself) | 20.4% |\n| `from_str` of the handler's text back into a `Value` | 9.4% |\n\nThe target, the per-rung clone/drop and the duplicate summarize, is\nabout half of the program.\n\n## 💡 Hypothesis\n\n`shape_response` built each rung from a fresh deep clone of the\nresponse, so a request that reaches rung 4 deep-cloned and dropped the\n3,000-entity page four times, and ran `summarize_entities` twice (rung\n3, then again inside rung 4). The rungs are cumulative, so one copy can\nbe degraded in place.\n\n## 🔧 Change\n\n- Rung 1 attaches the `budget` block, measures, and takes it off again\n(restoring any `budget` key the handler had) if it doesn't fit. No\nclone.\n- Rung 2 elides in place.\n- Rung 3 summarizes the elided value in place. That equals summarizing\nthe original: elision only rewrites values under unprotected keys of an\nentity's `properties`, and summarizing drops exactly those values and\nreads nothing else elision changed (the reasoning is written above the\ncode).\n- Rung 4 truncates a clone of the summaries. The too-small path\nre-truncates that clone at other caps instead of re-summarizing the\noriginal up to nine more times.\n- `build_candidate` is only used by tests now, so it moves to\n`budget/unit_tests.rs`.\n\nSpec first: commit 1 adds\n`shape_response_matches_the_rebuild_every_rung_reference`, a\ndifferential proptest that compares `shape_response` with the ladder as\nfirst specified (rebuild every rung from scratch). It covers random\nentity pages, nested entities in property values, history wrappers,\nstray `budget` keys, ranked and paged tools, priority keys and caps from\n64 B to 60 KB. It passes before and after unchanged (20,000 cases\nlocally). I mutation-checked it: dropping rung 4's summaries section, or\ntreating an unranked tool as ranked, fails it at once.\n\n## 📊 Measurement (same machine, same session)\n\n| Counter | Before | After | Delta |\n|---|---|---|---|\n| callgrind Ir (program total) | 13,587,960,405 | 9,750,010,328 |\n**-28.2%** |\n| DHAT blocks | 17,401,022 | 10,200,392 | **-41.4%** |\n| DHAT bytes | 2,295,919,218 | 1,546,290,048 | **-32.7%** |\n\nThe response bytes are the same (workload sink 46200 in both runs), and\nevery existing `mcp::budget` test passes unchanged.\n\nWhat's left after this change: `run_list_nodes` 28%,\n`summarize_entities` 25% (that's the rung's output), the rung-4\nsummaries clone 6.7%, and the handler text → `Value` re-parse 13%.\nRemoving that re-parse means handlers hand back a `Value`, which is an\nAPI change, so it's out of scope here.\n\n## 🔬 Reproduce\n\n```text\ngit checkout <commit 1>   # baseline\ncargo build --profile bench --example bolt_budget_truncation_workload --features mcp-server\nvalgrind --tool=callgrind --callgrind-out-file=/tmp/cg.out target/release/examples/bolt_budget_truncation_workload\nvalgrind --tool=dhat --dhat-out-file=/tmp/dhat.out target/release/examples/bolt_budget_truncation_workload\ngit checkout <commit 2>   # repeat\n```\n\n## Gate\n\n- `cargo fmt --all`\n- `cargo +1.100.1 clippy --workspace --all-targets --features\n<CLIPPY_FEATURES>,aletheiadb/cypher -- -D warnings`: clean.\n- `cargo test --no-fail-fast --features\nconfig-toml,mcp-server,sharding-rpc,simulation,cypher --lib --tests`:\n277 binaries pass. Two fail: `test_flush_deadlock_on_io_error` and\n`test_metadata_corruption_on_error`. Those are the I/O fault-injection\ntests that always fail when run as root in this sandbox, and they are\nunrelated to this change.\n- No `unsafe`, no new dependency, no lock-order change.\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_\n\n---------\n\nCo-authored-by: Claude <noreply@anthropic.com>",
-          "timestamp": "2026-12-19T11:26:32-06:00",
-          "tree_id": "91e46d0125f2cbfecff014fa3d62079af74d4ce1",
-          "url": "https://github.com/autumn-foundation/AletheiaDB/commit/29d8ade943074a09330e3275d10175d497f81d85"
+          "id": "2b5fa766bc83a3ba909efdec933b273b8e894150",
+          "message": "🌟 Nova: Source Re-rating Preview (what if this source is wrong?) (#4095)\n\n<!-- claude-projects-attribution: {\"github_login\":\"madmax983\"} -->\n_Requested by **Mark** · [project\nthread](https://claude.ai/code/project/chan_012twavUzhMdehf8AdP9TR5R?thread=cmsg_012twavUzhMdehf8AdP9TR5RTuAsxbGktubQTidYSp7pQn)_\n\n## 💡 The Spark\n\nAn agent's memory is fed by many sources: a scraper, a tool, another\nmodel, a person. Trust propagation already turns their declared\nconfidences into a computed confidence for every derived conclusion. But\nsooner or later the agent learns that one source is worse than it\nthought (\"the scraper misreads tables\") or better (\"the registry was\nright all along\"). A provenance filter tells it *which facts* that\nsource wrote. Nothing tells it **which of its conclusions would cross\nits action line if it re-rated that source, and by how much**.\n\nRetraction preview (#4011) answers only the extreme case: confidence\nzero, per fact. This is the general case, per source.\n\n## 🛠️ The Feature\n\n```rust\nuse aletheiadb::experimental::reasoning::retraction_preview::SourceRatingQuery;\n\nlet preview = db.preview_source_rating(\n    &SourceRatingQuery::new(\"scraper\", 0.2).with_threshold(0.7),\n)?;\n// preview.rated: the scraper's facts the trust evaluator actually reads\nfor i in &preview.impacts {\n    // i.fact: i.before -> i.after (i.change()), i.depth hops away,\n    // i.crossing = Some(Falling | Rising) if it crosses 0.7\n}\n```\n\n- **Rated facts** are the facts some lineage record cites whose visible\nhead is a live leaf with provenance source exactly `source`. That is\nprecisely the set of the source's declared confidences the evaluator\nreads: a derived fact's own declared confidence is ignored, a retracted\nfact scores 0, an uncited fact feeds nothing. The head decides, so a\nfact the scraper wrote and the registry later confirmed belongs to the\nregistry.\n- **Candidates** are the trust dependents of the rated facts (ADR-0076,\nhead-following, so conclusions that cite an old version still count).\n- **`after`** comes from the same scalar evaluator as\n`computed_confidence`, with each rated head's declared confidence\nreplaced by `c`. It equals what `computed_confidence` reports once each\nrated fact is really rewritten with confidence `c`. Works both ways:\ndowngrade (falling crossings) and vindicate (rising crossings).\n\nHow: `src/db/trust.rs`'s private `Hypothesis` (a retraction predicate)\nbecame a two-hook struct, adding `rerated: Fn(VersionId) -> Option<f64>`\nwhere a leaf is scored. Keyed on the head version, so a concurrent write\nthat moves a head is simply not re-rated rather than mis-rated.\n`computed_confidence_if_retracted` keeps its signature.\n\n## 🚀 The Potential\n\n\"How much should I still believe this?\" becomes a question an LLM can\nask *before* it changes anything: rate a source down, see which\nconclusions fall below the line it acts on, and decide whether to\nre-derive them, seek corroboration, or hold off. The same hook extends\nto per-fact re-rating and to \"what if this model's outputs were 0.5?\"\nsensitivity sweeps.\n\n## ⚠️ Risk\n\nLow. Read-only, no new lock, no stored state, no on-disk change. Behind\n`semantic-reasoning` (`src/db/trust.rs` is wholly gated by it), so the\ndefault build is untouched. **No new module and no new `crate::` edge up\nthe layer map**: the API lives in the existing `retraction_preview.rs`\n(experimental→db stays at 52/52). No MCP tool (experimental cohorts ship\nin no build yet, #3995).\n\n## Tests (17 new)\n\n`src/experimental/reasoning/retraction_preview/source_rating_tests.rs`:\ndowngrade and vindicate with crossings, noisy-OR keeps other sources'\nweight, ordering by absolute change, derived / uncited / retracted facts\nnot rated, missing confidence rated, head decides the source,\nold-version citations follow the head, edge claims, unchanged count,\n`max_depth` truncation, read-only, invalid arguments, and a **proptest\nover random lineage DAGs** (mixed sources, both combinators, all three\nmissing-confidence policies): the rated set equals the cited leaves from\nthe source, and every `after` equals `computed_confidence` after the\nrated facts are really rewritten; no unreported fact moves.\n\nMutation checks: disabling the re-rating hook fails 10 of 17; dropping\nthe \"derived facts are not rated\" rule fails 2 (incl. the proptest).\n\n## Gate (local)\n\n- `cargo +1.100.1 clippy -p aletheiadb --all-targets --features\nconfig-toml,mcp-server,sharding-rpc,simulation,semantic-reasoning,cypher\n-- -D warnings`: clean\n- `cargo fmt --all -- --check`: clean\n- `cargo test --lib` with the CI features + `semantic-reasoning`: 7106\npassed, 0 failed\n- `--test module_layout` (layer ratchet) and `--test\ndocumentation_validation`: pass\n- `cargo check --features semantic-reasoning` /\n`semantic-retrieval-fusion`: pass\n\nDocs: plan `docs/plans/2026-12-20-source-rating-preview.md`, a section\nin `docs/guides/trust-propagation.md`, `docs/FEATURES.md`,\n`CHANGELOG.md` [Unreleased].\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_\n\n---------\n\nCo-authored-by: Claude <noreply@anthropic.com>",
+          "timestamp": "2026-12-20T21:46:04-06:00",
+          "tree_id": "860215ea96a71777372a4acc6ca0779511c8f17f",
+          "url": "https://github.com/autumn-foundation/AletheiaDB/commit/2b5fa766bc83a3ba909efdec933b273b8e894150"
         },
-        "date": 1797703245331,
+        "date": 1797825413086,
         "tool": "customSmallerIsBetter",
         "benches": [
           {
             "name": "target_batch_insertion/insert_1000_edges",
-            "value": 276259.3880067206,
+            "value": 279657.97839372576,
             "unit": "ns"
           },
           {
             "name": "target_single_hop/traverse_one_hop",
-            "value": 16.071997585950633,
+            "value": 16.483211199235388,
             "unit": "ns"
           },
           {
             "name": "target_time_travel/worst_case_9_deltas",
-            "value": 104.91045831921264,
+            "value": 109.00685947534662,
             "unit": "ns"
           },
           {
             "name": "target_time_travel/with_5_deltas",
-            "value": 95.35644285752804,
+            "value": 95.9933830363859,
             "unit": "ns"
           },
           {
             "name": "target_time_travel/at_anchor",
-            "value": 102.50213808600034,
+            "value": 105.5861131169975,
             "unit": "ns"
           },
           {
             "name": "target_3_hop/traverse_three_hops",
-            "value": 104.09068452030891,
+            "value": 103.42890303964616,
             "unit": "ns"
           }
         ]
