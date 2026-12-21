@@ -14,7 +14,7 @@ use dashmap::DashMap;
 use std::fmt;
 use std::hash::BuildHasherDefault;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Default maximum number of interned strings (DoS protection).
 ///
@@ -138,6 +138,19 @@ pub struct StringInterner {
     /// (new-id) intern path, so the atomic load stays off the already-interned
     /// fast path.
     max_capacity: AtomicUsize,
+    /// Process-unique tag of the current id space. It changes on
+    /// [`Self::clear`], so a reader that remembers how far it scanned
+    /// (see [`Self::for_each_string_from`]) can tell that its position no
+    /// longer means anything.
+    generation: AtomicU64,
+}
+
+/// Source of [`StringInterner::generation`] tags. Shared by every interner,
+/// so no two id spaces in the process carry the same tag.
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn fresh_generation() -> u64 {
+    NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
 }
 
 impl StringInterner {
@@ -153,6 +166,7 @@ impl StringInterner {
             id_to_string: DashMap::with_hasher(BuildHasherDefault::default()),
             next_id: AtomicU32::new(0),
             max_capacity: AtomicUsize::new(max_capacity),
+            generation: AtomicU64::new(fresh_generation()),
         }
     }
 
@@ -411,6 +425,62 @@ impl StringInterner {
         self.string_to_id.clear();
         self.id_to_string.clear();
         self.next_id.store(0, Ordering::Relaxed);
+        self.generation.store(fresh_generation(), Ordering::Relaxed);
+    }
+
+    /// The tag of the current id space. Two reads return the same tag only
+    /// if [`Self::clear`] did not run between them, and no other interner
+    /// ever returns it.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
+    /// Calls `f` with each string whose id is `start` or more, in id order.
+    ///
+    /// Like [`Self::get_all_strings`], it waits for an intern that has
+    /// reserved an id but not stored its string yet, and skips an id that a
+    /// capacity rollback gave back. It returns the scan's watermark: every id
+    /// below it was passed to `f`, so a later scan can start there. A rolled
+    /// back id can be handed out again, so the watermark stops at the first
+    /// one; ids past it may be passed to `f` again by the next scan.
+    pub(crate) fn for_each_string_from(&self, start: u32, mut f: impl FnMut(&Arc<str>)) -> u32 {
+        let end = self.next_id.load(Ordering::Relaxed);
+        let mut watermark = None;
+        for id in start..end {
+            match self.wait_for_string(id as usize) {
+                Some(string) => f(&string),
+                None => {
+                    watermark.get_or_insert(id);
+                }
+            }
+        }
+        watermark.unwrap_or(end.max(start))
+    }
+
+    /// The string at `id`, waiting while an intern that reserved `id` has not
+    /// stored it yet. `None` when `id` is at or past the next id (rolled back).
+    fn wait_for_string(&self, id: usize) -> Option<Arc<str>> {
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(entry) = self.id_to_string.get(&InternedString::from_raw(id as u32)) {
+                return Some(Arc::clone(entry.value()));
+            }
+            // Holes occur because intern() increments next_id BEFORE inserting
+            // into the map. If next_id has been rolled back (e.g. capacity
+            // exceeded), the id is not coming.
+            if id >= self.next_id.load(Ordering::Relaxed) as usize {
+                return None;
+            }
+            std::thread::yield_now();
+            // Safety valve: don't spin forever if something is truly broken
+            if started.elapsed() > MAX_SPIN_WAIT {
+                panic!(
+                    "Deadlock detected in get_all_strings: ID {} never appeared after {:?}. \
+                     This indicates a bug in the interner logic (e.g. rolled back ID not properly handled).",
+                    id, MAX_SPIN_WAIT
+                );
+            }
+        }
     }
 
     /// Get all interned strings in ID order.
@@ -449,37 +519,7 @@ impl StringInterner {
         // We must wait for it to complete to return a consistent snapshot.
         for (id, val) in strings.iter_mut().enumerate() {
             if val.is_none() {
-                // Spin-wait for the missing ID to appear.
-                // In practice this is very short (just the time for a DashMap insert).
-                let started = std::time::Instant::now();
-                loop {
-                    // Check if ID is still within valid range. If next_id has been rolled back
-                    // (e.g. due to capacity exceeded), we should stop waiting.
-                    // Note: We use relaxed ordering as we are in a spin loop.
-                    let current_max_id = self.next_id.load(Ordering::Relaxed) as usize;
-                    if id >= current_max_id {
-                        // The ID was rolled back or invalid, stop waiting.
-                        break;
-                    }
-
-                    if let Some(entry) = self.id_to_string.get(&InternedString::from_raw(id as u32))
-                    {
-                        *val = Some(entry.value().to_string());
-                        break;
-                    }
-
-                    // Yield to allow the writer thread to proceed
-                    std::thread::yield_now();
-
-                    // Safety valve: don't spin forever if something is truly broken
-                    if started.elapsed() > MAX_SPIN_WAIT {
-                        panic!(
-                            "Deadlock detected in get_all_strings: ID {} never appeared after {:?}. \
-                             This indicates a bug in the interner logic (e.g. rolled back ID not properly handled).",
-                            id, MAX_SPIN_WAIT
-                        );
-                    }
-                }
+                *val = self.wait_for_string(id).map(|s| s.to_string());
             }
         }
 

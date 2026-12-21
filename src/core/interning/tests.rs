@@ -690,3 +690,46 @@ fn get_all_strings_waits_out_a_stalled_writer() {
     assert_eq!(all.len(), base + 1);
     assert_eq!(all.last().map(String::as_str), Some("late"));
 }
+
+/// A scan stops its watermark at an id that a concurrent capacity rollback
+/// gave back, so the string that later takes that id is still scanned.
+#[test]
+fn for_each_string_from_stops_at_a_rolled_back_id() {
+    let interner = Arc::new(StringInterner::new());
+    interner.intern("kept").expect("intern");
+    // Two interns reserved ids 1 and 2 and have not stored their strings.
+    interner.next_id.store(3, Ordering::Relaxed);
+    let roller = {
+        let interner = Arc::clone(&interner);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            // Both went over the cap and gave their ids back.
+            interner.next_id.store(1, Ordering::Relaxed);
+        })
+    };
+    let mut seen = Vec::new();
+    let watermark = interner.for_each_string_from(0, |s| seen.push(s.to_string()));
+    roller.join().expect("roller");
+    assert_eq!(seen, ["kept"]);
+    assert_eq!(watermark, 1);
+
+    let reused = interner.intern("reused").expect("intern");
+    assert_eq!(reused.as_u32(), 1);
+    let mut later = Vec::new();
+    let watermark = interner.for_each_string_from(watermark, |s| later.push(s.to_string()));
+    assert_eq!(later, ["reused"]);
+    assert_eq!(watermark, 2);
+}
+
+/// A clear gives the interner a new generation; nothing else does.
+#[test]
+fn generation_changes_only_on_clear() {
+    let interner = StringInterner::new();
+    let other = StringInterner::new();
+    let first = interner.generation();
+    assert_ne!(first, other.generation());
+    interner.intern("x").expect("intern");
+    assert_eq!(interner.generation(), first);
+    interner.clear();
+    assert_ne!(interner.generation(), first);
+}

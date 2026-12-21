@@ -282,6 +282,11 @@ pub(crate) struct FileSpace {
     strings: Vec<Arc<str>>,
     /// The first file position of each string.
     ids: HashMap<Arc<str>, u32>,
+    /// How far the table has scanned the interner: every live string with
+    /// a lower id is in the table. Valid for `scanned_generation` only.
+    scanned_to: u32,
+    /// The [`StringInterner::generation`] that `scanned_to` belongs to.
+    scanned_generation: u64,
 }
 
 impl FileSpace {
@@ -294,6 +299,7 @@ impl FileSpace {
     pub(crate) fn seed(&mut self, strings: impl IntoIterator<Item = Arc<str>>) {
         self.strings.clear();
         self.ids.clear();
+        self.scanned_to = 0;
         for string in strings {
             self.push(string);
         }
@@ -316,11 +322,28 @@ impl FileSpace {
 
     /// [`Self::extend_from_live`] against `interner` instead of the global
     /// one, so tests can drive an interner of their own.
+    ///
+    /// Interner ids only grow until a clear, so it scans only the ids past
+    /// the last scan of the same id space. Every save and remap of an index
+    /// persist extends the table; a full rescan each time copied every live
+    /// string several times per persist.
     pub(crate) fn extend_from(&mut self, interner: &StringInterner) -> bool {
+        let generation = interner.generation();
+        if generation != self.scanned_generation {
+            self.scanned_generation = generation;
+            self.scanned_to = 0;
+        }
         let before = self.strings.len();
-        for string in interner.get_all_strings() {
-            if !self.ids.contains_key(string.as_str()) {
-                self.push(Arc::from(string));
+        let mut fresh = Vec::new();
+        self.scanned_to = interner.for_each_string_from(self.scanned_to, |string| {
+            if !self.ids.contains_key(string) {
+                fresh.push(Arc::clone(string));
+            }
+        });
+        for string in fresh {
+            // A string can sit at two ids only across a rollback rescan.
+            if !self.ids.contains_key(&string) {
+                self.push(string);
             }
         }
         self.strings.len() != before
