@@ -63,7 +63,7 @@
 
 #![cfg(feature = "semantic-reasoning")]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::core::error::{Error, Result, StorageError};
 use crate::core::id::{EdgeId, EntityId, NodeId, VersionId};
@@ -155,11 +155,41 @@ pub(crate) struct TrustCombination {
     pub(crate) inputs: Vec<CombinationInput>,
 }
 
-/// Facts to treat as retracted during one evaluation (a retraction preview).
-type Hypothesis<'a> = &'a dyn Fn(EntityId) -> bool;
+/// A what-if applied to one scalar evaluation (the retraction and source
+/// re-rating previews). Nothing is written.
+#[derive(Clone, Copy)]
+struct Hypothesis<'a> {
+    /// Facts treated as retracted: `0.0`, dominating their direct dependents.
+    retracted: &'a dyn Fn(EntityId) -> bool,
+    /// Leaf versions (no visible lineage) given this declared confidence in
+    /// place of the recorded one.
+    rerated: &'a dyn Fn(VersionId) -> Option<f64>,
+}
+
+impl<'a> Hypothesis<'a> {
+    /// Treat every fact for which `retracted` holds as retracted.
+    fn retracting(retracted: &'a dyn Fn(EntityId) -> bool) -> Self {
+        Self {
+            retracted,
+            rerated: &|_| None,
+        }
+    }
+
+    /// Give every leaf version for which `rerated` returns a value that
+    /// declared confidence.
+    fn rerating(rerated: &'a dyn Fn(VersionId) -> Option<f64>) -> Self {
+        Self {
+            retracted: &|_| false,
+            rerated,
+        }
+    }
+}
 
 /// The empty hypothesis: evaluate the recorded state.
-const NO_HYPOTHESIS: Hypothesis<'static> = &|_| false;
+const NO_HYPOTHESIS: Hypothesis<'static> = Hypothesis {
+    retracted: &|_| false,
+    rerated: &|_| None,
+};
 
 fn intern_to_string(label: InternedString) -> String {
     GLOBAL_INTERNER
@@ -625,14 +655,14 @@ impl AletheiaDB {
         memo: &mut HashMap<VersionId, ScalarEval>,
         stack: &mut HashSet<VersionId>,
         depth: usize,
-        retracted: Hypothesis<'_>,
+        hypothesis: Hypothesis<'_>,
     ) -> ScalarEval {
         let resolved = self.resolve_ref(reference, tt, valid_now, historical);
 
         // A hypothetically retracted fact (a retraction preview) is treated
         // exactly like a recorded retraction: 0.0, dominating. With no
         // hypothesis this branch never fires.
-        if retracted(reference.entity) {
+        if (hypothesis.retracted)(reference.entity) {
             return ScalarEval {
                 value: 0.0,
                 excluded: false,
@@ -678,7 +708,19 @@ impl AletheiaDB {
         }
 
         let eval = match self.visible_lineage(vid, tt) {
-            None => self.leaf_eval(&resolved),
+            None => match (hypothesis.rerated)(vid) {
+                // A re-rated leaf (a source re-rating preview) is evaluated
+                // as if this confidence had been declared on it.
+                Some(confidence) => ScalarEval {
+                    value: clamp01(confidence),
+                    excluded: false,
+                    dominating: false,
+                    has_missing: false,
+                    has_retracted: false,
+                    truncated: false,
+                },
+                None => self.leaf_eval(&resolved),
+            },
             Some(record) => {
                 let combinator = self.trust_policy_for_label(&resolved.label).combinator;
                 let mut child_values: Vec<Option<f64>> = Vec::with_capacity(record.sources.len());
@@ -695,7 +737,7 @@ impl AletheiaDB {
                         memo,
                         stack,
                         depth + 1,
-                        retracted,
+                        hypothesis,
                     );
                     has_missing |= child.has_missing;
                     has_retracted |= child.has_retracted;
@@ -818,18 +860,57 @@ impl AletheiaDB {
     pub(crate) fn computed_confidence_if_retracted(
         &self,
         reference: LineageRef,
-        retracted: Hypothesis<'_>,
+        retracted: &dyn Fn(EntityId) -> bool,
+    ) -> Result<(f64, f64, bool)> {
+        self.computed_confidence_under(reference, time::now(), Hypothesis::retracting(retracted))
+    }
+
+    /// The computed confidence of `reference` at transaction time and valid
+    /// time `tt`, and what it would be if every leaf version for which
+    /// `rerated` returns a value had declared that confidence, with whether
+    /// either walk hit the hard depth backstop (a source re-rating preview).
+    ///
+    /// The "after" value is exactly what
+    /// [`computed_confidence`](Self::computed_confidence) would report once
+    /// each such leaf is updated to that confidence. Nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::VersionNotFound`] if `reference` does not resolve
+    /// to an existing version of its entity.
+    pub(crate) fn computed_confidence_if_rerated(
+        &self,
+        reference: LineageRef,
+        tt: Timestamp,
+        rerated: &dyn Fn(VersionId) -> Option<f64>,
+    ) -> Result<(f64, f64, bool)> {
+        self.computed_confidence_under(reference, tt, Hypothesis::rerating(rerated))
+    }
+
+    /// The computed confidence of `reference` at transaction time and valid
+    /// time `tt`, and what it would be under `hypothesis`, with whether either
+    /// walk hit the hard depth backstop. Both walks share one evaluation
+    /// coordinate and the scalar evaluator itself. Nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError::VersionNotFound`] if `reference` does not resolve
+    /// to an existing version of its entity.
+    fn computed_confidence_under(
+        &self,
+        reference: LineageRef,
+        tt: Timestamp,
+        hypothesis: Hypothesis<'_>,
     ) -> Result<(f64, f64, bool)> {
         self.ensure_ref_exists(reference)?;
-        let now = time::now();
         let historical = self.historical.read();
         let eval = |hypothesis: Hypothesis<'_>| {
             let mut memo: HashMap<VersionId, ScalarEval> = HashMap::new();
             let mut stack: HashSet<VersionId> = HashSet::new();
             self.eval_scalar(
                 reference,
-                now,
-                now,
+                tt,
+                tt,
                 &historical,
                 &mut memo,
                 &mut stack,
@@ -838,12 +919,68 @@ impl AletheiaDB {
             )
         };
         let before = eval(NO_HYPOTHESIS);
-        let after = eval(retracted);
+        let after = eval(hypothesis);
         Ok((
             before.value,
             after.value,
             before.truncated || after.truncated,
         ))
+    }
+
+    /// Every fact some lineage record cites whose visible head at transaction
+    /// time and valid time `tt` is a live leaf (no visible lineage) with
+    /// provenance source `source`, with that head and its declared
+    /// confidence, in entity order.
+    ///
+    /// These are the facts whose declared confidence the trust evaluator
+    /// reads when it scores a conclusion: a derived head's own declared
+    /// confidence is never read, a terminal head scores `0.0` whatever was
+    /// declared, and an uncited fact feeds no conclusion. One pass over the
+    /// lineage records under one `historical` read guard.
+    pub(crate) fn cited_leaves_from_source(
+        &self,
+        source: &str,
+        tt: Timestamp,
+    ) -> Vec<(LineageRef, Option<f64>)> {
+        let cited: BTreeSet<EntityId> = self
+            .lineage
+            .records()
+            .into_iter()
+            .flat_map(|record| record.sources)
+            .map(|reference| reference.entity)
+            .collect();
+        let historical = self.historical.read();
+        cited
+            .into_iter()
+            .filter_map(|entity| {
+                // `resolve_ref` follows the entity to its head; the pinned
+                // version only sets the returned status, which is unused here.
+                let pin = LineageRef::new(entity, VersionId::new_unchecked(0));
+                let resolved = self.resolve_ref(pin, tt, tt, &historical);
+                if resolved.terminal.is_some()
+                    || self.visible_lineage(resolved.version, tt).is_some()
+                {
+                    return None;
+                }
+                let from_source = |provenance: Option<&Provenance>| {
+                    provenance.and_then(Provenance::source) == Some(source)
+                };
+                let matches = match entity {
+                    EntityId::Node(_) => historical
+                        .get_node_version(resolved.version)
+                        .is_some_and(|v| from_source(v.provenance.as_deref())),
+                    EntityId::Edge(_) => historical
+                        .get_edge_version(resolved.version)
+                        .is_some_and(|v| from_source(v.provenance.as_deref())),
+                };
+                matches.then(|| {
+                    (
+                        LineageRef::new(entity, resolved.version),
+                        resolved.confidence,
+                    )
+                })
+            })
+            .collect()
     }
 
     /// The inputs the trust evaluator reads for each fact in `facts` at

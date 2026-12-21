@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Source re-rating preview (experimental, `semantic-reasoning`):
+  `AletheiaDB::preview_source_rating(&SourceRatingQuery)` answers "what if
+  every claim from this source had confidence `c`?" before anything is
+  rewritten: the source's facts the trust evaluator reads, and every live
+  conclusion whose computed confidence would move, with its value now and
+  after and its threshold crossing (falling or rising). Read-only.
+
 - Stale premises since a checkpoint (experimental, `semantic-temporal`):
   `StalePremiseQuery::as_of(t)` runs the stale-premises audit as of a past
   transaction time, and `AletheiaDB::stale_premises_since(&StalenessSinceQuery)`
@@ -47,6 +54,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was reported `retracted`, a premise retracted from a later time was reported
   `revised`, and `stale_premises_since` reported changes that no write caused
   (#4088).
+- AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
+  language design documents. The converter dropped the call, so the query
+  returned every matched node instead of the number (4,157 whole nodes for
+  "how many people are there" on a 5,000-node graph). `COUNT(n)` counts the
+  matched rows too, and `COUNT(n.key)` counts the rows whose node stores a
+  non-null `key`. `COUNT` of a literal, of an undeclared variable or of a
+  relationship property is now an error instead of a list of rows.
 - A retracted node no longer keeps its unique-constraint value reserved.
   Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
   naming the retracted node until the process restarted (Issue #4081).
@@ -84,6 +98,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Graph traversals (`db.query().start(..).traverse(..)`, AQL `MATCH` hops,
+  the MCP `hybrid_query` hop) no longer build a path for each row when nothing
+  reads it: a query without `with_provenance()` drops the path at the top of
+  the plan, so the traversal now leaves `QueryRow::path` empty from the start.
+  Queries with `with_provenance()`, a temporal align, or an edge variable
+  still get the path. A 2-hop traversal workload makes 52% fewer allocations
+  and runs 12.5% fewer instructions. `TraversalIterator` gains an
+  `emit_paths` builder (on by default).
 - `ORDER BY ... LIMIT k` (and `SKIP s LIMIT k`) in AQL and single-variable
   Cypher keeps only the first `k` (or `s + k`) sorted rows instead of sorting
   every matched row: most rows are compared once, against the largest row
@@ -138,8 +160,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   friend-of-a-friend read `MATCH (a:Person)-[:KNOWS]->(b)-[:KNOWS]->(c) WHERE
   a.city = 'c' AND c.age > 40 ... LIMIT 20` runs 23% fewer instructions at
   1,000, 5,000 and 20,000 nodes, and the queries allocate 43% fewer blocks.
+- A Cypher `MATCH` that returns more than one variable with `ORDER BY ...
+  LIMIT k` (or `SKIP s LIMIT k`) now keeps only the `s + k` best rows while it
+  orders them, instead of sorting every matched row and then cutting the list.
+  Rows and their order are unchanged, ties included. On the Ledger
+  multi-variable harness the friend-of-a-friend read (about 2,000 matched rows
+  for `LIMIT 20` at 5,000 nodes) runs 10% fewer instructions at 1,000 nodes,
+  15% at 5,000 and 19% at 20,000; the whole workload falls 8%, 12% and 15%.
 
 ### Security
+
+- Backups of an encrypted database are encrypted. Before, `AletheiaDB::backup`
+  and `aletheia backup` wrote the `.albk` artifact as plain zstd whatever the
+  database's encryption at rest, so anyone holding a copy of the file could
+  read every node, edge, property value and version with
+  `AletheiaDB::restore` and no key. The artifact is now sealed with the
+  database's index key (format version `9`; a database without encryption
+  still writes version `8`). Restore one with the new
+  `AletheiaDB::restore_encrypted` / `restore_to_data_dir_encrypted`, or
+  `aletheia restore --key-file` / `--env-var` / `ALETHEIADB_CONFIG`; the
+  restored database is encrypted under the same key. The keyless restores
+  answer the new `BackupError::EncryptedArtifact`, and a wrong key
+  `BackupError::DecryptionFailed` (both `FAILED_PRECONDITION`). Backups taken
+  before this release stay plaintext: replace them and destroy the old copies.
+  An older build refuses a version-9 artifact as too new.
 
 - Provenance hash chain: `verify_chain` and `aletheia verify` now detect an
   at-rest edit to a version's interval end. Before, someone who could write

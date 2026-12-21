@@ -280,6 +280,36 @@ value comes from the same evaluator as `computed_confidence`, so it is what
 that call reports once the retraction lands. Nothing is written.
 Design: [plan](../plans/2026-12-11-retraction-preview.md).
 
+## Source re-rating preview: what if this source is wrong?
+
+Retraction is the extreme answer to bad evidence. More often an agent learns
+that a whole source is less reliable than it thought, or more.
+`AletheiaDB::preview_source_rating` (in
+[`retraction_preview.rs`](../../src/experimental/reasoning/retraction_preview.rs))
+answers "what if every claim from this source had confidence `c`?" before
+anything is rewritten:
+
+```rust
+use aletheiadb::experimental::reasoning::retraction_preview::SourceRatingQuery;
+
+let preview = db.preview_source_rating(
+    &SourceRatingQuery::new("scraper", 0.2).with_threshold(0.7),
+)?;
+// preview.rated: the scraper's facts the evaluator reads (cited leaves).
+for i in &preview.impacts {
+    // i.fact moves from i.before to i.after; i.crossing is Falling or Rising
+    // when it crosses 0.7. Largest change first.
+}
+```
+
+Only the facts whose declared confidence the evaluator reads are re-rated:
+live leaves (no visible lineage) that some conclusion cites, whose visible
+head has provenance source exactly `source`. A derived fact's own declared
+confidence is never read, so it is not re-rated. The "after" value is what
+`computed_confidence` reports once each rated fact is rewritten with
+confidence `c`. Nothing is written.
+Design: [plan](../plans/2026-12-20-source-rating-preview.md).
+
 ## Trust reach: whose confidence reads this fact?
 
 Derivation lineage is version-pinned; computed confidence is not. The evaluator

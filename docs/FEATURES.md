@@ -1013,6 +1013,14 @@ and after, its hop depth, and whether it loses all trust or falls below an
 optional threshold, largest drop first. Read-only. See
 [docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
+**Source re-rating preview (experimental, `semantic-reasoning`):**
+`preview_source_rating(&SourceRatingQuery)` answers "what if every claim from
+this source had confidence `c`?": the source's facts the trust evaluator
+reads, and each live conclusion whose computed confidence would move, its
+value now and after, and whether it falls below or rises above an optional
+threshold, largest change first. Read-only. See
+[docs/guides/trust-propagation.md](guides/trust-propagation.md).
+
 **Trust reach (experimental, `semantic-reasoning`):**
 `trust_dependents(&TrustReachQuery)` lists every live fact whose computed
 confidence reads a given fact, with hop depth and a shortest-path predecessor,

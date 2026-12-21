@@ -183,10 +183,10 @@ use super::ast::{
 };
 use super::builder::Query;
 use super::ir::{
-    AlignNodeSource, AlignOutputItem, AlignParticipant, Predicate, PredicateValue, ProvenanceCmp,
-    ProvenanceField, ProvenanceOperand, ProvenancePredicate, ProvenanceProjection,
-    ProvenanceProjectionItem, QueryOp, SortKey, TemporalAlignSpec, TemporalWindowSpec,
-    TraversalDepth, WindowAggFunc, WindowAggregateSpec,
+    AggregateArg, AggregateFunc, AggregateSpec, AlignNodeSource, AlignOutputItem, AlignParticipant,
+    Predicate, PredicateValue, ProvenanceCmp, ProvenanceField, ProvenanceOperand,
+    ProvenancePredicate, ProvenanceProjection, ProvenanceProjectionItem, QueryOp, SortKey,
+    TemporalAlignSpec, TemporalWindowSpec, TraversalDepth, WindowAggFunc, WindowAggregateSpec,
 };
 use super::plan::{QueryHints, TemporalContext};
 use super::temporal_join::AlignMode as JoinAlignMode;
@@ -808,7 +808,7 @@ impl AstConverter {
 
         // 5. Convert RETURN clause to projection
         if let Some(ref return_clause) = ast.return_clause {
-            self.convert_return_clause_ops(return_clause, &mut ops)?;
+            self.convert_return_clause_ops(return_clause, &mut ops, &edge_scope)?;
         }
 
         // 6. Convert ORDER BY clause
@@ -1399,7 +1399,15 @@ impl AstConverter {
         &self,
         return_clause: &ReturnClause,
         ops: &mut Vec<QueryOp>,
+        scope: &EdgeScope,
     ) -> Result<()> {
+        if let Some(count) = Self::convert_count(return_clause, scope)? {
+            ops.push(count);
+            if return_clause.distinct {
+                ops.push(QueryOp::Distinct);
+            }
+            return Ok(());
+        }
         let projection = self.convert_return(return_clause)?;
         if !projection.is_empty() {
             ops.push(QueryOp::Project(projection));
@@ -1408,6 +1416,63 @@ impl AstConverter {
             ops.push(QueryOp::Distinct);
         }
         Ok(())
+    }
+
+    /// Lower `RETURN COUNT(...)` to one `count` row, as
+    /// `docs/query-language-design.md` specifies.
+    ///
+    /// - `COUNT(*)` and `COUNT(v)` count the matched rows: `QueryOp::Count`.
+    ///   AQL has no optional match, so a bound variable is never null and
+    ///   `COUNT(v)` is the row count.
+    /// - `COUNT(v.key)` counts the rows whose node stores a non-null `key`:
+    ///   a global `QueryOp::Aggregate`, also named `count`.
+    ///
+    /// The parser builds the call only as the sole `RETURN` item. Before this,
+    /// `convert_return` dropped the call and the query returned every matched
+    /// row. Any other argument, a variable the pattern does not declare, and
+    /// a relationship property are refused rather than answered.
+    fn convert_count(return_clause: &ReturnClause, scope: &EdgeScope) -> Result<Option<QueryOp>> {
+        let [item] = return_clause.items.as_slice() else {
+            return Ok(None);
+        };
+        let Expression::FunctionCall { name, args } = &item.expression else {
+            return Ok(None);
+        };
+        if name != "COUNT" {
+            return Ok(None);
+        }
+        match args.as_slice() {
+            [Expression::Identifier(var)] => {
+                if var != "*" {
+                    scope.is_edge_var(var)?;
+                }
+                Ok(Some(QueryOp::Count))
+            }
+            [Expression::Property(prop)] => {
+                if scope.is_edge_var(&prop.variable)? {
+                    return Err(Error::Query(QueryError::UnsupportedFeature {
+                        feature: format!(
+                            "COUNT({}.{}) over a relationship property; count rows with \
+                             COUNT(*) and filter the edge property in WHERE",
+                            prop.variable, prop.property
+                        ),
+                    }));
+                }
+                Ok(Some(QueryOp::Aggregate {
+                    group_keys: Vec::new(),
+                    aggregates: vec![AggregateSpec {
+                        func: AggregateFunc::Count,
+                        arg: AggregateArg::Property(prop.property.clone()),
+                        distinct: false,
+                        alias: "count".to_string(),
+                    }],
+                }))
+            }
+            _ => Err(Error::Query(QueryError::SyntaxError {
+                message: "COUNT takes *, a variable, or a property access (COUNT(n.key))"
+                    .to_string(),
+            })),
+        }
     }
 
     fn convert_pagination(
@@ -2348,6 +2413,8 @@ pub fn parse_query_with_params(
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod count_tests;
 #[cfg(test)]
 mod refusal_tests;
 #[cfg(test)]
