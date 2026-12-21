@@ -1,0 +1,19 @@
+//! The integration test binary (ADR-0071 D2, Phase 4 of
+//! `docs/plans/2026-12-01-workspace-reorganization.md`).
+//!
+//! Every file in `tests/integration/` is one module here, so `cargo test`
+//! links the library into this binary once instead of once per file. A new
+//! integration test goes here as a module, not as a new `tests/*.rs` file:
+//! `tests/module_layout.rs` caps the number of top-level test binaries and
+//! fails if a file in this directory has no `mod` line.
+
+mod aql_as_of_deleted_edge;
+mod aql_as_of_property_filter;
+mod aql_count;
+mod cascade_same_transaction;
+mod query_float_equality;
+mod query_null_semantics;
+mod query_range_comparisons;
+mod temporal_adjacency_reopen;
+mod version_id_seed_reopen;
+mod wal_config_reopen;
