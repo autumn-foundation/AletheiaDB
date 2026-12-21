@@ -750,6 +750,11 @@ required-features = ["mcp-server"]
 name = "bolt_mcp_read_overhead_workload"
 required-features = ["mcp-server"]
 
+# PROSPECT APPARATUS (never merges): 2026-12-21 worker-pool assay.
+[[example]]
+name = "prospect_mcp_worker_pool_assay"
+required-features = ["mcp-server"]
+
 # Bolt profiling workload for the token-budget response shaper's rung-4
 # array-truncation binary search (Issue #3353).
 [[example]]

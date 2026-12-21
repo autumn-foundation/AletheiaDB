@@ -45,6 +45,8 @@ pub use limits::{
     QueryLimitsConfig, QueryLimitsOverride,
 };
 pub use server::{AletheiaMcpServer, SERVER_INSTRUCTIONS};
+#[doc(hidden)]
+pub use server::prospect_pool; // PROSPECT APPARATUS, never merges
 
 // Re-export tool request/response types for testing (alphabetically sorted)
 pub use tools::{

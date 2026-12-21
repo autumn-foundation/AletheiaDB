@@ -129,6 +129,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[doc(hidden)]
+pub mod prospect_pool;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -9789,7 +9792,7 @@ impl AletheiaMcpServer {
         F: FnOnce() -> CallToolResult + Send + 'static,
     {
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let job = move || {
             // Hold the in-flight slot for the worker's whole lifetime; it is
             // released when `_guard` drops at the end of this closure — even if
             // the caller already timed out and discarded the result.
@@ -9797,7 +9800,14 @@ impl AletheiaMcpServer {
             // A send error only means the receiver already timed out and went
             // away; the computed result is simply discarded.
             let _ = tx.send(f());
-        });
+        };
+        // PROSPECT APPARATUS (non-production, never merges): arm P runs the
+        // job on a persistent pool instead of a fresh OS thread.
+        if prospect_pool::enabled() {
+            prospect_pool::submit(Box::new(job));
+        } else {
+            std::thread::spawn(job);
+        }
         match rx.recv_timeout(std::time::Duration::from_millis(timeout_ms)) {
             Ok(result) => RaceOutcome::Completed(result),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => RaceOutcome::TimedOut,
@@ -11909,6 +11919,9 @@ mod server_unit_tests;
 
 #[cfg(test)]
 mod protocol_tests;
+
+#[cfg(test)]
+mod prospect_pool_tests; // PROSPECT APPARATUS, never merges
 
 #[cfg(test)]
 mod tool_path_tests;
