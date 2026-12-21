@@ -92,6 +92,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `aletheiadb` no longer depends on `crossbeam-channel`. Nothing in the crate
+  imported it, so the API is unchanged; a default build compiles one crate
+  fewer, and the Python SDK and fuzz lockfiles each drop one package.
+
 - Graph traversals (`db.query().start(..).traverse(..)`, AQL `MATCH` hops,
   the MCP `hybrid_query` hop) no longer build a path for each row when nothing
   reads it: a query without `with_provenance()` drops the path at the top of
