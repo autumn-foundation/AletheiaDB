@@ -41,6 +41,30 @@
 //!
 //! Plan: `docs/plans/2026-12-11-retraction-preview.md`.
 //!
+//! # Source re-rating preview
+//!
+//! A retraction is the extreme answer to "this evidence is wrong". The usual
+//! one is softer: an agent learns that a source (a scraper, a tool, a model,
+//! a person) is less reliable than it thought, or more.
+//! [`AletheiaDB::preview_source_rating`] answers "what if every claim from
+//! this source had confidence `c`?" before anything is rewritten:
+//!
+//! 1. The **rated facts** are the facts some lineage record cites whose
+//!    visible head is a live leaf with provenance source `source`. These are
+//!    the only declared confidences of that source the trust evaluator
+//!    reads: a derived fact's own declared confidence is never read, a
+//!    retracted fact scores `0.0` whatever it declared, and an uncited fact
+//!    feeds no conclusion.
+//! 2. Candidates are the trust dependents of the rated facts, as above.
+//! 3. `before` is the candidate head's computed confidence now; `after` is
+//!    the same scalar evaluation with each rated head's declared confidence
+//!    replaced by `c`. That is exactly what `computed_confidence` reports
+//!    once each rated fact is updated to confidence `c`.
+//! 4. A candidate is reported iff `after != before`, largest change first,
+//!    with its threshold crossing (falling or rising) when a line is set.
+//!
+//! Plan: `docs/plans/2026-12-20-source-rating-preview.md`.
+//!
 //! # Example
 //!
 //! ```rust
@@ -74,7 +98,9 @@ use crate::AletheiaDB;
 use crate::core::error::{Error, QueryError, Result};
 use crate::core::id::EntityId;
 use crate::core::lineage::{LineageQueryOptions, LineageRef};
-use crate::core::temporal::time;
+use crate::core::temporal::{Timestamp, time};
+
+use super::confidence_tripwire::{CrossingDirection, TripwireWatch, classify_crossing};
 
 /// What to preview: the facts to retract and how far to look.
 #[derive(Debug, Clone, PartialEq)]
@@ -158,6 +184,123 @@ pub struct RetractionPreview {
     pub truncated: bool,
 }
 
+/// What to preview: one source re-rated to one confidence.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceRatingQuery {
+    /// The provenance source whose claims are re-rated, matched exactly.
+    pub source: String,
+    /// The declared confidence every rated claim is given, in `[0, 1]`.
+    pub confidence: f64,
+    /// Optional trust line. An impact that crosses it, either way, has
+    /// [`RatingImpact::crossing`] set.
+    pub threshold: Option<f64>,
+    /// Trust hops followed from each rated fact.
+    pub max_depth: usize,
+}
+
+impl SourceRatingQuery {
+    /// A preview of giving every claim from `source` the declared
+    /// `confidence`, with default bounds and no threshold.
+    #[must_use]
+    pub fn new(source: impl Into<String>, confidence: f64) -> Self {
+        Self {
+            source: source.into(),
+            confidence,
+            threshold: None,
+            max_depth: LineageQueryOptions::DEFAULT_MAX_DEPTH,
+        }
+    }
+
+    /// Flag impacts that cross `threshold`, falling or rising.
+    #[must_use]
+    pub fn with_threshold(mut self, threshold: f64) -> Self {
+        self.threshold = Some(threshold);
+        self
+    }
+
+    /// Follow at most `max_depth` trust hops from each rated fact.
+    #[must_use]
+    pub fn with_max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+}
+
+/// One fact from the source whose declared confidence the preview replaces.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RatedFact {
+    /// The fact.
+    pub fact: EntityId,
+    /// Its visible head, the version whose declared confidence is replaced.
+    pub head: LineageRef,
+    /// The confidence declared on that head now (`None`: none was written,
+    /// and the label's missing-confidence policy applies).
+    pub declared: Option<f64>,
+}
+
+/// One live conclusion whose computed confidence would move.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RatingImpact {
+    /// The conclusion.
+    pub fact: EntityId,
+    /// The conclusion's current version, the one whose trust was evaluated.
+    pub head: LineageRef,
+    /// Minimum trust hops from any rated fact.
+    pub depth: usize,
+    /// Computed confidence now.
+    pub before: f64,
+    /// Computed confidence once the source is re-rated.
+    pub after: f64,
+    /// The way it crosses the query's threshold, if a threshold is set and
+    /// it crosses.
+    pub crossing: Option<CrossingDirection>,
+    /// The trust walk hit the evaluator's hard depth backstop.
+    pub truncated: bool,
+}
+
+impl RatingImpact {
+    /// The signed change, `after - before`: negative when trust falls.
+    #[must_use]
+    pub fn change(&self) -> f64 {
+        self.after - self.before
+    }
+}
+
+/// The answer to [`AletheiaDB::preview_source_rating`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SourceRatingPreview {
+    /// The source's facts whose declared confidence is replaced, in entity
+    /// order.
+    pub rated: Vec<RatedFact>,
+    /// Conclusions whose confidence would move, largest change first, then
+    /// smaller depth, then entity id.
+    pub impacts: Vec<RatingImpact>,
+    /// Live conclusions that read a rated fact but would not move.
+    pub unchanged: usize,
+    /// The walk stopped at `max_depth` with readers left unvisited.
+    pub truncated: bool,
+}
+
+/// Largest absolute change first, then smaller depth, then entity id.
+fn rating_order(a: &RatingImpact, b: &RatingImpact) -> Ordering {
+    b.change()
+        .abs()
+        .total_cmp(&a.change().abs())
+        .then(a.depth.cmp(&b.depth))
+        .then(a.fact.cmp(&b.fact))
+}
+
+fn check_unit(parameter: &str, value: f64) -> Result<()> {
+    if value.is_finite() && (0.0..=1.0).contains(&value) {
+        Ok(())
+    } else {
+        Err(invalid(
+            parameter,
+            format!("must be a finite value in [0, 1], got {value}"),
+        ))
+    }
+}
+
 /// `before >= threshold > after`, the tripwire's falling rule.
 #[must_use]
 pub fn falls_below(before: f64, after: f64, threshold: f64) -> bool {
@@ -196,13 +339,8 @@ impl AletheiaDB {
         if query.targets.is_empty() {
             return Err(invalid("targets", "must name at least one fact".into()));
         }
-        if let Some(threshold) = query.threshold
-            && !(threshold.is_finite() && (0.0..=1.0).contains(&threshold))
-        {
-            return Err(invalid(
-                "threshold",
-                format!("must be a finite value in [0, 1], got {threshold}"),
-            ));
+        if let Some(threshold) = query.threshold {
+            check_unit("threshold", threshold)?;
         }
         if query.max_depth == 0 {
             return Err(invalid("max_depth", "must be at least 1".into()));
@@ -234,6 +372,79 @@ impl AletheiaDB {
             });
         }
         report.impacts.sort_by(impact_order);
+        Ok(report)
+    }
+
+    /// Preview which live conclusions would gain or lose computed confidence,
+    /// and how much, if every claim from `query.source` had the declared
+    /// confidence `query.confidence`. Nothing is written.
+    ///
+    /// See the [module docs](self#source-re-rating-preview) for the rule.
+    ///
+    /// # Errors
+    ///
+    /// `QueryError::InvalidParameter` (`INVALID_ARGUMENT`) for an empty
+    /// source, a confidence or threshold that is not a finite value in
+    /// `[0, 1]`, or a zero `max_depth`. A source with no cited claims is not
+    /// an error: its preview is empty.
+    #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
+    pub fn preview_source_rating(&self, query: &SourceRatingQuery) -> Result<SourceRatingPreview> {
+        if query.source.is_empty() {
+            return Err(invalid("source", "must not be empty".into()));
+        }
+        check_unit("confidence", query.confidence)?;
+        if let Some(threshold) = query.threshold {
+            check_unit("threshold", threshold)?;
+        }
+        if query.max_depth == 0 {
+            return Err(invalid("max_depth", "must be at least 1".into()));
+        }
+
+        // One transaction time for the rated set, the reach graph and every
+        // evaluation, so a rated head is the head each evaluation resolves.
+        let tt: Timestamp = time::now();
+        let rated = self.cited_leaves_from_source(&query.source, tt);
+        let mut report = SourceRatingPreview {
+            rated: rated
+                .iter()
+                .map(|&(head, declared)| RatedFact {
+                    fact: head.entity,
+                    head,
+                    declared,
+                })
+                .collect(),
+            ..SourceRatingPreview::default()
+        };
+        if rated.is_empty() {
+            return Ok(report);
+        }
+
+        let roots: BTreeSet<EntityId> = rated.iter().map(|(head, _)| head.entity).collect();
+        let heads: BTreeSet<_> = rated.iter().map(|(head, _)| head.version).collect();
+        let reach = self.trust_reach_index(tt).reach(&roots, query.max_depth);
+        report.truncated = reach.truncated;
+        let confidence = query.confidence;
+        let rerated = |version| heads.contains(&version).then_some(confidence);
+        for dependent in reach.dependents {
+            let (before, after, truncated) =
+                self.computed_confidence_if_rerated(dependent.head, tt, &rerated)?;
+            if after == before {
+                report.unchanged += 1;
+                continue;
+            }
+            report.impacts.push(RatingImpact {
+                fact: dependent.fact,
+                head: dependent.head,
+                depth: dependent.depth,
+                before,
+                after,
+                crossing: query.threshold.and_then(|threshold| {
+                    classify_crossing(before, after, threshold, TripwireWatch::Both)
+                }),
+                truncated,
+            });
+        }
+        report.impacts.sort_by(rating_order);
         Ok(report)
     }
 
@@ -271,3 +482,6 @@ impl AletheiaDB {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod source_rating_tests;

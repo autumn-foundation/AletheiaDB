@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Source re-rating preview (experimental, `semantic-reasoning`):
+  `AletheiaDB::preview_source_rating(&SourceRatingQuery)` answers "what if
+  every claim from this source had confidence `c`?" before anything is
+  rewritten: the source's facts the trust evaluator reads, and every live
+  conclusion whose computed confidence would move, with its value now and
+  after and its threshold crossing (falling or rising). Read-only.
+
 - Stale premises since a checkpoint (experimental, `semantic-temporal`):
   `StalePremiseQuery::as_of(t)` runs the stale-premises audit as of a past
   transaction time, and `AletheiaDB::stale_premises_since(&StalenessSinceQuery)`
