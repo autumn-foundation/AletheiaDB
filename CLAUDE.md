@@ -86,6 +86,9 @@ The workspace is being reorganized in phases
   `crate::` path that points up the layer map fails unless its pair has
   budget. Never add a pair or raise a count; lower the count when you remove
   edges.
+- A new integration test is a module in `tests/integration/` (declared in
+  its `main.rs`), not a new `tests/*.rs` binary. `TOP_LEVEL_TEST_FILE_BUDGET`
+  in `tests/module_layout.rs` only goes down.
 
 ## Rust Coding Standards
 

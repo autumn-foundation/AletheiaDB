@@ -384,10 +384,25 @@ by area.
       submodules.
 - [ ] `lost_write_persist_race`: becomes a module with
       `#![cfg(feature = "testing")]`; remove its `[[test]]` entry.
-- [ ] After each batch: the test count from `cargo test -- --list` equals the
+- [x] After each batch: the test count from `cargo test -- --list` equals the
       count before the batch. A CI check fails if a file under
       `tests/integration/` is not declared as a `mod` (the `autotests = false`
       trap).
+- Progress (2026-12-21): `tests/integration/main.rs` exists and holds the
+  first batch of ten (query, AQL `AS OF`, reopen tests). Cargo discovers it
+  as the `integration` binary, so `autotests = false` waits until the last
+  top-level file has moved. `tests/module_layout.rs` caps the top-level files
+  at 259 (`TOP_LEVEL_TEST_FILE_BUDGET`, lowered by each batch) and fails on
+  an undeclared file in `tests/integration/`. Why the cap came first: the
+  top-level files grew from 232 at Phase 0 to 269 on 2026-12-21 (none
+  removed), about one per feature PR. Spike on a 4-core container, test
+  profile, the same ten files: after `touch src/core/id.rs`,
+  `cargo test --no-run` took 8.8 s as ten binaries and 5.8 s as one
+  (one binary alone: 5.7 s, so about 0.33 s per extra binary); after a
+  change to the test files only, 3.4 s and 1.1 s; disk 2.4 GB and 0.27 GB;
+  `--list` showed 54 tests both ways, all passing. On CI (trunk run
+  50723564583, ubuntu stable) the test-binary phase took about 7.7 of the
+  14.1 build minutes.
 - [ ] Move the 58 `[[bench]]` entries to one `benches` crate in Phase 6 if
       their build time is a problem. Not before.
 
