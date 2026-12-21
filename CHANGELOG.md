@@ -92,6 +92,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Index persistence (the background persist, shutdown, and the persist after
+  `AletheiaDB::restore`) no longer copies the whole string interner for each
+  index file it writes. The interner file table remembers how far it has
+  read the interner and reads only strings added since. The persist after a
+  restore of a 3,000-node graph runs 40.6% fewer instructions. File contents
+  are unchanged.
 - Graph traversals (`db.query().start(..).traverse(..)`, AQL `MATCH` hops,
   the MCP `hybrid_query` hop) no longer build a path for each row when nothing
   reads it: a query without `with_provenance()` drops the path at the top of
