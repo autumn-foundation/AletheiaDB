@@ -754,3 +754,116 @@ fn daemon_status_non_numeric_pid_exits_one() {
     assert_eq!(r.code, 1, "non-numeric pid must exit 1");
     assert!(r.stderr.contains("invalid pid"), "stderr={:?}", r.stderr);
 }
+
+// ---------------------------------------------------------------------------
+// No database configured (Wayfinder error-path audit, 2026-12-21)
+// ---------------------------------------------------------------------------
+//
+// With neither ALETHEIADB_DATA_DIR nor ALETHEIADB_CONFIG set, the library opens
+// a throwaway tempdir database. A CLI verb run that way does its work against
+// a database that is deleted when the process exits. Before this guard,
+// `node create` and `backup` printed success (`backup` wrote an empty artifact
+// with `"ok":true`), `traverse` printed an empty result, and every read
+// reported "not found" for ids the user had created. Each verb must instead
+// exit 1, write nothing, and say which variable to set.
+
+/// Assert that `args`, run with no database configured, is refused with the
+/// recovery hint and prints nothing on stdout.
+fn assert_refused_without_database(args: &[&str]) -> CliRun {
+    let r = run(args, None);
+    assert_eq!(
+        r.code,
+        1,
+        "`aletheia {}` with no database configured must exit 1; stdout={:?} stderr={:?}",
+        args.join(" "),
+        r.stdout,
+        r.stderr
+    );
+    assert!(
+        r.stdout.is_empty(),
+        "`aletheia {}` must print no result; stdout={:?}",
+        args.join(" "),
+        r.stdout
+    );
+    for needle in ["ALETHEIADB_DATA_DIR", "ALETHEIADB_CONFIG", "aletheia demo"] {
+        assert!(
+            r.stderr.contains(needle),
+            "`aletheia {}` must name {needle} in its error; stderr={:?}",
+            args.join(" "),
+            r.stderr
+        );
+    }
+    r
+}
+
+#[test]
+fn node_create_without_database_is_refused() {
+    assert_refused_without_database(&[
+        "node",
+        "create",
+        "Person",
+        "--properties",
+        r#"{"name":"Ada"}"#,
+    ]);
+}
+
+#[test]
+fn node_get_without_database_names_the_missing_variable_not_a_missing_node() {
+    let r = assert_refused_without_database(&["node", "get", "0"]);
+    assert!(!r.stderr.contains("not found"), "stderr={:?}", r.stderr);
+}
+
+#[test]
+fn edge_create_without_database_is_refused() {
+    assert_refused_without_database(&["edge", "create", "0", "1", "KNOWS"]);
+}
+
+#[test]
+fn edge_get_without_database_is_refused() {
+    assert_refused_without_database(&["edge", "get", "0"]);
+}
+
+#[test]
+fn traverse_without_database_is_refused() {
+    assert_refused_without_database(&["traverse", "0", "KNOWS"]);
+}
+
+#[test]
+fn backup_without_database_is_refused_and_writes_no_artifact() {
+    let out = TempDir::new().unwrap();
+    let artifact = out.path().join("b.albk");
+    assert_refused_without_database(&["backup", artifact.to_str().unwrap()]);
+    assert!(
+        !artifact.exists(),
+        "a refused backup must not leave an (empty) artifact behind"
+    );
+}
+
+#[test]
+fn verify_without_database_is_refused() {
+    assert_refused_without_database(&["verify"]);
+}
+
+#[test]
+fn empty_data_dir_variable_counts_as_unset() {
+    // `ALETHEIADB_DATA_DIR=` (empty) opens the throwaway database in the
+    // library, so the CLI must treat it the same as unset.
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_aletheia"));
+    cmd.args(["node", "create", "Person"])
+        .env_remove("ALETHEIADB_CONFIG")
+        .env("ALETHEIADB_DATA_DIR", "");
+    let output = cmd.output().expect("failed to spawn aletheia binary");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ALETHEIADB_DATA_DIR"));
+}
+
+#[test]
+fn demo_still_runs_without_database() {
+    // The guard must not catch the one verb that is ephemeral by design.
+    let r = run(&["demo"], None);
+    assert_eq!(
+        r.code, 0,
+        "demo must keep working with no database; stderr={:?}",
+        r.stderr
+    );
+}
