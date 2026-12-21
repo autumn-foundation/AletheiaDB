@@ -256,6 +256,27 @@ fn bench_concurrent_write_throughput(c: &mut Criterion) {
     group.finish();
 }
 
+/// A fresh index holding `count` sequential versions (IDs `0..count`) of
+/// `node_id`, version `i` valid over `[i * 1000, (i + 1) * 1000)`.
+fn prepopulated_index(node_id: NodeId, count: u64) -> TemporalIndexes {
+    let indexes = TemporalIndexes::new();
+    for i in 0..count {
+        let version_id = VersionId::new(i).unwrap();
+        indexes
+            .insert_node_version(
+                node_id,
+                version_id,
+                BiTemporalInterval::new(
+                    TimeRange::new(((i * 1000) as i64).into(), (((i + 1) * 1000) as i64).into())
+                        .unwrap(),
+                    TimeRange::from(0.into()),
+                ),
+            )
+            .unwrap();
+    }
+    indexes
+}
+
 fn bench_read_latency_under_write_contention(c: &mut Criterion) {
     let mut group = c.benchmark_group("read_under_write_contention");
 
@@ -265,32 +286,19 @@ fn bench_read_latency_under_write_contention(c: &mut Criterion) {
             BenchmarkId::new("concurrent_writers", num_writers),
             &num_writers,
             |b, &writers| {
-                // Setup: Pre-populate with 10K versions
-                let indexes = Arc::new(TemporalIndexes::new());
+                // Setup is per batch (below): every batch reads a fresh index
+                // pre-populated with 10K versions, so the writers' version IDs
+                // never collide with an earlier batch's (the index rejects a
+                // duplicate VersionId, Issue #196) and the index does not grow
+                // across batches.
                 let node_id = NodeId::new(1).unwrap();
-                for i in 0..10_000 {
-                    let version_id = VersionId::new(i).unwrap();
-                    indexes
-                        .insert_node_version(
-                            node_id,
-                            version_id,
-                            BiTemporalInterval::new(
-                                TimeRange::new(
-                                    ((i * 1000) as i64).into(),
-                                    (((i + 1) * 1000) as i64).into(),
-                                )
-                                .unwrap(),
-                                TimeRange::from(0.into()),
-                            ),
-                        )
-                        .unwrap();
-                }
 
                 // Query range in the middle
                 let query_range = TimeRange::new(5_000_000.into(), 5_001_000.into()).unwrap();
 
                 b.iter_batched(
                     || {
+                        let indexes = Arc::new(prepopulated_index(node_id, 10_000));
                         // Spawn background writers
                         let writer_handles: Vec<_> = (0..writers)
                             .map(|thread_id| {
