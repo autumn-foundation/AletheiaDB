@@ -48,6 +48,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An MCP tool that takes no `as_of_valid_time` / `as_of_transaction_time`
+  refuses them with `INVALID_ARGUMENT` and names the tool to use (#4045).
+  Before, `get_node`, `list_nodes`, `get_outgoing_edges`,
+  `get_incoming_edges`, `find_similar`, `hybrid_query` and others dropped the
+  key and answered with the current state, and six descriptions said that the
+  keys work. The `aletheia-daemon` read routes refuse them too. `null` still
+  counts as absent.
+- `diff_node_versions` / `diff_edge_versions` (MCP) with a `version_number` in
+  place of a `version_id` say so and list the ids the entity has, under
+  `details.versions` (#4045). An id that belongs to another entity is now
+  `NOT_FOUND`, not `INTERNAL`.
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
   returned every matched node instead of the number (4,157 whole nodes for

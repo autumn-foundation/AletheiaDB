@@ -1413,11 +1413,17 @@ pub struct DiffNodeVersionsRequest {
     pub node_id: u64,
 
     /// The ID of the older version (from).
-    #[schemars(description = "The ID of the older version (from)")]
+    #[schemars(
+        description = "The `version_id` of the older version, as listed by the history tool \
+                       (not its `version_number`)"
+    )]
     pub from_version: u64,
 
     /// The ID of the newer version (to).
-    #[schemars(description = "The ID of the newer version (to)")]
+    #[schemars(
+        description = "The `version_id` of the newer version, as listed by the history tool \
+                       (not its `version_number`)"
+    )]
     pub to_version: u64,
 }
 
@@ -1465,11 +1471,17 @@ pub struct DiffEdgeVersionsRequest {
     pub edge_id: u64,
 
     /// The ID of the older version (from).
-    #[schemars(description = "The ID of the older version (from)")]
+    #[schemars(
+        description = "The `version_id` of the older version, as listed by the history tool \
+                       (not its `version_number`)"
+    )]
     pub from_version: u64,
 
     /// The ID of the newer version (to).
-    #[schemars(description = "The ID of the newer version (to)")]
+    #[schemars(
+        description = "The `version_id` of the newer version, as listed by the history tool \
+                       (not its `version_number`)"
+    )]
     pub to_version: u64,
 }
 

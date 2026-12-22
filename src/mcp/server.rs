@@ -158,6 +158,7 @@ use crate::index::vector::{DistanceMetric, HnswConfig};
 use crate::query::executor::{EntityId as ResultEntityId, EntityResult};
 use crate::query::limits::QueryResourceLimits;
 
+use super::as_of_guard;
 use super::at_time_hint::{self, EntityKind, RequestedTime};
 use super::auth::{McpAuthConfig, SessionAuth, read_only_replica_error, tool_access_class};
 use super::batch::ApplyBatchRequest;
@@ -169,6 +170,7 @@ use super::limits::{
 };
 use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::*;
+use super::version_id_hint;
 use crate::auth::{AccessClass, AuthMode, Principal};
 
 /// The entity a point-in-time read asked for (see `at_time_error`).
@@ -6836,7 +6838,18 @@ impl AletheiaMcpServer {
         let diff = self
             .db
             .diff_node_versions(node_id, from_version, to_version)
-            .map_err(|e| self.db_error(e))?;
+            .map_err(|e| {
+                let hint = self.db.get_node_history(node_id).ok().and_then(|history| {
+                    version_id_hint::unknown_version(
+                        EntityKind::Node,
+                        node_id.as_u64(),
+                        &history,
+                        from_version,
+                        to_version,
+                    )
+                });
+                hint.map_or_else(|| self.db_error(e), |hint| self.error_result(hint))
+            })?;
         Ok(self.success_json(self.version_diff_to_response(&diff)))
     }
 
@@ -6941,7 +6954,18 @@ impl AletheiaMcpServer {
         let diff = self
             .db
             .diff_edge_versions(edge_id, from_version, to_version)
-            .map_err(|e| self.db_error(e))?;
+            .map_err(|e| {
+                let hint = self.db.get_edge_history(edge_id).ok().and_then(|history| {
+                    version_id_hint::unknown_version(
+                        EntityKind::Edge,
+                        edge_id.as_u64(),
+                        &history,
+                        from_version,
+                        to_version,
+                    )
+                });
+                hint.map_or_else(|| self.db_error(e), |hint| self.error_result(hint))
+            })?;
         Ok(self.success_json(self.version_diff_to_response(&diff)))
     }
 
@@ -10107,6 +10131,11 @@ impl AletheiaMcpServer {
         {
             return self.error_result(read_only_replica_error()).into();
         }
+        // An `as_of_*` key the tool does not take is an error, not a key to
+        // drop: the caller would read current state as history (Issue #4045).
+        if let Some(err) = as_of_guard::refuse_unsupported(name, &args) {
+            return self.error_result(err).into();
+        }
         // Token-budget-aware response shaping (Issue #3353). For the read tools
         // listed in `BUDGETABLE_READ_TOOLS`, an optional `max_response_tokens` /
         // `max_response_bytes` shapes the successful response to fit the stated
@@ -10772,7 +10801,7 @@ fn computed_query_columns(names: &[String]) -> serde_json::Value {
 ///
 /// Shared between [`ServerHandler::list_tools`] and test helpers so the advertised tool
 /// set and the `call_tool` dispatch table cannot silently drift apart.
-fn tool_definitions() -> Vec<Tool> {
+pub(super) fn tool_definitions() -> Vec<Tool> {
     let mut tools = vec![
         Tool::new(
             "get_node",
@@ -11556,6 +11585,12 @@ fn tool_definitions() -> Vec<Tool> {
             inject_provenance_filter_schema_params(&mut tool.input_schema);
             let mut desc = tool.description.as_deref().unwrap_or("").to_string();
             desc.push_str(PROVENANCE_FILTER_TOOL_HINT);
+            if takes_as_of(tool) {
+                desc.push_str(" The filter composes with `as_of_*`.");
+            } else {
+                desc.push_str(" This tool takes no `as_of_*` argument. ");
+                desc.push_str(as_of_guard::past_state_hint(&tool.name).0);
+            }
             tool.description = Some(std::borrow::Cow::Owned(desc));
         }
         // Advertise the Issue #3372 provenance-weighted fusion policy on
@@ -11685,13 +11720,25 @@ fn inject_provenance_filter_schema_params(
         });
 }
 
+/// Does this tool's input schema have the `as_of_*` parameters?
+fn takes_as_of(tool: &Tool) -> bool {
+    tool.input_schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|props| {
+            as_of_guard::AS_OF_KEYS
+                .iter()
+                .all(|key| props.contains_key(*key))
+        })
+}
+
 /// Uniform description suffix documenting the provenance-filter parameters
 /// (Issue #3348), appended to every filterable read tool.
 const PROVENANCE_FILTER_TOOL_HINT: &str = " Optional provenance filter (Issue #3348): pass \
     `provenance_source` (exact) and/or `provenance_sources` (any-of) and/or `min_confidence` \
     (inclusive lower bound in [0,1]) to return only facts whose write-time provenance meets your \
-    bar; the constraints are ANDed. The filter is evaluated per-version (so it composes with \
-    `as_of_*` temporal reads). Facts with no recorded provenance are excluded unless \
+    bar; the constraints are ANDed. The filter is evaluated on the version the tool \
+    returns. Facts with no recorded provenance are excluded unless \
     `include_unattributed: true`. Invalid values (confidence out of [0,1], empty source list) \
     return INVALID_ARGUMENT naming the field. Omit for unchanged behavior.";
 
@@ -11803,6 +11850,9 @@ impl ServerHandler for AletheiaMcpServer {
             if let Err(err) = self.auth.authorize_tool("await_changes") {
                 return Ok(self.error_result(err).into_result().into());
             }
+            if let Some(err) = as_of_guard::refuse_unsupported("await_changes", &args) {
+                return Ok(self.error_result(err).into_result().into());
+            }
             let result = self.dispatch_await_changes_async(args, None).await;
             return Ok(self.reauthorize_after_wait(result).into());
         }
@@ -11869,3 +11919,6 @@ mod semantic_search_tool_tests;
 
 #[cfg(test)]
 mod version_id_tool_tests;
+
+#[cfg(test)]
+mod as_of_refusal_tests;

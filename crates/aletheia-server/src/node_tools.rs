@@ -67,15 +67,14 @@
 //! (autumn maps `Json<T>` to the reserved `body` MCP argument key), so the
 //! `tools/call` `arguments` wrap the request under `"body"`.
 
-use crate::edge_tools::{insert_budget, insert_opt, namespace_query_value};
+use crate::edge_tools::{insert_as_of, insert_budget, insert_opt, namespace_query_value};
 use crate::security::resource_limits::{check_byte_cap_of, run_blocking_with_timeout};
 use crate::security::{Authorized, ReadClass, ServerSecurityState, WriteClass};
 use crate::state::ServerState;
 use aletheiadb::http::AletheiaHttpError;
 use aletheiadb::mcp::{
-    AletheiaMcpServer, CountNodesRequest, CreateNodeRequest, CreateNodeWithEmbeddingRequest,
-    DeleteNodeCascadeRequest, DeleteNodeRequest, RetractNodeRequest, UpdateNodeEmbeddingRequest,
-    UpdateNodeRequest,
+    AletheiaMcpServer, CreateNodeRequest, CreateNodeWithEmbeddingRequest, DeleteNodeCascadeRequest,
+    DeleteNodeRequest, RetractNodeRequest, UpdateNodeEmbeddingRequest, UpdateNodeRequest,
 };
 use autumn_web::prelude::{Json, Path, Query, get, post};
 use serde::Deserialize;
@@ -112,6 +111,12 @@ pub struct GetNodeQuery {
     /// (isolated-by-default). Forwarded into dispatch so HTTP scopes identically
     /// to the MCP twin (an out-of-scope node is NOT_FOUND).
     pub namespace: Option<String>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<String>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<String>,
 }
 
 /// `get_node` — fetch a node by id, with bi-temporal bounds. HTTP + MCP tool.
@@ -141,6 +146,11 @@ pub async fn get_node(
         opts.max_response_tokens,
         opts.max_response_bytes,
         opts.priority_properties,
+    );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
     );
     insert_opt(
         &mut args,
@@ -189,6 +199,12 @@ pub struct ListNodesQuery {
     /// (isolated-by-default). Forwarded into dispatch so HTTP scopes identically
     /// to the MCP twin; a narrowing scope with `use_cursor` fails closed.
     pub namespace: Option<String>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<String>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<String>,
 }
 
 /// `list_nodes` — list nodes with optional label/property filtering + paging.
@@ -248,6 +264,11 @@ pub async fn list_nodes(
         opts.max_response_bytes,
         opts.priority_properties,
     );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
+    );
     insert_opt(&mut args, "use_cursor", opts.use_cursor.map(Value::from));
     insert_opt(&mut args, "cursor", opts.cursor.map(Value::from));
     insert_opt(
@@ -273,6 +294,12 @@ pub async fn list_nodes(
 pub struct CountNodesQuery {
     /// Count only nodes with this label (else all nodes).
     pub label: Option<String>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<String>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<String>,
 }
 
 /// `count_nodes` — total node count, or count matching a label. HTTP + MCP tool.
@@ -286,9 +313,15 @@ pub async fn count_nodes(
     state: ServerState,
     Query(opts): Query<CountNodesQuery>,
 ) -> Json<Value> {
-    let server = AletheiaMcpServer::new(state.db_arc());
-    let out = server.count_nodes(CountNodesRequest { label: opts.label });
-    tool_json(out)
+    let server = state.mcp_server();
+    let mut args = Map::new();
+    insert_opt(&mut args, "label", opts.label.map(Value::from));
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
+    );
+    tool_json(server.dispatch_tool_json("count_nodes", Value::Object(args)))
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -476,6 +509,12 @@ pub struct FindNodesAtTimeQuery {
     /// (isolated-by-default). Forwarded into dispatch so HTTP scopes identically
     /// to the MCP twin.
     pub namespace: Option<Value>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<Value>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<Value>,
 }
 
 /// `find_nodes_at_time` — resolve nodes by label (+ optional exact property
@@ -535,6 +574,11 @@ pub async fn find_nodes_at_time(
         opts.max_response_tokens,
         opts.max_response_bytes,
         opts.priority_properties,
+    );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
     );
     insert_opt(&mut args, "use_cursor", opts.use_cursor.map(Value::from));
     insert_opt(&mut args, "cursor", opts.cursor.map(Value::from));
