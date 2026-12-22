@@ -235,8 +235,18 @@ pub(crate) fn insert_budget(
     }
 }
 
-/// Deserialize the Issue #3353 `priority_properties` parameter from a **single**
-/// query-string value — a comma-separated list, e.g.
+/// A query parameter given once (a string) or as a list (repeated keys).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum OneOrMany {
+    /// `?key=value`
+    One(String),
+    /// `?key=a&key=b` or `?key[0]=a`
+    Many(Vec<String>),
+}
+
+/// Deserialize the Issue #3353 `priority_properties` parameter from a list
+/// (`/mcp` sends one, Issue #4009) or from a **single** query-string value — a comma-separated list, e.g.
 /// `?priority_properties=name,title` (OpenAPI form / `explode=false` array
 /// serialization).
 ///
@@ -263,8 +273,12 @@ pub(crate) fn de_priority_properties<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    let raw = Option::<String>::deserialize(deserializer)?;
-    Ok(raw.and_then(|s| {
+    let raw = Option::<OneOrMany>::deserialize(deserializer)?;
+    Ok(raw.and_then(|value| {
+        let s = match value {
+            OneOrMany::One(s) => s,
+            OneOrMany::Many(items) => return Some(items),
+        };
         let items: Vec<String> = s
             .split(',')
             .map(str::trim)
@@ -289,8 +303,11 @@ where
 /// `default`-only scope (isolated-by-default). An empty *explicit* array cannot be
 /// expressed on the query surface; a caller wanting the empty-scope
 /// `INVALID_ARGUMENT` uses a JSON-body read.
-pub(crate) fn namespace_query_value(ns: Option<String>) -> Option<Value> {
-    let raw = ns?;
+pub(crate) fn namespace_query_value(ns: Option<OneOrMany>) -> Option<Value> {
+    let raw = match ns? {
+        OneOrMany::One(raw) => raw,
+        OneOrMany::Many(names) => return Some(Value::from(names)),
+    };
     if raw.contains(',') {
         let items: Vec<Value> = raw
             .split(',')
@@ -351,7 +368,7 @@ pub struct GetEdgeQuery {
     /// #3349: namespace read scope — a single name, a comma-separated union
     /// (`a,b`), or `all`. Omitted = the `default` namespace only. Forwarded into
     /// dispatch so HTTP scopes identically to the MCP twin.
-    pub namespace: Option<String>,
+    pub namespace: Option<OneOrMany>,
 }
 
 /// `get_edge` — fetch an edge by id, with bi-temporal bounds. HTTP + MCP tool.
@@ -417,7 +434,7 @@ pub struct ListEdgesQuery {
     /// a narrowing scope is rejected with INVALID_ARGUMENT at dispatch (never a
     /// silently-unscoped result), identical to the MCP twin. Forwarded so HTTP
     /// matches.
-    pub namespace: Option<String>,
+    pub namespace: Option<OneOrMany>,
 }
 
 /// `list_edges` — list edges with optional label filtering + paging. HTTP + MCP

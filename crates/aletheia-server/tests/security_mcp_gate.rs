@@ -439,6 +439,7 @@ async fn failed_tool_calls_are_flagged_is_error() {
     let wrapped = json!({"name": "get_node", "arguments": {"id": 999}});
     for (tool, arguments, code) in [
         ("get_node", json!({"id": 999}), "NOT_FOUND"),
+        ("get_node", json!({"node_id": 999}), "NOT_FOUND"),
         ("update_node", update, "NOT_FOUND"),
         ("delete_node", delete, "FAILED_PRECONDITION"),
         ("call_tool", wrapped, "NOT_FOUND"),
