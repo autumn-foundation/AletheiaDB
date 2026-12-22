@@ -84,6 +84,12 @@
 //! 746,311,918; `match_env` 718,335,169 (96.3%). The literal is an `Arc<str>`
 //! here, so each node also costs a heap block: DHAT 283,359,681 bytes in
 //! 1,253,352 blocks.
+//! After testing the pushed conjuncts on the stored node during the scan and
+//! converting each literal once per statement: `age` total Ir 1,163,829,011
+//! (-7.4%), `execute_cypher` 747,540,774 (-10.2%), DHAT 138,095,683 bytes
+//! (-56.2%) in 793,451 blocks. `name` total Ir 928,493,826 (-20.1%),
+//! `execute_cypher` 514,001,264 (-31.1%), DHAT 84,078,557 bytes (-70.3%) in
+//! 450,153 blocks (-64.1%).
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::property::PropertyMapBuilder;

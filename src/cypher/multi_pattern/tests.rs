@@ -480,6 +480,132 @@ fn eval_operand_borrows_stored_properties() {
     );
 }
 
+/// The statement's own literals and parameters are converted once and then
+/// borrowed; each is found as itself, not as another literal.
+#[test]
+fn statement_literals_are_borrowed() {
+    let db = AletheiaDB::new().expect("db");
+    let binding = operand_binding(&db);
+    let (pattern, where_clause) = parse_match(
+        "MATCH (a {name: 'Ada'})-[r]->(b) WHERE a.age = 36 AND b.name = $p AND a.gone = null \
+         RETURN a",
+    );
+    let params = HashMap::from([(
+        "p".to_string(),
+        CypherParameterValue::String("Bob".to_string()),
+    )]);
+    let eval = MultiEval::new(
+        &db,
+        &params,
+        &pattern,
+        where_clause.as_ref(),
+        MatchKind::Read,
+        None,
+    )
+    .expect("plans");
+    let mut values = Vec::new();
+    collect_literals(where_clause.as_ref().expect("where"), &mut values);
+    values.extend(pattern_properties(&pattern).map(|(_, value)| value));
+    let want = [
+        PropertyValue::Int(36),
+        PropertyValue::String("Bob".into()),
+        PropertyValue::Null,
+        PropertyValue::String("Ada".into()),
+    ];
+    assert_eq!(values.len(), want.len());
+    for (value, want) in values.into_iter().zip(&want) {
+        let got = eval.literal(value).expect("bound");
+        assert!(matches!(&got, Cow::Borrowed(v) if *v == want), "{want:?}");
+        // A null literal reads as null, borrowed or not.
+        let operand = CypherExpr::Value(value.clone());
+        let got = eval.eval_operand(&operand, &binding).expect("operand");
+        assert_eq!(got.is_none(), matches!(want, PropertyValue::Null));
+    }
+}
+
+/// An `IN` list longer than the literal table still tests every element.
+#[test]
+fn literals_past_the_table_bound_still_match() {
+    use crate::core::property::PropertyMapBuilder;
+    let db = AletheiaDB::new().expect("db");
+    for i in 0..20_i64 {
+        let props = PropertyMapBuilder::new().insert("mp_lit", i).build();
+        db.create_node("Lit", props).expect("node");
+    }
+    let last = i64::try_from(ResolvedLiterals::MAX_LITERALS).expect("small") + 3;
+    let list = (0..=last).map(|i| i.to_string()).collect::<Vec<_>>();
+    let (pattern, where_clause) = parse_match(&format!(
+        "MATCH (n:Lit) WHERE n.mp_lit IN [{}] AND n.mp_lit >= {last} RETURN n",
+        list.join(", ")
+    ));
+    let params = HashMap::new();
+    let eval = MultiEval::new(
+        &db,
+        &params,
+        &pattern,
+        where_clause.as_ref(),
+        MatchKind::Read,
+        None,
+    )
+    .expect("plans");
+    assert_eq!(eval.literals.0.len(), ResolvedLiterals::MAX_LITERALS);
+    assert_eq!(eval.match_env(&pattern).expect("matches").len(), 1);
+}
+
+/// The scan and the index probe return only the nodes that pass the pushed
+/// conjuncts on the first node, so a node that fails them is never cloned
+/// into the candidate list (Bolt, `bolt_cypher_workload`).
+#[test]
+fn first_node_candidates_pass_the_pushed_conjuncts() {
+    use crate::core::property::PropertyMapBuilder;
+    let db = AletheiaDB::new().expect("db");
+    for i in 0..30_i64 {
+        let props = PropertyMapBuilder::new()
+            .insert("k", i)
+            .insert("tag", if i % 2 == 0 { "even" } else { "odd" })
+            .build();
+        db.create_node("Cand", props).expect("node");
+    }
+    let (pattern, where_clause) = parse_match(
+        "MATCH (n:Cand)-[:R]->(m) WHERE n.tag = 'odd' AND n.k < 6 AND m.k = 1 RETURN n",
+    );
+    let Some(CypherPatternElement::Node(first)) = pattern[0].elements.first() else {
+        panic!("starts with a node");
+    };
+    let params = HashMap::new();
+    let eval = MultiEval::new(
+        &db,
+        &params,
+        &pattern,
+        where_clause.as_ref(),
+        MatchKind::Read,
+        None,
+    )
+    .expect("plans");
+    let keys = |nodes: Vec<Node>| {
+        let mut keys: Vec<i64> = nodes
+            .iter()
+            .filter_map(|n| n.get_property("k").and_then(PropertyValue::as_int))
+            .collect();
+        keys.sort_unstable();
+        keys
+    };
+    assert!(eval.index_anchors(first).is_empty());
+    assert_eq!(
+        keys(eval.first_node_candidates(first).expect("scan")),
+        [1, 3, 5]
+    );
+
+    db.current
+        .enable_property_index("Cand", "tag")
+        .expect("index");
+    assert_eq!(eval.index_anchors(first).len(), 1);
+    assert_eq!(
+        keys(eval.first_node_candidates(first).expect("probe")),
+        [1, 3, 5]
+    );
+}
+
 /// Every predicate shape that reads its operands through `eval_operand`
 /// keeps its three-valued result.
 #[test]

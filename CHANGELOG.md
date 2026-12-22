@@ -161,6 +161,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   multi-variable harness the friend-of-a-friend read (about 2,000 matched rows
   for `LIMIT 20` at 5,000 nodes) runs 10% fewer instructions at 1,000 nodes,
   15% at 5,000 and 19% at 20,000; the whole workload falls 8%, 12% and 15%.
+- A Cypher `MATCH` that returns more than one variable now tests a `WHERE`
+  condition on its first node while it scans, and copies only the nodes that
+  pass. It used to copy every scanned node first, and to rebuild the literal
+  (`'x'`, `36`, `$p`) for each one. Rows are unchanged. On
+  `bolt_cypher_workload` (2,000 nodes), `WHERE n.name = '...'` runs 31% fewer
+  instructions per query and the workload allocates 64% fewer blocks;
+  `WHERE n.age = ...` runs 10% fewer instructions and allocates 56% fewer
+  bytes.
 
 ### Security
 
