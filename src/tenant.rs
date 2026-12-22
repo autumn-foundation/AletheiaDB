@@ -634,7 +634,7 @@ impl TenantManager {
         std::fs::create_dir_all(root.join("tenants")).map_err(Error::Io)?;
         let manager = Self {
             tenants: RwLock::new(HashMap::new()),
-            root: Some(root.clone()),
+            root: Some(root),
             save_lock: parking_lot::Mutex::new(()),
             closing: parking_lot::Mutex::new(HashMap::new()),
         };

@@ -8,10 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let count = 10_000;
     let k = 100;
 
-    println!(
-        "Setting up index with {} vectors (dims={})...",
-        count, dimensions
-    );
+    println!("Setting up index with {count} vectors (dims={dimensions})...");
     let config = HnswConfig::new(dimensions, DistanceMetric::Cosine)
         .with_m(16)
         .with_ef_construction(100);
@@ -40,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let duration = start.elapsed();
 
-    println!("Total time: {:?}", duration);
+    println!("Total time: {duration:?}");
     println!("Avg time per search: {:?}", duration / iterations as u32);
 
     Ok(())

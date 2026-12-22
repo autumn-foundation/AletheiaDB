@@ -109,9 +109,7 @@ fn test_simd_unaligned_load_dot_product() {
             let expected: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
             assert!(
                 (result - expected).abs() < 1e-4,
-                "Unaligned dot product failed: {} vs {}",
-                result,
-                expected
+                "Unaligned dot product failed: {result} vs {expected}"
             );
         });
     });
@@ -347,21 +345,15 @@ fn test_simd_dot_and_magnitudes_large_vector() {
     let epsilon = 0.01;
     assert!(
         (dot - expected_dot).abs() < epsilon,
-        "Dot product mismatch: {} vs {}",
-        dot,
-        expected_dot
+        "Dot product mismatch: {dot} vs {expected_dot}"
     );
     assert!(
         (mag_a - expected_mag_a).abs() < epsilon,
-        "Mag A mismatch: {} vs {}",
-        mag_a,
-        expected_mag_a
+        "Mag A mismatch: {mag_a} vs {expected_mag_a}"
     );
     assert!(
         (mag_b - expected_mag_b).abs() < epsilon,
-        "Mag B mismatch: {} vs {}",
-        mag_b,
-        expected_mag_b
+        "Mag B mismatch: {mag_b} vs {expected_mag_b}"
     );
 }
 
@@ -397,10 +389,7 @@ fn test_simd_dot_product_associativity() {
     // They should be reasonably close for this balanced dataset
     assert!(
         diff < 1.0,
-        "SIMD vs Scalar divergence: scalar {}, simd {}, diff {}",
-        scalar_dot,
-        simd_dot,
-        diff
+        "SIMD vs Scalar divergence: scalar {scalar_dot}, simd {simd_dot}, diff {diff}"
     );
 }
 

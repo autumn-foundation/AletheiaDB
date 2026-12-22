@@ -37,7 +37,7 @@ fn havoc_visibility_non_repeatable_read() {
 
         let barrier = Arc::new(Barrier::new(2));
         let b1 = barrier.clone();
-        let b2 = barrier.clone();
+        let b2 = barrier;
 
         // commit_timestamp is now embedded in the version, not stored in the manager.
         let commit_ts: aletheiadb::core::temporal::Timestamp = (i as i64 * 10).into();

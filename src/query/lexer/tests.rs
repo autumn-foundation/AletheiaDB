@@ -794,6 +794,6 @@ fn test_token_derive() {
         // Test PartialEq
         assert_eq!(token, cloned);
         // Test Debug
-        let _ = format!("{:?}", token);
+        let _ = format!("{token:?}");
     }
 }

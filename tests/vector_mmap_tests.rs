@@ -127,7 +127,6 @@ fn test_open_mmap_preserves_tanimoto_metric() {
     assert_eq!(mmap[0].0, close_magnitude);
     assert!(
         mmap[0].1 > 0.9,
-        "mmap Tanimoto score should stay high for close-magnitude vector, got {:?}",
-        mmap
+        "mmap Tanimoto score should stay high for close-magnitude vector, got {mmap:?}"
     );
 }

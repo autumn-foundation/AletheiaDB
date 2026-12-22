@@ -1685,8 +1685,7 @@ impl AletheiaMcpServer {
         }
 
         Err(format!(
-            "Invalid timestamp format: '{}'. Expected ISO 8601 (e.g., '2024-01-15T10:00:00Z') or microseconds since epoch.",
-            s
+            "Invalid timestamp format: '{s}'. Expected ISO 8601 (e.g., '2024-01-15T10:00:00Z') or microseconds since epoch."
         ))
     }
 
@@ -6347,10 +6346,10 @@ impl AletheiaMcpServer {
     fn run_list_changes(&self, req: ListChangesRequest) -> ToolResult<CallToolResult> {
         let tx_from = self
             .parse_timestamp(&req.tx_from)
-            .map_err(|e| self.invalid_argument(&format!("Invalid tx_from: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid tx_from: {e}")))?;
         let tx_to = self
             .parse_timestamp(&req.tx_to)
-            .map_err(|e| self.invalid_argument(&format!("Invalid tx_to: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid tx_to: {e}")))?;
         let valid_from = self.parse_opt_timestamp("valid_from", &req.valid_from)?;
         let valid_to = self.parse_opt_timestamp("valid_to", &req.valid_to)?;
 
@@ -7005,7 +7004,7 @@ impl AletheiaMcpServer {
             .map(|(key, old_val, new_val)| {
                 let key_str = GLOBAL_INTERNER
                     .resolve_with(*key, |s| s.to_string())
-                    .unwrap_or_else(|| format!("{:?}", key));
+                    .unwrap_or_else(|| format!("{key:?}"));
 
                 json!({
                     "key": key_str,
@@ -8510,7 +8509,7 @@ impl AletheiaMcpServer {
             Err(e) => self
                 .error_result(McpError::new(
                     McpErrorCode::Internal,
-                    format!("Failed to serialize database stats: {}", e),
+                    format!("Failed to serialize database stats: {e}"),
                 ))
                 .into(),
         }
@@ -8611,7 +8610,7 @@ impl AletheiaMcpServer {
                 Err(e) => self
                     .error_result(McpError::new(
                         McpErrorCode::Internal,
-                        format!("Failed to serialize chain head: {}", e),
+                        format!("Failed to serialize chain head: {e}"),
                     ))
                     .into(),
             },
@@ -8705,13 +8704,13 @@ impl AletheiaMcpServer {
             .as_deref()
             .map(|vt| self.parse_timestamp(vt))
             .transpose()
-            .map_err(|e| self.invalid_argument(&format!("Invalid valid_time: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid valid_time: {e}")))?;
         let tx_time = req
             .transaction_time
             .as_deref()
             .map(|tt| self.parse_timestamp(tt))
             .transpose()
-            .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {e}")))?;
 
         let ctx = HybridContext {
             scope_is_restricting: !matches!(
@@ -8795,8 +8794,7 @@ impl AletheiaMcpServer {
 
             if !self.db.is_vector_index_enabled_for(property_name) {
                 return Err(self.failed_precondition(&format!(
-                    "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                    property_name
+                    "Vector index not enabled for property '{property_name}'. Use enable_vector_index first."
                 )));
             }
             self.validate_embedding_dimensions(embedding, property_name)
@@ -10277,7 +10275,7 @@ impl AletheiaMcpServer {
             "erase_subject" => self.handle_erase_subject(args),
             _ => self
                 .error_result(
-                    McpError::new(McpErrorCode::NotFound, format!("Unknown tool: {}", name))
+                    McpError::new(McpErrorCode::NotFound, format!("Unknown tool: {name}"))
                         .details(json!({ "tool": name })),
                 )
                 .into(),

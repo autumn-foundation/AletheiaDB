@@ -85,8 +85,7 @@ where
     fn write_and_hash<W: Write>(writer: &mut W, hasher: &mut Hasher, data: &[u8]) -> Result<()> {
         writer.write_all(data).map_err(|e| {
             Error::Vector(VectorError::IndexError(format!(
-                "Failed to write mappings: {}",
-                e
+                "Failed to write mappings: {e}"
             )))
         })?;
         hasher.update(data);
@@ -116,17 +115,13 @@ where
 
     // Calculate and write CRC32
     let crc = hasher.finalize();
-    writer.write_all(&crc.to_le_bytes()).map_err(|e| {
-        Error::Vector(VectorError::IndexError(format!(
-            "Failed to write CRC: {}",
-            e
-        )))
-    })?;
+    writer
+        .write_all(&crc.to_le_bytes())
+        .map_err(|e| Error::Vector(VectorError::IndexError(format!("Failed to write CRC: {e}"))))?;
 
     writer.flush().map_err(|e| {
         Error::Vector(VectorError::IndexError(format!(
-            "Failed to flush mappings: {}",
-            e
+            "Failed to flush mappings: {e}"
         )))
     })?;
 
@@ -167,8 +162,7 @@ pub(crate) fn load_mappings_with_integrity(
     // This prevents OOM DoS attacks with large or manipulated files.
     let file = File::open(mappings_path).map_err(|e| {
         Error::Vector(VectorError::IndexError(format!(
-            "Failed to open mappings file: {}",
-            e
+            "Failed to open mappings file: {e}"
         )))
     })?;
 
@@ -176,8 +170,7 @@ pub(crate) fn load_mappings_with_integrity(
         .metadata()
         .map_err(|e| {
             Error::Vector(VectorError::IndexError(format!(
-                "Failed to get mappings file metadata: {}",
-                e
+                "Failed to get mappings file metadata: {e}"
             )))
         })?
         .len();
@@ -195,8 +188,7 @@ pub(crate) fn load_mappings_with_integrity(
     let mut header_start = [0u8; 5];
     reader.read_exact(&mut header_start).map_err(|e| {
         Error::Vector(VectorError::IndexError(format!(
-            "Failed to read mappings header start: {}",
-            e
+            "Failed to read mappings header start: {e}"
         )))
     })?;
 
@@ -218,8 +210,7 @@ pub(crate) fn load_mappings_with_integrity(
             let mut buf = [0u8; 8];
             reader.read_exact(&mut buf).map_err(|e| {
                 Error::Vector(VectorError::IndexError(format!(
-                    "Failed to read V1 header fields: {}",
-                    e
+                    "Failed to read V1 header fields: {e}"
                 )))
             })?;
             hasher.update(&buf);
@@ -231,8 +222,7 @@ pub(crate) fn load_mappings_with_integrity(
             let mut buf = [0u8; 18];
             reader.read_exact(&mut buf).map_err(|e| {
                 Error::Vector(VectorError::IndexError(format!(
-                    "Failed to read V2 header fields: {}",
-                    e
+                    "Failed to read V2 header fields: {e}"
                 )))
             })?;
             hasher.update(&buf);
@@ -252,8 +242,7 @@ pub(crate) fn load_mappings_with_integrity(
         }
         v => {
             return Err(Error::Vector(VectorError::IndexError(format!(
-                "Unsupported mapping file version: {} (expected 1 or {})",
-                v, MAPPING_VERSION
+                "Unsupported mapping file version: {v} (expected 1 or {MAPPING_VERSION})"
             ))));
         }
     };
@@ -261,8 +250,7 @@ pub(crate) fn load_mappings_with_integrity(
     // Security Check: Enforce maximum mappings count to prevent OOM DoS
     if count > MAX_MAPPINGS_COUNT {
         return Err(Error::Vector(VectorError::IndexError(format!(
-            "Mappings count {} exceeds maximum allowed {}",
-            count, MAX_MAPPINGS_COUNT
+            "Mappings count {count} exceeds maximum allowed {MAX_MAPPINGS_COUNT}"
         ))));
     }
 
@@ -285,8 +273,7 @@ pub(crate) fn load_mappings_with_integrity(
     // This prevents reading until EOF if the file is truncated or huge.
     if file_len != expected_size {
         return Err(Error::Vector(VectorError::IndexError(format!(
-            "Mapping file size mismatch: expected {} bytes, got {}",
-            expected_size, file_len
+            "Mapping file size mismatch: expected {expected_size} bytes, got {file_len}"
         ))));
     }
 
@@ -305,8 +292,7 @@ pub(crate) fn load_mappings_with_integrity(
 
         reader.read_exact(slice).map_err(|e| {
             Error::Vector(VectorError::IndexError(format!(
-                "Failed to read mappings data: {}",
-                e
+                "Failed to read mappings data: {e}"
             )))
         })?;
 
@@ -330,8 +316,7 @@ pub(crate) fn load_mappings_with_integrity(
     let mut crc_buf = [0u8; 4];
     reader.read_exact(&mut crc_buf).map_err(|e| {
         Error::Vector(VectorError::IndexError(format!(
-            "Failed to read mappings CRC: {}",
-            e
+            "Failed to read mappings CRC: {e}"
         )))
     })?;
 
@@ -340,8 +325,7 @@ pub(crate) fn load_mappings_with_integrity(
 
     if stored_crc != computed_crc {
         return Err(Error::Vector(VectorError::IndexError(format!(
-            "Mapping file corrupted: CRC mismatch (stored: {}, computed: {})",
-            stored_crc, computed_crc
+            "Mapping file corrupted: CRC mismatch (stored: {stored_crc}, computed: {computed_crc})"
         ))));
     }
 
@@ -360,16 +344,14 @@ pub(crate) fn verify_index_header(
 ) -> Result<()> {
     let mut file = File::open(path).map_err(|e| {
         Error::Vector(VectorError::IndexError(format!(
-            "Failed to open index file for verification: {}",
-            e
+            "Failed to open index file for verification: {e}"
         )))
     })?;
 
     let mut header = [0u8; 8];
     file.read_exact(&mut header).map_err(|e| {
         Error::Vector(VectorError::IndexError(format!(
-            "Failed to read index header: {}",
-            e
+            "Failed to read index header: {e}"
         )))
     })?;
 
@@ -386,8 +368,7 @@ pub(crate) fn verify_index_header(
 
     if vector_byte_size != expected_size {
         return Err(Error::Vector(VectorError::IndexError(format!(
-            "Index file header mismatch: expected {} bytes per vector ({} dims * {} bytes), found {}",
-            expected_size, dimensions, scalar_size, vector_byte_size
+            "Index file header mismatch: expected {expected_size} bytes per vector ({dimensions} dims * {scalar_size} bytes), found {vector_byte_size}"
         ))));
     }
 

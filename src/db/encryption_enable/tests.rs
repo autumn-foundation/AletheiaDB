@@ -187,7 +187,7 @@ fn enable_encryption_encrypts_wal_flips_authority_clears_ledger() {
         // Authority flipped on disk.
         let state = read_encryption_state(&indexes).unwrap().unwrap();
         assert!(state.enabled);
-        assert_eq!(state.key_source, Some(key.clone()));
+        assert_eq!(state.key_source, Some(key));
         // Ledger cleared.
         assert!(!indexes.join("rotation.state").exists());
     }
@@ -246,7 +246,7 @@ fn live_writes_after_enable_persist_encrypted_and_survive_reopen() {
             .unwrap();
         db.persist_indexes().unwrap();
 
-        db.enable_encryption(key.clone()).unwrap();
+        db.enable_encryption(key).unwrap();
 
         // Live edge + node writes on the encrypted handle (no reopen).
         db.create_edge(a, b, "KNOWS", PropertyMapBuilder::new().build())
@@ -805,7 +805,7 @@ fn authority_flip_precedes_ledger_clear() {
         db.create_node("N", PropertyMapBuilder::new().build())
             .unwrap();
         enable_test_hooks::arm_crash_after_authority_before_clear();
-        let r = db.enable_encryption(key.clone());
+        let r = db.enable_encryption(key);
         // Belt-and-suspenders (the seam already disarms itself when it fires).
         enable_test_hooks::disarm_crash_after_authority_before_clear();
         r
@@ -927,7 +927,7 @@ fn enable_index_plaintext_roundtrip() {
         assert_eq!(aeix, 0, "index files start plaintext");
         assert_eq!(plain, total);
 
-        let report = db.enable_encryption(key.clone()).unwrap();
+        let report = db.enable_encryption(key).unwrap();
         assert!(report.index_migrated && report.checkpoint_migrated);
 
         // Every index file is now AEIX; none left plaintext.
@@ -971,7 +971,7 @@ fn persist_on_live_post_enable_handle_succeeds_and_preserves_aeix() {
     .unwrap();
     db.persist_indexes().unwrap();
 
-    db.enable_encryption(key.clone()).unwrap();
+    db.enable_encryption(key).unwrap();
     // Post-enable: every index file is AEIX.
     let (total, plain, aeix) = classify_index_files(&idx_dir);
     assert!(total > 0);
@@ -1022,7 +1022,7 @@ fn enable_is_live_no_reopen_required() {
         .unwrap();
     db.persist_indexes().unwrap();
 
-    db.enable_encryption(key.clone()).unwrap();
+    db.enable_encryption(key).unwrap();
 
     // Live: the index manager keyring flipped None -> Some in-process.
     let manager = db
@@ -1063,7 +1063,7 @@ fn restarted_worker_persists_encrypted_after_enable() {
         .unwrap();
     db.persist_indexes().unwrap();
 
-    db.enable_encryption(key.clone()).unwrap();
+    db.enable_encryption(key).unwrap();
 
     // The worker was respawned in-process (handle present, not stopped).
     assert!(
@@ -1115,7 +1115,7 @@ fn enable_checkpoint_plaintext_readable_after_reopen() {
             "manifest starts plaintext"
         );
 
-        db.enable_encryption(key.clone()).unwrap();
+        db.enable_encryption(key).unwrap();
 
         let bytes = std::fs::read(&manifest).unwrap();
         assert!(
@@ -1243,7 +1243,7 @@ fn enable_cold_bare_plaintext_roundtrip() {
         seed_bare_cold_node(&db, cold_vid, 500, "Carol");
         db.persist_indexes().unwrap();
 
-        let report = db.enable_encryption(key.clone()).unwrap();
+        let report = db.enable_encryption(key).unwrap();
         assert!(report.cold_migrated, "cold tier in scope → migrated");
 
         // On-disk cold value is now ACV1-wrapped.
@@ -1419,7 +1419,7 @@ fn enable_retires_plaintext_wal_and_reopen_reads_from_encrypted_snapshot() {
         .unwrap();
         assert!(!db.wal.is_encrypted(), "starts plaintext");
 
-        db.enable_encryption(key.clone()).unwrap();
+        db.enable_encryption(key).unwrap();
         assert!(db.wal.is_encrypted());
         // The pre-enable plaintext (legacy) WAL segments are retired: every
         // remaining segment is the encrypted (v16) enable generation.
@@ -1549,7 +1549,7 @@ fn enable_under_concrete_chacha_roundtrips_through_reopen() {
         db.create_node("Person", PropertyMapBuilder::new().insert("n", "z").build())
             .unwrap();
         db.persist_indexes().unwrap();
-        db.enable_encryption(key.clone()).unwrap();
+        db.enable_encryption(key).unwrap();
     }
 
     // The authority pins the concrete ChaCha algorithm actually written under.
@@ -2009,7 +2009,7 @@ fn enable_encrypts_vector_index_no_plaintext_survives() {
         .unwrap();
         db.persist_indexes().unwrap();
 
-        db.enable_encryption(key.clone()).unwrap();
+        db.enable_encryption(key).unwrap();
         db.persist_indexes().expect("live persist after enable");
 
         // Whole-dir sweep (includes the vector/usearch subdir): no plaintext.

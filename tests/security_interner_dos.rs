@@ -23,8 +23,8 @@ fn test_property_map_silent_loss_when_interner_full() {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     if !output.status.success() {
-        println!("Subprocess stdout:\n{}", stdout);
-        println!("Subprocess stderr:\n{}", stderr);
+        println!("Subprocess stdout:\n{stdout}");
+        println!("Subprocess stderr:\n{stderr}");
 
         if stdout.contains("VULNERABILITY CONFIRMED") {
             // We reproduced it!
@@ -67,7 +67,7 @@ fn run_subprocess_test() {
             }
         }
         Err(e) => {
-            println!("Got expected error: {}", e);
+            println!("Got expected error: {e}");
             // This is the desired behavior!
         }
     }

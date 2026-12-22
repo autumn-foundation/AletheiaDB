@@ -15,7 +15,7 @@ fn test_cosine_similarity_stability_with_subnormals() {
 
     let sim = cosine_similarity(&a, &b).expect("Should compute similarity");
 
-    println!("Computed similarity: {}", sim);
+    println!("Computed similarity: {sim}");
 
     // Expect 0.0 because 'a' is treated as zero vector
     assert_eq!(

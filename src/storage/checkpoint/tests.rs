@@ -43,7 +43,7 @@ fn test_checkpoint_persists_graph_data() -> Result<()> {
     // Create some nodes
     for i in 1..=10 {
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("Node{}", i))
+            .insert("name", format!("Node{i}"))
             .build();
         let node_id = NodeId::new(i)?;
         let label = GLOBAL_INTERNER
@@ -96,7 +96,7 @@ fn test_checkpoint_recovery_loads_state() -> Result<()> {
         // Create 5 nodes
         for i in 1..=5 {
             let props = PropertyMapBuilder::new()
-                .insert("name", format!("Node{}", i))
+                .insert("name", format!("Node{i}"))
                 .build();
             let node_id = NodeId::new(i)?;
             let label = GLOBAL_INTERNER
@@ -129,7 +129,7 @@ fn test_checkpoint_recovery_loads_state() -> Result<()> {
         for i in 1..=5 {
             let node = recovered_current.get_node(NodeId::new(i)?)?;
             let name = node.get_property("name").unwrap().as_str().unwrap();
-            assert_eq!(name, format!("Node{}", i));
+            assert_eq!(name, format!("Node{i}"));
         }
     }
 
@@ -174,7 +174,7 @@ fn test_checkpoint_encrypted_roundtrip() -> Result<()> {
         let current = CurrentStorage::new();
         for i in 1..=5 {
             let props = PropertyMapBuilder::new()
-                .insert("name", format!("Secret{}", i))
+                .insert("name", format!("Secret{i}"))
                 .build();
             let label =
                 GLOBAL_INTERNER
@@ -217,7 +217,7 @@ fn test_checkpoint_encrypted_roundtrip() -> Result<()> {
             let node = recovered.get_node(NodeId::new(i)?)?;
             assert_eq!(
                 node.get_property("name").unwrap().as_str().unwrap(),
-                format!("Secret{}", i)
+                format!("Secret{i}")
             );
         }
     }
@@ -255,7 +255,7 @@ fn test_checkpoint_recovery_with_wal_replay() -> Result<()> {
     // Phase 1: Add initial nodes to WAL (to establish LSN sequence)
     for i in 1..=3 {
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("Initial{}", i))
+            .insert("name", format!("Initial{i}"))
             .build();
         wal.append(WalOperation::CreateNode {
             node_id: NodeId::new(i)?,
@@ -279,7 +279,7 @@ fn test_checkpoint_recovery_with_wal_replay() -> Result<()> {
         // Create 3 nodes directly (matching what was logged to WAL)
         for i in 1..=3 {
             let props = PropertyMapBuilder::new()
-                .insert("name", format!("Initial{}", i))
+                .insert("name", format!("Initial{i}"))
                 .build();
             let node_id = NodeId::new(i)?;
             let label = GLOBAL_INTERNER
@@ -299,7 +299,7 @@ fn test_checkpoint_recovery_with_wal_replay() -> Result<()> {
     // Phase 2: Add more WAL entries after checkpoint
     for i in 4..=5 {
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("WalNode{}", i))
+            .insert("name", format!("WalNode{i}"))
             .build();
         wal.append(WalOperation::CreateNode {
             node_id: NodeId::new(i)?,
@@ -324,14 +324,14 @@ fn test_checkpoint_recovery_with_wal_replay() -> Result<()> {
     for i in 1..=3 {
         let node = recovered_current.get_node(NodeId::new(i)?)?;
         let name = node.get_property("name").unwrap().as_str().unwrap();
-        assert_eq!(name, format!("Initial{}", i));
+        assert_eq!(name, format!("Initial{i}"));
     }
 
     // Verify WAL-replayed nodes
     for i in 4..=5 {
         let node = recovered_current.get_node(NodeId::new(i)?)?;
         let name = node.get_property("name").unwrap().as_str().unwrap();
-        assert_eq!(name, format!("WalNode{}", i));
+        assert_eq!(name, format!("WalNode{i}"));
     }
 
     Ok(())
@@ -436,7 +436,7 @@ fn test_checkpoint_with_compression() -> Result<()> {
     // Create nodes with larger properties to benefit from compression
     for i in 1..=100 {
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("Node{} with some longer text for compression", i))
+            .insert("name", format!("Node{i} with some longer text for compression"))
             .insert("description", "This is a longer description that should compress well when repeated across many nodes")
             .build();
         let node_id = NodeId::new(i)?;
@@ -608,7 +608,7 @@ fn test_checkpoint_without_compression() -> Result<()> {
 
         for i in 1..=5 {
             let props = PropertyMapBuilder::new()
-                .insert("name", format!("Node{}", i))
+                .insert("name", format!("Node{i}"))
                 .build();
             let node_id = NodeId::new(i)?;
             let label =
@@ -662,7 +662,7 @@ fn test_checkpoint_with_edges() -> Result<()> {
         // Create nodes
         for i in 1..=3 {
             let props = PropertyMapBuilder::new()
-                .insert("name", format!("Person{}", i))
+                .insert("name", format!("Person{i}"))
                 .build();
             let node_id = NodeId::new(i)?;
             let label = GLOBAL_INTERNER
@@ -798,7 +798,7 @@ fn test_wal_replay_create_edge() -> Result<()> {
             node_id: NodeId::new(i)?,
             label: GLOBAL_INTERNER.intern("Person").unwrap(),
             properties: PropertyMapBuilder::new()
-                .insert("name", format!("Person{}", i))
+                .insert("name", format!("Person{i}"))
                 .build(),
             valid_from: time::now(),
             provenance: None,
@@ -1698,7 +1698,7 @@ fn test_recovery_with_checkpoint_no_cold_storage() -> Result<()> {
     for i in 1..=100 {
         let op = WalOperation::CreateNode {
             node_id: NodeId::new(i)?,
-            label: GLOBAL_INTERNER.intern(format!("Node{}", i)).unwrap(),
+            label: GLOBAL_INTERNER.intern(format!("Node{i}")).unwrap(),
             properties: PropertyMapBuilder::new().build(),
             valid_from: time::now(),
             provenance: None,
@@ -1715,7 +1715,7 @@ fn test_recovery_with_checkpoint_no_cold_storage() -> Result<()> {
         let current = CurrentStorage::new();
         for i in 1..=5 {
             let props = PropertyMapBuilder::new()
-                .insert("name", format!("Node{}", i))
+                .insert("name", format!("Node{i}"))
                 .build();
             let node_id = NodeId::new(i)?;
             let label = GLOBAL_INTERNER.intern("Person").unwrap();
@@ -1808,7 +1808,7 @@ fn test_recovery_replays_wal_from_flushed_lsn() -> Result<()> {
     for i in 1..=100 {
         let op = WalOperation::CreateNode {
             node_id: NodeId::new(i)?,
-            label: GLOBAL_INTERNER.intern(format!("Node{}", i)).unwrap(),
+            label: GLOBAL_INTERNER.intern(format!("Node{i}")).unwrap(),
             properties: PropertyMapBuilder::new().build(),
             valid_from: time::now(),
             provenance: None,
@@ -1919,7 +1919,7 @@ fn test_recovery_validates_lsn_consistency() -> Result<()> {
     for i in 1..=50 {
         let op = WalOperation::CreateNode {
             node_id: NodeId::new(i)?,
-            label: GLOBAL_INTERNER.intern(format!("Node{}", i)).unwrap(),
+            label: GLOBAL_INTERNER.intern(format!("Node{i}")).unwrap(),
             properties: PropertyMapBuilder::new().build(),
             valid_from: time::now(),
             provenance: None,
@@ -1963,8 +1963,7 @@ fn test_recovery_validates_lsn_consistency() -> Result<()> {
     let err = result.err().expect("Expected error").to_string();
     assert!(
         err.contains("flushed_lsn") || err.contains("inconsistency"),
-        "Error should mention LSN inconsistency: {}",
-        err
+        "Error should mention LSN inconsistency: {err}"
     );
 
     Ok(())

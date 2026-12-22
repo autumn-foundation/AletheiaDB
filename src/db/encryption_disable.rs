@@ -200,7 +200,7 @@ impl AletheiaDB {
                     .to_string(),
             )
         })?;
-        let current_source = enc_cfg.key_provider.clone();
+        let current_source = enc_cfg.key_provider;
         // Every key source now round-trips through the durable ledger (Issue
         // #3620): the `version=3` ledger serializes the FULL, non-secret
         // `KeyProviderConfig`, and a resumed disable re-derives the CURRENT

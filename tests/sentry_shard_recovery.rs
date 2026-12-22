@@ -17,7 +17,7 @@ fn test_shard_recovery_data_loss_repro() {
     // Config WITH WAL path
     let config = ShardConfig::new(vec![shard0, shard1])
         .with_request_timeout(Duration::from_secs(5))
-        .with_wal_path(wal_path.clone());
+        .with_wal_path(wal_path);
 
     // 2. Create Coordinator
     let coordinator = ShardCoordinator::new(config.clone());

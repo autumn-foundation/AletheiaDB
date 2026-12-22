@@ -311,8 +311,7 @@ impl FlushCoordinator {
         // Ensure WAL directory exists
         std::fs::create_dir_all(&config.wal_dir).map_err(|e| {
             Error::Storage(StorageError::IoError(format!(
-                "Failed to create WAL directory: {}",
-                e
+                "Failed to create WAL directory: {e}"
             )))
         })?;
 
@@ -425,14 +424,14 @@ impl FlushCoordinator {
 
     /// Get the path for a segment file.
     fn segment_path(&self, segment_id: u64) -> PathBuf {
-        self.config.wal_dir.join(format!("{:06}.log", segment_id))
+        self.config.wal_dir.join(format!("{segment_id:06}.log"))
     }
 
     /// Get the path for a segment's metadata file.
     fn segment_meta_path(&self, segment_id: u64) -> PathBuf {
         self.config
             .wal_dir
-            .join(format!("{:06}.log.meta", segment_id))
+            .join(format!("{segment_id:06}.log.meta"))
     }
 
     /// Write segment metadata to a companion file.
@@ -451,8 +450,7 @@ impl FlushCoordinator {
 
             std::fs::write(&meta_path, bytes).map_err(|e| {
                 Error::Storage(StorageError::IoError(format!(
-                    "Failed to write segment metadata: {}",
-                    e
+                    "Failed to write segment metadata: {e}"
                 )))
             })?;
         }
@@ -591,8 +589,7 @@ impl FlushCoordinator {
         // Clone handle for sync
         let sync_file = file.try_clone().map_err(|e| {
             Error::Storage(StorageError::IoError(format!(
-                "Failed to clone WAL file handle: {}",
-                e
+                "Failed to clone WAL file handle: {e}"
             )))
         })?;
 
@@ -602,14 +599,12 @@ impl FlushCoordinator {
         if current_len == 0 {
             writer.write_all(&WAL_MAGIC).map_err(|e| {
                 Error::Storage(StorageError::IoError(format!(
-                    "Failed to write WAL header: {}",
-                    e
+                    "Failed to write WAL header: {e}"
                 )))
             })?;
             writer.write_all(&[write_version]).map_err(|e| {
                 Error::Storage(StorageError::IoError(format!(
-                    "Failed to write WAL version: {}",
-                    e
+                    "Failed to write WAL version: {e}"
                 )))
             })?;
             // Keyversioned (v16) segments carry the 4-byte key_version (LE) after
@@ -618,8 +613,7 @@ impl FlushCoordinator {
             if let Some(kv) = write_key_version {
                 writer.write_all(&kv.to_le_bytes()).map_err(|e| {
                     Error::Storage(StorageError::IoError(format!(
-                        "Failed to write WAL key_version: {}",
-                        e
+                        "Failed to write WAL key_version: {e}"
                     )))
                 })?;
             }
@@ -681,8 +675,7 @@ impl FlushCoordinator {
         if let Some(writer) = writer_guard.as_mut() {
             writer.flush().map_err(|e| {
                 Error::Storage(StorageError::IoError(format!(
-                    "Failed to flush WAL segment: {}",
-                    e
+                    "Failed to flush WAL segment: {e}"
                 )))
             })?;
         }
@@ -715,8 +708,7 @@ impl FlushCoordinator {
             if let Some(ref sync_file) = *sync_guard {
                 sync_file.sync_data().map_err(|e| {
                     Error::Storage(StorageError::IoError(format!(
-                        "Failed to sync WAL segment: {}",
-                        e
+                        "Failed to sync WAL segment: {e}"
                     )))
                 })?;
             }
@@ -1243,8 +1235,7 @@ impl FlushCoordinator {
 
                 writer.write_all(&write_data).map_err(|e| {
                     Error::Storage(StorageError::IoError(format!(
-                        "Failed to write WAL entry: {}",
-                        e
+                        "Failed to write WAL entry: {e}"
                     )))
                 })?;
                 bytes_written += write_data.len();
@@ -1253,8 +1244,7 @@ impl FlushCoordinator {
             // Flush buffer to OS
             writer.flush().map_err(|e| {
                 Error::Storage(StorageError::IoError(format!(
-                    "Failed to flush WAL buffer: {}",
-                    e
+                    "Failed to flush WAL buffer: {e}"
                 )))
             })?;
         }
@@ -1294,8 +1284,7 @@ impl FlushCoordinator {
                         // We can't do much if truncation fails, but we log it critically.
                         super::log_wal_diagnostic(&format!(
                             "CRITICAL: Failed to truncate WAL segment after sync failure. \
-                             Data consistency may be compromised. Error: {}",
-                            trunc_err
+                             Data consistency may be compromised. Error: {trunc_err}"
                         ));
                     } else {
                         // Truncation succeeded. We successfully prevented a phantom commit.
@@ -1307,8 +1296,7 @@ impl FlushCoordinator {
                         if let Err(seek_err) = file.seek(SeekFrom::Start(start_size)) {
                             super::log_wal_diagnostic(&format!(
                                 "CRITICAL: Failed to seek WAL segment after sync failure. \
-                                 Data consistency may be compromised. Error: {}",
-                                seek_err
+                                 Data consistency may be compromised. Error: {seek_err}"
                             ));
                         }
 
@@ -1319,8 +1307,7 @@ impl FlushCoordinator {
                 }
 
                 return Err(Error::Storage(StorageError::IoError(format!(
-                    "Failed to sync WAL: {}",
-                    e
+                    "Failed to sync WAL: {e}"
                 ))));
             }
         }
@@ -1594,7 +1581,7 @@ impl FlushThread {
                 // Drain and flush under the writer lock, so a concurrent
                 // flush cannot miss entries this thread has drained.
                 if let Err(e) = coordinator.flush_drained_background(true, &drain_fn) {
-                    super::log_wal_diagnostic(&format!("WAL flush error: {:?}", e));
+                    super::log_wal_diagnostic(&format!("WAL flush error: {e:?}"));
                 }
             }
 

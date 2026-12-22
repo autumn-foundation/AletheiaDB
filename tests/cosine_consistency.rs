@@ -23,14 +23,12 @@ fn test_small_vector_consistency() {
     let normal_norm = normalize(&normal_vec);
     let sim_norm = cosine_similarity_normalized(&small_norm, &normal_norm).unwrap();
 
-    println!("sim_raw: {}, sim_norm: {}", sim_raw, sim_norm);
+    println!("sim_raw: {sim_raw}, sim_norm: {sim_norm}");
 
     // Assert consistency: raw similarity should match normalized similarity (both 1.0).
     assert!(
         (sim_raw - sim_norm).abs() < 1e-6,
-        "Raw similarity {} does not match normalized similarity {}",
-        sim_raw,
-        sim_norm
+        "Raw similarity {sim_raw} does not match normalized similarity {sim_norm}"
     );
 
     // Specifically, both should be 1.0

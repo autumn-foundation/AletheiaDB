@@ -1271,11 +1271,10 @@ fn test_similar_to_no_vector_index() {
 
     // Verify error message indicates index not found
     if let Err(e) = result {
-        let error_msg = format!("{}", e);
+        let error_msg = format!("{e}");
         assert!(
             error_msg.contains("index") || error_msg.contains("Index"),
-            "Error should mention missing index: {}",
-            error_msg
+            "Error should mention missing index: {error_msg}"
         );
     }
 }

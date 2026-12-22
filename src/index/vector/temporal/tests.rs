@@ -1145,8 +1145,7 @@ fn test_delta_snapshots_actually_used() -> Result<()> {
         let results = index.find_similar_as_of(&query, 10, timestamp.into())?;
         assert!(
             !results.is_empty(),
-            "Snapshot {} should have results",
-            snapshot_num
+            "Snapshot {snapshot_num} should have results"
         );
     }
 
@@ -1364,8 +1363,7 @@ fn test_concurrent_snapshot_no_double_create() -> Result<()> {
     let count = index.snapshot_count();
     assert!(
         (1..=6).contains(&count),
-        "Expected 1-6 snapshots due to concurrent racing, got {} (15 transactions with interval=10 should not create 15 snapshots)",
-        count
+        "Expected 1-6 snapshots due to concurrent racing, got {count} (15 transactions with interval=10 should not create 15 snapshots)"
     );
 
     Ok(())
@@ -1637,8 +1635,7 @@ fn test_delta_snapshot_base_validation() -> Result<()> {
         let result = index.find_similar_as_of(&query, 5, timestamp.into())?;
         assert!(
             !result.is_empty(),
-            "Should find results at timestamp {}",
-            timestamp
+            "Should find results at timestamp {timestamp}"
         );
     }
 
@@ -1699,8 +1696,7 @@ fn test_concurrent_snapshot_with_pruning() -> Result<()> {
     let snapshot_count = index.snapshot_count();
     assert!(
         snapshot_count <= 5,
-        "Should respect max_snapshots limit, got {}",
-        snapshot_count
+        "Should respect max_snapshots limit, got {snapshot_count}"
     );
 
     // Verify we can still query
@@ -1962,10 +1958,7 @@ fn test_delta_search_quality_with_merge() -> Result<()> {
     let from_base = results.iter().filter(|(id, _)| id.as_u64() <= 10).count();
     let from_added = results.iter().filter(|(id, _)| id.as_u64() > 10).count();
     // Just log the distribution, don't assert on it as it depends on HNSW behavior
-    println!(
-        "Results distribution - base: {}, added: {}",
-        from_base, from_added
-    );
+    println!("Results distribution - base: {from_base}, added: {from_added}");
 
     // Verify results are sorted by descending similarity
     for i in 1..results.len() {

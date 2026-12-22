@@ -109,8 +109,7 @@ fn property_value_to_json_recursive(
 ) -> Result<serde_json::Value, String> {
     if depth >= MAX_JSON_RECURSION_DEPTH {
         return Err(format!(
-            "Recursion limit exceeded (max {})",
-            MAX_JSON_RECURSION_DEPTH
+            "Recursion limit exceeded (max {MAX_JSON_RECURSION_DEPTH})"
         ));
     }
 

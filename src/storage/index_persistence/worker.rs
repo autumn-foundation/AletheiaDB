@@ -166,7 +166,7 @@ pub(crate) fn update_manifest(
     // The `tracing` crate is optional and behind feature flags, while this module
     // consistently uses eprintln! for direct stderr logging.
     if let Err(e) = manager.save_manifest(&manifest) {
-        eprintln!("Background persistence: Failed to save manifest: {}", e);
+        eprintln!("Background persistence: Failed to save manifest: {e}");
     }
 }
 
@@ -493,7 +493,7 @@ pub(crate) fn spawn_background_persistence_thread(
                 // Normal exit (only happens when shutdown is signaled)
             }
             Err(e) => {
-                eprintln!("CRITICAL: Background persistence thread panicked: {:?}", e);
+                eprintln!("CRITICAL: Background persistence thread panicked: {e:?}");
                 eprintln!(
                     "Database will continue running but NO FURTHER INDEX PERSISTENCE will occur."
                 );

@@ -1832,9 +1832,7 @@ fn test_legacy_default_property_selection_determinism() {
         .enable_vector_index("z_prop", config.clone())
         .unwrap();
     // "a_prop" inserted second
-    storage
-        .enable_vector_index("a_prop", config.clone())
-        .unwrap();
+    storage.enable_vector_index("a_prop", config).unwrap();
 
     // Should pick "a_prop" alphabetically (deterministic default)
     assert_eq!(

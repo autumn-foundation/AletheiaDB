@@ -69,7 +69,7 @@ fn test_migration_plan_for_nodes() {
         1,
         ShardId::new(0).unwrap(),
         ShardId::new(1).unwrap(),
-        nodes.clone(),
+        nodes,
         10,
         MigrationReason::Manual,
     );
@@ -414,16 +414,16 @@ fn test_rebalance_manager_cancel_migration() {
 #[test]
 fn test_rebalance_error_display() {
     let err = RebalanceError::TooManyConcurrentMigrations { current: 3, max: 2 };
-    assert!(format!("{}", err).contains("Too many concurrent"));
+    assert!(format!("{err}").contains("Too many concurrent"));
 
     let err = RebalanceError::ShardUnavailable(ShardId::new(1).unwrap());
-    assert!(format!("{}", err).contains("unavailable"));
+    assert!(format!("{err}").contains("unavailable"));
 
     let err = RebalanceError::Timeout {
         migration_id: 1,
         phase: MigrationState::Copying,
     };
-    assert!(format!("{}", err).contains("timed out"));
+    assert!(format!("{err}").contains("timed out"));
 }
 
 #[test]
@@ -437,6 +437,6 @@ fn test_migration_reason_display() {
 fn test_rebalance_manager_debug() {
     let config = RebalanceConfig::new();
     let manager = RebalanceManager::new(config);
-    let debug = format!("{:?}", manager);
+    let debug = format!("{manager:?}");
     assert!(debug.contains("RebalanceManager"));
 }

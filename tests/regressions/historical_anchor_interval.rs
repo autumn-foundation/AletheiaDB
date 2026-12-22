@@ -39,7 +39,7 @@ fn test_reproduce_config_gap() {
 
     // Verify stats
     let stats = db.historical_stats().unwrap();
-    println!("Stats: {:?}", stats);
+    println!("Stats: {stats:?}");
 
     // If interval is 5: each update also stores a structural carry-forward
     // (ADR-0061), so the chain holds 1 + 2 * 5 = 11 versions and every stored

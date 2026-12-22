@@ -43,8 +43,7 @@ fn test_parse_unbounded_max_depth() {
                 // We assert it's "very large" (e.g. > 1000) to distinguish from small mutation values
                 assert!(
                     max > 1000,
-                    "Max depth should be large (unbounded), got {}",
-                    max
+                    "Max depth should be large (unbounded), got {max}"
                 );
             } else {
                 panic!("Expected Range depth spec");
