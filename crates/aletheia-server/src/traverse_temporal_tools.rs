@@ -78,7 +78,7 @@
 //! 200, matching the MCP method's `String` return exactly.
 
 use crate::edge_tools::{
-    insert_budget, insert_opt, insert_provenance_filter, namespace_query_value,
+    OneOrMany, insert_budget, insert_opt, insert_provenance_filter, namespace_query_value,
 };
 use crate::security::resource_limits::{check_byte_cap_of, run_blocking_with_timeout};
 use crate::security::{Authorized, ReadClass, ServerSecurityState};
@@ -155,7 +155,7 @@ pub struct TraverseQuery {
     /// to the MCP twin (a narrowing scope is boundary-enforced in every direction
     /// — outgoing/incoming/both, PR3d; a narrowing scope with `use_cursor` fails
     /// closed).
-    pub namespace: Option<String>,
+    pub namespace: Option<OneOrMany>,
     /// #3348: keep only facts whose provenance source equals this value.
     pub provenance_source: Option<String>,
     /// #3348: keep facts whose provenance source is any of these.
@@ -506,6 +506,15 @@ pub struct BeliefRevisionsBody {
     /// Maximum number of revisions to return (default 100, max 1000).
     #[serde(default)]
     pub limit: Option<usize>,
+    /// #3353: cap the response at roughly this many tokens (utf8_bytes / 4).
+    #[serde(default)]
+    pub max_response_tokens: Option<u64>,
+    /// #3353: byte-exact response cap.
+    #[serde(default)]
+    pub max_response_bytes: Option<u64>,
+    /// #3353: property keys to protect first as the response degrades.
+    #[serde(default)]
+    pub priority_properties: Option<Vec<String>>,
 }
 
 /// `get_belief_revisions` — audit when and why the database changed its mind
@@ -533,6 +542,12 @@ pub async fn get_belief_revisions(
         req.as_of_transaction_time.map(Value::from),
     );
     insert_opt(&mut args, "limit", req.limit.map(Value::from));
+    insert_budget(
+        &mut args,
+        req.max_response_tokens,
+        req.max_response_bytes,
+        req.priority_properties,
+    );
     tool_json(server.dispatch_tool_json("get_belief_revisions", Value::Object(args)))
 }
 

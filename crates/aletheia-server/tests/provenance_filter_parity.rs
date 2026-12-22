@@ -228,21 +228,36 @@ async fn mcp(client: &TestClient, read: &Read, filter: &Value) -> Value {
         }
         Route::Post(_) => json!({ "body": args }),
     };
+    call_tool(client, read.tool, arguments).await
+}
+
+/// The stdio argument shape, which `/mcp` advertises and takes as is.
+async fn mcp_flat(client: &TestClient, read: &Read, filter: &Value) -> Value {
+    let args = stdio_args(read, filter);
+    call_tool(client, read.tool, args).await
+}
+
+async fn call_tool(client: &TestClient, tool: &str, arguments: Value) -> Value {
     let rpc = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                      "params": { "name": read.tool, "arguments": arguments } });
+                      "params": { "name": tool, "arguments": arguments } });
     let body: Value = client.post("/mcp").json(&rpc).send().await.json();
     let text = body["result"]["content"][0]["text"]
         .as_str()
-        .unwrap_or_else(|| panic!("{} tool text: {body}", read.tool));
+        .unwrap_or_else(|| panic!("{tool} tool text: {body}"));
     normalize(serde_json::from_str(text).expect("tool text is JSON"))
 }
 
-fn stdio(fx: &Fixture, read: &Read, filter: &Value) -> Value {
+fn stdio_args(read: &Read, filter: &Value) -> Value {
     let mut args = merged(&read.args, filter);
     if let Some((name, id)) = read.stdio_id {
         args.insert(name.to_string(), json!(id));
     }
-    let out = fx.legacy.dispatch_tool_json(read.tool, Value::Object(args));
+    Value::Object(args)
+}
+
+fn stdio(fx: &Fixture, read: &Read, filter: &Value) -> Value {
+    let args = stdio_args(read, filter);
+    let out = fx.legacy.dispatch_tool_json(read.tool, args);
     normalize(serde_json::from_str(&out).expect("json"))
 }
 
@@ -277,6 +292,12 @@ async fn every_filterable_read_matches_stdio_over_rest_and_mcp() {
                 mcp(&fx.client, &read, &filter).await,
                 want,
                 "/mcp {} {filter}",
+                read.tool
+            );
+            assert_eq!(
+                mcp_flat(&fx.client, &read, &filter).await,
+                want,
+                "/mcp flat {} {filter}",
                 read.tool
             );
         }

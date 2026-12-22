@@ -55,6 +55,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropped the parameters and returned unfiltered facts, so a client that asked
   for `min_confidence=0.9` got low-confidence facts with no sign that the
   filter was ignored. An invalid filter is now `INVALID_ARGUMENT` (Issue #4008).
+- `aletheia-daemon` `/mcp` describes its tools and accepts the documented
+  arguments (Issue #4009). 68 of 74 tools were listed with an empty argument
+  schema, and flat arguments were refused, or ignored on reads:
+  `count_nodes {"label": "A"}` counted every label. `/mcp` now lists the stdio
+  server's input schemas and takes the same flat arguments. The old wrapped
+  shape (`body`, `query`, `id`) still works. Also fixed there: a number or
+  boolean `property_value` on `list_nodes` matched nothing, and six reads
+  (`get_belief_revisions`, `list_drift_monitors`, `query_drift_alarms`,
+  `contradiction_genealogy`, `find_contradictions`, `trust_breakdown`) ignored
+  the token budget. `GET /nodes` gains `property_value_json` for a value that
+  is not a string.
+- Point-in-time restore no longer panics in debug and test builds when the WAL
+  window writes one node or edge more than once, for example two updates, or an
+  update and then a delete (Issue #4024). The temporal index is now detached
+  during the replay and brought up to date after it. On a replica, an update
+  of an older fact now also closes the previous version in the temporal index;
+  reads were correct before, because they check storage.
+- A point-in-time restore that fails, by an error or a panic, removes the
+  `indexes/` and `wal/` directories it created, so the same restore can be
+  tried again.
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
   returned every matched node instead of the number (4,157 whole nodes for
