@@ -360,7 +360,7 @@ pub async fn update_node(
 /// `edges_removed`. Optional `valid_time` (#3221; not with `detach`). HTTP + MCP.
 #[post("/nodes/delete")]
 #[api_doc(
-    description = "Delete a node; refuses if it has edges unless detach:true (DETACH DELETE contract)",
+    description = "Delete a node at every valid time; refuses if it has edges unless detach:true (DETACH DELETE contract). To end a fact that was true, use retract_node",
     mcp
 )]
 pub async fn delete_node(
@@ -394,7 +394,7 @@ pub async fn delete_node_cascade(
 /// HTTP + MCP tool.
 #[post("/nodes/retract")]
 #[api_doc(
-    description = "Retract a node (close its valid-time interval) without deleting history",
+    description = "Retract a node (close its valid-time interval) without deleting history; unlike delete_node, reads before that valid time still return it",
     mcp
 )]
 pub async fn retract_node(

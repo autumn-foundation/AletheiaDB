@@ -492,3 +492,167 @@ fn point_in_time_not_found_hint_respects_the_namespace_scope() {
         );
     }
 }
+
+const Y2001: &str = "2001-01-01T00:00:00Z";
+const Y2002: &str = "2002-01-01T00:00:00Z";
+const Y2003: &str = "2003-01-01T00:00:00Z";
+const Y2005: &str = "2005-01-01T00:00:00Z";
+const Y2005_MICROS: &str = "1104537600000000";
+
+/// A node `Person {n: 1}` true from 2001, updated to `{n: 2}` from 2002.
+fn node_since_2001(server: &AletheiaMcpServer) -> Value {
+    let created = ok(
+        server,
+        "create_node",
+        json!({"label": "Person", "properties": {"n": 1}, "valid_time": Y2001}),
+    );
+    let id = created["id"].clone();
+    ok(
+        server,
+        "update_node",
+        json!({"node_id": id, "properties": {"n": 2}, "valid_time": Y2002}),
+    );
+    id
+}
+
+/// Issue #4002: a delete withdraws the fact from every valid time, whatever
+/// its `valid_time`. A retraction ends it, so reads before the end still
+/// return it, including the slices from before an update.
+#[test]
+fn delete_withdraws_a_node_and_retract_ends_it() {
+    let (_db, server) = setup();
+    let deleted = node_since_2001(&server);
+    let retracted = node_since_2001(&server);
+    ok(
+        &server,
+        "delete_node",
+        json!({"node_id": deleted, "valid_time": Y2005}),
+    );
+    ok(
+        &server,
+        "retract_node",
+        json!({"node_id": retracted, "valid_time": Y2005}),
+    );
+
+    let read = |id: &Value, at: &str| {
+        call(
+            &server,
+            "get_node_at_valid_time",
+            json!({"node_id": id, "valid_time": at}),
+        )
+    };
+    for at in [Y2001, Y2003, Y2005, NOW_ISH] {
+        assert_eq!(code(&read(&deleted, at).0), "NOT_FOUND", "deleted at {at}");
+    }
+    for (at, n) in [(Y2001, 1), (Y2003, 2)] {
+        let (value, is_error) = read(&retracted, at);
+        assert!(!is_error, "retracted at {at}: {value}");
+        assert_eq!(value["node"]["properties"]["n"], n, "{value}");
+    }
+    assert_eq!(code(&read(&retracted, Y2005).0), "NOT_FOUND");
+
+    // The delete's `valid_time` is recorded on the tombstone in the history.
+    let history = ok(&server, "get_node_history", json!({"node_id": deleted}));
+    let last = history["versions"]
+        .as_array()
+        .and_then(|v| v.last())
+        .expect("a tombstone version");
+    for bound in ["valid_from", "valid_to"] {
+        assert_eq!(last[bound], Y2005_MICROS, "{bound}: {last}");
+    }
+
+    // A delete cannot be turned into a retraction afterwards.
+    let late = ok(
+        &server,
+        "retract_node",
+        json!({"node_id": deleted, "valid_time": Y2005}),
+    );
+    assert_eq!(late["already_retracted"], true, "{late}");
+    assert_eq!(code(&read(&deleted, Y2003).0), "NOT_FOUND");
+}
+
+/// Issue #4002, edge twin, with the traversal that reads the edges.
+#[test]
+fn delete_withdraws_an_edge_and_retract_ends_it() {
+    let (_db, server) = setup();
+    let [a, b, c] = [(); 3].map(|()| node_since_2001(&server));
+    let edge = |target: &Value| {
+        ok(
+            &server,
+            "create_edge",
+            json!({"source_id": a, "target_id": target, "label": "E", "valid_time": Y2001}),
+        )["id"]
+            .clone()
+    };
+    let (deleted, retracted) = (edge(&b), edge(&c));
+    ok(
+        &server,
+        "delete_edge",
+        json!({"edge_id": deleted, "valid_time": Y2005}),
+    );
+    ok(
+        &server,
+        "retract_edge",
+        json!({"edge_id": retracted, "valid_time": Y2005}),
+    );
+
+    let read = |id: &Value| {
+        call(
+            &server,
+            "get_edge_at_valid_time",
+            json!({"edge_id": id, "valid_time": Y2003}),
+        )
+    };
+    assert_eq!(code(&read(&deleted).0), "NOT_FOUND");
+    let (value, is_error) = read(&retracted);
+    assert!(!is_error, "{value}");
+
+    let reached = ok(
+        &server,
+        "traverse",
+        json!({"start_node_id": a, "edge_label": "E", "as_of_valid_time": Y2003}),
+    );
+    let targets: Vec<&Value> = reached["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .map(|r| &r["node"]["id"])
+        .collect();
+    assert_eq!(targets, [&c], "{reached}");
+}
+
+/// Issue #4002: the text an LLM reads must not present a delete's
+/// `valid_time` as the end of the fact, and must name the tool that does that.
+#[test]
+fn delete_tools_point_to_retract_for_an_end_date() {
+    let tools = super::tool_definitions();
+    let text = |name: &str| {
+        let tool = tools
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no tool {name}"));
+        let schema = serde_json::to_string(&tool.input_schema).expect("schema is JSON");
+        let description = tool.description.as_deref().unwrap_or_default().to_string();
+        (description, schema)
+    };
+
+    for (delete, retract) in [
+        ("delete_node", "retract_node"),
+        ("delete_edge", "retract_edge"),
+    ] {
+        let (description, schema) = text(delete);
+        for part in [&description, &schema] {
+            assert!(!part.contains("stopped being true"), "{delete}: {part}");
+            assert!(part.contains(retract), "{delete}: {part}");
+        }
+        assert!(text(retract).0.contains(delete), "{retract}");
+    }
+
+    let (description, schema) = text("apply_batch");
+    for part in [&description, &schema] {
+        assert!(!part.contains("stopped being true"), "apply_batch: {part}");
+        for retract in ["retract_node", "retract_edge"] {
+            assert!(part.contains(retract), "apply_batch: {part}");
+        }
+    }
+}
