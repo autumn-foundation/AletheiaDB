@@ -4,10 +4,7 @@ use crate::core::error::Error;
 fn assert_locked(result: Result<Arc<DirLock>>, expected_pid: Option<u32>) {
     match result {
         Err(Error::Storage(StorageError::DatabaseLocked { owner_pid, .. })) => {
-            // Windows cannot read a locked file, so it reports no pid.
-            if cfg!(unix) {
-                assert_eq!(owner_pid, expected_pid);
-            }
+            assert_eq!(owner_pid, expected_pid);
         }
         other => panic!("expected DatabaseLocked, got {other:?}"),
     }
@@ -41,7 +38,7 @@ fn one_directory_named_twice_is_locked_once() {
     let tmp = tempfile::tempdir().unwrap();
     let same = tmp.path().join(".");
     let lock = DirLock::acquire(&[tmp.path(), &same]).unwrap();
-    assert_eq!(lock.files.len(), 1);
+    assert_eq!(lock.files.lock().len(), 1);
 }
 
 #[test]
@@ -68,7 +65,7 @@ fn a_garbage_pid_is_not_reported() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join(LOCK_FILE_NAME);
     std::fs::write(&path, "not a pid").unwrap();
-    assert_eq!(read_pid(&mut File::open(&path).unwrap()), None);
+    assert_eq!(read_pid(&path), None);
 }
 
 #[test]
@@ -118,4 +115,15 @@ fn only_missing_lock_support_opens_without_the_lock() {
     )));
     assert!(locks_unsupported(&io::ErrorKind::Unsupported.into()));
     assert!(!locks_unsupported(&io::ErrorKind::PermissionDenied.into()));
+}
+
+/// A WAL archive or a file-level backup copies the directory of a live
+/// database, so other handles must be able to read the lock file.
+#[test]
+fn a_held_lock_file_can_be_copied() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _held = DirLock::acquire(&[tmp.path()]).unwrap();
+    let copy = tmp.path().join("copy");
+    std::fs::copy(tmp.path().join(LOCK_FILE_NAME), &copy).unwrap();
+    assert_eq!(read_pid(&copy), Some(std::process::id()));
 }

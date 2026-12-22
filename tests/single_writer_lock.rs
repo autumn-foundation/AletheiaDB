@@ -67,8 +67,6 @@ fn second_process_is_refused_until_the_first_closes() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("is already open"), "{stderr}");
     assert!(stderr.contains("daemon"), "{stderr}");
-    // Windows cannot read a locked file, so there the message has no pid.
-    #[cfg(unix)]
     assert!(
         stderr.contains(&format!("in process {}", std::process::id())),
         "{stderr}"

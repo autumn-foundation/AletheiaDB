@@ -4,13 +4,17 @@
 //! give out the same ids and LSNs, and the next open keeps only one of the two
 //! acknowledged commits. [`DirLock`] stops the second handle at open.
 //!
-//! An open takes an OS advisory lock on `writer.lock` in each directory it
+//! An open takes an exclusive OS claim on `writer.lock` in each directory it
 //! writes to: the WAL directory and, with index persistence on, the
 //! persistence directory. Both count, because two configs can share one of
 //! them and not the other.
 //!
 //! # Properties
 //!
+//! - On Unix the claim is `flock`. On Windows it is a share mode that refuses
+//!   a second open for writing. A Windows byte-range lock (what
+//!   `File::try_lock` takes) would also block reads, so a copy of the
+//!   directory of an open database, such as a WAL archive, would fail.
 //! - The lock is per open file, so it also stops a second handle in the same
 //!   process.
 //! - The OS releases it when the process ends, so a crash leaves no stale
@@ -24,10 +28,12 @@
 //! `daemon.lock` ([`crate::daemon_lock`]) is a different file: it tells
 //! clients that a *daemon* owns the directory. The daemon holds both.
 
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use crate::core::error::{Result, StorageError};
 
@@ -44,9 +50,10 @@ const MAX_ATTEMPTS: usize = 8;
 /// `AletheiaDB` handle keeps the claim until it can no longer write.
 #[derive(Debug)]
 pub(crate) struct DirLock {
-    files: Vec<File>,
+    files: Mutex<Vec<File>>,
     /// The process that took the lock. A forked child shares the open files
     /// and must not unlock them for its parent.
+    #[cfg(not(windows))]
     pid: u32,
 }
 
@@ -59,8 +66,9 @@ impl DirLock {
     /// [`StorageError::DatabaseLocked`] when another handle holds one of the
     /// directories, or an I/O error when a lock file cannot be opened.
     pub(crate) fn acquire(dirs: &[&Path]) -> Result<Arc<Self>> {
-        let mut lock = Self {
-            files: Vec::with_capacity(dirs.len()),
+        let lock = Self {
+            files: Mutex::new(Vec::with_capacity(dirs.len())),
+            #[cfg(not(windows))]
             pid: std::process::id(),
         };
         // The wasm32 profile is ephemeral and has no file locks.
@@ -76,7 +84,7 @@ impl DirLock {
             }
             // An early return drops `lock`, which releases the earlier ones.
             if let Some(file) = lock_dir(dir)? {
-                lock.files.push(file);
+                lock.files.lock().push(file);
             }
             seen.push(canonical);
         }
@@ -85,13 +93,15 @@ impl DirLock {
 
     /// Releases the claim now, while the value is still alive.
     pub(crate) fn release(&self) {
-        // Unlock instead of only closing: a child process between `fork` and
-        // `exec` holds a copy of the descriptor, and the lock lasts until
-        // every copy is closed.
-        if std::process::id() == self.pid {
-            for file in &self.files {
+        for file in self.files.lock().drain(..) {
+            // Unlock before the close: a child process between `fork` and
+            // `exec` holds a copy of the descriptor, and an `flock` lasts
+            // until every copy is closed.
+            #[cfg(not(windows))]
+            if std::process::id() == self.pid {
                 let _ = file.unlock();
             }
+            drop(file);
         }
     }
 }
@@ -107,22 +117,16 @@ fn lock_dir(dir: &Path) -> Result<Option<File>> {
     let path = dir.join(LOCK_FILE_NAME);
     for _ in 0..MAX_ATTEMPTS {
         std::fs::create_dir_all(dir).map_err(|e| lock_io_error(dir, &e))?;
-        let mut file = match open_lock_file(&path) {
-            Ok(file) => file,
-            // The directory was removed after `create_dir_all`.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(lock_io_error(dir, &e)),
-        };
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
+        let mut file = match claim_file(&path) {
+            Ok(Claim::Taken(file)) => file,
+            Ok(Claim::Busy) => {
                 return Err(StorageError::DatabaseLocked {
                     path: dir.display().to_string(),
-                    owner_pid: read_pid(&mut file),
+                    owner_pid: read_pid(&path),
                 }
                 .into());
             }
-            Err(TryLockError::Error(e)) if locks_unsupported(&e) => {
+            Ok(Claim::Unsupported(e)) => {
                 crate::storage::wal::log_wal_diagnostic(&format!(
                     "the filesystem of '{}' does not support file locks ({e}); AletheiaDB \
                      cannot stop a second writer there. Open this directory from one \
@@ -131,8 +135,10 @@ fn lock_dir(dir: &Path) -> Result<Option<File>> {
                 ));
                 return Ok(None);
             }
-            Err(TryLockError::Error(e)) => return Err(lock_io_error(dir, &e)),
-        }
+            // The directory was removed after `create_dir_all`.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(lock_io_error(dir, &e)),
+        };
         if !is_current_file(&file, &path) {
             continue;
         }
@@ -149,6 +155,41 @@ fn lock_dir(dir: &Path) -> Result<Option<File>> {
     .into())
 }
 
+/// The result of one try to claim a lock file.
+enum Claim {
+    /// This handle owns the claim until the file closes.
+    Taken(File),
+    /// Another handle owns it.
+    Busy,
+    /// The filesystem has no locks.
+    #[cfg_attr(windows, allow(dead_code))]
+    Unsupported(io::Error),
+}
+
+#[cfg(not(windows))]
+fn claim_file(path: &Path) -> io::Result<Claim> {
+    use std::fs::TryLockError;
+    let file = open_lock_file(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Claim::Taken(file)),
+        Err(TryLockError::WouldBlock) => Ok(Claim::Busy),
+        Err(TryLockError::Error(e)) if locks_unsupported(&e) => Ok(Claim::Unsupported(e)),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// On Windows the open itself is the claim: see the share mode in
+/// [`open_lock_file`].
+#[cfg(windows)]
+fn claim_file(path: &Path) -> io::Result<Claim> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    match open_lock_file(path) {
+        Ok(file) => Ok(Claim::Taken(file)),
+        Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Ok(Claim::Busy),
+        Err(e) => Err(e),
+    }
+}
+
 /// Opens the lock file and creates it if absent. Does not truncate: until the
 /// lock is taken, the content belongs to the owner.
 fn open_lock_file(path: &Path) -> io::Result<File> {
@@ -159,6 +200,15 @@ fn open_lock_file(path: &Path) -> io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt as _;
         // Never write a pid through a planted symlink.
         options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ: u32 = 0x1;
+        const FILE_SHARE_DELETE: u32 = 0x4;
+        // No FILE_SHARE_WRITE: a second open for writing fails while this
+        // handle lives. Reads and removal of the directory still work.
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
     }
     options.open(path)
 }
@@ -180,16 +230,20 @@ fn is_current_file(_file: &File, path: &Path) -> bool {
     path.exists()
 }
 
-/// The pid in the lock file, if it can be read. Windows locks are mandatory,
-/// so there the read fails and the message names no pid.
-fn read_pid(file: &mut File) -> Option<u32> {
+/// The pid in the lock file, if it can be read.
+fn read_pid(path: &Path) -> Option<u32> {
     let mut content = String::new();
-    file.take(32).read_to_string(&mut content).ok()?;
+    File::open(path)
+        .ok()?
+        .take(32)
+        .read_to_string(&mut content)
+        .ok()?;
     content.trim().parse().ok()
 }
 
 /// Whether the error says that the filesystem has no locks (for example NFS
 /// with no lock service), not that the lock failed.
+#[cfg(not(windows))]
 fn locks_unsupported(e: &io::Error) -> bool {
     #[cfg(unix)]
     if e.raw_os_error() == Some(libc::ENOLCK) {

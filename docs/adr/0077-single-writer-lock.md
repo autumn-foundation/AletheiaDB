@@ -22,9 +22,9 @@ or two `aletheia-mcp` processes never see it.
 1. **The library takes the lock at open**, before it reads any state. All
    constructors do this, so every binary and SDK gets it. The code is
    `src/storage/dir_lock.rs`.
-2. **It is an OS advisory lock** (`std::fs::File::try_lock`: `flock` on Unix,
-   `LockFileEx` on Windows) on a file named `writer.lock`. The OS releases it
-   when the process ends, so a crash leaves no stale lock.
+2. **It is an OS lock** on a file named `writer.lock`: `flock` on Unix, and on
+   Windows an open that does not share write access. The OS releases it when
+   the process ends, so a crash leaves no stale lock.
 3. **It covers the WAL directory and the index persistence directory.** Two
    configs can share one of them and not the other.
 4. **A second open is refused** with `StorageError::DatabaseLocked`
@@ -46,6 +46,9 @@ connect to.
 - **Read-only fallback for the second handle.** Its view would be frozen at its
   open. A user who expects to write finds out late. A replica is the supported
   way to read from a second process.
+- **`std::fs::File::try_lock` on Windows too.** `LockFileEx` locks are
+  mandatory, so nobody else can read the file. A copy of the WAL directory of
+  a live database, the source of a point-in-time restore, would fail.
 - **Wait for the lock.** The other handle can stay open for days. An immediate
   error that names the pid is more useful.
 
@@ -70,4 +73,3 @@ connect to.
 
 - `writer.lock` stays in the directory after close. It is safe to delete only
   when no process has the database open.
-- On Windows the error names no pid, because a locked file cannot be read there.

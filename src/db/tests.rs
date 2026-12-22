@@ -394,7 +394,11 @@ fn test_with_config_returns_result() {
 #[test]
 fn test_with_wal_config_returns_result() {
     // AletheiaDB::with_wal_config() should return Result<Self>
-    let wal_config = crate::config::WalConfig::default();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let wal_config = crate::config::WalConfig {
+        wal_dir: temp_dir.path().join("wal"),
+        ..Default::default()
+    };
     let result = AletheiaDB::with_wal_config(wal_config);
     assert!(
         result.is_ok(),
@@ -405,10 +409,13 @@ fn test_with_wal_config_returns_result() {
 #[test]
 fn test_with_full_config_returns_result() {
     // AletheiaDB::with_full_config() should return Result<Self>
-    let result = AletheiaDB::with_full_config(
-        crate::core::version::AnchorConfig::default(),
-        crate::config::WalConfig::default(),
-    );
+    let temp_dir = tempfile::tempdir().unwrap();
+    let wal_config = crate::config::WalConfig {
+        wal_dir: temp_dir.path().join("wal"),
+        ..Default::default()
+    };
+    let result =
+        AletheiaDB::with_full_config(crate::core::version::AnchorConfig::default(), wal_config);
     assert!(
         result.is_ok(),
         "with_full_config() should succeed with default config"
