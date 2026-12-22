@@ -67,7 +67,9 @@
 //! (autumn maps `Json<T>` to the reserved `body` MCP argument key), so the
 //! `tools/call` `arguments` wrap the request under `"body"`.
 
-use crate::edge_tools::{insert_budget, insert_opt, namespace_query_value};
+use crate::edge_tools::{
+    insert_budget, insert_opt, insert_provenance_filter, namespace_query_value,
+};
 use crate::security::resource_limits::{check_byte_cap_of, run_blocking_with_timeout};
 use crate::security::{Authorized, ReadClass, ServerSecurityState, WriteClass};
 use crate::state::ServerState;
@@ -112,6 +114,16 @@ pub struct GetNodeQuery {
     /// (isolated-by-default). Forwarded into dispatch so HTTP scopes identically
     /// to the MCP twin (an out-of-scope node is NOT_FOUND).
     pub namespace: Option<String>,
+    /// #3348: keep only facts whose provenance source equals this value.
+    pub provenance_source: Option<String>,
+    /// #3348: keep facts whose provenance source is any of these.
+    /// See [`crate::edge_tools::de_provenance_sources`] for the query forms.
+    #[serde(default, deserialize_with = "crate::edge_tools::de_provenance_sources")]
+    pub provenance_sources: Option<Vec<String>>,
+    /// #3348: keep facts whose recorded confidence is at least this, in `[0, 1]`.
+    pub min_confidence: Option<f64>,
+    /// #3348: also keep facts with no recorded provenance.
+    pub include_unattributed: Option<bool>,
 }
 
 /// `get_node` — fetch a node by id, with bi-temporal bounds. HTTP + MCP tool.
@@ -146,6 +158,13 @@ pub async fn get_node(
         &mut args,
         "namespace",
         namespace_query_value(opts.namespace),
+    );
+    insert_provenance_filter(
+        &mut args,
+        opts.provenance_source,
+        opts.provenance_sources,
+        opts.min_confidence,
+        opts.include_unattributed,
     );
     tool_json(server.dispatch_tool_json("get_node", Value::Object(args)))
 }
@@ -189,6 +208,16 @@ pub struct ListNodesQuery {
     /// (isolated-by-default). Forwarded into dispatch so HTTP scopes identically
     /// to the MCP twin; a narrowing scope with `use_cursor` fails closed.
     pub namespace: Option<String>,
+    /// #3348: keep only facts whose provenance source equals this value.
+    pub provenance_source: Option<String>,
+    /// #3348: keep facts whose provenance source is any of these.
+    /// See [`crate::edge_tools::de_provenance_sources`] for the query forms.
+    #[serde(default, deserialize_with = "crate::edge_tools::de_provenance_sources")]
+    pub provenance_sources: Option<Vec<String>>,
+    /// #3348: keep facts whose recorded confidence is at least this, in `[0, 1]`.
+    pub min_confidence: Option<f64>,
+    /// #3348: also keep facts with no recorded provenance.
+    pub include_unattributed: Option<bool>,
 }
 
 /// `list_nodes` — list nodes with optional label/property filtering + paging.
@@ -254,6 +283,13 @@ pub async fn list_nodes(
         &mut args,
         "namespace",
         namespace_query_value(opts.namespace),
+    );
+    insert_provenance_filter(
+        &mut args,
+        opts.provenance_source,
+        opts.provenance_sources,
+        opts.min_confidence,
+        opts.include_unattributed,
     );
     let args = Value::Object(args);
 

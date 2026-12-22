@@ -48,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `aletheia-daemon` applies the provenance filter (`provenance_source`,
+  `provenance_sources`, `min_confidence`, `include_unattributed`) on
+  `get_node`, `list_nodes`, `get_outgoing_edges`, `get_incoming_edges`,
+  `traverse`, `find_similar` and `hybrid_query`, over REST and `/mcp`. It
+  dropped the parameters and returned unfiltered facts, so a client that asked
+  for `min_confidence=0.9` got low-confidence facts with no sign that the
+  filter was ignored. An invalid filter is now `INVALID_ARGUMENT` (Issue #4008).
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
   returned every matched node instead of the number (4,157 whole nodes for
