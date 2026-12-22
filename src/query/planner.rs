@@ -276,7 +276,7 @@ impl QueryPlanner {
         let mut plan = LogicalPlan::new(root);
 
         if let Some(ref temporal) = query.temporal_context {
-            plan = plan.with_temporal_context(temporal.clone());
+            plan = plan.with_temporal_context(temporal.clone().pin_missing_to_now());
         }
 
         plan = plan.with_hints(query.hints.clone());
@@ -744,11 +744,9 @@ impl QueryPlanner {
                 // data. When no temporal context is present the fast current-state
                 // path below is 100% unchanged.
                 if let Some(ctx) = temporal.as_ref() {
-                    // Point-in-time (`AS OF`). Any single dimension is enough; the
-                    // missing dimension resolves to "now" via `resolve_now()`, so
-                    // `AS OF VALID_TIME` and `AS OF SYSTEM_TIME` alone both work.
-                    if ctx.valid_time_as_of.is_some() || ctx.transaction_time_as_of.is_some() {
-                        let (valid_time, transaction_time) = ctx.resolve_now();
+                    // Point-in-time (`AS OF`). `to_logical_plan` has already
+                    // resolved a missing dimension to "now".
+                    if let Some((valid_time, transaction_time)) = ctx.as_of_tuple() {
                         return Ok(PhysicalOp::TemporalNodeScan {
                             label: label.clone(),
                             valid_time,

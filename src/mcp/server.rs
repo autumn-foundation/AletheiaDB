@@ -919,6 +919,18 @@ impl AletheiaMcpServer {
         Self::extract_text(self.dispatch_tool(name, args))
     }
 
+    /// The error JSON for an `as_of_*` argument that `tool` does not take, or
+    /// `None` when `args` has none (Issue #4045).
+    ///
+    /// [`dispatch_tool_json`](Self::dispatch_tool_json) makes this check itself.
+    /// It is for a surface that routes a call by typed fields, which drop the
+    /// key before dispatch sees it.
+    #[must_use]
+    pub fn unsupported_as_of(tool: &str, args: &serde_json::Value) -> Option<String> {
+        as_of_guard::refuse_unsupported(tool, args)
+            .map(|err| json!({ "error": err.to_json() }).to_string())
+    }
+
     /// Every advertised tool's classified [`AccessClass`], exposed for
     /// external conformance sweeps (e.g. the Issue #3355 replica read-only
     /// enforcement test) without depending on the crate-private
@@ -926,6 +938,23 @@ impl AletheiaMcpServer {
     #[must_use]
     pub fn tool_access_classes() -> Vec<(&'static str, AccessClass)> {
         super::auth::TOOL_ACCESS_CLASSES.to_vec()
+    }
+
+    /// Every advertised tool's name and `inputSchema`, in catalog order.
+    ///
+    /// The daemon's `/mcp` endpoint advertises these same schemas, so both MCP
+    /// transports describe one argument shape (Issue #4009).
+    #[must_use]
+    pub fn tool_input_schemas() -> Vec<(String, serde_json::Map<String, serde_json::Value>)> {
+        tool_definitions()
+            .into_iter()
+            .map(|tool| {
+                (
+                    tool.name.into_owned(),
+                    Arc::unwrap_or_clone(tool.input_schema),
+                )
+            })
+            .collect()
     }
 
     /// Get an edge by its ID.

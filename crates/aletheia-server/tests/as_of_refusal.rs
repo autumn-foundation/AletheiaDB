@@ -84,6 +84,26 @@ async fn mcp_calls_refuse_as_of() {
             "get_node",
             json!({"id": 0, "query": {"as_of_valid_time": PAST}}),
         ),
+        // Flat arguments, the shape the listed schemas describe (#4009).
+        ("get_node", json!({"node_id": 0, "as_of_valid_time": PAST})),
+        ("count_nodes", json!({"as_of_valid_time": PAST})),
+        (
+            "get_outgoing_edges",
+            json!({"node_id": 0, "as_of_valid_time": PAST}),
+        ),
+        (
+            "find_similar",
+            json!({"property_name": "v", "embedding": [0.1], "as_of_valid_time": PAST}),
+        ),
+        // A route that has no field for the key.
+        (
+            "get_node_history",
+            json!({"node_id": 0, "as_of_valid_time": PAST}),
+        ),
+        (
+            "create_node",
+            json!({"label": "P", "properties": {}, "as_of_valid_time": PAST}),
+        ),
         ("list_nodes", json!({"query": {"as_of_valid_time": PAST}})),
         (
             "hybrid_query",

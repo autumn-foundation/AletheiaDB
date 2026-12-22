@@ -1833,8 +1833,9 @@ them, because it would answer with the current state:
 | `count_nodes`, `count_edges` | `get_schema` with `as_of_*` |
 | `query` | the same tool, with an `AS OF` clause |
 
-A `null` value counts as absent. The `aletheia-daemon` routes for node, edge,
-vector, semantic and `query` reads refuse the keys in the same way.
+A `null` value counts as absent. `aletheia-daemon` `/mcp` refuses the keys on
+every tool too. Its plain HTTP routes do so for node, edge, vector, semantic
+and `query` reads.
 
 ## Filtering by provenance (Issue #3348)
 
