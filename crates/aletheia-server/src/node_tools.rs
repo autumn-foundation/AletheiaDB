@@ -63,11 +63,11 @@
 //! The five write tools are classified [`WriteClass`] and the read finder
 //! [`ReadClass`]; the marker rides in each handler's `Authorized<C>` signature
 //! (the one place the class is declared), which autumn replays for `/mcp
-//! tools/call`. The write handlers take their arguments as a JSON **body**
-//! (autumn maps `Json<T>` to the reserved `body` MCP argument key), so the
-//! `tools/call` `arguments` wrap the request under `"body"`.
+//! tools/call`. The write handlers take their arguments as a JSON **body**.
+//! autumn reads that from the reserved `body` MCP argument key;
+//! [`crate::mcp_args`] puts a caller's flat arguments there.
 
-use crate::edge_tools::{insert_budget, insert_opt, namespace_query_value};
+use crate::edge_tools::{OneOrMany, insert_budget, insert_opt, namespace_query_value};
 use crate::security::resource_limits::{check_byte_cap_of, run_blocking_with_timeout};
 use crate::security::{Authorized, ReadClass, ServerSecurityState, WriteClass};
 use crate::state::ServerState;
@@ -111,7 +111,7 @@ pub struct GetNodeQuery {
     /// (`a,b`), or `all`. Omitted = the `default` namespace only
     /// (isolated-by-default). Forwarded into dispatch so HTTP scopes identically
     /// to the MCP twin (an out-of-scope node is NOT_FOUND).
-    pub namespace: Option<String>,
+    pub namespace: Option<OneOrMany>,
 }
 
 /// `get_node` — fetch a node by id, with bi-temporal bounds. HTTP + MCP tool.
@@ -161,6 +161,9 @@ pub struct ListNodesQuery {
     pub property_key: Option<String>,
     /// Filter by property value (string form on the HTTP query surface).
     pub property_value: Option<String>,
+    /// Filter by property value, as JSON text. Use it for a value that is not
+    /// a string: `?property_value_json=30`. Not with `property_value`.
+    pub property_value_json: Option<String>,
     /// Maximum number of nodes to return.
     pub limit: Option<usize>,
     /// Number of nodes to skip.
@@ -188,7 +191,23 @@ pub struct ListNodesQuery {
     /// (`a,b`), or `all`. Omitted = the `default` namespace only
     /// (isolated-by-default). Forwarded into dispatch so HTTP scopes identically
     /// to the MCP twin; a narrowing scope with `use_cursor` fails closed.
-    pub namespace: Option<String>,
+    pub namespace: Option<OneOrMany>,
+}
+
+/// The `property_value` filter: `text` as a string, or `json` parsed.
+fn property_value(
+    text: Option<String>,
+    json: Option<String>,
+) -> Result<Option<Value>, AletheiaHttpError> {
+    match (text, json) {
+        (Some(_), Some(_)) => Err(AletheiaHttpError::BadRequest(
+            "give property_value or property_value_json, not both".to_owned(),
+        )),
+        (text, None) => Ok(text.map(Value::from)),
+        (None, Some(json)) => serde_json::from_str(&json).map(Some).map_err(|error| {
+            AletheiaHttpError::BadRequest(format!("property_value_json is not JSON: {error}"))
+        }),
+    }
 }
 
 /// `list_nodes` — list nodes with optional label/property filtering + paging.
@@ -228,12 +247,10 @@ pub async fn list_nodes(
         "property_key",
         opts.property_key.map(Value::from),
     );
-    // property_value arrives as a string on the HTTP query surface (matching the
-    // prior typed forwarding, which wrapped it in `Value::String`).
     insert_opt(
         &mut args,
         "property_value",
-        opts.property_value.map(Value::from),
+        property_value(opts.property_value, opts.property_value_json)?,
     );
     insert_opt(&mut args, "limit", opts.limit.map(Value::from));
     insert_opt(&mut args, "offset", opts.offset.map(Value::from));
