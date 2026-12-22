@@ -11869,3 +11869,6 @@ mod semantic_search_tool_tests;
 
 #[cfg(test)]
 mod version_id_tool_tests;
+
+#[cfg(test)]
+mod non_finite_wrapper_tests;
