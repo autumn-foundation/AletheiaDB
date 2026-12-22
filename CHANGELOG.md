@@ -55,6 +55,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of name to value. In Python, a row with only computed values has
   `kind: "columns"`; it was `"null"`. On HTTP, such a row no longer has
   `"null": true`, and a multi-variable row has its entities in `bindings`.
+- The `delete_node` and `delete_edge` tool descriptions, the `apply_batch`
+  schema and the guides no longer say that a delete's `valid_time` records when
+  a fact stopped being true. A delete withdraws the fact at every valid time,
+  and its `valid_time` only dates the deletion record. The descriptions now
+  send callers to `retract_node` / `retract_edge` to end a fact. No behavior
+  changed (Issue #4002).
+
+- A query with a one-dimension `AS OF` follows the edges at that time (Issue
+  #4003). Cypher `AS OF VALID_TIME` or `AS OF SYSTEM_TIME` alone, and the Rust
+  `as_of_valid_time` / `as_of_transaction_time` builders, walked the current
+  edges: `MATCH (x)-[:E]->(y) AS OF VALID_TIME '2003-01-01'` returned an edge
+  that began in 2010 and missed one that ended in 2005. Lookups by node id and
+  vector searches ignored a one-dimension `AS OF` in the same way. The
+  dimension that is not given is now, as documented. A vector search under a
+  one-dimension `AS OF` therefore needs a temporal vector index, as it already
+  did with both dimensions.
+- `aletheia-daemon` `/mcp` describes its tools and accepts the documented
+  arguments (Issue #4009). 68 of 74 tools were listed with an empty argument
+  schema, and flat arguments were refused, or ignored on reads:
+  `count_nodes {"label": "A"}` counted every label. `/mcp` now lists the stdio
+  server's input schemas and takes the same flat arguments. The old wrapped
+  shape (`body`, `query`, `id`) still works. Also fixed there: a number or
+  boolean `property_value` on `list_nodes` matched nothing, and six reads
+  (`get_belief_revisions`, `list_drift_monitors`, `query_drift_alarms`,
+  `contradiction_genealogy`, `find_contradictions`, `trust_breakdown`) ignored
+  the token budget. `GET /nodes` gains `property_value_json` for a value that
+  is not a string.
+- Point-in-time restore no longer panics in debug and test builds when the WAL
+  window writes one node or edge more than once, for example two updates, or an
+  update and then a delete (Issue #4024). The temporal index is now detached
+  during the replay and brought up to date after it. On a replica, an update
+  of an older fact now also closes the previous version in the temporal index;
+  reads were correct before, because they check storage.
+- A point-in-time restore that fails, by an error or a panic, removes the
+  `indexes/` and `wal/` directories it created, so the same restore can be
+  tried again.
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
   returned every matched node instead of the number (4,157 whole nodes for
