@@ -394,10 +394,9 @@ WHERE confidence(n) >= 0.8 AND n.name = 'Alice'
 RETURN n
 ```
 
-> **v1 limitation.** Like ordinary property predicates, an AQL provenance
-> accessor is evaluated against the row's bound entity, not resolved
-> per-variable (`confidence(r)` and `confidence(n)` both read the row entity's
-> provenance). Provenance in `RETURN`/`ORDER BY` projections is a deferred
+> **v1 limitation.** An accessor over a node variable reads that node, like an
+> ordinary property predicate. An accessor over a relationship variable
+> (`confidence(r)`) reads the row's node, not the relationship. Provenance in `RETURN`/`ORDER BY` projections is a deferred
 > follow-up (needs scalar-projection-into-row lowering).
 >
 > **Edge rows.** In the single-entity pipeline, a non-provenance property leaf
@@ -464,6 +463,17 @@ between values with no order (a string against a number). `NOT null` is null,
 `false AND null` is false, and `true OR null` is true. A row is kept only
 when the whole predicate is true. To match rows where a property is missing,
 use `IS NULL`.
+
+**Which node a condition reads.** AQL splits `WHERE` on `AND` and evaluates
+each condition at the node it names. In
+`MATCH (n:Person)-[r:KNOWS]->(f:Person) WHERE n.age = 10 AND f.age = 20`, the
+`n` condition is a `Filter` before the traversal and the `f` condition is a
+`Filter` after it. This works at each node of a longer pattern. A condition on
+`r` runs on the row of its target node, so it can be mixed with `f` in one
+`OR`. One condition that names two nodes of the pattern
+(`n.age = 10 OR f.age = 20`, or `NOT (n.age = 10 AND f.age = 20)`) is an error,
+and so is a condition on a node of an earlier comma-separated pattern. Cypher
+evaluates such conditions.
 
 ## Parser Architecture
 

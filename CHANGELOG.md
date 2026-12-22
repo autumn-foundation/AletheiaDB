@@ -48,6 +48,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- AQL `WHERE` tests the node each condition names. A condition on any node
+  but the last of a `MATCH` pattern tested the last node instead:
+  `MATCH (n:Person)-[:KNOWS]->(f:Person) WHERE n.age = 10` returned the
+  friends who are 10. The same applied to `source(n)`, `confidence(n)`,
+  `reason(n)` and `provenance(n)`. **This changes results**: a query that
+  relied on the old behavior must name the last node (`f.age = 10`). One
+  condition that names two nodes (`n.age = 10 OR f.age = 20`), or a node of an
+  earlier comma-separated pattern, is now an `UnsupportedFeature` error
+  instead of a wrong answer. Conditions on the first node also run before the
+  traversal, so nodes that fail them are not expanded (Issue #3977).
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
   returned every matched node instead of the number (4,157 whole nodes for
