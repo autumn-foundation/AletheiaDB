@@ -376,3 +376,33 @@ fn a_ranked_row_of_several_variables_keeps_its_score() {
         json!({"a": null, "score": 0.5})
     );
 }
+
+#[test]
+fn a_ranked_return_of_several_variables_lists_the_score_column() {
+    use crate::core::property::PropertyMapBuilder;
+    use crate::index::vector::{DistanceMetric, HnswConfig};
+
+    let (db, server) = setup();
+    db.vector_index("embedding")
+        .hnsw(HnswConfig::new(2, DistanceMetric::Cosine))
+        .enable()
+        .expect("index");
+    let props = PropertyMapBuilder::new()
+        .insert_vector("embedding", &[1.0_f32, 0.0])
+        .build();
+    let a = db
+        .create_node("A", PropertyMapBuilder::new().build())
+        .expect("a");
+    let b = db.create_node("B", props).expect("b");
+    db.create_edge(a, b, "E", PropertyMapBuilder::new().build())
+        .expect("edge");
+    let columns = |returned: &str| {
+        let text = format!(
+            "MATCH (a:A)-[:E]->(b:B) RANK BY SIMILARITY TO [1.0, 0.0] TOP 5 RETURN {returned}"
+        );
+        let out = ok(&server, "query", json!({"language": "aql", "query": text}));
+        out["columns"].to_string().matches("score").count()
+    };
+    assert_eq!(columns("a, b"), 1);
+    assert_eq!(columns("a AS score, b"), columns("a, b"));
+}

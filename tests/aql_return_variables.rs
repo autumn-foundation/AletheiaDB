@@ -134,6 +134,23 @@ fn return_of_an_anchor_property_keeps_only_that_property() {
 }
 
 #[test]
+fn a_pattern_variable_wins_over_the_row_field_of_the_same_name() {
+    let db = pair();
+    assert_eq!(
+        names(&db, "MATCH (score:A)-[:E]->(b:B) RETURN score"),
+        ["anchor"]
+    );
+    assert_eq!(
+        names(&db, "MATCH (a:A)-[score:E]->(b:B) RETURN score"),
+        ["link"]
+    );
+    assert_eq!(
+        names(&db, "MATCH (a:A)-[:E]->(b:B) RETURN a, score"),
+        ["anchor"]
+    );
+}
+
+#[test]
 fn return_of_several_variables_binds_each_one() {
     let db = pair();
     assert_eq!(
@@ -329,6 +346,7 @@ fn a_variable_no_row_can_answer_for_is_refused() {
         "MATCH (a:A) RETURN typo",
         "MATCH (a:A)-[:E]->(m:M) RETURN a, typo.name",
         "MATCH (a:A)-[:E]->(m:M) RETURN COUNT(typo.name)",
+        "MATCH (a:A)-[:E]->(m:M) RETURN a, source(a)",
     ] {
         let e = error(q);
         assert!(
@@ -341,6 +359,7 @@ fn a_variable_no_row_can_answer_for_is_refused() {
         "MATCH (a:A)-[r*1..2]->(z) RETURN r",
         "MATCH (a:A), (m:M) RETURN a",
         "MATCH (a:A)-[:E]->(m:M) RETURN a, 5",
+        "MATCH (a:A)-[:E]->(m:M) RETURN a, other(a)",
     ] {
         let e = error(q);
         assert!(

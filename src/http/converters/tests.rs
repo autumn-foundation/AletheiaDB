@@ -251,3 +251,13 @@ fn test_query_row_to_json_bindings() {
         })
     );
 }
+
+#[test]
+fn test_query_row_to_json_keeps_an_entity_next_to_columns() {
+    let mut row = QueryRow::from_entity(EntityResult::EdgeId(crate::core::EdgeId::new(4).unwrap()));
+    row.columns = Some(vec![("sim".to_string(), PropertyValue::Int(1))]);
+    assert_eq!(
+        query_row_to_json(row).unwrap(),
+        json!({"edge_id": 4, "columns": {"sim": 1}})
+    );
+}

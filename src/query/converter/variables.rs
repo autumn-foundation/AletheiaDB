@@ -34,7 +34,7 @@ struct MatchVariables {
     nodes: HashMap<String, usize>,
     /// Position of the last node: the entity of each row.
     last: usize,
-    /// Variables that only an earlier comma-separated pattern declares. The
+    /// Variables of the earlier comma-separated patterns. The
     /// single-entity pipeline runs the last pattern only.
     dropped: HashSet<String>,
 }
@@ -65,7 +65,6 @@ impl MatchVariables {
                 PatternElement::Node(node) => node.variable.clone(),
                 PatternElement::Relationship(rel) => rel.variable.clone(),
             })
-            .filter(|name| !nodes.contains_key(name))
             .collect();
         Some(MatchVariables {
             nodes,

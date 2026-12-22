@@ -76,3 +76,23 @@ fn return_of_a_bare_variable_keeps_every_property() {
     assert_eq!(len(vec![item("a", Some("x")), item("a", Some("x"))]), 1);
     assert_eq!(len(vec![item("a", Some("nope"))]), 0);
 }
+
+#[test]
+fn a_limit_hint_reaches_the_input() {
+    struct Hinted(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    impl ResultIterator for Hinted {
+        fn next(&mut self) -> Option<Result<QueryRow>> {
+            None
+        }
+        fn limit_hint(&mut self, max_rows: usize) {
+            self.0.store(max_rows, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let hint = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut iter = VariableIterator::new(
+        Box::new(Hinted(hint.clone())),
+        VariableOp::Save("a".to_string()),
+    );
+    iter.limit_hint(3);
+    assert_eq!(hint.load(std::sync::atomic::Ordering::Relaxed), 3);
+}
