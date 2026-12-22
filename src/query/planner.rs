@@ -510,6 +510,8 @@ impl QueryPlanner {
                 input,
             )),
 
+            QueryOp::Variables(op) => Ok(LogicalOp::unary(UnaryOp::Variables(op.clone()), input)),
+
             QueryOp::Sort { key, descending } => Ok(LogicalOp::unary(
                 UnaryOp::Sort {
                     key: key.clone(),
@@ -553,6 +555,7 @@ impl QueryPlanner {
             QueryOp::Distinct => "Distinct",
             QueryOp::Project(_) => "Project",
             QueryOp::ProjectProvenance(_) => "ProjectProvenance",
+            QueryOp::Variables(_) => "Variables",
             QueryOp::Sort { .. } => "Sort",
             QueryOp::RankBySimilarity { .. } => "RankBySimilarity",
             QueryOp::GetEdges { .. } => "GetEdges",
@@ -1018,6 +1021,11 @@ impl QueryPlanner {
             UnaryOp::ProjectProvenance(projection) => Ok(PhysicalOp::ProjectProvenance {
                 input: Box::new(input),
                 projection: projection.clone(),
+            }),
+
+            UnaryOp::Variables(op) => Ok(PhysicalOp::Variables {
+                input: Box::new(input),
+                op: op.clone(),
             }),
 
             UnaryOp::Distinct => Ok(PhysicalOp::Distinct {

@@ -48,6 +48,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- AQL `RETURN` answers with the variable it names (Issue #4001).
+  `MATCH (a:A)-[:E]->(b:B) RETURN a` returned `b`, the last node of the
+  pattern, and so did `RETURN a.name` and `RETURN a, b`. Now `RETURN a` returns
+  `a`, `RETURN a, b` returns a row with both, and `RETURN r` returns the
+  relationship. `ORDER BY a.x` and `COUNT(a.x)` read `a` too, and
+  `RANK BY SIMILARITY` ranks the returned node. **Behavior change:** a `RETURN`
+  or `ORDER BY` that names an undeclared variable, or a relationship of a
+  multi-hop or variable-length pattern, is now an error instead of a wrong row.
+- The HTTP `execute_query` operation returns the values of a computed row.
+  `RETURN COUNT(*)` answered `{"null": true}`; it now answers
+  `{"columns": {"count": 3}}`. A row with several variables has `bindings`.
+  Python `execute_aql` and `execute_cypher` rows have the same `columns` and
+  `bindings` keys.
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
   returned every matched node instead of the number (4,157 whole nodes for

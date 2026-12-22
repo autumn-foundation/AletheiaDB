@@ -510,10 +510,8 @@ fn is_simple_hop_depth(depth: &Option<DepthSpec>) -> bool {
 /// - AQL rejects a cross-entity property-to-property comparison such as
 ///   `r.since = b.age` (see [`AstConverter::convert_comparison`]); Cypher's
 ///   multi-variable evaluator supports it.
-/// - The edge channel is wired only into `WHERE` / `ORDER BY`. AQL `RETURN r`
-///   still projects the traversal **target node**, not the edge (returning the
-///   edge as an entity is a deliberate follow-up); the edge is available to
-///   filtering and ordering only.
+/// - `RETURN r` returns the edge of a pattern with one fixed-length hop, and is
+///   refused in any other shape (Issue #4001, see `converter/variables.rs`).
 #[derive(Default)]
 struct EdgeScope {
     /// All relationship variable names declared across the MATCH patterns.
@@ -801,19 +799,23 @@ impl AstConverter {
             self.convert_where_clause(where_clause, &mut ops, &edge_scope)?;
         }
 
-        // 4. Convert RANK BY SIMILARITY clause
-        if let Some(ref rank) = ast.rank {
-            self.convert_rank_clause(rank, &mut ops)?;
-        }
+        // 3b. RANK BY, RETURN and ORDER BY that read a variable other than the
+        //     pattern's last node (Issue #4001). Otherwise steps 4 to 6 apply.
+        if !self.convert_named_variables(ast, &mut ops, &edge_scope)? {
+            // 4. Convert RANK BY SIMILARITY clause
+            if let Some(ref rank) = ast.rank {
+                self.convert_rank_clause(rank, &mut ops)?;
+            }
 
-        // 5. Convert RETURN clause to projection
-        if let Some(ref return_clause) = ast.return_clause {
-            self.convert_return_clause_ops(return_clause, &mut ops, &edge_scope)?;
-        }
+            // 5. Convert RETURN clause to projection
+            if let Some(ref return_clause) = ast.return_clause {
+                self.convert_return_clause_ops(return_clause, &mut ops, &edge_scope)?;
+            }
 
-        // 6. Convert ORDER BY clause
-        if let Some(ref order_clause) = ast.order {
-            self.convert_order_clause(order_clause, &mut ops, &edge_scope)?;
+            // 6. Convert ORDER BY clause
+            if let Some(ref order_clause) = ast.order {
+                self.convert_order_clause(order_clause, &mut ops, &edge_scope)?;
+            }
         }
 
         // 7. Convert SKIP and LIMIT
@@ -2179,61 +2181,62 @@ impl AstConverter {
         scope: &EdgeScope,
     ) -> Result<()> {
         for item in &order_clause.items {
-            let sort_key = match &item.expression {
-                // A property key on the single-hop relationship variable orders
-                // by the traversed edge (Issue #3622); a rel var in an
-                // unsupported position is rejected; node/unknown vars are
-                // node-scoped as before.
-                Expression::Property(prop) if scope.is_edge_var(&prop.variable)? => {
-                    SortKey::EdgeProperty(prop.property.clone())
-                }
-                Expression::Property(prop) => SortKey::Property(prop.property.clone()),
-                Expression::Identifier(name) => {
-                    // Special identifiers for built-in sort keys
-                    match name.as_str() {
-                        "score" => SortKey::Score,
-                        "timestamp" => SortKey::Timestamp,
-                        _ => SortKey::Property(name.clone()),
-                    }
-                }
-                // ORDER BY a provenance accessor (Issue #3354): the value is
-                // resolved per row from the row entity's write-time provenance.
-                Expression::FunctionCall { name, args }
-                    if provenance_field_name(name).is_some() =>
-                {
-                    // The arm guard guarantees `Some`; bind it once.
-                    let Some(field) = provenance_field_name(name) else {
-                        return Err(Error::Query(QueryError::SyntaxError {
-                            message: "unrecognized provenance accessor in ORDER BY".to_string(),
-                        }));
-                    };
-                    match args.as_slice() {
-                        [Expression::Identifier(_)] => SortKey::Provenance(field),
-                        _ => {
-                            return Err(Error::Query(QueryError::SyntaxError {
-                                message: format!(
-                                    "{}(x) provenance accessor requires exactly one bound \
-                                     variable argument",
-                                    field.accessor_name()
-                                ),
-                            }));
-                        }
-                    }
-                }
-                _ => {
-                    return Err(Error::Query(QueryError::SyntaxError {
-                        message: "ORDER BY expression must be a property access or identifier"
-                            .to_string(),
-                    }));
-                }
-            };
-
             ops.push(QueryOp::Sort {
-                key: sort_key,
+                key: Self::convert_sort_key(&item.expression, scope)?,
                 descending: item.descending,
             });
         }
         Ok(())
+    }
+
+    /// Convert one ORDER BY expression to a sort key.
+    fn convert_sort_key(expression: &Expression, scope: &EdgeScope) -> Result<SortKey> {
+        Ok(match expression {
+            // A property key on the single-hop relationship variable orders
+            // by the traversed edge (Issue #3622); a rel var in an
+            // unsupported position is rejected; node/unknown vars are
+            // node-scoped as before.
+            Expression::Property(prop) if scope.is_edge_var(&prop.variable)? => {
+                SortKey::EdgeProperty(prop.property.clone())
+            }
+            Expression::Property(prop) => SortKey::Property(prop.property.clone()),
+            Expression::Identifier(name) => {
+                // Special identifiers for built-in sort keys
+                match name.as_str() {
+                    "score" => SortKey::Score,
+                    "timestamp" => SortKey::Timestamp,
+                    _ => SortKey::Property(name.clone()),
+                }
+            }
+            // ORDER BY a provenance accessor (Issue #3354): the value is
+            // resolved per row from the row entity's write-time provenance.
+            Expression::FunctionCall { name, args } if provenance_field_name(name).is_some() => {
+                // The arm guard guarantees `Some`; bind it once.
+                let Some(field) = provenance_field_name(name) else {
+                    return Err(Error::Query(QueryError::SyntaxError {
+                        message: "unrecognized provenance accessor in ORDER BY".to_string(),
+                    }));
+                };
+                match args.as_slice() {
+                    [Expression::Identifier(_)] => SortKey::Provenance(field),
+                    _ => {
+                        return Err(Error::Query(QueryError::SyntaxError {
+                            message: format!(
+                                "{}(x) provenance accessor requires exactly one bound \
+                                 variable argument",
+                                field.accessor_name()
+                            ),
+                        }));
+                    }
+                }
+            }
+            _ => {
+                return Err(Error::Query(QueryError::SyntaxError {
+                    message: "ORDER BY expression must be a property access or identifier"
+                        .to_string(),
+                }));
+            }
+        })
     }
 
     /// Resolve an embedding reference to an actual embedding vector.
@@ -2409,6 +2412,8 @@ pub fn parse_query_with_params(
     let converter = AstConverter::with_parameters(params);
     converter.convert(&ast)
 }
+
+mod variables;
 
 #[cfg(test)]
 mod tests;
