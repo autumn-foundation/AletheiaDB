@@ -12,9 +12,7 @@
 //! Several facets of a stored version are mutated by *later* writes and
 //! therefore cannot be bound into an append-only leaf:
 //! - its transaction-time END and its `is_current` flag change when a newer
-//!   version supersedes it (see `chain::supersede`). Its **valid-time END**
-//!   was closed on supersession before #3504, so it is still normalized out
-//!   for a live version, and
+//!   version supersedes it (see `chain::supersede`), and
 //! - its anchor/delta **encoding** changes: AletheiaDB re-encodes a prior
 //!   anchor as a reverse delta when a new version arrives, so the raw
 //!   `VersionData` for a fixed version id is not stable over time.
@@ -22,7 +20,8 @@
 //! So this source hashes the version's **reconstructed full property state**
 //! (stable regardless of anchor/delta re-encoding) plus its immutable identity
 //! and creation coordinates (`valid_from`/`transaction_from`, `prev_version`,
-//! provenance), with the interval **ends** and `is_current` normalized out. The
+//! provenance) and `valid_to`, with `transaction_to` and `is_current`
+//! normalized out. The
 //! same normalization runs on the seal and verify paths (both route through
 //! this source), so their leaves match by construction — while a tampered
 //! property value, valid-from/transaction-from, provenance, or identity still
@@ -35,18 +34,30 @@ use parking_lot::RwLock;
 use crate::core::id::VersionId;
 use crate::core::interning::GLOBAL_INTERNER;
 use crate::provenance_chain::canonical::temporal_micros;
-use crate::provenance_chain::{EntityKind, StoredIntervalEnds, VersionHashInput, VersionSource};
+use crate::provenance_chain::{
+    DerivedStateFault, EntityKind, StoredIntervalEnds, VersionHashInput, VersionSource,
+};
+use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 
 /// A [`VersionSource`] backed by the database's historical storage.
 pub(crate) struct DbVersionSource {
     historical: Arc<RwLock<HistoricalStorage>>,
+    current: Arc<CurrentStorage>,
 }
 
 impl DbVersionSource {
-    /// Wrap a shared historical store as a version source.
-    pub(crate) fn new(historical: Arc<RwLock<HistoricalStorage>>) -> Self {
-        DbVersionSource { historical }
+    /// Wrap a shared historical store as a version source. `current` is the
+    /// store derived from it, checked by
+    /// [`check_derived_state`](VersionSource::check_derived_state).
+    pub(crate) fn new(
+        historical: Arc<RwLock<HistoricalStorage>>,
+        current: Arc<CurrentStorage>,
+    ) -> Self {
+        DbVersionSource {
+            historical,
+            current,
+        }
     }
 }
 
@@ -64,6 +75,13 @@ impl VersionSource for DbVersionSource {
     ) -> Option<StoredIntervalEnds> {
         let historical = self.historical.read();
         stored_ends_locked(&historical, kind, version_id)
+    }
+
+    /// See [`crate::db::chain::coverage`]. A commit writes both stores under
+    /// `historical.write()`, so the read lock keeps them in step here.
+    fn check_derived_state(&self, scope: Option<(EntityKind, u64)>) -> Option<DerivedStateFault> {
+        let historical = self.historical.read();
+        crate::db::chain::coverage::check(&historical, &self.current, scope)
     }
 
     /// Hold the historical **read lock once** for the whole verification pass
@@ -207,10 +225,9 @@ fn resolve_properties(
 ///
 /// `transaction_to` and `is_current` are ALWAYS normalized out: a successor
 /// version closes the prior version's open transaction interval and flips
-/// `is_current`, so neither can be bound into an append-only leaf. The
-/// timeline-consistency check in `provenance_chain::verify` covers
-/// `transaction_to` instead: it must equal the next version's bound
-/// `transaction_from`.
+/// `is_current`, so neither can be bound into an append-only leaf.
+/// `db::chain::coverage` covers `transaction_to` instead: it must be the commit
+/// of the write that superseded the version.
 ///
 /// The valid-time **end** (`valid_to`) is bound as stored. Since #3504
 /// `chain::supersede` leaves the prior version's valid interval open, so a

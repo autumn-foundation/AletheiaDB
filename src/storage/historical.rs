@@ -47,7 +47,7 @@ mod vector_timeline;
 use chain::{ChainSlot, ChainTables};
 use hooks::{AnchorHookContext, HookMetrics};
 pub use hooks::{HookMetricsSnapshot, PreAnchorHook};
-pub(crate) use slices::UpdatePlan;
+pub(crate) use slices::{UpdatePlan, is_open_slice, plan_update};
 pub use snapshot_policy::SnapshotPolicy;
 use snapshot_policy::SnapshotPolicyRegistry;
 

@@ -36,7 +36,7 @@
 //! transactions whose commit timestamp is beyond the loaded head back into the
 //! chain via [`ProvenanceChain::seal_pending_sync`] before starting the sealer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -91,6 +91,13 @@ pub struct LastVerified {
     pub passed: bool,
     /// Wallclock micros when the pass completed.
     pub at_micros: i64,
+}
+
+/// A version dated at or before the sealed head that the chain does not bind.
+#[derive(Debug, Clone, Copy)]
+struct UnsealedVersion {
+    version_id: u64,
+    commit_ts_micros: i64,
 }
 
 /// Messages sent to the background sealer thread.
@@ -259,6 +266,9 @@ pub struct ProvenanceChain {
     stopped: AtomicBool,
     handle: Mutex<Option<JoinHandle<()>>>,
     last_verified: Mutex<Option<LastVerified>>,
+    /// Earliest unsealed version of each entity that the startup scan found
+    /// behind the head; see [`note_unsealed`](Self::note_unsealed).
+    unsealed: Mutex<BTreeMap<(EntityKind, u64), UnsealedVersion>>,
     fsync: ChainFsyncMode,
 }
 
@@ -354,6 +364,7 @@ impl ProvenanceChain {
             stopped: AtomicBool::new(false),
             handle: Mutex::new(None),
             last_verified: Mutex::new(None),
+            unsealed: Mutex::new(BTreeMap::new()),
             fsync: config.fsync,
         }))
     }
@@ -400,6 +411,90 @@ impl ProvenanceChain {
     /// startup, before the sealer thread is running).
     pub fn seal_pending_sync(&self, pending: PendingTx) -> ChainResult<()> {
         self.sealer.seal_one(pending)
+    }
+
+    /// Every `(kind, entity_id, version_id)` the chain binds.
+    #[must_use]
+    pub(crate) fn sealed_refs(&self) -> HashSet<(EntityKind, u64, u64)> {
+        self.sealer
+            .inner
+            .lock()
+            .map(|inner| {
+                inner
+                    .records
+                    .iter()
+                    .flat_map(|r| r.entity_refs.iter().copied())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Full HLC commit time `(micros, logical)` of the last sealed
+    /// transaction, or `None` when nothing is sealed.
+    #[must_use]
+    pub(crate) fn last_sealed_commit(&self) -> Option<(i64, u32)> {
+        let inner = self.sealer.inner.lock().ok()?;
+        inner
+            .records
+            .last()
+            .map(|r| (r.commit_ts, r.commit_ts_logical))
+    }
+
+    /// Record that stored history holds a version from behind the sealed head
+    /// that the chain does not bind. Verification then fails for that entity
+    /// and for the full chain.
+    ///
+    /// Only the startup scan calls this. It runs before any writer, so a
+    /// version that waits for the live sealer is never taken for a forged one.
+    pub(crate) fn note_unsealed(
+        &self,
+        kind: EntityKind,
+        id: u64,
+        version_id: u64,
+        commit_ts_micros: i64,
+    ) {
+        if let Ok(mut unsealed) = self.unsealed.lock() {
+            unsealed.entry((kind, id)).or_insert(UnsealedVersion {
+                version_id,
+                commit_ts_micros,
+            });
+        }
+    }
+
+    /// Fail a clean `result` when the database holds state that no sealed leaf
+    /// covers: a version noted by [`note_unsealed`](Self::note_unsealed), or
+    /// derived state that differs from the sealed versions.
+    fn check_uncovered_state(
+        &self,
+        result: ChainVerification,
+        records: &[ChainTxRecord],
+        scope: Option<(EntityKind, u64)>,
+    ) -> ChainVerification {
+        if !result.passed {
+            return result;
+        }
+        let unsealed = self.unsealed.lock().ok().and_then(|unsealed| {
+            unsealed
+                .iter()
+                .filter(|(entity, _)| scope.is_none_or(|s| s == **entity))
+                .min_by_key(|(_, v)| v.commit_ts_micros)
+                .map(|((_, id), v)| (*id, *v))
+        });
+        if let Some((id, v)) = unsealed {
+            return result.failed_outside_leaves(
+                records,
+                Some(v.commit_ts_micros),
+                format!(
+                    "version {} for entity {id} is dated before the chain head but was \
+                     never sealed",
+                    v.version_id
+                ),
+            );
+        }
+        match self.sealer.source.check_derived_state(scope) {
+            Some(fault) => result.failed_outside_leaves(records, fault.commit_ts, fault.reason),
+            None => result,
+        }
     }
 
     /// Persist the current head checkpoint.
@@ -465,10 +560,14 @@ impl ProvenanceChain {
 
     /// Full-chain verification: recompute every leaf from stored history and
     /// re-fold from genesis, localizing the earliest broken sequence on tamper.
+    /// Then check that the database holds nothing the leaves do not account
+    /// for: an unsealed version from behind the head, or derived state (see
+    /// [`VersionSource::check_derived_state`]) that differs from its source.
     #[must_use]
     pub fn verify_full(&self) -> ChainVerification {
         let records = self.snapshot_records();
         let result = verify_full(&records, &*self.sealer.source, &self.genesis);
+        let result = self.check_uncovered_state(result, &records, None);
         self.record_verification(&result);
         result
     }
@@ -487,13 +586,16 @@ impl ProvenanceChain {
     #[must_use]
     pub fn verify_entity(&self, kind: EntityKind, id: u64) -> ChainVerification {
         let result = match self.sealer.inner.lock() {
-            Ok(inner) => verify_entity(
-                &inner.records,
-                &inner.index,
-                (kind, id),
-                &self.genesis,
-                &*self.sealer.source,
-            ),
+            Ok(inner) => {
+                let result = verify_entity(
+                    &inner.records,
+                    &inner.index,
+                    (kind, id),
+                    &self.genesis,
+                    &*self.sealer.source,
+                );
+                self.check_uncovered_state(result, &inner.records, Some((kind, id)))
+            }
             Err(_) => ChainVerification {
                 passed: false,
                 head_seq: self.genesis.seq,

@@ -188,7 +188,10 @@ fn version_source_reports_stored_interval_ends() {
     let second = db.historical.read().get_current_node_version(a).unwrap();
     let edge_vid = db.historical.read().get_current_edge_version(edge).unwrap();
 
-    let src = DbVersionSource::new(std::sync::Arc::clone(&db.historical));
+    let src = DbVersionSource::new(
+        std::sync::Arc::clone(&db.historical),
+        std::sync::Arc::clone(&db.current),
+    );
     let first_ends = src
         .fetch_stored_ends(EntityKind::Node, a.as_u64(), first.as_u64())
         .expect("superseded node version");

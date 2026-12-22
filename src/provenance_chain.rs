@@ -45,8 +45,8 @@ pub use error::{ChainError, ChainResult};
 pub use record::{ChainHead, ChainTxRecord};
 pub use store::ChainStore;
 pub use verify::{
-    ChainVerification, EntityIndex, StoredIntervalEnds, VersionSource, verify_against_anchor,
-    verify_entity, verify_full,
+    ChainVerification, DerivedStateFault, EntityIndex, StoredIntervalEnds, VersionSource,
+    verify_against_anchor, verify_entity, verify_full,
 };
 
 #[cfg(test)]

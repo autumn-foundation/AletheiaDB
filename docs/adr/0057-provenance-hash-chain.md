@@ -189,6 +189,15 @@ commit (async sealer + inline-seal fallback), so the exposure window is small,
 but it is a real boundary: the guarantee is "no post-seal mutation goes
 undetected," not "no mutation is ever possible."
 
+**Update (2026-12-22): state that no leaf binds.** Only versions that a
+transaction writes are sealed. Structural versions (ADR-0061), each version's
+`transaction_to` and the current-state copy are derived from them, and their
+ids or values are not in the WAL, so sealing them would make a rebuilt chain
+diverge from a live one. Verification derives them from the sealed versions and
+compares instead (`src/db/chain/coverage.rs`). The startup rebuild no longer
+skips a version behind the head in silence: one more than a second older than
+the head was inserted after its time was sealed, and fails verification.
+
 **Out of scope (v1 limitations):**
 
 - The exported anchor is **unsigned**. Establishing cryptographic authorship of

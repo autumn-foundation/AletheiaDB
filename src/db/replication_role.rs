@@ -227,6 +227,12 @@ impl AletheiaDB {
                 // the LSN space of the replicated history. Never skip them.
                 self.wal.clear_lsn_holes();
 
+                // The applier does not seal what it applies. Seal it before
+                // the first local commit moves the chain head past it.
+                if let Some(chain) = &self.chain {
+                    self.rebuild_chain_tail(chain);
+                }
+
                 if let (Some(manager), Some(tracker)) =
                     (&self.persistence_manager, &self.persistence_tracker)
                 {

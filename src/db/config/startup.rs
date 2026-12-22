@@ -880,9 +880,11 @@ impl AletheiaDB {
         if !config.enabled {
             return Ok(());
         }
-        let source: Arc<dyn crate::provenance_chain::VersionSource + Send + Sync> = Arc::new(
-            crate::db::chain_source::DbVersionSource::new(Arc::clone(&self.historical)),
-        );
+        let source: Arc<dyn crate::provenance_chain::VersionSource + Send + Sync> =
+            Arc::new(crate::db::chain_source::DbVersionSource::new(
+                Arc::clone(&self.historical),
+                Arc::clone(&self.current),
+            ));
         // A new chain hashes with the profile's digest. An existing chain keeps
         // its own, and the profile must permit it (ADR-0073 Phase 3).
         let new_hash = crate::provenance_chain::ChainHashAlgorithm::for_digest(

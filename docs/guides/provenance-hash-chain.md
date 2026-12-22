@@ -329,8 +329,10 @@ rewrite up to the anchor point.
 |--------|-----------|
 | Edit a stored version's properties, **label**, **edge source/target**, provenance, or creation coordinates | Detected by full/entity verify (earliest seq localized). The per-version leaf binds all of these. |
 | Un-delete a version (re-open a delete tombstone), re-validate a retraction (extend or remove its `valid_to`, also a future-dated one), or end a live fact (give it a `valid_to`) | Detected: the leaf binds the tombstone flag and every version's `valid_to`. |
-| Open a gap or an overlap in an entity's transaction time (move a superseded version's `transaction_to`) | Detected by full verify: a superseded version's `transaction_to` must equal the next version's bound `transaction_from`. |
-| Delete / reorder / insert a transaction | Detected by full verify. |
+| Open a gap or an overlap in an entity's transaction time (move a version's `transaction_to`) | Detected by full/entity verify: a version's `transaction_to` must be the commit of the write that superseded it, or open if none did. |
+| Edit, move, remove or forge a carry-forward or re-asserted version (the ones an update or a backfill writes to keep earlier values) | Detected by full verify, and by entity verify for the versions linked from the entity's latest one. |
+| Edit the current state (`get_node`, listings, traversals, queries): a node's or edge's label, endpoints or properties, a removed, restored or forged entity, an edge listed under the wrong node | Detected by full verify. Entity verify checks that entity's own record. |
+| Delete / reorder / insert a transaction | Detected by full verify. An inserted transaction dated more than one second before the head is found when the database opens; see [below](#the-unsealed-tail--offline-tamper-boundary) for a later one. |
 | Truncate the tail | Detected by verify-against an exported anchor (rollback). |
 | Fork to an alternate history | Detected by verify-against an exported anchor (fork). The anchor check **re-folds the log from genesis** up to the anchor sequence and requires the chain's genesis digest to match the anchor's, so a fabricated log that merely parrots the anchor digest at that sequence is rejected. |
 | Rewrite the entire sidecar log | Detectable only against an externally held anchor (re-folded, per above). |
@@ -351,10 +353,29 @@ kind, version id / `prev_version_id`, node **label**, edge **source/target**,
 `valid_from`, `valid_to`, `transaction_from`, provenance, the **sorted**
 property set, and the `is_tombstone` flag. A version's `valid_to` is fixed when
 the version is written (a later update leaves the prior valid interval open), so
-it is bound directly. A version's `transaction_to` is written by the next
-version's commit, so it is not hashed; `verify_full` instead requires it to
-equal the next sealed version's `transaction_from`, and checks that transaction
-starts are monotonic and each interval is well-formed.
+it is bound directly.
+
+### State that no leaf binds
+
+Some of what a reader sees is derived from the sealed versions and is not
+sealed itself. Verification derives it again and compares:
+
+- **`transaction_to`** is written later, by the commit that supersedes the
+  version.
+- **Structural versions** ([ADR-0061](../adr/0061-append-only-valid-time-supersession.md))
+  restate an earlier value after an update or a backfill. The log does not
+  record their ids.
+- **Current state** and its adjacency lists are a second copy of each entity's
+  latest version.
+
+For the first two, verification repeats the entity's writes in order. A write
+decides which versions it closes and which structural versions it adds, so
+every stored version and end must match the outcome. A failure outside a leaf
+is reported at the first transaction sealed at or after the version at fault,
+or at the head for current state.
+
+Vector index files are not checked: an edit to one can change which neighbours
+a search returns, but not the content of a node or edge.
 
 ### The unsealed-tail / offline-tamper boundary
 
@@ -364,6 +385,13 @@ before the startup rebuild re-folds the tail) is re-blessed on rebuild — the
 rebuild seals whatever bytes history holds. Sealing is near-immediate after
 commit, so the window is small, but the guarantee is precisely "no **post-seal**
 mutation goes undetected," not "no mutation is ever possible."
+
+A write in history that the chain does not hold is part of that tail only if it
+is newer than the head, or at most one second older: a crash can catch a commit
+unsealed while a later one is sealed. An older one was added after its time was
+sealed, so the startup rebuild leaves it unsealed and verification fails. A
+version forged inside the tail window is sealed like a real one; only an anchor
+exported before the edit shows it.
 
 ### v1 limitations
 
@@ -386,12 +414,22 @@ mutation goes undetected," not "no mutation is ever possible."
   those versions as broken. Check that the retraction is genuine, then start a
   new chain: move the chain directory aside, reopen to rebuild it from history,
   and export a new anchor.
+- Chains from 0.5.0 and earlier can report a genuine version as **never
+  sealed**. Those releases did not seal a transaction committed with
+  `WriteTransaction::commit` (the closure form, `AletheiaDB::write`, was
+  sealed), and a chain rebuilt after a crash could seal structural versions.
+  Check the version named in the failure, then start a new chain as above.
+- A transaction that rolled back uses up version ids that the log does not
+  record. If the process then crashes before the next index save, replay can
+  number later versions differently, and verification reports a sealed version
+  as not found. Start a new chain as above.
 - Cold tier: verification reads versions through the tiered (hot **and** cold)
   path, so it does not false-fail after a sealed version migrates to the Redb
   cold tier. The startup **tail rebuild** scans hot history only; a version
   migrated to cold before its transaction was ever sealed would be omitted from a
   from-scratch rebuild (migration normally happens well after sealing, so this is
-  a narrow edge and a tracked follow-up).
+  a narrow edge and a tracked follow-up). A version forged directly in the cold
+  tier that no version chain links is not looked for.
 
 ## See also
 
