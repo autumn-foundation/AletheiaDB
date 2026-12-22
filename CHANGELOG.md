@@ -59,6 +59,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `contradiction_genealogy`, `find_contradictions`, `trust_breakdown`) ignored
   the token budget. `GET /nodes` gains `property_value_json` for a value that
   is not a string.
+- Point-in-time restore no longer panics in debug and test builds when the WAL
+  window writes one node or edge more than once, for example two updates, or an
+  update and then a delete (Issue #4024). The temporal index is now detached
+  during the replay and brought up to date after it. On a replica, an update
+  of an older fact now also closes the previous version in the temporal index;
+  reads were correct before, because they check storage.
+- A point-in-time restore that fails, by an error or a panic, removes the
+  `indexes/` and `wal/` directories it created, so the same restore can be
+  tried again.
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
   returned every matched node instead of the number (4,157 whole nodes for
