@@ -1,6 +1,6 @@
 use aletheiadb::config::AletheiaDBConfig;
 use aletheiadb::storage::index_persistence::PersistenceConfig;
-use aletheiadb::{AletheiaDB, PropertyMapBuilder};
+use aletheiadb::{AletheiaDB, PropertyMapBuilder, WriteOps};
 use tempfile::TempDir;
 
 #[test]
@@ -62,4 +62,44 @@ fn test_repro_data_loss_missing_wal_replay() {
             count
         );
     }
+}
+
+/// Reopens a database from its WAL alone and returns it with its directory.
+fn wal_only_config(dir: &TempDir) -> AletheiaDBConfig {
+    AletheiaDBConfig::builder()
+        .wal(
+            aletheiadb::config::WalConfigBuilder::new()
+                .wal_dir(dir.path().join("wal"))
+                .build(),
+        )
+        .persistence(PersistenceConfig {
+            enabled: false,
+            data_dir: dir.path().join("data"),
+            ..Default::default()
+        })
+        .build()
+}
+
+/// A transaction takes the version id of an update when it buffers the
+/// update. A create that commits before it has a larger id, but the WAL does
+/// not log a create's id. Replay must not give the create the id that the
+/// later update logged: the update would then be lost from history.
+#[test]
+fn replay_keeps_an_update_that_took_its_version_id_before_another_commit() {
+    let dir = TempDir::new().unwrap();
+    let props = |k: i64| PropertyMapBuilder::new().insert("k", k).build();
+    let a = {
+        let db = AletheiaDB::with_unified_config(wal_only_config(&dir)).unwrap();
+        let a = db.create_node("Doc", props(1)).unwrap();
+        let mut early = db.write_transaction().unwrap();
+        early.update_node(a, props(2)).unwrap();
+        db.create_node("Doc", props(10)).unwrap();
+        early.commit().unwrap();
+        assert_eq!(db.get_node_history(a).unwrap().versions.len(), 2);
+        a
+    };
+    let db = AletheiaDB::with_unified_config(wal_only_config(&dir)).unwrap();
+    assert_eq!(db.node_count(), 2);
+    assert_eq!(db.get_node(a).unwrap().properties, props(2));
+    assert_eq!(db.get_node_history(a).unwrap().versions.len(), 2);
 }

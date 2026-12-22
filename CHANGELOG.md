@@ -48,6 +48,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- History no longer loses a version when a version id is used two times
+  (Issue #4072). Storage replaced the old version, with no error, and counted
+  it again, so `stats()` drifted (and panicked in a debug build). Storage now
+  refuses the id with `InconsistentState` and changes nothing. A commit that
+  meets it fails before its WAL append, and later commits go on.
+- WAL replay no longer reuses a version id (Issue #4072). A create does not log
+  its id, and replay could give it the id that a later update or delete logs,
+  when transactions took their ids in one order and committed in another. That
+  update was then missing from history after a crash, a point-in-time restore,
+  or on a replica. Replay now skips the logged ids, and records an operation
+  whose id is in use under a new one.
+- Opening a database fails if its version-history file does not restore. It
+  used to print a warning and open with part of the history, which the next
+  persist then wrote over the file (Issue #4072).
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
   returned every matched node instead of the number (4,157 whole nodes for

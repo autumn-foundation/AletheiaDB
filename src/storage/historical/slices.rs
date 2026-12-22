@@ -510,6 +510,12 @@ impl HistoricalStorage {
         // a half-applied update.
         let count = self.node_logical_version_count(node_id);
         self.check_update_capacity(format!("node {} versions", node_id), count, 1)?;
+        for id in [Some(version_id), carry_id, reassert_id]
+            .into_iter()
+            .flatten()
+        {
+            self.ensure_node_version_id_unused(id)?;
+        }
 
         // Gather the structural payloads before mutating anything.
         let carry = match (plan.predecessor, plan.carry_from) {
@@ -627,6 +633,12 @@ impl HistoricalStorage {
         // a half-applied update.
         let count = self.edge_logical_version_count(edge_id);
         self.check_update_capacity(format!("edge {} versions", edge_id), count, 1)?;
+        for id in [Some(version_id), carry_id, reassert_id]
+            .into_iter()
+            .flatten()
+        {
+            self.ensure_edge_version_id_unused(id)?;
+        }
 
         let carry = match (plan.predecessor, plan.carry_from) {
             (Some(pred), Some(from)) => {

@@ -839,6 +839,46 @@ pub(super) fn detect_vector_index_violations(tx: &WriteTransaction) -> Result<()
     Ok(())
 }
 
+/// Commit-time check that history holds no version id of this transaction
+/// (Issue #4072).
+///
+/// Storage refuses a reused version id, but inside `apply_changes` that
+/// refusal sets the divergence fence. This check runs before the WAL append,
+/// so the commit fails alone and later commits can go on. Structural ids are
+/// minted during the apply, so only storage checks them.
+///
+/// `closing_version_ids` has one id per delete or retraction, in buffer order.
+pub(super) fn detect_reused_version_ids(
+    tx: &WriteTransaction,
+    closing_version_ids: &[VersionId],
+) -> Result<()> {
+    use crate::api::transaction::BufferedWrite as BW;
+
+    let historical = tx.historical.read();
+    let mut closing = closing_version_ids.iter();
+    for write in tx.buffer.operations() {
+        match write {
+            BW::CreateNode { version_id, .. } | BW::UpdateNode { version_id, .. } => {
+                historical.ensure_node_version_id_unused(*version_id)?;
+            }
+            BW::CreateEdge { version_id, .. } | BW::UpdateEdge { version_id, .. } => {
+                historical.ensure_edge_version_id_unused(*version_id)?;
+            }
+            BW::DeleteNode { .. } | BW::RetractNode { .. } => {
+                if let Some(id) = closing.next() {
+                    historical.ensure_node_version_id_unused(*id)?;
+                }
+            }
+            BW::DeleteEdge { .. } | BW::RetractEdge { .. } => {
+                if let Some(id) = closing.next() {
+                    historical.ensure_edge_version_id_unused(*id)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Test seam (Issue #3799): the armed apply failure for op `index`, if any.
 #[cfg(test)]
 fn injected_apply_failure(index: usize) -> Option<crate::core::error::Error> {

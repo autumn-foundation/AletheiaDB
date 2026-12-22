@@ -256,14 +256,37 @@ pub(crate) fn replay_entries_into_storage_with_constraints(
     // (pre-v7) and non-transactional entries keep their own logged timestamp.
     let resolved = resolve_transaction_frames(wal_entries);
 
-    let mut replayer =
-        replay::Replayer::new(current, historical, next_version_id, constraint_registry);
+    let logged_ids = resolved
+        .iter()
+        .filter_map(|(operation, _)| logged_version_id(operation))
+        .collect();
+    let mut replayer = replay::Replayer::new(
+        current,
+        historical,
+        next_version_id,
+        logged_ids,
+        constraint_registry,
+    );
     for (operation, commit_timestamp) in resolved {
         replayer.apply(operation, commit_timestamp)?;
     }
 
     let (max_node_id, max_edge_id, next_version_id) = replayer.finish();
     Ok((wal.current_lsn(), max_node_id, max_edge_id, next_version_id))
+}
+
+/// The version id that `operation` logs, if any. A create logs none, and nor
+/// do the closes of old segments (Issue #3406).
+const fn logged_version_id(operation: &WalOperation) -> Option<VersionId> {
+    match operation {
+        WalOperation::UpdateNode { version_id, .. }
+        | WalOperation::UpdateEdge { version_id, .. } => Some(*version_id),
+        WalOperation::DeleteNode { version_id, .. }
+        | WalOperation::DeleteEdge { version_id, .. }
+        | WalOperation::RetractNode { version_id, .. }
+        | WalOperation::RetractEdge { version_id, .. } => *version_id,
+        _ => None,
+    }
 }
 
 /// The `(begin_lsn, tx_id)` keys of every band that a framed
