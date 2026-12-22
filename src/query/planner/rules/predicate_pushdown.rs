@@ -132,7 +132,7 @@ use super::{OptimizationRule, Statistics};
 pub struct PredicatePushdown;
 
 impl OptimizationRule for PredicatePushdown {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "predicate-pushdown"
     }
 

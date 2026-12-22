@@ -292,7 +292,7 @@ fn parse_budget_accepts_priority_at_cap() {
 #[test]
 fn parse_budget_rejects_priority_over_cap() {
     let cap = 8usize;
-    let items: Vec<Value> = (0..cap + 1).map(|i| json!(format!("p{i}"))).collect();
+    let items: Vec<Value> = (0..=cap).map(|i| json!(format!("p{i}"))).collect();
     let given = items.len();
     let args = json!({
         "max_response_tokens": 1000,

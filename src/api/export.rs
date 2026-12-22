@@ -109,7 +109,7 @@ impl AletheiaDB {
     }
 }
 
-impl<'a> Exporter<'a> {
+impl Exporter<'_> {
     /// Override the full export configuration.
     #[must_use]
     pub fn with_config(mut self, config: ExportConfig) -> Self {

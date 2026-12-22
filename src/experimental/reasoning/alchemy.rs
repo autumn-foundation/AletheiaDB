@@ -122,7 +122,7 @@ impl<'a> Alchemist<'a> {
         }
 
         // Optimization: Create a set for fast lookup of valid merge targets
-        let candidate_set: HashSet<NodeId> = candidates.iter().cloned().collect();
+        let candidate_set: HashSet<NodeId> = candidates.iter().copied().collect();
 
         // 1. Identify pairs to merge
         // We use a simple greedy scan: for each candidate, find similar nodes.

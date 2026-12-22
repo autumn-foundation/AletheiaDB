@@ -1208,8 +1208,8 @@ impl ConcurrentWalSystem {
             last_beat_micros,
             flush_cycle_errors,
             test_inject_cycle_error,
-            commit_membership,
             epochs,
+            commit_membership,
             #[cfg(test)]
             test_after_drain: None,
         };

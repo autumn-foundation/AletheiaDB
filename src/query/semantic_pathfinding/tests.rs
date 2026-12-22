@@ -118,7 +118,7 @@ fn test_semantic_pathfinding_time_travel() {
 
     // Create edges at t0
     // Use write_with_timestamp to ensure t0 covers the creation
-    let (_, t_edges) = db
+    let ((), t_edges) = db
         .write_with_timestamp(|tx| {
             tx.create_edge(start, middle, "NEXT", PropertyMapBuilder::new().build())?;
             tx.create_edge(middle, end, "NEXT", PropertyMapBuilder::new().build())?;
@@ -139,7 +139,7 @@ fn test_semantic_pathfinding_time_travel() {
 
     // Delete "Middle" node at t1 (which should break the path)
     // Use delete_node_cascade to ensure edges are also deleted from current storage
-    let (_, t_delete) = db
+    let ((), t_delete) = db
         .write_with_timestamp(|tx| tx.delete_node_cascade(middle))
         .unwrap();
     let _t1 = t_delete;
@@ -176,7 +176,7 @@ fn test_semantic_pathfinding_time_travel() {
         )
         .unwrap();
 
-    let (_, t_new_edges) = db
+    let ((), t_new_edges) = db
         .write_with_timestamp(|tx| {
             tx.create_edge(start, new_middle, "NEXT", PropertyMapBuilder::new().build())?;
             tx.create_edge(new_middle, end, "NEXT", PropertyMapBuilder::new().build())?;

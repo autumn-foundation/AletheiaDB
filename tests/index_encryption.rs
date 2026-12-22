@@ -623,7 +623,7 @@ fn db_truncated_encrypted_index_recovers_from_wal() {
     let mut truncated = 0;
     visit(&data_dir.join("indexes"), &mut |p| {
         let name = p.file_name().and_then(|n| n.to_str());
-        let is_snapshot = matches!(name, Some("adjacency.idx") | Some("manifest.idx"));
+        let is_snapshot = matches!(name, Some("adjacency.idx" | "manifest.idx"));
         if is_snapshot && file_has_enc_header(p) {
             let bytes = std::fs::read(p).unwrap();
             std::fs::write(p, &bytes[..bytes.len() / 2]).unwrap();

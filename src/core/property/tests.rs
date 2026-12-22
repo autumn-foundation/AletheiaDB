@@ -235,7 +235,7 @@ fn test_property_map_iteration() {
         .insert("c", 3i64)
         .build();
 
-    let keys: Vec<_> = map.keys().cloned().collect();
+    let keys: Vec<_> = map.keys().copied().collect();
     assert_eq!(keys.len(), 3);
     assert!(keys.contains(&GLOBAL_INTERNER.intern("a").unwrap()));
     assert!(keys.contains(&GLOBAL_INTERNER.intern("b").unwrap()));
@@ -841,8 +841,8 @@ fn test_property_key_interning_serialization_round_trip() {
     );
 
     // Verify keys are interned (same ID as original)
-    let original_keys: Vec<_> = map.keys().cloned().collect();
-    let deserialized_keys: Vec<_> = deserialized.keys().cloned().collect();
+    let original_keys: Vec<_> = map.keys().copied().collect();
+    let deserialized_keys: Vec<_> = deserialized.keys().copied().collect();
 
     assert_eq!(original_keys.len(), deserialized_keys.len());
     for key in &original_keys {
@@ -878,9 +878,9 @@ fn test_property_key_memory_efficiency() {
 
     // Verify all maps use the same interned key IDs (order may vary)
     use std::collections::HashSet;
-    let first_keys: HashSet<_> = maps[0].keys().cloned().collect();
+    let first_keys: HashSet<_> = maps[0].keys().copied().collect();
     for map in &maps[1..] {
-        let map_keys: HashSet<_> = map.keys().cloned().collect();
+        let map_keys: HashSet<_> = map.keys().copied().collect();
         assert_eq!(
             first_keys, map_keys,
             "All maps should share the same interned key IDs"
@@ -1826,7 +1826,7 @@ mod sentry_tests {
         // Depth: MAX_RECURSION_DEPTH + 1
         let mut value = PropertyValue::Int(42);
         // Nest it MAX_RECURSION_DEPTH + 1 times
-        for _ in 0..MAX_RECURSION_DEPTH + 1 {
+        for _ in 0..=MAX_RECURSION_DEPTH {
             value = PropertyValue::Array(Arc::new(vec![value]));
         }
 
@@ -1853,7 +1853,7 @@ mod sentry_tests {
     #[test]
     fn test_property_map_builder_try_insert_returns_error_on_deep_recursion() {
         let mut value = PropertyValue::Int(42);
-        for _ in 0..MAX_RECURSION_DEPTH + 1 {
+        for _ in 0..=MAX_RECURSION_DEPTH {
             value = PropertyValue::Array(Arc::new(vec![value]));
         }
 
@@ -1877,7 +1877,7 @@ mod sentry_tests {
     #[test]
     fn test_property_map_builder_try_remove_returns_error_on_deep_recursion() {
         let mut value = PropertyValue::Int(42);
-        for _ in 0..MAX_RECURSION_DEPTH + 1 {
+        for _ in 0..=MAX_RECURSION_DEPTH {
             value = PropertyValue::Array(Arc::new(vec![value]));
         }
 
@@ -1906,7 +1906,7 @@ mod sentry_tests {
     #[test]
     fn test_property_map_builder_try_remove_by_key_returns_error_on_deep_recursion() {
         let mut value = PropertyValue::Int(42);
-        for _ in 0..MAX_RECURSION_DEPTH + 1 {
+        for _ in 0..=MAX_RECURSION_DEPTH {
             value = PropertyValue::Array(Arc::new(vec![value]));
         }
 
@@ -1935,7 +1935,7 @@ mod sentry_tests {
     #[test]
     fn test_property_map_builder_try_insert_by_key_returns_error_on_deep_recursion() {
         let mut value = PropertyValue::Int(42);
-        for _ in 0..MAX_RECURSION_DEPTH + 1 {
+        for _ in 0..=MAX_RECURSION_DEPTH {
             value = PropertyValue::Array(Arc::new(vec![value]));
         }
 
@@ -1961,7 +1961,7 @@ mod sentry_tests {
     #[test]
     fn test_property_value_estimated_heap_size_penalty() {
         let mut value = PropertyValue::Int(42);
-        for _ in 0..MAX_RECURSION_DEPTH + 1 {
+        for _ in 0..=MAX_RECURSION_DEPTH {
             value = PropertyValue::Array(Arc::new(vec![value]));
         }
 
@@ -2079,7 +2079,7 @@ mod sentry_tests {
     #[should_panic(expected = "recursion depth limit exceeded")]
     fn test_property_map_builder_insert_panic_message() {
         let mut value = PropertyValue::Int(42);
-        for _ in 0..MAX_RECURSION_DEPTH + 1 {
+        for _ in 0..=MAX_RECURSION_DEPTH {
             value = PropertyValue::Array(Arc::new(vec![value]));
         }
         PropertyMapBuilder::new().insert("deep", value);

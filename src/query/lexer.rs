@@ -696,8 +696,7 @@ impl<'a> Lexer<'a> {
                             .input
                             .as_bytes()
                             .get(idx + 1)
-                            .map(|b| b.is_ascii_digit())
-                            == Some(true)
+                            .is_some_and(|b| b.is_ascii_digit())
                         {
                             has_dot = true;
                             self.advance();

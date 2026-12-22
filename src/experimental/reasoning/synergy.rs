@@ -95,7 +95,7 @@ impl<'a> Synergy<'a> {
             return Err(Error::other("Cannot analyze empty node list"));
         }
 
-        let node_set: HashSet<NodeId> = nodes.iter().cloned().collect();
+        let node_set: HashSet<NodeId> = nodes.iter().copied().collect();
         let mut vectors = Vec::new();
         let mut valid_nodes = Vec::new();
         let mut baseline_vector = Vec::new();

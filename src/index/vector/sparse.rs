@@ -917,10 +917,10 @@ impl SparseVectorIndex {
                 0.0
             },
             max_posting_length,
-            avg_vector_nnz: if !self.is_empty() {
-                self.total_length.load(AtomicOrdering::Acquire) as f32 / self.len() as f32
-            } else {
+            avg_vector_nnz: if self.is_empty() {
                 0.0
+            } else {
+                self.total_length.load(AtomicOrdering::Acquire) as f32 / self.len() as f32
             },
             memory_usage: self.memory_usage(),
         }

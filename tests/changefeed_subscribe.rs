@@ -199,7 +199,7 @@ fn tx_time_order_across_and_within_commits() {
     assert_eq!(event_keys, truth_keys);
     // And it is sorted ascending.
     let mut sorted = event_keys.clone();
-    sorted.sort();
+    sorted.sort_unstable();
     assert_eq!(event_keys, sorted);
 }
 

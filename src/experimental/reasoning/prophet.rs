@@ -173,7 +173,7 @@ impl<'a> Prophet<'a> {
             Ok(idx_info.property_name.clone())
         } else {
             // It's okay if no vector index exists, we just won't use vector scoring.
-            Ok("".to_string())
+            Ok(String::new())
         }
     }
 

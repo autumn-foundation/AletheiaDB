@@ -225,10 +225,10 @@ impl<'a> ConceptAlgebra<'a> {
         if vec_a.len() != vec_b.len() || vec_a.len() != vec_c.len() {
             return Err(Error::Vector(VectorError::DimensionMismatch {
                 expected: vec_a.len(),
-                actual: if vec_a.len() != vec_b.len() {
-                    vec_b.len()
-                } else {
+                actual: if vec_a.len() == vec_b.len() {
                     vec_c.len()
+                } else {
+                    vec_b.len()
                 },
             }));
         }

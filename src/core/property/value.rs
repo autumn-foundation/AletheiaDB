@@ -565,7 +565,7 @@ impl PropertyValue {
             }
             PropertyValue::Bool(b) => {
                 buffer.push(TAG_BOOL);
-                buffer.push(if *b { 1 } else { 0 });
+                buffer.push(u8::from(*b));
                 Ok(())
             }
             PropertyValue::Int(i) => {

@@ -47,7 +47,7 @@ fn create_cold_storage() -> Arc<RedbColdStorage> {
 #[test]
 fn test_default_policy() {
     let policy = MigrationPolicy::default();
-    assert_eq!(policy.age_threshold, Duration::from_secs(7 * 24 * 60 * 60));
+    assert_eq!(policy.age_threshold, Duration::from_hours(168));
     assert_eq!(policy.memory_threshold_bytes, 1024 * 1024 * 1024);
     assert_eq!(policy.min_hot_versions, 1);
     assert_eq!(policy.batch_size, 1000);
@@ -57,7 +57,7 @@ fn test_default_policy() {
 #[test]
 fn test_aggressive_policy() {
     let policy = MigrationPolicy::aggressive();
-    assert_eq!(policy.age_threshold, Duration::from_secs(24 * 60 * 60));
+    assert_eq!(policy.age_threshold, Duration::from_hours(24));
     assert_eq!(policy.memory_threshold_bytes, 512 * 1024 * 1024);
     assert_eq!(policy.batch_size, 2000);
 }
@@ -65,7 +65,7 @@ fn test_aggressive_policy() {
 #[test]
 fn test_conservative_policy() {
     let policy = MigrationPolicy::conservative();
-    assert_eq!(policy.age_threshold, Duration::from_secs(30 * 24 * 60 * 60));
+    assert_eq!(policy.age_threshold, Duration::from_hours(720));
     assert_eq!(policy.min_hot_versions, 5);
 }
 
@@ -78,7 +78,7 @@ fn test_disabled_policy() {
 #[test]
 fn test_policy_builder() {
     let policy = MigrationPolicy::builder()
-        .age_threshold(Duration::from_secs(86400))
+        .age_threshold(Duration::from_hours(24))
         .memory_threshold_bytes(2 * 1024 * 1024 * 1024)
         .min_hot_versions(3)
         .batch_size(500)
@@ -86,7 +86,7 @@ fn test_policy_builder() {
         .enabled(true)
         .build();
 
-    assert_eq!(policy.age_threshold, Duration::from_secs(86400));
+    assert_eq!(policy.age_threshold, Duration::from_hours(24));
     assert_eq!(policy.memory_threshold_bytes, 2 * 1024 * 1024 * 1024);
     assert_eq!(policy.min_hot_versions, 3);
     assert_eq!(policy.batch_size, 500);
@@ -1128,7 +1128,7 @@ fn test_migration_candidate_debug_and_clone() {
 #[test]
 fn test_conservative_policy_values() {
     let policy = MigrationPolicy::conservative();
-    assert_eq!(policy.age_threshold, Duration::from_secs(30 * 24 * 60 * 60));
+    assert_eq!(policy.age_threshold, Duration::from_hours(720));
     assert_eq!(policy.memory_threshold_bytes, 4 * 1024 * 1024 * 1024);
     assert_eq!(policy.min_hot_versions, 5);
     assert_eq!(policy.batch_size, 500);
@@ -1139,7 +1139,7 @@ fn test_conservative_policy_values() {
 #[test]
 fn test_aggressive_policy_values() {
     let policy = MigrationPolicy::aggressive();
-    assert_eq!(policy.age_threshold, Duration::from_secs(24 * 60 * 60));
+    assert_eq!(policy.age_threshold, Duration::from_hours(24));
     assert_eq!(policy.memory_threshold_bytes, 512 * 1024 * 1024);
     assert_eq!(policy.min_hot_versions, 1);
     assert_eq!(policy.batch_size, 2000);
@@ -1159,7 +1159,7 @@ fn test_policy_builder_default() {
     let builder = MigrationPolicyBuilder::default();
     let policy = builder.build();
     // Should match MigrationPolicy::default()
-    assert_eq!(policy.age_threshold, Duration::from_secs(7 * 24 * 60 * 60));
+    assert_eq!(policy.age_threshold, Duration::from_hours(168));
 }
 
 // ========================================================================

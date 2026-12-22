@@ -1270,8 +1270,9 @@ fn is_missing_at_time(err: &crate::core::error::Error) -> bool {
     use crate::core::error::{Error, TemporalError};
     matches!(
         err,
-        Error::Temporal(TemporalError::NodeNotFoundAtTime { .. })
-            | Error::Temporal(TemporalError::VersionNotFound(_))
+        Error::Temporal(
+            TemporalError::NodeNotFoundAtTime { .. } | TemporalError::VersionNotFound(_)
+        )
     )
 }
 

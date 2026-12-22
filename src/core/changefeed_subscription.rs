@@ -535,10 +535,10 @@ impl Subscription {
 
             tokio::select! {
                 // Woken by a push (or a lagged transition): loop to drain.
-                _ = notified => {}
+                () = notified => {}
                 // Deadline elapsed: re-check once; honestly time out only if still
                 // nothing buffered and not lagged.
-                _ = tokio::time::sleep(remaining) => {
+                () = tokio::time::sleep(remaining) => {
                     let inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
                     if inner.queue.is_empty() && !inner.lagged {
                         return Ok(Vec::new());

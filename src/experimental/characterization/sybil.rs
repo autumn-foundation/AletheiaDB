@@ -183,7 +183,7 @@ impl<'a> Sybil<'a> {
             // But if a node has no state, it might acquire it from a neighbor.
             // So we really need to iterate (Active Nodes + Neighbors).
 
-            let mut active_nodes: Vec<NodeId> = current_state.keys().cloned().collect();
+            let mut active_nodes: Vec<NodeId> = current_state.keys().copied().collect();
             // We also need neighbors of active nodes who might *receive* the meme.
             // Let's collect them.
             // Note: This could explode for dense graphs.

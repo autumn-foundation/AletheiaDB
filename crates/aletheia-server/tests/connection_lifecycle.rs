@@ -425,11 +425,11 @@ async fn ac4_generous_and_zero_timeouts_pass_fast_requests_through() {
     // Config default is 30s (fast requests unaffected by default).
     assert_eq!(
         config().query_timeout,
-        Duration::from_millis(30_000),
+        Duration::from_secs(30),
         "default per-query timeout is 30s"
     );
 
-    let under_generous = run_with_timeout(Duration::from_millis(30_000), false, async { 7u32 })
+    let under_generous = run_with_timeout(Duration::from_secs(30), false, async { 7u32 })
         .await
         .expect("a fast future completes well within a generous timeout");
     assert_eq!(under_generous, 7);

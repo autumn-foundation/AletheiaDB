@@ -140,7 +140,7 @@ const FALSE_SELECTIVITY: f64 = 0.0;
 pub struct OperationReordering;
 
 impl OptimizationRule for OperationReordering {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "operation-reordering"
     }
 
