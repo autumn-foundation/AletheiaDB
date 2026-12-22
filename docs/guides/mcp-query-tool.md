@@ -850,12 +850,15 @@ The framework's headers stay on the response: `Retry-After` and
 `text/plain`, or empty.
 
 Every failed `tools/call` has `isError: true`, on the stdio server and on the
-daemon's `/mcp` endpoint. The REST route of the same tool answers HTTP 200 with
-the envelope as its body.
+daemon's `/mcp` endpoint. On the daemon, the text of the result depends on the
+HTTP status of the tool's REST route:
 
-Over MCP, a rate-limited `tools/call` is a JSON-RPC result with
-`isError: true` whose text is this envelope (`RESOURCE_EXHAUSTED`,
-`retriable: true`); a JSON-RPC client never sees an HTTP 429 for it.
+- **200** (most tool failures, such as `NOT_FOUND`): the text is the envelope,
+  as on stdio.
+- **An error status** (such as a rate limit or a resource limit): the text is
+  `handler returned HTTP <status>: ` and then the envelope. A rate-limited call
+  carries `RESOURCE_EXHAUSTED` with `retriable: true`. A JSON-RPC client never
+  sees the HTTP 429 itself.
 
 ### Recovery loop example (LLM-style)
 
