@@ -33,7 +33,7 @@
 //!    can make globally optimal decisions about join/filter order.
 
 use crate::core::error::Result;
-use crate::query::plan::LogicalPlan;
+use crate::query::plan::{BinaryOp, LogicalOp, LogicalPlan, UnaryOp};
 
 use super::stats::Statistics;
 
@@ -63,6 +63,40 @@ pub trait OptimizationRule: Send + Sync {
     /// - `Ok(None)` if the rule doesn't apply
     /// - `Err(e)` if an error occurred
     fn apply(&self, plan: &LogicalPlan, stats: &Statistics) -> Result<Option<LogicalPlan>>;
+}
+
+/// `plan` with a new operator tree.
+fn with_root(plan: &LogicalPlan, root: LogicalOp) -> LogicalPlan {
+    LogicalPlan {
+        root,
+        temporal_context: plan.temporal_context.clone(),
+        hints: plan.hints.clone(),
+    }
+}
+
+/// `op` over its rewritten input, or `None` when the input did not change.
+///
+/// The rules' tree walks return `None` for an unchanged subtree, so a rule
+/// that does not apply copies nothing. Every query runs every rule, and most
+/// rules do not apply.
+fn over_new_input(op: &UnaryOp, new_input: Option<LogicalOp>) -> Option<LogicalOp> {
+    new_input.map(|input| LogicalOp::unary(op.clone(), input))
+}
+
+/// `op` over its rewritten inputs, or `None` when neither input changed.
+fn over_new_inputs(
+    op: &BinaryOp,
+    (left, new_left): (&LogicalOp, Option<LogicalOp>),
+    (right, new_right): (&LogicalOp, Option<LogicalOp>),
+) -> Option<LogicalOp> {
+    if new_left.is_none() && new_right.is_none() {
+        return None;
+    }
+    Some(LogicalOp::binary(
+        op.clone(),
+        new_left.unwrap_or_else(|| left.clone()),
+        new_right.unwrap_or_else(|| right.clone()),
+    ))
 }
 
 /// Create the default set of optimization rules.
