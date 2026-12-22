@@ -560,6 +560,21 @@ impl TemporalContext {
         (valid_time, transaction_time)
     }
 
+    /// Set the missing dimension of a one-dimension `AS OF` to the current
+    /// time. A context with no `AS OF` point is returned unchanged.
+    ///
+    /// The planner calls this once per query, so every operator of the plan
+    /// reads the same instant (Issue #4003).
+    #[must_use]
+    pub(crate) fn pin_missing_to_now(mut self) -> Self {
+        if self.valid_time_as_of.is_some() || self.transaction_time_as_of.is_some() {
+            let (valid_time, transaction_time) = self.resolve_now();
+            self.valid_time_as_of = Some(valid_time);
+            self.transaction_time_as_of = Some(transaction_time);
+        }
+        self
+    }
+
     /// Whether this context pins either time dimension to a point or a
     /// range, so a scan under it must read history rather than current
     /// storage.

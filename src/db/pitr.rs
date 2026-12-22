@@ -68,7 +68,7 @@
 //! (Issue #3745); the inline rationale at the guard site in
 //! [`AletheiaDB::restore_to_data_dir_at`] documents the gating in full.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(feature = "serde")]
 use serde::Serialize;
@@ -623,6 +623,33 @@ fn entry_at_or_before(entry: &WalEntry, target: &PitrTarget) -> bool {
     }
 }
 
+/// Removes directories when dropped, unless [`disarm`](Self::disarm)ed.
+///
+/// A drop runs on an early return and on a panic, so a restore that fails
+/// either way leaves a target that a retry accepts.
+struct RemoveOnFailure {
+    dirs: Vec<PathBuf>,
+}
+
+impl RemoveOnFailure {
+    fn new(dirs: Vec<PathBuf>) -> Self {
+        Self { dirs }
+    }
+
+    /// Keep the directories: the restore succeeded.
+    fn disarm(mut self) {
+        self.dirs.clear();
+    }
+}
+
+impl Drop for RemoveOnFailure {
+    fn drop(&mut self) {
+        for dir in &self.dirs {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
 impl AletheiaDB {
     /// Restore a base `.albk` backup plus its archived WAL chain to an exact
     /// transaction-time coordinate, producing a fresh durable database at
@@ -777,6 +804,8 @@ impl AletheiaDB {
             }));
         }
 
+        let wal_dir = data_dir.join("wal");
+        let remove_wal = !wal_dir.exists();
         // Materialize the base snapshot and open the base-state database. The
         // open path fully finalizes the base (id generators, temporal index,
         // extent, HLC seed) from the snapshot at `source_lsn`.
@@ -789,18 +818,18 @@ impl AletheiaDB {
         // Everything past this point mutates the (now committed) base manifest.
         // If any step fails, the target `indexes/` would otherwise be left
         // looking like a complete base-only restore (no in-progress sentinel),
-        // blocking a clean retry. Wrap the replay + persistence so any error
-        // removes the target `indexes/` before returning, matching #3217's
-        // "a failed restore leaves a clean target" posture (Issue #3374, F4).
-        let outcome =
-            Self::finish_pitr_replay(data_dir, filtered, &constraint_slice, &vector_indexes);
-        match outcome {
-            Ok(db) => Ok(db),
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&index_root);
-                Err(e)
-            }
+        // blocking a clean retry. The guard removes what this restore wrote on
+        // any error or panic, matching #3217's "a failed restore leaves a clean
+        // target" posture (Issue #3374, F4; Issue #4024). A `wal/` that was
+        // there before is not ours to remove.
+        let mut created = vec![index_root];
+        if remove_wal {
+            created.push(wal_dir);
         }
+        let cleanup = RemoveOnFailure::new(created);
+        let db = Self::finish_pitr_replay(data_dir, filtered, &constraint_slice, &vector_indexes)?;
+        cleanup.disarm();
+        Ok(db)
     }
 
     /// Post-materialize half of [`AletheiaDB::restore_to_data_dir_at`]: open the
@@ -830,6 +859,11 @@ impl AletheiaDB {
         {
             let initial_version_id = db.version_id_gen.current();
             let mut hist = db.historical.write();
+            // The open above wired the temporal index, and the replay closes
+            // versions that it created itself. The index does not hold those
+            // versions until the rebuild below, so detach it first, as the
+            // replica applier does (Issue #4024).
+            let _ = hist.take_temporal_indexes();
             let (_final_lsn, max_node_id, max_edge_id, next_version_id) =
                 crate::storage::recovery::replay_entries_into_storage_with_constraints(
                     &db.wal,
@@ -865,13 +899,13 @@ impl AletheiaDB {
             }
         }
 
-        // Wire the replayed versions into the temporal index and reseed the HLC.
+        // Reattach the temporal index, add the replayed versions, and reseed the HLC.
         // Reuse the startup seed helper (Issue #3387 closed-tx-end folding lives
         // there): on a freshly-opened restored DB the recomputed bootstrap value
         // is always >= the value `open()` already seeded (same `now()` floor over
         // a superset of versions), so the helper's unconditional set is identical
         // to the previous `if max_ts > *ct` guard.
-        db.historical.write().rebuild_temporal_index_from_versions();
+        crate::db::config::wire_temporal_indexes(&db);
         crate::db::config::seed_startup_current_timestamp(&db)?;
 
         // Record the net constraint declarations in the target WAL so a later
@@ -955,6 +989,9 @@ impl AletheiaDB {
 
 #[cfg(test)]
 mod band_filter_tests;
+
+#[cfg(test)]
+mod cleanup_tests;
 
 /// End-to-end wiring coverage for the version-aware vocabulary guard
 /// (Issue #3745). The two unit conjuncts in `band_filter_tests`
