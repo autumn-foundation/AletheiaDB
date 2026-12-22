@@ -269,8 +269,8 @@ fn cypher_scan_allocs(n: usize, query: &str) -> usize {
 fn unindexed_cypher_string_filter_does_not_allocate_per_node() {
     let _serial = serial();
     for query in [
-        "MATCH (a:Person)-[:SELF]->(b) WHERE a.tag = 't3' RETURN b.tag",
-        "MATCH (a:Person {tag: 't3'})-[:SELF]->(b) RETURN b.tag",
+        "MATCH (a:Person)-[:SELF]->(b) WHERE a.tag = 't3' RETURN a.tag, b.tag",
+        "MATCH (a:Person {tag: 't3'})-[:SELF]->(b) RETURN a.tag, b.tag",
     ] {
         let small = cypher_scan_allocs(100, query);
         let large = cypher_scan_allocs(500, query);
