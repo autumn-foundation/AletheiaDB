@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `aletheia-daemon` sets `isError: true` on a failed MCP tool call, as the stdio
+  server does. Failures such as `NOT_FOUND` or a refused `delete_node` came back
+  from `/mcp` (and the `ALETHEIADB_DAEMON_URL` relay) as `isError: false`. The
+  result text and the REST responses do not change (Issue #4010).
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
   returned every matched node instead of the number (4,157 whole nodes for

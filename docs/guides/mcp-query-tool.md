@@ -849,6 +849,10 @@ The framework's headers stay on the response: `Retry-After` and
 `X-Request-Id`. Before #3915 these responses were `application/problem+json`,
 `text/plain`, or empty.
 
+Every failed `tools/call` has `isError: true`, on the stdio server and on the
+daemon's `/mcp` endpoint. The REST route of the same tool answers HTTP 200 with
+the envelope as its body.
+
 Over MCP, a rate-limited `tools/call` is a JSON-RPC result with
 `isError: true` whose text is this envelope (`RESOURCE_EXHAUSTED`,
 `retriable: true`); a JSON-RPC client never sees an HTTP 429 for it.

@@ -93,6 +93,13 @@
 //! A failed login uses one token of the peer address. A correct key still
 //! works when that bucket is empty, because a valid key has its own bucket.
 //!
+//! # Failed tool calls (Issue #4010)
+//!
+//! A tool handler answers a failed call with HTTP 200 and the error envelope,
+//! and autumn sets `isError` from the HTTP status alone. The gate therefore
+//! corrects the flag on the way out of each `tools/call`; see
+//! [`crate::security::mcp_tool_result`].
+//!
 //! In [`AuthMode::Anonymous`] the layer inserts [`Principal::anonymous`] and
 //! passes through unconditionally (catalog reachable — matching the legacy
 //! anonymous surface); no credential is verified, so no normalization occurs.
@@ -114,6 +121,7 @@ use axum::response::IntoResponse;
 use serde_json::json;
 
 use crate::security::auth::extract_credential_headers;
+use crate::security::mcp_tool_result::flag_tool_error;
 use crate::security::rbac::{self, Denied};
 
 /// Case-insensitive name of the `x-api-key` transport header (the alternative to
@@ -500,7 +508,7 @@ where
             //    is charged on the replay, so the gate must not charge it too.
             //    Every other frame never reaches a replay, so the gate charges
             //    it.
-            match classify_mcp_frame(&bytes) {
+            let is_tool_call = match classify_mcp_frame(&bytes) {
                 McpFrame::ToolCall { name, replays } => {
                     if let Err(denied) = rbac::authorize_tool(principal.role, &name) {
                         let refusal = mcp_permission_denied_response(denied);
@@ -511,6 +519,7 @@ where
                     {
                         return Ok(throttled);
                     }
+                    true
                 }
                 McpFrame::Unroutable(reason) => {
                     let refusal = mcp_unroutable_tool_call_response(reason);
@@ -522,8 +531,9 @@ where
                             return Ok(throttled);
                         }
                     }
+                    false
                 }
-            }
+            };
 
             // 4. Normalize the verified credential onto `authorization: Bearer`
             //    for the replay (x-api-key parity), stripping the loser header so
@@ -537,7 +547,14 @@ where
             //    extensions (F3 seam), and pass through.
             let mut req = Request::from_parts(parts, Body::from(bytes));
             req.extensions_mut().insert(principal);
-            inner.call(req).await
+            let response = inner.call(req).await?;
+
+            // 6. A failed tool call must say so in `isError` (Issue #4010).
+            if is_tool_call {
+                Ok(flag_tool_error(response).await)
+            } else {
+                Ok(response)
+            }
         })
     }
 }
