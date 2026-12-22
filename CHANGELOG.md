@@ -48,20 +48,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- History no longer loses a version when a version id is used two times
-  (Issue #4072). Storage replaced the old version, with no error, and counted
-  it again, so `stats()` drifted (and panicked in a debug build). Storage now
-  refuses the id with `InconsistentState` and changes nothing. A commit that
-  meets it fails before its WAL append, and later commits go on.
-- WAL replay no longer reuses a version id (Issue #4072). A create does not log
-  its id, and replay could give it the id that a later update or delete logs,
-  when transactions took their ids in one order and committed in another. That
-  update was then missing from history after a crash, a point-in-time restore,
-  or on a replica. Replay now skips the logged ids, and records an operation
-  whose id is in use under a new one.
-- Opening a database fails if its version-history file does not restore. It
-  used to print a warning and open with part of the history, which the next
-  persist then wrote over the file (Issue #4072).
+- The `delete_node` and `delete_edge` tool descriptions, the `apply_batch`
+  schema and the guides no longer say that a delete's `valid_time` records when
+  a fact stopped being true. A delete withdraws the fact at every valid time,
+  and its `valid_time` only dates the deletion record. The descriptions now
+  send callers to `retract_node` / `retract_edge` to end a fact. No behavior
+  changed (Issue #4002).
+
+- A query with a one-dimension `AS OF` follows the edges at that time (Issue
+  #4003). Cypher `AS OF VALID_TIME` or `AS OF SYSTEM_TIME` alone, and the Rust
+  `as_of_valid_time` / `as_of_transaction_time` builders, walked the current
+  edges: `MATCH (x)-[:E]->(y) AS OF VALID_TIME '2003-01-01'` returned an edge
+  that began in 2010 and missed one that ended in 2005. Lookups by node id and
+  vector searches ignored a one-dimension `AS OF` in the same way. The
+  dimension that is not given is now, as documented. A vector search under a
+  one-dimension `AS OF` therefore needs a temporal vector index, as it already
+  did with both dimensions.
+- `aletheia-daemon` `/mcp` describes its tools and accepts the documented
+  arguments (Issue #4009). 68 of 74 tools were listed with an empty argument
+  schema, and flat arguments were refused, or ignored on reads:
+  `count_nodes {"label": "A"}` counted every label. `/mcp` now lists the stdio
+  server's input schemas and takes the same flat arguments. The old wrapped
+  shape (`body`, `query`, `id`) still works. Also fixed there: a number or
+  boolean `property_value` on `list_nodes` matched nothing, and six reads
+  (`get_belief_revisions`, `list_drift_monitors`, `query_drift_alarms`,
+  `contradiction_genealogy`, `find_contradictions`, `trust_breakdown`) ignored
+  the token budget. `GET /nodes` gains `property_value_json` for a value that
+  is not a string.
 - Point-in-time restore no longer panics in debug and test builds when the WAL
   window writes one node or edge more than once, for example two updates, or an
   update and then a delete (Issue #4024). The temporal index is now detached
@@ -112,6 +125,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed fact (#4042). Both now take their candidates from trust reach. The
   preview also stops counting, as `unchanged`, facts the evaluator never reads
   the target for, and `MAX_DOWNSTREAM_PER_VERSION` is gone from both modules.
+- History no longer loses a version when a version id is used two times
+  (Issue #4072). Storage replaced the old version, with no error, and counted
+  it again, so `stats()` drifted (and panicked in a debug build). Storage now
+  refuses the id with `InconsistentState` and changes nothing. A commit that
+  meets it fails before its WAL append, and later commits go on.
+- WAL replay no longer reuses a version id (Issue #4072). A create does not log
+  its id, and replay could give it the id that a later update or delete logs,
+  when transactions took their ids in one order and committed in another. That
+  update was then missing from history after a crash, a point-in-time restore,
+  or on a replica. Replay now skips the logged ids, and records an operation
+  whose id is in use under a new one.
+- Opening a database fails if its version-history file does not restore. It
+  used to print a warning and open with part of the history, which the next
+  persist then wrote over the file (Issue #4072).
 
 ### Changed
 

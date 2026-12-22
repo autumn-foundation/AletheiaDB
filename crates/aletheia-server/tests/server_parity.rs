@@ -485,15 +485,15 @@ async fn mcp_tools_list_advertises_three_node_tools_with_read_class() {
         );
     }
 
-    // get_node's inputSchema carries the `id` param, required.
+    // get_node's inputSchema is the stdio one: `node_id`, required (#4009).
     let get_node = tools.iter().find(|t| t["name"] == "get_node").unwrap();
-    assert!(get_node["inputSchema"]["properties"]["id"].is_object());
+    assert!(get_node["inputSchema"]["properties"]["node_id"].is_object());
     assert!(
         get_node["inputSchema"]["required"]
             .as_array()
             .expect("required")
             .iter()
-            .any(|r| r == "id")
+            .any(|r| r == "node_id")
     );
 }
 
