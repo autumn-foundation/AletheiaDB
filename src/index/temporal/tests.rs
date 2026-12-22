@@ -3376,3 +3376,41 @@ fn out_of_order_insert_restoring_identity_keeps_exact_map() {
     assert_eq!(timeline.position_of(0), Some(0));
     assert_eq!(timeline.position_of(1), Some(1));
 }
+
+/// Issue #4024: a replay closes a version while the index is detached. The
+/// sync must close the entry that the index already held.
+#[test]
+fn sync_version_inserts_then_closes_ends() {
+    let indexes = TemporalIndexes::new();
+    let node_id = NodeId::new(1).unwrap();
+    let version_id = VersionId::new(7).unwrap();
+    let interval = |valid_end: Timestamp, tx_end: Timestamp| {
+        BiTemporalInterval::new(
+            TimeRange::new(100.into(), valid_end).unwrap(),
+            TimeRange::new(100.into(), tx_end).unwrap(),
+        )
+    };
+    let hits =
+        |valid: i64, tx: i64| indexes.find_node_version_at_point(node_id, valid.into(), tx.into());
+
+    indexes
+        .sync_version(
+            node_id.into(),
+            version_id,
+            interval(TIMESTAMP_MAX, TIMESTAMP_MAX),
+        )
+        .unwrap();
+    assert_eq!(hits(500, 500), vec![version_id]);
+
+    indexes
+        .sync_version(node_id.into(), version_id, interval(300.into(), 400.into()))
+        .unwrap();
+    assert_eq!(indexes.version_count(), 1);
+    assert_eq!(hits(299, 399), vec![version_id]);
+    assert!(hits(300, 399).is_empty(), "valid time is closed");
+    assert!(hits(299, 400).is_empty(), "transaction time is closed");
+
+    let extent = indexes.extent().unwrap();
+    assert_eq!(extent.valid_latest, 300.into());
+    assert_eq!(extent.tx_latest, 400.into());
+}
