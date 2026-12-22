@@ -48,6 +48,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `aletheia-daemon` `/mcp` describes its tools and accepts the documented
+  arguments (Issue #4009). 68 of 74 tools were listed with an empty argument
+  schema, and flat arguments were refused, or ignored on reads:
+  `count_nodes {"label": "A"}` counted every label. `/mcp` now lists the stdio
+  server's input schemas and takes the same flat arguments. The old wrapped
+  shape (`body`, `query`, `id`) still works. Also fixed there: a number or
+  boolean `property_value` on `list_nodes` matched nothing, and six reads
+  (`get_belief_revisions`, `list_drift_monitors`, `query_drift_alarms`,
+  `contradiction_genealogy`, `find_contradictions`, `trust_breakdown`) ignored
+  the token budget. `GET /nodes` gains `property_value_json` for a value that
+  is not a string.
 - Point-in-time restore no longer panics in debug and test builds when the WAL
   window writes one node or edge more than once, for example two updates, or an
   update and then a delete (Issue #4024). The temporal index is now detached
