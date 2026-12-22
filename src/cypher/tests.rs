@@ -3871,6 +3871,89 @@ fn test_e2e_for_system_time_as_of_honored_by_label_scan() {
     );
 }
 
+/// Fixture for Issue #4003. Nodes `a:Src`, `old:Dst` and `new:Dst` are valid
+/// from 1_000. `a-[:E]->old` holds over [1_000, 5_000). `a-[:E]->new` holds
+/// from 10_000 and is recorded after the returned transaction time.
+fn one_dimension_as_of_db() -> (AletheiaDB, crate::core::NodeId, crate::core::Timestamp) {
+    let db = AletheiaDB::new().unwrap();
+    let node = |label: &str, name: &str| {
+        db.create_node_with_valid_time(label, person(name), Some(1_000.into()))
+            .unwrap()
+    };
+    let (a, old, new) = (node("Src", "a"), node("Dst", "old"), node("Dst", "new"));
+    let edge = |target, valid_from: i64| {
+        let props = PropertyMapBuilder::new().build();
+        db.create_edge_with_valid_time(a, target, "E", props, Some(valid_from.into()))
+            .unwrap()
+    };
+    let to_old = edge(old, 1_000);
+    db.retract_edge(to_old, 5_000.into()).unwrap();
+    let tx_mid = temporal_anchor(&db);
+    edge(new, 10_000);
+    temporal_anchor(&db);
+    (db, a, tx_mid)
+}
+
+/// #4003: a pattern under a one-dimension `AS OF` follows the edges at that
+/// time, not the current edges. The missing dimension is now.
+#[test]
+fn test_e2e_one_dimension_as_of_traverses_edges_at_that_time() {
+    let (db, _, tx_mid) = one_dimension_as_of_db();
+    let tx_mid = anchor_micros(tx_mid);
+    let names = |q: &str| sorted_names(&collect_rows(db.execute_cypher(q).unwrap()));
+
+    let patterns = [
+        "MATCH (x:Src)-[:E]->(y) {at} RETURN y",
+        "MATCH (x:Src)-[]-(y) {at} RETURN y",
+        "MATCH (x:Src)-[:E*1..2]->(y) {at} RETURN y",
+        "MATCH (x:Src) {at} OPTIONAL MATCH (x)-[:E]->(y) RETURN y",
+    ];
+    let cases: [(String, &[&str]); 6] = [
+        ("AS OF VALID_TIME '3000'".into(), &["old"]),
+        ("FOR VALID_TIME AS OF '3000'".into(), &["old"]),
+        ("AS OF VALID_TIME '7000'".into(), &[]),
+        ("AS OF VALID_TIME '20000'".into(), &["new"]),
+        (format!("AS OF SYSTEM_TIME '{tx_mid}'"), &[]),
+        (format!("FOR SYSTEM_TIME AS OF '{tx_mid}'"), &[]),
+    ];
+    for pattern in patterns {
+        for (at, want) in &cases {
+            let q = pattern.replace("{at}", at);
+            assert_eq!(names(&q), *want, "{q}");
+        }
+    }
+    assert_eq!(names("MATCH (x:Src)-[:E]->(y) RETURN y"), ["new"]);
+}
+
+/// #4003: the `QueryBuilder` one-dimension forms agree with Cypher, from a
+/// node lookup as well as a label scan.
+#[test]
+fn test_query_builder_one_dimension_as_of_from_start_node() {
+    let (db, a, tx_mid) = one_dimension_as_of_db();
+    let run =
+        |q: crate::query::builder::Query| sorted_names(&collect_rows(db.execute_query(q).unwrap()));
+    let query = crate::query::builder::QueryBuilder::new;
+
+    let at = |t: i64| query().as_of_valid_time(t.into()).start(a);
+    assert_eq!(run(at(3_000).build()), ["a"]);
+    assert_eq!(run(at(3_000).traverse("E").build()), ["old"]);
+    assert_eq!(run(at(20_000).traverse("E").build()), ["new"]);
+    // The start node is not valid before 1_000, so the lookup is an error, as
+    // with both dimensions.
+    let too_early = db
+        .execute_query(at(500).build())
+        .and_then(|r| r.collect_all());
+    assert!(matches!(
+        too_early,
+        Err(crate::core::error::Error::Temporal(
+            crate::core::error::TemporalError::NodeNotFoundAtTime { .. }
+        ))
+    ));
+
+    let known = query().as_of_transaction_time(tx_mid).start(a);
+    assert!(run(known.traverse("E").build()).is_empty());
+}
+
 /// #552: `BETWEEN` is an as-of-now snapshot ACROSS a valid-time range -- it
 /// equals the union, over sampled valid instants in the range, of
 /// `AS OF (v, now)`, and excludes transaction-time-superseded beliefs.

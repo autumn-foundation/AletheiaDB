@@ -48,13 +48,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `aletheia-daemon` applies the provenance filter (`provenance_source`,
-  `provenance_sources`, `min_confidence`, `include_unattributed`) on
-  `get_node`, `list_nodes`, `get_outgoing_edges`, `get_incoming_edges`,
-  `traverse`, `find_similar` and `hybrid_query`, over REST and `/mcp`. It
-  dropped the parameters and returned unfiltered facts, so a client that asked
-  for `min_confidence=0.9` got low-confidence facts with no sign that the
-  filter was ignored. An invalid filter is now `INVALID_ARGUMENT` (Issue #4008).
+- The `delete_node` and `delete_edge` tool descriptions, the `apply_batch`
+  schema and the guides no longer say that a delete's `valid_time` records when
+  a fact stopped being true. A delete withdraws the fact at every valid time,
+  and its `valid_time` only dates the deletion record. The descriptions now
+  send callers to `retract_node` / `retract_edge` to end a fact. No behavior
+  changed (Issue #4002).
+
+- A query with a one-dimension `AS OF` follows the edges at that time (Issue
+  #4003). Cypher `AS OF VALID_TIME` or `AS OF SYSTEM_TIME` alone, and the Rust
+  `as_of_valid_time` / `as_of_transaction_time` builders, walked the current
+  edges: `MATCH (x)-[:E]->(y) AS OF VALID_TIME '2003-01-01'` returned an edge
+  that began in 2010 and missed one that ended in 2005. Lookups by node id and
+  vector searches ignored a one-dimension `AS OF` in the same way. The
+  dimension that is not given is now, as documented. A vector search under a
+  one-dimension `AS OF` therefore needs a temporal vector index, as it already
+  did with both dimensions.
 - `aletheia-daemon` `/mcp` describes its tools and accepts the documented
   arguments (Issue #4009). 68 of 74 tools were listed with an empty argument
   schema, and flat arguments were refused, or ignored on reads:
@@ -82,6 +91,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matched rows too, and `COUNT(n.key)` counts the rows whose node stores a
   non-null `key`. `COUNT` of a literal, of an undeclared variable or of a
   relationship property is now an error instead of a list of rows.
+- `aletheia-daemon` applies the provenance filter (`provenance_source`,
+  `provenance_sources`, `min_confidence`, `include_unattributed`) on
+  `get_node`, `list_nodes`, `get_outgoing_edges`, `get_incoming_edges`,
+  `traverse`, `find_similar` and `hybrid_query`, over REST and `/mcp`. It
+  dropped the parameters and returned unfiltered facts, so a client that asked
+  for `min_confidence=0.9` got low-confidence facts with no sign that the
+  filter was ignored. An invalid filter is now `INVALID_ARGUMENT` (Issue #4008).
 - A retracted node no longer keeps its unique-constraint value reserved.
   Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
   naming the retracted node until the process restarted (Issue #4081).

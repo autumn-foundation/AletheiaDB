@@ -253,10 +253,11 @@ pub enum BatchOperation {
         detach: Option<bool>,
         /// Optional valid time. Not supported together with `detach: true`.
         #[schemars(
-            description = "Optional valid time: when this fact stopped being true in the real \
-                           world (ISO 8601 / RFC 3339 or integer microseconds since epoch). Not \
-                           supported together with detach:true (cascade delete does not support \
-                           backdating)."
+            description = "Optional valid time that dates the deletion record (ISO 8601 / RFC \
+                           3339 or integer microseconds since epoch). It does not keep the fact \
+                           readable before this time: to record when the fact ended, use the \
+                           retract_node tool. Not supported together with detach:true (cascade \
+                           delete does not support backdating)."
         )]
         valid_time: Option<String>,
     },
@@ -267,9 +268,10 @@ pub enum BatchOperation {
         edge_id: u64,
         /// Optional valid time (ISO 8601 or microseconds since epoch).
         #[schemars(
-            description = "Optional valid time: when this relationship stopped being true in \
-                           the real world (ISO 8601 / RFC 3339 or integer microseconds since \
-                           epoch)"
+            description = "Optional valid time that dates the deletion record (ISO 8601 / RFC \
+                           3339 or integer microseconds since epoch). It does not keep the \
+                           relationship readable before this time: to record when it ended, use \
+                           the retract_edge tool."
         )]
         valid_time: Option<String>,
     },

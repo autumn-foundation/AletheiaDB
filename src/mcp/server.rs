@@ -10822,9 +10822,12 @@ fn tool_definitions() -> Vec<Tool> {
                      edges and `detach` is not true, the deletion is refused and the response \
                      reports `connected_edges`. Pass `detach: true` to delete the node together \
                      with all connected edges; the response then reports `edges_removed`. \
-                     Optionally pass `valid_time` to record when this fact stopped being true in \
-                     the real world; omit it to default to the transaction time. Not supported \
-                     together with `detach: true` (cascade delete does not support backdating).",
+                     A delete withdraws the fact: later AS OF VALID_TIME reads do not find the \
+                     node at any valid time. If the fact was true and then ended, use \
+                     retract_node instead, so reads before the end still find it. \
+                     Optional `valid_time` only dates the deletion record in the history; omit \
+                     it to default to the transaction time. Not supported together with \
+                     `detach: true` (cascade delete does not support backdating).",
             make_input_schema::<DeleteNodeRequest>(),
         ),
         Tool::new(
@@ -10847,8 +10850,8 @@ fn tool_definitions() -> Vec<Tool> {
             "retract_edge",
             "Retract an edge as of a valid time (bi-temporal): close its valid-time interval \
                      at `valid_time` (ISO 8601 or microseconds since epoch; defaults to now) \
-                     WITHOUT deleting its history. Queries AS OF a valid time strictly before \
-                     `valid_time` still return the edge; AS OF SYSTEM_TIME queries positioned \
+                     WITHOUT deleting its history. Unlike delete_edge, queries AS OF a valid time \
+                     strictly before `valid_time` still return the edge; AS OF SYSTEM_TIME queries positioned \
                      before the retraction still show it open-ended. Re-retracting is an \
                      idempotent no-op returning the existing interval with \
                      `already_retracted: true`. The response carries the closed half-open \
@@ -10908,9 +10911,11 @@ fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "delete_edge",
-            "Delete an edge by its ID. Optionally pass `valid_time` to record when this \
-                     relationship stopped being true in the real world; omit it to default to the \
-                     transaction time.",
+            "Delete an edge by its ID. A delete withdraws the relationship: later AS OF \
+                     VALID_TIME reads do not find the edge at any valid time. If the relationship \
+                     was true and then ended, use retract_edge instead, so reads before the end \
+                     still find it. Optional `valid_time` only dates the deletion record in the \
+                     history; omit it to default to the transaction time.",
             make_input_schema::<DeleteEdgeRequest>(),
         ),
         Tool::new(
@@ -10918,7 +10923,9 @@ fn tool_definitions() -> Vec<Tool> {
             "Apply an ordered list of write operations ATOMICALLY (all-or-nothing) in one \
                      call. Each operation is a tagged object (`op`: create_node, create_edge, \
                      update_node, update_edge, delete_node, delete_edge) mirroring the single-op \
-                     tools, including optional per-op `valid_time`. A `create_node` may carry a \
+                     tools, including optional per-op `valid_time`. The delete ops withdraw a fact \
+                     at every valid time; to end a fact that was true, call retract_node or \
+                     retract_edge outside the batch. A `create_node` may carry a \
                      `ref` alias; later edge operations may reference batch-created nodes as \
                      '$alias' (or positionally as '$<index>') wherever a node id is accepted as \
                      an endpoint — forward references are rejected. If ANY operation fails \
@@ -11886,3 +11893,6 @@ mod semantic_search_tool_tests;
 
 #[cfg(test)]
 mod version_id_tool_tests;
+
+#[cfg(test)]
+mod non_finite_wrapper_tests;
