@@ -48,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python `execute_cypher` and `execute_aql`, and HTTP `POST /query`, returned
+  rows with no values for a query with computed columns: `count`, `collect`,
+  grouped aggregates, `UNWIND`, and scalar projections such as
+  `RETURN a, b.name` (Issue #4029). The values are now in `columns`, an object
+  of name to value. In Python, a row with only computed values has
+  `kind: "columns"`; it was `"null"`. On HTTP, such a row no longer has
+  `"null": true`, and a multi-variable row has its entities in `bindings`.
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
   returned every matched node instead of the number (4,157 whole nodes for

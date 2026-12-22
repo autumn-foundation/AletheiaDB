@@ -407,3 +407,39 @@ async fn bulk_execute_query_enforces_total_row_budget() {
             .contains("result budget exceeded")
     );
 }
+
+/// Computed columns reach the client (Issue #4029). Before, a count came back
+/// as `{"null": true}`.
+#[tokio::test]
+async fn execute_query_returns_computed_columns() {
+    let (client, db) = client_with_db();
+    for name in ["Alice", "Bob"] {
+        db.create_node(
+            "Person",
+            aletheiadb::core::PropertyMapBuilder::new()
+                .insert("name", name)
+                .build(),
+        )
+        .unwrap();
+    }
+    let count = "MATCH (n:Person) RETURN COUNT(*)";
+
+    let (status, body) = post_query(
+        &client,
+        &json!({ "operation": "execute_query", "query": count }),
+    )
+    .await;
+    assert_eq!(status, 200, "execute_query failed: {body}");
+    assert_eq!(body["data"], json!([{ "columns": { "count": 2 } }]));
+
+    let (status, body) = post_query(
+        &client,
+        &json!({ "operation": "bulk_execute_query", "queries": [{ "query": count }] }),
+    )
+    .await;
+    assert_eq!(status, 200, "bulk_execute_query failed: {body}");
+    assert_eq!(
+        body["data"][0]["rows"],
+        json!([{ "columns": { "count": 2 } }])
+    );
+}

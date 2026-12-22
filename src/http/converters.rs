@@ -237,45 +237,69 @@ pub fn json_to_parameter_value(value: &serde_json::Value) -> Result<ParameterVal
     }
 }
 
+/// Serializes one result entity as a single `(key, payload)` JSON member, for
+/// example `"node": {...}` or `"node_id": 7`.
+fn entity_to_json_member(
+    entity: &EntityResult,
+) -> Result<(&'static str, serde_json::Value), String> {
+    Ok(match entity {
+        EntityResult::Node(node) => ("node", node_to_query_json(node)?),
+        EntityResult::Edge(edge) => (
+            "edge",
+            json!({
+                "id": edge.id.as_u64(),
+                "label": interned_to_string(edge.label),
+                "source": edge.source.as_u64(),
+                "target": edge.target.as_u64(),
+                "properties": property_map_to_json(&edge.properties)?
+            }),
+        ),
+        EntityResult::NodeId(id) => ("node_id", json!(id.as_u64())),
+        EntityResult::EdgeId(id) => ("edge_id", json!(id.as_u64())),
+        // Null binding from an unmatched OPTIONAL MATCH: the row is preserved
+        // but carries no entity payload.
+        EntityResult::Null => ("null", json!(true)),
+    })
+}
+
 /// Converts a QueryRow to a JSON object.
+///
+/// - An entity row has one entity member: `node`, `edge`, `node_id`, `edge_id`,
+///   or `"null": true` for an unmatched `OPTIONAL MATCH`.
+/// - A multi-variable row has `bindings`, an object of variable name to an
+///   object with that one entity member.
+/// - A row with computed values has `columns`, an object of name to value. A
+///   row with no entity, such as `RETURN COUNT(*)`, has only `columns`: it is
+///   not marked `null` (Issue #4029).
+///
+/// # Errors
+///
+/// Returns an error string if a property or column value is nested too deeply
+/// (see [`property_value_to_json`]).
 pub fn query_row_to_json(row: QueryRow) -> Result<serde_json::Value, String> {
     let mut obj = serde_json::Map::new();
 
-    // Add entity data
-    match row.entity {
-        EntityResult::Node(node) => {
-            obj.insert(
-                "node".to_string(),
-                json!({
-                    "id": node.id.as_u64(),
-                    "label": interned_to_string(node.label),
-                    "properties": property_map_to_json(&node.properties)?
-                }),
-            );
+    let computed = row.columns.is_some() || row.bindings.is_some();
+    if !(computed && row.entity.is_null()) {
+        let (key, payload) = entity_to_json_member(&row.entity)?;
+        obj.insert(key.to_string(), payload);
+    }
+
+    if let Some(bindings) = row.bindings {
+        let mut bound = serde_json::Map::with_capacity(bindings.len());
+        for (name, entity) in bindings {
+            let (key, payload) = entity_to_json_member(&entity)?;
+            bound.insert(name, json!({ key: payload }));
         }
-        EntityResult::Edge(edge) => {
-            obj.insert(
-                "edge".to_string(),
-                json!({
-                    "id": edge.id.as_u64(),
-                    "label": interned_to_string(edge.label),
-                    "source": edge.source.as_u64(),
-                    "target": edge.target.as_u64(),
-                    "properties": property_map_to_json(&edge.properties)?
-                }),
-            );
+        obj.insert("bindings".to_string(), serde_json::Value::Object(bound));
+    }
+
+    if let Some(columns) = row.columns {
+        let mut values = serde_json::Map::with_capacity(columns.len());
+        for (name, value) in columns {
+            values.insert(name, property_value_to_json(&value)?);
         }
-        EntityResult::NodeId(id) => {
-            obj.insert("node_id".to_string(), json!(id.as_u64()));
-        }
-        EntityResult::EdgeId(id) => {
-            obj.insert("edge_id".to_string(), json!(id.as_u64()));
-        }
-        EntityResult::Null => {
-            // Null binding from an unmatched OPTIONAL MATCH: the row is
-            // preserved but carries no entity payload.
-            obj.insert("null".to_string(), json!(true));
-        }
+        obj.insert("columns".to_string(), serde_json::Value::Object(values));
     }
 
     // Add metadata

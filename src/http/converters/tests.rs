@@ -217,3 +217,47 @@ fn test_query_row_to_json_null_binding() {
     assert_eq!(value.get("null"), Some(&json!(true)));
     assert_eq!(value.get("score"), Some(&json!(0.5)));
 }
+
+#[test]
+fn test_query_row_to_json_computed_columns() {
+    // Issue #4029: a computed row carries its values, and is not marked null.
+    let row = QueryRow::from_columns(vec![
+        ("n.dept".to_string(), PropertyValue::string("eng")),
+        ("count".to_string(), PropertyValue::Int(2)),
+    ]);
+    let value = query_row_to_json(row).unwrap();
+    assert_eq!(value, json!({"columns": {"n.dept": "eng", "count": 2}}));
+}
+
+#[test]
+fn test_query_row_to_json_bindings_with_columns() {
+    // Issue #4029: every bound entity and every scalar projection survives.
+    let id = crate::core::NodeId::new(7).unwrap();
+    let row = QueryRow::from_bindings(
+        vec![
+            ("a".to_string(), EntityResult::NodeId(id)),
+            ("b".to_string(), EntityResult::Null),
+        ],
+        Some(vec![("b.name".to_string(), PropertyValue::Null)]),
+    );
+    let value = query_row_to_json(row).unwrap();
+    assert_eq!(
+        value,
+        json!({
+            "bindings": {"a": {"node_id": 7}, "b": {"null": true}},
+            "columns": {"b.name": null},
+        })
+    );
+}
+
+#[test]
+fn test_query_row_to_json_entity_row_keeps_its_columns() {
+    let id = crate::core::NodeId::new(7).unwrap();
+    let mut row = QueryRow::with_score(EntityResult::NodeId(id), 0.5);
+    row.columns = Some(vec![("sim".to_string(), PropertyValue::Float(0.5))]);
+    let value = query_row_to_json(row).unwrap();
+    assert_eq!(
+        value,
+        json!({"node_id": 7, "score": 0.5, "columns": {"sim": 0.5}})
+    );
+}
