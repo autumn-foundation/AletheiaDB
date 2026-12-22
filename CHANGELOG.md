@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Import of a Parquet history export: `Importer::history_from_parquet` and
+  `aletheia import --format parquet --mode history` rebuild the valid-time
+  history of each node and edge, retracted ones included, so `AS OF VALID_TIME`
+  answers match the source at every valid time (#3990). `aletheia import` also
+  takes `--edge-label-column`, so one edge file can hold several types.
+
 - Source re-rating preview (experimental, `semantic-reasoning`):
   `AletheiaDB::preview_source_rating(&SourceRatingQuery)` answers "what if
   every claim from this source had confidence `c`?" before anything is
@@ -47,6 +53,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inflation first, with `limit` and `min_inflation` bounds.
 
 ### Fixed
+
+- The Parquet guide said that a current-state round trip keeps
+  `AS OF VALID_TIME` answers. It does so only at or after each entity's current
+  `valid_time`; the guide now says that and points to the history round trip
+  (#3990). `nodes_from_parquet` and `edges_from_parquet` now refuse a history
+  export, which they used to load as one entity per row.
 
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
