@@ -1038,6 +1038,16 @@ longer read as three independent confirmations. The audit lists every echo,
 largest inflation first. Read-only. See
 [docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
+**Breaking sets (experimental, `semantic-reasoning`):**
+`breaking_sets(&BreakingSetQuery)` answers "how many premises must be wrong
+before this conclusion falls below a line, and which ones?": the minimal sets of
+premises that, discredited together, put its computed confidence below a
+threshold, smallest first. A conclusion that rests on one source three times
+over has a set of one; three independent sources need two or more failures. The
+search is bounded by set size and by evaluations, and reports the largest size
+it searched completely. Read-only. See
+[docs/guides/trust-propagation.md](guides/trust-propagation.md).
+
 **Hidden premises (experimental, `semantic-temporal`):**
 `hidden_premises(&HiddenPremiseQuery)` joins derivation lineage and
 namespaces: for a reader scope it reports each live conclusion the scope can
