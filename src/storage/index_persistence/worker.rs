@@ -7,7 +7,8 @@
 //!
 //! - **Policy Enforcement**: Monitors mutation counts and time elapsed for each index type.
 //! - **Automatic Triggering**: Executes persistence operations when thresholds are met.
-//! - **Graceful Shutdown**: Ensures all indexes are saved one last time on shutdown.
+//! - **Graceful Shutdown**: Saves all indexes one last time on shutdown, unless
+//!   the database closes with `PersistenceConfig::persist_on_shutdown` off.
 //! - **Crash Safety**: Isolates persistence failures from the main application thread.
 //!
 //! # Architecture
@@ -466,6 +467,12 @@ pub(crate) fn spawn_background_persistence_thread(
                         tracker.get_last_persisted_string_count(),
                     );
                 }
+            }
+
+            // The database closed with `persist_on_shutdown` off. The WAL
+            // holds every commit the index files lack.
+            if tracker.skips_final_persist() {
+                return;
             }
 
             // Final persist on shutdown, unless the divergence fence is set
