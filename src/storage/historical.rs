@@ -2167,22 +2167,22 @@ impl HistoricalStorage {
     /// entry (closing the previous version's interval) -- they never *insert* the
     /// entry for the version just being created; only a full
     /// [`rebuild_temporal_index_from_versions`](Self::rebuild_temporal_index_from_versions)
-    /// pass populates new entries. Startup replay (`db/config.rs`) and PITR
-    /// (`db/pitr.rs::finish_pitr_replay`) are both safe by construction: they
-    /// replay into a `HistoricalStorage` whose temporal indexes are not yet
-    /// wired (`None`) at all, so every intra-replay close call is already a
-    /// no-op, and the single rebuild call at the end is what populates the
-    /// index. A **live, already-wired** `HistoricalStorage` -- the replica
-    /// applier's case (`storage::replication::apply::apply_replica_batch`),
-    /// which replays into a database that has been serving temporal reads
-    /// since it was constructed -- has no such luxury: without detaching
+    /// pass populates new entries. Startup replay (`db/config.rs`) is safe by
+    /// construction: it replays into a `HistoricalStorage` whose temporal
+    /// indexes are not yet wired (`None`) at all, so every intra-replay close
+    /// call is already a no-op, and the single rebuild call at the end is what
+    /// populates the index. An **already-wired** `HistoricalStorage` has no such
+    /// luxury. There are two: the replica applier
+    /// (`storage::replication::apply::apply_replica_batch`), which replays into
+    /// a live database, and PITR (`db/pitr.rs::finish_pitr_replay`, Issue
+    /// #4024), which replays over an opened base backup. Without detaching
     /// first, a replayed batch containing two-or-more versions of the SAME
     /// entity (e.g. a create immediately followed by an update, batched
     /// together by a single fetch) hits a "version not found in metadata"
     /// inconsistency, because the second version's *predecessor* was created
     /// moments earlier in this same still-in-progress replay pass and has not
     /// been indexed yet (indexing only happens at the end, via the rebuild).
-    /// Detaching first reproduces the startup/PITR no-op behavior on a live
+    /// Detaching first reproduces the startup no-op behavior on a wired
     /// store, deferring all indexing to the rebuild that already follows.
     pub(crate) fn take_temporal_indexes(
         &mut self,
@@ -3707,7 +3707,9 @@ impl HistoricalStorage {
     ///
     /// This must be called after both `rebuild_version_chains` (which sets correct
     /// tx_ends) and `set_temporal_indexes` (which wires the index struct in).
-    /// It is idempotent: a version already in the index is a no-op duplicate insert.
+    /// It is idempotent. A version already in the index takes the interval ends
+    /// that storage holds, so a version closed while the index was detached
+    /// ([`take_temporal_indexes`](Self::take_temporal_indexes)) closes there too.
     pub(crate) fn rebuild_temporal_index_from_versions(&self) {
         if self.node_versions.is_empty() && self.edge_versions.is_empty() {
             return;
@@ -3716,10 +3718,10 @@ impl HistoricalStorage {
             return;
         };
         for (vid, version) in &self.node_versions {
-            let _ = indexes.insert_node_version(version.node_id, *vid, version.temporal);
+            let _ = indexes.sync_version(version.node_id.into(), *vid, version.temporal);
         }
         for (vid, version) in &self.edge_versions {
-            let _ = indexes.insert_edge_version(version.edge_id, *vid, version.temporal);
+            let _ = indexes.sync_version(version.edge_id.into(), *vid, version.temporal);
         }
     }
 
