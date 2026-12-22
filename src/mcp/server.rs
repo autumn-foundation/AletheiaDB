@@ -926,6 +926,23 @@ impl AletheiaMcpServer {
         super::auth::TOOL_ACCESS_CLASSES.to_vec()
     }
 
+    /// Every advertised tool's name and `inputSchema`, in catalog order.
+    ///
+    /// The daemon's `/mcp` endpoint advertises these same schemas, so both MCP
+    /// transports describe one argument shape (Issue #4009).
+    #[must_use]
+    pub fn tool_input_schemas() -> Vec<(String, serde_json::Map<String, serde_json::Value>)> {
+        tool_definitions()
+            .into_iter()
+            .map(|tool| {
+                (
+                    tool.name.into_owned(),
+                    Arc::unwrap_or_clone(tool.input_schema),
+                )
+            })
+            .collect()
+    }
+
     /// Get an edge by its ID.
     ///
     /// Returns the edge's source, target, label, and properties.
