@@ -9,7 +9,7 @@ bad outcomes:
 | Setup | What actually happens |
 |---|---|
 | No `ALETHEIADB_DATA_DIR` / `ALETHEIADB_CONFIG` | Every MCP session silently gets its **own ephemeral database**. Two agents disagree about reality, and nothing is persisted. |
-| A shared `ALETHEIADB_DATA_DIR` | Several processes open the **same** WAL and index directory. Concurrent multi-process writers are not a supported configuration. |
+| A shared `ALETHEIADB_DATA_DIR` | The first process gets the directory. Every other one is **refused at open**, because a second writer would lose committed data (Issue #4030). |
 
 Daemon mode replaces both with an explicit ownership boundary:
 
@@ -105,10 +105,15 @@ checked, not mere file existence.
 
 The claim is honored by every AletheiaDB process that would open storage: the
 `aletheia` CLI, `aletheia-mcp` in embedded mode, and `aletheia-server` all refuse
-a directory a live daemon owns, naming the owning pid. It is an **advisory**
-claim, not an OS-enforced mutual exclusion: it prevents the accidents (a second
-daemon, a CLI command run while the daemon is up), not a process that ignores it
-outright.
+a directory a live daemon owns, naming the owning pid.
+
+Below that claim, **every** open takes an OS file lock on `writer.lock` in the
+WAL and index directories (Issue #4030,
+[ADR-0077](../adr/0077-single-writer-lock.md)). So a second library handle, a
+second notebook or a second `aletheia-mcp` is refused too, with or without a
+daemon. The OS releases the lock when the process ends, so a crash never leaves
+a stale one. On a filesystem with no lock support, open logs a warning and goes
+on without the lock.
 
 Ownership is resolved from `ALETHEIADB_DATA_DIR` **or** from the
 `persistence.data_dir` of an `ALETHEIADB_CONFIG` TOML — both durable
@@ -350,6 +355,7 @@ Use daemon mode when **more than one** client session must see the same state.
 | `PERMISSION_DENIED` on writes | The key's role is `reader` | Mint a `writer` key. See [access-control-matrix.md](access-control-matrix.md). |
 | Relay reports "cannot reach the AletheiaDB daemon" | Daemon down, or wrong port | `aletheia daemon status`; check `.aletheia/daemon.log`. |
 | `data directory … is already owned by a running daemon` | A daemon is already running there | `aletheia daemon stop`, or use a different data directory. |
+| `database directory … is already open in process N` | Another process, or another handle in this one, has the directory open | Close it (in Python, `del db`), or run a daemon and connect both clients to it. |
 | Agents see different data | A client is still in embedded mode | Confirm `ALETHEIADB_DAEMON_URL` is set for **every** client; a daemon-mode relay logs `daemon-client mode` to stderr at startup. |
 | `daemon status` shows no URL | The pid file predates this feature | `aletheia daemon stop && aletheia daemon start` rewrites it. |
 | Everything vanished after `daemon stop` | Started without `ALETHEIADB_DATA_DIR` — the daemon was in-memory | Export the variable and restart; `daemon start` reports the owned directory. |

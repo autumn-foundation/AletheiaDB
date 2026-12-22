@@ -509,6 +509,10 @@ pub struct AletheiaDB {
     /// directory of a deleted tenant (see [`close_dir`]). Declared after every
     /// field that can write to the data directory.
     pub(crate) remove_dir_on_close: close_dir::RemoveDirOnClose,
+    /// The claim on the directories this database writes to (Issue #4030).
+    /// Declared after `remove_dir_on_close`: no other handle opens the
+    /// directory while it is removed.
+    pub(crate) dir_lock: Arc<crate::storage::dir_lock::DirLock>,
     /// Backing tempdir for ephemeral databases created via [`AletheiaDB::new`].
     /// Declared last so it is dropped last (Rust drops struct fields in
     /// declaration order); this guarantees the WAL/persistence file handles

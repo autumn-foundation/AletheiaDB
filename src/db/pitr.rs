@@ -780,6 +780,13 @@ impl AletheiaDB {
         // Materialize the base snapshot and open the base-state database. The
         // open path fully finalizes the base (id generators, temporal index,
         // extent, HLC seed) from the snapshot at `source_lsn`.
+        //
+        // Claim the target before the first write to it, and hold the claim
+        // through a failed restore's cleanup (Issue #4030). Another restore can
+        // have filled the target since the check above.
+        let config = crate::config::durable_config_for_data_dir(data_dir.to_path_buf());
+        let dir_lock = crate::db::config::lock_dirs(&config)?;
+        check_target_empty(&index_root).map_err(Error::Backup)?;
         materialize_to_dir(&payload, &index_root, None).map_err(Error::Backup)?;
         // Issue #3890: keep the vector index configs. Apply them after the
         // replay, so that the indexes include the replayed writes.
@@ -792,8 +799,13 @@ impl AletheiaDB {
         // blocking a clean retry. Wrap the replay + persistence so any error
         // removes the target `indexes/` before returning, matching #3217's
         // "a failed restore leaves a clean target" posture (Issue #3374, F4).
-        let outcome =
-            Self::finish_pitr_replay(data_dir, filtered, &constraint_slice, &vector_indexes);
+        let outcome = Self::finish_pitr_replay(
+            config,
+            &dir_lock,
+            filtered,
+            &constraint_slice,
+            &vector_indexes,
+        );
         match outcome {
             Ok(db) => Ok(db),
             Err(e) => {
@@ -808,14 +820,14 @@ impl AletheiaDB {
     /// persist the target state. Extracted so the caller can clean up the target
     /// directory if any step here fails (Issue #3374, F4).
     fn finish_pitr_replay(
-        data_dir: &Path,
+        config: crate::config::AletheiaDBConfig,
+        dir_lock: &std::sync::Arc<crate::storage::dir_lock::DirLock>,
         filtered: FilteredBands,
         constraint_slice: &[WalEntry],
         vector_indexes: &crate::db::vector_backup::VectorIndexConfigs,
     ) -> Result<AletheiaDB> {
-        let config = crate::config::durable_config_for_data_dir(data_dir.to_path_buf());
         let adjacency = config.adjacency.clone();
-        let db = AletheiaDB::with_unified_config(config)?;
+        let db = AletheiaDB::with_unified_config_locked(config, std::sync::Arc::clone(dir_lock))?;
         // Issue #3850: hold background adjacency compaction during the band
         // replay, as `open()` does for its own replay.
         let replay_hold = db.current.hold_adjacency_maintenance();

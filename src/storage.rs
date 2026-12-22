@@ -24,6 +24,8 @@ pub(crate) mod cold_change_directory;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod compression;
 pub mod current;
+/// The single-writer lock on a database's directories (Issue #4030).
+pub(crate) mod dir_lock;
 pub mod historical;
 pub mod index_persistence;
 #[cfg(not(target_arch = "wasm32"))]

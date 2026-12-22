@@ -262,6 +262,10 @@ feature.
   write is durable and visible.
 - **Structural versions** (`VersionId::is_structural`) are skipped by history,
   `list_changes`, and the version cap (ADR-0061).
+- **One live handle per directory.** Every open takes `writer.lock`
+  (`src/storage/dir_lock.rs`, ADR-0077). Code that writes to a data directory
+  before it opens the database takes the lock first. A crash test calls
+  `db.simulate_crash()`, not `std::mem::forget(db)`.
 - **Replicas are read-only.** Every write or admin surface except
   `POST /admin/promote` answers `FAILED_PRECONDITION` with
   `details.reason: "read_only_replica"`.

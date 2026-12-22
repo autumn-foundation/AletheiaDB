@@ -626,6 +626,21 @@ pub enum StorageError {
         /// The refusal reason, including remediation guidance.
         reason: String,
     },
+    /// Another live handle, in this process or a different one, has the
+    /// database directory open (Issue #4030). AletheiaDB is single-writer: a
+    /// second writer would reuse ids and lose acknowledged commits.
+    #[error(
+        "database directory '{path}' is already open{}. AletheiaDB is single-writer: a second \
+         handle would lose committed data. Close the other handle first, or run one \
+         `aletheia daemon` and connect every client to it (docs/guides/daemon-mode.md)",
+        describe_owner(*owner_pid)
+    )]
+    DatabaseLocked {
+        /// The locked directory.
+        path: String,
+        /// The process that holds it, if known.
+        owner_pid: Option<u32>,
+    },
     /// Checkpoint error.
     #[error("Checkpoint error: {reason}")]
     CheckpointError {
@@ -710,6 +725,15 @@ pub enum StorageError {
     /// Key provider could not load or access the encryption key.
     #[error("Key provider error: {0}")]
     KeyProvider(String),
+}
+
+/// Names the holder of a locked database directory.
+fn describe_owner(owner_pid: Option<u32>) -> String {
+    match owner_pid {
+        Some(pid) if pid == std::process::id() => " in this process".to_string(),
+        Some(pid) => format!(" in process {pid}"),
+        None => String::new(),
+    }
 }
 
 impl StorageError {

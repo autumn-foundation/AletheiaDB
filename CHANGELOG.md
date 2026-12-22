@@ -48,6 +48,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Two live handles on one data directory no longer lose a committed write.
+  Both used to open, hand out the same ids and acknowledge their commits, and
+  the next open kept only one of them. Every open now takes a file lock, and a
+  second one, from the same process or another, is refused with
+  `StorageError::DatabaseLocked` (`FAILED_PRECONDITION`). A setup that opened a
+  directory twice, such as a CLI command against the directory of a running
+  server, must close the other handle or use the daemon. See ADR-0077
+  (Issue #4030).
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
   returned every matched node instead of the number (4,157 whole nodes for
