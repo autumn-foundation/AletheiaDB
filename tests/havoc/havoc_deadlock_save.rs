@@ -16,7 +16,7 @@ fn havoc_deadlock_save_vs_add() {
     });
 
     match rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(_) => (),
+        Ok(()) => (),
         Err(_) => panic!("Test timed out - assuming deadlock!"),
     }
 }

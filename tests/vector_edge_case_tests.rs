@@ -442,7 +442,7 @@ fn test_search_with_filter_hamming() {
         .unwrap();
 
     for (id, _) in &results {
-        assert!(id.as_u64() % 2 == 0);
+        assert_eq!(id.as_u64() % 2, 0);
     }
 }
 

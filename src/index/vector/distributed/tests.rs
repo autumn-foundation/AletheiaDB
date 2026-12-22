@@ -573,7 +573,7 @@ fn test_needs_rebalancing_balanced() -> Result<()> {
     // Threshold of 3.0 should accommodate some variance
     let stats = index.rebalance_stats();
     // The test is that the function works, not that perfect balance is achieved
-    assert!(stats.total_vectors == 30);
+    assert_eq!(stats.total_vectors, 30);
 
     Ok(())
 }

@@ -192,7 +192,7 @@ impl ExtractedTemporal {
             // Unsupported: Mixing AS OF with BETWEEN or both BETWEEN
             (
                 Some(TemporalClause::SystemTimeBetween(_)),
-                Some(TemporalClause::ValidTimeAsOf(_)),
+                Some(TemporalClause::ValidTimeAsOf(_) | TemporalClause::ValidTimeBetween(_)),
             )
             | (
                 Some(TemporalClause::SystemTimeAsOf(_)),
@@ -200,18 +200,10 @@ impl ExtractedTemporal {
             )
             | (
                 Some(TemporalClause::ValidTimeBetween(_)),
-                Some(TemporalClause::SystemTimeAsOf(_)),
+                Some(TemporalClause::SystemTimeAsOf(_) | TemporalClause::SystemTimeBetween(_)),
             )
             | (
                 Some(TemporalClause::ValidTimeAsOf(_)),
-                Some(TemporalClause::SystemTimeBetween(_)),
-            )
-            | (
-                Some(TemporalClause::SystemTimeBetween(_)),
-                Some(TemporalClause::ValidTimeBetween(_)),
-            )
-            | (
-                Some(TemporalClause::ValidTimeBetween(_)),
                 Some(TemporalClause::SystemTimeBetween(_)),
             ) => Err(SqlError::UnsupportedFeature(
                 "Bi-temporal queries mixing AS OF and BETWEEN clauses are not yet supported"

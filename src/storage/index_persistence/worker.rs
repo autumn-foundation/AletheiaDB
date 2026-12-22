@@ -398,9 +398,9 @@ pub(crate) fn spawn_background_persistence_thread(
                 let vector_seconds = tracker.seconds_since_vector_persist();
                 if (vector_mutations >= policies.vector.mutation_threshold as u64
                     || vector_seconds >= policies.vector.time_interval_secs as u64)
-                    && let Some(true) = vector_suspension.attempt("vector indexes", || {
+                    && vector_suspension.attempt("vector indexes", || {
                         persist_vector_indexes(&current, &manager, Some(&tracker), snapshot_lsn)
-                    })
+                    }) == Some(true)
                 {
                     any_index_persisted = true;
                 }
@@ -410,9 +410,9 @@ pub(crate) fn spawn_background_persistence_thread(
                 let graph_seconds = tracker.seconds_since_graph_persist();
                 if (graph_mutations >= policies.graph.mutation_threshold as u64
                     || graph_seconds >= policies.graph.time_interval_secs as u64)
-                    && let Some(true) = graph_suspension.attempt("graph index", || {
+                    && graph_suspension.attempt("graph index", || {
                         persist_graph_index(&current, &manager, Some(&tracker), snapshot_lsn)
-                    })
+                    }) == Some(true)
                 {
                     any_index_persisted = true;
                 }
@@ -422,7 +422,7 @@ pub(crate) fn spawn_background_persistence_thread(
                 let temporal_seconds = tracker.seconds_since_temporal_persist();
                 if (temporal_mutations >= policies.temporal.version_threshold as u64
                     || temporal_seconds >= policies.temporal.time_interval_secs as u64)
-                    && let Some(true) = temporal_suspension.attempt("temporal index", || {
+                    && temporal_suspension.attempt("temporal index", || {
                         persist_temporal_index(
                             &historical,
                             &temporal_indexes,
@@ -430,7 +430,7 @@ pub(crate) fn spawn_background_persistence_thread(
                             &tracker,
                             snapshot_lsn,
                         )
-                    })
+                    }) == Some(true)
                 {
                     any_index_persisted = true;
                 }
@@ -440,9 +440,9 @@ pub(crate) fn spawn_background_persistence_thread(
                 let string_seconds = tracker.seconds_since_string_persist();
                 if (string_mutations >= policies.strings.new_strings_threshold as u64
                     || string_seconds >= policies.strings.time_interval_secs as u64)
-                    && let Some(true) = string_suspension.attempt("string interner", || {
+                    && string_suspension.attempt("string interner", || {
                         persist_string_interner(&manager, &tracker, snapshot_lsn)
-                    })
+                    }) == Some(true)
                 {
                     any_index_persisted = true;
                 }

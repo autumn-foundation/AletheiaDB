@@ -738,7 +738,7 @@ fn cli_pitr_dry_run_prints_plan_json() {
         "base-only target applies nothing"
     );
     assert_eq!(json["transactions_discarded"], s.post.len());
-    assert!(json["earliest"]["lsn"].as_u64().unwrap() == s.source_lsn);
+    assert_eq!(json["earliest"]["lsn"].as_u64().unwrap(), s.source_lsn);
 }
 
 #[test]

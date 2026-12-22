@@ -313,7 +313,7 @@ impl AletheiaDB {
     }
 }
 
-impl<'a> Importer<'a> {
+impl Importer<'_> {
     /// Override the full import configuration.
     #[must_use]
     pub fn with_config(mut self, config: ImportConfig) -> Self {

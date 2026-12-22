@@ -585,7 +585,7 @@ impl<C: ShardClient> QueryExecutor<C> {
                 data.extend_from_slice(&(label.len() as u32).to_le_bytes());
                 data.extend_from_slice(label.as_bytes());
             }
-            data.push(if step.may_cross_shard { 1 } else { 0 });
+            data.push(u8::from(step.may_cross_shard));
         }
         data
     }

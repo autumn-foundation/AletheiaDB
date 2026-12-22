@@ -188,7 +188,7 @@ impl<'a> FishingRod<'a> {
 
             // We need to fetch nodes to check timestamps.
             // Collect all candidate IDs
-            let all_candidates: Vec<NodeId> = candidate_scores.keys().cloned().collect();
+            let all_candidates: Vec<NodeId> = candidate_scores.keys().copied().collect();
 
             for node_id in all_candidates {
                 // Not collapsing if to keep it simple and compatible with potentially older rust versions

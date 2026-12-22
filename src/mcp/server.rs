@@ -10102,7 +10102,7 @@ impl AletheiaMcpServer {
         if self.db.is_replica()
             && matches!(
                 tool_access_class(name),
-                Some(AccessClass::Write) | Some(AccessClass::Admin)
+                Some(AccessClass::Write | AccessClass::Admin)
             )
         {
             return self.error_result(read_only_replica_error()).into();

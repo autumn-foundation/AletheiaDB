@@ -1828,7 +1828,7 @@ mod optimization_tests {
 
         assert_eq!(results.len(), 5);
         for (id, _) in results {
-            assert!(id.as_u64() % 2 == 0);
+            assert_eq!(id.as_u64() % 2, 0);
         }
 
         Ok(())

@@ -648,7 +648,7 @@ async fn create_key_with_invalid_name_returns_400() {
     let (client, store, _db) = required_client();
     let admin_key = mint(&store, "root", Role::Admin);
 
-    for name in ["".to_string(), "x".repeat(300)] {
+    for name in [String::new(), "x".repeat(300)] {
         let resp = client
             .post("/admin/keys")
             .header("Authorization", &format!("Bearer {admin_key}"))

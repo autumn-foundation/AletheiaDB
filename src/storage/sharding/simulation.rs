@@ -437,7 +437,7 @@ impl ShardingSimulation {
 
                 for i in 0..self.config.num_shards {
                     let shard_id = ShardId::new_unchecked(i as u16);
-                    let extra = if (i as u64) < remainder { 1 } else { 0 };
+                    let extra = u64::from((i as u64) < remainder);
                     distribution.insert(shard_id, nodes_per_shard + extra);
                 }
             }

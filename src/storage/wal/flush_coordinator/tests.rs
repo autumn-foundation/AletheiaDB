@@ -499,7 +499,7 @@ fn test_cleanup_old_segments() {
             }
         })
         .collect();
-    segments.sort();
+    segments.sort_unstable();
 
     // Strict assertion: We must have exactly 3 segments.
     assert_eq!(

@@ -548,7 +548,7 @@ fn test_warm_common_strings_sequential_ids() {
         .map(|s| interner.get_id(s).unwrap().as_u32())
         .collect();
 
-    ids.sort();
+    ids.sort_unstable();
 
     // IDs should be 0, 1, 2, ..., n-1
     for (i, id) in ids.iter().enumerate() {

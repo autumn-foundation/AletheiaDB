@@ -508,7 +508,7 @@ impl CompletionNotifier {
         // Wait for notification
         let _guard = self
             .condvar
-            .wait_while(guard, |_| {
+            .wait_while(guard, |()| {
                 self.state.load(Ordering::Acquire) == CompletionState::Pending as u64
             })
             .unwrap_or_else(|e| e.into_inner());
@@ -557,7 +557,7 @@ impl CompletionNotifier {
         // Wait for notification, with a deadline.
         let (_guard, wait_result) = self
             .condvar
-            .wait_timeout_while(guard, timeout, |_| {
+            .wait_timeout_while(guard, timeout, |()| {
                 self.state.load(Ordering::Acquire) == CompletionState::Pending as u64
             })
             .unwrap_or_else(|e| e.into_inner());

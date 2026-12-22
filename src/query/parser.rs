@@ -912,7 +912,7 @@ impl Parser {
     }
 
     fn is_relationship_start(&self) -> bool {
-        matches!(self.current(), Some(Token::Dash) | Some(Token::LeftArrow))
+        matches!(self.current(), Some(Token::Dash | Token::LeftArrow))
     }
 
     fn parse_node_pattern(&mut self) -> Result<NodePattern, ParseError> {
@@ -968,7 +968,7 @@ impl Parser {
             // Check if followed by colon (label) or other
             if matches!(
                 self.peek(),
-                Some(Token::Colon) | Some(Token::Star) | Some(Token::RightBracket)
+                Some(Token::Colon | Token::Star | Token::RightBracket)
             ) {
                 rel.variable = Some(name.clone());
                 self.advance();

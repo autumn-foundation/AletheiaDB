@@ -1524,7 +1524,9 @@ fn find_similar_entities(
             .map(|(k, _)| k.to_string())
             .collect();
 
-        if !vector_props.is_empty() {
+        if vector_props.is_empty() {
+            println!("\nThis entity has no vector embeddings.");
+        } else {
             println!("\nAvailable vector properties on this entity:");
             for prop in vector_props {
                 println!("  • {}", prop);
@@ -1533,8 +1535,6 @@ fn find_similar_entities(
                 "\nTip: Try 'similar {} --in <property>' with one of the above",
                 entity_name
             );
-        } else {
-            println!("\nThis entity has no vector embeddings.");
         }
         return Ok(());
     }

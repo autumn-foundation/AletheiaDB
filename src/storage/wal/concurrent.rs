@@ -257,7 +257,7 @@ impl<'a> ActiveBatchGuard<'a> {
     }
 }
 
-impl<'a> Drop for ActiveBatchGuard<'a> {
+impl Drop for ActiveBatchGuard<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
     }

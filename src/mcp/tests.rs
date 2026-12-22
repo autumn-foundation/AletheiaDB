@@ -58,8 +58,8 @@ fn parse_response<T: serde::de::DeserializeOwned>(response: &str) -> Result<T, S
 #[test]
 fn test_server_creation() {
     let server = create_test_server();
-    assert!(server.db().node_count() == 0);
-    assert!(server.db().edge_count() == 0);
+    assert_eq!(server.db().node_count(), 0);
+    assert_eq!(server.db().edge_count(), 0);
 }
 
 #[test]
@@ -4719,7 +4719,7 @@ mod query_tool_tests {
         );
         let kind = error_obj(&value)["kind"].as_str();
         assert!(
-            matches!(kind, Some("invalid_params") | Some("parse_error")),
+            matches!(kind, Some("invalid_params" | "parse_error")),
             "an invalid temporal timestamp must yield a structured error: {value}"
         );
     }
@@ -15573,7 +15573,7 @@ mod budget_tests {
         let cap = 16usize;
         let server = create_test_server().with_max_priority_properties(cap);
         let id = seed_big_node(&server, "Person", "Alice");
-        let over: Vec<String> = (0..cap + 1).map(|i| format!("p{i}")).collect();
+        let over: Vec<String> = (0..=cap).map(|i| format!("p{i}")).collect();
         let (value, is_error) = dispatch_json(
             &server,
             "get_node",

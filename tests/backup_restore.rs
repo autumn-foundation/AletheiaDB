@@ -463,7 +463,7 @@ fn prop_roundtrip_observationally_equivalent() {
                 // Sort offsets to guarantee monotone valid-times (avoids
                 // ValidTimeBeforeEntityCreation on out-of-order inputs).
                 let mut sorted_offsets = t_offsets.clone();
-                sorted_offsets.sort();
+                sorted_offsets.sort_unstable();
                 sorted_offsets.dedup();
                 let ops = update_count.min(sorted_offsets.len());
                 for (i, &offset) in sorted_offsets.iter().enumerate().take(ops) {

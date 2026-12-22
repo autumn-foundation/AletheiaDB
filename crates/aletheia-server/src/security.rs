@@ -127,7 +127,7 @@ impl SecurityConfig {
             store,
             mode,
             rate_limit: None,
-            query_timeout: Duration::from_millis(30_000),
+            query_timeout: Duration::from_secs(30),
             max_result_rows: 10_000,
             max_response_bytes: 8 * 1024 * 1024,
             max_in_flight_queries: 64,

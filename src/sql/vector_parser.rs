@@ -148,7 +148,7 @@ fn extract_knn_function(sql: &mut String, ops: &mut Vec<VectorOp>) -> Result<(),
 
     // Replace `KNN(...)` with the label name as a plain table reference
     let replacement = label.to_lowercase();
-    sql.replace_range(knn_pos..close_paren + 1, &replacement);
+    sql.replace_range(knn_pos..=close_paren, &replacement);
 
     Ok(())
 }
@@ -194,7 +194,7 @@ fn extract_similar_to(sql: &mut String, ops: &mut Vec<VectorOp>) -> Result<(), S
     });
 
     // Replace SIMILAR_TO(...) with TRUE so sqlparser can handle the WHERE clause
-    sql.replace_range(st_pos..close_paren + 1, "TRUE");
+    sql.replace_range(st_pos..=close_paren, "TRUE");
 
     // Clean up "WHERE TRUE" if it's the only predicate remaining
     cleanup_where_true(sql);

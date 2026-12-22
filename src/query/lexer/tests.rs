@@ -275,7 +275,7 @@ fn test_empty_string() {
     let tokens = Lexer::tokenize("''").unwrap();
     assert_eq!(
         tokens,
-        vec![Token::StringLiteral("".to_string()), Token::Eof]
+        vec![Token::StringLiteral(String::new()), Token::Eof]
     );
 }
 

@@ -552,20 +552,7 @@ fn restore_keyring_sidecar(
     payload: &crate::storage::backup::BackupPayload,
 ) -> Result<()> {
     use crate::db::crypto_shred::keyring;
-    if !payload.keyring_sidecar.is_empty() {
-        // Reject an over-cap sidecar BEFORE writing anything to disk — symmetry
-        // with the 64 MiB load cap (`keyring::MAX_KEYRING_BYTES`).
-        if payload.keyring_sidecar.len() as u64 > keyring::MAX_KEYRING_BYTES {
-            return Err(Error::Backup(BackupError::Corrupt(format!(
-                "keyring sidecar in backup exceeds size limit ({} bytes > {} byte cap)",
-                payload.keyring_sidecar.len(),
-                keyring::MAX_KEYRING_BYTES
-            ))));
-        }
-        let path = data_dir.join(keyring::KEYRING_FILENAME);
-        keyring::save_sidecar_bytes(&path, &payload.keyring_sidecar)
-            .map_err(|e| Error::Backup(BackupError::Io(e.to_string())))?;
-    } else {
+    if payload.keyring_sidecar.is_empty() {
         // Keyless restore: drop any stale keyring left in the target so the
         // restored (empty-crypto-shred) state wins over pre-existing state.
         // Attempt the delete directly and ignore only NotFound — this avoids the
@@ -591,6 +578,19 @@ fn restore_keyring_sidecar(
             #[cfg(not(feature = "observability"))]
             eprintln!("WARNING: {message}");
         }
+    } else {
+        // Reject an over-cap sidecar BEFORE writing anything to disk — symmetry
+        // with the 64 MiB load cap (`keyring::MAX_KEYRING_BYTES`).
+        if payload.keyring_sidecar.len() as u64 > keyring::MAX_KEYRING_BYTES {
+            return Err(Error::Backup(BackupError::Corrupt(format!(
+                "keyring sidecar in backup exceeds size limit ({} bytes > {} byte cap)",
+                payload.keyring_sidecar.len(),
+                keyring::MAX_KEYRING_BYTES
+            ))));
+        }
+        let path = data_dir.join(keyring::KEYRING_FILENAME);
+        keyring::save_sidecar_bytes(&path, &payload.keyring_sidecar)
+            .map_err(|e| Error::Backup(BackupError::Io(e.to_string())))?;
     }
     Ok(())
 }

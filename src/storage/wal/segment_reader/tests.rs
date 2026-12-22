@@ -76,7 +76,7 @@ fn raw_id_decode_corrupts_under_nonidentity_layout_string_decode_does_not() {
 
     // ---- New format (v13 string): stores the STRING "PersonTarget3506". ----
     let new = build_entry(&|buf| {
-        let bytes = "PersonTarget3506".as_bytes();
+        let bytes = b"PersonTarget3506";
         buf.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
         buf.extend_from_slice(bytes);
     });
@@ -173,7 +173,7 @@ fn reports_raw_labels_for_pre_v13_segment_only() {
         f.write_all(&WAL_MAGIC).unwrap();
         f.write_all(&[WAL_VERSION_STRING_LABELS]).unwrap();
         let entry = build_entry(3745, &|buf| {
-            let bytes = "Person3745".as_bytes();
+            let bytes = b"Person3745";
             buf.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             buf.extend_from_slice(bytes);
         });

@@ -223,7 +223,7 @@ mod native_cli {
             Some("designate-subject") => crypto_shred_cli::handle_designate_subject(args.collect()),
             #[cfg(feature = "audit-export")]
             Some("erase-subject") => crypto_shred_cli::handle_erase_subject(args.collect()),
-            Some("help") | Some("--help") | Some("-h") | None => {
+            Some("help" | "--help" | "-h") | None => {
                 print_usage();
                 Ok(())
             }
@@ -940,7 +940,7 @@ Usage:\n\
         match args.first().map(String::as_str) {
             Some("generate") => keys_generate(&args[1..]),
             // `info` is accepted as an alias for `status`.
-            Some("status") | Some("info") => keys_status(&args[1..]),
+            Some("status" | "info") => keys_status(&args[1..]),
             Some("verify") => keys_verify(&args[1..]),
             Some("rotate") => keys_rotate(&args[1..]),
             Some(sub) => Err(format!("unknown keys subcommand '{sub}'")),
@@ -3376,7 +3376,7 @@ Usage:\n\
 
         let mut stdout = io::stdout().lock();
         match writeln!(stdout, "{rendered}") {
-            Ok(_) => Ok(()),
+            Ok(()) => Ok(()),
             Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
             Err(e) => Err(format!("error writing JSON output: {e}")),
         }

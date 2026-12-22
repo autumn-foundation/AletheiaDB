@@ -159,7 +159,7 @@ fn run_deadlock_stress_test() {
                 let id_val = 1000 + (t * 1000) + i;
                 let id = NodeId::new(id_val as u64).unwrap();
                 match index.add(id, &vec) {
-                    Ok(_) => {
+                    Ok(()) => {
                         counter.fetch_add(1, Ordering::Relaxed);
                     }
                     Err(e) => eprintln!("Add (vacant) error: {}", e),

@@ -96,7 +96,7 @@ use super::{OptimizationRule, Statistics};
 pub struct FilterScanFusion;
 
 impl OptimizationRule for FilterScanFusion {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "filter-scan-fusion"
     }
 

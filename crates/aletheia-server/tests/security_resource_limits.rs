@@ -51,7 +51,7 @@ fn resource_limits_are_sourced_from_config() {
     assert_eq!(limits.max_response_bytes, cfg.max_response_bytes);
     assert_eq!(limits.in_flight_cap, cfg.max_in_flight_queries);
     // Conservative defaults: generous, non-zero caps.
-    assert_eq!(limits.timeout, Duration::from_millis(30_000));
+    assert_eq!(limits.timeout, Duration::from_secs(30));
     assert_eq!(limits.max_result_rows, 10_000);
     assert_eq!(limits.max_response_bytes, 8 * 1024 * 1024);
     assert_eq!(limits.in_flight_cap, 64);

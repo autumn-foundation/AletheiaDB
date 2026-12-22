@@ -80,7 +80,7 @@ use super::{OptimizationRule, Statistics};
 pub struct LimitPushdown;
 
 impl OptimizationRule for LimitPushdown {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "limit-pushdown"
     }
 

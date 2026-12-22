@@ -631,7 +631,7 @@ fn test_property_key_clone_is_cheap() {
         .map(|i| GLOBAL_INTERNER.intern(format!("key_{}", i)).unwrap())
         .collect();
 
-    let cloned_keys: Vec<_> = keys.to_vec();
+    let cloned_keys: Vec<_> = keys.clone();
 
     // All keys should be equal to their clones
     for (original, cloned) in keys.iter().zip(cloned_keys.iter()) {

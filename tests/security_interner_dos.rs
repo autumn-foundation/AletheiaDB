@@ -54,16 +54,16 @@ fn run_subprocess_test() {
     match result {
         Ok(builder) => {
             let map = builder.build();
-            if !map.contains_key("new_key_1") {
-                println!("VULNERABILITY CONFIRMED: Property silently dropped!");
-                // Panic to signal failure to parent
-                panic!("VULNERABILITY CONFIRMED");
-            } else {
+            if map.contains_key("new_key_1") {
                 // If we reach here, it means the key WAS inserted, which implies the
                 // interner limit was NOT enforced. This is a test setup failure.
                 panic!(
                     "TEST SETUP FAILURE: Key was inserted successfully. Interner limit was not enforced?"
                 );
+            } else {
+                println!("VULNERABILITY CONFIRMED: Property silently dropped!");
+                // Panic to signal failure to parent
+                panic!("VULNERABILITY CONFIRMED");
             }
         }
         Err(e) => {
