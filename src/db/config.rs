@@ -399,7 +399,7 @@ fn wal_system_config_from(
 }
 
 /// Wire temporal indexes into historical storage in a single write-lock acquisition.
-fn wire_temporal_indexes(db: &AletheiaDB) {
+pub(crate) fn wire_temporal_indexes(db: &AletheiaDB) {
     let mut hist = db.historical.write();
     hist.set_temporal_indexes(Arc::clone(&db.temporal_indexes));
     // Populate both indexes from the versions already in historical storage

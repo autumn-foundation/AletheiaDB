@@ -124,7 +124,7 @@ const X_API_KEY: &str = "x-api-key";
 /// tiny control messages). A body larger than this is not a legitimate
 /// JSON-RPC call, so it is not parsed for a tool name — authentication still
 /// applies, and dispatch enforces its own limits.
-const MAX_MCP_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_MCP_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 
 /// The uniform `401 UNAUTHENTICATED` envelope for the `/mcp` gate — reuses the
 /// shared [`AletheiaHttpError::Unauthorized`] rendering so the body (and the
@@ -318,8 +318,8 @@ fn classify_call_tool(frame: &serde_json::Value) -> McpFrame {
 }
 
 /// Meta-tool names of autumn's progressive catalog.
-const SEARCH_TOOL: &str = "search_tools";
-const CALL_TOOL: &str = "call_tool";
+pub(crate) const SEARCH_TOOL: &str = "search_tools";
+pub(crate) const CALL_TOOL: &str = "call_tool";
 
 /// Normalize the verified credential onto `Authorization: Bearer <token>` for
 /// the tools/call replay, and drop the `x-api-key` header.

@@ -315,6 +315,20 @@ caps its wait to the time left on the deadline, minus 250 ms. The call returns
 `timed_out: true`. The client then polls again with `resume_token`. With no
 deadline (the default `dev` profile), the requested `timeout_ms` applies.
 
+### Tool arguments
+
+`/mcp` lists the same input schemas as the stdio server and takes the same flat
+arguments, so every example in [mcp-query-tool.md](mcp-query-tool.md) works
+against the daemon:
+
+```json
+{ "name": "get_node", "arguments": { "node_id": 42, "include_vectors": true } }
+```
+
+Older daemons wrapped the arguments by HTTP position (`{"body": {...}}`,
+`{"query": {...}}`, and `id` for a path parameter). `/mcp` still accepts that
+shape but no longer lists it. The REST routes are unchanged.
+
 ### Progressive tool catalog
 
 The daemon lists a short catalog at `/mcp`: 13 core tools, `search_tools`, and
