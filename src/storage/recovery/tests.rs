@@ -2015,5 +2015,17 @@ fn replay_keeps_every_operation_when_a_logged_id_is_in_use() {
         }
         assert!(current.get_node(node(3)).is_err());
         assert!(current.get_node(node(4)).is_err());
+
+        // One pass sees every logged id, so each first user of an id keeps it.
+        if split == entries.len() {
+            for (n, id) in [(1, 1), (3, 3), (4, 2)] {
+                let head = historical.get_current_node_version(node(n));
+                assert_eq!(head, Some(vid(id)), "node {n}");
+            }
+            for (n, id) in [(1, 5), (3, 7), (4, 6)] {
+                let head = historical.get_current_edge_version(edge(n));
+                assert_eq!(head, Some(vid(id)), "edge {n}");
+            }
+        }
     }
 }

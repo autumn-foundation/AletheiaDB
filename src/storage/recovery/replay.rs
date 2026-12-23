@@ -900,3 +900,6 @@ fn edge_history_ahead(
     head.and_then(|vid| historical.get_edge_version(vid))
         .is_some_and(|v| v.temporal.transaction_time().start() > ts)
 }
+
+#[cfg(test)]
+mod tests;
