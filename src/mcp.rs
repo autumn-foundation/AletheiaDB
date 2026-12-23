@@ -32,6 +32,7 @@ mod budget;
 mod cursor;
 mod error;
 mod limits;
+mod page;
 pub mod proxy;
 mod server;
 mod tool_error;

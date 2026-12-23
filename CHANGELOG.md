@@ -138,6 +138,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- MCP tools that return nodes or edges (`traverse`, `list_nodes`, `get_node`,
+  `find_similar`, `hybrid_query`, the adjacency tools and others) print their
+  rows straight from typed structs instead of building a JSON tree first. A
+  `traverse` session runs 40% fewer instructions and 58% fewer allocations.
+  The response text is the same.
+
 - Every query is cheaper to plan, and every AQL statement is cheaper to parse:
   planner rules no longer copy a plan they do not change, and the AQL lexer
   matches keywords without a heap allocation. An AQL point lookup runs 21.7%

@@ -31,6 +31,18 @@
 //! removed (they are wall-clock). Compare it between two builds to prove that
 //! responses did not change. It parses each response, so leave it off when you
 //! count allocations.
+//!
+//! Recorded on trunk `2e07c31`, and after the change that prints rows from
+//! their types (`src/mcp/page.rs`). The digest is the same for both.
+//!
+//! | Counter | Before | After |
+//! |---------|-------:|------:|
+//! | callgrind `Ir`, read phase | 772,683,819 | 460,822,456 |
+//! | DHAT blocks, read phase | 859,473 | 364,237 |
+//!
+//! Under valgrind, background adjacency compaction can finish at a different
+//! point of the session, which changes neighbor order and moves `Ir` by about
+//! 0.5% between runs.
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::mcp::{AletheiaMcpServer, QueryLimitsConfig};
