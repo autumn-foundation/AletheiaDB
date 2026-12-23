@@ -97,6 +97,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matched rows too, and `COUNT(n.key)` counts the rows whose node stores a
   non-null `key`. `COUNT` of a literal, of an undeclared variable or of a
   relationship property is now an error instead of a list of rows.
+- AQL `RETURN` answers with the variable it names (Issue #4001).
+  `MATCH (a:A)-[:E]->(b:B) RETURN a` returned `b`, the last node of the
+  pattern, and so did `RETURN a.name` and `RETURN a, b`. Now `RETURN a` returns
+  `a`, `RETURN a, b` returns a row with both, and `RETURN r` returns the
+  relationship. `ORDER BY a.x` and `COUNT(a.x)` read `a` too, and
+  `RANK BY SIMILARITY` ranks the returned node. **Behavior change:** a `RETURN`
+  or `ORDER BY` that names an undeclared variable, or a relationship of a
+  multi-hop or variable-length pattern, is now an error instead of a wrong row.
+- The HTTP `execute_query` operation returns the values of a computed row.
+  `RETURN COUNT(*)` answered `{"null": true}`; it now answers
+  `{"columns": {"count": 3}}`. A row with several variables has `bindings`.
+  Python `execute_aql` and `execute_cypher` rows have the same `columns` and
+  `bindings` keys.
 - `aletheia-daemon` sets `isError: true` on a failed MCP tool call, as the stdio
   server does. Failures such as `NOT_FOUND` or a refused `delete_node` came back
   from `/mcp` (and the `ALETHEIADB_DAEMON_URL` relay) as `isError: false`. The
