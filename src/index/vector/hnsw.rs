@@ -433,8 +433,7 @@ impl HnswIndex {
 
         let mut index = Index::new(&options).map_err(|e| {
             Error::Vector(VectorError::IndexError(format!(
-                "Failed to create usearch index: {}",
-                e
+                "Failed to create usearch index: {e}"
             )))
         })?;
 
@@ -445,8 +444,7 @@ impl HnswIndex {
         };
         index.reserve(capacity_to_reserve).map_err(|e| {
             Error::Vector(VectorError::IndexError(format!(
-                "Failed to reserve capacity: {}",
-                e
+                "Failed to reserve capacity: {e}"
             )))
         })?;
 
@@ -461,8 +459,7 @@ impl HnswIndex {
                 })?)
                 .map_err(|e| {
                     Error::Vector(VectorError::IndexError(format!(
-                        "Failed to create memory-mapped index: {}",
-                        e
+                        "Failed to create memory-mapped index: {e}"
                     )))
                 })?;
             index
@@ -473,8 +470,7 @@ impl HnswIndex {
                 })?)
                 .map_err(|e| {
                     Error::Vector(VectorError::IndexError(format!(
-                        "Failed to memory-map index: {}",
-                        e
+                        "Failed to memory-map index: {e}"
                     )))
                 })?;
         }
@@ -625,8 +621,7 @@ impl HnswIndex {
 
         let mut index = Index::new(&options).map_err(|e| {
             Error::Vector(VectorError::IndexError(format!(
-                "Failed to create index for loading: {}",
-                e
+                "Failed to create index for loading: {e}"
             )))
         })?;
 
@@ -638,8 +633,7 @@ impl HnswIndex {
             })?)
             .map_err(|e| {
                 Error::Vector(VectorError::IndexError(format!(
-                    "Failed to load index: {}",
-                    e
+                    "Failed to load index: {e}"
                 )))
             })?;
 
@@ -696,8 +690,7 @@ impl HnswIndex {
     pub fn open_mmap(path: &Path) -> Result<Self> {
         let mut index = Index::new(&IndexOptions::default()).map_err(|e| {
             Error::Vector(VectorError::IndexError(format!(
-                "Failed to create index: {}",
-                e
+                "Failed to create index: {e}"
             )))
         })?;
 
@@ -709,8 +702,7 @@ impl HnswIndex {
             })?)
             .map_err(|e| {
                 Error::Vector(VectorError::IndexError(format!(
-                    "Failed to memory-map index: {}",
-                    e
+                    "Failed to memory-map index: {e}"
                 )))
             })?;
 
@@ -720,8 +712,7 @@ impl HnswIndex {
         if dimensions > MAX_VECTOR_DIMENSIONS {
             return Err(Error::Vector(VectorError::InvalidVector {
                 reason: format!(
-                    "Memory-mapped index dimensions {} exceeds maximum allowed {}",
-                    dimensions, MAX_VECTOR_DIMENSIONS
+                    "Memory-mapped index dimensions {dimensions} exceeds maximum allowed {MAX_VECTOR_DIMENSIONS}"
                 ),
             }));
         }
@@ -811,8 +802,7 @@ impl HnswIndex {
                             .fetch_add(1, Ordering::Relaxed);
                     }
                     return Err(Error::Vector(VectorError::IndexError(format!(
-                        "{}: {}",
-                        context, e
+                        "{context}: {e}"
                     ))));
                 }
             }
@@ -864,8 +854,7 @@ impl HnswIndex {
             })?)
             .map_err(|e| {
                 Error::Vector(VectorError::IndexError(format!(
-                    "Failed to save index: {}",
-                    e
+                    "Failed to save index: {e}"
                 )))
             })?;
         drop(index);
@@ -874,8 +863,7 @@ impl HnswIndex {
         let mappings_path = path.with_extension("usearch.mappings");
         let file = File::create(&mappings_path).map_err(|e| {
             Error::Vector(VectorError::IndexError(format!(
-                "Failed to create mappings file: {}",
-                e
+                "Failed to create mappings file: {e}"
             )))
         })?;
         let mut writer = BufWriter::new(file);

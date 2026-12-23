@@ -500,8 +500,7 @@ fn test_wal_creation_failure_propagates_error() {
         err_msg.contains("i/o")
             || err_msg.contains("directory")
             || err_msg.contains("not a directory"),
-        "Error message should indicate I/O issue, got: {}",
-        err
+        "Error message should indicate I/O issue, got: {err}"
     );
 }
 
@@ -1980,8 +1979,7 @@ fn test_write_closure_error_propagation() {
     let err_msg = result.unwrap_err().to_string();
     assert!(
         err_msg.contains("custom test error"),
-        "Error should contain our message: {}",
-        err_msg
+        "Error should contain our message: {err_msg}"
     );
 }
 
@@ -2780,7 +2778,7 @@ fn test_multiple_edges_same_nodes() {
 #[test]
 fn test_debug_implementation() {
     let db = AletheiaDB::new().unwrap();
-    let debug_output = format!("{:?}", db);
+    let debug_output = format!("{db:?}");
 
     assert!(debug_output.contains("AletheiaDB"));
     assert!(debug_output.contains("current_timestamp"));

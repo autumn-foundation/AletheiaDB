@@ -340,7 +340,7 @@ fn test_estimate_capacity_large_properties() {
     // Test with large property map to ensure estimate handles it
     let mut builder = PropertyMapBuilder::new();
     for i in 0..50 {
-        builder = builder.insert(&format!("key_{}", i), i);
+        builder = builder.insert(&format!("key_{i}"), i);
     }
     let properties = builder.build();
 

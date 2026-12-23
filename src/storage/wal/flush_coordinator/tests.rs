@@ -505,8 +505,7 @@ fn test_cleanup_old_segments() {
     assert_eq!(
         segments.len(),
         3,
-        "Should retain exactly 3 segments (2 + current). Found: {:?}",
-        segments
+        "Should retain exactly 3 segments (2 + current). Found: {segments:?}"
     );
 
     // Strict assertion: Verify exact IDs
@@ -815,8 +814,7 @@ fn test_phantom_commit_prevention() {
     assert_eq!(
         new_size, valid_size,
         "File size increased despite sync failure! Phantom commit detected. \
-             Expected {} bytes (valid only), got {} bytes (valid + phantom).",
-        valid_size, new_size
+             Expected {valid_size} bytes (valid only), got {new_size} bytes (valid + phantom)."
     );
 }
 
@@ -872,8 +870,7 @@ fn test_sync_logic_correctness() {
     let err_msg = format!("{}", result.unwrap_err());
     assert!(
         err_msg.contains("Failed to sync WAL"),
-        "Error should be about syncing, got: {}",
-        err_msg
+        "Error should be about syncing, got: {err_msg}"
     );
 }
 
@@ -928,8 +925,7 @@ fn test_truncate_safe_defaults_on_missing_metadata() {
 
     assert!(
         meta_path.exists(),
-        "Metadata file should exist: {:?}",
-        meta_path
+        "Metadata file should exist: {meta_path:?}"
     );
 
     // 3. Delete the metadata file
@@ -1185,10 +1181,9 @@ fn test_no_panicking_print_macros_in_flush_coordinator() {
         let hits = production.matches(needle.as_str()).count();
         assert_eq!(
             hits, 0,
-            "found {} `{}` in flush-coordinator production code: logging on the flush \
+            "found {hits} `{needle}` in flush-coordinator production code: logging on the flush \
                  thread must go through the non-panicking `super::log_wal_diagnostic` helper \
-                 (the print macros panic on EPIPE, killing the only drainer)",
-            hits, needle
+                 (the print macros panic on EPIPE, killing the only drainer)"
         );
     }
 }

@@ -758,7 +758,7 @@ async fn every_route_uniform_401_without_credential() {
         );
         assert_eq!(resp.header("www-authenticate"), Some("Bearer"));
         match &reference {
-            None => reference = Some(resp.body.clone()),
+            None => reference = Some(resp.body),
             Some(r) => assert_eq!(
                 &resp.body, r,
                 "401 body diverged on {} {}",

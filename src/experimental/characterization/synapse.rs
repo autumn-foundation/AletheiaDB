@@ -189,8 +189,7 @@ impl<'a> Synapse<'a> {
             .and_then(|v| v.as_arc_vector())
             .ok_or_else(|| {
                 Error::other(format!(
-                    "Start node {} missing vector property '{}'",
-                    start, vector_prop
+                    "Start node {start} missing vector property '{vector_prop}'"
                 ))
             })?;
 
@@ -202,8 +201,7 @@ impl<'a> Synapse<'a> {
             .and_then(|v| v.as_arc_vector())
             .ok_or_else(|| {
                 Error::other(format!(
-                    "End node {} missing vector property '{}'",
-                    end, vector_prop
+                    "End node {end} missing vector property '{vector_prop}'"
                 ))
             })?;
 

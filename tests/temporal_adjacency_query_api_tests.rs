@@ -19,7 +19,7 @@ fn test_get_outgoing_edges_at_time_returns_valid_edges() {
     let index = Arc::new(TemporalAdjacencyIndex::new(
         TemporalAdjacencyConfig::default(),
     ));
-    storage.set_temporal_adjacency_index(index.clone());
+    storage.set_temporal_adjacency_index(index);
 
     let source = NodeId::new(100).unwrap();
     let target1 = NodeId::new(101).unwrap();
@@ -81,7 +81,7 @@ fn test_get_incoming_edges_at_time_returns_valid_edges() {
     let index = Arc::new(TemporalAdjacencyIndex::new(
         TemporalAdjacencyConfig::default(),
     ));
-    storage.set_temporal_adjacency_index(index.clone());
+    storage.set_temporal_adjacency_index(index);
 
     let target = NodeId::new(200).unwrap();
     let source1 = NodeId::new(201).unwrap();
@@ -143,7 +143,7 @@ fn test_deleted_edges_not_returned_after_deletion() {
     let index = Arc::new(TemporalAdjacencyIndex::new(
         TemporalAdjacencyConfig::default(),
     ));
-    storage.set_temporal_adjacency_index(index.clone());
+    storage.set_temporal_adjacency_index(index);
 
     let source = NodeId::new(300).unwrap();
     let target = NodeId::new(301).unwrap();
@@ -205,7 +205,7 @@ fn test_deleted_edges_returned_before_deletion() {
     let index = Arc::new(TemporalAdjacencyIndex::new(
         TemporalAdjacencyConfig::default(),
     ));
-    storage.set_temporal_adjacency_index(index.clone());
+    storage.set_temporal_adjacency_index(index);
 
     let source = NodeId::new(400).unwrap();
     let target = NodeId::new(401).unwrap();
@@ -284,7 +284,7 @@ fn deleted_edge_still_traversable_at_earlier_tx_snapshot_after_valid_from() {
     let index = Arc::new(TemporalAdjacencyIndex::new(
         TemporalAdjacencyConfig::default(),
     ));
-    storage.set_temporal_adjacency_index(index.clone());
+    storage.set_temporal_adjacency_index(index);
 
     let source = NodeId::new(500).unwrap();
     let target = NodeId::new(501).unwrap();
@@ -397,7 +397,7 @@ fn test_query_with_label_filter() {
     let index = Arc::new(TemporalAdjacencyIndex::new(
         TemporalAdjacencyConfig::default(),
     ));
-    storage.set_temporal_adjacency_index(index.clone());
+    storage.set_temporal_adjacency_index(index);
 
     let source = NodeId::new(600).unwrap();
     let target1 = NodeId::new(601).unwrap();

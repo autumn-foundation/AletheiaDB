@@ -28,7 +28,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     // Read current state
     let alice = db.get_node(alice_id)?;
-    println!("Created Alice: {:?}", alice);
+    println!("Created Alice: {alice:?}");
     println!("Label: {}", alice.label); // "Person"
 
     // Time-Travel Queries

@@ -449,8 +449,7 @@ mod sentry_robustness_tests {
             Ok(None) => panic!("Should find a path (returned None)"),
             Err(e) => {
                 panic!(
-                    "Regression: Dimension mismatch error was not suppressed. Expected successful pathfinding skipping invalid node. Error: {}",
-                    e
+                    "Regression: Dimension mismatch error was not suppressed. Expected successful pathfinding skipping invalid node. Error: {e}"
                 );
             }
         }

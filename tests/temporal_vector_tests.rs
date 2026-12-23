@@ -395,13 +395,11 @@ fn test_find_similar_in_range_deterministic() -> Result<()> {
         // Compare timestamps
         assert_eq!(
             results1[i].0, results2[i].0,
-            "Timestamp mismatch for results2 at index {}",
-            i
+            "Timestamp mismatch for results2 at index {i}"
         );
         assert_eq!(
             results1[i].0, results3[i].0,
-            "Timestamp mismatch for results3 at index {}",
-            i
+            "Timestamp mismatch for results3 at index {i}"
         );
 
         let r1 = &results1[i].1;
@@ -412,22 +410,19 @@ fn test_find_similar_in_range_deterministic() -> Result<()> {
         assert_eq!(
             r1.len(),
             r2.len(),
-            "Result count mismatch for results2 at index {}",
-            i
+            "Result count mismatch for results2 at index {i}"
         );
         assert_eq!(
             r1.len(),
             r3.len(),
-            "Result count mismatch for results3 at index {}",
-            i
+            "Result count mismatch for results3 at index {i}"
         );
 
         // Compare individual results (NodeId and score)
         for j in 0..r1.len() {
             assert_eq!(
                 r1[j].0, r2[j].0,
-                "NodeId mismatch for results2 at index {}/{}",
-                i, j
+                "NodeId mismatch for results2 at index {i}/{j}"
             );
             assert!(
                 (r1[j].1 - r2[j].1).abs() < 1e-6,
@@ -440,8 +435,7 @@ fn test_find_similar_in_range_deterministic() -> Result<()> {
 
             assert_eq!(
                 r1[j].0, r3[j].0,
-                "NodeId mismatch for results3 at index {}/{}",
-                i, j
+                "NodeId mismatch for results3 at index {i}/{j}"
             );
             assert!(
                 (r1[j].1 - r3[j].1).abs() < 1e-6,

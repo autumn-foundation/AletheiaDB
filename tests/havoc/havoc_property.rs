@@ -29,7 +29,7 @@ proptest! {
                 msg.contains("Unknown PropertyValue type tag") ||
                 msg.contains("Empty buffer") ||
                 msg.contains("Insufficient buffer size"),
-                "Unexpected error message: {}", msg
+                "Unexpected error message: {msg}"
             );
         }
     }
@@ -118,9 +118,9 @@ proptest! {
 
         if val != deserialized {
              // Fallback check for NaN
-             let s1 = format!("{:?}", val);
-             let s2 = format!("{:?}", deserialized);
-             assert_eq!(s1, s2, "Values not equal (even via Debug): {:?} vs {:?}", val, deserialized);
+             let s1 = format!("{val:?}");
+             let s2 = format!("{deserialized:?}");
+             assert_eq!(s1, s2, "Values not equal (even via Debug): {val:?} vs {deserialized:?}");
         }
     }
 }
@@ -203,8 +203,7 @@ fn test_integer_overflow_dimension() {
     let err = result.unwrap_err();
     assert!(
         err.to_string().contains("exceeds maximum allowed"),
-        "Should be caught by MAX check first: {}",
-        err
+        "Should be caught by MAX check first: {err}"
     );
 }
 

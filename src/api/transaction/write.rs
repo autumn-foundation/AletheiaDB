@@ -799,7 +799,7 @@ impl WriteTransaction {
                     |error| match error {
                         SendWithSelfHealError::InitialSend(error) => {
                             TransactionError::CommitFailed {
-                                reason: format!("HLC timestamp generation failed: {}", error),
+                                reason: format!("HLC timestamp generation failed: {error}"),
                             }
                         }
                         SendWithSelfHealError::FallbackWallclockOverflow {
@@ -807,15 +807,13 @@ impl WriteTransaction {
                             current_logical,
                         } => TransactionError::CommitFailed {
                             reason: format!(
-                                "HLC logical counter overflow at wallclock={}: {}",
-                                wallclock, current_logical
+                                "HLC logical counter overflow at wallclock={wallclock}: {current_logical}"
                             ),
                         },
                         SendWithSelfHealError::FallbackSend(fallback_error) => {
                             TransactionError::CommitFailed {
                                 reason: format!(
-                                    "HLC timestamp generation failed while self-healing: {}",
-                                    fallback_error
+                                    "HLC timestamp generation failed while self-healing: {fallback_error}"
                                 ),
                             }
                         }

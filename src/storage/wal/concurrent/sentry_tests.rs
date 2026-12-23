@@ -110,7 +110,7 @@ fn test_append_entry_exceeding_max_size_fails() {
             assert_eq!(current, MAX_WAL_ENTRY_SIZE + 1);
             assert_eq!(limit, MAX_WAL_ENTRY_SIZE);
         }
-        _ => panic!("Expected CapacityExceeded error, got {:?}", result),
+        _ => panic!("Expected CapacityExceeded error, got {result:?}"),
     }
 }
 

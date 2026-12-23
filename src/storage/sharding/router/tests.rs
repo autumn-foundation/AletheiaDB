@@ -188,6 +188,6 @@ fn test_router_default_shard() {
 #[test]
 fn test_router_config_access() {
     let config = test_config();
-    let router = ShardRouter::new(config.clone());
+    let router = ShardRouter::new(config);
     assert_eq!(router.config().num_shards(), 3);
 }
