@@ -5829,4 +5829,6 @@ mod count_tests;
 #[cfg(test)]
 mod sort_limit_tests;
 #[cfg(test)]
+mod sort_model_tests;
+#[cfg(test)]
 mod tests;
