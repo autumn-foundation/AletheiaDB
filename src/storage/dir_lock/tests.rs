@@ -89,7 +89,8 @@ fn a_symlinked_lock_file_is_refused() {
     let dir = tmp.path().join("db");
     std::fs::create_dir(&dir).unwrap();
     std::os::unix::fs::symlink(&target, dir.join(LOCK_FILE_NAME)).unwrap();
-    assert!(DirLock::acquire(&[&dir]).is_err());
+    let err = DirLock::acquire(&[&dir]).unwrap_err().to_string();
+    assert!(err.contains("failed to lock"), "{err}");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "data");
 }
 
@@ -126,4 +127,64 @@ fn a_held_lock_file_can_be_copied() {
     let copy = tmp.path().join("copy");
     std::fs::copy(tmp.path().join(LOCK_FILE_NAME), &copy).unwrap();
     assert_eq!(read_pid(&copy), Some(std::process::id()));
+}
+
+/// A copy of the descriptor, as a child holds between `fork` and `exec`, must
+/// not keep the claim after the owner releases it.
+#[cfg(unix)]
+#[test]
+fn release_unlocks_even_if_a_copy_of_the_descriptor_is_open() {
+    let tmp = tempfile::tempdir().unwrap();
+    let held = DirLock::acquire(&[tmp.path()]).unwrap();
+    let _copy = held.files.lock()[0].try_clone().unwrap();
+    drop(held);
+    let held = DirLock::acquire(&[tmp.path()]).unwrap();
+    let _copy = held.files.lock()[0].try_clone().unwrap();
+    held.release();
+    DirLock::acquire(&[tmp.path()]).unwrap();
+}
+
+/// A forked child that drops its copy of the handle must not unlock the
+/// parent's claim.
+#[cfg(unix)]
+#[test]
+fn release_in_another_process_keeps_the_owners_claim() {
+    let tmp = tempfile::tempdir().unwrap();
+    let held = DirLock::acquire(&[tmp.path()]).unwrap();
+    let child = DirLock {
+        files: Mutex::new(vec![held.files.lock()[0].try_clone().unwrap()]),
+        pid: std::process::id() + 1,
+    };
+    drop(child);
+    assert_locked(DirLock::acquire(&[tmp.path()]), Some(std::process::id()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_error_opens_without_the_lock_only_if_locks_are_unsupported() {
+    use std::fs::TryLockError;
+    let tmp = tempfile::tempdir().unwrap();
+    let claim = |code| {
+        let file = open_lock_file(&tmp.path().join(LOCK_FILE_NAME)).unwrap();
+        let error = io::Error::from_raw_os_error(code);
+        claim_from(file, Err(TryLockError::Error(error)))
+    };
+    assert!(matches!(claim(libc::ENOLCK), Ok(Claim::Unsupported(_))));
+    assert!(claim(libc::EIO).is_err());
+}
+
+/// `/proc/self/fd/N` names a directory that exists but takes no new file once
+/// it is removed, so every attempt sees the directory vanish.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_directory_that_keeps_vanishing_is_retried_then_refused() {
+    use std::os::fd::AsRawFd as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("db");
+    std::fs::create_dir(&dir).unwrap();
+    let removed = File::open(&dir).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    let path = std::path::PathBuf::from(format!("/proc/self/fd/{}", removed.as_raw_fd()));
+    let err = lock_dir(&path).unwrap_err().to_string();
+    assert!(err.contains("removed again and again"), "{err}");
 }

@@ -168,9 +168,19 @@ enum Claim {
 
 #[cfg(not(windows))]
 fn claim_file(path: &Path) -> io::Result<Claim> {
-    use std::fs::TryLockError;
     let file = open_lock_file(path)?;
-    match file.try_lock() {
+    let locked = file.try_lock();
+    claim_from(file, locked)
+}
+
+/// Turns the result of `try_lock` on `file` into a claim.
+#[cfg(not(windows))]
+fn claim_from(
+    file: File,
+    locked: std::result::Result<(), std::fs::TryLockError>,
+) -> io::Result<Claim> {
+    use std::fs::TryLockError;
+    match locked {
         Ok(()) => Ok(Claim::Taken(file)),
         Err(TryLockError::WouldBlock) => Ok(Claim::Busy),
         Err(TryLockError::Error(e)) if locks_unsupported(&e) => Ok(Claim::Unsupported(e)),
