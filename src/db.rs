@@ -308,8 +308,8 @@ pub struct AletheiaDB {
     pub(crate) default_durability: DurabilityMode,
     /// Query optimization statistics - cached across queries for effective cost-based optimization
     pub(crate) stats: Arc<Statistics>,
-    /// Index persistence configuration (stored for potential future use)
-    #[allow(dead_code)]
+    /// Index persistence configuration, read again when the worker restarts and
+    /// when the database closes.
     pub(crate) persistence_config: crate::storage::index_persistence::PersistenceConfig,
     /// Snapshot tiers of the temporal vector indexes, with the spill
     /// directory resolved.
@@ -543,7 +543,11 @@ impl Drop for AletheiaDB {
 
         // Signal shutdown to background persistence thread
         if let Some(ref tracker) = self.persistence_tracker {
-            tracker.signal_shutdown();
+            if self.persistence_config.persist_on_shutdown {
+                tracker.signal_shutdown();
+            } else {
+                tracker.signal_shutdown_without_persist();
+            }
 
             // Wait for the background thread to fully exit and release all resources
             // This ensures the thread drops its Arc references to TieredStorage/RedbColdStorage

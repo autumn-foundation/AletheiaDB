@@ -223,6 +223,28 @@ fn enable_encryption_encrypts_wal_flips_authority_clears_ledger() {
     );
 }
 
+/// `persist_on_shutdown: false` covers only the close. Enable stops the worker
+/// too, and encrypts the snapshot that stop writes, so it still persists.
+#[test]
+fn enable_encryption_persists_with_shutdown_persist_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = key_source_at(dir.path());
+    let mut config = plaintext_durable_config(dir.path());
+    config.persistence.persist_on_shutdown = false;
+
+    let mut db = AletheiaDB::with_unified_config(config).unwrap();
+    db.create_node("Person", PropertyMapBuilder::new().insert("n", "a").build())
+        .unwrap();
+    db.enable_encryption(key).unwrap();
+
+    let (total, plain, aeix) = classify_index_files(&index_files_dir(dir.path()));
+    assert!(total > 0, "enable persisted an index snapshot");
+    assert_eq!((plain, aeix), (0, total));
+    drop(db);
+
+    assert_eq!(node_count_after_reopen(dir.path()), 1);
+}
+
 /// T5 (Issue #3708): writes through the SAME live handle after enable — a
 /// `create_edge` plus further node writes — commit through the now-encrypted
 /// WAL + installed index keyring, persist as `AEIX` (never plaintext), and

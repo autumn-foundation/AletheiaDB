@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Import of a Parquet history export: `Importer::history_from_parquet` and
-  `aletheia import --format parquet --mode history` rebuild the valid-time
-  history of each node and edge, retracted ones included, so `AS OF VALID_TIME`
-  answers match the source at every valid time (#3990). `aletheia import` also
-  takes `--edge-label-column`, so one edge file can hold several types.
+- `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`
+  and closing the database no longer rewrites the index files, which a handle
+  that only reads a throwaway copy of a store pays for on every close. Commits
+  are not at risk: the next open replays them from the WAL. Code that builds
+  `PersistenceConfig` without `..Default::default()` must add the field.
 
 - Source re-rating preview (experimental, `semantic-reasoning`):
   `AletheiaDB::preview_source_rating(&SourceRatingQuery)` answers "what if
@@ -30,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `resolved` now with its fate (`superseded`, `withdrawn` or `refreshed`), and
   `until`, the checkpoint for the next call. Read-only, cursor-paged.
 
+- Import of a Parquet history export: `Importer::history_from_parquet` and
+  `aletheia import --format parquet --mode history` rebuild the valid-time
+  history of each node and edge, retracted ones included, so `AS OF VALID_TIME`
+  answers match the source at every valid time (#3990). `aletheia import` also
+  takes `--edge-label-column`, so one edge file can hold several types.
 - Edge builds: a rolling GitHub prerelease tagged `edge`, rebuilt daily from
   trunk, with the `aletheia` CLI archives and the Python wheels. Never
   published to crates.io or PyPI (ADR-0075).
@@ -53,12 +58,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inflation first, with `limit` and `min_inflation` bounds.
 
 ### Fixed
-
-- The Parquet guide said that a current-state round trip keeps
-  `AS OF VALID_TIME` answers. It does so only at or after each entity's current
-  `valid_time`; the guide now says that and points to the history round trip
-  (#3990). `nodes_from_parquet` and `edges_from_parquet` now refuse a history
-  export, which they used to load as one entity per row.
 
 - The `delete_node` and `delete_edge` tool descriptions, the `apply_batch`
   schema and the guides no longer say that a delete's `valid_time` records when
@@ -103,6 +102,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matched rows too, and `COUNT(n.key)` counts the rows whose node stores a
   non-null `key`. `COUNT` of a literal, of an undeclared variable or of a
   relationship property is now an error instead of a list of rows.
+- The Parquet guide said that a current-state round trip keeps
+  `AS OF VALID_TIME` answers. It does so only at or after each entity's current
+  `valid_time`; the guide now says that and points to the history round trip
+  (#3990). `nodes_from_parquet` and `edges_from_parquet` now refuse a history
+  export, which they used to load as one entity per row.
 - A retracted node no longer keeps its unique-constraint value reserved.
   Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
   naming the retracted node until the process restarted (Issue #4081).
