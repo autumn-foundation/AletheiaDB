@@ -35,7 +35,7 @@ use crate::core::error::Result;
 use crate::query::ir::Predicate;
 use crate::query::plan::{BinaryOp, LogicalOp, LogicalPlan, ScanOp, UnaryOp};
 
-use super::{OptimizationRule, Statistics};
+use super::{OptimizationRule, Statistics, over_new_input, over_new_inputs, with_root};
 
 /// Default cardinality estimate for node scans without statistics.
 const DEFAULT_NODE_SCAN_CARDINALITY: usize = 1000;
@@ -145,57 +145,40 @@ impl OptimizationRule for OperationReordering {
     }
 
     fn apply(&self, plan: &LogicalPlan, stats: &Statistics) -> Result<Option<LogicalPlan>> {
-        let (new_root, changed) = self.reorder(&plan.root, stats)?;
-
-        if changed {
-            Ok(Some(LogicalPlan {
-                root: new_root,
-                temporal_context: plan.temporal_context.clone(),
-                hints: plan.hints.clone(),
-            }))
-        } else {
-            Ok(None)
-        }
+        Ok(self
+            .reorder(&plan.root, stats)
+            .map(|root| with_root(plan, root)))
     }
 }
 
 impl OperationReordering {
     /// Recursively reorder operations in the plan tree.
-    fn reorder(&self, op: &LogicalOp, stats: &Statistics) -> Result<(LogicalOp, bool)> {
+    ///
+    /// Returns the rewritten tree, or `None` when the order stays the same.
+    fn reorder(&self, op: &LogicalOp, stats: &Statistics) -> Option<LogicalOp> {
         match op {
-            // Check if this is a sequence of filters that can be reordered
+            // A sequence of two or more filters can be reordered
             LogicalOp::Unary {
                 op: UnaryOp::Filter(_),
-                ..
-            } => {
-                // Collect all consecutive filters
-                let (filters, base) = self.collect_filters(op);
-
-                if filters.len() > 1 {
-                    // Reorder filters by selectivity (most selective first = deepest)
-                    let reordered = self.reorder_filters(filters, base, stats)?;
-                    // Check if order actually changed
-                    let changed = !self.filters_equal(op, &reordered);
-                    Ok((reordered, changed))
-                } else {
-                    // Single filter or no filter - just recurse
-                    if let LogicalOp::Unary {
-                        op: filter_op,
-                        input,
-                    } = op
-                    {
-                        let (new_input, changed) = self.reorder(input, stats)?;
-                        Ok((LogicalOp::unary(filter_op.clone(), new_input), changed))
-                    } else {
-                        Ok((op.clone(), false))
-                    }
+                input,
+            } if matches!(
+                **input,
+                LogicalOp::Unary {
+                    op: UnaryOp::Filter(_),
+                    ..
                 }
+            ) =>
+            {
+                let (filters, base) = self.collect_filters(op);
+                // Reorder filters by selectivity (most selective first = deepest)
+                let reordered = self.reorder_filters(filters, base, stats);
+                (!self.filters_equal(op, &reordered)).then_some(reordered)
             }
 
             // Join reordering: put smaller table on left (build side)
             LogicalOp::Binary {
                 op:
-                    BinaryOp::Join {
+                    join @ BinaryOp::Join {
                         left_key,
                         right_key,
                     },
@@ -203,64 +186,39 @@ impl OperationReordering {
                 right,
             } => {
                 // First, optimize children
-                let (opt_left, left_changed) = self.reorder(left, stats)?;
-                let (opt_right, right_changed) = self.reorder(right, stats)?;
+                let new_left = self.reorder(left, stats);
+                let new_right = self.reorder(right, stats);
 
                 // Estimate cardinalities
-                let left_card = self.estimate_cardinality(&opt_left);
-                let right_card = self.estimate_cardinality(&opt_right);
+                let left_card = self.estimate_cardinality(new_left.as_ref().unwrap_or(left));
+                let right_card = self.estimate_cardinality(new_right.as_ref().unwrap_or(right));
 
                 // If right side is smaller, swap them
-                let (final_left, final_right, final_left_key, final_right_key, swapped) =
-                    if right_card < left_card {
-                        (
-                            opt_right,
-                            opt_left,
-                            right_key.clone(),
-                            left_key.clone(),
-                            true,
-                        )
-                    } else {
-                        (
-                            opt_left,
-                            opt_right,
-                            left_key.clone(),
-                            right_key.clone(),
-                            false,
-                        )
-                    };
-
-                Ok((
-                    LogicalOp::binary(
+                if right_card < left_card {
+                    return Some(LogicalOp::binary(
                         BinaryOp::Join {
-                            left_key: final_left_key,
-                            right_key: final_right_key,
+                            left_key: right_key.clone(),
+                            right_key: left_key.clone(),
                         },
-                        final_left,
-                        final_right,
-                    ),
-                    left_changed || right_changed || swapped,
-                ))
+                        new_right.unwrap_or_else(|| (**right).clone()),
+                        new_left.unwrap_or_else(|| (**left).clone()),
+                    ));
+                }
+                over_new_inputs(join, (left, new_left), (right, new_right))
             }
 
             // Other unary operations: recursively optimize
-            LogicalOp::Unary { op, input } => {
-                let (new_input, changed) = self.reorder(input, stats)?;
-                Ok((LogicalOp::unary(op.clone(), new_input), changed))
-            }
+            LogicalOp::Unary { op, input } => over_new_input(op, self.reorder(input, stats)),
 
             // Binary operations (non-join): recursively optimize both sides
-            LogicalOp::Binary { op, left, right } => {
-                let (opt_left, left_changed) = self.reorder(left, stats)?;
-                let (opt_right, right_changed) = self.reorder(right, stats)?;
-                Ok((
-                    LogicalOp::binary(op.clone(), opt_left, opt_right),
-                    left_changed || right_changed,
-                ))
-            }
+            LogicalOp::Binary { op, left, right } => over_new_inputs(
+                op,
+                (left, self.reorder(left, stats)),
+                (right, self.reorder(right, stats)),
+            ),
 
             // Leaf nodes: no change
-            LogicalOp::Scan(_) | LogicalOp::Empty => Ok((op.clone(), false)),
+            LogicalOp::Scan(_) | LogicalOp::Empty => None,
         }
     }
 
@@ -288,7 +246,7 @@ impl OperationReordering {
         mut filters: Vec<Predicate>,
         base: LogicalOp,
         stats: &Statistics,
-    ) -> Result<LogicalOp> {
+    ) -> LogicalOp {
         // Sort filters by selectivity (ascending = most selective first)
         filters.sort_by(|a, b| {
             let sel_a = self.estimate_filter_selectivity(a, stats);
@@ -304,7 +262,7 @@ impl OperationReordering {
             result = LogicalOp::unary(UnaryOp::Filter(filter), result);
         }
 
-        Ok(result)
+        result
     }
 
     /// Estimate filter selectivity (0.0 = filters everything, 1.0 = filters nothing).

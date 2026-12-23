@@ -797,3 +797,48 @@ fn test_token_derive() {
         let _ = format!("{token:?}");
     }
 }
+
+#[test]
+fn keywords_match_in_any_letter_case() {
+    for (text, token) in [
+        ("match", Token::Match),
+        ("Match", Token::Match),
+        ("aS", Token::As),
+        ("dot_product", Token::DotProduct),
+        ("DOT_Product", Token::DotProduct),
+    ] {
+        assert_eq!(
+            Lexer::tokenize(text).unwrap(),
+            [token, Token::Eof],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn words_near_a_keyword_are_identifiers_with_their_case_kept() {
+    for text in [
+        "Matches",
+        "mat",
+        "_match",
+        "Match1",
+        "dot_products",
+        "DotProductOfTwoLongVectors",
+        "Unicodé",
+    ] {
+        assert_eq!(
+            Lexer::tokenize(text).unwrap(),
+            [Token::Identifier(text.to_string()), Token::Eof],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn non_ascii_words_still_use_unicode_uppercase() {
+    // U+017F (long s) uppercases to `S`.
+    assert_eq!(
+        Lexer::tokenize("a\u{17f}c").unwrap(),
+        [Token::Asc, Token::Eof]
+    );
+}
