@@ -588,7 +588,7 @@ Enable TOML configuration file support:
 
 ```toml
 [dependencies]
-aletheiadb = "0.5"  # config-toml enabled by default
+aletheiadb = "0.6"  # config-toml enabled by default
 ```
 
 **Adds:**
@@ -605,7 +605,7 @@ aletheiadb = "0.5"  # config-toml enabled by default
 
 ```toml
 [dependencies]
-aletheiadb = { version = "0.5", default-features = false }
+aletheiadb = { version = "0.6", default-features = false }
 ```
 
 This reduces compile time and binary size when only using programmatic configuration.

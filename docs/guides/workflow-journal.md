@@ -29,7 +29,7 @@ pattern.
 ```toml
 # Cargo.toml
 [dependencies]
-aletheiadb = { version = "0.5", features = ["durable-execution"] }
+aletheiadb = { version = "0.6", features = ["durable-execution"] }
 ```
 
 ```rust

@@ -10,7 +10,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! aletheiadb = { version = "0.5", features = ["sql"] }
+//! aletheiadb = { version = "0.6", features = ["sql"] }
 //! ```
 //!
 //! # Architecture

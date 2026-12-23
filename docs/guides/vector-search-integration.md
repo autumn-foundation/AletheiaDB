@@ -20,7 +20,7 @@ Add AletheiaDB to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-aletheiadb = "0.5"
+aletheiadb = "0.6"
 ```
 
 ## Quick Start

@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
+This is the first published release since 0.4.0: 0.5.0 was prepared but never
+tagged or published, so its changes ship here too. The main fixes: two live
+handles on one directory could lose a committed write (#4030), history could
+lose a version when a version id was used twice (#4072), AQL answered with
+the wrong node of a pattern (#3977, #4001), and backups of an encrypted
+database were plaintext. It has breaking changes, below, so under 0.x SemVer it
+is a minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust 1.97 for
+`http-server` and `aletheia-server`.
+
+**Upgrading from 0.4.x?** Read the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md)
+and then the [0.5 → 0.6 migration guide](docs/guides/migration-0.5-to-0.6.md).
+In short, on top of 0.5.0:
+
+- A 0.4.0 or 0.5.0 data directory opens in place. The WAL, index-persistence,
+  cold-storage and replication formats are unchanged. The `.albk` format is
+  unchanged too, except that a backup of an **encrypted** database is now
+  format 9 and needs its key to restore.
+- **A data directory has one live handle.** A second open, from the same
+  process or another, fails with `StorageError::DatabaseLocked`.
+- **A version history that does not restore fails the open.** It used to open
+  with part of the history.
+- **AQL reads the variable you name** in `WHERE`, `RETURN`, `ORDER BY` and
+  `COUNT`. Some queries return other rows than before, and some that returned
+  wrong rows are now errors.
+- **A one-dimension `AS OF` reads edges, node lookups and vectors at that
+  time**, no longer their current state.
+- `nodes_from_parquet` and `edges_from_parquet` refuse a history export.
+- Rust API: struct literals of `PersistenceConfig` need `persist_on_shutdown`,
+  and `MAX_DOWNSTREAM_PER_VERSION` is gone.
+
+Known issues, all present in 0.4.0 as well:
+
+- `aletheia verify` can report tampering on an untouched database after its
+  creates are rebuilt from the WAL, because replay can give them other version
+  ids (#4143). It needs the provenance chain plus a point-in-time restore, no
+  index persistence, or `persist_on_shutdown = false`.
+- Wrong rows in SQL `MATCH` with a condition on any node but the last (#4146),
+  in a leading Cypher `OPTIONAL MATCH` with `AS OF` or `BETWEEN` (#4148), and
+  in relationship patterns under `BETWEEN` (#4149). The MCP `query` tool drops
+  the node when `RETURN` also has a vector score alias (#4147).
+- One transaction holds at most about 1,022 writes with the default WAL
+  configuration (#4106). Raise the WAL `stripe_capacity` or split the batch.
+
 ### Added
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`
@@ -302,8 +347,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check the retraction is genuine, then rebuild the chain and export a new
   anchor (see the provenance hash chain guide).
 
-### Security
-
 - A tenant's `.albk` backup (`TenantHandle::backup`) now holds only the
   strings its own data references. The string interner is process-global, and
   the backup wrote the whole table, so each tenant's backup carried every other
@@ -313,6 +356,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any tenant backup you hand outside the operator team.
 
 ## [0.5.0] - 2026-12-14
+
+> Never tagged or published to crates.io, PyPI or GitHub Releases. Its changes
+> ship in 0.6.0.
 
 This release fixes silent data corruption and closes several authorization
 gaps. The main fix: a string property could come back as another string after

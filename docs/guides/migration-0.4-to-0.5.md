@@ -1,5 +1,8 @@
 # Migrating from AletheiaDB 0.4.x to 0.5.0
 
+> 0.5.0 was never published. Its changes ship in 0.6.0: read this guide, then
+> the [0.5 → 0.6 guide](migration-0.5-to-0.6.md), and upgrade to 0.6.0.
+
 This guide is for users upgrading a working **0.4.0** deployment to **0.5.0**.
 Upgrade soon if you use index persistence: on 0.4.0 a string property can come
 back as another string after a restart that follows a kill (#4021). The changes
@@ -139,13 +142,20 @@ date, add `transaction_to IS NULL`, as the
 
 ## Rust API changes
 
+- `EncryptionConfig` has a new public field, `key_derivation`. Code that
+  builds it with a struct literal must set it; use
+  `KeyDerivationAlgorithm::default()` or start from
+  `EncryptionConfig::disabled()`.
 - `KeyDerivation::new` takes the `KeyDerivationAlgorithm`.
 - Provenance-chain digests are `ChainDigest` (32 or 48 bytes), not
   `[u8; 32]`. `version_leaf`, `tx_digest` and `genesis_digest` take a
   `ChainHashAlgorithm`, `from_hex` returns `Option<ChainDigest>`, and
   `ChainHead::genesis` and `ProvenanceChain::open` take the hash for a new
   chain. `ProvenanceChainStats` has `hash_algorithm`.
-- `AuditVerification` has `hash_digest`.
+- `AuditVerification` has `signature_scheme` and `hash_digest`.
+- `provenance_chain::from_hex_32` is gone; use `provenance_chain::from_hex`.
+- `AuditError` (`SchemeNotPermitted`, `DigestNotPermitted`) and `CypherError`
+  (`ResourceExhausted`) have new variants.
 - `ErasureAttestation::signature` is a `Vec<u8>`, and the struct has a
   `scheme` field.
 - `CacheMetrics` has a new public field, `partial_cache_hits`. Code that
