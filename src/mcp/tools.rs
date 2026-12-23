@@ -295,12 +295,14 @@ pub struct DeleteNodeRequest {
     )]
     pub detach: Option<bool>,
 
-    /// Optional valid time: when this fact stopped being true in the real world.
+    /// Optional valid time that dates the deletion record. It does not end the
+    /// fact: use `retract_node` for that (Issue #4002).
     #[schemars(
-        description = "Optional valid time: when this fact stopped being true in the real world, \
+        description = "Optional valid time that dates the deletion record in the history, \
                        as an ISO 8601 / RFC 3339 timestamp (e.g., '2024-01-15T10:00:00Z') or integer \
-                       microseconds since epoch. Omit to default to the transaction time (today's \
-                       behavior). Must not precede the node's own creation time. Not supported \
+                       microseconds since epoch. It does not keep the fact readable before this \
+                       time: to record when the fact ended, use retract_node. Omit to default to the \
+                       transaction time. Must not precede the node's own creation time. Not supported \
                        together with detach:true (cascade delete does not support backdating). \
                        Transaction time is always system-assigned and cannot be set."
     )]
@@ -589,12 +591,14 @@ pub struct DeleteEdgeRequest {
     #[schemars(description = "The unique identifier of the edge to delete")]
     pub edge_id: u64,
 
-    /// Optional valid time: when this fact stopped being true in the real world.
+    /// Optional valid time that dates the deletion record. It does not end the
+    /// fact: use `retract_edge` for that (Issue #4002).
     #[schemars(
-        description = "Optional valid time: when this fact stopped being true in the real world, \
+        description = "Optional valid time that dates the deletion record in the history, \
                        as an ISO 8601 / RFC 3339 timestamp (e.g., '2024-01-15T10:00:00Z') or integer \
-                       microseconds since epoch. Omit to default to the transaction time (today's \
-                       behavior). Must not precede the edge's own creation time. Transaction time \
+                       microseconds since epoch. It does not keep the fact readable before this \
+                       time: to record when the fact ended, use retract_edge. Omit to default to the \
+                       transaction time. Must not precede the edge's own creation time. Transaction time \
                        is always system-assigned and cannot be set."
     )]
     pub valid_time: Option<String>,

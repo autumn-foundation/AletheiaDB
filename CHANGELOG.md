@@ -48,18 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- An MCP tool that takes no `as_of_valid_time` / `as_of_transaction_time`
-  refuses them with `INVALID_ARGUMENT` and names the tool to use (#4045).
-  Before, `get_node`, `list_nodes`, `get_outgoing_edges`,
-  `get_incoming_edges`, `find_similar`, `hybrid_query` and others dropped the
-  key and answered with the current state, and six descriptions said that the
-  keys work. `aletheia-daemon` refuses them too: on every tool over `/mcp`,
-  and on the node, edge, vector, semantic and `query` reads over HTTP. `null`
-  still counts as absent.
-- `diff_node_versions` / `diff_edge_versions` (MCP) with a `version_number` in
-  place of a `version_id` say so and list the ids the entity has, under
-  `details.versions` (#4045). An id that belongs to another entity is now
-  `NOT_FOUND`, not `INTERNAL`.
+- The `delete_node` and `delete_edge` tool descriptions, the `apply_batch`
+  schema and the guides no longer say that a delete's `valid_time` records when
+  a fact stopped being true. A delete withdraws the fact at every valid time,
+  and its `valid_time` only dates the deletion record. The descriptions now
+  send callers to `retract_node` / `retract_edge` to end a fact. No behavior
+  changed (Issue #4002).
 - A query with a one-dimension `AS OF` follows the edges at that time (Issue
   #4003). Cypher `AS OF VALID_TIME` or `AS OF SYSTEM_TIME` alone, and the Rust
   `as_of_valid_time` / `as_of_transaction_time` builders, walked the current
@@ -96,6 +90,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matched rows too, and `COUNT(n.key)` counts the rows whose node stores a
   non-null `key`. `COUNT` of a literal, of an undeclared variable or of a
   relationship property is now an error instead of a list of rows.
+- An MCP tool that takes no `as_of_valid_time` / `as_of_transaction_time`
+  refuses them with `INVALID_ARGUMENT` and names the tool to use (#4045).
+  Before, `get_node`, `list_nodes`, `get_outgoing_edges`,
+  `get_incoming_edges`, `find_similar`, `hybrid_query` and others dropped the
+  key and answered with the current state, and six descriptions said that the
+  keys work. `aletheia-daemon` refuses them too: on every tool over `/mcp`,
+  and on the node, edge, vector, semantic and `query` reads over HTTP. `null`
+  still counts as absent.
+- `diff_node_versions` / `diff_edge_versions` (MCP) with a `version_number` in
+  place of a `version_id` say so and list the ids the entity has, under
+  `details.versions` (#4045). An id that belongs to another entity is now
+  `NOT_FOUND`, not `INTERNAL`.
 - A retracted node no longer keeps its unique-constraint value reserved.
   Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
   naming the retracted node until the process restarted (Issue #4081).

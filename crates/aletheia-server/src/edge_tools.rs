@@ -702,7 +702,7 @@ pub async fn update_edge(
 /// MCP tool.
 #[post("/edges/delete")]
 #[api_doc(
-    description = "Delete an edge, removing the relationship between two nodes",
+    description = "Delete an edge at every valid time, removing the relationship between two nodes. To end a relationship that was true, use retract_edge",
     mcp
 )]
 pub async fn delete_edge(
@@ -718,7 +718,7 @@ pub async fn delete_edge(
 /// (#3230); re-retraction is an idempotent no-op. HTTP + MCP tool.
 #[post("/edges/retract")]
 #[api_doc(
-    description = "Retract an edge (close its valid-time interval) without deleting history",
+    description = "Retract an edge (close its valid-time interval) without deleting history; unlike delete_edge, reads before that valid time still return it",
     mcp
 )]
 pub async fn retract_edge(
