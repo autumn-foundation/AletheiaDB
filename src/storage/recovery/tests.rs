@@ -59,6 +59,7 @@ fn replay_retract_node_honors_valid_to() {
     let valid_to = crate::core::hlc::HybridTimestamp::new(now - 1_800_000_000, 0).unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label,
         properties: PropertyMap::new(),
@@ -196,6 +197,7 @@ fn replay_delete_and_retract_preserve_provenance_principal() {
 
     // Delete path.
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: del_node,
         label,
         properties: PropertyMap::new(),
@@ -213,6 +215,7 @@ fn replay_delete_and_retract_preserve_provenance_principal() {
 
     // Retract path.
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: ret_node,
         label,
         properties: PropertyMap::new(),
@@ -294,6 +297,7 @@ fn replay_framed_create_then_delete_still_closes_superseded_tx_time() {
     // resolve_transaction_frames pairs both data ops with `commit_ts`.
     wal.append(WalOperation::BeginTx { tx_id }).unwrap();
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label,
         properties: PropertyMap::new(),
@@ -373,6 +377,7 @@ fn replay_retract_edge_honors_valid_to() {
 
     for node_id in [source, target] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: node_label,
             properties: PropertyMap::new(),
@@ -382,6 +387,7 @@ fn replay_retract_edge_honors_valid_to() {
         .unwrap();
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -531,6 +537,7 @@ fn replay_is_idempotent_for_already_applied_entries() {
     let edge_label = GLOBAL_INTERNER.intern("RCV_IDEM_EDGE").unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: node_label,
         properties: PropertyMapBuilder::new().insert("v", 1i64).build(),
@@ -539,6 +546,7 @@ fn replay_is_idempotent_for_already_applied_entries() {
     })
     .unwrap();
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: other_id,
         label: node_label,
         properties: PropertyMapBuilder::new().build(),
@@ -547,6 +555,7 @@ fn replay_is_idempotent_for_already_applied_entries() {
     })
     .unwrap();
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: node_id,
         target: other_id,
@@ -641,6 +650,7 @@ fn replay_recreates_node_after_delete_with_same_id() {
     let vf_second = crate::core::hlc::HybridTimestamp::new(now - 1_800_000_000, 0).unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: label_first,
         properties: PropertyMapBuilder::new().insert("v", 1i64).build(),
@@ -656,6 +666,7 @@ fn replay_recreates_node_after_delete_with_same_id() {
     })
     .unwrap();
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: label_second,
         properties: PropertyMapBuilder::new().insert("v", 2i64).build(),
@@ -739,6 +750,7 @@ fn replay_recreates_edge_after_delete_with_same_id() {
 
     for node_id in [source, target] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: node_label,
             properties: PropertyMapBuilder::new().build(),
@@ -748,6 +760,7 @@ fn replay_recreates_edge_after_delete_with_same_id() {
         .unwrap();
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -765,6 +778,7 @@ fn replay_recreates_edge_after_delete_with_same_id() {
     })
     .unwrap();
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -1076,6 +1090,7 @@ fn replay_create_aligns_history_with_current_only_snapshot() {
     let mut historical = HistoricalStorage::new();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: node_label,
         properties: props.clone(),
@@ -1084,6 +1099,7 @@ fn replay_create_aligns_history_with_current_only_snapshot() {
     })
     .unwrap();
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: node_id,
         target: other_id,
@@ -1167,6 +1183,7 @@ fn replay_create_aligns_current_with_historical_only_snapshot() {
         .unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: node_label,
         properties: props.clone(),
@@ -1175,6 +1192,7 @@ fn replay_create_aligns_current_with_historical_only_snapshot() {
     })
     .unwrap();
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: node_id,
         target: other_id,
@@ -1250,6 +1268,7 @@ fn replay_framed_double_update_same_edge_in_one_tx_closes_intermediate() {
     // Committed creates (unframed → each applies with its own earlier ts).
     for node_id in [source, target] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: node_label,
             properties: PropertyMapBuilder::new().build(),
@@ -1259,6 +1278,7 @@ fn replay_framed_double_update_same_edge_in_one_tx_closes_intermediate() {
         .unwrap();
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -1355,6 +1375,7 @@ fn replay_framed_update_then_delete_same_edge_closes_superseded_tx_time() {
 
     for node_id in [source, target] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: node_label,
             properties: PropertyMapBuilder::new().build(),
@@ -1364,6 +1385,7 @@ fn replay_framed_update_then_delete_same_edge_closes_superseded_tx_time() {
         .unwrap();
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -1459,6 +1481,7 @@ fn replay_framed_recreate_same_node_id_in_one_tx_closes_superseded() {
 
     wal.append(WalOperation::BeginTx { tx_id }).unwrap();
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: label_first,
         properties: PropertyMapBuilder::new().insert("v", 1i64).build(),
@@ -1474,6 +1497,7 @@ fn replay_framed_recreate_same_node_id_in_one_tx_closes_superseded() {
     })
     .unwrap();
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: label_second,
         properties: PropertyMapBuilder::new().insert("v", 2i64).build(),
@@ -1561,6 +1585,7 @@ fn replay_framed_recreate_same_edge_id_in_one_tx_closes_superseded() {
     // Endpoints exist before the frame (unframed → own earlier timestamps).
     for node_id in [source, target] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: node_label,
             properties: PropertyMapBuilder::new().build(),
@@ -1572,6 +1597,7 @@ fn replay_framed_recreate_same_edge_id_in_one_tx_closes_superseded() {
 
     wal.append(WalOperation::BeginTx { tx_id }).unwrap();
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -1589,6 +1615,7 @@ fn replay_framed_recreate_same_edge_id_in_one_tx_closes_superseded() {
     })
     .unwrap();
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -1659,6 +1686,7 @@ fn lifecycle_wal(dir: &std::path::Path) -> ConcurrentWalSystem {
     let label = GLOBAL_INTERNER.intern("RcvAheadLifecycle").unwrap();
     let props = |v: i64| PropertyMapBuilder::new().insert("v", v).build();
     let create = |node_id, v| WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label,
         properties: props(v),
@@ -1674,6 +1702,7 @@ fn lifecycle_wal(dir: &std::path::Path) -> ConcurrentWalSystem {
         provenance: None,
     };
     let edge_create = || WalOperation::CreateEdge {
+        version_id: None,
         edge_id: edge,
         source: two,
         target: three,
@@ -1877,6 +1906,7 @@ fn replay_keeps_every_operation_when_a_logged_id_is_in_use() {
             .build()
     };
     let create = |n| WalOperation::CreateNode {
+        version_id: None,
         node_id: node(n),
         label,
         properties: props(0),
@@ -1884,6 +1914,7 @@ fn replay_keeps_every_operation_when_a_logged_id_is_in_use() {
         provenance: None,
     };
     let create_edge = |e| WalOperation::CreateEdge {
+        version_id: None,
         edge_id: edge(e),
         source: node(1),
         target: node(2),

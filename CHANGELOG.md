@@ -197,6 +197,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening a database fails if its version-history file does not restore. It
   used to print a warning and open with part of the history, which the next
   persist then wrote over the file (Issue #4072).
+- `aletheia verify` no longer reports tampering on a database that nobody
+  changed (Issue #4143). The WAL did not log the version id of a new node or
+  edge, so a crash recovery, a point-in-time restore or a replica could give it
+  another id than the one the provenance chain sealed and the client was told.
+  A `derived_from` that cited the old id then answered `NOT_FOUND`, or could
+  name another fact. The WAL now logs the id and replay uses it.
+  **WAL format change:** new segments have version 17 (18 when encrypted). This
+  build reads all older segments. A 0.4.0 or 0.5.0 build refuses a directory
+  after this build has written to it (`Unsupported WAL version: 17`), so copy
+  the directory before the upgrade if you may need to go back. Creates that an
+  older build wrote have no logged id and can still get a new one at replay.
+  Primary and replicas can be upgraded in any order (replication protocol
+  version 3). Rust: `WalOperation::CreateNode` and `CreateEdge` have a new field
+  `version_id: Option<VersionId>`. See ADR-0078.
 
 ### Changed
 

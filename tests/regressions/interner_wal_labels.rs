@@ -24,6 +24,7 @@ fn test_wal_create_node_uses_interned_string() {
 
     // This should compile without needing to resolve the InternedString
     let op = WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label, // Should accept InternedString directly
         properties,
@@ -52,6 +53,7 @@ fn test_wal_create_edge_uses_interned_string() {
     let temporal = test_temporal();
 
     let op = WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -130,6 +132,7 @@ fn test_wal_entry_creation_with_interned_string() {
     let temporal = test_temporal();
 
     let op = WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label,
         properties,
@@ -180,6 +183,7 @@ fn test_no_allocations_in_buffered_write_to_wal_operation() {
             ..
         } => {
             WalOperation::CreateNode {
+                version_id: None,
                 node_id,
                 label, // Should copy InternedString directly (just a u32)
                 properties,
@@ -218,6 +222,7 @@ fn test_interned_string_size_independence() {
     let temporal = test_temporal();
 
     let op1 = WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: short_label,
         properties: properties.clone(),
@@ -226,6 +231,7 @@ fn test_interned_string_size_independence() {
     };
 
     let op2 = WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: long_label,
         properties,

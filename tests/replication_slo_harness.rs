@@ -36,14 +36,8 @@
 //!
 //! # Concurrency note
 //!
-//! All load generation here is **single-threaded** (see the "Deviation"
-//! note in `tests/replication_chaos.rs`'s module doc comment): concurrent
-//! multi-threaded writers before a crash/reopen can hit a pre-existing,
-//! replication-independent WAL-replay bug this chaos-test effort
-//! discovered (a replayed `CreateNode`'s locally-reinvented `version_id` can
-//! collide with a later write's real logged `version_id`). None of these
-//! measurements need concurrent writers, so they simply don't exercise that
-//! landmine.
+//! All load generation here is **single-threaded**. None of these measurements
+//! need concurrent writers; `tests/replication_chaos.rs` has them.
 //!
 //! Run with: `cargo test --test replication_slo_harness --features config-toml`
 

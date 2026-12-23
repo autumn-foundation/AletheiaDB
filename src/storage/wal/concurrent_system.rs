@@ -2019,7 +2019,7 @@ impl ConcurrentWalSystem {
     ///
     /// # Crash-consistency / concurrency
     ///
-    /// You cannot append encrypted (v16) frames into an already-open plaintext
+    /// You cannot append encrypted (v18) frames into an already-open plaintext
     /// (v13) segment, so the install runs as the `advance` closure inside the
     /// existing seal→reopen hand-off ([`Self::seal_active_segment_for_rotation`]):
     /// it drains + fsyncs in-flight ring-buffer entries into the current plaintext
@@ -2095,7 +2095,7 @@ impl ConcurrentWalSystem {
     /// # Crash-consistency / concurrency
     ///
     /// Symmetric to install: you cannot append plaintext (v13) frames into an
-    /// already-open encrypted (v16) segment, so the uninstall runs as the
+    /// already-open encrypted (v18) segment, so the uninstall runs as the
     /// `advance` closure inside the same seal→reopen hand-off
     /// ([`Self::seal_active_segment_for_rotation`]): it drains + fsyncs in-flight
     /// ring-buffer entries into the current encrypted segment, seals it, stores

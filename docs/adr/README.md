@@ -89,6 +89,7 @@ What other options were evaluated?
 | [ADR-0074](0074-ci-on-xtask.md) | CI Commands in a `cargo xtask` Crate on smop | 2026-12-11 | devops, build, testing |
 | [ADR-0075](0075-edge-releases.md) | Rolling Edge Prerelease of Trunk | 2026-12-14 | devops, build |
 | [ADR-0077](0077-single-writer-lock.md) | Every Open Takes a Single-Writer File Lock | 2026-12-22 | durability, wal, persistence |
+| [ADR-0078](0078-log-the-version-id-of-a-create.md) | Log the Version Id of a Create in the WAL | 2026-12-23 | wal, durability, distributed |
 
 ### Proposed
 

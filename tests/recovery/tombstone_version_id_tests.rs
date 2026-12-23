@@ -85,6 +85,7 @@ fn honor_logged_delete_node_version_id() -> Result<()> {
     let live_tombstone = VersionId::new(7777).unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: person("Alice"),
@@ -128,6 +129,7 @@ fn honor_logged_delete_edge_version_id() -> Result<()> {
 
     for (id, name) in [(src, "Alice"), (tgt, "Bob")] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: id,
             label: GLOBAL_INTERNER.intern("Person").unwrap(),
             properties: person(name),
@@ -136,6 +138,7 @@ fn honor_logged_delete_edge_version_id() -> Result<()> {
         })?;
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: src,
         target: tgt,
@@ -178,6 +181,7 @@ fn honor_logged_retract_node_version_id() -> Result<()> {
     let retract_valid_to = time::from_secs(1_700_000_000); // 2023 (> created_at)
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: person("Alice"),
@@ -238,6 +242,7 @@ fn honor_logged_retract_edge_version_id() -> Result<()> {
 
     for (id, name) in [(src, "Alice"), (tgt, "Bob")] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: id,
             label: GLOBAL_INTERNER.intern("Person").unwrap(),
             properties: person(name),
@@ -246,6 +251,7 @@ fn honor_logged_retract_edge_version_id() -> Result<()> {
         })?;
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: src,
         target: tgt,
@@ -321,6 +327,7 @@ fn collision_does_not_clobber_history() -> Result<()> {
     let b_update = VersionId::new(2).unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: a,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: person("Alice"),
@@ -328,6 +335,7 @@ fn collision_does_not_clobber_history() -> Result<()> {
         provenance: None,
     })?;
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: b,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: person("Bob"),
@@ -415,6 +423,7 @@ fn synthesized_delete_after_honored_high_id_skips_past_it() -> Result<()> {
 
     for (id, name) in [(a, "Alice"), (c, "Carol")] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: id,
             label: GLOBAL_INTERNER.intern("Person").unwrap(),
             properties: person(name),
@@ -479,6 +488,7 @@ fn synthesized_delete_after_honored_retract_high_id_skips_past_it() -> Result<()
 
     for (id, name) in [(a, "Alice"), (c, "Carol")] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: id,
             label: GLOBAL_INTERNER.intern("Person").unwrap(),
             properties: person(name),
@@ -533,6 +543,7 @@ fn repeated_replay_is_stable() -> Result<()> {
     let live_tombstone = VersionId::new(1234).unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: person("Alice"),
@@ -577,6 +588,7 @@ fn back_compat_synthesizes_when_version_id_absent() -> Result<()> {
     let node_id = NodeId::new(1).unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: person("Alice"),
