@@ -243,11 +243,21 @@ give keeps its value.
 `query` is read-only, but the structured write tools it complements
 (`create_node`, `create_edge`, `update_node`, `update_edge`, `delete_node`,
 `delete_edge`) accept an optional `valid_time` field so an LLM ingesting a
-document can record the fact's real-world effective date — including when it
-stopped being true — in the **same** tool call, instead of defaulting to
-"now". This closes the loop with the bi-temporal `AS OF` queries above:
-without it, every LLM-ingested fact would collapse to "valid as of now" and
-`AS OF VALID_TIME` reads over that data would be wrong.
+document can record the fact's real-world effective date in the **same** tool
+call, instead of defaulting to "now". This closes the loop with the
+bi-temporal `AS OF` queries above: without it, every LLM-ingested fact would
+collapse to "valid as of now" and `AS OF VALID_TIME` reads over that data
+would be wrong.
+
+**To record when a fact stopped being true, use `retract_node` or
+`retract_edge`, not a delete** (see
+[Retracting a fact](#retracting-a-fact-closing-valid-time)). A delete
+withdraws the fact: from its commit on, `AS OF VALID_TIME` reads do not
+return the fact at *any* valid time, including times before the delete's
+`valid_time`. The `valid_time` of a delete only dates the deletion record.
+`get_node_history` / `get_edge_history` show it as the `valid_from` and
+`valid_to` of the last version. To see the fact again, read with
+`AS OF SYSTEM_TIME` before the delete.
 
 On `delete_node`, `valid_time` is not supported together with `detach: true`
 (cascade delete does not support backdating): pass one or the other, or
@@ -319,23 +329,27 @@ to the valid-time **writes** above: those open a fact's valid interval,
 retraction **closes** it. Retracting an entity at valid time `T` records
 "this fact stopped being true in the real world at `T`" **without deleting
 its history** — the correct way to model churn, an employment ending, a
-contract expiring, or a sensor being decommissioned. Compare `delete_node`,
-which is the right tool when the entity should end *now* and disappear as a
-current fact; retraction is the right tool when you need `AS OF VALID_TIME`
-reads before `T` to keep working.
+contract expiring, or a sensor being decommissioned.
+
+Compare the read at each valid time after the write commits, for a fact true
+from 2001:
+
+| Read at valid time | after `retract_*` with `valid_time` 2005 | after `delete_*` with `valid_time` 2005 |
+|---|---|---|
+| 2003 | the fact | not found |
+| 2005 and later | not found | not found |
+
+Delete a fact that should not be in the database, such as a wrong or
+duplicate entry. Retract a fact that was true and ended. Choose before you
+write: a retraction after a delete is a no-op (see **Idempotency** below).
 
 The bi-temporal contract:
 
 - **Valid time:** `AS OF VALID_TIME` queries strictly before `T` still return
   the entity; queries at or after `T` do not (the closed interval is
-  half-open: `[valid_from, T)`). One qualifier for entities that were
-  **updated** before being retracted: with a current `AS OF SYSTEM_TIME`,
-  this visibility extends back to the *current head version's* `valid_from`
-  (the last update's effective date), not all the way to the entity's
-  original creation — earlier valid times were already superseded by the
-  update, and recalling them requires anchoring `AS OF SYSTEM_TIME` before
-  that update (pre-existing supersession semantics, unrelated to
-  retraction).
+  half-open: `[valid_from, T)`). If the entity was **updated** before the
+  retraction, reads before the update still return the earlier properties
+  ([ADR-0061](../adr/0061-append-only-valid-time-supersession.md)).
 - **Transaction time:** retraction is append-only. The pre-retraction record
   keeps its open-ended valid interval with its transaction time closed at the
   retraction's commit, so `AS OF SYSTEM_TIME` queries positioned *before* the
@@ -849,9 +863,16 @@ The framework's headers stay on the response: `Retry-After` and
 `X-Request-Id`. Before #3915 these responses were `application/problem+json`,
 `text/plain`, or empty.
 
-Over MCP, a rate-limited `tools/call` is a JSON-RPC result with
-`isError: true` whose text is this envelope (`RESOURCE_EXHAUSTED`,
-`retriable: true`); a JSON-RPC client never sees an HTTP 429 for it.
+Every failed `tools/call` has `isError: true`, on the stdio server and on the
+daemon's `/mcp` endpoint. On the daemon, the text of the result depends on the
+HTTP status of the tool's REST route:
+
+- **200** (most tool failures, such as `NOT_FOUND`): the text is the envelope,
+  as on stdio.
+- **An error status** (such as a rate limit or a resource limit): the text is
+  `handler returned HTTP <status>: ` and then the envelope. A rate-limited call
+  carries `RESOURCE_EXHAUSTED` with `retriable: true`. A JSON-RPC client never
+  sees the HTTP 429 itself.
 
 ### Recovery loop example (LLM-style)
 

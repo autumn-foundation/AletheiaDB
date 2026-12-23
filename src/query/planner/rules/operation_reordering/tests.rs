@@ -290,8 +290,7 @@ fn test_selectivity_and_predicate() {
     // Expected: 0.3 * 0.2 = 0.06
     assert!(
         (sel - 0.06).abs() < 0.001,
-        "AND selectivity should be product, got {}",
-        sel
+        "AND selectivity should be product, got {sel}"
     );
 }
 
@@ -311,8 +310,7 @@ fn test_selectivity_or_predicate() {
     // Expected: 1 - (1-0.3) * (1-0.2) = 1 - 0.7 * 0.8 = 1 - 0.56 = 0.44
     assert!(
         (sel - 0.44).abs() < 0.001,
-        "OR selectivity should use union rule, got {}",
-        sel
+        "OR selectivity should use union rule, got {sel}"
     );
 }
 
@@ -329,8 +327,7 @@ fn test_selectivity_not_predicate() {
     // Expected: 1 - 0.3 = 0.7
     assert!(
         (sel - 0.7).abs() < 0.001,
-        "NOT selectivity should be complement, got {}",
-        sel
+        "NOT selectivity should be complement, got {sel}"
     );
 }
 
@@ -376,8 +373,7 @@ fn test_selectivity_nested_predicates() {
     // AND: 0.44 * 0.3 = 0.132
     assert!(
         (sel - 0.132).abs() < 0.001,
-        "Nested predicates should compute correctly, got {}",
-        sel
+        "Nested predicates should compute correctly, got {sel}"
     );
 }
 

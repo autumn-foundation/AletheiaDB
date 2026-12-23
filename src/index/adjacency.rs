@@ -204,9 +204,8 @@ impl AdjacencyIndex {
 
         if dropped > 0 {
             eprintln!(
-                "Warning: {} persisted adjacency entries referenced edges that are not in the \
-                 persisted edge list and were dropped on import",
-                dropped
+                "Warning: {dropped} persisted adjacency entries referenced edges that are not in the \
+                 persisted edge list and were dropped on import"
             );
         }
 
@@ -600,8 +599,7 @@ impl AdjacencyIndex {
         if let Some(&first_offset) = offsets.first() {
             if first_offset != 0 {
                 return Err(format!(
-                    "CSR first offset mismatch: expected 0, got {}",
-                    first_offset
+                    "CSR first offset mismatch: expected 0, got {first_offset}"
                 ));
             }
         }

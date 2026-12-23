@@ -268,8 +268,7 @@ mod functional_tests {
         // Previously this was returning 0.0 (or -0.0) due to incorrect conversion.
         assert!(
             (similarity - 1.0).abs() < 0.001,
-            "Expected 1.0, got {}",
-            similarity
+            "Expected 1.0, got {similarity}"
         );
 
         Ok(())
@@ -669,10 +668,7 @@ mod functional_tests {
         if let Err(Error::Vector(VectorError::IndexError(msg))) = result {
             assert!(msg.contains("overflow") || msg.contains("exceeded"));
         } else {
-            panic!(
-                "Expected IndexError with overflow/exceeded message, got: {:?}",
-                result
-            );
+            panic!("Expected IndexError with overflow/exceeded message, got: {result:?}");
         }
 
         // Updating existing node should still work (doesn't allocate new key)

@@ -319,8 +319,8 @@ impl EntityId {
 impl fmt::Display for EntityId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            EntityId::Node(id) => write!(f, "{}", id),
-            EntityId::Edge(id) => write!(f, "{}", id),
+            EntityId::Node(id) => write!(f, "{id}"),
+            EntityId::Edge(id) => write!(f, "{id}"),
         }
     }
 }

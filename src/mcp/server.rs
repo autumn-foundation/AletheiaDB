@@ -1702,8 +1702,7 @@ impl AletheiaMcpServer {
         }
 
         Err(format!(
-            "Invalid timestamp format: '{}'. Expected ISO 8601 (e.g., '2024-01-15T10:00:00Z') or microseconds since epoch.",
-            s
+            "Invalid timestamp format: '{s}'. Expected ISO 8601 (e.g., '2024-01-15T10:00:00Z') or microseconds since epoch."
         ))
     }
 
@@ -6364,10 +6363,10 @@ impl AletheiaMcpServer {
     fn run_list_changes(&self, req: ListChangesRequest) -> ToolResult<CallToolResult> {
         let tx_from = self
             .parse_timestamp(&req.tx_from)
-            .map_err(|e| self.invalid_argument(&format!("Invalid tx_from: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid tx_from: {e}")))?;
         let tx_to = self
             .parse_timestamp(&req.tx_to)
-            .map_err(|e| self.invalid_argument(&format!("Invalid tx_to: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid tx_to: {e}")))?;
         let valid_from = self.parse_opt_timestamp("valid_from", &req.valid_from)?;
         let valid_to = self.parse_opt_timestamp("valid_to", &req.valid_to)?;
 
@@ -7022,7 +7021,7 @@ impl AletheiaMcpServer {
             .map(|(key, old_val, new_val)| {
                 let key_str = GLOBAL_INTERNER
                     .resolve_with(*key, |s| s.to_string())
-                    .unwrap_or_else(|| format!("{:?}", key));
+                    .unwrap_or_else(|| format!("{key:?}"));
 
                 json!({
                     "key": key_str,
@@ -8527,7 +8526,7 @@ impl AletheiaMcpServer {
             Err(e) => self
                 .error_result(McpError::new(
                     McpErrorCode::Internal,
-                    format!("Failed to serialize database stats: {}", e),
+                    format!("Failed to serialize database stats: {e}"),
                 ))
                 .into(),
         }
@@ -8628,7 +8627,7 @@ impl AletheiaMcpServer {
                 Err(e) => self
                     .error_result(McpError::new(
                         McpErrorCode::Internal,
-                        format!("Failed to serialize chain head: {}", e),
+                        format!("Failed to serialize chain head: {e}"),
                     ))
                     .into(),
             },
@@ -8722,13 +8721,13 @@ impl AletheiaMcpServer {
             .as_deref()
             .map(|vt| self.parse_timestamp(vt))
             .transpose()
-            .map_err(|e| self.invalid_argument(&format!("Invalid valid_time: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid valid_time: {e}")))?;
         let tx_time = req
             .transaction_time
             .as_deref()
             .map(|tt| self.parse_timestamp(tt))
             .transpose()
-            .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {e}")))?;
 
         let ctx = HybridContext {
             scope_is_restricting: !matches!(
@@ -8812,8 +8811,7 @@ impl AletheiaMcpServer {
 
             if !self.db.is_vector_index_enabled_for(property_name) {
                 return Err(self.failed_precondition(&format!(
-                    "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                    property_name
+                    "Vector index not enabled for property '{property_name}'. Use enable_vector_index first."
                 )));
             }
             self.validate_embedding_dimensions(embedding, property_name)
@@ -10294,7 +10292,7 @@ impl AletheiaMcpServer {
             "erase_subject" => self.handle_erase_subject(args),
             _ => self
                 .error_result(
-                    McpError::new(McpErrorCode::NotFound, format!("Unknown tool: {}", name))
+                    McpError::new(McpErrorCode::NotFound, format!("Unknown tool: {name}"))
                         .details(json!({ "tool": name })),
                 )
                 .into(),
@@ -10822,9 +10820,12 @@ fn tool_definitions() -> Vec<Tool> {
                      edges and `detach` is not true, the deletion is refused and the response \
                      reports `connected_edges`. Pass `detach: true` to delete the node together \
                      with all connected edges; the response then reports `edges_removed`. \
-                     Optionally pass `valid_time` to record when this fact stopped being true in \
-                     the real world; omit it to default to the transaction time. Not supported \
-                     together with `detach: true` (cascade delete does not support backdating).",
+                     A delete withdraws the fact: later AS OF VALID_TIME reads do not find the \
+                     node at any valid time. If the fact was true and then ended, use \
+                     retract_node instead, so reads before the end still find it. \
+                     Optional `valid_time` only dates the deletion record in the history; omit \
+                     it to default to the transaction time. Not supported together with \
+                     `detach: true` (cascade delete does not support backdating).",
             make_input_schema::<DeleteNodeRequest>(),
         ),
         Tool::new(
@@ -10847,8 +10848,8 @@ fn tool_definitions() -> Vec<Tool> {
             "retract_edge",
             "Retract an edge as of a valid time (bi-temporal): close its valid-time interval \
                      at `valid_time` (ISO 8601 or microseconds since epoch; defaults to now) \
-                     WITHOUT deleting its history. Queries AS OF a valid time strictly before \
-                     `valid_time` still return the edge; AS OF SYSTEM_TIME queries positioned \
+                     WITHOUT deleting its history. Unlike delete_edge, queries AS OF a valid time \
+                     strictly before `valid_time` still return the edge; AS OF SYSTEM_TIME queries positioned \
                      before the retraction still show it open-ended. Re-retracting is an \
                      idempotent no-op returning the existing interval with \
                      `already_retracted: true`. The response carries the closed half-open \
@@ -10908,9 +10909,11 @@ fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "delete_edge",
-            "Delete an edge by its ID. Optionally pass `valid_time` to record when this \
-                     relationship stopped being true in the real world; omit it to default to the \
-                     transaction time.",
+            "Delete an edge by its ID. A delete withdraws the relationship: later AS OF \
+                     VALID_TIME reads do not find the edge at any valid time. If the relationship \
+                     was true and then ended, use retract_edge instead, so reads before the end \
+                     still find it. Optional `valid_time` only dates the deletion record in the \
+                     history; omit it to default to the transaction time.",
             make_input_schema::<DeleteEdgeRequest>(),
         ),
         Tool::new(
@@ -10918,7 +10921,9 @@ fn tool_definitions() -> Vec<Tool> {
             "Apply an ordered list of write operations ATOMICALLY (all-or-nothing) in one \
                      call. Each operation is a tagged object (`op`: create_node, create_edge, \
                      update_node, update_edge, delete_node, delete_edge) mirroring the single-op \
-                     tools, including optional per-op `valid_time`. A `create_node` may carry a \
+                     tools, including optional per-op `valid_time`. The delete ops withdraw a fact \
+                     at every valid time; to end a fact that was true, call retract_node or \
+                     retract_edge outside the batch. A `create_node` may carry a \
                      `ref` alias; later edge operations may reference batch-created nodes as \
                      '$alias' (or positionally as '$<index>') wherever a node id is accepted as \
                      an endpoint — forward references are rejected. If ANY operation fails \
@@ -11886,3 +11891,6 @@ mod semantic_search_tool_tests;
 
 #[cfg(test)]
 mod version_id_tool_tests;
+
+#[cfg(test)]
+mod non_finite_wrapper_tests;

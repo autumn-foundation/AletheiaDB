@@ -559,7 +559,7 @@ fn debug_of_populated_structures_leaks_no_secrets() {
     // A populated WrappedKey must not render its blob bytes.
     let wk = WrappedKey {
         key_version: INITIAL_SUBJECT_KEY_VERSION,
-        wrapped: wrapped_blob.clone(),
+        wrapped: wrapped_blob,
     };
     let wk_dbg = format!("{wk:?}");
     assert!(

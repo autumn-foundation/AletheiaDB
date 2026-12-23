@@ -124,14 +124,14 @@ pub(crate) fn validate(tx: &WriteTransaction) -> Result<()> {
 
                 if !node_exists(source) {
                     return Err(TransactionError::ValidationFailed {
-                        reason: format!("Edge source node {:?} does not exist", source),
+                        reason: format!("Edge source node {source:?} does not exist"),
                     }
                     .into());
                 }
 
                 if !node_exists(target) {
                     return Err(TransactionError::ValidationFailed {
-                        reason: format!("Edge target node {:?} does not exist", target),
+                        reason: format!("Edge target node {target:?} does not exist"),
                     }
                     .into());
                 }

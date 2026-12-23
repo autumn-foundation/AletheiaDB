@@ -568,7 +568,7 @@ impl ShardingSimulation {
 
         report.push_str("Node Distribution:\n");
         for (shard_id, count) in &result.nodes_per_shard {
-            report.push_str(&format!("  {}: {} nodes\n", shard_id, count));
+            report.push_str(&format!("  {shard_id}: {count} nodes\n"));
         }
         report.push_str(&format!(
             "  Balance ratio (CV): {:.2}%\n\n",

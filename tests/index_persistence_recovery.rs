@@ -45,10 +45,7 @@ fn test_interner_loaded_without_manifest() {
             assert_eq!(manifest.lsn, 0, "Should return default manifest");
         }
         Err(e) => {
-            panic!(
-                "BUG: Failed to load string interner when manifest is missing: {}",
-                e
-            );
+            panic!("BUG: Failed to load string interner when manifest is missing: {e}");
         }
     }
 

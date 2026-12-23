@@ -122,8 +122,7 @@ fn open_recovers_from_zeroed_optype_torn_tail() {
     for id in &ids {
         assert!(
             db2.get_node(*id).is_ok(),
-            "committed node {:?} must be recovered via replay past the torn tail",
-            id
+            "committed node {id:?} must be recovered via replay past the torn tail"
         );
     }
     assert_eq!(db2.node_count(), ids.len(), "exactly the committed nodes");
@@ -171,7 +170,7 @@ fn open_default_policy_tolerates_torn_tail_via_unified_config() {
     let db2 = AletheiaDB::with_unified_config(config(&wal_dir, true))
         .expect("default tolerate_torn_tail=true must recover");
     for id in &ids {
-        assert!(db2.get_node(*id).is_ok(), "node {:?} recovered", id);
+        assert!(db2.get_node(*id).is_ok(), "node {id:?} recovered");
     }
     assert_eq!(
         db2.node_count(),

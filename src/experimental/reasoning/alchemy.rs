@@ -183,12 +183,7 @@ impl<'a> Alchemist<'a> {
                         // Create new edge from Survivor -> Target
                         // Avoid self-loops if target happens to be the survivor (merging adjacent nodes)
                         if edge.target != survivor {
-                            tx.create_edge(
-                                survivor,
-                                edge.target,
-                                &label_str,
-                                edge.properties.clone(),
-                            )?;
+                            tx.create_edge(survivor, edge.target, &label_str, edge.properties)?;
                         }
                     }
                 }
@@ -203,12 +198,7 @@ impl<'a> Alchemist<'a> {
 
                         // Create new edge from Source -> Survivor
                         if edge.source != survivor {
-                            tx.create_edge(
-                                edge.source,
-                                survivor,
-                                &label_str,
-                                edge.properties.clone(),
-                            )?;
+                            tx.create_edge(edge.source, survivor, &label_str, edge.properties)?;
                         }
                     }
                 }

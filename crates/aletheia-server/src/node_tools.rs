@@ -58,7 +58,8 @@
 //! The MCP tool result carries in-band errors (e.g. a missing node →
 //! `{"error":{"code":"NOT_FOUND",...}}`); we return that JSON verbatim with a
 //! 200, matching the MCP method's `String` return exactly (unifying HTTP status
-//! semantics with the legacy HTTP envelope is a follow-up).
+//! semantics with the legacy HTTP envelope is a follow-up). On `/mcp` the
+//! security gate sets `isError: true` for such a result (Issue #4010).
 //!
 //! The five write tools are classified [`WriteClass`] and the read finder
 //! [`ReadClass`]; the marker rides in each handler's `Authorized<C>` signature
@@ -359,7 +360,7 @@ pub async fn update_node(
 /// `edges_removed`. Optional `valid_time` (#3221; not with `detach`). HTTP + MCP.
 #[post("/nodes/delete")]
 #[api_doc(
-    description = "Delete a node; refuses if it has edges unless detach:true (DETACH DELETE contract)",
+    description = "Delete a node at every valid time; refuses if it has edges unless detach:true (DETACH DELETE contract). To end a fact that was true, use retract_node",
     mcp
 )]
 pub async fn delete_node(
@@ -393,7 +394,7 @@ pub async fn delete_node_cascade(
 /// HTTP + MCP tool.
 #[post("/nodes/retract")]
 #[api_doc(
-    description = "Retract a node (close its valid-time interval) without deleting history",
+    description = "Retract a node (close its valid-time interval) without deleting history; unlike delete_node, reads before that valid time still return it",
     mcp
 )]
 pub async fn retract_node(

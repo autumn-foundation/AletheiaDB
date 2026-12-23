@@ -69,7 +69,7 @@ fn test_multiple_node_lookup() {
         NodeId::new(2).unwrap(),
         NodeId::new(3).unwrap(),
     ];
-    let query = QueryBuilder::new().start_from(ids.clone()).build();
+    let query = QueryBuilder::new().start_from(ids).build();
 
     let plan = planner.plan(query).unwrap();
     match &plan.root {
@@ -789,6 +789,100 @@ fn test_temporal_node_scan_single_dimension_context() {
     assert!(matches!(plan.root, PhysicalOp::TemporalNodeScan { .. }));
 }
 
+/// Every operator of one plan reads the same instant under a one-dimension
+/// `AS OF`: the given time, and one "now" for the other dimension (#4003).
+#[test]
+fn test_single_dimension_context_pins_one_now_for_all_operators() {
+    let planner = test_planner();
+    for (context, valid_given) in [
+        (TemporalContext::as_of_valid_time(1000.into()), true),
+        (TemporalContext::as_of_transaction_time(1000.into()), false),
+    ] {
+        let traverse = QueryOp::TraverseOut {
+            label: None,
+            depth: TraversalDepth::Exact(1),
+        };
+        let query = Query {
+            ops: vec![
+                QueryOp::ScanNodes { label: None },
+                traverse.clone(),
+                QueryOp::Optional {
+                    ops: vec![traverse],
+                },
+            ],
+            temporal_context: Some(context),
+            hints: QueryHints::default(),
+            scope: None,
+            limits: None,
+            time_range_error: None,
+        };
+
+        let before = crate::core::temporal::time::now();
+        let plan = planner.plan(query).unwrap();
+
+        let PhysicalOp::OptionalApply { input, steps } = &plan.root else {
+            panic!("expected OptionalApply root, got {:?}", plan.root);
+        };
+        let physical::OptionalPhysicalStep::Traverse {
+            temporal_context: optional,
+            ..
+        } = &steps[0]
+        else {
+            panic!("expected Traverse step, got {:?}", steps[0]);
+        };
+        let PhysicalOp::IndexedTraversal {
+            input,
+            temporal_context: traversal,
+            ..
+        } = input.as_ref()
+        else {
+            panic!("expected IndexedTraversal, got {input:?}");
+        };
+        let PhysicalOp::TemporalNodeScan {
+            valid_time,
+            transaction_time,
+            ..
+        } = input.as_ref()
+        else {
+            panic!("expected TemporalNodeScan, got {input:?}");
+        };
+
+        let scan = Some((*valid_time, *transaction_time));
+        assert_eq!(*traversal, scan);
+        assert_eq!(*optional, scan);
+        let (given, now) = if valid_given {
+            (*valid_time, *transaction_time)
+        } else {
+            (*transaction_time, *valid_time)
+        };
+        assert_eq!(given, 1000.into());
+        assert!(now >= before);
+        assert!(plan.explain().contains("Temporal Context: as_of("));
+    }
+}
+
+/// A one-dimension `AS OF` reaches the node-lookup and vector-search sources,
+/// like a two-dimension one (#4003).
+#[test]
+fn test_single_dimension_context_reaches_lookup_and_vector_sources() {
+    let planner = test_planner();
+    let contexts = [
+        TemporalContext::as_of_valid_time(1000.into()),
+        TemporalContext::as_of_transaction_time(1000.into()),
+    ];
+    for context in contexts {
+        let mut lookup = QueryBuilder::new().start(NodeId::new(1).unwrap()).build();
+        lookup.temporal_context = Some(context.clone());
+        let plan = planner.plan(lookup).unwrap();
+        assert!(matches!(plan.root, PhysicalOp::TemporalNodeLookup { .. }));
+
+        let mut search = QueryBuilder::new().find_similar(&[0.1f32; 4], 10).build();
+        search.temporal_context = Some(context);
+        let plan = planner.plan(search).unwrap();
+        assert!(matches!(plan.root, PhysicalOp::TemporalVectorSearch { .. }));
+    }
+}
+
 #[test]
 fn test_temporal_node_range_scan_with_between_context() {
     // A `BETWEEN` valid-time range on a label scan must lower to
@@ -1017,13 +1111,12 @@ fn test_vector_search_without_index_error() {
     assert!(result.is_err());
 
     let err = result.unwrap_err();
-    let err_msg = format!("{}", err);
+    let err_msg = format!("{err}");
     assert!(err_msg.contains("index"));
     assert!(err_msg.contains("embedding"));
     assert!(
         err_msg.contains("vector_index(\"embedding\").hnsw"),
-        "Error message should provide hint to enable index: {}",
-        err_msg
+        "Error message should provide hint to enable index: {err_msg}"
     );
 }
 
@@ -1044,7 +1137,7 @@ fn test_vector_rerank_without_index_error() {
     assert!(result.is_err());
 
     let err = result.unwrap_err();
-    let err_msg = format!("{}", err).to_lowercase();
+    let err_msg = format!("{err}").to_lowercase();
     assert!(err_msg.contains("vector"));
     assert!(err_msg.contains("index"));
     assert!(err_msg.contains("embedding"));
@@ -1067,7 +1160,7 @@ fn test_similar_to_without_index_error() {
     assert!(result.is_err());
 
     let err = result.unwrap_err();
-    let err_msg = format!("{}", err);
+    let err_msg = format!("{err}");
     assert!(err_msg.contains("index"));
 }
 
@@ -1228,7 +1321,7 @@ fn test_temporal_vector_search_invalid_property_error() {
             assert_eq!(index_type, "vector");
             assert_eq!(property_name, "nonexistent_property");
         }
-        _ => panic!("Expected IndexNotFound error, got {:?}", err),
+        _ => panic!("Expected IndexNotFound error, got {err:?}"),
     }
 }
 
@@ -1254,8 +1347,7 @@ fn test_plan_edge_scan() {
     let explain = plan.explain();
     assert!(
         explain.contains("EdgeScan") || explain.contains("Limit"),
-        "Plan should contain EdgeScan: {}",
-        explain
+        "Plan should contain EdgeScan: {explain}"
     );
 }
 
@@ -1276,8 +1368,7 @@ fn test_plan_edge_scan_no_type() {
     let explain = plan.explain();
     assert!(
         explain.contains("EdgeScan"),
-        "Plan should contain EdgeScan: {}",
-        explain
+        "Plan should contain EdgeScan: {explain}"
     );
 }
 

@@ -65,14 +65,12 @@ impl<'a> DissonanceEngine<'a> {
         let node = self.db.get_node(node_id)?;
         let Some(prop) = node.properties.get(vector_property) else {
             return Err(Error::Vector(VectorError::IndexError(format!(
-                "Property '{}' not found on node {}",
-                vector_property, node_id
+                "Property '{vector_property}' not found on node {node_id}"
             ))));
         };
         let Some(node_vec) = prop.as_vector() else {
             return Err(Error::Vector(VectorError::IndexError(format!(
-                "Property '{}' is not a vector",
-                vector_property
+                "Property '{vector_property}' is not a vector"
             ))));
         };
 

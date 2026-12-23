@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`
+  and closing the database no longer rewrites the index files, which a handle
+  that only reads a throwaway copy of a store pays for on every close. Commits
+  are not at risk: the next open replays them from the WAL. Code that builds
+  `PersistenceConfig` without `..Default::default()` must add the field.
+
 - Source re-rating preview (experimental, `semantic-reasoning`):
   `AletheiaDB::preview_source_rating(&SourceRatingQuery)` answers "what if
   every claim from this source had confidence `c`?" before anything is
@@ -48,6 +54,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `delete_node` and `delete_edge` tool descriptions, the `apply_batch`
+  schema and the guides no longer say that a delete's `valid_time` records when
+  a fact stopped being true. A delete withdraws the fact at every valid time,
+  and its `valid_time` only dates the deletion record. The descriptions now
+  send callers to `retract_node` / `retract_edge` to end a fact. No behavior
+  changed (Issue #4002).
+
+- A query with a one-dimension `AS OF` follows the edges at that time (Issue
+  #4003). Cypher `AS OF VALID_TIME` or `AS OF SYSTEM_TIME` alone, and the Rust
+  `as_of_valid_time` / `as_of_transaction_time` builders, walked the current
+  edges: `MATCH (x)-[:E]->(y) AS OF VALID_TIME '2003-01-01'` returned an edge
+  that began in 2010 and missed one that ended in 2005. Lookups by node id and
+  vector searches ignored a one-dimension `AS OF` in the same way. The
+  dimension that is not given is now, as documented. A vector search under a
+  one-dimension `AS OF` therefore needs a temporal vector index, as it already
+  did with both dimensions.
 - `aletheia-daemon` `/mcp` describes its tools and accepts the documented
   arguments (Issue #4009). 68 of 74 tools were listed with an empty argument
   schema, and flat arguments were refused, or ignored on reads:
@@ -85,6 +107,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   earlier comma-separated pattern, is now an `UnsupportedFeature` error
   instead of a wrong answer. Conditions on the first node also run before the
   traversal, so nodes that fail them are not expanded (Issue #3977).
+- `aletheia-daemon` sets `isError: true` on a failed MCP tool call, as the stdio
+  server does. Failures such as `NOT_FOUND` or a refused `delete_node` came back
+  from `/mcp` (and the `ALETHEIADB_DAEMON_URL` relay) as `isError: false`. The
+  result text and the REST responses do not change (Issue #4010).
 - A retracted node no longer keeps its unique-constraint value reserved.
   Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
   naming the retracted node until the process restarted (Issue #4081).
@@ -122,6 +148,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Every query is cheaper to plan, and every AQL statement is cheaper to parse:
+  planner rules no longer copy a plan they do not change, and the AQL lexer
+  matches keywords without a heap allocation. An AQL point lookup runs 21.7%
+  fewer instructions end to end. Plans and results are the same (Issue #4046).
 - Graph traversals (`db.query().start(..).traverse(..)`, AQL `MATCH` hops,
   the MCP `hybrid_query` hop) no longer build a path for each row when nothing
   reads it: a query without `with_provenance()` drops the path at the top of

@@ -94,7 +94,7 @@ fn ac1_default_config_yields_no_app_concurrency_layer() {
         "no layer unless the operator opts in"
     );
     // Some(0) is treated as off — a zero-permit budget would wedge everything.
-    let zero = cfg.clone().with_max_concurrent_requests(Some(0));
+    let zero = cfg.with_max_concurrent_requests(Some(0));
     assert!(
         app_concurrency_layer(&zero).is_none(),
         "Some(0) is treated as no budget"
@@ -127,7 +127,7 @@ fn ac5_default_config_yields_no_mcp_session_layer() {
         mcp_session_layer(&cfg).is_none(),
         "no layer unless opted in"
     );
-    let zero = cfg.clone().with_max_mcp_sessions(Some(0));
+    let zero = cfg.with_max_mcp_sessions(Some(0));
     assert!(
         mcp_session_layer(&zero).is_none(),
         "Some(0) is treated as no budget"

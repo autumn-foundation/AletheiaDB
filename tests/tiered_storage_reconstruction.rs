@@ -57,7 +57,7 @@ fn test_reconstruct_properties_with_cold_versions_in_chain() {
             time::now(),
             time::now(),
             label,
-            props_v1.clone(),
+            props_v1,
             false, // not a tombstone
         )
         .unwrap();
@@ -75,7 +75,7 @@ fn test_reconstruct_properties_with_cold_versions_in_chain() {
             time::now(),
             time::now(),
             label,
-            props_v2.clone(),
+            props_v2,
             false, // not a tombstone
         )
         .unwrap();
@@ -93,7 +93,7 @@ fn test_reconstruct_properties_with_cold_versions_in_chain() {
             time::now(),
             time::now(),
             label,
-            props_v3.clone(),
+            props_v3,
             false, // not a tombstone
         )
         .unwrap();
@@ -111,7 +111,7 @@ fn test_reconstruct_properties_with_cold_versions_in_chain() {
             time::now(),
             time::now(),
             label,
-            props_v4.clone(),
+            props_v4,
             false, // not a tombstone
         )
         .unwrap();
@@ -129,7 +129,7 @@ fn test_reconstruct_properties_with_cold_versions_in_chain() {
             time::now(),
             time::now(),
             label,
-            props_v5.clone(),
+            props_v5,
             false, // not a tombstone
         )
         .unwrap();
@@ -234,7 +234,7 @@ fn test_reconstruct_properties_for_version_in_cold_storage() {
             time::now(),
             time::now(),
             label,
-            props_v1.clone(),
+            props_v1,
             false, // not a tombstone
         )
         .unwrap();
@@ -249,7 +249,7 @@ fn test_reconstruct_properties_for_version_in_cold_storage() {
             time::now(),
             time::now(),
             label,
-            props_v2.clone(),
+            props_v2,
             false, // not a tombstone
         )
         .unwrap();

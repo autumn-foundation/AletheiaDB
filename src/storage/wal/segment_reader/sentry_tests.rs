@@ -35,8 +35,7 @@ fn test_read_segment_exactly_max_size_allowed() {
             let msg = e.to_string();
             assert!(
                 !msg.contains("too large"),
-                "Should not reject max size file. Error was: {}",
-                msg
+                "Should not reject max size file. Error was: {msg}"
             );
         }
     }
@@ -76,8 +75,7 @@ fn test_parse_entry_at_exact_header_size() {
     // We expect it to pass the first check (24 !> 24) and fail the op-type check.
     assert!(
         msg.contains("operation type"),
-        "Should fail at op type check, not header check. Got: {}",
-        msg
+        "Should fail at op type check, not header check. Got: {msg}"
     );
 }
 
@@ -97,8 +95,7 @@ fn test_parse_entry_at_exact_header_and_op_type() {
     let msg = result.unwrap_err().to_string();
     assert!(
         msg.contains("Unknown WAL operation type"),
-        "Should read op type and fail validation. Got: {}",
-        msg
+        "Should read op type and fail validation. Got: {msg}"
     );
 }
 

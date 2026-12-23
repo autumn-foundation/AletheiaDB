@@ -480,7 +480,7 @@ fn test_max_lsn_in_dir_multi_segment_returns_global_max() {
     // segment 2: LSNs 10..=12.
     let lsn_ranges: [&[u64]; 3] = [&[1, 2, 3], &[40, 41, 42], &[10, 11, 12]];
     for (seg_id, lsns) in lsn_ranges.iter().enumerate() {
-        let segment_path = dir.path().join(format!("{}.log", seg_id));
+        let segment_path = dir.path().join(format!("{seg_id}.log"));
         let mut file = File::create(&segment_path).unwrap();
         file.write_all(&WAL_MAGIC).unwrap();
         file.write_all(&[WAL_VERSION_STRING_LABELS]).unwrap();
@@ -1127,8 +1127,7 @@ fn unknown_version_beyond_keyversioned_max_is_rejected() {
         .expect_err("a version beyond the supported max must be rejected");
     assert!(
         err.to_string().contains("Unsupported WAL version"),
-        "got: {}",
-        err
+        "got: {err}"
     );
 }
 
@@ -1163,8 +1162,7 @@ fn v15_reserved_gap_version_is_rejected() {
         .expect_err("a v15 reserved-gap segment must be rejected");
     assert!(
         err.to_string().contains("Unsupported WAL version"),
-        "got: {}",
-        err
+        "got: {err}"
     );
 }
 
@@ -2557,7 +2555,7 @@ fn test_parse_entry_at_checksum_mismatch() {
     let result = parse_entry_at(&buffer, 0, WAL_VERSION_STRING_LABELS);
     assert!(result.is_err());
     if let Err(e) = result {
-        let error_msg = format!("{}", e);
+        let error_msg = format!("{e}");
         assert!(error_msg.contains("checksum mismatch"));
     }
 }
@@ -2603,7 +2601,7 @@ fn test_parse_entry_at_update_edge_truncated_label() {
     assert!(result.is_err());
 
     let err = result.unwrap_err();
-    let err_msg = format!("{}", err);
+    let err_msg = format!("{err}");
     assert!(err_msg.contains("Insufficient buffer size"));
 }
 
@@ -2646,7 +2644,7 @@ fn test_parse_entry_at_update_node_truncated_label() {
     assert!(result.is_err());
 
     let err = result.unwrap_err();
-    let err_msg = format!("{}", err);
+    let err_msg = format!("{err}");
     assert!(err_msg.contains("Insufficient buffer size"));
 }
 
@@ -2686,7 +2684,7 @@ fn test_read_large_segment_memory_efficient() {
 
         let operation = WalOperation::CreateNode {
             node_id: NodeId::new(i + 1).unwrap(),
-            label: GLOBAL_INTERNER.intern(format!("Node_{}", i)).unwrap(),
+            label: GLOBAL_INTERNER.intern(format!("Node_{i}")).unwrap(),
             properties: PropertyMap::new(),
             valid_from: time::now(),
             provenance: None,
@@ -2726,7 +2724,7 @@ fn test_read_multiple_segments_sequentially() {
     let entries_per_segment = 100;
 
     for seg_id in 0..num_segments {
-        let segment_path = dir.path().join(format!("{}.log", seg_id));
+        let segment_path = dir.path().join(format!("{seg_id}.log"));
         let mut file = File::create(&segment_path).unwrap();
 
         // Write WAL header. Entries below are serialized with the modern
@@ -2743,7 +2741,7 @@ fn test_read_multiple_segments_sequentially() {
             let operation = WalOperation::CreateNode {
                 node_id: NodeId::new(lsn.0).unwrap(),
                 label: GLOBAL_INTERNER
-                    .intern(format!("Node_seg{}_entry{}", seg_id, i))
+                    .intern(format!("Node_seg{seg_id}_entry{i}"))
                     .unwrap(),
                 properties: PropertyMap::new(),
                 valid_from: time::now(),
@@ -2795,7 +2793,7 @@ fn test_read_segment_with_start_lsn_filter() {
         let lsn = LSN(i);
         let operation = WalOperation::CreateNode {
             node_id: NodeId::new(i).unwrap(),
-            label: GLOBAL_INTERNER.intern(format!("Node_{}", i)).unwrap(),
+            label: GLOBAL_INTERNER.intern(format!("Node_{i}")).unwrap(),
             properties: PropertyMap::new(),
             valid_from: time::now(),
             provenance: None,
@@ -2950,8 +2948,7 @@ fn test_read_segment_rejects_oversized_file() {
     let error_msg = format!("{}", result.unwrap_err());
     assert!(
         error_msg.contains("too large"),
-        "Expected 'too large' error, got: {}",
-        error_msg
+        "Expected 'too large' error, got: {error_msg}"
     );
 }
 
@@ -2972,7 +2969,7 @@ fn test_wal_offset_overflow_protection() {
         Err(Error::Storage(StorageError::CorruptedData(msg))) => {
             assert_eq!(msg, "WAL offset overflow");
         }
-        _ => panic!("Expected WAL offset overflow error, got: {:?}", result),
+        _ => panic!("Expected WAL offset overflow error, got: {result:?}"),
     }
 }
 
@@ -3007,7 +3004,7 @@ fn test_update_node_insufficient_buffer_for_label() {
     if let Err(Error::Storage(StorageError::CorruptedData(msg))) = result {
         assert_eq!(msg, "Insufficient buffer size for UpdateNode label");
     } else {
-        panic!("Expected specific CorruptedData error, got: {:?}", result);
+        panic!("Expected specific CorruptedData error, got: {result:?}");
     }
 }
 
@@ -3042,7 +3039,7 @@ fn test_update_edge_insufficient_buffer_for_label() {
     if let Err(Error::Storage(StorageError::CorruptedData(msg))) = result {
         assert_eq!(msg, "Insufficient buffer size for UpdateEdge");
     } else {
-        panic!("Expected specific CorruptedData error, got: {:?}", result);
+        panic!("Expected specific CorruptedData error, got: {result:?}");
     }
 }
 
@@ -3181,7 +3178,7 @@ fn test_advance_overflow_protection() {
         Err(Error::Storage(StorageError::CorruptedData(msg))) => {
             assert_eq!(msg, "WAL offset overflow");
         }
-        _ => panic!("Expected WAL offset overflow error, got: {:?}", result),
+        _ => panic!("Expected WAL offset overflow error, got: {result:?}"),
     }
 }
 

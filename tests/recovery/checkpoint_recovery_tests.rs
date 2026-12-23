@@ -44,7 +44,7 @@ fn test_checkpoint_recovery_basic() -> Result<()> {
 
     for i in 1..=5 {
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("Node{}", i))
+            .insert("name", format!("Node{i}"))
             .build();
         wal.append(WalOperation::CreateNode {
             node_id: NodeId::new(i)?,
@@ -69,7 +69,7 @@ fn test_checkpoint_recovery_basic() -> Result<()> {
     for i in 1..=5 {
         let node = recovered_current.get_node(NodeId::new(i)?)?;
         let name = node.get_property("name").unwrap().as_str().unwrap();
-        assert_eq!(name, format!("Node{}", i));
+        assert_eq!(name, format!("Node{i}"));
     }
 
     Ok(())

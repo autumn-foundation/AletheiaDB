@@ -317,9 +317,8 @@ impl CurrentStorage {
         if self.vector_indexes.len() >= DEFAULT_MAX_VECTOR_PROPERTIES {
             return Err(crate::core::error::Error::Vector(
                 crate::core::error::VectorError::IndexError(format!(
-                    "Maximum number of vector-indexed properties ({}) reached. \
-                     Cannot enable index for property '{}'",
-                    DEFAULT_MAX_VECTOR_PROPERTIES, property_name
+                    "Maximum number of vector-indexed properties ({DEFAULT_MAX_VECTOR_PROPERTIES}) reached. \
+                     Cannot enable index for property '{property_name}'"
                 )),
             ));
         }
@@ -329,8 +328,7 @@ impl CurrentStorage {
             Entry::Occupied(_) => {
                 return Err(crate::core::error::Error::Vector(
                     crate::core::error::VectorError::IndexError(format!(
-                        "Vector index already enabled for property '{}'",
-                        property_name
+                        "Vector index already enabled for property '{property_name}'"
                     )),
                 ));
             }
@@ -339,7 +337,7 @@ impl CurrentStorage {
                 let index = HnswIndex::new(config.clone())?;
                 let entry = VectorIndexEntry {
                     index: Arc::new(index),
-                    config: config.clone(),
+                    config,
                 };
                 vacant.insert(entry);
             }
@@ -424,7 +422,7 @@ impl CurrentStorage {
             property_name.to_string(),
             VectorIndexEntry {
                 index: Arc::clone(&index_arc),
-                config: config.clone(),
+                config,
             },
         );
     }
@@ -505,8 +503,7 @@ impl CurrentStorage {
             .ok_or_else(|| {
                 crate::core::error::Error::Vector(crate::core::error::VectorError::IndexError(
                     format!(
-                        "Vector index for property '{}' disappeared during rebuild",
-                        property_name
+                        "Vector index for property '{property_name}' disappeared during rebuild"
                     ),
                 ))
             })?;
@@ -2083,8 +2080,7 @@ impl CurrentStorage {
         if self.temporal_vector_indexes.contains_key(property_name) {
             return Err(crate::core::error::Error::Vector(
                 crate::core::error::VectorError::IndexError(format!(
-                    "Temporal vector index is already enabled for property '{}'",
-                    property_name
+                    "Temporal vector index is already enabled for property '{property_name}'"
                 )),
             ));
         }
@@ -2327,9 +2323,8 @@ impl CurrentStorage {
             .ok_or_else(|| {
                 crate::core::error::Error::Vector(crate::core::error::VectorError::IndexError(
                     format!(
-                        "No temporal vector index enabled for property '{}'. \
-                     Call db.vector_index(\"{}\").temporal(...).enable() first.",
-                        property_name, property_name
+                        "No temporal vector index enabled for property '{property_name}'. \
+                     Call db.vector_index(\"{property_name}\").temporal(...).enable() first."
                     ),
                 ))
             })?;
@@ -2375,9 +2370,8 @@ impl CurrentStorage {
             .ok_or_else(|| {
                 crate::core::error::Error::Vector(crate::core::error::VectorError::IndexError(
                     format!(
-                        "No temporal vector index enabled for property '{}'. \
-                     Call db.vector_index(\"{}\").temporal(...).enable() first.",
-                        property_name, property_name
+                        "No temporal vector index enabled for property '{property_name}'. \
+                     Call db.vector_index(\"{property_name}\").temporal(...).enable() first."
                     ),
                 ))
             })?;
@@ -2401,9 +2395,8 @@ impl CurrentStorage {
             .ok_or_else(|| {
                 crate::core::error::Error::Vector(crate::core::error::VectorError::IndexError(
                     format!(
-                        "No temporal vector index enabled for property '{}'. \
-                     Call db.vector_index(\"{}\").temporal(...).enable() first.",
-                        property_name, property_name
+                        "No temporal vector index enabled for property '{property_name}'. \
+                     Call db.vector_index(\"{property_name}\").temporal(...).enable() first."
                     ),
                 ))
             })?;
@@ -2429,9 +2422,8 @@ impl CurrentStorage {
             .ok_or_else(|| {
                 crate::core::error::Error::Vector(crate::core::error::VectorError::IndexError(
                     format!(
-                        "No temporal vector index enabled for property '{}'. \
-                     Call db.vector_index(\"{}\").temporal(...).enable() first.",
-                        property_name, property_name
+                        "No temporal vector index enabled for property '{property_name}'. \
+                     Call db.vector_index(\"{property_name}\").temporal(...).enable() first."
                     ),
                 ))
             })?;
@@ -3351,8 +3343,7 @@ impl CurrentStorage {
 
         let entry = self.vector_indexes.get(&prop_name).ok_or_else(|| {
             crate::core::error::Error::Vector(crate::core::error::VectorError::IndexError(format!(
-                "Vector index not found for property '{}'",
-                prop_name
+                "Vector index not found for property '{prop_name}'"
             )))
         })?;
 

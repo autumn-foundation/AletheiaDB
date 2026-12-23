@@ -345,14 +345,14 @@ impl CurrentIndexes {
             scheduler.shutdown();
             handle
                 .join()
-                .map_err(|e| format!("Outgoing compaction thread panicked: {:?}", e))?;
+                .map_err(|e| format!("Outgoing compaction thread panicked: {e:?}"))?;
         }
         // Shutdown incoming compaction
         if let Some((scheduler, handle)) = self.incoming_compaction.take() {
             scheduler.shutdown();
             handle
                 .join()
-                .map_err(|e| format!("Incoming compaction thread panicked: {:?}", e))?;
+                .map_err(|e| format!("Incoming compaction thread panicked: {e:?}"))?;
         }
         Ok(())
     }
@@ -1653,11 +1653,9 @@ impl CurrentIndexes {
         let incoming_tombstones = self.incoming.tombstone_count();
         assert!(
             outgoing_tombstones == 0 && incoming_tombstones == 0,
-            "Cannot import CSR with uncommitted tombstones: {} outgoing, {} incoming. \
+            "Cannot import CSR with uncommitted tombstones: {outgoing_tombstones} outgoing, {incoming_tombstones} incoming. \
              Deleted edges would reappear! Call compact() first or ensure import is \
-             only called on a fresh index during startup.",
-            outgoing_tombstones,
-            incoming_tombstones
+             only called on a fresh index during startup."
         );
 
         // Build edges map for CSR reconstruction
@@ -1670,7 +1668,7 @@ impl CurrentIndexes {
         // Import outgoing adjacency frozen CSR
         let outgoing_csr = crate::index::adjacency::AdjacencyIndex::import_csr(
             outgoing_node_ids,
-            outgoing_offsets.clone(),
+            outgoing_offsets,
             outgoing_edge_ids.clone(),
             &edges_map,
         );

@@ -71,6 +71,9 @@ pub(crate) struct PersistenceTracker {
 
     /// Shutdown signal for background persistence thread
     shutdown: AtomicBool,
+
+    /// Whether the worker leaves the index files alone when it shuts down
+    skip_final_persist: AtomicBool,
 }
 
 impl PersistenceTracker {
@@ -104,6 +107,7 @@ impl PersistenceTracker {
             last_persisted_edge_count: AtomicU64::new(0),
             last_persisted_string_count: AtomicU64::new(0),
             shutdown: AtomicBool::new(false),
+            skip_final_persist: AtomicBool::new(false),
         }
     }
 
@@ -334,6 +338,24 @@ impl PersistenceTracker {
     /// Signal shutdown to background thread.
     pub fn signal_shutdown(&self) {
         self.shutdown.store(true, Ordering::Release);
+    }
+
+    /// Signal shutdown, and tell the worker not to persist on its way out.
+    ///
+    /// Only closing the database may use this. The encryption migrations stop
+    /// the worker with [`Self::signal_shutdown`] because they build on the
+    /// snapshot its final persist writes.
+    pub fn signal_shutdown_without_persist(&self) {
+        // Stored before the release store in `signal_shutdown`, so a worker
+        // that sees the shutdown also sees this.
+        self.skip_final_persist.store(true, Ordering::Relaxed);
+        self.signal_shutdown();
+    }
+
+    /// Whether the final persist at shutdown is skipped.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn skips_final_persist(&self) -> bool {
+        self.skip_final_persist.load(Ordering::Relaxed)
     }
 
     /// Re-arm a previously-shutdown tracker so a freshly-spawned worker loops

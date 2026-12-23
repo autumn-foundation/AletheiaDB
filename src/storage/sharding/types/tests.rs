@@ -27,7 +27,7 @@ fn test_shard_id_validation() {
 #[test]
 fn test_shard_id_display() {
     let id = ShardId::new(5).unwrap();
-    assert_eq!(format!("{}", id), "Shard(5)");
+    assert_eq!(format!("{id}"), "Shard(5)");
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn test_remote_node_ref() {
 
     assert_eq!(remote.node_id, node_id);
     assert_eq!(remote.shard_id, shard_id);
-    assert_eq!(format!("{}", remote), "Node(100)@Shard(1)");
+    assert_eq!(format!("{remote}"), "Node(100)@Shard(1)");
 }
 
 #[test]
@@ -60,12 +60,12 @@ fn test_remote_edge_ref() {
     // Cross-shard edge
     let cross = RemoteEdgeRef::new(edge_id, shard0, shard1);
     assert!(cross.is_cross_shard());
-    assert_eq!(format!("{}", cross), "Edge(50)(Shard(0)->Shard(1))");
+    assert_eq!(format!("{cross}"), "Edge(50)(Shard(0)->Shard(1))");
 
     // Same-shard edge
     let same = RemoteEdgeRef::new(edge_id, shard0, shard0);
     assert!(!same.is_cross_shard());
-    assert_eq!(format!("{}", same), "Edge(50)@Shard(0)");
+    assert_eq!(format!("{same}"), "Edge(50)@Shard(0)");
 }
 
 #[test]

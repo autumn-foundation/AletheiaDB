@@ -8,7 +8,7 @@ use tempfile::tempdir;
 fn create_test_operation(id: u64) -> WalOperation {
     WalOperation::CreateNode {
         node_id: NodeId::new(id).unwrap(),
-        label: GLOBAL_INTERNER.intern(format!("Node{}", id)).unwrap(),
+        label: GLOBAL_INTERNER.intern(format!("Node{id}")).unwrap(),
         properties: PropertyMap::new(),
         valid_from: time::now(),
         provenance: None,
@@ -125,7 +125,7 @@ fn force_roll_writes_new_generation_and_recovers_both() {
 
     // Force-roll: seal the old segment and start a new one under a NEW DEK
     // (key_version 2). The keyring flip runs inside the atomic hand-off.
-    let ring = wal.wal_keyring().unwrap().clone();
+    let ring = wal.wal_keyring().unwrap();
     let advance_cipher = Arc::clone(&new_dek);
     wal.seal_active_segment_for_rotation(move || {
         ring.add_generation(2, advance_cipher);
@@ -203,7 +203,7 @@ fn append_hammer_across_force_roll_loses_nothing() {
     // Release the appenders, then force-roll partway through the storm.
     barrier.wait();
     std::thread::sleep(std::time::Duration::from_millis(3));
-    let ring = wal.wal_keyring().unwrap().clone();
+    let ring = wal.wal_keyring().unwrap();
     let advance_cipher = Arc::clone(&new_dek);
     wal.seal_active_segment_for_rotation(move || {
         ring.add_generation(2, advance_cipher);
@@ -2185,9 +2185,8 @@ fn test_flush_thread_survives_injected_cycle_error() {
     let beat_after_error = wal.flush_heartbeat();
     assert!(
         poll_until(|| wal.flush_heartbeat() > beat_after_error),
-        "flush heartbeat frozen at {} after the injected error: the flush thread \
-             did not survive it",
-        beat_after_error
+        "flush heartbeat frozen at {beat_after_error} after the injected error: the flush thread \
+             did not survive it"
     );
 
     // ...and the WAL still round-trips real work.
@@ -2210,17 +2209,14 @@ fn test_flush_heartbeat_advances() {
 
     assert!(
         poll_until(|| wal.flush_heartbeat() >= 1),
-        "flush_heartbeat() never reached 1 within {:?} with a 10ms flush interval: \
-             the flusher publishes no liveness signal",
-        LIVENESS_WATCHDOG
+        "flush_heartbeat() never reached 1 within {LIVENESS_WATCHDOG:?} with a 10ms flush interval: \
+             the flusher publishes no liveness signal"
     );
 
     let first = wal.flush_heartbeat();
     assert!(
         poll_until(|| wal.flush_heartbeat() > first),
-        "flush_heartbeat() stuck at {} within {:?}: the signal does not advance per cycle",
-        first,
-        LIVENESS_WATCHDOG
+        "flush_heartbeat() stuck at {first} within {LIVENESS_WATCHDOG:?}: the signal does not advance per cycle"
     );
 }
 
@@ -2237,9 +2233,8 @@ fn test_is_healthy_detects_stale_heartbeat() {
 
     assert!(
         poll_until(|| !wal.is_healthy()),
-        "is_healthy() stayed true for {:?} with the heartbeat frozen far beyond the \
-             50ms staleness override: a wedged flusher is invisible to health checks",
-        LIVENESS_WATCHDOG
+        "is_healthy() stayed true for {LIVENESS_WATCHDOG:?} with the heartbeat frozen far beyond the \
+             50ms staleness override: a wedged flusher is invisible to health checks"
     );
     assert_eq!(
         wal.consecutive_flush_errors(),
@@ -2365,10 +2360,9 @@ fn test_no_panicking_constructs_on_flush_thread_path() {
         let hits: usize = regions.iter().map(|r| r.matches(&needle).count()).sum();
         assert_eq!(
             hits, 0,
-            "found {} `{}` on the flush-thread path: a non-poison error must be counted \
+            "found {hits} `{needle}` on the flush-thread path: a non-poison error must be counted \
                  and skipped, and logging must go through the non-panicking helper (the \
-                 print macros panic on EPIPE)",
-            hits, needle
+                 print macros panic on EPIPE)"
         );
     }
 }

@@ -274,9 +274,9 @@ fn bench_read_latency_percentiles(c: &mut Criterion) {
             // Print percentiles for manual verification
             if iters == 100 {
                 eprintln!("\nRead Latency Percentiles:");
-                eprintln!("  p50: {:?}", p50);
-                eprintln!("  p95: {:?}", p95);
-                eprintln!("  p99: {:?}", p99);
+                eprintln!("  p50: {p50:?}");
+                eprintln!("  p95: {p95:?}");
+                eprintln!("  p99: {p99:?}");
                 eprintln!("  Target: p50 <1ms, p99 <10ms");
             }
 
@@ -389,8 +389,8 @@ fn bench_compression_ratio(c: &mut Criterion) {
             CompressionAlgorithm::Zstd => "zstd",
         };
 
-        eprintln!("\nCompression Ratio ({}):", compression_name);
-        eprintln!("  Ratio: {:.2}x", ratio);
+        eprintln!("\nCompression Ratio ({compression_name}):");
+        eprintln!("  Ratio: {ratio:.2}x");
         eprintln!("  Raw: {} bytes", stats.bytes_written_raw);
         eprintln!("  Compressed: {} bytes", stats.bytes_written_compressed);
         if matches!(compression, CompressionAlgorithm::Zstd) {

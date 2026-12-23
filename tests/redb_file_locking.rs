@@ -71,7 +71,7 @@ fn test_reopen_redb_after_shutdown_with_background_thread() {
         // Wire up tiered storage to historical storage
         {
             let mut historical = db.__test_historical_storage().write();
-            historical.set_tiered_storage(tiered.clone());
+            historical.set_tiered_storage(tiered);
         }
 
         // Add some data to trigger background thread activity
@@ -116,12 +116,11 @@ fn test_reopen_redb_after_shutdown_with_background_thread() {
     match result {
         Ok(_) => println!("✓ Successfully reopened Redb file"),
         Err(e) => {
-            println!("✗ Failed to reopen Redb file: {}", e);
+            println!("✗ Failed to reopen Redb file: {e}");
             panic!(
                 "EXPECTED FAILURE (RED phase): Background thread still holds Redb file lock. \
                     This test should fail before the fix is implemented. \
-                    Error: {}",
-                e
+                    Error: {e}"
             );
         }
     }
