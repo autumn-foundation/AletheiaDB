@@ -105,6 +105,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matched rows too, and `COUNT(n.key)` counts the rows whose node stores a
   non-null `key`. `COUNT` of a literal, of an undeclared variable or of a
   relationship property is now an error instead of a list of rows.
+- `aletheia-daemon` applies the provenance filter (`provenance_source`,
+  `provenance_sources`, `min_confidence`, `include_unattributed`) on
+  `get_node`, `list_nodes`, `get_outgoing_edges`, `get_incoming_edges`,
+  `traverse`, `find_similar` and `hybrid_query`, over REST and `/mcp`. It
+  dropped the parameters and returned unfiltered facts, so a client that asked
+  for `min_confidence=0.9` got low-confidence facts with no sign that the
+  filter was ignored. An invalid filter is now `INVALID_ARGUMENT` (Issue #4008).
 - AQL `WHERE` tests the node each condition names. A condition on any node
   but the last of a `MATCH` pattern tested the last node instead:
   `MATCH (n:Person)-[:KNOWS]->(f:Person) WHERE n.age = 10` returned the
