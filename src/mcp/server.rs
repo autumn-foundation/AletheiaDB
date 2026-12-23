@@ -9366,6 +9366,11 @@ impl AletheiaMcpServer {
                     obj.insert(name, self.property_value_to_json(&value, true));
                 }
             }
+            // `RANK BY ... RETURN a, b` (Issue #4001): keep the score that a
+            // one-entity row reports.
+            if let Some(score) = row.score {
+                obj.entry("score").or_insert_with(|| json!(score));
+            }
             return serde_json::Value::Object(obj);
         }
         // Computed/aggregate row (e.g. `RETURN count(*)`, `RETURN n.dept,
@@ -9982,6 +9987,9 @@ impl AletheiaMcpServer {
                         bindings.iter().map(|(name, _)| name.clone()).collect();
                     if let Some(cols) = &row.columns {
                         names.extend(cols.iter().map(|(name, _)| name.clone()));
+                    }
+                    if row.score.is_some() && !names.iter().any(|name| name == "score") {
+                        names.push("score".to_string());
                     }
                     computed_columns = Some(names);
                 } else if let Some(cols) = &row.columns {

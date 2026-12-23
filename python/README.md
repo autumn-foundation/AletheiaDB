@@ -81,6 +81,10 @@ for row in rows:
     print(row["kind"], row["entity"])
 ```
 
+A `RETURN` of several variables gives rows of kind `bindings`: `row["bindings"]`
+maps each variable to its entity. Computed values, such as `COUNT(*)` or
+`a.name` next to another variable, are in `row["columns"]`.
+
 ## API
 
 | Area | Functions |
