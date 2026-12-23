@@ -589,7 +589,7 @@ impl AletheiaDB {
             &self.node_id_gen,
             &self.edge_id_gen,
             &self.version_id_gen,
-        );
+        )?;
         // The ephemeral wasm profile has no persisted indexes.
         #[cfg(target_arch = "wasm32")]
         let loaded_lsn: Option<u64> = {
