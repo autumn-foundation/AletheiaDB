@@ -251,3 +251,39 @@ fn test_query_row_to_json_keeps_an_entity_next_to_columns() {
         json!({"edge_id": 4, "columns": {"sim": 1}})
     );
 }
+
+#[test]
+fn test_query_row_to_json_edges() {
+    let node = |id| NodeId::new(id).unwrap();
+    let edge_id = crate::core::EdgeId::new(3).unwrap();
+    let edge = crate::core::Edge::new(
+        edge_id,
+        GLOBAL_INTERNER.intern("KNOWS").unwrap(),
+        node(1),
+        node(2),
+        crate::core::PropertyMapBuilder::new()
+            .insert("since", 2020i64)
+            .build(),
+        crate::core::VersionId::new(1).unwrap(),
+    );
+    let edge_json = json!({
+        "id": 3,
+        "label": "KNOWS",
+        "source": 1,
+        "target": 2,
+        "properties": {"since": 2020},
+    });
+
+    let row = QueryRow::from_entity(EntityResult::Edge(edge.clone()));
+    assert_eq!(query_row_to_json(row).unwrap(), json!({"edge": edge_json}));
+
+    let row = QueryRow::from_entity(EntityResult::EdgeId(edge_id));
+    assert_eq!(query_row_to_json(row).unwrap(), json!({"edge_id": 3}));
+
+    // A bound edge has the same shape as an edge row.
+    let row = QueryRow::from_bindings(vec![("r".to_string(), EntityResult::Edge(edge))], None);
+    assert_eq!(
+        query_row_to_json(row).unwrap(),
+        json!({"bindings": {"r": {"edge": edge_json}}})
+    );
+}

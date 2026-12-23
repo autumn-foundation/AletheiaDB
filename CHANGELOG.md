@@ -144,7 +144,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `RETURN COUNT(*)` answered `{"null": true}`; it now answers
   `{"columns": {"count": 3}}`. A row with several variables has `bindings`.
   Python `execute_aql` and `execute_cypher` rows have the same `columns` and
-  `bindings` keys.
+  `bindings` keys (Issue #4029).
 - `aletheia-daemon` sets `isError: true` on a failed MCP tool call, as the stdio
   server does. Failures such as `NOT_FOUND` or a refused `delete_node` came back
   from `/mcp` (and the `ALETHEIADB_DAEMON_URL` relay) as `isError: false`. The
