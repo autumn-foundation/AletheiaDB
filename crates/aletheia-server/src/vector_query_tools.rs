@@ -71,7 +71,7 @@
 //! `{"error":{"code":...}}`); we return that JSON verbatim with a 200, matching
 //! the MCP method's `String` return exactly.
 
-use crate::edge_tools::{insert_budget, insert_opt, insert_provenance_filter};
+use crate::edge_tools::{insert_as_of, insert_budget, insert_opt, insert_provenance_filter};
 use crate::security::resource_limits::{check_byte_cap_of, run_blocking_with_timeout};
 use crate::security::{Authorized, ReadClass, ServerSecurityState};
 use crate::state::ServerState;
@@ -161,6 +161,12 @@ pub struct FindSimilarBody {
     /// Forwarded raw into dispatch so HTTP fuses identically to the MCP twin
     /// (this body whitelists fields, so it must be plumbed explicitly).
     pub fusion_policy: Option<Value>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<Value>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<Value>,
     /// #3348: keep only facts whose provenance source equals this value.
     pub provenance_source: Option<String>,
     /// #3348: keep facts whose provenance source is any of these.
@@ -210,6 +216,11 @@ pub async fn find_similar(
         opts.max_response_tokens,
         opts.max_response_bytes,
         opts.priority_properties,
+    );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
     );
     insert_opt(&mut args, "namespace", opts.namespace);
     insert_opt(&mut args, "fusion_policy", opts.fusion_policy);
@@ -275,6 +286,12 @@ pub struct HybridQueryBody {
     /// temporal coordinate is set) and each carries a `score_breakdown`.
     /// Forwarded raw so HTTP fuses identically to the MCP twin.
     pub fusion_policy: Option<Value>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<Value>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<Value>,
     /// #3348: keep only facts whose provenance source equals this value.
     pub provenance_source: Option<String>,
     /// #3348: keep facts whose provenance source is any of these.
@@ -354,6 +371,11 @@ pub async fn hybrid_query(
         opts.max_response_bytes,
         opts.priority_properties,
     );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
+    );
     insert_opt(&mut args, "namespace", opts.namespace);
     insert_opt(&mut args, "fusion_policy", opts.fusion_policy);
     insert_provenance_filter(
@@ -420,6 +442,12 @@ pub struct QueryBody {
     /// the `default` namespace only (isolated-by-default); unknown ns ⇒
     /// NOT_FOUND; empty array ⇒ INVALID_ARGUMENT — identical to the MCP twin.
     pub namespace: Option<Value>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<Value>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<Value>,
 }
 
 /// `query` — execute a single read-only declarative statement (Cypher or AQL)
@@ -455,6 +483,11 @@ pub async fn query(
         opts.max_response_tokens,
         opts.max_response_bytes,
         opts.priority_properties,
+    );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
     );
     insert_opt(&mut args, "use_cursor", opts.use_cursor.map(Value::from));
     insert_opt(&mut args, "cursor", opts.cursor.map(Value::from));
@@ -511,6 +544,12 @@ pub struct SemanticPathBody {
     pub max_response_bytes: Option<u64>,
     /// #3353: property keys to protect first as the response degrades.
     pub priority_properties: Option<Vec<String>>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<Value>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<Value>,
 }
 
 /// `semantic_path` — vector-similarity-guided (bounded A*) pathfinding between
@@ -541,6 +580,11 @@ pub async fn semantic_path(
         opts.max_response_bytes,
         opts.priority_properties,
     );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
+    );
     dispatch_slow_read(&security, &state, "semantic_path", Value::Object(args)).await
 }
 
@@ -563,6 +607,12 @@ pub struct ConceptAnalogyBody {
     pub max_response_bytes: Option<u64>,
     /// #3353: property keys to protect first as the response degrades.
     pub priority_properties: Option<Vec<String>>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<Value>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<Value>,
 }
 
 /// `concept_analogy` — vector analogy `a : b :: c : ?` over node embeddings.
@@ -594,6 +644,11 @@ pub async fn concept_analogy(
         opts.max_response_bytes,
         opts.priority_properties,
     );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
+    );
     dispatch_slow_read(&security, &state, "concept_analogy", Value::Object(args)).await
 }
 
@@ -612,6 +667,12 @@ pub struct ConceptMeanBody {
     pub max_response_bytes: Option<u64>,
     /// #3353: property keys to protect first as the response degrades.
     pub priority_properties: Option<Vec<String>>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<Value>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<Value>,
 }
 
 /// `concept_mean` — rank the top-k nodes nearest the centroid of a set of nodes.
@@ -641,6 +702,11 @@ pub async fn concept_mean(
         opts.max_response_bytes,
         opts.priority_properties,
     );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
+    );
     dispatch_slow_read(&security, &state, "concept_mean", Value::Object(args)).await
 }
 
@@ -662,6 +728,12 @@ pub struct FindDuplicateCandidatesBody {
     pub max_response_bytes: Option<u64>,
     /// #3353: property keys to protect first as the response degrades.
     pub priority_properties: Option<Vec<String>>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<Value>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<Value>,
 }
 
 /// `find_duplicate_candidates` — near-duplicate detection by embedding
@@ -693,6 +765,11 @@ pub async fn find_duplicate_candidates(
         opts.max_response_bytes,
         opts.priority_properties,
     );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
+    );
     dispatch_slow_read(
         &security,
         &state,
@@ -719,6 +796,12 @@ pub struct SemanticHorizonBody {
     pub max_response_bytes: Option<u64>,
     /// #3353: property keys to protect first as the response degrades.
     pub priority_properties: Option<Vec<String>>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<Value>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<Value>,
 }
 
 /// `semantic_horizon` — map a node's semantic event horizon (Horizon engine).
@@ -749,6 +832,11 @@ pub async fn semantic_horizon(
         opts.max_response_bytes,
         opts.priority_properties,
     );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
+    );
     dispatch_slow_read(&security, &state, "semantic_horizon", Value::Object(args)).await
 }
 
@@ -769,6 +857,12 @@ pub struct ContextAspectsBody {
     pub max_response_bytes: Option<u64>,
     /// #3353: property keys to protect first as the response degrades.
     pub priority_properties: Option<Vec<String>>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<Value>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<Value>,
 }
 
 /// `context_aspects` — decompose a node's neighbourhood into distinct semantic
@@ -803,6 +897,11 @@ pub async fn context_aspects(
         opts.max_response_tokens,
         opts.max_response_bytes,
         opts.priority_properties,
+    );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
     );
     dispatch_slow_read(&security, &state, "context_aspects", Value::Object(args)).await
 }
@@ -879,6 +978,12 @@ pub struct SemanticSearchBody {
     pub max_response_bytes: Option<u64>,
     /// #3353: property keys to protect first as the response degrades.
     pub priority_properties: Option<Vec<String>>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<Value>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<Value>,
 }
 
 /// `semantic_search` — embed `query_text` with the server's configured model and
@@ -919,6 +1024,11 @@ pub async fn semantic_search(
         opts.max_response_tokens,
         opts.max_response_bytes,
         opts.priority_properties,
+    );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
     );
     dispatch_slow_read(&security, &state, "semantic_search", Value::Object(args)).await
 }

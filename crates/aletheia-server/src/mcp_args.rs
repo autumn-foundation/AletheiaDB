@@ -13,6 +13,9 @@
 //! - **`tools/list`** and **`search_tools`**: each `inputSchema` is replaced by
 //!   the stdio server's schema for that tool.
 //!
+//! A `tools/call` with an `as_of_*` argument that the tool does not take is
+//! answered here with the stdio server's refusal (Issue #4045).
+//!
 //! The shapes come from [`all_routes`](crate::app::all_routes) and
 //! [`AletheiaMcpServer::tool_input_schemas`], so a new tool needs no entry here.
 
@@ -175,7 +178,7 @@ enum Plan {
     Rewrite(Value),
     /// Forward the request, then replace the schemas in its response.
     Describe,
-    /// Answer with this JSON-RPC error.
+    /// Answer with this JSON-RPC response.
     Refuse(Value),
 }
 
@@ -196,6 +199,7 @@ fn plan(bytes: &[u8]) -> Plan {
 }
 
 fn plan_call(mut frame: Value) -> Plan {
+    let id = frame["id"].clone();
     let outer = &mut frame["params"];
     let call = match outer["name"].as_str() {
         Some(SEARCH_TOOL) => return Plan::Describe,
@@ -205,6 +209,26 @@ fn plan_call(mut frame: Value) -> Plan {
     let Some(shape) = call["name"].as_str().and_then(|name| SHAPES.get(name)) else {
         return Plan::Forward;
     };
+    // Most routes have no field for an `as_of_*` key, so it would be dropped
+    // and the caller would read current state as history (Issue #4045).
+    let refusal = call["name"].as_str().and_then(|name| {
+        let args = &call["arguments"];
+        [args, &args["query"], &args["body"]]
+            .into_iter()
+            .find_map(|args| AletheiaMcpServer::unsupported_as_of(name, args))
+    });
+    if let Some(text) = refusal
+        && (id.is_string() || id.is_number())
+    {
+        return Plan::Refuse(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "content": [{ "type": "text", "text": text }],
+                "isError": true,
+            },
+        }));
+    }
     let args = match call.get_mut("arguments") {
         None => Map::new(),
         Some(Value::Object(args)) => std::mem::take(args),
@@ -216,8 +240,8 @@ fn plan_call(mut frame: Value) -> Plan {
             call["arguments"] = Value::Object(routed);
             Plan::Rewrite(frame)
         }
-        Err(message) => match &frame["id"] {
-            id @ (Value::String(_) | Value::Number(_)) => Plan::Refuse(json!({
+        Err(message) => match id {
+            Value::String(_) | Value::Number(_) => Plan::Refuse(json!({
                 "jsonrpc": "2.0",
                 "id": id,
                 "error": { "code": INVALID_PARAMS, "message": message },

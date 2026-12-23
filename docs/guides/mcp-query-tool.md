@@ -1835,6 +1835,37 @@ unchanged for backward compatibility and is fine for small, stable, one-shot
 lists where re-planning per page is cheap and concurrent drift is not a
 concern.
 
+## Tools that take no `as_of_*` argument (Issue #4045)
+
+A tool takes `as_of_valid_time` / `as_of_transaction_time` only if its input
+schema lists them, as for `traverse` and `get_schema`. Any other tool refuses
+them, because it would answer with the current state:
+
+```json
+{ "error": {
+    "code": "INVALID_ARGUMENT",
+    "message": "`get_node` does not take `as_of_valid_time`. For a past state, call `get_node_at_time`.",
+    "retriable": false,
+    "details": {
+      "field": "as_of_valid_time",
+      "tool": "get_node",
+      "reason": "as_of_not_supported",
+      "use_instead": ["get_node_at_time"] } } }
+```
+
+| Instead of | For a past state, call |
+|------------|------------------------|
+| `get_node` | `get_node_at_time` |
+| `list_nodes` | `find_nodes_at_time` |
+| `get_edge` | `get_edge_at_time` |
+| `get_outgoing_edges`, `get_incoming_edges`, `list_edges` | `traverse` with `as_of_*` |
+| `count_nodes`, `count_edges` | `get_schema` with `as_of_*` |
+| `query` | the same tool, with an `AS OF` clause |
+
+A `null` value counts as absent. `aletheia-daemon` `/mcp` refuses the keys on
+every tool too. Its plain HTTP routes do so for node, edge, vector, semantic
+and `query` reads.
+
 ## Filtering by provenance (Issue #3348)
 
 Issue #3224 lets every version carry write-time provenance (`source`,
@@ -1862,9 +1893,11 @@ Semantics:
   fails the constraint on the missing field — `include_unattributed` does not
   rescue it.
 - **Per-version, so it composes with time.** The filter is evaluated against the
-  provenance recorded on the exact version a read returns, so combining it with
-  `as_of_valid_time` / `as_of_transaction_time` filters on provenance **as
-  recorded at that coordinate**, not against the latest version.
+  provenance recorded on the exact version a read returns. `traverse` takes
+  `as_of_valid_time` / `as_of_transaction_time`, and there the filter uses the
+  provenance **as recorded at that coordinate**, not the latest version. The
+  other six tools take no `as_of_*` argument
+  ([they refuse one](#tools-that-take-no-as_of_-argument-issue-4045)).
 - **Omitting all four is byte-identical to today.**
 - **Invalid values fail closed.** A confidence outside `[0,1]` (or NaN) or an
   empty source list returns a structured `INVALID_ARGUMENT` naming the offending
