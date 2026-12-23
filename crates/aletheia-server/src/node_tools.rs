@@ -58,7 +58,8 @@
 //! The MCP tool result carries in-band errors (e.g. a missing node →
 //! `{"error":{"code":"NOT_FOUND",...}}`); we return that JSON verbatim with a
 //! 200, matching the MCP method's `String` return exactly (unifying HTTP status
-//! semantics with the legacy HTTP envelope is a follow-up).
+//! semantics with the legacy HTTP envelope is a follow-up). On `/mcp` the
+//! security gate sets `isError: true` for such a result (Issue #4010).
 //!
 //! The five write tools are classified [`WriteClass`] and the read finder
 //! [`ReadClass`]; the marker rides in each handler's `Authorized<C>` signature

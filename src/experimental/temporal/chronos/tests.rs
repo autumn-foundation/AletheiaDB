@@ -39,7 +39,7 @@ fn test_path_stability_before_during_after_creation() {
     let b = db.create_node("Node", props.clone()).unwrap();
     let c = db.create_node("Node", props.clone()).unwrap();
     let e1 = db.create_edge(a, b, "NEXT", props.clone()).unwrap();
-    let e2 = db.create_edge(b, c, "NEXT", props.clone()).unwrap();
+    let e2 = db.create_edge(b, c, "NEXT", props).unwrap();
     pause();
     let t_c = time::now();
     pause();
@@ -81,7 +81,7 @@ fn test_snapshot_pathfinding() {
 
     // Edges
     let e1 = db.create_edge(a, b, "NEXT", props.clone()).unwrap();
-    let _e2 = db.create_edge(b, c, "NEXT", props.clone()).unwrap(); // Keep e2 alive
+    let _e2 = db.create_edge(b, c, "NEXT", props).unwrap(); // Keep e2 alive
 
     std::thread::sleep(std::time::Duration::from_millis(10));
     let t2 = time::now();
@@ -119,7 +119,7 @@ fn test_snapshot_pathfinding() {
 fn test_node_volatility() {
     let db = AletheiaDB::new().unwrap();
     let props = PropertyMapBuilder::new().insert("val", 0).build();
-    let node = db.create_node("Node", props.clone()).unwrap();
+    let node = db.create_node("Node", props).unwrap();
 
     let t_start = time::now();
 

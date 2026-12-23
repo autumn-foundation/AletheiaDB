@@ -150,7 +150,7 @@ impl<'a> Cartographer<'a> {
                 // Create a "Region" node
                 // We store the centroid as a property "centroid"
                 let props = PropertyMapBuilder::new()
-                    .insert("name", format!("Region {}", cluster_idx))
+                    .insert("name", format!("Region {cluster_idx}"))
                     .insert("cluster_id", cluster_idx as i64)
                     .insert_vector("centroid", centroid)
                     .build();

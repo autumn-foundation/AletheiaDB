@@ -49,15 +49,13 @@ fn test_negative_distance_regression() {
     // Should be exactly 0.0 for identical vectors, but definitely non-negative
     assert!(
         dist >= 0.0,
-        "Distance should be non-negative, got {:.20}",
-        dist
+        "Distance should be non-negative, got {dist:.20}"
     );
 
     // Ideally it should be very close to 0.0
     assert!(
         dist < 1e-6,
-        "Self distance should be close to 0, got {:.20}",
-        dist
+        "Self distance should be close to 0, got {dist:.20}"
     );
 }
 
@@ -97,5 +95,5 @@ fn test_sparse_squared_euclidean_distance_correctness() {
     // sum = 1 + 9 + 16 = 26
 
     let dist = sparse_squared_euclidean_distance(&a, &b).unwrap();
-    assert!((dist - 26.0).abs() < 1e-6, "Expected 26.0, got {}", dist);
+    assert!((dist - 26.0).abs() < 1e-6, "Expected 26.0, got {dist}");
 }

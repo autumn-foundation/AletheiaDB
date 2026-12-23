@@ -142,7 +142,6 @@ fn test_issue_207_update_performance() {
     // Sanity check: should complete reasonably fast
     assert!(
         duration.as_millis() < 1000,
-        "100 updates took {:?}, may indicate performance regression",
-        duration
+        "100 updates took {duration:?}, may indicate performance regression"
     );
 }

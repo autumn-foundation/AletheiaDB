@@ -2499,7 +2499,7 @@ fn row_name(row: &QueryRow) -> String {
     let node = row.entity.as_node().expect("row should contain a node");
     match node.properties.get("name") {
         Some(PropertyValue::String(s)) => s.to_string(),
-        other => panic!("unexpected name property: {:?}", other),
+        other => panic!("unexpected name property: {other:?}"),
     }
 }
 
@@ -2688,7 +2688,7 @@ fn test_batch_temporal_node_iterator_success() {
         let timestamp = ((i * 1000) as i64).into();
 
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("Person{}", i).as_str())
+            .insert("name", format!("Person{i}").as_str())
             .build();
 
         hist.add_node_version(
@@ -3016,7 +3016,7 @@ fn test_temporal_node_scan_iterator_full_iteration() {
             let label = GLOBAL_INTERNER.intern("Person").unwrap();
 
             let props = PropertyMapBuilder::new()
-                .insert("name", format!("Person{}", i).as_str())
+                .insert("name", format!("Person{i}").as_str())
                 .build();
 
             hist.add_node_version(
@@ -3051,7 +3051,7 @@ fn test_temporal_node_scan_iterator_full_iteration() {
         node_ids,
         timestamp,
         timestamp,
-        historical.clone(),
+        historical,
         Some("Person".to_string()),
     );
 
@@ -3223,9 +3223,8 @@ fn test_vector_rerank_heap_logic() {
     assert_eq!(results[4].entity.node_id(), Some(n5));
 
     // Case 4: k=0. Expect 0 results.
-    let input = Box::new(NodeLookupIterator::new(nodes.clone(), current.clone()));
-    let mut rerank =
-        VectorRerankIterator::new(input, query_embedding.clone(), 0, current.clone(), None);
+    let input = Box::new(NodeLookupIterator::new(nodes, current.clone()));
+    let mut rerank = VectorRerankIterator::new(input, query_embedding, 0, current.clone(), None);
     let mut results = Vec::new();
     while let Some(Ok(row)) = rerank.next() {
         results.push(row);

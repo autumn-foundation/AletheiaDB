@@ -20,7 +20,7 @@ fn test_temporal_lookup_directly() {
             PropertyMapBuilder::new().insert("value", "v1").build(),
         )
         .unwrap();
-    println!("Created node {:?} with value='v1'", node_id);
+    println!("Created node {node_id:?} with value='v1'");
 
     // Get the timestamp of the first version from HistoricalStorage
     let (t1_valid, t1_tx) = {
@@ -34,10 +34,7 @@ fn test_temporal_lookup_directly() {
         let tx = (version.temporal.transaction_time().start().wallclock() + 1000).into();
         (valid, tx)
     };
-    println!(
-        "Using query timestamp t1_valid={}, t1_tx={} (just after first version)",
-        t1_valid, t1_tx
-    );
+    println!("Using query timestamp t1_valid={t1_valid}, t1_tx={t1_tx} (just after first version)");
 
     // Update the node
     thread::sleep(Duration::from_millis(100));
@@ -52,7 +49,7 @@ fn test_temporal_lookup_directly() {
     println!("Updated node to value='v2'");
 
     let t2 = core::temporal::time::now();
-    println!("Current time t2={}", t2);
+    println!("Current time t2={t2}");
 
     // Check current state
     let current = db.get_node(node_id).unwrap();
@@ -67,7 +64,7 @@ fn test_temporal_lookup_directly() {
         let historical = db.__test_historical_storage();
         let hist_guard = historical.read();
         if let Some(head_version_id) = hist_guard.get_current_node_version(node_id) {
-            println!("Head version: {:?}", head_version_id);
+            println!("Head version: {head_version_id:?}");
             let mut current_id = head_version_id;
             let mut index = 0;
             loop {
@@ -83,12 +80,12 @@ fn test_temporal_lookup_directly() {
                         break;
                     }
                 } else {
-                    println!("Version {:?} not found!", current_id);
+                    println!("Version {current_id:?} not found!");
                     break;
                 }
             }
         } else {
-            println!("No version head found for node {:?}", node_id);
+            println!("No version head found for node {node_id:?}");
         }
     }
 
@@ -100,7 +97,7 @@ fn test_temporal_lookup_directly() {
         match hist_guard.find_node_version_at_time(node_id, t1_valid, t1_tx) {
             Some(version_id) => {
                 let version = hist_guard.get_node_version(version_id).unwrap();
-                println!("find_node_version_at_time returned: {:?}", version_id);
+                println!("find_node_version_at_time returned: {version_id:?}");
                 println!("Version temporal: {}", version.temporal);
                 println!(
                     "Version is_visible_at(valid={}, tx={})? {}",
@@ -114,10 +111,7 @@ fn test_temporal_lookup_directly() {
     }
 
     // Try temporal lookup with proper bi-temporal coordinates
-    println!(
-        "\n=== Attempting temporal lookup at valid={}, tx={} ===",
-        t1_valid, t1_tx
-    );
+    println!("\n=== Attempting temporal lookup at valid={t1_valid}, tx={t1_tx} ===");
     let query = db.query().as_of(t1_valid, t1_tx).start(node_id).build();
 
     match db.execute_query(query) {
@@ -138,7 +132,7 @@ fn test_temporal_lookup_directly() {
             }
         }
         Err(e) => {
-            panic!("Query failed: {:?}", e);
+            panic!("Query failed: {e:?}");
         }
     }
 }

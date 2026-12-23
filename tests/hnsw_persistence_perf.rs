@@ -32,7 +32,7 @@ fn test_save_performance_and_correctness() {
     index.save(&file_path).expect("Failed to save index");
     let duration = start.elapsed();
 
-    println!("Save operation took: {:?}", duration);
+    println!("Save operation took: {duration:?}");
 
     // 5. Verify files exist
     assert!(file_path.exists(), "Index file should exist");
@@ -95,7 +95,7 @@ async fn test_save_in_tokio_context() {
     save_handle.await.expect("Save task failed");
     let duration = start.elapsed();
 
-    println!("Async context save operation took: {:?}", duration);
+    println!("Async context save operation took: {duration:?}");
 
     // 5. Verify files
     assert!(file_path.exists());

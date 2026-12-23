@@ -255,7 +255,7 @@ impl AletheiaDB {
                 manager.save_string_interner().map_err(|e| {
                     StorageError::persistence_with_kind(
                         PersistenceErrorKind::from(&e),
-                        format!("Failed to save string interner: {}", e),
+                        format!("Failed to save string interner: {e}"),
                     )
                 })?;
             }
@@ -314,7 +314,7 @@ impl AletheiaDB {
             manager.save_manifest(&manifest).map_err(|e| {
                 StorageError::persistence_with_kind(
                     PersistenceErrorKind::from(&e),
-                    format!("Failed to save manifest: {}", e),
+                    format!("Failed to save manifest: {e}"),
                 )
             })?;
 

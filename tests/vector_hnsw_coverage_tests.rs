@@ -141,7 +141,7 @@ fn test_hnsw_index_config_method() {
         .with_m(24)
         .with_ef_construction(200);
 
-    let index = HnswIndex::new(config.clone()).unwrap();
+    let index = HnswIndex::new(config).unwrap();
     let returned_config = index.config();
 
     assert_eq!(returned_config.dimensions, 128);
@@ -187,8 +187,7 @@ fn test_hnsw_builder_zero_dimensions_error() {
     match result {
         Err(err) => assert!(
             err.to_string().contains("dimensions must be > 0"),
-            "Expected dimension error, got: {}",
-            err
+            "Expected dimension error, got: {err}"
         ),
         Ok(_) => panic!("Expected error"),
     }
@@ -203,8 +202,7 @@ fn test_hnsw_builder_zero_m_error() {
     match result {
         Err(err) => assert!(
             err.to_string().contains("M must be in range"),
-            "Expected M range error, got: {}",
-            err
+            "Expected M range error, got: {err}"
         ),
         Ok(_) => panic!("Expected error"),
     }
@@ -219,8 +217,7 @@ fn test_hnsw_builder_m_too_large_error() {
     match result {
         Err(err) => assert!(
             err.to_string().contains("M must be in range"),
-            "Expected M range error, got: {}",
-            err
+            "Expected M range error, got: {err}"
         ),
         Ok(_) => panic!("Expected error"),
     }
@@ -235,8 +232,7 @@ fn test_hnsw_builder_ef_construction_too_large() {
     match result {
         Err(err) => assert!(
             err.to_string().contains("ef_construction must be in range"),
-            "Expected ef_construction range error, got: {}",
-            err
+            "Expected ef_construction range error, got: {err}"
         ),
         Ok(_) => panic!("Expected error"),
     }
@@ -251,8 +247,7 @@ fn test_hnsw_builder_ef_construction_too_small() {
     match result {
         Err(err) => assert!(
             err.to_string().contains("ef_construction must be in range"),
-            "Expected ef_construction range error, got: {}",
-            err
+            "Expected ef_construction range error, got: {err}"
         ),
         Ok(_) => panic!("Expected error"),
     }
@@ -267,8 +262,7 @@ fn test_hnsw_builder_ef_search_too_large() {
     match result {
         Err(err) => assert!(
             err.to_string().contains("ef_search must be in range"),
-            "Expected ef_search range error, got: {}",
-            err
+            "Expected ef_search range error, got: {err}"
         ),
         Ok(_) => panic!("Expected error"),
     }
@@ -283,8 +277,7 @@ fn test_hnsw_builder_ef_search_too_small() {
     match result {
         Err(err) => assert!(
             err.to_string().contains("ef_search must be in range"),
-            "Expected ef_search range error, got: {}",
-            err
+            "Expected ef_search range error, got: {err}"
         ),
         Ok(_) => panic!("Expected error"),
     }

@@ -177,7 +177,7 @@ impl<'a> ChimeraEngine<'a> {
                         new_node,
                         edge.target,
                         &label_str,
-                        edge.properties.clone(), // Clone edge properties for now
+                        edge.properties, // Clone edge properties for now
                     )?;
                 }
             }
@@ -190,7 +190,7 @@ impl<'a> ChimeraEngine<'a> {
                     let label_str = GLOBAL_INTERNER
                         .resolve_with(edge.label, |s| s.to_string())
                         .unwrap_or_default();
-                    tx.create_edge(edge.source, new_node, &label_str, edge.properties.clone())?;
+                    tx.create_edge(edge.source, new_node, &label_str, edge.properties)?;
                 }
             }
 

@@ -163,7 +163,6 @@
 //!
 //! - **Reuse converters**: Create one [`AstConverter`] and reuse it for multiple
 //!   queries with the same parameters
-//! - **Parameterize queries**: Parameterized queries can be cached and reused
 //! - **Avoid large IN lists**: Large `IN [...]` clauses are converted to sequential
 //!   value checks; consider using joins for very large lists
 
@@ -763,7 +762,7 @@ impl AstConverter {
                 hints,
                 // Namespace scope (Issue #3349, PR2b): a self-contained
                 // terminal op still honors a `USE / IN NAMESPACE` prefix.
-                scope: scope.clone(),
+                scope,
                 // AQL/Cypher-parsed queries carry no per-call resource-limit
                 // override (Issue #3368 is a Rust `QueryBuilder`-only API in
                 // v1); the database's configured defaults apply.
@@ -785,7 +784,7 @@ impl AstConverter {
                 hints,
                 // Namespace scope (Issue #3349, PR2b): a self-contained
                 // terminal op still honors a `USE / IN NAMESPACE` prefix.
-                scope: scope.clone(),
+                scope,
                 limits: None,
                 time_range_error: None,
             });
@@ -1513,7 +1512,7 @@ impl AstConverter {
                 let range = TimeRange::new(start_ts, end_ts).map_err(|e| {
                     Error::Query(QueryError::InvalidParameter {
                         parameter: "time_range".to_string(),
-                        reason: format!("Invalid time range: {}", e),
+                        reason: format!("Invalid time range: {e}"),
                     })
                 })?;
                 Ok(Some(TemporalContext::valid_time_between(range)))
@@ -2348,7 +2347,6 @@ pub fn parse_query(aql: &str) -> Result<Query> {
 /// Parameters allow dynamic values without string concatenation, which:
 ///
 /// - Prevents injection vulnerabilities
-/// - Enables query plan caching
 /// - Provides type safety
 ///
 /// # Arguments

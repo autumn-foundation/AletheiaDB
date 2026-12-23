@@ -71,7 +71,7 @@ pub(crate) fn persist_vector_indexes(
 
     // Save string interner first (required by all indexes)
     manager.save_string_interner().map_err(|e| {
-        StorageError::PersistenceError(format!("Failed to save string interner: {}", e))
+        StorageError::PersistenceError(format!("Failed to save string interner: {e}"))
     })?;
 
     // Get list of all vector indexes
@@ -85,8 +85,7 @@ pub(crate) fn persist_vector_indexes(
         let vec_path = manager.vector_path(property_name);
         std::fs::create_dir_all(&vec_path).map_err(|e| {
             StorageError::PersistenceError(format!(
-                "Failed to create vector index directory for {}: {}",
-                property_name, e
+                "Failed to create vector index directory for {property_name}: {e}"
             ))
         })?;
 
@@ -95,8 +94,7 @@ pub(crate) fn persist_vector_indexes(
             .get_vector_index_for_persistence(property_name)
             .ok_or_else(|| {
                 StorageError::PersistenceError(format!(
-                    "Failed to get vector index for persistence: {}",
-                    property_name
+                    "Failed to get vector index for persistence: {property_name}"
                 ))
             })?;
 
@@ -111,7 +109,7 @@ pub(crate) fn persist_vector_indexes(
             keyring.as_ref(),
         )
         .map_err(|e| {
-            StorageError::PersistenceError(format!("Failed to save usearch index: {}", e))
+            StorageError::PersistenceError(format!("Failed to save usearch index: {e}"))
         })?;
 
         // Create and save metadata
@@ -134,8 +132,7 @@ pub(crate) fn persist_vector_indexes(
         save_vector_meta_with_keyring(&vector_meta, &vec_path.join("meta.idx"), keyring.as_ref())
             .map_err(|e| {
             StorageError::PersistenceError(format!(
-                "Failed to save vector metadata for {}: {}",
-                property_name, e
+                "Failed to save vector metadata for {property_name}: {e}"
             ))
         })?;
 
@@ -158,8 +155,7 @@ pub(crate) fn persist_vector_indexes(
         )
         .map_err(|e| {
             StorageError::PersistenceError(format!(
-                "Failed to save vector mappings for {}: {}",
-                property_name, e
+                "Failed to save vector mappings for {property_name}: {e}"
             ))
         })?;
     }
@@ -270,7 +266,7 @@ fn load_single_vector_index(
         Err(e) => {
             return Err(skipped(
                 &property_name,
-                format!("failed to load metadata: {}", e),
+                format!("failed to load metadata: {e}"),
             ));
         }
     };
@@ -308,7 +304,7 @@ fn load_single_vector_index(
         Err(e) => {
             return Err(skipped(
                 &property_name,
-                format!("failed to load HNSW index: {}", e),
+                format!("failed to load HNSW index: {e}"),
             ));
         }
     };
@@ -322,7 +318,7 @@ fn load_single_vector_index(
             Err(e) => {
                 return Err(skipped(
                     &property_name,
-                    format!("failed to load mappings: {}", e),
+                    format!("failed to load mappings: {e}"),
                 ));
             }
         };
@@ -338,10 +334,7 @@ fn load_single_vector_index(
                     // corrupted: skip the whole index rather than restore a
                     // key that would poison the index's key allocator.
                     if let Err(e) = index.restore_mapping(node_id, mapping.usearch_key) {
-                        return Err(skipped(
-                            &property_name,
-                            format!("corrupted mappings: {}", e),
-                        ));
+                        return Err(skipped(&property_name, format!("corrupted mappings: {e}")));
                     }
                 }
                 Err(e) => {
@@ -397,13 +390,13 @@ pub(crate) fn load_vector_indexes(
     // Collect per-property subdirectories first so the (potentially
     // expensive) HNSW loads can run in parallel afterwards.
     let entries = std::fs::read_dir(&vector_base).map_err(|e| {
-        StorageError::PersistenceError(format!("Failed to read vector directory: {}", e))
+        StorageError::PersistenceError(format!("Failed to read vector directory: {e}"))
     })?;
 
     let mut index_dirs = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| {
-            StorageError::PersistenceError(format!("Failed to read directory entry: {}", e))
+            StorageError::PersistenceError(format!("Failed to read directory entry: {e}"))
         })?;
 
         let vec_path = entry.path();
@@ -442,7 +435,7 @@ pub(crate) fn load_vector_indexes(
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| path.to_string_lossy().into_owned()),
-                    reason: format!("panicked during load: {}", panic_msg),
+                    reason: format!("panicked during load: {panic_msg}"),
                 })
             })
         })
@@ -456,7 +449,7 @@ pub(crate) fn load_vector_indexes(
         match staged_result {
             Ok(loaded) => {
                 for warning in &loaded.warnings {
-                    eprintln!("Warning: {}", warning);
+                    eprintln!("Warning: {warning}");
                 }
                 // Report the number of vectors actually restored, which can
                 // legitimately differ from the metadata's count (e.g. when
@@ -586,24 +579,23 @@ pub(crate) fn persist_graph_index(
     // the interner snapshot must be updated before writing graph data that
     // references those IDs.
     manager.save_string_interner().map_err(|e| {
-        StorageError::PersistenceError(format!("Failed to save string interner: {}", e))
+        StorageError::PersistenceError(format!("Failed to save string interner: {e}"))
     })?;
 
     // Save to disk
     let graph_path = manager.graph_path().join("adjacency.idx");
 
     std::fs::create_dir_all(manager.graph_path()).map_err(|e| {
-        StorageError::PersistenceError(format!("Failed to create graph directory: {}", e))
+        StorageError::PersistenceError(format!("Failed to create graph directory: {e}"))
     })?;
 
     // Index files store file ids, never live ids (Issue #4021).
     manager
         .live_to_file_remap()
-        .map_err(|e| StorageError::PersistenceError(format!("Failed to map interner ids: {}", e)))?
+        .map_err(|e| StorageError::PersistenceError(format!("Failed to map interner ids: {e}")))?
         .remap_graph_index_data(&mut graph_data);
-    save_graph_index_with_keyring(&graph_data, &graph_path, manager.keyring().as_ref()).map_err(
-        |e| StorageError::PersistenceError(format!("Failed to save graph index: {}", e)),
-    )?;
+    save_graph_index_with_keyring(&graph_data, &graph_path, manager.keyring().as_ref())
+        .map_err(|e| StorageError::PersistenceError(format!("Failed to save graph index: {e}")))?;
 
     if let Some(tracker) = tracker {
         tracker.reset_graph_mutations();
@@ -646,12 +638,12 @@ pub(crate) fn persist_graph_index_from_snapshot(
         .map_err(|e| e.into_persist_storage_error("Failed to extract graph snapshot"))?;
 
     manager.save_string_interner().map_err(|e| {
-        StorageError::PersistenceError(format!("Failed to save string interner: {}", e))
+        StorageError::PersistenceError(format!("Failed to save string interner: {e}"))
     })?;
 
     let graph_path = manager.graph_path().join("adjacency.idx");
     std::fs::create_dir_all(manager.graph_path()).map_err(|e| {
-        StorageError::PersistenceError(format!("Failed to create graph directory: {}", e))
+        StorageError::PersistenceError(format!("Failed to create graph directory: {e}"))
     })?;
     // Route through the same at-rest encryption path as the live `persist_graph_index`
     // (Issue #3564): when a cipher is configured the snapshot-persisted file MUST be
@@ -660,11 +652,10 @@ pub(crate) fn persist_graph_index_from_snapshot(
     // Index files store file ids, never live ids (Issue #4021).
     manager
         .live_to_file_remap()
-        .map_err(|e| StorageError::PersistenceError(format!("Failed to map interner ids: {}", e)))?
+        .map_err(|e| StorageError::PersistenceError(format!("Failed to map interner ids: {e}")))?
         .remap_graph_index_data(&mut graph_data);
-    save_graph_index_with_keyring(&graph_data, &graph_path, manager.keyring().as_ref()).map_err(
-        |e| StorageError::PersistenceError(format!("Failed to save graph index: {}", e)),
-    )?;
+    save_graph_index_with_keyring(&graph_data, &graph_path, manager.keyring().as_ref())
+        .map_err(|e| StorageError::PersistenceError(format!("Failed to save graph index: {e}")))?;
 
     if let Some(tracker) = tracker {
         tracker.reset_graph_mutations();
@@ -809,7 +800,7 @@ pub(crate) fn persist_temporal_index(
     // Saving the interner before conversion can leave temporal entries pointing to
     // IDs that are missing from the persisted interner snapshot.
     manager.save_string_interner().map_err(|e| {
-        StorageError::PersistenceError(format!("Failed to save string interner: {}", e))
+        StorageError::PersistenceError(format!("Failed to save string interner: {e}"))
     })?;
 
     // Save to disk
@@ -817,11 +808,11 @@ pub(crate) fn persist_temporal_index(
     // Index files store file ids, never live ids (Issue #4021).
     manager
         .live_to_file_remap()
-        .map_err(|e| StorageError::PersistenceError(format!("Failed to map interner ids: {}", e)))?
+        .map_err(|e| StorageError::PersistenceError(format!("Failed to map interner ids: {e}")))?
         .remap_temporal_index_data(&mut temporal_data);
     save_temporal_index_with_keyring(&temporal_data, &temporal_path, manager.keyring().as_ref())
         .map_err(|e| {
-            StorageError::PersistenceError(format!("Failed to save temporal index: {}", e))
+            StorageError::PersistenceError(format!("Failed to save temporal index: {e}"))
         })?;
 
     tracker.reset_temporal_mutations();
@@ -1052,7 +1043,7 @@ pub(crate) fn persist_temporal_index_from_snapshot(
     // Persist string interner AFTER converting temporal data (conversion can
     // intern previously unseen string values from version payloads).
     manager.save_string_interner().map_err(|e| {
-        StorageError::PersistenceError(format!("Failed to save string interner: {}", e))
+        StorageError::PersistenceError(format!("Failed to save string interner: {e}"))
     })?;
 
     let temporal_path = manager.indexes_path().join("temporal").join("versions.idx");
@@ -1062,11 +1053,11 @@ pub(crate) fn persist_temporal_index_from_snapshot(
     // Index files store file ids, never live ids (Issue #4021).
     manager
         .live_to_file_remap()
-        .map_err(|e| StorageError::PersistenceError(format!("Failed to map interner ids: {}", e)))?
+        .map_err(|e| StorageError::PersistenceError(format!("Failed to map interner ids: {e}")))?
         .remap_temporal_index_data(&mut temporal_data);
     save_temporal_index_with_keyring(&temporal_data, &temporal_path, manager.keyring().as_ref())
         .map_err(|e| {
-            StorageError::PersistenceError(format!("Failed to save temporal index: {}", e))
+            StorageError::PersistenceError(format!("Failed to save temporal index: {e}"))
         })?;
 
     tracker.reset_temporal_mutations();
@@ -1088,7 +1079,7 @@ pub(crate) fn persist_string_interner(
     // concurrent writer interning more strings between the write and the read
     // (configurable interner cap fix).
     let count = manager.save_string_interner().map_err(|e| {
-        StorageError::PersistenceError(format!("Failed to save string interner: {}", e))
+        StorageError::PersistenceError(format!("Failed to save string interner: {e}"))
     })?;
 
     tracker.reset_string_mutations();
@@ -1112,7 +1103,7 @@ pub(crate) fn persist_temporal_adjacency_index(
     if let Some(adj_index) = historical_read.get_temporal_adjacency_index() {
         // Index files store file ids, never live ids (Issue #4021).
         let to_file = manager.live_to_file_remap().map_err(|e| {
-            StorageError::PersistenceError(format!("Failed to map interner ids: {}", e))
+            StorageError::PersistenceError(format!("Failed to map interner ids: {e}"))
         })?;
         save_temporal_adjacency_index_with_keyring(
             adj_index,
@@ -1121,10 +1112,7 @@ pub(crate) fn persist_temporal_adjacency_index(
             &to_file,
         )
         .map_err(|e| {
-            StorageError::PersistenceError(format!(
-                "Failed to save temporal adjacency index: {}",
-                e
-            ))
+            StorageError::PersistenceError(format!("Failed to save temporal adjacency index: {e}"))
         })?;
     }
 
@@ -1190,21 +1178,21 @@ pub(crate) fn persist_all_indexes_at_lsn(
 ) -> Result<()> {
     // Persist all indexes - log errors but continue with remaining indexes
     if let Err(e) = persist_string_interner(manager, tracker, current_lsn) {
-        eprintln!("Failed to persist string interner: {}", e);
+        eprintln!("Failed to persist string interner: {e}");
     }
     if let Err(e) = persist_graph_index(current, manager, Some(tracker), current_lsn) {
-        eprintln!("Failed to persist graph index: {}", e);
+        eprintln!("Failed to persist graph index: {e}");
     }
     if let Err(e) =
         persist_temporal_index(historical, temporal_indexes, manager, tracker, current_lsn)
     {
-        eprintln!("Failed to persist temporal index: {}", e);
+        eprintln!("Failed to persist temporal index: {e}");
     }
     if let Err(e) = persist_temporal_adjacency_index(historical, manager) {
-        eprintln!("Failed to persist temporal adjacency index: {}", e);
+        eprintln!("Failed to persist temporal adjacency index: {e}");
     }
     if let Err(e) = persist_vector_indexes(current, manager, Some(tracker), current_lsn) {
-        eprintln!("Failed to persist vector indexes: {}", e);
+        eprintln!("Failed to persist vector indexes: {e}");
     }
 
     // Save manifest
@@ -1260,7 +1248,7 @@ pub(crate) fn persist_all_indexes_at_lsn(
 
     manager
         .save_manifest(&manifest)
-        .map_err(|e| StorageError::PersistenceError(format!("Failed to save manifest: {}", e)))?;
+        .map_err(|e| StorageError::PersistenceError(format!("Failed to save manifest: {e}")))?;
 
     Ok(())
 }
@@ -1311,7 +1299,7 @@ pub(crate) fn load_indexes_startup(
         Ok((manifest, remap)) => (Some(manifest.lsn), remap), // Successfully loaded
         Err(e) => {
             if !e.is_not_found() {
-                eprintln!("Warning: Failed to load manifest: {}", e);
+                eprintln!("Warning: Failed to load manifest: {e}");
             }
             (
                 None,
@@ -1507,24 +1495,11 @@ pub(crate) fn load_indexes_startup(
 
                 if nodes_skipped > 0 || edges_skipped > 0 {
                     eprintln!(
-                        "Index restoration completed with data loss:\n                         Nodes: {}/{} loaded ({} skipped - {} label errors, {} property errors, {} version errors)\n                         Edges: {}/{} loaded ({} skipped - {} label errors, {} property errors, {} version errors)",
-                        nodes_loaded,
-                        total_nodes,
-                        nodes_skipped,
-                        nodes_failed_label,
-                        nodes_failed_properties,
-                        nodes_failed_version,
-                        edges_loaded,
-                        total_edges,
-                        edges_skipped,
-                        edges_failed_label,
-                        edges_failed_properties,
-                        edges_failed_version
+                        "Index restoration completed with data loss:\n                         Nodes: {nodes_loaded}/{total_nodes} loaded ({nodes_skipped} skipped - {nodes_failed_label} label errors, {nodes_failed_properties} property errors, {nodes_failed_version} version errors)\n                         Edges: {edges_loaded}/{total_edges} loaded ({edges_skipped} skipped - {edges_failed_label} label errors, {edges_failed_properties} property errors, {edges_failed_version} version errors)"
                     );
                 } else if total_nodes > 0 || total_edges > 0 {
                     eprintln!(
-                        "Index restoration completed successfully: {} nodes, {} edges loaded",
-                        nodes_loaded, edges_loaded
+                        "Index restoration completed successfully: {nodes_loaded} nodes, {edges_loaded} edges loaded"
                     );
                 }
 
@@ -1553,10 +1528,7 @@ pub(crate) fn load_indexes_startup(
                 // diagnostic instead of silent data loss. The error Display
                 // carries only the path and a cipher-opaque failure string
                 // (never key material).
-                eprintln!(
-                    "Warning: index 'graph' load failed, recovering from WAL: {}",
-                    e
-                );
+                eprintln!("Warning: index 'graph' load failed, recovering from WAL: {e}");
             }
         }
     }
@@ -1587,7 +1559,7 @@ pub(crate) fn load_indexes_startup(
                         );
                     }
                     Err(e) => {
-                        eprintln!("Warning: Failed to restore temporal versions: {}", e);
+                        eprintln!("Warning: Failed to restore temporal versions: {e}");
                     }
                 }
                 drop(historical_guard);
@@ -1650,10 +1622,7 @@ pub(crate) fn load_indexes_startup(
                 // wrong encryption key under Issue #481). Warn, then fall back
                 // to WAL replay for this component. Error text carries no key
                 // material.
-                eprintln!(
-                    "Warning: index 'temporal' load failed, recovering from WAL: {}",
-                    e
-                );
+                eprintln!("Warning: index 'temporal' load failed, recovering from WAL: {e}");
             }
         }
     }
@@ -1676,7 +1645,7 @@ pub(crate) fn load_indexes_startup(
             }
         }
         Err(e) => {
-            eprintln!("Warning: Failed to load vector indexes: {}", e);
+            eprintln!("Warning: Failed to load vector indexes: {e}");
         }
     }
 
@@ -1712,8 +1681,7 @@ pub(crate) fn load_indexes_startup(
                 // without the adjacency index (rebuilt lazily). No key material
                 // in the error text.
                 eprintln!(
-                    "Warning: index 'temporal_adjacency' load failed, recovering from WAL: {}",
-                    e
+                    "Warning: index 'temporal_adjacency' load failed, recovering from WAL: {e}"
                 );
             }
         }

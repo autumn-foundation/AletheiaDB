@@ -492,7 +492,7 @@ fn roll_and_retire_wal(
     if wal.wal_keyring().is_none() {
         return Ok(());
     }
-    let ring = wal.wal_keyring().expect("checked above").clone();
+    let ring = wal.wal_keyring().expect("checked above");
     let cipher = Arc::clone(&new_wal_cipher);
     // The keyring flip runs inside the atomic seal→reopen hand-off (holding the
     // segment writer lock), so the sealed segment stays on the old DEK and

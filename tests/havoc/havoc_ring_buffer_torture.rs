@@ -74,8 +74,7 @@ fn test_ring_buffer_torture() {
                 if producers_done_clone.load(Ordering::Acquire) {
                     if total_received < TOTAL_ENTRIES {
                         panic!(
-                            "Producers finished but only received {}/{} entries. Ring buffer dropped data?",
-                            total_received, TOTAL_ENTRIES
+                            "Producers finished but only received {total_received}/{TOTAL_ENTRIES} entries. Ring buffer dropped data?"
                         );
                     }
                     break;
@@ -101,7 +100,7 @@ fn test_ring_buffer_torture() {
                         last_seq[p_id] + 1
                     );
                 } else {
-                    assert_eq!(seq, 0, "First entry for producer {} was not 0", p_id);
+                    assert_eq!(seq, 0, "First entry for producer {p_id} was not 0");
                 }
 
                 last_seq[p_id] = seq;
@@ -125,8 +124,7 @@ fn test_ring_buffer_torture() {
     for (p_id, count) in counts.iter().enumerate() {
         assert_eq!(
             *count, ENTRIES_PER_PRODUCER,
-            "Producer {} count mismatch",
-            p_id
+            "Producer {p_id} count mismatch"
         );
     }
 }

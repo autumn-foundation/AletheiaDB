@@ -137,7 +137,7 @@ fn test_write_options_bulk_import_preset() {
                 "bulk_import preset should use the defined flush interval constant"
             );
         }
-        _ => panic!("bulk_import should return Async mode, got {:?}", mode),
+        _ => panic!("bulk_import should return Async mode, got {mode:?}"),
     }
 }
 

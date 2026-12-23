@@ -20,7 +20,7 @@ fn test_property_value_round_trip() {
         let restored = restore_property_value(&persisted).unwrap();
 
         // Compare string representation for simplicity
-        assert_eq!(format!("{:?}", value), format!("{:?}", restored));
+        assert_eq!(format!("{value:?}"), format!("{:?}", restored));
     }
 }
 

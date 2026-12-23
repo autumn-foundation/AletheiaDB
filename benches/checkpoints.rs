@@ -82,8 +82,7 @@ fn bench_checkpoint_load(c: &mut Criterion) {
         assert_eq!(
             current.node_count(),
             *node_count,
-            "Setup failed - expected {} nodes",
-            node_count
+            "Setup failed - expected {node_count} nodes"
         );
 
         // Create WAL first so checkpoint LSN is never ahead of WAL.
@@ -130,7 +129,7 @@ fn bench_recovery(c: &mut Criterion) {
             let checkpoint_data_dir = temp_dir.path().join("checkpoints");
 
             // Setup: Create WAL with entries using ConcurrentWalSystem
-            let wal_config = ConcurrentWalSystemConfig::new(wal_dir.clone());
+            let wal_config = ConcurrentWalSystemConfig::new(wal_dir);
             let wal = ConcurrentWalSystem::new(wal_config).unwrap();
 
             for i in 0..*wal_entries {
