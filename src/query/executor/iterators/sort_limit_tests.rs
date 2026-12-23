@@ -247,11 +247,11 @@ proptest! {
             offset,
             count,
         );
-        prop_assert_eq!(ids(&drain(one).unwrap()), want.clone());
+        prop_assert_eq!(&ids(&drain(one).unwrap()), &want);
 
         // SKIP/LIMIT as the planner builds it.
         let skip = LimitIterator::new(
-            Box::new(SortIterator::new(Box::new(Rows::new(make())), keys.clone())),
+            Box::new(SortIterator::new(Box::new(Rows::new(make())), keys)),
             offset,
             usize::MAX,
         );

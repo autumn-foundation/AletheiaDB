@@ -1163,13 +1163,7 @@ fn test_cache_hit_on_second_read() {
 
     storage
         .add_node_version(
-            node_id,
-            version_id,
-            timestamp,
-            timestamp,
-            label,
-            props.clone(),
-            false, // not a tombstone
+            node_id, version_id, timestamp, timestamp, label, props, false, // not a tombstone
         )
         .unwrap();
 
@@ -2696,7 +2690,7 @@ fn test_reconstruction_depth_limit_exceeded_for_nodes() {
         ) => {
             assert_eq!(max_depth, MAX_RECONSTRUCTION_DEPTH);
         }
-        other => panic!("Expected MaxDepthExceeded error, got: {:?}", other),
+        other => panic!("Expected MaxDepthExceeded error, got: {other:?}"),
     }
 }
 
@@ -2832,7 +2826,7 @@ fn test_reconstruction_depth_limit_exceeded_for_edges() {
         ) => {
             assert_eq!(max_depth, MAX_RECONSTRUCTION_DEPTH);
         }
-        other => panic!("Expected MaxDepthExceeded error, got: {:?}", other),
+        other => panic!("Expected MaxDepthExceeded error, got: {other:?}"),
     }
 }
 
@@ -3170,7 +3164,7 @@ fn test_delta_reconstruction_uses_anchor_cache() {
         let temporal = BiTemporalInterval::current((i as i64 * 1000).into());
         let props = PropertyMapBuilder::new()
             .insert("version", i as i64)
-            .insert("data", format!("content_{}", i))
+            .insert("data", format!("content_{i}"))
             .build();
 
         storage
@@ -3314,7 +3308,7 @@ fn test_should_resize_cache_recommends_growth_on_low_hit_rate() {
         let temporal = BiTemporalInterval::current((i as i64 * 1000).into());
         let props = PropertyMapBuilder::new()
             .insert("counter", i as i64)
-            .insert("data", format!("value_{}", i))
+            .insert("data", format!("value_{i}"))
             .build();
 
         storage
@@ -3426,8 +3420,7 @@ fn test_cache_hit_rate_tracking() {
     // We verify it's reasonable (>20%) rather than the old >50% expectation.
     assert!(
         hit_rate.unwrap() > 0.20,
-        "Hit rate should be > 20% with some repeated access, got {:?}",
-        hit_rate
+        "Hit rate should be > 20% with some repeated access, got {hit_rate:?}"
     );
 }
 
@@ -3452,7 +3445,7 @@ fn test_cache_resize_maintains_correctness() {
         let temporal = BiTemporalInterval::current((i as i64 * 1000).into());
         let props = PropertyMapBuilder::new()
             .insert("id", i as i64)
-            .insert("name", format!("item_{}", i))
+            .insert("name", format!("item_{i}"))
             .build();
 
         storage
@@ -3475,7 +3468,7 @@ fn test_cache_resize_maintains_correctness() {
         assert_eq!(props.get("id").and_then(|v| v.as_int()), Some(i as i64));
         assert_eq!(
             props.get("name").and_then(|v| v.as_str()),
-            Some(format!("item_{}", i).as_str())
+            Some(format!("item_{i}").as_str())
         );
     }
 
@@ -4272,8 +4265,7 @@ fn test_counter_cache_rebuilt_after_persistence_restore() {
         // Both should be deltas
         assert!(
             restored.get_node_version(vid).unwrap().is_delta(),
-            "Version {} should be delta",
-            i
+            "Version {i} should be delta"
         );
     }
 
@@ -4463,7 +4455,7 @@ fn test_node_reconstruction_with_long_delta_chain() {
 
         // Update properties based on iteration
         if i % 3 == 0 {
-            current_name = format!("test_{}", i);
+            current_name = format!("test_{i}");
         }
         if i % 5 == 0 {
             current_active = i % 2 == 0;
@@ -4547,7 +4539,7 @@ fn test_edge_reconstruction_with_long_delta_chain() {
         let vid = VersionId::new(i).unwrap();
 
         if i % 7 == 0 {
-            current_type = format!("updated_{}", i);
+            current_type = format!("updated_{i}");
         }
 
         storage
@@ -4629,15 +4621,12 @@ fn test_reconstruction_correctness_at_various_depths() {
         assert_eq!(
             props.get("version").and_then(|v| v.as_int()),
             Some(i as i64),
-            "Version {} should have version={}",
-            i,
-            i
+            "Version {i} should have version={i}"
         );
         assert_eq!(
             props.get("sum").and_then(|v| v.as_int()),
             Some((i * (i + 1) / 2) as i64),
-            "Version {} should have correct sum",
-            i
+            "Version {i} should have correct sum"
         );
     }
 }
@@ -5046,8 +5035,7 @@ fn test_delta_creation_caches_properties() {
         assert_eq!(
             props.get("version").unwrap().as_int().unwrap(),
             i as i64,
-            "Property reconstruction failed for version {}",
-            i
+            "Property reconstruction failed for version {i}"
         );
     }
 }

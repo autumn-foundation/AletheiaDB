@@ -231,11 +231,11 @@ impl fmt::Display for Token {
             Token::Le => write!(f, "<="),
             Token::Gt => write!(f, ">"),
             Token::Ge => write!(f, ">="),
-            Token::Identifier(s) => write!(f, "{}", s),
-            Token::StringLiteral(s) => write!(f, "'{}'", s),
-            Token::IntegerLiteral(n) => write!(f, "{}", n),
-            Token::FloatLiteral(n) => write!(f, "{}", n),
-            Token::Parameter(s) => write!(f, "${}", s),
+            Token::Identifier(s) => write!(f, "{s}"),
+            Token::StringLiteral(s) => write!(f, "'{s}'"),
+            Token::IntegerLiteral(n) => write!(f, "{n}"),
+            Token::FloatLiteral(n) => write!(f, "{n}"),
+            Token::Parameter(s) => write!(f, "${s}"),
             Token::Eof => write!(f, "EOF"),
         }
     }
@@ -455,7 +455,7 @@ impl<'a> Lexer<'a> {
             // Identifier or keyword
             'a'..='z' | 'A'..='Z' | '_' => self.read_identifier_or_keyword(),
 
-            _ => Err(self.error(format!("Unexpected character: '{}'", ch))),
+            _ => Err(self.error(format!("Unexpected character: '{ch}'"))),
         }
     }
 
@@ -753,11 +753,11 @@ impl<'a> Lexer<'a> {
         if is_float {
             text.parse::<f64>()
                 .map(Token::FloatLiteral)
-                .map_err(|_| self.error(format!("Invalid float: {}", text)))
+                .map_err(|_| self.error(format!("Invalid float: {text}")))
         } else {
             text.parse::<i64>()
                 .map(Token::IntegerLiteral)
-                .map_err(|_| self.error(format!("Invalid integer: {}", text)))
+                .map_err(|_| self.error(format!("Invalid integer: {text}")))
         }
     }
 

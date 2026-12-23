@@ -16,7 +16,7 @@ fn test_hnsw_reentrant_deadlock_prevented() {
     let id1 = NodeId::new(1).unwrap();
     index.add(id1, &[1.0, 0.0, 0.0, 0.0]).unwrap();
 
-    let index_clone = index.clone();
+    let index_clone = index;
 
     // Test that re-entrant modifications are detected and prevented.
     // Previously, this would cause a deadlock. Now it should return an error.
@@ -29,7 +29,7 @@ fn test_hnsw_reentrant_deadlock_prevented() {
         // This filter attempts to modify the index, which would cause a deadlock
         // if not prevented. With our fix (PR #870), this should return an error.
         let result = index_clone.search_with_filter(&[1.0, 0.0, 0.0, 0.0], 1, |id| {
-            println!("Inside filter for {:?}", id);
+            println!("Inside filter for {id:?}");
 
             // Attempt to modify index from within the filter callback.
             // This should now return an error instead of deadlocking.
@@ -41,17 +41,16 @@ fn test_hnsw_reentrant_deadlock_prevented() {
             let err_msg = add_result.unwrap_err().to_string();
             assert!(
                 err_msg.contains("Cannot modify index from within a search_with_filter callback"),
-                "Expected re-entrancy error, got: {}",
-                err_msg
+                "Expected re-entrancy error, got: {err_msg}"
             );
 
             true
         });
 
-        println!("Search finished with result: {:?}", result);
+        println!("Search finished with result: {result:?}");
 
         // The search itself should succeed (the filter just checks the add failed)
-        assert!(result.is_ok(), "Expected search to succeed: {:?}", result);
+        assert!(result.is_ok(), "Expected search to succeed: {result:?}");
 
         tx.send(()).unwrap();
     });

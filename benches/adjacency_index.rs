@@ -70,7 +70,7 @@ fn bench_build_sparse(c: &mut Criterion) {
     for (num_nodes, gap_size) in [(1_000, 1_000), (1_000, 10_000), (1_000, 100_000)] {
         group.throughput(Throughput::Elements(num_nodes as u64));
         group.bench_with_input(
-            BenchmarkId::new("nodes", format!("{}nodes_gap{}", num_nodes, gap_size)),
+            BenchmarkId::new("nodes", format!("{num_nodes}nodes_gap{gap_size}")),
             &(num_nodes, gap_size),
             |b, &(num_nodes, gap_size)| {
                 b.iter(|| {

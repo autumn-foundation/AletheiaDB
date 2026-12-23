@@ -63,12 +63,11 @@ fn test_usearch_raw_duplicate_key_behavior() {
     );
 
     let error_msg = result.unwrap_err().to_string();
-    println!("Error message: {}", error_msg);
+    println!("Error message: {error_msg}");
 
     assert!(
         error_msg.contains("Duplicate keys not allowed"),
-        "Expected 'Duplicate keys not allowed' error, got: {}",
-        error_msg
+        "Expected 'Duplicate keys not allowed' error, got: {error_msg}"
     );
 
     println!("✓ Confirmed: usearch requires remove() before re-adding with same key");

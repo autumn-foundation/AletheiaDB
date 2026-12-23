@@ -178,13 +178,12 @@ impl TemporalClause {
 
         // None of the formats worked, return detailed error
         Err(SqlError::InvalidTimestamp(format!(
-            "Cannot parse timestamp '{}'. Supported formats:\n\
+            "Cannot parse timestamp '{s}'. Supported formats:\n\
              - Unix microseconds: 1705315200000000\n\
              - ISO 8601 UTC: 2024-01-15T10:00:00Z\n\
              - ISO 8601 with offset: 2024-01-15T15:30:00+05:30\n\
              - SQL timestamp: 2024-01-15 10:00:00 (assumes UTC)\n\
-             - Date only: 2024-01-15 (assumes midnight UTC)",
-            s
+             - Date only: 2024-01-15 (assumes midnight UTC)"
         )))
     }
 
@@ -201,14 +200,14 @@ impl TemporalClause {
     /// Create a SYSTEM_TIME BETWEEN clause.
     pub fn system_time_between(start: Timestamp, end: Timestamp) -> Result<Self, SqlError> {
         let range = TimeRange::new(start, end)
-            .map_err(|e| SqlError::InvalidTemporalClause(format!("Invalid time range: {}", e)))?;
+            .map_err(|e| SqlError::InvalidTemporalClause(format!("Invalid time range: {e}")))?;
         Ok(TemporalClause::SystemTimeBetween(range))
     }
 
     /// Create a VALID_TIME BETWEEN clause.
     pub fn valid_time_between(start: Timestamp, end: Timestamp) -> Result<Self, SqlError> {
         let range = TimeRange::new(start, end)
-            .map_err(|e| SqlError::InvalidTemporalClause(format!("Invalid time range: {}", e)))?;
+            .map_err(|e| SqlError::InvalidTemporalClause(format!("Invalid time range: {e}")))?;
         Ok(TemporalClause::ValidTimeBetween(range))
     }
 }

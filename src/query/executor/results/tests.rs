@@ -87,7 +87,7 @@ fn test_entity_result_edge() {
 
     match result.id() {
         Some(EntityId::Edge(id)) => assert_eq!(id, edge.id),
-        other => panic!("Expected Edge, got {:?}", other),
+        other => panic!("Expected Edge, got {other:?}"),
     }
 }
 
@@ -102,7 +102,7 @@ fn test_entity_result_edge_id() {
 
     match result.id() {
         Some(EntityId::Edge(id)) => assert_eq!(id, edge_id),
-        other => panic!("Expected Edge, got {:?}", other),
+        other => panic!("Expected Edge, got {other:?}"),
     }
 }
 
@@ -164,7 +164,7 @@ fn test_entity_id() {
 
     match entity.id() {
         Some(EntityId::Node(id)) => assert_eq!(id, node_id),
-        other => panic!("Expected Node, got {:?}", other),
+        other => panic!("Expected Node, got {other:?}"),
     }
 }
 
@@ -394,7 +394,7 @@ fn test_query_result_with_paths() {
     let nodes = vec![NodeId::new(1).unwrap()];
     let path = vec![EntityId::Node(NodeId::new(1).unwrap())];
     let paths = vec![path.clone()];
-    let result = QueryResult::with_nodes(nodes).with_paths(paths.clone());
+    let result = QueryResult::with_nodes(nodes).with_paths(paths);
 
     assert!(result.paths.is_some());
     assert_eq!(result.paths.as_ref().unwrap()[0], path);
@@ -510,7 +510,7 @@ fn test_query_result_display() {
     let scores = vec![0.9, 0.8];
     let result = QueryResult::with_nodes(nodes).with_scores(scores);
 
-    let display = format!("{}", result);
+    let display = format!("{result}");
     // Check for headers
     assert!(display.contains("Node ID"));
     assert!(display.contains("Score"));
@@ -523,7 +523,7 @@ fn test_query_result_display() {
 #[test]
 fn test_query_result_display_empty() {
     let result = QueryResult::new();
-    let display = format!("{}", result);
+    let display = format!("{result}");
 
     assert!(display.contains("QueryResult"));
     assert!(display.contains("0 items"));
@@ -544,7 +544,7 @@ fn test_query_result_display_with_paths() {
     let paths = vec![path1, path2];
     let result = QueryResult::with_nodes(nodes).with_paths(paths);
 
-    let display = format!("{}", result);
+    let display = format!("{result}");
     assert!(display.contains("Path")); // Header
     assert!(display.contains("len: 2")); // Path 1 length
     assert!(display.contains("len: 3")); // Path 2 length
@@ -1201,7 +1201,7 @@ fn test_query_result_display_with_nan_scores() {
     let scores = vec![f32::NAN, 0.8];
     let result = QueryResult::with_nodes(nodes).with_scores(scores);
 
-    let display = format!("{}", result);
+    let display = format!("{result}");
     assert!(display.contains("Score"));
     assert!(display.contains("NaN"));
     assert!(display.contains("0.8000"));
@@ -1213,7 +1213,7 @@ fn test_query_result_display_with_infinity_scores() {
     let scores = vec![f32::INFINITY];
     let result = QueryResult::with_nodes(nodes).with_scores(scores);
 
-    let display = format!("{}", result);
+    let display = format!("{result}");
     assert!(display.contains("Score"));
     assert!(display.contains("inf"));
 }

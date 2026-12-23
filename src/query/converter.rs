@@ -763,7 +763,7 @@ impl AstConverter {
                 hints,
                 // Namespace scope (Issue #3349, PR2b): a self-contained
                 // terminal op still honors a `USE / IN NAMESPACE` prefix.
-                scope: scope.clone(),
+                scope,
                 // AQL/Cypher-parsed queries carry no per-call resource-limit
                 // override (Issue #3368 is a Rust `QueryBuilder`-only API in
                 // v1); the database's configured defaults apply.
@@ -785,7 +785,7 @@ impl AstConverter {
                 hints,
                 // Namespace scope (Issue #3349, PR2b): a self-contained
                 // terminal op still honors a `USE / IN NAMESPACE` prefix.
-                scope: scope.clone(),
+                scope,
                 limits: None,
                 time_range_error: None,
             });
@@ -1513,7 +1513,7 @@ impl AstConverter {
                 let range = TimeRange::new(start_ts, end_ts).map_err(|e| {
                     Error::Query(QueryError::InvalidParameter {
                         parameter: "time_range".to_string(),
-                        reason: format!("Invalid time range: {}", e),
+                        reason: format!("Invalid time range: {e}"),
                     })
                 })?;
                 Ok(Some(TemporalContext::valid_time_between(range)))

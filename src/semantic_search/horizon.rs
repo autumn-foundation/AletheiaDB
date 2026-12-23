@@ -110,8 +110,7 @@ impl<'a> HorizonEngine<'a> {
                 Some(v) => v,
                 None => {
                     return Err(Error::other(format!(
-                        "Seed node {} does not have vector property '{}'",
-                        seed, property_name
+                        "Seed node {seed} does not have vector property '{property_name}'"
                     )));
                 }
             };

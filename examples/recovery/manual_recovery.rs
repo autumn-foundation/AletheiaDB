@@ -137,10 +137,10 @@ fn main() -> Result<()> {
         let node_id = NodeId::new(i)?;
         wal.append(WalOperation::CreateNode {
             node_id,
-            label: GLOBAL_INTERNER.intern(format!("Node{}", i)).unwrap(),
+            label: GLOBAL_INTERNER.intern(format!("Node{i}")).unwrap(),
             properties: PropertyMapBuilder::new()
                 .insert("id", i as i64)
-                .insert("name", format!("Node {}", i))
+                .insert("name", format!("Node {i}"))
                 .build(),
             valid_from: time::now(),
             provenance: None,
@@ -196,7 +196,7 @@ fn main() -> Result<()> {
     println!("✓ WAL directory exists: {}", wal_dir.display());
 
     let wal_file_count = count_wal_files(&wal_dir);
-    println!("✓ WAL files found: {}", wal_file_count);
+    println!("✓ WAL files found: {wal_file_count}");
 
     let recovery_needed = needs_recovery(&wal_dir);
     println!(
@@ -205,7 +205,7 @@ fn main() -> Result<()> {
     );
 
     // Check for checkpoint
-    let checkpoint_config = CheckpointConfig::with_data_dir(checkpoint_dir.clone());
+    let checkpoint_config = CheckpointConfig::with_data_dir(checkpoint_dir);
     let checkpoint_manager = CheckpointManager::new(checkpoint_config.clone())?;
     let has_checkpoint = checkpoint_manager.has_persisted_state();
 

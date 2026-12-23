@@ -181,7 +181,7 @@ impl<'a> Synergy<'a> {
         // Normalize both vectors for comparison
         ops::normalize_in_place(&mut emergent_vector);
 
-        let mut baseline_normalized = baseline_vector.clone();
+        let mut baseline_normalized = baseline_vector;
         ops::normalize_in_place(&mut baseline_normalized);
 
         // 4. Calculate Synergy Score

@@ -101,7 +101,7 @@ fn test_replay_create_node_with_properties() -> Result<()> {
     wal.append(WalOperation::CreateNode {
         node_id,
         label: GLOBAL_INTERNER.intern("User").unwrap(),
-        properties: properties.clone(),
+        properties,
         valid_from: time::now(),
         provenance: None,
     })?;
@@ -149,7 +149,7 @@ fn test_replay_create_node_with_vector() -> Result<()> {
     wal.append(WalOperation::CreateNode {
         node_id,
         label: GLOBAL_INTERNER.intern("Document").unwrap(),
-        properties: properties.clone(),
+        properties,
         valid_from: time::now(),
         provenance: None,
     })?;
@@ -275,7 +275,7 @@ fn test_replay_create_edge_with_properties() -> Result<()> {
         source: source_id,
         target: target_id,
         label: GLOBAL_INTERNER.intern("KNOWS").unwrap(),
-        properties: edge_properties.clone(),
+        properties: edge_properties,
         valid_from: time::now(),
         provenance: None,
     })?;
@@ -313,7 +313,7 @@ fn test_replay_multiple_creates() -> Result<()> {
     for i in 1..=10 {
         wal.append(WalOperation::CreateNode {
             node_id: NodeId::new(i).unwrap(),
-            label: GLOBAL_INTERNER.intern(format!("Node{}", i)).unwrap(),
+            label: GLOBAL_INTERNER.intern(format!("Node{i}")).unwrap(),
             properties: PropertyMap::new(),
             valid_from: time::now(),
             provenance: None,

@@ -373,9 +373,8 @@ impl IncrementalAdjacencyIndex {
 
         if delta_count > 0 || tombstone_count > 0 {
             return Err(format!(
-                "Cannot import: {} uncommitted delta edges and {} tombstones would be lost. \
-                 Call compact() first or use import_frozen_csr() to force.",
-                delta_count, tombstone_count
+                "Cannot import: {delta_count} uncommitted delta edges and {tombstone_count} tombstones would be lost. \
+                 Call compact() first or use import_frozen_csr() to force."
             ));
         }
 
@@ -1444,8 +1443,7 @@ impl CompactionScheduler {
                             // Exit if too many consecutive panics to prevent hiding bugs
                             if consecutive >= MAX_CONSECUTIVE_PANICS {
                                 eprintln!(
-                                    "[CompactionScheduler] Exiting after {} consecutive panics",
-                                    consecutive
+                                    "[CompactionScheduler] Exiting after {consecutive} consecutive panics"
                                 );
                                 break;
                             }

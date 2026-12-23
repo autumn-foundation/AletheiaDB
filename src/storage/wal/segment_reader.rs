@@ -78,8 +78,7 @@ fn read_segment_bytes(file: &File) -> Result<memmap2::Mmap> {
     // prevent out-of-bounds reads.
     unsafe { memmap2::Mmap::map(file) }.map_err(|e| {
         Error::from(StorageError::IoError(format!(
-            "Failed to memory-map WAL segment: {}",
-            e
+            "Failed to memory-map WAL segment: {e}"
         )))
     })
 }
@@ -839,17 +838,15 @@ fn max_lsn_in_segment(
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
-            return Err(StorageError::IoError(format!(
-                "Failed to open WAL segment {:?}: {}",
-                path, e
-            ))
-            .into());
+            return Err(
+                StorageError::IoError(format!("Failed to open WAL segment {path:?}: {e}")).into(),
+            );
         }
     };
 
     let metadata = file
         .metadata()
-        .map_err(|e| StorageError::IoError(format!("Failed to get file metadata: {}", e)))?;
+        .map_err(|e| StorageError::IoError(format!("Failed to get file metadata: {e}")))?;
 
     // A zero-byte file can occur if a crash happens immediately after segment
     // creation; it trivially contributes no LSNs.
@@ -884,8 +881,7 @@ fn max_lsn_in_segment(
         let ver = buffer[4];
         if !is_supported_segment_version(ver) {
             log_scan_warning(&format!(
-                "Skipping WAL segment {:?} with unsupported version {} (max {}) during LSN seeding scan",
-                path, ver, WAL_VERSION_KEYVERSIONED_MAX
+                "Skipping WAL segment {path:?} with unsupported version {ver} (max {WAL_VERSION_KEYVERSIONED_MAX}) during LSN seeding scan"
             ));
             return Ok(None);
         }
@@ -895,16 +891,14 @@ fn max_lsn_in_segment(
                 // A keyversioned header truncated before its key_version is a
                 // torn brand-new segment; it contributes no decodable LSNs.
                 log_scan_warning(&format!(
-                    "Skipping WAL segment {:?} with a truncated keyversioned header during LSN seeding scan",
-                    path
+                    "Skipping WAL segment {path:?} with a truncated keyversioned header during LSN seeding scan"
                 ));
                 return Ok(None);
             }
         }
     } else {
         log_scan_warning(&format!(
-            "Skipping WAL segment {:?} without a valid GWAL header during LSN seeding scan",
-            path
+            "Skipping WAL segment {path:?} without a valid GWAL header during LSN seeding scan"
         ));
         return Ok(None);
     };
@@ -917,8 +911,7 @@ fn max_lsn_in_segment(
         let source: WalCipherSource<'_> = cipher.into();
         let Some(cipher) = source.resolve(key_version) else {
             log_scan_warning(&format!(
-                "Skipping encrypted WAL segment {:?} (version {}) during LSN seeding scan: no cipher configured",
-                path, version
+                "Skipping encrypted WAL segment {path:?} (version {version}) during LSN seeding scan: no cipher configured"
             ));
             return Ok(None);
         };
@@ -958,9 +951,8 @@ fn scan_plaintext_max_lsn(
                 // segment, keeping the decodable prefix's max. See the
                 // consistency argument on max_lsn_in_dir.
                 log_scan_warning(&format!(
-                    "Undecodable WAL entry in segment {:?} at offset {} during LSN seeding scan ({}); \
-                     seeding from this segment's decodable prefix",
-                    path, offset, e
+                    "Undecodable WAL entry in segment {path:?} at offset {offset} during LSN seeding scan ({e}); \
+                     seeding from this segment's decodable prefix"
                 ));
                 break;
             }
@@ -999,26 +991,26 @@ fn scan_encrypted_max_lsn(
         };
         offset += entry_len;
 
-        let decrypted =
-            match crate::encryption::wal_encryption::decrypt_wal_payload(encrypted_entry, cipher) {
-                Ok(d) => d,
-                Err(e) => {
-                    log_scan_warning(&format!(
-                        "Undecryptable WAL entry in segment {:?} during LSN seeding scan ({}); \
-                         seeding from this segment's decodable prefix",
-                        path, e
-                    ));
-                    break;
-                }
-            };
+        let decrypted = match crate::encryption::wal_encryption::decrypt_wal_payload(
+            encrypted_entry,
+            cipher,
+        ) {
+            Ok(d) => d,
+            Err(e) => {
+                log_scan_warning(&format!(
+                    "Undecryptable WAL entry in segment {path:?} during LSN seeding scan ({e}); \
+                         seeding from this segment's decodable prefix"
+                ));
+                break;
+            }
+        };
 
         match parse_entry_at(&decrypted, 0, entry_version) {
             Ok((entry, _bytes_consumed)) => max = max.max(Some(entry.lsn)),
             Err(e) => {
                 log_scan_warning(&format!(
-                    "Undecodable decrypted WAL entry in segment {:?} during LSN seeding scan ({}); \
-                     seeding from this segment's decodable prefix",
-                    path, e
+                    "Undecodable decrypted WAL entry in segment {path:?} during LSN seeding scan ({e}); \
+                     seeding from this segment's decodable prefix"
                 ));
                 break;
             }
@@ -1153,18 +1145,16 @@ fn read_segment_with_cipher_tolerant_flagged(
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), false)),
         Err(e) => {
-            return Err(StorageError::IoError(format!(
-                "Failed to open WAL segment {:?}: {}",
-                path, e
-            ))
-            .into());
+            return Err(
+                StorageError::IoError(format!("Failed to open WAL segment {path:?}: {e}")).into(),
+            );
         }
     };
 
     // Validate file size before mapping to prevent DoS attacks with huge files
     let metadata = file
         .metadata()
-        .map_err(|e| StorageError::IoError(format!("Failed to get file metadata: {}", e)))?;
+        .map_err(|e| StorageError::IoError(format!("Failed to get file metadata: {e}")))?;
 
     if metadata.len() > MAX_SEGMENT_SIZE {
         return Err(StorageError::CorruptedData(format!(
@@ -1203,8 +1193,7 @@ fn read_segment_with_cipher_tolerant_flagged(
             let ver = buffer[4];
             if !is_supported_segment_version(ver) {
                 return Err(StorageError::CorruptedData(format!(
-                    "Unsupported WAL version: {} (max supported: {})",
-                    ver, WAL_VERSION_KEYVERSIONED_MAX
+                    "Unsupported WAL version: {ver} (max supported: {WAL_VERSION_KEYVERSIONED_MAX})"
                 ))
                 .into());
             }
@@ -1243,16 +1232,14 @@ fn read_segment_with_cipher_tolerant_flagged(
             Some(c) => Some(c),
             None if source.is_present() => {
                 return Err(StorageError::Encryption(format!(
-                    "Cannot read encrypted WAL segment (version {}, key_version {:?}): \
-                     no matching WAL DEK generation available",
-                    version, key_version
+                    "Cannot read encrypted WAL segment (version {version}, key_version {key_version:?}): \
+                     no matching WAL DEK generation available"
                 ))
                 .into());
             }
             None => {
                 return Err(StorageError::Encryption(format!(
-                    "Cannot read encrypted WAL segment (version {}) without a cipher",
-                    version
+                    "Cannot read encrypted WAL segment (version {version}) without a cipher"
                 ))
                 .into());
             }
@@ -1302,10 +1289,9 @@ fn read_segment_with_cipher_tolerant_flagged(
 /// the log tail was truncated.
 fn log_torn_tail_warning(path: &Path, offset: usize, err: &Error) {
     let msg = format!(
-        "Crash-torn trailing WAL entry in final segment {:?} at byte offset {}: {}; \
+        "Crash-torn trailing WAL entry in final segment {path:?} at byte offset {offset}: {err}; \
          stopping replay here and keeping the decodable prefix (torn entries were never \
-         acknowledged, so discarding them is correct)",
-        path, offset, err
+         acknowledged, so discarding them is correct)"
     );
     #[cfg(feature = "observability")]
     tracing::warn!("{}", msg);
@@ -1570,8 +1556,7 @@ fn parse_encrypted_entries(
                 Ok(d) => d,
                 Err(e) => {
                     let err = Error::Storage(StorageError::Encryption(format!(
-                        "Failed to decrypt WAL entry in segment {:?}: {}",
-                        path, e
+                        "Failed to decrypt WAL entry in segment {path:?}: {e}"
                     )));
                     if tolerate_torn_tail
                         && !encrypted_valid_frame_follows(buffer, *offset, cipher, entry_version)
@@ -1692,11 +1677,9 @@ fn require_bytes(buffer: &[u8], offset: usize, n: usize, context: &str) -> Resul
         ))
     })?;
     if end > buffer.len() {
-        return Err(StorageError::CorruptedData(format!(
-            "Insufficient buffer size for {}",
-            context
-        ))
-        .into());
+        return Err(
+            StorageError::CorruptedData(format!("Insufficient buffer size for {context}")).into(),
+        );
     }
     Ok(())
 }
@@ -1710,7 +1693,7 @@ fn read_opt_string(buffer: &[u8], offset: &mut usize, context: &str) -> Result<O
     }
     let bytes = read_len_prefixed(buffer, offset, context)?;
     let s = std::str::from_utf8(bytes)
-        .map_err(|e| StorageError::CorruptedData(format!("Invalid UTF-8 in {}: {}", context, e)))?
+        .map_err(|e| StorageError::CorruptedData(format!("Invalid UTF-8 in {context}: {e}")))?
         .to_string();
     Ok(Some(s))
 }
@@ -1765,7 +1748,7 @@ fn read_provenance(buffer: &[u8], offset: &mut usize, version: u8) -> Result<Opt
         builder = builder.principal(principal);
     }
     let provenance = builder.build().map_err(|e| {
-        StorageError::CorruptedData(format!("Invalid provenance in WAL entry: {}", e))
+        StorageError::CorruptedData(format!("Invalid provenance in WAL entry: {e}"))
     })?;
     Ok(Some(provenance))
 }
@@ -1958,8 +1941,7 @@ fn parse_opt_tombstone_version_id(
     }
     let vid = VersionId::new(raw).map_err(|e| {
         Error::Storage(StorageError::CorruptedData(format!(
-            "Invalid tombstone version ID in WAL {}: {}",
-            context, e
+            "Invalid tombstone version ID in WAL {context}: {e}"
         )))
     })?;
     Ok(Some(vid))
@@ -2158,7 +2140,7 @@ pub(crate) fn parse_entry_at(
     let lsn = LSN(read_u64(buffer, &mut cur, "WAL entry header")?);
 
     let (timestamp, _) = HybridTimestamp::deserialize(rest(buffer, cur)).map_err(|e| {
-        StorageError::CorruptedData(format!("Failed to deserialize timestamp: {}", e))
+        StorageError::CorruptedData(format!("Failed to deserialize timestamp: {e}"))
     })?;
     advance(&mut cur, 12)?;
 
@@ -2195,8 +2177,7 @@ pub(crate) fn parse_entry_at(
         OP_ABORT_TX if is_framed_version(version) => parse_abort_tx_op(buffer, &mut cur)?,
         _ => {
             return Err(StorageError::CorruptedData(format!(
-                "Unknown WAL operation type: {}",
-                op_type
+                "Unknown WAL operation type: {op_type}"
             ))
             .into());
         }

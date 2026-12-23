@@ -103,7 +103,7 @@ fn test_ripple_lagged() {
 
     // Create nodes
     let a = db.create_node("S", props.clone()).unwrap();
-    let b = db.create_node("T", props.clone()).unwrap();
+    let b = db.create_node("T", props).unwrap();
 
     // Pattern: Spike at T=2s for A, T=5s for B (Lag 3s)
     update_at(a, 2 * bin, 1.0); // Flux 1.0 at bin 2
