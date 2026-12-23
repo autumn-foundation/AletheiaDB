@@ -59,7 +59,7 @@ use aletheiadb::mcp::{
 };
 use autumn_web::prelude::{Json, Path, Query, get, post};
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 
 /// The dispatch-routed budgetable edge reads, each paired with (a) the
 /// **hardcoded literal tool name** it pins in its `dispatch_tool_json(...)` call
@@ -308,6 +308,72 @@ where
         // the parameter being absent, never `Some(vec![])`.
         if items.is_empty() { None } else { Some(items) }
     }))
+}
+
+/// Fold the Issue #3348 provenance filter into the raw arguments object, each
+/// parameter only when present. Dispatch reads the filter off the raw
+/// arguments, validates it, and applies it.
+///
+/// Every tool in the main crate's `PROVENANCE_FILTERABLE_TOOLS` must declare
+/// these four fields and call this: serde drops an undeclared parameter, and
+/// the read then returns unfiltered facts with no sign of it (Issue #4008).
+pub(crate) fn insert_provenance_filter(
+    args: &mut Map<String, Value>,
+    provenance_source: Option<String>,
+    provenance_sources: Option<Vec<String>>,
+    min_confidence: Option<f64>,
+    include_unattributed: Option<bool>,
+) {
+    insert_opt(
+        args,
+        "provenance_source",
+        provenance_source.map(Value::from),
+    );
+    insert_opt(
+        args,
+        "provenance_sources",
+        provenance_sources.map(Value::from),
+    );
+    // A query string can carry `NaN` or `inf`; JSON cannot, and `Value::from`
+    // makes them null, which dispatch reads as "no filter". Forward the text
+    // instead, so dispatch rejects it.
+    insert_opt(
+        args,
+        "min_confidence",
+        min_confidence
+            .map(|c| Number::from_f64(c).map_or_else(|| Value::from(c.to_string()), Value::Number)),
+    );
+    insert_opt(
+        args,
+        "include_unattributed",
+        include_unattributed.map(Value::from),
+    );
+}
+
+/// Deserialize the Issue #3348 `provenance_sources` query parameter.
+///
+/// One plain value is a comma-separated list (`?provenance_sources=a,b`), like
+/// `namespace`. A repeated or bracketed key (`?provenance_sources[]=a`, the
+/// form `/mcp` sends) is a list already and is taken verbatim, so a source that
+/// contains a comma can be named. An empty value stays an empty list, which
+/// dispatch rejects: a filter that names no source must not read as no filter.
+pub(crate) fn de_provenance_sources<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(
+        Option::<OneOrMany>::deserialize(deserializer)?.map(|sources| match sources {
+            OneOrMany::Many(items) => items,
+            OneOrMany::One(joined) => joined
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(str::to_string)
+                .collect(),
+        }),
+    )
 }
 
 /// Convert the HTTP query-string `namespace` scope value into the raw MCP
@@ -588,6 +654,16 @@ pub struct AdjacencyQuery {
     pub as_of_valid_time: Option<String>,
     /// See `as_of_valid_time`.
     pub as_of_transaction_time: Option<String>,
+    /// #3348: keep only facts whose provenance source equals this value.
+    pub provenance_source: Option<String>,
+    /// #3348: keep facts whose provenance source is any of these.
+    /// See [`crate::edge_tools::de_provenance_sources`] for the query forms.
+    #[serde(default, deserialize_with = "crate::edge_tools::de_provenance_sources")]
+    pub provenance_sources: Option<Vec<String>>,
+    /// #3348: keep facts whose recorded confidence is at least this, in `[0, 1]`.
+    pub min_confidence: Option<f64>,
+    /// #3348: also keep facts with no recorded provenance.
+    pub include_unattributed: Option<bool>,
 }
 
 /// Build the raw adjacency arguments (node_id + filter/flag + #3353 budget +
@@ -615,6 +691,13 @@ fn adjacency_args(node_id: u64, opts: AdjacencyQuery) -> Value {
     );
     insert_opt(&mut args, "use_cursor", opts.use_cursor.map(Value::from));
     insert_opt(&mut args, "cursor", opts.cursor.map(Value::from));
+    insert_provenance_filter(
+        &mut args,
+        opts.provenance_source,
+        opts.provenance_sources,
+        opts.min_confidence,
+        opts.include_unattributed,
+    );
     Value::Object(args)
 }
 

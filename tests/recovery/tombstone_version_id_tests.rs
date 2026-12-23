@@ -653,7 +653,7 @@ fn live_delete_tombstone_id_survives_crash() -> Result<()> {
         tx.commit().expect("commit");
 
         // Hard crash: leak the handle so Drop never persists anything.
-        std::mem::forget(db);
+        db.simulate_crash();
         id
     };
 

@@ -30,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `resolved` now with its fate (`superseded`, `withdrawn` or `refreshed`), and
   `until`, the checkpoint for the next call. Read-only, cursor-paged.
 
+- Import of a Parquet history export: `Importer::history_from_parquet` and
+  `aletheia import --format parquet --mode history` rebuild the valid-time
+  history of each node and edge, retracted ones included, so `AS OF VALID_TIME`
+  answers match the source at every valid time (#3990). `aletheia import` also
+  takes `--edge-label-column`, so one edge file can hold several types.
 - Edge builds: a rolling GitHub prerelease tagged `edge`, rebuilt daily from
   trunk, with the `aletheia` CLI archives and the Python wheels. Never
   published to crates.io or PyPI (ADR-0075).
@@ -54,6 +59,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Two live handles on one data directory no longer lose a committed write.
+  Both used to open, hand out the same ids and acknowledge their commits, and
+  the next open kept only one of them. Every open now takes a file lock, and a
+  second one, from the same process or another, is refused with
+  `StorageError::DatabaseLocked` (`FAILED_PRECONDITION`). A setup that opened a
+  directory twice, such as a CLI command against the directory of a running
+  server, must close the other handle or use the daemon. See ADR-0077
+  (Issue #4030).
 - The `delete_node` and `delete_edge` tool descriptions, the `apply_batch`
   schema and the guides no longer say that a delete's `valid_time` records when
   a fact stopped being true. A delete withdraws the fact at every valid time,
@@ -108,6 +121,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place of a `version_id` say so and list the ids the entity has, under
   `details.versions` (#4045). An id that belongs to another entity is now
   `NOT_FOUND`, not `INTERNAL`.
+- The Parquet guide said that a current-state round trip keeps
+  `AS OF VALID_TIME` answers. It does so only at or after each entity's current
+  `valid_time`; the guide now says that and points to the history round trip
+  (#3990). `nodes_from_parquet` and `edges_from_parquet` now refuse a history
+  export, which they used to load as one entity per row.
+- `aletheia-daemon` applies the provenance filter (`provenance_source`,
+  `provenance_sources`, `min_confidence`, `include_unattributed`) on
+  `get_node`, `list_nodes`, `get_outgoing_edges`, `get_incoming_edges`,
+  `traverse`, `find_similar` and `hybrid_query`, over REST and `/mcp`. It
+  dropped the parameters and returned unfiltered facts, so a client that asked
+  for `min_confidence=0.9` got low-confidence facts with no sign that the
+  filter was ignored. An invalid filter is now `INVALID_ARGUMENT` (Issue #4008).
 - AQL `WHERE` tests the node each condition names. A condition on any node
   but the last of a `MATCH` pattern tested the last node instead:
   `MATCH (n:Person)-[:KNOWS]->(f:Person) WHERE n.age = 10` returned the
@@ -169,6 +194,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed fact (#4042). Both now take their candidates from trust reach. The
   preview also stops counting, as `unchanged`, facts the evaluator never reads
   the target for, and `MAX_DOWNSTREAM_PER_VERSION` is gone from both modules.
+- History no longer loses a version when a version id is used two times
+  (Issue #4072). Storage replaced the old version, with no error, and counted
+  it again, so `stats()` drifted (and panicked in a debug build). Storage now
+  refuses the id with `InconsistentState` and changes nothing. A commit that
+  meets it fails before its WAL append, and later commits go on.
+- WAL replay no longer reuses a version id (Issue #4072). A create does not log
+  its id, and replay could give it the id that a later update or delete logs,
+  when transactions took their ids in one order and committed in another. That
+  update was then missing from history after a crash, a point-in-time restore,
+  or on a replica. Replay now skips the logged ids, and records an operation
+  whose id is in use under a new one.
+- Opening a database fails if its version-history file does not restore. It
+  used to print a warning and open with part of the history, which the next
+  persist then wrote over the file (Issue #4072).
 
 ### Changed
 

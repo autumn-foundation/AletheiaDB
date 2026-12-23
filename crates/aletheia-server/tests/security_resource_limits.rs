@@ -416,12 +416,16 @@ async fn blocking_body_returns_its_value_and_releases_the_slot() {
 
 /// A panicking body is an internal error, never a retriable timeout, and its
 /// slot is released.
+///
+/// The deadline is long because the panic hook runs inside the body: with
+/// `RUST_BACKTRACE=1` and a cold page cache, it takes several seconds to read
+/// the debug info.
 #[tokio::test]
 async fn blocking_body_panic_is_internal_and_releases_the_slot() {
     let limiter = InFlightLimiter::new(1);
     let guard = limiter.try_acquire().expect("slot");
     let out: Result<(), _> =
-        run_blocking_with_timeout(Duration::from_secs(5), false, guard, || panic!("boom")).await;
+        run_blocking_with_timeout(Duration::from_mins(2), false, guard, || panic!("boom")).await;
     assert!(
         matches!(out, Err(AletheiaHttpError::Internal(_))),
         "expected Internal, got {out:?}"

@@ -71,7 +71,7 @@
 //! `{"error":{"code":...}}`); we return that JSON verbatim with a 200, matching
 //! the MCP method's `String` return exactly.
 
-use crate::edge_tools::{insert_as_of, insert_budget, insert_opt};
+use crate::edge_tools::{insert_as_of, insert_budget, insert_opt, insert_provenance_filter};
 use crate::security::resource_limits::{check_byte_cap_of, run_blocking_with_timeout};
 use crate::security::{Authorized, ReadClass, ServerSecurityState};
 use crate::state::ServerState;
@@ -167,6 +167,14 @@ pub struct FindSimilarBody {
     pub as_of_valid_time: Option<Value>,
     /// See `as_of_valid_time`.
     pub as_of_transaction_time: Option<Value>,
+    /// #3348: keep only facts whose provenance source equals this value.
+    pub provenance_source: Option<String>,
+    /// #3348: keep facts whose provenance source is any of these.
+    pub provenance_sources: Option<Vec<String>>,
+    /// #3348: keep facts whose recorded confidence is at least this, in `[0, 1]`.
+    pub min_confidence: Option<f64>,
+    /// #3348: also keep facts with no recorded provenance.
+    pub include_unattributed: Option<bool>,
 }
 
 /// `find_similar` — k-nearest-neighbor search for nodes whose `property_name`
@@ -216,6 +224,13 @@ pub async fn find_similar(
     );
     insert_opt(&mut args, "namespace", opts.namespace);
     insert_opt(&mut args, "fusion_policy", opts.fusion_policy);
+    insert_provenance_filter(
+        &mut args,
+        opts.provenance_source,
+        opts.provenance_sources,
+        opts.min_confidence,
+        opts.include_unattributed,
+    );
     dispatch_slow_read(&security, &state, "find_similar", Value::Object(args)).await
 }
 
@@ -277,6 +292,14 @@ pub struct HybridQueryBody {
     pub as_of_valid_time: Option<Value>,
     /// See `as_of_valid_time`.
     pub as_of_transaction_time: Option<Value>,
+    /// #3348: keep only facts whose provenance source equals this value.
+    pub provenance_source: Option<String>,
+    /// #3348: keep facts whose provenance source is any of these.
+    pub provenance_sources: Option<Vec<String>>,
+    /// #3348: keep facts whose recorded confidence is at least this, in `[0, 1]`.
+    pub min_confidence: Option<f64>,
+    /// #3348: also keep facts with no recorded provenance.
+    pub include_unattributed: Option<bool>,
 }
 
 /// `hybrid_query` — combined graph traversal + vector similarity + temporal
@@ -355,6 +378,13 @@ pub async fn hybrid_query(
     );
     insert_opt(&mut args, "namespace", opts.namespace);
     insert_opt(&mut args, "fusion_policy", opts.fusion_policy);
+    insert_provenance_filter(
+        &mut args,
+        opts.provenance_source,
+        opts.provenance_sources,
+        opts.min_confidence,
+        opts.include_unattributed,
+    );
     dispatch_slow_read(&security, &state, "hybrid_query", Value::Object(args)).await
 }
 

@@ -165,7 +165,9 @@ ALETHEIADB_MCP_API_KEY="$WRITER_KEY" \
 
 Pointing `ALETHEIADB_DATA_DIR` at the same directory as the HTTP server
 makes keys minted in Step 2 work here too (shared
-`{data_dir}/auth/keys.json`). The MCP server also honors
+`{data_dir}/auth/keys.json`). Stop the HTTP server first: only one process can
+have a data directory open. To run both at once, use
+[daemon mode](daemon-mode.md). The MCP server also honors
 `ALETHEIADB_BOOTSTRAP_ADMIN_KEY`.
 
 A request denied for role reasons returns a structured error the caller

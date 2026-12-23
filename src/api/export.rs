@@ -18,6 +18,9 @@
 //!   `valid_from`, `valid_to` (**null = open interval**, never a sentinel),
 //!   `transaction_time`, `transaction_to`, a `tombstone` marker, and the five
 //!   provenance columns. Filter `transaction_to IS NULL` for the current belief.
+//!   [`Importer::history_from_parquet`](crate::api::import::Importer::history_from_parquet)
+//!   reads these files back. Use them, not the current-state files, to keep the answers
+//!   of `AS OF VALID_TIME` before an entity's last update.
 //!
 //! # Streaming and memory
 //!
@@ -52,6 +55,14 @@ mod parquet;
 /// `properties_json` column of an AletheiaDB export back into native properties.
 #[cfg(feature = "parquet")]
 pub(crate) use parquet::overflow_json_to_value;
+
+/// The column names and file metadata of an export, so the importer reads what the
+/// exporter writes.
+#[cfg(feature = "parquet")]
+pub(crate) use parquet::{
+    COL_ID, COL_PROPERTIES_JSON, COL_STRUCTURAL, COL_TRANSACTION_TO, COL_VALID_FROM, COL_VALID_TO,
+    META_ENTITY, META_MODE, META_SCHEMA_VERSION, MODE_HISTORY,
+};
 
 #[cfg(all(test, feature = "parquet"))]
 mod tests;

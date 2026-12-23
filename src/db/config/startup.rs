@@ -21,6 +21,7 @@ use crate::encryption::config::EncryptionConfig;
 use crate::index::temporal::TemporalIndexes;
 use crate::query::planner::Statistics;
 use crate::storage::current::CurrentStorage;
+use crate::storage::dir_lock::DirLock;
 use crate::storage::historical::HistoricalStorage;
 use crate::storage::index_persistence::IndexPersistenceManager;
 use crate::storage::index_persistence::tracker::PersistenceTracker;
@@ -95,6 +96,18 @@ pub(super) fn data_root(config: &AletheiaDBConfig) -> PathBuf {
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Claims every directory a database with `config` writes to (Issue #4030):
+/// the WAL directory and, with index persistence on, the persistence
+/// directory.
+pub(in crate::db) fn lock_dirs(config: &AletheiaDBConfig) -> Result<Arc<DirLock>> {
+    let wal_dir = config.wal.wal_dir.as_path();
+    if config.persistence.enabled {
+        DirLock::acquire(&[wal_dir, &config.persistence.data_dir])
+    } else {
+        DirLock::acquire(&[wal_dir])
+    }
 }
 
 /// Applies the durable encryption-state authority to `config` (Issue #3616).
@@ -271,6 +284,7 @@ impl AtRestKeys {
 pub(super) fn open_wal(
     config: &AletheiaDBConfig,
     keys: &AtRestKeys,
+    dir_lock: &Arc<DirLock>,
 ) -> Result<(Arc<ConcurrentWalSystem>, Vec<WalEntry>)> {
     let wal_system_config = wal_system_config_from(
         config.wal.clone(),
@@ -278,6 +292,7 @@ pub(super) fn open_wal(
         keys.provisioned_key_version,
     );
     let wal = Arc::new(ConcurrentWalSystem::new(wal_system_config)?);
+    wal.hold_dir_lock(Arc::clone(dir_lock));
 
     #[cfg(not(target_arch = "wasm32"))]
     if config.encryption.enabled && config.persistence.enabled {
@@ -433,6 +448,7 @@ pub(super) fn assemble(
     keys: &AtRestKeys,
     registries: Registries,
     data_root: &Path,
+    dir_lock: Arc<DirLock>,
 ) -> AletheiaDB {
     // The temporal index cap follows the historical cap, with room for
     // structural versions.
@@ -515,6 +531,7 @@ pub(super) fn assemble(
         #[cfg(not(target_arch = "wasm32"))]
         replication_server: None,
         remove_dir_on_close: crate::db::close_dir::RemoveDirOnClose::default(),
+        dir_lock,
         _tempdir: None,
     }
 }
@@ -589,7 +606,7 @@ impl AletheiaDB {
             &self.node_id_gen,
             &self.edge_id_gen,
             &self.version_id_gen,
-        );
+        )?;
         // The ephemeral wasm profile has no persisted indexes.
         #[cfg(target_arch = "wasm32")]
         let loaded_lsn: Option<u64> = {

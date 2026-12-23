@@ -69,7 +69,8 @@
 //! [`crate::mcp_args`] puts a caller's flat arguments there.
 
 use crate::edge_tools::{
-    OneOrMany, insert_as_of, insert_budget, insert_opt, namespace_query_value,
+    OneOrMany, insert_as_of, insert_budget, insert_opt, insert_provenance_filter,
+    namespace_query_value,
 };
 use crate::security::resource_limits::{check_byte_cap_of, run_blocking_with_timeout};
 use crate::security::{Authorized, ReadClass, ServerSecurityState, WriteClass};
@@ -120,6 +121,16 @@ pub struct GetNodeQuery {
     pub as_of_valid_time: Option<String>,
     /// See `as_of_valid_time`.
     pub as_of_transaction_time: Option<String>,
+    /// #3348: keep only facts whose provenance source equals this value.
+    pub provenance_source: Option<String>,
+    /// #3348: keep facts whose provenance source is any of these.
+    /// See [`crate::edge_tools::de_provenance_sources`] for the query forms.
+    #[serde(default, deserialize_with = "crate::edge_tools::de_provenance_sources")]
+    pub provenance_sources: Option<Vec<String>>,
+    /// #3348: keep facts whose recorded confidence is at least this, in `[0, 1]`.
+    pub min_confidence: Option<f64>,
+    /// #3348: also keep facts with no recorded provenance.
+    pub include_unattributed: Option<bool>,
 }
 
 /// `get_node` — fetch a node by id, with bi-temporal bounds. HTTP + MCP tool.
@@ -159,6 +170,13 @@ pub async fn get_node(
         &mut args,
         "namespace",
         namespace_query_value(opts.namespace),
+    );
+    insert_provenance_filter(
+        &mut args,
+        opts.provenance_source,
+        opts.provenance_sources,
+        opts.min_confidence,
+        opts.include_unattributed,
     );
     tool_json(server.dispatch_tool_json("get_node", Value::Object(args)))
 }
@@ -211,6 +229,16 @@ pub struct ListNodesQuery {
     pub as_of_valid_time: Option<String>,
     /// See `as_of_valid_time`.
     pub as_of_transaction_time: Option<String>,
+    /// #3348: keep only facts whose provenance source equals this value.
+    pub provenance_source: Option<String>,
+    /// #3348: keep facts whose provenance source is any of these.
+    /// See [`crate::edge_tools::de_provenance_sources`] for the query forms.
+    #[serde(default, deserialize_with = "crate::edge_tools::de_provenance_sources")]
+    pub provenance_sources: Option<Vec<String>>,
+    /// #3348: keep facts whose recorded confidence is at least this, in `[0, 1]`.
+    pub min_confidence: Option<f64>,
+    /// #3348: also keep facts with no recorded provenance.
+    pub include_unattributed: Option<bool>,
 }
 
 /// The `property_value` filter: `text` as a string, or `json` parsed.
@@ -295,6 +323,13 @@ pub async fn list_nodes(
         &mut args,
         "namespace",
         namespace_query_value(opts.namespace),
+    );
+    insert_provenance_filter(
+        &mut args,
+        opts.provenance_source,
+        opts.provenance_sources,
+        opts.min_confidence,
+        opts.include_unattributed,
     );
     let args = Value::Object(args);
 
