@@ -163,7 +163,6 @@
 //!
 //! - **Reuse converters**: Create one [`AstConverter`] and reuse it for multiple
 //!   queries with the same parameters
-//! - **Parameterize queries**: Parameterized queries can be cached and reused
 //! - **Avoid large IN lists**: Large `IN [...]` clauses are converted to sequential
 //!   value checks; consider using joins for very large lists
 
@@ -2348,7 +2347,6 @@ pub fn parse_query(aql: &str) -> Result<Query> {
 /// Parameters allow dynamic values without string concatenation, which:
 ///
 /// - Prevents injection vulnerabilities
-/// - Enables query plan caching
 /// - Provides type safety
 ///
 /// # Arguments
