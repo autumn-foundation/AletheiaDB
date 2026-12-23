@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use aletheiadb::api::transaction::WriteRequestOptions;
+use aletheiadb::api::transaction::{WriteOps, WriteRequestOptions};
 use aletheiadb::config::{AletheiaDBConfig, WalConfigBuilder};
 use aletheiadb::core::error::Error;
 use aletheiadb::core::id::{EdgeId, NodeId};
@@ -1555,4 +1555,54 @@ fn pitr_replays_updates_of_a_base_node_after_a_create() {
         &set_node(1),
         &set_node(2),
     ]);
+}
+
+/// A restore keeps the version id that each create reported, also when the
+/// ids in the log have gaps and are out of order (Issue #4143).
+#[test]
+#[serial]
+fn pitr_keeps_the_version_id_of_each_create() {
+    let tmp = TempDir::new().unwrap();
+    let wal = tmp.path().join("wal");
+    let albk = tmp.path().join("base.albk");
+    let archive = tmp.path().join("archive");
+    let props = || PropertyMapBuilder::new().insert("k", 1).build();
+    let missing = NodeId::new(998).unwrap();
+
+    let db = AletheiaDB::with_unified_config(source_config(&wal)).unwrap();
+    let base = db.create_node("Doc", props()).unwrap();
+    db.backup(&albk).unwrap();
+    // Refused, but it uses up a version id.
+    db.create_edge(missing, base, "CITES", props()).unwrap_err();
+    let mut early = db.write_transaction().unwrap();
+    let first = early.create_node("Doc", props()).unwrap();
+    let second = db.create_node("Doc", props()).unwrap();
+    let edge = early.create_edge(base, first, "CITES", props()).unwrap();
+    early.commit().unwrap();
+
+    let ids = |db: &AletheiaDB| {
+        [
+            db.get_node(first).unwrap().current_version,
+            db.get_node(second).unwrap().current_version,
+            db.get_edge(edge).unwrap().current_version,
+        ]
+    };
+    let expected = ids(&db);
+    let latest = db
+        .get_edge(edge)
+        .unwrap()
+        .metadata
+        .commit_timestamp
+        .unwrap();
+    copy_wal_dir(&wal, &archive);
+    drop(db);
+
+    let restored = AletheiaDB::restore_to_data_dir_at(
+        &albk,
+        &archive,
+        PitrTarget::AsOf(latest),
+        &tmp.path().join("db"),
+    )
+    .unwrap();
+    assert_eq!(ids(&restored), expected);
 }

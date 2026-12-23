@@ -87,6 +87,7 @@ mod replay;
 ///
 /// let op = WalOperation::CreateNode {
 ///     node_id,
+///     version_id: None,
 ///     label,
 ///     properties: PropertyMap::default(),
 ///     valid_from: ts,
@@ -275,13 +276,15 @@ pub(crate) fn replay_entries_into_storage_with_constraints(
     Ok((wal.current_lsn(), max_node_id, max_edge_id, next_version_id))
 }
 
-/// The version id that `operation` logs, if any. A create logs none, and nor
-/// do the closes of old segments (Issue #3406).
+/// The version id that `operation` logs, if any. The creates (Issue #4143) and
+/// the closes (Issue #3406) of old segments log none.
 const fn logged_version_id(operation: &WalOperation) -> Option<VersionId> {
     match operation {
         WalOperation::UpdateNode { version_id, .. }
         | WalOperation::UpdateEdge { version_id, .. } => Some(*version_id),
-        WalOperation::DeleteNode { version_id, .. }
+        WalOperation::CreateNode { version_id, .. }
+        | WalOperation::CreateEdge { version_id, .. }
+        | WalOperation::DeleteNode { version_id, .. }
         | WalOperation::DeleteEdge { version_id, .. }
         | WalOperation::RetractNode { version_id, .. }
         | WalOperation::RetractEdge { version_id, .. } => *version_id,

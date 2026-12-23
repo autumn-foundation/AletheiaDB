@@ -10,7 +10,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! aletheiadb = { version = "0.6", features = ["sharding-rpc"] }
+//! aletheiadb = { version = "0.5", features = ["sharding-rpc"] }
 //! ```
 //!
 //! # Example

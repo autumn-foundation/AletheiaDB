@@ -258,6 +258,7 @@ fn test_checkpoint_recovery_with_wal_replay() -> Result<()> {
             .insert("name", format!("Initial{i}"))
             .build();
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i)?,
             label: GLOBAL_INTERNER.intern("Person").unwrap(),
             properties: props,
@@ -302,6 +303,7 @@ fn test_checkpoint_recovery_with_wal_replay() -> Result<()> {
             .insert("name", format!("WalNode{i}"))
             .build();
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i)?,
             label: GLOBAL_INTERNER.intern("Person").unwrap(),
             properties: props,
@@ -402,6 +404,7 @@ fn test_recovery_without_persisted_state() -> Result<()> {
     for i in 1..=3 {
         let props = PropertyMapBuilder::new().insert("value", i as i64).build();
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i)?,
             label: GLOBAL_INTERNER.intern("Test").unwrap(),
             properties: props,
@@ -795,6 +798,7 @@ fn test_wal_replay_create_edge() -> Result<()> {
     // Create nodes first
     for i in 1..=2 {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i)?,
             label: GLOBAL_INTERNER.intern("Person").unwrap(),
             properties: PropertyMapBuilder::new()
@@ -807,6 +811,7 @@ fn test_wal_replay_create_edge() -> Result<()> {
 
     // Create edge
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id: EdgeId::new(1)?,
         source: NodeId::new(1)?,
         target: NodeId::new(2)?,
@@ -850,6 +855,7 @@ fn test_wal_replay_update_node() -> Result<()> {
 
     // Create node
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMapBuilder::new()
@@ -907,6 +913,7 @@ fn test_wal_replay_update_edge() -> Result<()> {
     // Create nodes first
     for i in 1..=2 {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i)?,
             label: GLOBAL_INTERNER.intern("Person").unwrap(),
             properties: PropertyMapBuilder::new().build(),
@@ -919,6 +926,7 @@ fn test_wal_replay_update_edge() -> Result<()> {
 
     // Create edge
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: NodeId::new(1)?,
         target: NodeId::new(2)?,
@@ -970,6 +978,7 @@ fn test_wal_replay_delete_node() -> Result<()> {
 
     // Create node
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("ToDelete").unwrap(),
         properties: PropertyMapBuilder::new().insert("temp", true).build(),
@@ -1016,6 +1025,7 @@ fn test_wal_replay_delete_edge() -> Result<()> {
     // Create nodes
     for i in 1..=2 {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i)?,
             label: GLOBAL_INTERNER.intern("Person").unwrap(),
             properties: PropertyMapBuilder::new().build(),
@@ -1028,6 +1038,7 @@ fn test_wal_replay_delete_edge() -> Result<()> {
 
     // Create edge
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: NodeId::new(1)?,
         target: NodeId::new(2)?,
@@ -1075,6 +1086,7 @@ fn test_wal_replay_checkpoint_marker() -> Result<()> {
 
     // Create a node
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(1)?,
         label: GLOBAL_INTERNER.intern("Test").unwrap(),
         properties: PropertyMapBuilder::new().build(),
@@ -1090,6 +1102,7 @@ fn test_wal_replay_checkpoint_marker() -> Result<()> {
 
     // Create another node
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(2)?,
         label: GLOBAL_INTERNER.intern("Test").unwrap(),
         properties: PropertyMapBuilder::new().build(),
@@ -1501,6 +1514,7 @@ fn test_wal_replay_updates_id_generators() -> Result<()> {
 
     // Add entry with high node ID
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(500)?,
         label: GLOBAL_INTERNER.intern("HighId").unwrap(),
         properties: PropertyMapBuilder::new().build(),
@@ -1510,6 +1524,7 @@ fn test_wal_replay_updates_id_generators() -> Result<()> {
 
     // Add entry with high edge ID
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id: EdgeId::new(600)?,
         source: NodeId::new(1)?,
         target: NodeId::new(500)?,
@@ -1697,6 +1712,7 @@ fn test_recovery_with_checkpoint_no_cold_storage() -> Result<()> {
     // In a real scenario, WAL entries would be written before checkpoint
     for i in 1..=100 {
         let op = WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i)?,
             label: GLOBAL_INTERNER.intern(format!("Node{i}")).unwrap(),
             properties: PropertyMapBuilder::new().build(),
@@ -1807,6 +1823,7 @@ fn test_recovery_replays_wal_from_flushed_lsn() -> Result<()> {
     // Write WAL entries to advance LSN to 100+ (to match cold storage flushed_lsn)
     for i in 1..=100 {
         let op = WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i)?,
             label: GLOBAL_INTERNER.intern(format!("Node{i}")).unwrap(),
             properties: PropertyMapBuilder::new().build(),
@@ -1918,6 +1935,7 @@ fn test_recovery_validates_lsn_consistency() -> Result<()> {
     // Write WAL entries to advance LSN to 50
     for i in 1..=50 {
         let op = WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i)?,
             label: GLOBAL_INTERNER.intern(format!("Node{i}")).unwrap(),
             properties: PropertyMapBuilder::new().build(),
@@ -2053,6 +2071,7 @@ fn test_recover_legacy_v2_checkpoint_with_wal_replay_tail() -> Result<()> {
     let label = GLOBAL_INTERNER.intern("LegacyTail").unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label,
         properties: PropertyMapBuilder::new().insert("name", "Alice").build(),

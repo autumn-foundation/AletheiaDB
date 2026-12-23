@@ -1303,6 +1303,7 @@ fn test_recovery_after_concurrent_writes() {
                         let node_id =
                             NodeId::new((thread_id * appends_per_thread + i) as u64).unwrap();
                         let operation = WalOperation::CreateNode {
+                            version_id: None,
                             node_id,
                             label: GLOBAL_INTERNER.intern("CrashTest").unwrap(),
                             properties: PropertyMap::new(),
@@ -1436,6 +1437,7 @@ fn test_recovery_partial_flush_ordering() {
                         let node_id =
                             NodeId::new((thread_id * appends_per_thread + i) as u64).unwrap();
                         let operation = WalOperation::CreateNode {
+                            version_id: None,
                             node_id,
                             label: GLOBAL_INTERNER.intern("PartialCrashTest").unwrap(),
                             properties: PropertyMap::new(),

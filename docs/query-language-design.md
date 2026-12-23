@@ -504,7 +504,7 @@ each condition at the node it names. In
 `r` runs on the row of its target node, so it can be mixed with `f` in one
 `OR`. One condition that names two nodes of the pattern
 (`n.age = 10 OR f.age = 20`, or `NOT (n.age = 10 AND f.age = 20)`) is an error,
-and so is a condition on a node of an earlier comma-separated pattern. Cypher
+and so is a condition on a variable of an earlier comma-separated pattern. Cypher
 evaluates such conditions.
 
 ## Parser Architecture

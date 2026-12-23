@@ -519,10 +519,12 @@ struct EdgeScope {
     /// All node variable names declared across the MATCH patterns.
     node_vars: HashSet<String>,
     /// Hop index of each node variable of the last MATCH pattern: `0` for its
-    /// first node, `k` for the node its `k`-th relationship reaches. The rows
-    /// of an earlier comma-separated pattern do not reach the `WHERE`, so its
-    /// variables have no entry. A repeated variable keeps its last index.
+    /// first node, `k` for the node its `k`-th relationship reaches. A
+    /// repeated variable keeps its last index.
     node_positions: HashMap<String, usize>,
+    /// Node and relationship variables of the earlier comma-separated
+    /// patterns. The pipeline keeps the rows of the last pattern only.
+    earlier_vars: HashSet<String>,
     /// Number of relationships in the last MATCH pattern.
     hops: usize,
     /// The single relationship variable, iff the MATCH has exactly one
@@ -549,10 +551,12 @@ impl EdgeScope {
         };
         let mut rel_vars = HashSet::new();
         let mut node_vars = HashSet::new();
-        let mut node_positions = HashMap::new();
+        let mut node_positions: HashMap<String, usize> = HashMap::new();
+        let mut earlier_vars = HashSet::new();
         let mut hops = 0;
         let mut rels: Vec<&RelationshipPattern> = Vec::new();
         for pattern in patterns {
+            earlier_vars.extend(rel_vars.iter().chain(&node_vars).cloned());
             node_positions.clear();
             hops = 0;
             for el in &pattern.elements {
@@ -584,6 +588,7 @@ impl EdgeScope {
             rel_vars,
             node_vars,
             node_positions,
+            earlier_vars,
             hops,
             single_hop_rel,
             multi_hop,
@@ -600,7 +605,8 @@ impl EdgeScope {
     /// reads that target node too.
     ///
     /// A row carries one node, so a condition that names nodes at two
-    /// positions, or a node of an earlier comma-separated pattern, is refused.
+    /// positions, or a variable of an earlier comma-separated pattern, is
+    /// refused.
     fn position(&self, expr: &PredicateExpr) -> Result<usize> {
         let mut vars = Vec::new();
         collect_predicate_vars(expr, &mut vars);
@@ -608,11 +614,11 @@ impl EdgeScope {
         for var in vars {
             let position = match self.node_positions.get(var) {
                 Some(position) => *position,
-                None if self.node_vars.contains(var) => {
+                None if self.earlier_vars.contains(var) => {
                     return Err(Error::Query(QueryError::UnsupportedFeature {
                         feature: format!(
                             "WHERE condition on '{var}', which only an earlier comma-separated \
-                             MATCH pattern binds; name the node in the last pattern"
+                             MATCH pattern binds; name a variable of the last pattern"
                         ),
                     }));
                 }
@@ -1493,7 +1499,7 @@ impl AstConverter {
         ops: &mut Vec<QueryOp>,
         scope: &EdgeScope,
     ) -> Result<()> {
-        if scope.hops == 0 && scope.node_positions.len() == scope.node_vars.len() {
+        if scope.hops == 0 && scope.earlier_vars.is_empty() {
             let predicate = self.convert_predicate(&where_clause.predicate, scope)?;
             ops.push(QueryOp::Filter(predicate));
             return Ok(());

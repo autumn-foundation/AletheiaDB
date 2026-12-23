@@ -96,9 +96,24 @@ for row in rows:
     print(row["kind"], row["entity"])
 ```
 
-A `RETURN` of several variables gives rows of kind `bindings`: `row["bindings"]`
-maps each variable to its entity. Computed values, such as `COUNT(*)` or
-`a.name` next to another variable, are in `row["columns"]`.
+Computed values, such as aggregates, are in `row["columns"]`:
+
+```python
+rows = db.execute_cypher("MATCH (n:Person) RETURN n.dept, count(*) AS people")
+for row in rows:
+    print(row["columns"]["n.dept"], row["columns"]["people"])
+```
+
+`row["kind"]` says where the data of a row is. `execute_aql` returns the same shape.
+
+| `kind` | Data | Example |
+|---|---|---|
+| `node`, `edge`, `node_id`, `edge_id` | `row["entity"]` | `RETURN n` |
+| `bindings` | `row["bindings"]`, a dict of variable to entity | `RETURN a, b` |
+| `columns` | `row["columns"]`, a dict of name to value | `RETURN count(n)` |
+| `null` | None: an `OPTIONAL MATCH` found no match | |
+
+A row of an entity or `bindings` kind also has `row["columns"]` when the query returns computed values next to the entities (`RETURN a, b.name`), and `row["score"]` for a vector search.
 
 ## API
 

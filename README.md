@@ -49,12 +49,11 @@ timings: **[60-Second Quickstart guide →](docs/guides/quickstart.md)**
 
 ```toml
 [dependencies]
-aletheiadb = "0.6"
+aletheiadb = "0.5"
 ```
 
 Requires Rust 1.92+ (1.97+ with the `http-server` feature).
-Upgrading from 0.4.x? Read the [0.4 → 0.5](docs/guides/migration-0.4-to-0.5.md) and
-[0.5 → 0.6](docs/guides/migration-0.5-to-0.6.md) migration guides, then upgrade in one step
+Upgrading from 0.4.x? See the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md)
 (from 0.3.x: the [0.3 → 0.4 guide](docs/guides/migration-0.3-to-0.4.md) first).
 
 To try trunk without building it, the rolling
@@ -235,7 +234,7 @@ All features are off by default except `config-toml`.
 
 `nova` does **not** include `semantic-search` — use both flags if you want everything:
 ```toml
-aletheiadb = { version = "0.6", features = ["nova", "semantic-search"] }
+aletheiadb = { version = "0.5", features = ["nova", "semantic-search"] }
 ```
 
 ---
@@ -248,7 +247,6 @@ aletheiadb = { version = "0.6", features = ["nova", "semantic-search"] }
 | [Why AletheiaDB](docs/guides/why-aletheiadb.md) | The problem it solves; when to use it |
 | [Core Concepts](docs/guides/core-concepts.md) | Bi-temporal model, nodes, edges, WAL, vector search |
 | [Installation](docs/guides/installation.md) | Prerequisites, feature flags, building from source |
-| [0.5 → 0.6 Migration](docs/guides/migration-0.5-to-0.6.md) | Upgrading to 0.6.0 (0.5.0 was not published: read the 0.4 → 0.5 guide first) |
 | [0.4 → 0.5 Migration](docs/guides/migration-0.4-to-0.5.md) | Upgrading a 0.4.x deployment to 0.5.0 |
 | [0.3 → 0.4 Migration](docs/guides/migration-0.3-to-0.4.md) | Upgrading a 0.3.x deployment to 0.4.0 |
 | [0.2 → 0.3 Migration](docs/guides/migration-0.2-to-0.3.md) | Upgrading a 0.2.x deployment to 0.3.0 |
