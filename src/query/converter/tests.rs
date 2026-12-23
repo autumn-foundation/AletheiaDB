@@ -531,6 +531,29 @@ fn convert_namespace_scope_carried_on_vector_source() {
 }
 
 #[test]
+fn window_accumulator_grid_is_capped_over_aggregates() {
+    // Warden: the executor allocates one accumulator per (window x aggregate)
+    // before reading any data, so the aggregate count is a memory dimension
+    // just like the window count. A short query naming many aggregates over a
+    // wide, fine-grained range must be refused at convert time, allocating
+    // nothing. 99_999 one-minute windows x 2 aggregates > MAX_WINDOWS.
+    let aggs = ["COUNT(*)", "COUNT(*)"].join(", ");
+    let aql = format!(
+        "MATCH (v:N) WINDOW 1 minute OVER VALID_TIME FROM 0 TO 5999940000000 RETURN {aggs}"
+    );
+    let ast = Parser::parse(&aql).unwrap();
+    let err = AstConverter::new().convert(&ast).unwrap_err().to_string();
+    assert!(err.contains("window accumulators"), "{err}");
+
+    // A single aggregate over the same range stays within the cap.
+    let ok = format!(
+        "MATCH (v:N) WINDOW 1 minute OVER VALID_TIME FROM 0 TO 5999940000000 RETURN COUNT(*)"
+    );
+    let ast = Parser::parse(&ok).unwrap();
+    assert!(AstConverter::new().convert(&ast).is_ok());
+}
+
+#[test]
 fn convert_namespace_scope_carried_on_window() {
     // Regression pin (Issue #3349, PR2b): the self-contained WINDOW
     // terminal op has its own early `return Ok(Query { .., scope })`;

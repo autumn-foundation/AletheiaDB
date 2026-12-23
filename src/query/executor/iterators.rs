@@ -4546,6 +4546,10 @@ pub struct TemporalWindowAggregateIterator {
     historical: Arc<RwLock<HistoricalStorage>>,
     output: std::vec::IntoIter<QueryRow>,
     drained: bool,
+    /// Polled once per matched entity while the `historical` read lock is held,
+    /// so a timed-out query stops reconstructing history and releases the lock
+    /// rather than running its whole grid under a detached worker.
+    deadline: Option<DeadlinePoll>,
 }
 
 impl TemporalWindowAggregateIterator {
@@ -4561,7 +4565,17 @@ impl TemporalWindowAggregateIterator {
             historical,
             output: Vec::new().into_iter(),
             drained: false,
+            deadline: None,
         }
+    }
+
+    /// Poll `deadline` while the per-entity drain holds the `historical` read
+    /// lock (see [`DeadlinePoll`]). Without it the drain runs to completion
+    /// under the lock, so a timed-out query's detached worker keeps the lock
+    /// and starves writers.
+    pub(crate) fn with_deadline_poll(mut self, deadline: Option<DeadlinePoll>) -> Self {
+        self.deadline = deadline;
+        self
     }
 
     fn drain(&mut self) -> Result<()> {
@@ -4615,6 +4629,13 @@ impl TemporalWindowAggregateIterator {
         {
             let hist = self.historical.read();
             for node_id in &node_ids {
+                // Stop and drop the read lock if the query deadline has passed,
+                // rather than reconstructing every entity's history first.
+                if let Some(deadline) = self.deadline.as_mut()
+                    && let Some(breach) = deadline.breached()
+                {
+                    return Err(breach);
+                }
                 // Reconstruct the entity's valid-time timeline as believed at
                 // the transaction-time coordinate (#3363 AC: later corrections
                 // must not rewrite past analytics). Every version *recorded by*
@@ -4802,6 +4823,10 @@ pub struct TemporalJoinIterator {
     historical: Arc<RwLock<HistoricalStorage>>,
     output: std::vec::IntoIter<QueryRow>,
     drained: bool,
+    /// Polled once per matched row while the `historical` read lock is held,
+    /// mirroring [`TemporalWindowAggregateIterator`]: a timed-out join stops
+    /// and releases the lock instead of aligning every row under it.
+    deadline: Option<DeadlinePoll>,
 }
 
 impl TemporalJoinIterator {
@@ -4817,7 +4842,17 @@ impl TemporalJoinIterator {
             historical,
             output: Vec::new().into_iter(),
             drained: false,
+            deadline: None,
         }
+    }
+
+    /// Poll `deadline` while the alignment phase holds the `historical` read
+    /// lock (see [`DeadlinePoll`]). Without it the join runs to completion
+    /// under the lock, so a timed-out query's detached worker keeps the lock
+    /// and starves writers.
+    pub(crate) fn with_deadline_poll(mut self, deadline: Option<DeadlinePoll>) -> Self {
+        self.deadline = deadline;
+        self
     }
 
     /// Extract the node id for a participant from a matched row, per its
@@ -5001,6 +5036,12 @@ impl TemporalJoinIterator {
         let mut rows: Vec<QueryRow> = Vec::new();
         let hist = self.historical.read();
         for resolved in &resolved_rows {
+            // Stop and drop the read lock if the query deadline has passed.
+            if let Some(deadline) = self.deadline.as_mut()
+                && let Some(breach) = deadline.breached()
+            {
+                return Err(breach);
+            }
             let mut node_ids: Vec<NodeId> = Vec::with_capacity(resolved.len());
             let mut participants: Vec<Participant> = Vec::with_capacity(resolved.len());
             for (p, r) in self.spec.participants.iter().zip(resolved) {

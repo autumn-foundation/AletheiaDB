@@ -1205,8 +1205,9 @@ impl AstConverter {
 
         // Validate the range/granularity now (empty range, too many windows)
         // so a malformed spec fails at convert time with a structured error.
-        temporal_window::generate_windows(range_start_micros, range_end_micros, granularity)
-            .map_err(Self::window_error_to_query_error)?;
+        let windows =
+            temporal_window::generate_windows(range_start_micros, range_end_micros, granularity)
+                .map_err(Self::window_error_to_query_error)?;
 
         let as_of_system_time = match &window.as_of_system_time {
             Some(ts) => Timestamp::from(self.window_timestamp_micros(ts)?),
@@ -1218,6 +1219,27 @@ impl AstConverter {
             .iter()
             .map(|item| self.convert_window_agg_item(item, &match_var))
             .collect::<Result<Vec<_>>>()?;
+
+        // The executor allocates one accumulator per (window x aggregate)
+        // before it reads any stored data, so the number of aggregates is as
+        // much a resource dimension as the number of windows. `MAX_WINDOWS`
+        // caps the windows alone; cap their product so a short query naming
+        // many aggregates over a wide range cannot ask for unbounded memory
+        // regardless of what is stored (the accumulator grid stays within the
+        // same envelope as a single aggregate over the full window cap).
+        let cells = windows.len().saturating_mul(aggregates.len());
+        if cells > temporal_window::MAX_WINDOWS {
+            return Err(Error::Query(QueryError::InvalidParameter {
+                parameter: "temporal window".to_string(),
+                reason: format!(
+                    "the window granularity, range and {} aggregate(s) would allocate {cells} \
+                     window accumulators, exceeding the limit of {}; narrow the range, coarsen \
+                     the granularity, or return fewer aggregates",
+                    aggregates.len(),
+                    temporal_window::MAX_WINDOWS
+                ),
+            }));
+        }
 
         Ok(TemporalWindowSpec {
             granularity,

@@ -23,9 +23,9 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use aletheiadb::{AletheiaDB, WriteOps};
 use aletheiadb::core::property::PropertyMap;
 use aletheiadb::mcp::{AletheiaMcpServer, QueryLimitsConfig};
+use aletheiadb::{AletheiaDB, WriteOps};
 use serde_json::{Value, json};
 
 /// 99,999 one-minute windows: just under the documented window cap.
@@ -97,10 +97,7 @@ fn timed_out_window_query_does_not_block_writers() {
         ..QueryLimitsConfig::default()
     });
 
-    let answer = query(
-        &server,
-        &format!("MATCH (v:N) {RANGE} RETURN COUNT(*)"),
-    );
+    let answer = query(&server, &format!("MATCH (v:N) {RANGE} RETURN COUNT(*)"));
     assert_eq!(
         answer["error"]["code"].as_str(),
         Some("RESOURCE_EXHAUSTED"),

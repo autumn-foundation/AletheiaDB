@@ -745,22 +745,24 @@ impl QueryExecutor {
             )),
             // The historical storage gives each entity's valid-time history
             // for each window (Issue #3363).
-            PhysicalOp::TemporalWindowAggregate { spec, .. } => {
-                Box::new(iterators::TemporalWindowAggregateIterator::new(
+            PhysicalOp::TemporalWindowAggregate { spec, .. } => Box::new(
+                iterators::TemporalWindowAggregateIterator::new(
                     input_iter,
                     spec.clone(),
                     Arc::clone(&self.historical),
-                ))
-            }
+                )
+                .with_deadline_poll(self.deadline_poll()),
+            ),
             // The historical storage gives each participant's valid-time
             // history and edge validity at the alignment points (Issue #3379).
-            PhysicalOp::TemporalAlign { spec, .. } => {
-                Box::new(iterators::TemporalJoinIterator::new(
+            PhysicalOp::TemporalAlign { spec, .. } => Box::new(
+                iterators::TemporalJoinIterator::new(
                     input_iter,
                     spec.clone(),
                     Arc::clone(&self.historical),
-                ))
-            }
+                )
+                .with_deadline_poll(self.deadline_poll()),
+            ),
             PhysicalOp::Distinct { .. } => Box::new(iterators::DistinctIterator::new(input_iter)),
             PhysicalOp::ProjectProvenance { projection, .. } => {
                 Box::new(iterators::ProvenanceProjectIterator::new(
