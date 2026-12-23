@@ -2,7 +2,6 @@
 
 use crate::errors::map_error;
 use crate::types::{property_value_to_py, PyEdge, PyNode};
-use aletheiadb::core::PropertyValue;
 use aletheiadb::cypher::CypherParameterValue;
 use aletheiadb::query::executor::{EntityResult, QueryRow};
 use aletheiadb::AletheiaDB as RustDB;
@@ -62,33 +61,35 @@ fn entity_to_py(py: Python<'_>, entity: EntityResult) -> PyResult<Py<PyAny>> {
     })
 }
 
-/// Convert named computed values to a dict of column name -> value.
-fn columns_to_py<'py>(
-    py: Python<'py>,
-    columns: &[(String, PropertyValue)],
-) -> PyResult<Bound<'py, PyDict>> {
-    let d = PyDict::new(py);
-    for (name, value) in columns {
-        d.set_item(name, property_value_to_py(py, value)?)?;
+/// Convert query rows to a list of dicts, one per row.
+///
+/// Shared by `execute_cypher` and `execute_aql`, so both return the same
+/// shape.
+fn rows_to_py(py: Python<'_>, rows: Vec<QueryRow>) -> PyResult<Py<PyList>> {
+    let list = PyList::empty(py);
+    for row in rows {
+        list.append(row_to_py(py, row)?)?;
     }
-    Ok(d)
+    Ok(list.unbind())
 }
 
-/// Convert one query row to a dict.
-///
-/// `kind` names where the payload is:
-///
-/// - `node`, `edge`, `node_id`, `edge_id`: in `entity`.
-/// - `bindings`: in `bindings` (variable -> entity), for a query that binds
-///   several variables (#549).
-/// - `columns`: in `columns` (name -> value), for a row with no entity, such
-///   as `RETURN count(n)` (#4029). `entity` is `None`.
-/// - `null`: nowhere. An `OPTIONAL MATCH` found no match.
-///
-/// `score` and `columns` are also set on the other kinds when the row has them,
-/// for example `RETURN a, b.name` or `RETURN n, vector.cosine(...) AS score`.
 fn row_to_py(py: Python<'_>, row: QueryRow) -> PyResult<Bound<'_, PyDict>> {
     let d = PyDict::new(py);
+    let has_columns = row.columns.is_some();
+    if let Some(columns) = row.columns {
+        let values = PyDict::new(py);
+        for (name, value) in columns {
+            values.set_item(name, property_value_to_py(py, &value)?)?;
+        }
+        d.set_item("columns", values)?;
+    }
+    if let Some(score) = row.score {
+        d.set_item("score", score as f64)?;
+    }
+    // Multi-variable binding row (#549): `MATCH (a),(b) RETURN a,b` binds
+    // several variables that the single `entity` field cannot represent.
+    // Surface them under a `bindings` dict (var -> entity) rather than the
+    // lossy single-entity shape, which would drop every bound entity.
     if let Some(bindings) = row.bindings {
         let bd = PyDict::new(py);
         for (name, entity) in bindings {
@@ -96,38 +97,46 @@ fn row_to_py(py: Python<'_>, row: QueryRow) -> PyResult<Bound<'_, PyDict>> {
         }
         d.set_item("kind", "bindings")?;
         d.set_item("bindings", bd)?;
-    } else {
-        let kind = match &row.entity {
-            EntityResult::Node(_) => "node",
-            EntityResult::Edge(_) => "edge",
-            EntityResult::NodeId(_) => "node_id",
-            EntityResult::EdgeId(_) => "edge_id",
-            EntityResult::Null if row.columns.is_some() => "columns",
-            EntityResult::Null => "null",
-            // EntityResult is #[non_exhaustive]; surface future variants
-            // rather than failing the whole result set.
-            _ => "unknown",
-        };
-        d.set_item("kind", kind)?;
-        d.set_item("entity", entity_to_py(py, row.entity)?)?;
+        return Ok(d);
     }
-    if let Some(columns) = &row.columns {
-        d.set_item("columns", columns_to_py(py, columns)?)?;
+    // A computed row (an aggregate, or properties of several variables): the
+    // values are in `columns`.
+    if has_columns && row.entity.is_null() {
+        d.set_item("kind", "columns")?;
+        d.set_item("entity", py.None())?;
+        return Ok(d);
     }
-    if let Some(score) = row.score {
-        d.set_item("score", f64::from(score))?;
+    match row.entity {
+        EntityResult::Node(n) => {
+            d.set_item("kind", "node")?;
+            d.set_item("entity", Py::new(py, PyNode::from_rust(n))?)?;
+        }
+        EntityResult::Edge(e) => {
+            d.set_item("kind", "edge")?;
+            d.set_item("entity", Py::new(py, PyEdge::from_rust(e))?)?;
+        }
+        EntityResult::NodeId(id) => {
+            d.set_item("kind", "node_id")?;
+            d.set_item("entity", id.as_u64())?;
+        }
+        EntityResult::EdgeId(id) => {
+            d.set_item("kind", "edge_id")?;
+            d.set_item("entity", id.as_u64())?;
+        }
+        // Null binding from an unmatched OPTIONAL MATCH pattern (left-outer
+        // semantics): the row is preserved but carries no entity.
+        EntityResult::Null => {
+            d.set_item("kind", "null")?;
+            d.set_item("entity", py.None())?;
+        }
+        // EntityResult is #[non_exhaustive]; surface future variants
+        // rather than failing the whole result set.
+        _ => {
+            d.set_item("kind", "unknown")?;
+            d.set_item("entity", py.None())?;
+        }
     }
     Ok(d)
-}
-
-/// Convert query rows to a list of dicts. Cypher and AQL share this, so both
-/// return the same row shape.
-fn rows_to_py(py: Python<'_>, rows: Vec<QueryRow>) -> PyResult<Py<PyList>> {
-    let list = PyList::empty(py);
-    for row in rows {
-        list.append(row_to_py(py, row)?)?;
-    }
-    Ok(list.unbind())
 }
 
 pub fn execute_cypher(
@@ -161,8 +170,7 @@ pub fn execute_cypher(
     rows_to_py(py, rows)
 }
 
-/// Execute an AQL query (`MATCH ... RETURN ...`) and return rows as a list of
-/// dicts, in the same shape as `AletheiaDB.execute_cypher`.
+/// Execute an AQL query (`MATCH ... RETURN ...`) and return rows.
 #[pyfunction]
 pub fn execute_aql(
     py: Python<'_>,

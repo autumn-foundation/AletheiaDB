@@ -921,15 +921,13 @@ impl EntityTimelines {
             let result = self.valid.update_end_time(metadata_idx, new_end);
             debug_assert!(
                 result,
-                "Temporal index inconsistency: version {:?} exists in metadata but not in valid timeline",
-                version_id
+                "Temporal index inconsistency: version {version_id:?} exists in metadata but not in valid timeline"
             );
             result
         } else {
             debug_assert!(
                 false,
-                "Temporal index inconsistency: version {:?} not found in metadata",
-                version_id
+                "Temporal index inconsistency: version {version_id:?} not found in metadata"
             );
             false
         }
@@ -958,15 +956,13 @@ impl EntityTimelines {
             let result = self.tx.update_end_time(metadata_idx, new_end);
             debug_assert!(
                 result,
-                "Temporal index inconsistency: version {:?} exists in metadata but not in tx timeline",
-                version_id
+                "Temporal index inconsistency: version {version_id:?} exists in metadata but not in tx timeline"
             );
             result
         } else {
             debug_assert!(
                 false,
-                "Temporal index inconsistency: version {:?} not found in metadata",
-                version_id
+                "Temporal index inconsistency: version {version_id:?} not found in metadata"
             );
             false
         }
@@ -1195,7 +1191,7 @@ impl TemporalIndexes {
         let current_count = timelines.version_metadata_count();
         if current_count >= self.config.max_versions_per_entity {
             return Err(StorageError::CapacityExceeded {
-                resource: format!("versions for entity {:?}", entity_id),
+                resource: format!("versions for entity {entity_id:?}"),
                 current: current_count,
                 limit: self.config.max_versions_per_entity,
             }
@@ -1205,7 +1201,7 @@ impl TemporalIndexes {
         // Check for duplicates before inserting (Issue #196)
         if timelines.find_metadata_index(version_id).is_some() {
             return Err(StorageError::DuplicateId {
-                id: format!("{}", version_id),
+                id: format!("{version_id}"),
                 kind: "version".to_string(),
             }
             .into());
@@ -1261,7 +1257,7 @@ impl TemporalIndexes {
         let new_count = current_count + versions.len();
         if new_count > self.config.max_versions_per_entity {
             return Err(StorageError::CapacityExceeded {
-                resource: format!("versions for entity {:?}", entity_id),
+                resource: format!("versions for entity {entity_id:?}"),
                 current: new_count,
                 limit: self.config.max_versions_per_entity,
             }

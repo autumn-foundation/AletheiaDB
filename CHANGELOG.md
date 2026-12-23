@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`
+  and closing the database no longer rewrites the index files, which a handle
+  that only reads a throwaway copy of a store pays for on every close. Commits
+  are not at risk: the next open replays them from the WAL. Code that builds
+  `PersistenceConfig` without `..Default::default()` must add the field.
+
 - Source re-rating preview (experimental, `semantic-reasoning`):
   `AletheiaDB::preview_source_rating(&SourceRatingQuery)` answers "what if
   every claim from this source had confidence `c`?" before anything is
@@ -48,13 +54,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Python `execute_cypher` and `execute_aql`, and HTTP `POST /query`, returned
-  rows with no values for a query with computed columns: `count`, `collect`,
-  grouped aggregates, `UNWIND`, and scalar projections such as
-  `RETURN a, b.name` (Issue #4029). The values are now in `columns`, an object
-  of name to value. In Python, a row with only computed values has
-  `kind: "columns"`; it was `"null"`. On HTTP, such a row no longer has
-  `"null": true`, and a multi-variable row has its entities in `bindings`.
 - The `delete_node` and `delete_edge` tool descriptions, the `apply_batch`
   schema and the guides no longer say that a delete's `valid_time` records when
   a fact stopped being true. A delete withdraws the fact at every valid time,
@@ -98,6 +97,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matched rows too, and `COUNT(n.key)` counts the rows whose node stores a
   non-null `key`. `COUNT` of a literal, of an undeclared variable or of a
   relationship property is now an error instead of a list of rows.
+- AQL `WHERE` tests the node each condition names. A condition on any node
+  but the last of a `MATCH` pattern tested the last node instead:
+  `MATCH (n:Person)-[:KNOWS]->(f:Person) WHERE n.age = 10` returned the
+  friends who are 10. The same applied to `source(n)`, `confidence(n)`,
+  `reason(n)` and `provenance(n)`. **This changes results**: a query that
+  relied on the old behavior must name the last node (`f.age = 10`). One
+  condition that names two nodes (`n.age = 10 OR f.age = 20`), or a node of an
+  earlier comma-separated pattern, is now an `UnsupportedFeature` error
+  instead of a wrong answer. Conditions on the first node also run before the
+  traversal, so nodes that fail them are not expanded (Issue #3977).
+- AQL `RETURN` answers with the variable it names (Issue #4001).
+  `MATCH (a:A)-[:E]->(b:B) RETURN a` returned `b`, the last node of the
+  pattern, and so did `RETURN a.name` and `RETURN a, b`. Now `RETURN a` returns
+  `a`, `RETURN a, b` returns a row with both, and `RETURN r` returns the
+  relationship. `ORDER BY a.x` and `COUNT(a.x)` read `a` too, and
+  `RANK BY SIMILARITY` ranks the returned node. **Behavior change:** a `RETURN`
+  or `ORDER BY` that names an undeclared variable, or a relationship of a
+  multi-hop or variable-length pattern, is now an error instead of a wrong row.
+- The HTTP `execute_query` operation returns the values of a computed row.
+  `RETURN COUNT(*)` answered `{"null": true}`; it now answers
+  `{"columns": {"count": 3}}`. A row with several variables has `bindings`.
+  Python `execute_aql` and `execute_cypher` rows have the same `columns` and
+  `bindings` keys (Issue #4029).
+- `aletheia-daemon` sets `isError: true` on a failed MCP tool call, as the stdio
+  server does. Failures such as `NOT_FOUND` or a refused `delete_node` came back
+  from `/mcp` (and the `ALETHEIADB_DAEMON_URL` relay) as `isError: false`. The
+  result text and the REST responses do not change (Issue #4010).
 - A retracted node no longer keeps its unique-constraint value reserved.
   Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
   naming the retracted node until the process restarted (Issue #4081).
@@ -135,6 +161,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Every query is cheaper to plan, and every AQL statement is cheaper to parse:
+  planner rules no longer copy a plan they do not change, and the AQL lexer
+  matches keywords without a heap allocation. An AQL point lookup runs 21.7%
+  fewer instructions end to end. Plans and results are the same (Issue #4046).
 - Graph traversals (`db.query().start(..).traverse(..)`, AQL `MATCH` hops,
   the MCP `hybrid_query` hop) no longer build a path for each row when nothing
   reads it: a query without `with_provenance()` drops the path at the top of

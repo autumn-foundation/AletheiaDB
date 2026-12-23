@@ -106,6 +106,14 @@ Because an omitted `namespace` argument defaults to `default`-only (fail-closed
 `MATCH`); otherwise the server returns a structured `unsupported_construct` /
 `INVALID_ARGUMENT` error rather than silently running it unscoped.
 
+### Rows of a multi-variable RETURN
+
+A `RETURN` on one variable gives a row with `entity`, `score`, `path` and
+`timestamp`. A `RETURN` on several variables gives a row with one key for each
+item, in AQL and in Cypher: `MATCH (a:A)-[:E]->(b:B) RETURN a, b.name` answers
+`{"a": {"type": "node", ...}, "b.name": "target"}`. The `columns` list names the
+keys.
+
 ## Querying provenance (Issue #3354a)
 
 Write-time provenance (source / confidence / reason, Issue #3224 — the same
@@ -863,9 +871,16 @@ The framework's headers stay on the response: `Retry-After` and
 `X-Request-Id`. Before #3915 these responses were `application/problem+json`,
 `text/plain`, or empty.
 
-Over MCP, a rate-limited `tools/call` is a JSON-RPC result with
-`isError: true` whose text is this envelope (`RESOURCE_EXHAUSTED`,
-`retriable: true`); a JSON-RPC client never sees an HTTP 429 for it.
+Every failed `tools/call` has `isError: true`, on the stdio server and on the
+daemon's `/mcp` endpoint. On the daemon, the text of the result depends on the
+HTTP status of the tool's REST route:
+
+- **200** (most tool failures, such as `NOT_FOUND`): the text is the envelope,
+  as on stdio.
+- **An error status** (such as a rate limit or a resource limit): the text is
+  `handler returned HTTP <status>: ` and then the envelope. A rate-limited call
+  carries `RESOURCE_EXHAUSTED` with `retriable: true`. A JSON-RPC client never
+  sees the HTTP 429 itself.
 
 ### Recovery loop example (LLM-style)
 

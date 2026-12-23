@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Note: the similarity search excludes the query node itself from results
     let similar = db.similarity_search(SimilarityQuery::from_node(doc_id).k(10))?;
 
-    println!("Similar nodes: {:?}", similar);
+    println!("Similar nodes: {similar:?}");
 
     Ok(())
 }

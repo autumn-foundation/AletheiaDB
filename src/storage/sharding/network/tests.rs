@@ -12,27 +12,27 @@ fn test_network_error_display() {
         shard_id: make_shard_id(0),
         reason: "refused".to_string(),
     };
-    assert!(format!("{}", err).contains("refused"));
+    assert!(format!("{err}").contains("refused"));
 
     let err = NetworkError::Timeout {
         shard_id: make_shard_id(1),
         operation: "query".to_string(),
         duration: Duration::from_secs(30),
     };
-    assert!(format!("{}", err).contains("query"));
-    assert!(format!("{}", err).contains("timed out"));
+    assert!(format!("{err}").contains("query"));
+    assert!(format!("{err}").contains("timed out"));
 
     let err = NetworkError::CircuitOpen {
         shard_id: make_shard_id(2),
         remaining: Duration::from_secs(10),
     };
-    assert!(format!("{}", err).contains("Circuit breaker"));
+    assert!(format!("{err}").contains("Circuit breaker"));
 
     let err = NetworkError::PoolExhausted {
         shard_id: make_shard_id(3),
         max_connections: 10,
     };
-    assert!(format!("{}", err).contains("exhausted"));
+    assert!(format!("{err}").contains("exhausted"));
 }
 
 // ============ CircuitBreaker Tests ============

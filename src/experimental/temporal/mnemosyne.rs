@@ -212,9 +212,9 @@ impl<'a> Mnemosyne<'a> {
 
             // Decide to keep
             let reason = if semantic_change && property_change {
-                format!("Vector Shift ({:.4}) + Property Change", distance)
+                format!("Vector Shift ({distance:.4}) + Property Change")
             } else if semantic_change {
-                format!("Vector Shift ({:.4})", distance)
+                format!("Vector Shift ({distance:.4})")
             } else if property_change {
                 "Property Change".to_string()
             } else {

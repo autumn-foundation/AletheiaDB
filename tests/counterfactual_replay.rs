@@ -591,7 +591,7 @@ fn view_digest(view: &CounterfactualView, nodes: &[NodeId]) -> String {
     for &id in nodes {
         out.push_str(&format!(
             "N{id} cur={:?}\n",
-            view.get_node(id).ok().map(|n| n.properties.clone())
+            view.get_node(id).ok().map(|n| n.properties)
         ));
         match view.get_node_history(id) {
             Ok(h) => out.push_str(&format!("{h:#?}\n")),
@@ -767,8 +767,8 @@ fn noop_no_match_predicate_yields_view_equal_to_real() {
     // Every node's FULL current-state property map reads identically to the real
     // DB (not just one key — m6).
     for &id in &fx.all_nodes {
-        let real = fx.db.get_node(id).ok().map(|n| n.properties.clone());
-        let via_view = view.get_node(id).ok().map(|n| n.properties.clone());
+        let real = fx.db.get_node(id).ok().map(|n| n.properties);
+        let via_view = view.get_node(id).ok().map(|n| n.properties);
         assert_eq!(
             real, via_view,
             "no-op view must equal the real DB for node {id}"
@@ -776,8 +776,8 @@ fn noop_no_match_predicate_yields_view_equal_to_real() {
     }
     // Every edge's current state reads identically too.
     for &id in &fx.all_edges {
-        let real = fx.db.get_edge(id).ok().map(|e| e.properties.clone());
-        let via_view = view.get_edge(id).ok().map(|e| e.properties.clone());
+        let real = fx.db.get_edge(id).ok().map(|e| e.properties);
+        let via_view = view.get_edge(id).ok().map(|e| e.properties);
         assert_eq!(
             real, via_view,
             "no-op view must equal the real DB for edge {id}"
@@ -908,8 +908,8 @@ fn noop_future_valid_time_view_equals_real_current_state() {
     assert_eq!(view.report().entities_removed(), 0);
 
     for id in [future_node, retracted, plain] {
-        let real = db.get_node(id).ok().map(|n| n.properties.clone());
-        let via = view.get_node(id).ok().map(|n| n.properties.clone());
+        let real = db.get_node(id).ok().map(|n| n.properties);
+        let via = view.get_node(id).ok().map(|n| n.properties);
         assert_eq!(
             real, via,
             "no-op view current-state must equal the real DB for node {id}"

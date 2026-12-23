@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::NodeId;
 use crate::core::property::json::json_to_property_value;
 use serde_json::json;
 
@@ -17,8 +18,7 @@ fn test_json_recursion_limit() {
         Ok(_) => panic!("Recursion limit was not enforced!"),
         Err(e) => assert!(
             e.contains("Recursion limit exceeded"),
-            "Unexpected error: {}",
-            e
+            "Unexpected error: {e}"
         ),
     }
 }
@@ -62,8 +62,7 @@ fn test_property_value_to_json_recursion_limit() {
         Ok(_) => panic!("Recursion limit was not enforced for serialization!"),
         Err(e) => assert!(
             e.contains("Recursion limit exceeded"),
-            "Unexpected error: {}",
-            e
+            "Unexpected error: {e}"
         ),
     }
 }
@@ -87,11 +86,7 @@ fn test_json_vector_dimension_bypass() {
     match result {
         Ok(_) => panic!("Validation failed: should have rejected large vector"),
         Err(e) => {
-            assert!(
-                e.contains("exceeds limit"),
-                "Unexpected error message: {}",
-                e
-            );
+            assert!(e.contains("exceeds limit"), "Unexpected error message: {e}");
         }
     }
 }
@@ -147,11 +142,7 @@ fn test_json_to_parameter_value_vector_dimension_limit() {
     let result = json_to_parameter_value(&json_val);
     match result {
         Ok(_) => panic!("oversized embedding parameter should have been rejected"),
-        Err(e) => assert!(
-            e.contains("exceeds limit"),
-            "unexpected error message: {}",
-            e
-        ),
+        Err(e) => assert!(e.contains("exceeds limit"), "unexpected error message: {e}"),
     }
 }
 
@@ -219,52 +210,51 @@ fn test_query_row_to_json_null_binding() {
 }
 
 #[test]
-fn test_query_row_to_json_computed_columns() {
-    // Issue #4029: a computed row carries its values, and is not marked null.
-    let row = QueryRow::from_columns(vec![
-        ("n.dept".to_string(), PropertyValue::string("eng")),
-        ("count".to_string(), PropertyValue::Int(2)),
-    ]);
-    let value = query_row_to_json(row).unwrap();
-    assert_eq!(value, json!({"columns": {"n.dept": "eng", "count": 2}}));
+fn test_query_row_to_json_computed_row() {
+    // `RETURN COUNT(*)`: the value, not `{"null": true}`.
+    let row = QueryRow::from_columns(vec![("count".to_string(), PropertyValue::Int(3))]);
+    assert_eq!(
+        query_row_to_json(row).unwrap(),
+        json!({"columns": {"count": 3}})
+    );
 }
 
 #[test]
-fn test_query_row_to_json_bindings_with_columns() {
-    // Issue #4029: every bound entity and every scalar projection survives.
-    let id = crate::core::NodeId::new(7).unwrap();
-    let row = QueryRow::from_bindings(
+fn test_query_row_to_json_bindings() {
+    let mut row = QueryRow::from_bindings(
         vec![
-            ("a".to_string(), EntityResult::NodeId(id)),
+            (
+                "a".to_string(),
+                EntityResult::NodeId(NodeId::new(1).unwrap()),
+            ),
             ("b".to_string(), EntityResult::Null),
         ],
-        Some(vec![("b.name".to_string(), PropertyValue::Null)]),
+        Some(vec![("b.x".to_string(), PropertyValue::Null)]),
     );
-    let value = query_row_to_json(row).unwrap();
+    row.score = Some(0.5);
     assert_eq!(
-        value,
+        query_row_to_json(row).unwrap(),
         json!({
-            "bindings": {"a": {"node_id": 7}, "b": {"null": true}},
-            "columns": {"b.name": null},
+            "bindings": {"a": {"node_id": 1}, "b": {"null": true}},
+            "columns": {"b.x": null},
+            "score": 0.5
         })
     );
 }
 
 #[test]
-fn test_query_row_to_json_entity_row_keeps_its_columns() {
-    let id = crate::core::NodeId::new(7).unwrap();
-    let mut row = QueryRow::with_score(EntityResult::NodeId(id), 0.5);
-    row.columns = Some(vec![("sim".to_string(), PropertyValue::Float(0.5))]);
-    let value = query_row_to_json(row).unwrap();
+fn test_query_row_to_json_keeps_an_entity_next_to_columns() {
+    let mut row = QueryRow::from_entity(EntityResult::EdgeId(crate::core::EdgeId::new(4).unwrap()));
+    row.columns = Some(vec![("sim".to_string(), PropertyValue::Int(1))]);
     assert_eq!(
-        value,
-        json!({"node_id": 7, "score": 0.5, "columns": {"sim": 0.5}})
+        query_row_to_json(row).unwrap(),
+        json!({"edge_id": 4, "columns": {"sim": 1}})
     );
 }
 
 #[test]
 fn test_query_row_to_json_edges() {
-    let node = |id| crate::core::NodeId::new(id).unwrap();
+    let node = |id| NodeId::new(id).unwrap();
     let edge_id = crate::core::EdgeId::new(3).unwrap();
     let edge = crate::core::Edge::new(
         edge_id,

@@ -208,9 +208,9 @@ fn export_csr_pair_captures_both_directions_at_the_same_point() {
 
     let ((_, _, out_edge_ids), (_, _, in_edge_ids)) = indexes.export_csr_pair();
 
-    let mut out_sorted = out_edge_ids.clone();
+    let mut out_sorted = out_edge_ids;
     out_sorted.sort_unstable();
-    let mut in_sorted = in_edge_ids.clone();
+    let mut in_sorted = in_edge_ids;
     in_sorted.sort_unstable();
 
     assert_eq!(
@@ -398,7 +398,7 @@ fn test_adjacency_guard_debug() {
 
     // Get guard and format with Debug
     let guard = indexes.get_outgoing(NodeId::new(5).unwrap());
-    let debug_str = format!("{:?}", guard);
+    let debug_str = format!("{guard:?}");
 
     // Should contain node ID and show it's an AdjacencyGuard
     assert!(debug_str.contains("AdjacencyGuard"));
@@ -414,7 +414,7 @@ fn test_adjacency_guard_debug_empty() {
 
     // Get guard for non-existent node (empty adjacency list)
     let guard = indexes.get_outgoing(NodeId::new(99).unwrap());
-    let debug_str = format!("{:?}", guard);
+    let debug_str = format!("{guard:?}");
 
     // Should format successfully even with empty entries
     assert!(debug_str.contains("AdjacencyGuard"));
@@ -473,8 +473,7 @@ fn test_rebuild_adjacency_many_edges() {
         let target_id = entry.target.as_u64();
         assert!(
             (1..=HALF_EDGES).contains(&target_id),
-            "Unexpected outgoing target: {}",
-            target_id
+            "Unexpected outgoing target: {target_id}"
         );
     }
 
@@ -487,8 +486,7 @@ fn test_rebuild_adjacency_many_edges() {
         let source_id = entry.target.as_u64(); // In incoming, target is the source node
         assert!(
             (HALF_EDGES + 1..=NUM_EDGES).contains(&source_id),
-            "Unexpected incoming source: {}",
-            source_id
+            "Unexpected incoming source: {source_id}"
         );
     }
 }

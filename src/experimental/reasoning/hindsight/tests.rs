@@ -67,7 +67,7 @@ fn test_hindsight_diff() {
     hs.update_node(c, props_mod).unwrap();
 
     // 4. Modify Node D then Remove D
-    hs.update_node(d, props.clone()).unwrap();
+    hs.update_node(d, props).unwrap();
     hs.remove_node(d);
 
     // Verify Diff
@@ -94,7 +94,7 @@ fn test_hindsight_temporal_vector_search() {
 
     // Enable temporal vector index
     let hnsw_config = HnswConfig::new(2, DistanceMetric::Cosine);
-    let temporal_config = TemporalVectorConfig::default_with_hnsw(hnsw_config.clone());
+    let temporal_config = TemporalVectorConfig::default_with_hnsw(hnsw_config);
     db.enable_temporal_vector_index("vec", temporal_config)
         .unwrap();
 
@@ -197,7 +197,7 @@ fn test_hindsight_pathfinding() {
     assert!(hindsight.find_path_bfs(b, d).is_none());
 
     // Add virtual edge B->D
-    let _e_bd = hindsight.add_edge(b, d, "NEXT", props.clone()).unwrap();
+    let _e_bd = hindsight.add_edge(b, d, "NEXT", props).unwrap();
 
     // Verify path A->D exists now (A->B->D)
     let path_new = hindsight.find_path_bfs(a, d).unwrap();
@@ -268,7 +268,7 @@ fn test_hindsight_find_similar_excludes_removed_modified_nodes() {
         .insert_vector("vec", &[1.0, 0.0])
         .build();
 
-    let id = db.create_node("Node", props.clone()).unwrap();
+    let id = db.create_node("Node", props).unwrap();
 
     // 2. Modify the node's vector in the scenario
     // This puts it into `modified_nodes` with the vector property

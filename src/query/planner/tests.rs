@@ -69,7 +69,7 @@ fn test_multiple_node_lookup() {
         NodeId::new(2).unwrap(),
         NodeId::new(3).unwrap(),
     ];
-    let query = QueryBuilder::new().start_from(ids.clone()).build();
+    let query = QueryBuilder::new().start_from(ids).build();
 
     let plan = planner.plan(query).unwrap();
     match &plan.root {
@@ -1111,13 +1111,12 @@ fn test_vector_search_without_index_error() {
     assert!(result.is_err());
 
     let err = result.unwrap_err();
-    let err_msg = format!("{}", err);
+    let err_msg = format!("{err}");
     assert!(err_msg.contains("index"));
     assert!(err_msg.contains("embedding"));
     assert!(
         err_msg.contains("vector_index(\"embedding\").hnsw"),
-        "Error message should provide hint to enable index: {}",
-        err_msg
+        "Error message should provide hint to enable index: {err_msg}"
     );
 }
 
@@ -1138,7 +1137,7 @@ fn test_vector_rerank_without_index_error() {
     assert!(result.is_err());
 
     let err = result.unwrap_err();
-    let err_msg = format!("{}", err).to_lowercase();
+    let err_msg = format!("{err}").to_lowercase();
     assert!(err_msg.contains("vector"));
     assert!(err_msg.contains("index"));
     assert!(err_msg.contains("embedding"));
@@ -1161,7 +1160,7 @@ fn test_similar_to_without_index_error() {
     assert!(result.is_err());
 
     let err = result.unwrap_err();
-    let err_msg = format!("{}", err);
+    let err_msg = format!("{err}");
     assert!(err_msg.contains("index"));
 }
 
@@ -1322,7 +1321,7 @@ fn test_temporal_vector_search_invalid_property_error() {
             assert_eq!(index_type, "vector");
             assert_eq!(property_name, "nonexistent_property");
         }
-        _ => panic!("Expected IndexNotFound error, got {:?}", err),
+        _ => panic!("Expected IndexNotFound error, got {err:?}"),
     }
 }
 
@@ -1348,8 +1347,7 @@ fn test_plan_edge_scan() {
     let explain = plan.explain();
     assert!(
         explain.contains("EdgeScan") || explain.contains("Limit"),
-        "Plan should contain EdgeScan: {}",
-        explain
+        "Plan should contain EdgeScan: {explain}"
     );
 }
 
@@ -1370,8 +1368,7 @@ fn test_plan_edge_scan_no_type() {
     let explain = plan.explain();
     assert!(
         explain.contains("EdgeScan"),
-        "Plan should contain EdgeScan: {}",
-        explain
+        "Plan should contain EdgeScan: {explain}"
     );
 }
 
@@ -1762,4 +1759,24 @@ fn property_scan_keeps_the_first_equality_without_a_better_index() {
         "MATCH (n:Person) WHERE n.status = 'active' AND n.city = 1.5 RETURN n",
     );
     assert!(text.contains("key=status"), "{text}");
+}
+
+#[test]
+fn test_variables_requires_source() {
+    let planner = test_planner();
+    let query = Query {
+        ops: vec![QueryOp::Variables(crate::query::ir::VariableOp::Save(
+            "a".to_string(),
+        ))],
+        temporal_context: None,
+        hints: QueryHints::default(),
+        scope: None,
+        limits: None,
+        time_range_error: None,
+    };
+
+    let result = planner.plan(query);
+    assert!(result.is_err());
+    let err = result.unwrap_err();
+    assert!(err.to_string().contains("Variables requires a source"));
 }

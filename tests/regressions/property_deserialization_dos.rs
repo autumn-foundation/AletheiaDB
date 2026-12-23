@@ -18,13 +18,13 @@ fn test_array_preallocation_dos_protection() {
     assert!(result.is_err());
     let err = result.unwrap_err();
 
-    println!("Array Error received: {:?}", err);
+    println!("Array Error received: {err:?}");
 
     if let aletheiadb::core::error::Error::Storage(StorageError::CorruptedData(msg)) = err {
         // Verify we hit the NEW protection check (before allocation)
         assert!(msg.contains("Insufficient buffer size for Array elements"));
     } else {
-        panic!("Expected StorageError::CorruptedData, got {:?}", err);
+        panic!("Expected StorageError::CorruptedData, got {err:?}");
     }
 }
 
@@ -44,7 +44,7 @@ fn test_propertymap_preallocation_dos_protection() {
     assert!(result.is_err());
     let err = result.unwrap_err();
 
-    println!("Map Error received: {:?}", err);
+    println!("Map Error received: {err:?}");
 
     if let aletheiadb::core::error::Error::Storage(StorageError::CorruptedData(msg)) = err {
         // Verify we hit the NEW protection check
@@ -52,6 +52,6 @@ fn test_propertymap_preallocation_dos_protection() {
         assert!(msg.contains("Insufficient buffer size for PropertyMap entries"));
         assert!(msg.contains("need 50000 bytes"));
     } else {
-        panic!("Expected StorageError::CorruptedData, got {:?}", err);
+        panic!("Expected StorageError::CorruptedData, got {err:?}");
     }
 }

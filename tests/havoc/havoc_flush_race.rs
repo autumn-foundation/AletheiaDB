@@ -81,7 +81,7 @@ fn test_flush_coordinator_race_condition() {
         let content = match std::fs::read(&path) {
             Ok(c) => c,
             Err(e) => {
-                println!("Failed to read segment {}: {}", id, e);
+                println!("Failed to read segment {id}: {e}");
                 continue;
             }
         };
@@ -115,7 +115,7 @@ fn test_flush_coordinator_race_condition() {
                 // Metadata file might be missing if rotation didn't happen gracefully or test ended
                 // But for intermediate segments it should exist.
                 // Let's just log and continue if missing, but it's suspicious.
-                println!("Missing metadata for segment {}", id);
+                println!("Missing metadata for segment {id}");
                 continue;
             }
         };
@@ -143,7 +143,6 @@ fn test_flush_coordinator_race_condition() {
 
     assert_eq!(
         failures, 0,
-        "Found {} segments with inconsistent metadata",
-        failures
+        "Found {failures} segments with inconsistent metadata"
     );
 }

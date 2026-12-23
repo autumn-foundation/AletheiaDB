@@ -79,10 +79,7 @@ fn truncate_last_segment_tail(data_dir: &Path, bytes: u64) -> u64 {
     let len = fs::metadata(&seg).unwrap().len();
     assert!(
         len > bytes,
-        "segment {:?} ({} bytes) too small to truncate {} bytes",
-        seg,
-        len,
-        bytes
+        "segment {seg:?} ({len} bytes) too small to truncate {bytes} bytes"
     );
     let new_len = len - bytes;
     let f = fs::OpenOptions::new().write(true).open(&seg).unwrap();
@@ -140,8 +137,7 @@ fn atomic_batch_shares_single_transaction_time() {
     for (i, t) in tx_times.iter().enumerate() {
         assert_eq!(
             *t, first,
-            "version {} transaction time {:?} must equal the batch's single commit time {:?}",
-            i, t, first
+            "version {i} transaction time {t:?} must equal the batch's single commit time {first:?}"
         );
     }
 }
@@ -190,10 +186,9 @@ fn test_commit_timestamp_matches_live_commit() {
 
     assert_eq!(
         recovered_tx_time, live_tx_time,
-        "recovered transaction time {:?} must EXACTLY equal the authoritative live commit \
-         timestamp {:?}; a marker stamped with time::now() instead of the MVCC commit \
-         timestamp would differ",
-        recovered_tx_time, live_tx_time
+        "recovered transaction time {recovered_tx_time:?} must EXACTLY equal the authoritative live commit \
+         timestamp {live_tx_time:?}; a marker stamped with time::now() instead of the MVCC commit \
+         timestamp would differ"
     );
 }
 
@@ -246,8 +241,7 @@ fn distinct_batches_have_distinct_transaction_times() {
     assert_ne!(
         a_ts, b_ts,
         "two separate transactions must have DISTINCT unified transaction times \
-         (got {:?} for both)",
-        a_ts
+         (got {a_ts:?} for both)"
     );
 }
 
@@ -288,16 +282,14 @@ fn torn_partial_commit_marker_keeps_prior_tx() {
     for id in &tx1 {
         assert!(
             db2.get_node(*id).is_ok(),
-            "prior committed tx node {:?} must survive a torn following marker",
-            id
+            "prior committed tx node {id:?} must survive a torn following marker"
         );
     }
     // tx2 (torn marker) fully discarded.
     for id in &tx2 {
         assert!(
             db2.get_node(*id).is_err(),
-            "node {:?} from the tx whose CommitTx was torn must be discarded",
-            id
+            "node {id:?} from the tx whose CommitTx was torn must be discarded"
         );
     }
 }
@@ -323,8 +315,7 @@ fn replay_discards_uncommitted_batch_prefix() {
     for id in &ids {
         assert!(
             db2.get_node(*id).is_err(),
-            "node {:?} from an uncommitted (marker-less) batch must NOT survive replay",
-            id
+            "node {id:?} from an uncommitted (marker-less) batch must NOT survive replay"
         );
     }
 }
@@ -347,8 +338,7 @@ fn replay_keeps_fully_committed_batch() {
     for id in &ids {
         assert!(
             db2.get_node(*id).is_ok(),
-            "node {:?} from a fully committed batch must survive replay",
-            id
+            "node {id:?} from a fully committed batch must survive replay"
         );
     }
 }
@@ -377,15 +367,13 @@ fn committed_tx_kept_following_uncommitted_tx_discarded() {
     for id in &committed {
         assert!(
             db2.get_node(*id).is_ok(),
-            "committed tx node {:?} must survive",
-            id
+            "committed tx node {id:?} must survive"
         );
     }
     for id in &uncommitted {
         assert!(
             db2.get_node(*id).is_err(),
-            "uncommitted (marker-less) tx node {:?} must be discarded",
-            id
+            "uncommitted (marker-less) tx node {id:?} must be discarded"
         );
     }
 }
@@ -525,9 +513,9 @@ fn interleaved_concurrent_txs_each_atomic() {
         for t in 0..4u32 {
             let db = Arc::clone(&db);
             handles.push(thread::spawn(move || {
-                let l1 = format!("T{}a", t);
-                let l2 = format!("T{}b", t);
-                let l3 = format!("T{}c", t);
+                let l1 = format!("T{t}a");
+                let l2 = format!("T{t}b");
+                let l3 = format!("T{t}c");
                 commit_batch(&db, &[&l1, &l2, &l3])
             }));
         }

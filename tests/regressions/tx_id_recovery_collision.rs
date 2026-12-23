@@ -12,7 +12,7 @@ fn test_coordinator_tx_id_collision_on_restart() {
 
     let shard_config =
         ShardConfig::new(vec![ShardDefinition::new(0, "shard0:9000", vec!["Person"])])
-            .with_wal_path(wal_path.clone());
+            .with_wal_path(wal_path);
 
     // 1. Start Coordinator and generate some transactions
     let mut last_tx_id_run1 = TxId::new(0);
@@ -34,26 +34,24 @@ fn test_coordinator_tx_id_collision_on_restart() {
         }
     }
 
-    println!("Last TxId from Run 1: {}", last_tx_id_run1);
+    println!("Last TxId from Run 1: {last_tx_id_run1}");
 
     // 2. Restart Coordinator
     {
-        let coordinator = ShardCoordinator::new(shard_config.clone());
+        let coordinator = ShardCoordinator::new(shard_config);
 
         // 3. Generate a NEW transaction
         let new_tx_id = coordinator
             .begin_distributed_transaction(vec![ShardId::new(0).unwrap()])
             .unwrap();
-        println!("First TxId from Run 2: {}", new_tx_id);
+        println!("First TxId from Run 2: {new_tx_id}");
 
         // 4. Verify Monotonicity
         // The new TxId MUST be greater than the last one from Run 1.
         // If it reset to 0 (or 1), this assertion will fail.
         assert!(
             new_tx_id > last_tx_id_run1,
-            "TxId regression detected! Run 1 ended at {}, Run 2 started at {}",
-            last_tx_id_run1,
-            new_tx_id
+            "TxId regression detected! Run 1 ended at {last_tx_id_run1}, Run 2 started at {new_tx_id}"
         );
     }
 }

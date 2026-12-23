@@ -231,11 +231,11 @@ impl fmt::Display for Token {
             Token::Le => write!(f, "<="),
             Token::Gt => write!(f, ">"),
             Token::Ge => write!(f, ">="),
-            Token::Identifier(s) => write!(f, "{}", s),
-            Token::StringLiteral(s) => write!(f, "'{}'", s),
-            Token::IntegerLiteral(n) => write!(f, "{}", n),
-            Token::FloatLiteral(n) => write!(f, "{}", n),
-            Token::Parameter(s) => write!(f, "${}", s),
+            Token::Identifier(s) => write!(f, "{s}"),
+            Token::StringLiteral(s) => write!(f, "'{s}'"),
+            Token::IntegerLiteral(n) => write!(f, "{n}"),
+            Token::FloatLiteral(n) => write!(f, "{n}"),
+            Token::Parameter(s) => write!(f, "${s}"),
             Token::Eof => write!(f, "EOF"),
         }
     }
@@ -349,7 +349,7 @@ impl<'a> Lexer<'a> {
     /// remaining perfectly safe since the targeted characters are single-byte ASCII.
     pub fn tokenize(input: &str) -> Result<Vec<Token>, LexerError> {
         let mut lexer = Lexer::new(input);
-        let mut tokens = Vec::with_capacity(input.len() / 4);
+        let mut tokens = Vec::with_capacity(input.len() / 2 + 1);
 
         loop {
             let token = lexer.next_token()?;
@@ -455,7 +455,7 @@ impl<'a> Lexer<'a> {
             // Identifier or keyword
             'a'..='z' | 'A'..='Z' | '_' => self.read_identifier_or_keyword(),
 
-            _ => Err(self.error(format!("Unexpected character: '{}'", ch))),
+            _ => Err(self.error(format!("Unexpected character: '{ch}'"))),
         }
     }
 
@@ -753,11 +753,11 @@ impl<'a> Lexer<'a> {
         if is_float {
             text.parse::<f64>()
                 .map(Token::FloatLiteral)
-                .map_err(|_| self.error(format!("Invalid float: {}", text)))
+                .map_err(|_| self.error(format!("Invalid float: {text}")))
         } else {
             text.parse::<i64>()
                 .map(Token::IntegerLiteral)
-                .map_err(|_| self.error(format!("Invalid integer: {}", text)))
+                .map_err(|_| self.error(format!("Invalid integer: {text}")))
         }
     }
 
@@ -779,49 +779,7 @@ impl<'a> Lexer<'a> {
             .unwrap_or(self.input.len());
         let text = &self.input[start_pos..end_pos];
 
-        // Check for keywords (case-insensitive)
-        let token = match text.to_uppercase().as_str() {
-            "MATCH" => Token::Match,
-            "WHERE" => Token::Where,
-            "RETURN" => Token::Return,
-            "ORDER" => Token::Order,
-            "BY" => Token::By,
-            "LIMIT" => Token::Limit,
-            "SKIP" => Token::Skip,
-            "DISTINCT" => Token::Distinct,
-            "COUNT" => Token::Count,
-            "ASC" => Token::Asc,
-            "DESC" => Token::Desc,
-            "AND" => Token::And,
-            "OR" => Token::Or,
-            "NOT" => Token::Not,
-            "IN" => Token::In,
-            "IS" => Token::Is,
-            "NULL" => Token::Null,
-            "TRUE" => Token::True,
-            "FALSE" => Token::False,
-            "SIMILAR" => Token::Similar,
-            "TO" => Token::To,
-            "USING" => Token::Using,
-            "FIND" => Token::Find,
-            "RANK" => Token::Rank,
-            "SIMILARITY" => Token::Similarity,
-            "TOP" => Token::Top,
-            "AS" => Token::As,
-            "OF" => Token::Of,
-            "BETWEEN" => Token::Between,
-            "EXISTS" => Token::Exists,
-            "CONTAINS" => Token::Contains,
-            "STARTS" => Token::Starts,
-            "ENDS" => Token::Ends,
-            "WITH" => Token::With,
-            "COSINE" => Token::Cosine,
-            "EUCLIDEAN" => Token::Euclidean,
-            "DOT_PRODUCT" => Token::DotProduct,
-            _ => Token::Identifier(text.to_string()),
-        };
-
-        Ok(token)
+        Ok(keyword(text).unwrap_or_else(|| Token::Identifier(text.to_string())))
     }
 
     fn error(&self, message: String) -> LexerError {
@@ -832,6 +790,69 @@ impl<'a> Lexer<'a> {
             column: self.column,
         }
     }
+}
+
+/// Length of the longest keyword, `DOT_PRODUCT`.
+const MAX_KEYWORD_LEN: usize = 11;
+
+/// The keyword that `text` spells in any letter case, or `None` for an
+/// identifier.
+fn keyword(text: &str) -> Option<Token> {
+    // Unicode case mapping can turn a non-ASCII word into a keyword (`\u{17f}`
+    // uppercases to `S`), so only ASCII words take the path without a heap
+    // allocation.
+    if !text.is_ascii() {
+        return keyword_from_uppercase(text.to_uppercase().as_bytes());
+    }
+    let mut buffer = [0_u8; MAX_KEYWORD_LEN];
+    let upper = buffer.get_mut(..text.len())?;
+    upper.copy_from_slice(text.as_bytes());
+    upper.make_ascii_uppercase();
+    keyword_from_uppercase(upper)
+}
+
+fn keyword_from_uppercase(upper: &[u8]) -> Option<Token> {
+    let token = match upper {
+        b"MATCH" => Token::Match,
+        b"WHERE" => Token::Where,
+        b"RETURN" => Token::Return,
+        b"ORDER" => Token::Order,
+        b"BY" => Token::By,
+        b"LIMIT" => Token::Limit,
+        b"SKIP" => Token::Skip,
+        b"DISTINCT" => Token::Distinct,
+        b"COUNT" => Token::Count,
+        b"ASC" => Token::Asc,
+        b"DESC" => Token::Desc,
+        b"AND" => Token::And,
+        b"OR" => Token::Or,
+        b"NOT" => Token::Not,
+        b"IN" => Token::In,
+        b"IS" => Token::Is,
+        b"NULL" => Token::Null,
+        b"TRUE" => Token::True,
+        b"FALSE" => Token::False,
+        b"SIMILAR" => Token::Similar,
+        b"TO" => Token::To,
+        b"USING" => Token::Using,
+        b"FIND" => Token::Find,
+        b"RANK" => Token::Rank,
+        b"SIMILARITY" => Token::Similarity,
+        b"TOP" => Token::Top,
+        b"AS" => Token::As,
+        b"OF" => Token::Of,
+        b"BETWEEN" => Token::Between,
+        b"EXISTS" => Token::Exists,
+        b"CONTAINS" => Token::Contains,
+        b"STARTS" => Token::Starts,
+        b"ENDS" => Token::Ends,
+        b"WITH" => Token::With,
+        b"COSINE" => Token::Cosine,
+        b"EUCLIDEAN" => Token::Euclidean,
+        b"DOT_PRODUCT" => Token::DotProduct,
+        _ => return None,
+    };
+    Some(token)
 }
 
 #[cfg(test)]

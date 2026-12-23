@@ -66,7 +66,7 @@ fn test_hnsw_custom_metric_persistence() {
     );
 
     println!("✓ Custom metric successfully preserved across save/load cycle");
-    println!("  Results: {:?}", results);
+    println!("  Results: {results:?}");
 }
 
 #[test]
@@ -103,10 +103,10 @@ fn test_hnsw_dimension_mismatch_rejected() {
 
             // We expect either the load or the search to fail with dimension mismatch
             // If search succeeds, the index internally handles the mismatch safely
-            println!("Dimension mismatch handled: {:?}", search_result);
+            println!("Dimension mismatch handled: {search_result:?}");
         }
         Err(err) => {
-            println!("✓ Load correctly rejected dimension mismatch: {:?}", err);
+            println!("✓ Load correctly rejected dimension mismatch: {err:?}");
         }
     }
 }

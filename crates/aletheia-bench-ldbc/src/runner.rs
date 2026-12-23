@@ -117,7 +117,7 @@ pub fn run_suite(opts: &RunOptions) -> aletheiadb::Result<BenchmarkReport> {
             // In datagen mode the graph's own label ("datagen") is authoritative;
             // otherwise the requested synthetic scale point.
             scale: if opts.datagen_dir.is_some() {
-                graph.scale.clone()
+                graph.scale
             } else {
                 opts.scale.label().to_string()
             },

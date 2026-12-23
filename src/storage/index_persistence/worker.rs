@@ -7,7 +7,8 @@
 //!
 //! - **Policy Enforcement**: Monitors mutation counts and time elapsed for each index type.
 //! - **Automatic Triggering**: Executes persistence operations when thresholds are met.
-//! - **Graceful Shutdown**: Ensures all indexes are saved one last time on shutdown.
+//! - **Graceful Shutdown**: Saves all indexes one last time on shutdown, unless
+//!   the database closes with `PersistenceConfig::persist_on_shutdown` off.
 //! - **Crash Safety**: Isolates persistence failures from the main application thread.
 //!
 //! # Architecture
@@ -166,7 +167,7 @@ pub(crate) fn update_manifest(
     // The `tracing` crate is optional and behind feature flags, while this module
     // consistently uses eprintln! for direct stderr logging.
     if let Err(e) = manager.save_manifest(&manifest) {
-        eprintln!("Background persistence: Failed to save manifest: {}", e);
+        eprintln!("Background persistence: Failed to save manifest: {e}");
     }
 }
 
@@ -468,6 +469,12 @@ pub(crate) fn spawn_background_persistence_thread(
                 }
             }
 
+            // The database closed with `persist_on_shutdown` off. The WAL
+            // holds every commit the index files lack.
+            if tracker.skips_final_persist() {
+                return;
+            }
+
             // Final persist on shutdown, unless the divergence fence is set
             // (Issue #3799): then recovery rebuilds from the last good
             // snapshot and the WAL.
@@ -493,7 +500,7 @@ pub(crate) fn spawn_background_persistence_thread(
                 // Normal exit (only happens when shutdown is signaled)
             }
             Err(e) => {
-                eprintln!("CRITICAL: Background persistence thread panicked: {:?}", e);
+                eprintln!("CRITICAL: Background persistence thread panicked: {e:?}");
                 eprintln!(
                     "Database will continue running but NO FURTHER INDEX PERSISTENCE will occur."
                 );

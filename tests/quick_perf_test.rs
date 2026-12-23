@@ -52,9 +52,9 @@ fn quick_perf_test() {
         let ops_per_sec = (test_count as f64 / elapsed.as_secs_f64()) as u64;
 
         println!("Synchronous:");
-        println!("  Total time: {:?}", elapsed);
-        println!("  Avg latency: {}µs", avg_latency);
-        println!("  Throughput: {} ops/sec", ops_per_sec);
+        println!("  Total time: {elapsed:?}");
+        println!("  Avg latency: {avg_latency}µs");
+        println!("  Throughput: {ops_per_sec} ops/sec");
         thread::sleep(Duration::from_millis(200)); // Let background threads settle
     }
 
@@ -80,9 +80,9 @@ fn quick_perf_test() {
         let ops_per_sec = (test_count as f64 / elapsed.as_secs_f64()) as u64;
 
         println!("\nAsync (100ms flush):");
-        println!("  Total time: {:?}", elapsed);
-        println!("  Avg latency: {}µs", avg_latency);
-        println!("  Throughput: {} ops/sec", ops_per_sec);
+        println!("  Total time: {elapsed:?}");
+        println!("  Avg latency: {avg_latency}µs");
+        println!("  Throughput: {ops_per_sec} ops/sec");
         thread::sleep(Duration::from_millis(200)); // Let background threads settle
     }
 
@@ -106,9 +106,9 @@ fn quick_perf_test() {
         let ops_per_sec = (test_count as f64 / elapsed.as_secs_f64()) as u64;
 
         println!("\nGroupCommit (2ms, 200 batch):");
-        println!("  Total time: {:?}", elapsed);
-        println!("  Avg latency: {}µs", avg_latency);
-        println!("  Throughput: {} ops/sec", ops_per_sec);
+        println!("  Total time: {elapsed:?}");
+        println!("  Avg latency: {avg_latency}µs");
+        println!("  Throughput: {ops_per_sec} ops/sec");
         thread::sleep(Duration::from_millis(200)); // Let background threads settle
     }
 
@@ -132,9 +132,9 @@ fn quick_perf_test() {
         let ops_per_sec = (test_count as f64 / elapsed.as_secs_f64()) as u64;
 
         println!("\nAsyncBatched (10ms, 100 batch):");
-        println!("  Total time: {:?}", elapsed);
-        println!("  Avg latency: {}µs", avg_latency);
-        println!("  Throughput: {} ops/sec", ops_per_sec);
+        println!("  Total time: {elapsed:?}");
+        println!("  Avg latency: {avg_latency}µs");
+        println!("  Throughput: {ops_per_sec} ops/sec");
         println!("  Target: <100µs latency, >10,000 ops/sec");
     }
 
@@ -159,9 +159,9 @@ fn quick_perf_test() {
         let ops_per_sec = (test_count as f64 / elapsed.as_secs_f64()) as u64;
 
         println!("\nAsyncBatched Aggressive (5ms, 50 batch):");
-        println!("  Total time: {:?}", elapsed);
-        println!("  Avg latency: {}µs", avg_latency);
-        println!("  Throughput: {} ops/sec", ops_per_sec);
+        println!("  Total time: {elapsed:?}");
+        println!("  Avg latency: {avg_latency}µs");
+        println!("  Throughput: {ops_per_sec} ops/sec");
         thread::sleep(Duration::from_millis(200)); // Let background threads settle
     }
 
