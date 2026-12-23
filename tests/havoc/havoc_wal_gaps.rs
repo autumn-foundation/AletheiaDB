@@ -10,6 +10,7 @@ use tempfile::tempdir;
 
 fn test_operation(id: u64) -> WalOperation {
     WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(id).unwrap(),
         label: GLOBAL_INTERNER.intern("Test").unwrap(),
         properties: PropertyMap::new(),
@@ -49,6 +50,7 @@ fn huge_operation(id: u64) -> WalOperation {
         .build();
 
     WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(id).unwrap(),
         label: GLOBAL_INTERNER.intern("Huge").unwrap(),
         properties: props,

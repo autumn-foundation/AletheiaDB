@@ -2534,7 +2534,7 @@ pub(crate) fn build_enable_wal_keyring(
 /// Install the WAL keyring for an INTERRUPTED enable BEFORE the startup replay
 /// read (Issue #3616 PR3) — the crux crash-consistency hook.
 ///
-/// A crash after the enable rolled the WAL to encrypted (v16) but before the
+/// A crash after the enable rolled the WAL to encrypted (v18) but before the
 /// authority flip leaves `config.encryption.enabled == false`, so the WAL was
 /// built with a `None` keyring and the replay read would hit encrypted frames
 /// with no cipher and fail — mis-reading encrypted bytes as (undecodable)
@@ -2936,7 +2936,7 @@ pub(crate) fn install_pending_disable_wal_keyring(
 /// uninstalled (Issue #3616 PR4) — the mirror of [`retire_enable_plaintext_wal`].
 ///
 /// After [`uninstall_wal_keyring`](ConcurrentWalSystem::uninstall_wal_keyring) the
-/// WAL directory holds sealed ENCRYPTED (v16) segments plus one fresh PLAINTEXT
+/// WAL directory holds sealed ENCRYPTED (v18) segments plus one fresh PLAINTEXT
 /// (v13) active segment. This retires the encrypted tail (now undecryptable
 /// through the plaintext live cell, and no longer needed because the durable index
 /// snapshot holds every pre-disable record) while keeping the plaintext active

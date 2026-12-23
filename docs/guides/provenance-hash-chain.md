@@ -268,6 +268,15 @@ to be: if a crash loses chain records for already-committed WAL transactions,
 recovery re-derives them. No WAL durability mode can produce a chain that
 disagrees with recovered history.
 
+This needs replay to give each version the id that the chain sealed. The WAL
+logs the id of every write for this. **WAL segments from 0.5.0 and older do not
+log the id of a create**, so a create that such a build wrote can still get
+another id at replay, and `aletheia verify` then reports a mismatch on data that
+nobody changed (Issue #4143). If the old build runs with `[persistence]`
+enabled, close it cleanly before the upgrade: the stored index keeps the ids,
+and nothing is replayed. A database without index persistence has no stored ids,
+so its older creates stay affected.
+
 ### What is guaranteed per WAL mode × flush mode
 
 Two independent questions:

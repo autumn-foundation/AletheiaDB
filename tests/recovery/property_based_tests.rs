@@ -225,6 +225,7 @@ impl RecoveryTestHarness {
                 DbOperation::CreateNode { id, label, value } => {
                     if !created_nodes.contains(id) {
                         wal.append(WalOperation::CreateNode {
+                            version_id: None,
                             node_id: NodeId::new(*id)?,
                             label: GLOBAL_INTERNER.intern(label).unwrap(),
                             properties: PropertyMapBuilder::new().insert("value", *value).build(),
@@ -272,6 +273,7 @@ impl RecoveryTestHarness {
                         && created_nodes.contains(to)
                     {
                         wal.append(WalOperation::CreateEdge {
+                            version_id: None,
                             edge_id: EdgeId::new(*id)?,
                             source: NodeId::new(*from)?,
                             target: NodeId::new(*to)?,

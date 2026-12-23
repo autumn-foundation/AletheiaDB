@@ -690,6 +690,7 @@ fn append_create_nodes(wal: &ConcurrentWalSystem, first: u64, count: u64) -> Vec
     let mut ids = Vec::with_capacity(count as usize);
     for id in first..first + count {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(id).unwrap(),
             label: GLOBAL_INTERNER.intern("WalRecoveryProbe").unwrap(),
             properties: PropertyMap::new(),

@@ -47,6 +47,7 @@ fuzz_target!(|case: WalReplayCase| {
                 } else {
                     expected_nodes.insert(raw_node_id, value);
                     Some(WalOperation::CreateNode {
+                        version_id: None,
                         node_id: NodeId::new(raw_node_id)
                             .expect("bounded fuzz node ID must be valid"),
                         label,
