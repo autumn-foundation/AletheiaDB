@@ -546,10 +546,8 @@ fn window_accumulator_grid_is_capped_over_aggregates() {
     assert!(err.contains("window accumulators"), "{err}");
 
     // A single aggregate over the same range stays within the cap.
-    let ok = format!(
-        "MATCH (v:N) WINDOW 1 minute OVER VALID_TIME FROM 0 TO 5999940000000 RETURN COUNT(*)"
-    );
-    let ast = Parser::parse(&ok).unwrap();
+    let ok = "MATCH (v:N) WINDOW 1 minute OVER VALID_TIME FROM 0 TO 5999940000000 RETURN COUNT(*)";
+    let ast = Parser::parse(ok).unwrap();
     assert!(AstConverter::new().convert(&ast).is_ok());
 }
 
