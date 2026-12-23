@@ -729,6 +729,12 @@ required-features = ["mcp-server"]
 name = "bolt_mcp_read_overhead_workload"
 required-features = ["mcp-server"]
 
+# Bolt profiling workload for the MCP `traverse` tool: depth-first walk plus
+# JSON rendering through `AletheiaMcpServer::dispatch_tool_json`.
+[[example]]
+name = "bolt_mcp_traverse_workload"
+required-features = ["mcp-server"]
+
 # Bolt profiling workload for the token-budget response shaper's rung-4
 # array-truncation binary search (Issue #3353).
 [[example]]
