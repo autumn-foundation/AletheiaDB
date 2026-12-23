@@ -197,6 +197,10 @@ fn a_condition_on_an_earlier_pattern_is_refused() {
         &db,
         "MATCH (a:Person), (b:Person) WHERE a.age = 10 RETURN b",
     );
+    assert_unsupported(
+        &db,
+        "MATCH (a:Person)-[r:KNOWS]->(b), (c:Person) WHERE r.since = 2020 RETURN c",
+    );
     assert_names(
         &db,
         "MATCH (a:Person), (b:Person) WHERE b.age = 10 RETURN b",
@@ -225,6 +229,29 @@ fn the_first_node_is_read_at_the_as_of_time() {
     assert_names(&db, &format!("{past} WHERE n.age = 10 RETURN f"), &["B"]);
     assert_names(&db, &format!("{past} WHERE n.age = 11 RETURN f"), &[]);
     assert_names(&db, &format!("{HOP} WHERE n.age = 11 RETURN f"), &["B"]);
+}
+
+/// `WHERE` on one node of the pattern, together with a clause that reads
+/// another one (Issue #4001).
+#[test]
+fn where_composes_with_clauses_that_name_an_earlier_node() {
+    let db = graph();
+    for (tail, want) in [
+        ("WHERE n.age = 10 RETURN n", &["A", "A"][..]),
+        ("WHERE n.age = 20 RETURN n", &["B"]),
+        ("WHERE f.age = 30 RETURN n", &["B"]),
+        ("WHERE n.age = 10 AND f.age = 40 RETURN n", &["A"]),
+        ("WHERE n.age = 10 AND r.since = 2020 RETURN n", &["A"]),
+        ("WHERE f.age > 20 RETURN n ORDER BY n.age", &["A", "B"]),
+    ] {
+        assert_names(&db, &format!("{HOP} {tail}"), want);
+    }
+    let two = "MATCH (a:Person)-[:KNOWS]->(b)-[:KNOWS]->(c)";
+    let all = "a.age = 10 AND b.age = 20 AND c.age = 30";
+    for (var, want) in [("a", "A"), ("b", "B"), ("c", "C")] {
+        assert_names(&db, &format!("{two} WHERE {all} RETURN {var}"), &[want]);
+    }
+    assert_names(&db, &format!("{two} WHERE b.age = 30 RETURN a"), &[]);
 }
 
 #[test]
