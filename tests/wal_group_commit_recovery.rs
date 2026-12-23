@@ -26,7 +26,7 @@
 //! commit — see `tests/durability_modes.rs::test_group_commit_respects_max_delay`,
 //! which relies on a single write returning only after the flush). So when
 //! `create_node` / `write` **returns Ok**, the entry is already durable on
-//! disk. The crash is then simulated with `std::mem::forget(db)` (leaks the
+//! disk. The crash is then simulated with `db.simulate_crash()` (leaks the
 //! handle so `Drop`/final-persist never runs) and the reopen must recover
 //! every acknowledged write. No test asserts durability of a write whose batch
 //! never flushed, and no test times a sleep against `max_delay_ms`.
@@ -171,7 +171,7 @@ fn assert_history_len(db: &AletheiaDB, id: NodeId, name: &str, expected: usize) 
 /// never exercise. Pattern:
 ///
 /// create A → persist_indexes (capture manifest) → create B, C → hard crash
-/// (`mem::forget`) → reopen: A, B, and C must all be present exactly once.
+/// (`simulate_crash`) → reopen: A, B, and C must all be present exactly once.
 ///
 /// B and C are the post-persist WAL tail: they exist only in the WAL, not the
 /// index snapshot, so recovery MUST replay the post-manifest tail. If
@@ -194,18 +194,18 @@ fn gc1_acknowledged_writes_survive_group_commit_crash() {
         let b = create(&db, "B");
         let c = create(&db, "C");
         // Hard crash: no Drop, no shutdown persist.
-        std::mem::forget(db);
+        db.simulate_crash();
         (a, b, c, manifest_after_persist)
     };
 
-    // Crash-simulation sanity: mem::forget really skipped the Drop-time final
+    // Crash-simulation sanity: simulate_crash really skipped the Drop-time final
     // persist — the on-disk manifest LSN must NOT have advanced past the
     // manual persist. If it had, the "recovery" below would be served from the
     // snapshot, not a real WAL replay, and the test would be vacuous.
     assert_eq!(
         manifest_lsn(db_path),
         manifest_after_persist,
-        "crash simulation invalid: manifest advanced after mem::forget"
+        "crash simulation invalid: manifest advanced after simulate_crash"
     );
 
     let db = open_gc(db_path);
@@ -257,7 +257,7 @@ fn gc2_persist_between_two_writes_boundary() {
         );
 
         let b = create(&db, "B");
-        std::mem::forget(db);
+        db.simulate_crash();
         (a, b)
     };
 
@@ -315,7 +315,7 @@ fn gc3_lsn_allocation_continues_across_group_commit_sessions() {
         );
         let d = create(&db, "D");
         let s2_end_lsn = db.__test_current_wal_lsn();
-        std::mem::forget(db);
+        db.simulate_crash();
         (d, s2_end_lsn)
     };
 
@@ -427,7 +427,7 @@ mod encrypted {
             let b = create(&db, "B");
             let c = create(&db, "C");
             let s1_end_lsn = db.__test_current_wal_lsn();
-            std::mem::forget(db);
+            db.simulate_crash();
             (a, b, c, s1_end_lsn)
         };
 
@@ -465,7 +465,7 @@ mod encrypted {
 
             // The next write must NOT reuse any LSN already durable on disk.
             let d = create(&db, "D");
-            std::mem::forget(db);
+            db.simulate_crash();
             (d, lsn_before_d)
         };
 
@@ -531,7 +531,7 @@ mod encrypted {
             let db = open_encrypted(db_path, &key_path);
             create(&db, "A");
             create(&db, "B");
-            std::mem::forget(db);
+            db.simulate_crash();
         }
 
         // Seeding scan without a cipher: lenient skip → Ok(None).

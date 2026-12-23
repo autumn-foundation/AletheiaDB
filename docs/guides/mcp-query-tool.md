@@ -106,6 +106,14 @@ Because an omitted `namespace` argument defaults to `default`-only (fail-closed
 `MATCH`); otherwise the server returns a structured `unsupported_construct` /
 `INVALID_ARGUMENT` error rather than silently running it unscoped.
 
+### Rows of a multi-variable RETURN
+
+A `RETURN` on one variable gives a row with `entity`, `score`, `path` and
+`timestamp`. A `RETURN` on several variables gives a row with one key for each
+item, in AQL and in Cypher: `MATCH (a:A)-[:E]->(b:B) RETURN a, b.name` answers
+`{"a": {"type": "node", ...}, "b.name": "target"}`. The `columns` list names the
+keys.
+
 ## Querying provenance (Issue #3354a)
 
 Write-time provenance (source / confidence / reason, Issue #3224 — the same
@@ -1922,6 +1930,13 @@ The same semantics are available to embedders through the surface-agnostic
 then `.matches(Option<&Provenance>)`), and on the HTTP `/query` endpoint the
 `find_node`, `get_node`, and `find_neighbors` operations accept the same four
 keys inline (invalid values → `400` naming the field).
+
+`aletheia-daemon` accepts the four keys on every tool listed above, over REST
+and `/mcp`, with the answers the stdio server gives. The `GET` routes take them
+in the query string; `provenance_sources` is then a comma-separated list
+(`?provenance_sources=crm-sync,billing`) or a repeated key
+(`?provenance_sources=crm-sync&provenance_sources=billing`). Name a source that
+contains a comma with `provenance_source` or `provenance_sources[]=`.
 
 **HTTP paging is refilled, so a short page means end-of-data.** The HTTP
 `find_node` / `find_neighbors` responses are bare JSON arrays with no

@@ -915,6 +915,7 @@ impl HistoricalStorage {
     ) -> Result<()> {
         let logical = self.node_logical_version_count(node_id);
         self.check_version_cap("node", node_id, logical, version_id)?;
+        self.ensure_node_version_id_unused(version_id)?;
         let prev = self.node_version_heads.get(&node_id).copied();
         let mut version =
             self.build_node_version(node_id, version_id, temporal, label, &properties, prev)?;
@@ -948,7 +949,7 @@ impl HistoricalStorage {
             self.track_node_slice_if_open(node_id, prev_id);
         }
 
-        let is_anchor = self.node_tables().store(node_id, version, properties);
+        let is_anchor = self.node_tables().store(node_id, version, properties)?;
         self.notify_node_version(node_id, version_id, &temporal, is_anchor);
         Ok(())
     }
@@ -1235,6 +1236,7 @@ impl HistoricalStorage {
     ) -> Result<()> {
         let logical = self.edge_logical_version_count(edge_id);
         self.check_version_cap("edge", edge_id, logical, version_id)?;
+        self.ensure_edge_version_id_unused(version_id)?;
         let prev = self.edge_version_heads.get(&edge_id).copied();
         let ends = EdgeEnds {
             label,
@@ -1269,7 +1271,7 @@ impl HistoricalStorage {
             self.track_edge_slice_if_open(edge_id, prev_id);
         }
 
-        let is_anchor = self.edge_tables().store(edge_id, version, properties);
+        let is_anchor = self.edge_tables().store(edge_id, version, properties)?;
         self.notify_edge_version(edge_id, version_id, &temporal, is_anchor);
 
         // Tombstones are deletions: they do not go into the temporal
@@ -1571,6 +1573,21 @@ impl HistoricalStorage {
             .insert(version_id, Arc::new(properties.clone()));
 
         Ok(properties)
+    }
+
+    /// Refuse a node version id that hot storage already holds (Issue #4072).
+    ///
+    /// # Errors
+    ///
+    /// Returns `InconsistentState` if the id is in use.
+    pub(crate) fn ensure_node_version_id_unused(&self, version_id: VersionId) -> Result<()> {
+        chain::ensure_unused(&self.node_versions, version_id)
+    }
+
+    /// Edge form of
+    /// [`ensure_node_version_id_unused`](Self::ensure_node_version_id_unused).
+    pub(crate) fn ensure_edge_version_id_unused(&self, version_id: VersionId) -> Result<()> {
+        chain::ensure_unused(&self.edge_versions, version_id)
     }
 
     /// Get a node version by ID.
@@ -3599,31 +3616,11 @@ impl HistoricalStorage {
     ///
     /// # Errors
     ///
-    /// Returns an error if the version ID or node ID is invalid.
+    /// Returns `InconsistentState` if a version with this id is stored
+    /// already. Nothing changes then (Issue #4072).
     pub(crate) fn insert_restored_node_version(&mut self, version: NodeVersion) -> Result<()> {
-        let version_id = version.id;
         let node_id = version.node_id;
-        let is_anchor = version.is_anchor();
-
-        // Store the version
-        self.node_versions.insert(version_id, version);
-
-        // Update version head
-        self.node_version_heads.insert(node_id, version_id);
-
-        // Update version count
-        *self.node_version_counts.entry(node_id).or_insert(0) += 1;
-        if version_id.is_structural() {
-            *self.node_structural_counts.entry(node_id).or_insert(0) += 1;
-        }
-
-        // Issue #212: Update cached stats counters during persistence restore
-        if is_anchor {
-            self.cached_node_anchor_count += 1;
-        } else {
-            self.cached_node_delta_count += 1;
-        }
-
+        self.node_tables().insert(node_id, version)?;
         Ok(())
     }
 
@@ -3635,32 +3632,26 @@ impl HistoricalStorage {
     ///
     /// # Errors
     ///
-    /// Returns an error if the version ID or edge ID is invalid.
+    /// Returns `InconsistentState` if a version with this id is stored
+    /// already. Nothing changes then (Issue #4072).
     pub(crate) fn insert_restored_edge_version(&mut self, version: EdgeVersion) -> Result<()> {
-        let version_id = version.id;
         let edge_id = version.edge_id;
-        let is_anchor = version.is_anchor();
-
-        // Store the version
-        self.edge_versions.insert(version_id, version);
-
-        // Update version head
-        self.edge_version_heads.insert(edge_id, version_id);
-
-        // Update version count
-        *self.edge_version_counts.entry(edge_id).or_insert(0) += 1;
-        if version_id.is_structural() {
-            *self.edge_structural_counts.entry(edge_id).or_insert(0) += 1;
-        }
-
-        // Issue #212: Update cached stats counters during persistence restore
-        if is_anchor {
-            self.cached_edge_anchor_count += 1;
-        } else {
-            self.cached_edge_delta_count += 1;
-        }
-
+        self.edge_tables().insert(edge_id, version)?;
         Ok(())
+    }
+
+    /// Overwrite a stored node version in place, as a tampered file would.
+    #[cfg(test)]
+    pub(crate) fn tamper_node_version(&mut self, version: NodeVersion) {
+        let old = self.node_versions.insert(version.id, version);
+        assert!(old.is_some(), "only a stored version can be tampered with");
+    }
+
+    /// Edge form of [`tamper_node_version`](Self::tamper_node_version).
+    #[cfg(test)]
+    pub(crate) fn tamper_edge_version(&mut self, version: EdgeVersion) {
+        let old = self.edge_versions.insert(version.id, version);
+        assert!(old.is_some(), "only a stored version can be tampered with");
     }
 
     /// Rebuild version chains after restoration from persistence.

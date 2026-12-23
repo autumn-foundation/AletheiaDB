@@ -1271,9 +1271,13 @@ pub(crate) fn persist_all_indexes_at_lsn(
 ///
 /// This function is designed to be **best-effort**. It swallows most errors
 /// (logging them as warnings) to allow the database to start up even if
-/// some indexes are corrupted or missing. It does not return a Result
-/// because it handles all errors internally, typically by falling back to
-/// an empty state for the corrupted component.
+/// some indexes are corrupted or missing, typically by falling back to an
+/// empty state for the corrupted component.
+///
+/// # Errors
+///
+/// Returns an error if the version history decodes but does not restore, for
+/// example when two versions have one id (Issue #4072).
 pub(crate) fn load_indexes_startup(
     manager: &IndexPersistenceManager,
     current: &Arc<CurrentStorage>,
@@ -1281,7 +1285,7 @@ pub(crate) fn load_indexes_startup(
     node_id_gen: &Arc<IdGenerator>,
     edge_id_gen: &Arc<IdGenerator>,
     version_id_gen: &Arc<IdGenerator>,
-) -> Option<u64> {
+) -> Result<Option<u64>> {
     // Try to load manifest and string interner, but don't fail if manifest doesn't exist yet
     // (manifest is only saved on shutdown, not during background persistence)
     // Issue #3490: obtain the file-id -> live-id remap alongside the manifest.
@@ -1558,8 +1562,15 @@ pub(crate) fn load_indexes_startup(
                             temporal_data.edge_versions.len()
                         );
                     }
+                    // Part of the history is in storage now. Going on would
+                    // serve it, and the next persist would write it over the
+                    // complete file.
                     Err(e) => {
-                        eprintln!("Warning: Failed to restore temporal versions: {e}");
+                        return Err(StorageError::PersistenceError(format!(
+                            "failed to restore version history from {}: {e}",
+                            temporal_path.display()
+                        ))
+                        .into());
                     }
                 }
                 drop(historical_guard);
@@ -1687,5 +1698,5 @@ pub(crate) fn load_indexes_startup(
         }
     }
 
-    manifest_lsn
+    Ok(manifest_lsn)
 }

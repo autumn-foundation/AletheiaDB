@@ -44,6 +44,21 @@ for v in db.node_history(alice):
     print(v["version_number"], v["properties"])
 ```
 
+## Persistence
+
+`AletheiaDB()` is in-memory by default. Set `ALETHEIADB_DATA_DIR` to a directory
+to keep the data:
+
+```bash
+ALETHEIADB_DATA_DIR=./my-graph python my_script.py
+```
+
+Only one handle can have a directory open at a time. A second `AletheiaDB()` on
+it, in the same process or another one, raises `AletheiaDBError` with
+`code == "FAILED_PRECONDITION"`. In a notebook, run `del db` before you open the
+directory again. To share one database between processes, run the
+[daemon](https://github.com/autumn-foundation/AletheiaDB/blob/trunk/docs/guides/daemon-mode.md).
+
 ## Graph traversal
 
 ```python
@@ -80,6 +95,10 @@ rows = db.execute_cypher(
 for row in rows:
     print(row["kind"], row["entity"])
 ```
+
+A `RETURN` of several variables gives rows of kind `bindings`: `row["bindings"]`
+maps each variable to its entity. Computed values, such as `COUNT(*)` or
+`a.name` next to another variable, are in `row["columns"]`.
 
 ## API
 

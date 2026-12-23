@@ -51,7 +51,7 @@ fn test_get_outgoing_edges_at_time_returns_valid_edges() {
     storage
         .add_edge_version(
             edge2,
-            VersionId::new(1).unwrap(),
+            VersionId::new(2).unwrap(),
             t2,
             t2,
             label,
@@ -113,7 +113,7 @@ fn test_get_incoming_edges_at_time_returns_valid_edges() {
     storage
         .add_edge_version(
             edge2,
-            VersionId::new(1).unwrap(),
+            VersionId::new(2).unwrap(),
             t2,
             t2,
             label,
@@ -427,7 +427,7 @@ fn test_query_with_label_filter() {
     storage
         .add_edge_version(
             edge2,
-            VersionId::new(1).unwrap(),
+            VersionId::new(2).unwrap(),
             t,
             t,
             label_likes,
