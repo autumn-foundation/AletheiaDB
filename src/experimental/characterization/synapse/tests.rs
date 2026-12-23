@@ -16,7 +16,7 @@ fn test_synapse_hebbian_learning() {
     let a = db.create_node("Node", props.clone()).unwrap();
     let b = db.create_node("Node", props.clone()).unwrap();
     let c = db.create_node("Node", props.clone()).unwrap();
-    let d = db.create_node("Node", props.clone()).unwrap();
+    let d = db.create_node("Node", props).unwrap();
 
     let e_ab = db
         .create_edge(a, b, "NEXT", PropertyMapBuilder::new().build())

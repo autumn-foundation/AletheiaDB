@@ -607,7 +607,7 @@ fn primary_kill_mid_load_promotes_replica_with_bounded_loss() {
     // territory -- if it doesn't resolve promptly, skip rather than risk
     // hanging the suite (per the task's explicit escape hatch).
     let (tx, rx) = mpsc::channel();
-    let reopen_wal_dir = wal_dir.clone();
+    let reopen_wal_dir = wal_dir;
     // Every acknowledged write the replica still shows (history-based
     // presence -- survives a later delete, see `op_present`) that the OLD
     // primary's own WAL replay does NOT ALSO show would be genuine

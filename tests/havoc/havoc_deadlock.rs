@@ -84,10 +84,7 @@ fn havoc_deadlock_stress_test() {
     match rx.recv_timeout(Duration::from_secs(timeout)) {
         Ok(Ok(())) => (), // Success
         Ok(Err(message)) => panic!("Deadlock stress worker panicked: {message}"),
-        Err(_) => panic!(
-            "Deadlock detected or test too slow: Timed out after {}s",
-            timeout
-        ),
+        Err(_) => panic!("Deadlock detected or test too slow: Timed out after {timeout}s"),
     }
 }
 
@@ -162,7 +159,7 @@ fn run_deadlock_stress_test() {
                     Ok(()) => {
                         counter.fetch_add(1, Ordering::Relaxed);
                     }
-                    Err(e) => eprintln!("Add (vacant) error: {}", e),
+                    Err(e) => eprintln!("Add (vacant) error: {e}"),
                 }
                 thread::yield_now(); // Prevent starvation
             }
@@ -195,8 +192,7 @@ fn run_deadlock_stress_test() {
         // Just verify we can remove it (it exists)
         assert!(
             index.remove(id).is_ok(),
-            "Failed to find expected node {} after test",
-            id_val
+            "Failed to find expected node {id_val} after test"
         );
     }
 }

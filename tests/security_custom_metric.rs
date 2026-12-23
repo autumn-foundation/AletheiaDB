@@ -31,16 +31,14 @@ fn test_custom_metric_with_quantization_crash() -> Result<()> {
             // Verify the error message contains relevant info
             assert!(
                 reason.contains("only supported with F32 quantization"),
-                "Unexpected error message: {}",
-                reason
+                "Unexpected error message: {reason}"
             );
             assert!(
                 reason.contains("memory safety"),
-                "Unexpected error message: {}",
-                reason
+                "Unexpected error message: {reason}"
             );
         }
-        Err(e) => panic!("Expected InvalidVector error, got: {:?}", e),
+        Err(e) => panic!("Expected InvalidVector error, got: {e:?}"),
     }
 
     Ok(())

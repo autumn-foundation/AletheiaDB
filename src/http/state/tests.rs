@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn app_state_clone_shares_db() {
     let db = Arc::new(AletheiaDB::new().unwrap());
-    let state = AppState::new(db.clone());
+    let state = AppState::new(db);
     let state2 = state.clone();
     assert!(Arc::ptr_eq(&state.db_arc(), &state2.db_arc()));
 }
@@ -15,7 +15,7 @@ fn app_state_clone_shares_in_flight_counter() {
     let db = Arc::new(AletheiaDB::new().unwrap());
     let state = AppState::new(db);
     let counter = state.in_flight_counter();
-    let clone = state.clone();
+    let clone = state;
     let _guard = counter.try_acquire(0).expect("unbounded acquire");
     assert_eq!(
         clone.in_flight_counter().live(),

@@ -25,8 +25,7 @@ fn test_evaluate_clock_skew_exact_boundaries() {
     let result = evaluate_clock_skew(current, frontier_exact, None, false);
     assert!(
         result.is_ok(),
-        "Exact backward drift limit should be allowed, got {:?}",
-        result
+        "Exact backward drift limit should be allowed, got {result:?}"
     );
 
     // Test strictly greater backward drift (violation)
@@ -48,8 +47,7 @@ fn test_evaluate_clock_skew_exact_boundaries() {
     let result = evaluate_clock_skew(current, frontier_forward_exact, Some(max_forward), false);
     assert!(
         result.is_ok(),
-        "Exact forward jump limit should be allowed, got {:?}",
-        result
+        "Exact forward jump limit should be allowed, got {result:?}"
     );
 
     // Test strictly greater forward drift (violation)

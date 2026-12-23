@@ -210,7 +210,7 @@ fn test_two_phase_commit_log() {
     let shards = vec![ShardId::new(0).unwrap(), ShardId::new(1).unwrap()];
 
     // Log a commit decision
-    let lsn = log.log_commit(tx_id, shards.clone(), None);
+    let lsn = log.log_commit(tx_id, shards, None);
     assert_eq!(lsn, 0);
     assert!(log.has_pending_decision(tx_id));
 
@@ -257,7 +257,7 @@ fn test_two_phase_commit_log_recovery() {
 
     log.log_commit(tx1, shards.clone(), None);
     log.log_abort(tx2, shards.clone());
-    log.log_commit(tx3, shards.clone(), None);
+    log.log_commit(tx3, shards, None);
 
     // Check pending decisions
     let pending = log.pending_decisions();
@@ -279,7 +279,7 @@ fn test_two_phase_commit_log_lsn_ordering() {
 
     let lsn1 = log.log_commit(make_tx_id(1), shards.clone(), None);
     let lsn2 = log.log_commit(make_tx_id(2), shards.clone(), None);
-    let lsn3 = log.log_commit(make_tx_id(3), shards.clone(), None);
+    let lsn3 = log.log_commit(make_tx_id(3), shards, None);
 
     assert!(lsn1 < lsn2);
     assert!(lsn2 < lsn3);
@@ -318,17 +318,17 @@ fn test_distributed_tx_error_display() {
     let err = DistributedTxError::PrepareFailed {
         failed_participants: vec![ShardId::new(0).unwrap()],
     };
-    assert!(format!("{}", err).contains("Prepare failed"));
+    assert!(format!("{err}").contains("Prepare failed"));
 
     let err = DistributedTxError::Timeout {
         phase: TransactionPhase::Preparing,
         duration: Duration::from_secs(30),
     };
-    assert!(format!("{}", err).contains("timeout"));
-    assert!(format!("{}", err).contains("Preparing"));
+    assert!(format!("{err}").contains("timeout"));
+    assert!(format!("{err}").contains("Preparing"));
 
     let err = DistributedTxError::Deadlock {
         involved_transactions: vec![make_tx_id(1), make_tx_id(2)],
     };
-    assert!(format!("{}", err).contains("Deadlock"));
+    assert!(format!("{err}").contains("Deadlock"));
 }

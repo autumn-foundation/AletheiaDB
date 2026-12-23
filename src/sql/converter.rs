@@ -110,8 +110,7 @@ impl SqlConverter {
         match stmt {
             Statement::Query(query) => self.convert_query(query),
             _ => Err(SqlError::UnsupportedFeature(format!(
-                "Only SELECT queries are supported, got: {:?}",
-                stmt
+                "Only SELECT queries are supported, got: {stmt:?}"
             ))),
         }
     }
@@ -440,8 +439,7 @@ impl SqlConverter {
                 if *negated { Ok(!pred) } else { Ok(pred) }
             }
             _ => Err(SqlError::UnsupportedFeature(format!(
-                "Expression type not supported in WHERE: {:?}",
-                expr
+                "Expression type not supported in WHERE: {expr:?}"
             ))),
         }
     }
@@ -480,8 +478,7 @@ impl SqlConverter {
             BinaryOperator::Gt => Ok(Predicate::Gt { key, value }),
             BinaryOperator::GtEq => Ok(Predicate::Gte { key, value }),
             _ => Err(SqlError::UnsupportedFeature(format!(
-                "Operator not supported: {:?}",
-                op
+                "Operator not supported: {op:?}"
             ))),
         }
     }
@@ -498,8 +495,7 @@ impl SqlConverter {
                     .ok_or_else(|| SqlError::InvalidColumn("Empty compound identifier".to_string()))
             }
             _ => Err(SqlError::InvalidColumn(format!(
-                "Cannot extract property key from: {:?}",
-                expr
+                "Cannot extract property key from: {expr:?}"
             ))),
         }
     }
@@ -538,14 +534,12 @@ impl SqlConverter {
                         }
                     }
                     _ => Err(SqlError::UnsupportedFeature(format!(
-                        "Unary operator not supported: {:?}",
-                        op
+                        "Unary operator not supported: {op:?}"
                     ))),
                 }
             }
             _ => Err(SqlError::UnsupportedFeature(format!(
-                "Expression type not supported as value: {:?}",
-                expr
+                "Expression type not supported as value: {expr:?}"
             ))),
         }
     }
@@ -562,15 +556,14 @@ impl SqlConverter {
                 } else if let Ok(f) = n.parse::<f64>() {
                     Ok(PredicateValue::Float(f))
                 } else {
-                    Err(SqlError::TypeError(format!("Invalid number: {}", n)))
+                    Err(SqlError::TypeError(format!("Invalid number: {n}")))
                 }
             }
             Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => {
                 Ok(PredicateValue::String(s.clone()))
             }
             _ => Err(SqlError::UnsupportedFeature(format!(
-                "Value type not supported: {:?}",
-                value
+                "Value type not supported: {value:?}"
             ))),
         }
     }
@@ -592,10 +585,9 @@ impl SqlConverter {
                 ..
             }) => n
                 .parse::<usize>()
-                .map_err(|_| SqlError::TypeError(format!("Expected positive integer, got: {}", n))),
+                .map_err(|_| SqlError::TypeError(format!("Expected positive integer, got: {n}"))),
             _ => Err(SqlError::TypeError(format!(
-                "Expected integer literal, got: {:?}",
-                expr
+                "Expected integer literal, got: {expr:?}"
             ))),
         }
     }
@@ -608,8 +600,7 @@ impl SqlConverter {
                 ..
             }) => Ok(s.clone()),
             _ => Err(SqlError::TypeError(format!(
-                "Expected string literal, got: {:?}",
-                expr
+                "Expected string literal, got: {expr:?}"
             ))),
         }
     }
@@ -628,12 +619,10 @@ impl SqlConverter {
                 match self.parameters.get(clean_name) {
                     Some(SqlParameterValue::Embedding(e)) => Ok(e.clone()),
                     Some(_) => Err(SqlError::TypeError(format!(
-                        "Parameter '{}' is not an embedding",
-                        clean_name
+                        "Parameter '{clean_name}' is not an embedding"
                     ))),
                     None => Err(SqlError::ParameterError(format!(
-                        "Unbound embedding parameter: {}",
-                        clean_name
+                        "Unbound embedding parameter: {clean_name}"
                     ))),
                 }
             }

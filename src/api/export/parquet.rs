@@ -983,7 +983,7 @@ pub(super) fn export_node_history(
         Field::new(COL_LABEL, DataType::Utf8, false),
     ];
     let prop_fields = prop_schema.fields();
-    fields.extend(prop_fields.clone());
+    fields.extend(prop_fields);
     fields.extend(history_tail_fields());
     let schema = Arc::new(Schema::new_with_metadata(
         fields,

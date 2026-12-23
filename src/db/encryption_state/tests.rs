@@ -228,7 +228,7 @@ fn secret_backed_source_round_trips_in_v3_authority() {
     };
     let state = EncryptionState {
         enabled: true,
-        key_source: Some(source.clone()),
+        key_source: Some(source),
         algorithm: None,
     };
     write_encryption_state_durable(dir.path(), &state).unwrap();

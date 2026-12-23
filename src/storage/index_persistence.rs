@@ -298,7 +298,7 @@ pub(crate) fn atomic_write(path: &std::path::Path, data: &[u8]) -> Result<()> {
     let suffix: u32 = rand::rng().random();
     let extension = match path.extension() {
         Some(ext) => format!("{}.{}.tmp", ext.to_string_lossy(), suffix),
-        None => format!("{}.tmp", suffix),
+        None => format!("{suffix}.tmp"),
     };
 
     // Write to temporary file with unique name

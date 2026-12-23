@@ -922,9 +922,8 @@ impl QueryExecutor {
             return Err(crate::core::error::Error::Query(
                 crate::core::error::QueryError::ExecutionError {
                     message: format!(
-                        "Property key '{}' does not match indexed property '{}'. \
-                         Vector index was built on '{}', so similar_to queries must use the same property.",
-                        property_key, indexed_property, indexed_property
+                        "Property key '{property_key}' does not match indexed property '{indexed_property}'. \
+                         Vector index was built on '{indexed_property}', so similar_to queries must use the same property."
                     ),
                 },
             ));
@@ -933,7 +932,7 @@ impl QueryExecutor {
         // 2. Look up the source node
         let node = self.current.get_node(source_node).map_err(|_| {
             crate::core::error::Error::Query(crate::core::error::QueryError::ExecutionError {
-                message: format!("Source node {:?} not found", source_node),
+                message: format!("Source node {source_node:?} not found"),
             })
         })?;
 
@@ -945,8 +944,7 @@ impl QueryExecutor {
             .ok_or_else(|| {
                 crate::core::error::Error::Query(crate::core::error::QueryError::ExecutionError {
                     message: format!(
-                        "Node {:?} does not have a vector property '{}'",
-                        source_node, property_key
+                        "Node {source_node:?} does not have a vector property '{property_key}'"
                     ),
                 })
             })?;

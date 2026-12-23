@@ -70,7 +70,7 @@ fn node_as_of(db: &AletheiaDB, id: NodeId, at: Timestamp) -> Option<(String, Pro
     let label = crate::core::interning::GLOBAL_INTERNER
         .resolve_with(node.label, |s| s.to_string())
         .unwrap();
-    Some((label, node.properties.clone()))
+    Some((label, node.properties))
 }
 
 /// Every half year from before the first fact to after the last.
@@ -219,7 +219,7 @@ fn edges_keep_their_history_when_an_endpoint_was_retracted() {
             let read = |db: &AletheiaDB| {
                 db.get_edge_at_time(id, at, time::now())
                     .ok()
-                    .map(|e| (e.source, e.target, e.properties.clone()))
+                    .map(|e| (e.source, e.target, e.properties))
             };
             let want =
                 read(&db).map(|(s, t, p)| (imported(&importer, s), imported(&importer, t), p));

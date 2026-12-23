@@ -241,8 +241,7 @@ fn load_temporal_adjacency_data_with_keyring(
     // Deserialize
     let data: TemporalAdjacencyData = bitcode::decode(&bytes).map_err(|e| {
         IndexPersistenceError::Serialization(format!(
-            "Failed to deserialize temporal adjacency index: {}",
-            e
+            "Failed to deserialize temporal adjacency index: {e}"
         ))
     })?;
 
@@ -326,7 +325,7 @@ fn reconstruct_index(data: TemporalAdjacencyData) -> Result<TemporalAdjacencyInd
     // Reconstruct outgoing edges
     for node_entry in data.outgoing {
         let node_id = NodeId::new(node_entry.node_id)
-            .map_err(|e| IndexPersistenceError::Serialization(format!("Invalid node ID: {}", e)))?;
+            .map_err(|e| IndexPersistenceError::Serialization(format!("Invalid node ID: {e}")))?;
 
         for entry in node_entry.entries {
             let persisted_entry = convert_from_persisted(entry)?;
@@ -356,8 +355,7 @@ fn reconstruct_index(data: TemporalAdjacencyData) -> Result<TemporalAdjacencyInd
                 )
                 .map_err(|e| {
                     IndexPersistenceError::Serialization(format!(
-                        "Failed to insert edge into index: {}",
-                        e
+                        "Failed to insert edge into index: {e}"
                     ))
                 })?;
         }
@@ -385,10 +383,10 @@ fn convert_from_persisted(
     entry: PersistedTemporalAdjacencyEntry,
 ) -> Result<TemporalAdjacencyEntry> {
     let edge_id = EdgeId::new(entry.edge_id)
-        .map_err(|e| IndexPersistenceError::Serialization(format!("Invalid edge ID: {}", e)))?;
+        .map_err(|e| IndexPersistenceError::Serialization(format!("Invalid edge ID: {e}")))?;
 
     let neighbor = NodeId::new(entry.neighbor)
-        .map_err(|e| IndexPersistenceError::Serialization(format!("Invalid neighbor ID: {}", e)))?;
+        .map_err(|e| IndexPersistenceError::Serialization(format!("Invalid neighbor ID: {e}")))?;
 
     let label = InternedString::from_raw(entry.label);
 

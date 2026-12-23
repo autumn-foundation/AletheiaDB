@@ -9,15 +9,13 @@ fn test_predicate_not_identities() {
     let not_true = !Predicate::True;
     assert!(
         matches!(not_true, Predicate::False),
-        "!True should be False, got {:?}",
-        not_true
+        "!True should be False, got {not_true:?}"
     );
 
     let not_false = !Predicate::False;
     assert!(
         matches!(not_false, Predicate::True),
-        "!False should be True, got {:?}",
-        not_false
+        "!False should be True, got {not_false:?}"
     );
 }
 

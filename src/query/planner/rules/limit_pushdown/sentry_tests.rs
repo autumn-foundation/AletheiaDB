@@ -50,17 +50,16 @@ fn test_pushdown_limit_neq_child_limit() {
         UnaryOp::Limit(10),
         LogicalOp::Scan(ScanOp::NodeLookup(vec![NodeId::new(1).unwrap()])),
     );
-    let (new_op, changed) = rule.push_down(&op, Some(5)).unwrap();
+    let new_op = rule.push_down(&op, Some(5));
 
-    assert!(changed, "Expected limit to shrink from 10 to 5");
-    if let LogicalOp::Unary {
+    if let Some(LogicalOp::Unary {
         op: UnaryOp::Limit(n),
         ..
-    } = new_op
+    }) = new_op
     {
         assert_eq!(n, 5);
     } else {
-        panic!("Expected limit");
+        panic!("Expected limit to shrink from 10 to 5");
     }
 }
 
@@ -79,15 +78,14 @@ fn test_pushdown_vector_rank_neq() {
         },
         LogicalOp::Scan(ScanOp::NodeLookup(vec![NodeId::new(1).unwrap()])),
     );
-    let (new_op, changed) = rule.push_down(&op, Some(5)).unwrap();
-    assert!(changed, "Vector rank should apply new top_k");
-    if let LogicalOp::Unary {
+    let new_op = rule.push_down(&op, Some(5));
+    if let Some(LogicalOp::Unary {
         op: UnaryOp::VectorRank { top_k, .. },
         ..
-    } = new_op
+    }) = new_op
     {
         assert_eq!(top_k, Some(5));
     } else {
-        panic!("Expected VectorRank");
+        panic!("Vector rank should apply new top_k");
     }
 }

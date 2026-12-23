@@ -30,7 +30,7 @@ fn bench_property_delta_from_diff(c: &mut Criterion) {
         // Test with different change percentages: 1%, 10%, 50%, 90%
         for change_pct in [1, 10, 50, 90] {
             let num_changed = (num_props * change_pct) / 100;
-            let bench_name = format!("{}_props_{}%_changed", num_props, change_pct);
+            let bench_name = format!("{num_props}_props_{change_pct}%_changed");
 
             group.bench_with_input(
                 BenchmarkId::from_parameter(&bench_name),
@@ -44,7 +44,7 @@ fn bench_property_delta_from_diff(c: &mut Criterion) {
 
                             // Add unchanged properties
                             for i in 0..total {
-                                let key = format!("prop_{}", i);
+                                let key = format!("prop_{i}");
                                 old_builder = old_builder.insert(&key, i as i64);
 
                                 if i < changed {
@@ -85,7 +85,7 @@ fn bench_property_delta_from_diff_with_vectors(c: &mut Criterion) {
     for dimensions in [384, 768, 1536] {
         // Test with different numbers of changed elements
         for num_changed in [1, 5, 10, 50] {
-            let bench_name = format!("{}_dim_{}_changed", dimensions, num_changed);
+            let bench_name = format!("{dimensions}_dim_{num_changed}_changed");
 
             group.bench_with_input(
                 BenchmarkId::from_parameter(&bench_name),
@@ -142,7 +142,7 @@ fn bench_property_delta_apply(c: &mut Criterion) {
     for num_base_props in [10, 50, 100, 500] {
         // Test with different numbers of changes in the delta
         for num_changes in [1, 5, 10, 50] {
-            let bench_name = format!("{}_base_{}_changes", num_base_props, num_changes);
+            let bench_name = format!("{num_base_props}_base_{num_changes}_changes");
 
             group.bench_with_input(
                 BenchmarkId::from_parameter(&bench_name),
@@ -153,7 +153,7 @@ fn bench_property_delta_apply(c: &mut Criterion) {
                             // Setup: Create base property map
                             let mut base_builder = PropertyMapBuilder::new();
                             for i in 0..base_size {
-                                let key = format!("prop_{}", i);
+                                let key = format!("prop_{i}");
                                 base_builder = base_builder.insert(&key, i as i64);
                             }
                             let base = base_builder.build();
@@ -161,7 +161,7 @@ fn bench_property_delta_apply(c: &mut Criterion) {
                             // Create a delta with some changes
                             let mut delta = PropertyDelta::new();
                             for i in 0..changes.min(base_size) {
-                                let key = GLOBAL_INTERNER.intern(format!("prop_{}", i)).unwrap();
+                                let key = GLOBAL_INTERNER.intern(format!("prop_{i}")).unwrap();
                                 delta
                                     .changed
                                     .insert(key, PropertyValue::Int((i + 1000) as i64));
@@ -202,7 +202,7 @@ fn bench_sequential_delta_application(c: &mut Criterion) {
                         // Setup: Create base property map with 100 properties
                         let mut base_builder = PropertyMapBuilder::new();
                         for i in 0..100 {
-                            let key = format!("prop_{}", i);
+                            let key = format!("prop_{i}");
                             base_builder = base_builder.insert(&key, i as i64);
                         }
                         let base = base_builder.build();
@@ -214,9 +214,8 @@ fn bench_sequential_delta_application(c: &mut Criterion) {
                             // Each delta changes 5 properties
                             for i in 0..5 {
                                 let prop_idx = (delta_idx * 5 + i) % 100;
-                                let key = GLOBAL_INTERNER
-                                    .intern(format!("prop_{}", prop_idx))
-                                    .unwrap();
+                                let key =
+                                    GLOBAL_INTERNER.intern(format!("prop_{prop_idx}")).unwrap();
                                 delta
                                     .changed
                                     .insert(key, PropertyValue::Int((delta_idx * 1000 + i) as i64));
@@ -258,7 +257,7 @@ fn bench_sequential_delta_application_in_place(c: &mut Criterion) {
                     || {
                         let mut base_builder = PropertyMapBuilder::new();
                         for i in 0..100 {
-                            let key = format!("prop_{}", i);
+                            let key = format!("prop_{i}");
                             base_builder = base_builder.insert(&key, i as i64);
                         }
                         let base = base_builder.build();
@@ -268,9 +267,8 @@ fn bench_sequential_delta_application_in_place(c: &mut Criterion) {
                             let mut delta = PropertyDelta::new();
                             for i in 0..5 {
                                 let prop_idx = (delta_idx * 5 + i) % 100;
-                                let key = GLOBAL_INTERNER
-                                    .intern(format!("prop_{}", prop_idx))
-                                    .unwrap();
+                                let key =
+                                    GLOBAL_INTERNER.intern(format!("prop_{prop_idx}")).unwrap();
                                 delta
                                     .changed
                                     .insert(key, PropertyValue::Int((delta_idx * 1000 + i) as i64));
@@ -308,7 +306,7 @@ fn bench_property_key_clone(c: &mut Criterion) {
 
     // Intern a bunch of keys first
     let keys: Vec<_> = (0..1000)
-        .map(|i| GLOBAL_INTERNER.intern(format!("key_{}", i)).unwrap())
+        .map(|i| GLOBAL_INTERNER.intern(format!("key_{i}")).unwrap())
         .collect();
 
     group.bench_function("clone_1000_interned_keys", |b| {

@@ -690,20 +690,17 @@ impl SparseVectorIndex {
         let temp_path = path.with_extension("tmp");
         let mut file = fs::File::create(&temp_path).map_err(|e| {
             Error::Vector(VectorError::IndexError(format!(
-                "Failed to create temp file: {}",
-                e
+                "Failed to create temp file: {e}"
             )))
         })?;
         file.write_all(&file_data).map_err(|e| {
             Error::Vector(VectorError::IndexError(format!(
-                "Failed to write sparse index: {}",
-                e
+                "Failed to write sparse index: {e}"
             )))
         })?;
         file.sync_all().map_err(|e| {
             Error::Vector(VectorError::IndexError(format!(
-                "Failed to sync sparse index: {}",
-                e
+                "Failed to sync sparse index: {e}"
             )))
         })?;
         drop(file);
@@ -711,8 +708,7 @@ impl SparseVectorIndex {
         // Atomic rename
         fs::rename(&temp_path, path).map_err(|e| {
             Error::Vector(VectorError::IndexError(format!(
-                "Failed to rename temp file: {}",
-                e
+                "Failed to rename temp file: {e}"
             )))
         })?;
 
@@ -735,8 +731,7 @@ impl SparseVectorIndex {
     pub fn load(path: &Path, config: SparseIndexConfig) -> Result<Self> {
         let file_data = fs::read(path).map_err(|e| {
             Error::Vector(VectorError::IndexError(format!(
-                "Failed to read sparse index file: {}",
-                e
+                "Failed to read sparse index file: {e}"
             )))
         })?;
 
@@ -755,8 +750,7 @@ impl SparseVectorIndex {
         })?;
         if magic != SPARSE_INDEX_MAGIC {
             return Err(Error::Vector(VectorError::IndexError(format!(
-                "Invalid magic bytes: expected {:?}, got {:?}",
-                SPARSE_INDEX_MAGIC, magic
+                "Invalid magic bytes: expected {SPARSE_INDEX_MAGIC:?}, got {magic:?}"
             ))));
         }
 
@@ -768,8 +762,7 @@ impl SparseVectorIndex {
         })?);
         if version > SPARSE_INDEX_VERSION {
             return Err(Error::Vector(VectorError::IndexError(format!(
-                "Unsupported sparse index version: {} (max supported: {})",
-                version, SPARSE_INDEX_VERSION
+                "Unsupported sparse index version: {version} (max supported: {SPARSE_INDEX_VERSION})"
             ))));
         }
 
@@ -785,8 +778,7 @@ impl SparseVectorIndex {
 
         if stored_crc != computed_crc {
             return Err(Error::Vector(VectorError::IndexError(format!(
-                "CRC32 mismatch: stored={:#x}, computed={:#x}",
-                stored_crc, computed_crc
+                "CRC32 mismatch: stored={stored_crc:#x}, computed={computed_crc:#x}"
             ))));
         }
 
@@ -794,8 +786,7 @@ impl SparseVectorIndex {
         let encoded_data = &file_data[6..crc_offset];
         let data: SparseIndexData = bitcode::decode(encoded_data).map_err(|e| {
             Error::Vector(VectorError::IndexError(format!(
-                "Failed to decode sparse index: {}",
-                e
+                "Failed to decode sparse index: {e}"
             )))
         })?;
 

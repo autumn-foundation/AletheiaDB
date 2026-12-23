@@ -41,7 +41,7 @@ fn run_havoc_deadlock_save_vs_add() {
     // Thread A: search_with_filter calls save()
     let index_clone1 = Arc::clone(&index);
     let barrier_clone1 = Arc::clone(&barrier);
-    let path_clone = path.clone();
+    let path_clone = path;
     let handle1 = thread::spawn(move || {
         barrier_clone1.wait();
         // Run repeatedly to hit the race
@@ -58,7 +58,7 @@ fn run_havoc_deadlock_save_vs_add() {
                     {
                         // Print error but try not to panic inside FFI if possible?
                         // But for test, panic is the way to signal failure.
-                        panic!("Unexpected error message: {}", err_msg);
+                        panic!("Unexpected error message: {err_msg}");
                     }
                 } else {
                     panic!("save() should have failed when called from filter");

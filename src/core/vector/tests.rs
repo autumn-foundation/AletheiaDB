@@ -55,13 +55,13 @@ fn test_dimension_equality() {
 #[test]
 fn test_dimension_display() {
     let dim = VectorDimension::new(1536);
-    assert_eq!(format!("{}", dim), "1536");
+    assert_eq!(format!("{dim}"), "1536");
 }
 
 #[test]
 fn test_dimension_debug() {
     let dim = VectorDimension::new(384);
-    assert_eq!(format!("{:?}", dim), "VectorDimension(384)");
+    assert_eq!(format!("{dim:?}"), "VectorDimension(384)");
 }
 
 #[test]
@@ -266,10 +266,7 @@ fn test_cosine_similarity_range() {
         let sim = cosine_similarity(&a, &b).unwrap();
         assert!(
             (-1.0..=1.0).contains(&sim),
-            "Similarity {} is out of range [-1, 1] for vectors {:?} and {:?}",
-            sim,
-            a,
-            b
+            "Similarity {sim} is out of range [-1, 1] for vectors {a:?} and {b:?}"
         );
     }
 }
@@ -289,9 +286,7 @@ fn test_cosine_similarity_large_dimension_1536() {
     // Sine and cosine are approximately orthogonal over many periods
     assert!(
         sim.abs() < 0.1,
-        "Expected near-orthogonal vectors at dim={}, got sim={}",
-        dim,
-        sim
+        "Expected near-orthogonal vectors at dim={dim}, got sim={sim}"
     );
 }
 
@@ -306,9 +301,7 @@ fn test_cosine_similarity_large_dimension_3072() {
     // Identical vectors should have similarity 1.0
     assert!(
         (sim - 1.0).abs() < 1e-5,
-        "Expected self-similarity of 1.0 at dim={}, got {}",
-        dim,
-        sim
+        "Expected self-similarity of 1.0 at dim={dim}, got {sim}"
     );
 }
 
@@ -322,9 +315,7 @@ fn test_cosine_similarity_large_dimension_opposite() {
     // Opposite vectors should have similarity -1.0
     assert!(
         (sim + 1.0).abs() < 1e-5,
-        "Expected opposite similarity of -1.0 at dim={}, got {}",
-        dim,
-        sim
+        "Expected opposite similarity of -1.0 at dim={dim}, got {sim}"
     );
 }
 
@@ -357,8 +348,7 @@ fn test_cosine_similarity_overflow_resilience() {
 
     assert!(
         (sim - 1.0).abs() < 1e-6,
-        "Should correctly compute similarity 1.0 even with large values, got {}",
-        sim
+        "Should correctly compute similarity 1.0 even with large values, got {sim}"
     );
 }
 
@@ -394,8 +384,7 @@ fn test_cosine_similarity_inf_propagation() {
     // or a valid number depending on the exact math
     assert!(
         sim.is_nan() || sim.is_infinite() || (-1.0..=1.0).contains(&sim),
-        "Inf should propagate in some form, got {}",
-        sim
+        "Inf should propagate in some form, got {sim}"
     );
 }
 
@@ -406,8 +395,7 @@ fn test_cosine_similarity_neg_inf_propagation() {
     let sim = cosine_similarity(&a, &b).unwrap();
     assert!(
         sim.is_nan() || sim.is_infinite() || (-1.0..=1.0).contains(&sim),
-        "Negative Inf should propagate in some form, got {}",
-        sim
+        "Negative Inf should propagate in some form, got {sim}"
     );
 }
 
@@ -417,7 +405,7 @@ fn test_cosine_similarity_both_inf_same_sign() {
     let b = vec![f32::INFINITY, 0.0];
     let sim = cosine_similarity(&a, &b).unwrap();
     // Inf * Inf = Inf, sqrt(Inf * Inf) = Inf, Inf/Inf = NaN
-    assert!(sim.is_nan(), "Inf/Inf should be NaN, got {}", sim);
+    assert!(sim.is_nan(), "Inf/Inf should be NaN, got {sim}");
 }
 
 // ========================================================================
@@ -464,9 +452,7 @@ fn test_cosine_similarity_normalized_45_degrees() {
     let expected = 1.0 / 2.0_f32.sqrt();
     assert!(
         (sim - expected).abs() < 1e-5,
-        "Expected {}, got {}",
-        expected,
-        sim
+        "Expected {expected}, got {sim}"
     );
 }
 
@@ -485,9 +471,7 @@ fn test_cosine_similarity_normalized_matches_general() {
 
     assert!(
         (sim_general - sim_normalized).abs() < 1e-5,
-        "General ({}) and normalized ({}) should match",
-        sim_general,
-        sim_normalized
+        "General ({sim_general}) and normalized ({sim_normalized}) should match"
     );
 }
 
@@ -522,9 +506,7 @@ fn test_cosine_similarity_normalized_high_dimension() {
 
     assert!(
         (sim - sim_general).abs() < 1e-4,
-        "High-dim: general ({}) vs normalized ({})",
-        sim_general,
-        sim
+        "High-dim: general ({sim_general}) vs normalized ({sim})"
     );
 }
 
@@ -540,8 +522,7 @@ fn test_euclidean_distance_3_4_5_triangle() {
     let dist = euclidean_distance(&a, &b).unwrap();
     assert!(
         (dist - 5.0).abs() < 1e-6,
-        "3-4-5 triangle distance should be 5.0, got {}",
-        dist
+        "3-4-5 triangle distance should be 5.0, got {dist}"
     );
 }
 
@@ -552,8 +533,7 @@ fn test_squared_euclidean_distance_3_4_5_triangle() {
     let dist_sq = squared_euclidean_distance(&a, &b).unwrap();
     assert!(
         (dist_sq - 25.0).abs() < 1e-6,
-        "3² + 4² should be 25, got {}",
-        dist_sq
+        "3² + 4² should be 25, got {dist_sq}"
     );
 }
 
@@ -563,8 +543,7 @@ fn test_euclidean_distance_same_point() {
     let dist = euclidean_distance(&a, &a).unwrap();
     assert!(
         dist.abs() < 1e-6,
-        "Distance to self should be 0, got {}",
-        dist
+        "Distance to self should be 0, got {dist}"
     );
 }
 
@@ -574,8 +553,7 @@ fn test_squared_euclidean_distance_same_point() {
     let dist_sq = squared_euclidean_distance(&a, &a).unwrap();
     assert!(
         dist_sq.abs() < 1e-6,
-        "Squared distance to self should be 0, got {}",
-        dist_sq
+        "Squared distance to self should be 0, got {dist_sq}"
     );
 }
 
@@ -642,8 +620,7 @@ fn test_euclidean_distance_single_dimension() {
     let dist = euclidean_distance(&a, &b).unwrap();
     assert!(
         (dist - 3.0).abs() < 1e-6,
-        "1D distance should be |5 - 2| = 3, got {}",
-        dist
+        "1D distance should be |5 - 2| = 3, got {dist}"
     );
 }
 
@@ -655,8 +632,7 @@ fn test_euclidean_distance_negative_values() {
     // sqrt((2 - -1)² + (2 - -2)²) = sqrt(9 + 16) = 5
     assert!(
         (dist - 5.0).abs() < 1e-6,
-        "Distance with negative values should be 5.0, got {}",
-        dist
+        "Distance with negative values should be 5.0, got {dist}"
     );
 }
 
@@ -669,8 +645,7 @@ fn test_euclidean_distance_3d() {
     // sqrt(1 + 4 + 4) = sqrt(9) = 3
     assert!(
         (dist - 3.0).abs() < 1e-6,
-        "3D distance should be 3.0, got {}",
-        dist
+        "3D distance should be 3.0, got {dist}"
     );
 }
 
@@ -682,9 +657,7 @@ fn test_euclidean_vs_squared_relationship() {
     let dist_sq = squared_euclidean_distance(&a, &b).unwrap();
     assert!(
         (dist * dist - dist_sq).abs() < 1e-5,
-        "euclidean² should equal squared_euclidean: {}² vs {}",
-        dist,
-        dist_sq
+        "euclidean² should equal squared_euclidean: {dist}² vs {dist_sq}"
     );
 }
 
@@ -719,10 +692,7 @@ fn test_euclidean_distance_large_dimension_1536() {
     assert!(dist >= 0.0, "Distance should be non-negative");
     assert!(
         (dist * dist - dist_sq).abs() < 1e-3,
-        "Relationship should hold at dim={}: {}² vs {}",
-        dim,
-        dist,
-        dist_sq
+        "Relationship should hold at dim={dim}: {dist}² vs {dist_sq}"
     );
 }
 
@@ -768,8 +738,7 @@ fn test_dot_product_basic() {
     let result = dot_product(&a, &b).unwrap();
     assert!(
         (result - 32.0).abs() < 1e-6,
-        "Dot product should be 32, got {}",
-        result
+        "Dot product should be 32, got {result}"
     );
 }
 
@@ -781,8 +750,7 @@ fn test_dot_product_self_equals_squared_magnitude() {
     // 3² + 4² = 9 + 16 = 25
     assert!(
         (self_dot - 25.0).abs() < 1e-6,
-        "Self dot product should be 25, got {}",
-        self_dot
+        "Self dot product should be 25, got {self_dot}"
     );
 }
 
@@ -794,8 +762,7 @@ fn test_dot_product_orthogonal_vectors() {
     let result = dot_product(&a, &b).unwrap();
     assert!(
         result.abs() < 1e-6,
-        "Orthogonal vectors should have dot product 0, got {}",
-        result
+        "Orthogonal vectors should have dot product 0, got {result}"
     );
 }
 
@@ -818,9 +785,7 @@ fn test_dot_product_symmetry() {
     let dot_ba = dot_product(&b, &a).unwrap();
     assert!(
         (dot_ab - dot_ba).abs() < 1e-6,
-        "Dot product should be symmetric: {} vs {}",
-        dot_ab,
-        dot_ba
+        "Dot product should be symmetric: {dot_ab} vs {dot_ba}"
     );
 }
 
@@ -847,8 +812,7 @@ fn test_dot_product_single_element() {
     let result = dot_product(&a, &b).unwrap();
     assert!(
         (result - 15.0).abs() < 1e-6,
-        "Single element dot product should be 15, got {}",
-        result
+        "Single element dot product should be 15, got {result}"
     );
 }
 
@@ -860,8 +824,7 @@ fn test_dot_product_negative_values() {
     let result = dot_product(&a, &b).unwrap();
     assert!(
         (result + 32.0).abs() < 1e-6,
-        "Dot product should be -32, got {}",
-        result
+        "Dot product should be -32, got {result}"
     );
 }
 
@@ -872,8 +835,7 @@ fn test_dot_product_zero_vector() {
     let result = dot_product(&a, &b).unwrap();
     assert!(
         result.abs() < 1e-6,
-        "Dot product with zero vector should be 0, got {}",
-        result
+        "Dot product with zero vector should be 0, got {result}"
     );
 }
 
@@ -886,8 +848,7 @@ fn test_dot_product_parallel_same_direction() {
     // 3 × 4 = 12
     assert!(
         (result - 12.0).abs() < 1e-6,
-        "Parallel same direction dot product should be 12, got {}",
-        result
+        "Parallel same direction dot product should be 12, got {result}"
     );
 }
 
@@ -900,8 +861,7 @@ fn test_dot_product_parallel_opposite_direction() {
     // 3 × (-4) = -12
     assert!(
         (result + 12.0).abs() < 1e-6,
-        "Parallel opposite direction dot product should be -12, got {}",
-        result
+        "Parallel opposite direction dot product should be -12, got {result}"
     );
 }
 
@@ -942,10 +902,7 @@ fn test_dot_product_large_dimension_self() {
     let expected: f32 = a.iter().map(|x| x * x).sum();
     assert!(
         (self_dot - expected).abs() < 1e-3,
-        "Self dot at dim={} should equal sum of squares: {} vs {}",
-        dim,
-        self_dot,
-        expected
+        "Self dot at dim={dim} should equal sum of squares: {self_dot} vs {expected}"
     );
 }
 
@@ -964,8 +921,7 @@ fn test_dot_product_inf_propagation() {
     let result = dot_product(&a, &b).unwrap();
     assert!(
         result.is_infinite() && result > 0.0,
-        "Positive Inf should propagate, got {}",
-        result
+        "Positive Inf should propagate, got {result}"
     );
 }
 
@@ -976,8 +932,7 @@ fn test_dot_product_neg_inf_propagation() {
     let result = dot_product(&a, &b).unwrap();
     assert!(
         result.is_infinite() && result < 0.0,
-        "Negative Inf should propagate, got {}",
-        result
+        "Negative Inf should propagate, got {result}"
     );
 }
 
@@ -993,10 +948,7 @@ fn test_dot_product_matches_manual_calculation() {
 
         assert!(
             (simd_result - manual_result).abs() < 1e-4,
-            "SIMD and manual should match at size {}: {} vs {}",
-            size,
-            simd_result,
-            manual_result
+            "SIMD and manual should match at size {size}: {simd_result} vs {manual_result}"
         );
     }
 }
@@ -1013,10 +965,7 @@ fn test_dot_product_simd_boundary_cases() {
 
         assert!(
             (simd_result - expected).abs() < 1e-5,
-            "SIMD boundary case failed at size {}: {} vs {}",
-            size,
-            simd_result,
-            expected
+            "SIMD boundary case failed at size {size}: {simd_result} vs {expected}"
         );
     }
 }
@@ -1032,8 +981,7 @@ fn test_magnitude_3_4_triangle() {
     let mag = magnitude(&v);
     assert!(
         (mag - 5.0).abs() < 1e-6,
-        "Magnitude of [3, 4] should be 5, got {}",
-        mag
+        "Magnitude of [3, 4] should be 5, got {mag}"
     );
 }
 
@@ -1100,8 +1048,7 @@ fn test_squared_magnitude_3_4_triangle() {
     let sq_mag = squared_magnitude(&v);
     assert!(
         (sq_mag - 25.0).abs() < 1e-6,
-        "Squared magnitude of [3, 4] should be 25, got {}",
-        sq_mag
+        "Squared magnitude of [3, 4] should be 25, got {sq_mag}"
     );
 }
 
@@ -1259,7 +1206,7 @@ fn test_normalize_in_place_matches_normalize() {
     let v = vec![1.0, 2.0, 3.0, 4.0, 5.0];
     let expected = normalize(&v);
 
-    let mut v_copy = v.clone();
+    let mut v_copy = v;
     normalize_in_place(&mut v_copy);
 
     for (a, b) in v_copy.iter().zip(expected.iter()) {
@@ -1581,9 +1528,7 @@ fn test_distance_metric_consistency() {
 
     assert!(
         (cosine_sim - dot_sim).abs() < 1e-5,
-        "For normalized vectors, cosine ({}) should equal dot product ({})",
-        cosine_sim,
-        dot_sim
+        "For normalized vectors, cosine ({cosine_sim}) should equal dot product ({dot_sim})"
     );
 }
 
@@ -1603,9 +1548,7 @@ fn test_distance_metric_all_metrics_same_order() {
         .unwrap();
     assert!(
         cosine_closer > cosine_farther,
-        "Cosine: {} should be > {}",
-        cosine_closer,
-        cosine_farther
+        "Cosine: {cosine_closer} should be > {cosine_farther}"
     );
 
     // Euclidean
@@ -1617,9 +1560,7 @@ fn test_distance_metric_all_metrics_same_order() {
         .unwrap();
     assert!(
         eucl_closer < eucl_farther,
-        "Euclidean: {} should be < {}",
-        eucl_closer,
-        eucl_farther
+        "Euclidean: {eucl_closer} should be < {eucl_farther}"
     );
 
     // Dot Product
@@ -1631,9 +1572,7 @@ fn test_distance_metric_all_metrics_same_order() {
         .unwrap();
     assert!(
         dot_closer > dot_farther,
-        "DotProduct: {} should be > {}",
-        dot_closer,
-        dot_farther
+        "DotProduct: {dot_closer} should be > {dot_farther}"
     );
 }
 
@@ -1952,7 +1891,7 @@ fn test_scalar_fallback_explicit_coverage() {
     assert!(sq_diff >= 0.0);
 
     // scale_in_place_scalar
-    let mut v = a.clone();
+    let mut v = a;
     super::simd::scale_in_place_scalar(&mut v, 2.0);
     assert!((v[0] - 2.0).abs() < 1e-5);
 }
@@ -2278,7 +2217,7 @@ mod proptests {
             // Skip zero vectors using SIMD squared_magnitude
             let sq_mag = squared_magnitude(&v);
             if sq_mag > 1e-10 {
-                let mut v_copy = v.clone();
+                let mut v_copy = v;
                 normalize_in_place(&mut v_copy);
                 let mag = magnitude(&v_copy);
                 prop_assert!((mag - 1.0).abs() < PROPTEST_TOLERANCE,
@@ -2291,7 +2230,7 @@ mod proptests {
             v in prop::collection::vec(-100.0f32..100.0f32, 1..100usize)
         ) {
             let unit = normalize(&v);
-            let mut v_copy = v.clone();
+            let mut v_copy = v;
             normalize_in_place(&mut v_copy);
 
             for (a, b) in unit.iter().zip(v_copy.iter()) {
@@ -2419,10 +2358,7 @@ fn test_cosine_similarity_zero_magnitude_handling() {
             assert_eq!(sim, 0.0, "Cosine similarity with zero vector should be 0.0");
         }
         Err(e) => {
-            panic!(
-                "Expected Ok(0.0) for zero magnitude vector, but got Err: {}",
-                e
-            );
+            panic!("Expected Ok(0.0) for zero magnitude vector, but got Err: {e}");
         }
     }
 }
@@ -2618,7 +2554,7 @@ fn test_sparse_vec_approx_eq() {
 #[test]
 fn test_sparse_vec_debug() {
     let sparse = SparseVec::new(vec![0, 2], vec![1.0, 2.0], 5).unwrap();
-    let debug_str = format!("{:?}", sparse);
+    let debug_str = format!("{sparse:?}");
     assert!(debug_str.contains("SparseVec"));
 }
 

@@ -35,7 +35,7 @@ fn test_warden_deserialize_vector_dos_prevention() {
             assert_eq!(dimension, (MAX_VECTOR_DIMENSIONS + 1));
             assert_eq!(max_allowed, MAX_VECTOR_DIMENSIONS);
         }
-        _ => panic!("Expected DimensionTooLarge error, got {:?}", err),
+        _ => panic!("Expected DimensionTooLarge error, got {err:?}"),
     }
 }
 
@@ -61,7 +61,7 @@ fn test_warden_deserialize_vector_buffer_overflow_prevention() {
         Error::Storage(StorageError::CorruptedData(msg)) => {
             assert!(msg.contains("Buffer too short"));
         }
-        err => panic!("Expected CorruptedData error, got {:?}", err),
+        err => panic!("Expected CorruptedData error, got {err:?}"),
     }
 }
 
@@ -88,11 +88,10 @@ fn test_warden_recursion_depth_limit() {
             assert!(
                 msg.to_lowercase()
                     .contains("recursion depth limit exceeded"),
-                "Error message '{}' should contain 'recursion depth limit exceeded'",
-                msg
+                "Error message '{msg}' should contain 'recursion depth limit exceeded'"
             );
         }
-        err => panic!("Expected recursion limit error, got {:?}", err),
+        err => panic!("Expected recursion limit error, got {err:?}"),
     }
 }
 
@@ -124,7 +123,7 @@ fn test_warden_sparse_vector_validation_duplicates() {
         Error::Vector(VectorError::InvalidSparseVector { reason }) => {
             assert!(reason.contains("Duplicate index"));
         }
-        err => panic!("Expected InvalidSparseVector error, got {:?}", err),
+        err => panic!("Expected InvalidSparseVector error, got {err:?}"),
     }
 }
 
@@ -154,6 +153,6 @@ fn test_warden_sparse_vector_validation_zeros() {
         Error::Vector(VectorError::InvalidSparseVector { reason }) => {
             assert!(reason.contains("zero value"));
         }
-        err => panic!("Expected InvalidSparseVector error, got {:?}", err),
+        err => panic!("Expected InvalidSparseVector error, got {err:?}"),
     }
 }
