@@ -49,14 +49,14 @@ fn test_sentry_time_range_display_format() {
 
     // Closed range
     let closed = TimeRange::new(start, end).unwrap();
-    let closed_str = format!("{}", closed);
+    let closed_str = format!("{closed}");
     assert!(closed_str.starts_with("["));
     assert!(closed_str.ends_with(")"));
     assert!(closed_str.contains(", "));
 
     // Open range
     let open = TimeRange::from(start);
-    let open_str = format!("{}", open);
+    let open_str = format!("{open}");
     assert!(open_str.starts_with("["));
     assert!(open_str.ends_with(")"));
     assert!(open_str.contains("current"));
@@ -291,7 +291,7 @@ fn test_sentry_deserialize_rejects_inverted_range() {
 
     // Check error message
     let err = result.unwrap_err();
-    assert!(format!("{}", err).contains("Deserialized TimeRange invalid"));
+    assert!(format!("{err}").contains("Deserialized TimeRange invalid"));
 }
 
 #[test]

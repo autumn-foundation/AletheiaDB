@@ -125,8 +125,7 @@ fn test_claude_md_recovery_content_complete() {
     for (keyword, description) in required_topics {
         assert!(
             content.to_lowercase().contains(&keyword.to_lowercase()),
-            "CLAUDE.md should include information about: {}",
-            description
+            "CLAUDE.md should include information about: {description}"
         );
     }
 }

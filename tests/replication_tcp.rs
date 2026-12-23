@@ -403,8 +403,7 @@ fn reconnect_after_server_restart_resumes_without_resync() {
     for pair in samples.windows(2) {
         assert!(
             pair[1] >= pair[0],
-            "last_applied_lsn must never regress across a reconnect: {:?}",
-            samples
+            "last_applied_lsn must never regress across a reconnect: {samples:?}"
         );
     }
 }

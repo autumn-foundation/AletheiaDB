@@ -45,7 +45,7 @@ fn bench_temporal_extent_overall(c: &mut Criterion) {
         populate_index_versions(&db, count);
 
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}_versions", count)),
+            BenchmarkId::from_parameter(format!("{count}_versions")),
             &count,
             |b, _| {
                 b.iter(|| black_box(db.temporal_extent().expect("extent")));
@@ -92,7 +92,7 @@ fn bench_temporal_extent_by_label(c: &mut Criterion) {
         }
 
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}_versions", count)),
+            BenchmarkId::from_parameter(format!("{count}_versions")),
             &count,
             |b, _| {
                 b.iter(|| black_box(db.temporal_extent_by_label().expect("extent")));

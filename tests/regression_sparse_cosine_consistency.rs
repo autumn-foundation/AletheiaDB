@@ -21,7 +21,6 @@ fn test_sparse_vs_dense_cosine_consistency_small_vectors() {
     // This assertion is expected to fail if the bug exists
     assert_eq!(
         sparse_sim, 0.0,
-        "Sparse cosine similarity should be 0.0 for near-zero vector, but got {}",
-        sparse_sim
+        "Sparse cosine similarity should be 0.0 for near-zero vector, but got {sparse_sim}"
     );
 }

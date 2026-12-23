@@ -241,12 +241,11 @@ fn roundtrip_preserves_bitemporal_history() {
         let orig_node = db.get_node_at_time(node_id, *vt, *tt).unwrap();
         let rest_node = restored
             .get_node_at_time(node_id, *vt, *tt)
-            .unwrap_or_else(|_| panic!("restored DB lost node at vt={:?} tt={:?}", vt, tt));
+            .unwrap_or_else(|_| panic!("restored DB lost node at vt={vt:?} tt={tt:?}"));
         assert_eq!(
             orig_node.get_property("val"),
             rest_node.get_property("val"),
-            "val at checkpoint {} must match",
-            expected
+            "val at checkpoint {expected} must match"
         );
     }
 }
@@ -462,7 +461,7 @@ fn prop_roundtrip_observationally_equivalent() {
 
                 // Sort offsets to guarantee monotone valid-times (avoids
                 // ValidTimeBeforeEntityCreation on out-of-order inputs).
-                let mut sorted_offsets = t_offsets.clone();
+                let mut sorted_offsets = t_offsets;
                 sorted_offsets.sort_unstable();
                 sorted_offsets.dedup();
                 let ops = update_count.min(sorted_offsets.len());
@@ -504,8 +503,7 @@ fn prop_roundtrip_observationally_equivalent() {
                     };
                     let rest_node = restored.get_node_at_time(node_id, *vt, *tt).map_err(|e| {
                         TestCaseError::fail(format!(
-                            "restored DB lost node at vt={:?} tt={:?}: {e}",
-                            vt, tt
+                            "restored DB lost node at vt={vt:?} tt={tt:?}: {e}"
                         ))
                     })?;
                     prop_assert_eq!(

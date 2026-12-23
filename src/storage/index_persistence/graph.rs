@@ -69,11 +69,10 @@ fn map_decompress_error(e: crate::core::error::Error) -> IndexPersistenceError {
             crate::core::error::StorageError::CapacityExceeded { current, limit, .. },
         ) => IndexPersistenceError::SizeLimitExceeded {
             message: format!(
-                "Decompressed size {} exceeds limit {} (possible zip bomb)",
-                current, limit
+                "Decompressed size {current} exceeds limit {limit} (possible zip bomb)"
             ),
         },
-        _ => IndexPersistenceError::Serialization(format!("zstd decompression failed: {}", e)),
+        _ => IndexPersistenceError::Serialization(format!("zstd decompression failed: {e}")),
     }
 }
 
@@ -105,8 +104,7 @@ pub fn persist_property_value(value: &PropertyValue) -> Result<PersistedProperty
                         },
                     ) => IndexPersistenceError::InternerCapacityExceeded { current, limit },
                     other => IndexPersistenceError::Serialization(format!(
-                        "Failed to intern string: {}",
-                        other
+                        "Failed to intern string: {other}"
                     )),
                 }
             })?;
@@ -155,9 +153,8 @@ pub fn restore_property_value(persisted: &PersistedPropertyValue) -> Result<Prop
                 .resolve(crate::core::InternedString::from_raw(*idx))
                 .ok_or_else(|| {
                     IndexPersistenceError::Serialization(format!(
-                        "Failed to resolve interned string with ID: {}. \
-                         This likely indicates data corruption.",
-                        idx
+                        "Failed to resolve interned string with ID: {idx}. \
+                         This likely indicates data corruption."
                     ))
                 })?;
             PropertyValue::String(s)
@@ -215,9 +212,8 @@ pub fn restore_property_map(persisted: &PersistedPropertyMap) -> Result<Property
         #[allow(deprecated)]
         let key_str = GLOBAL_INTERNER.resolve(key_id).ok_or_else(|| {
             IndexPersistenceError::Serialization(format!(
-                "Failed to resolve interned property key with ID: {}. \
-                 This likely indicates data corruption.",
-                key_idx
+                "Failed to resolve interned property key with ID: {key_idx}. \
+                 This likely indicates data corruption."
             ))
         })?;
         builder = builder.insert(key_str.as_ref(), val);
@@ -375,8 +371,7 @@ fn decode_graph_bytes(buffer: &[u8], path: &Path) -> Result<GraphIndexData> {
         return Err(IndexPersistenceError::Corrupted {
             path: path.to_path_buf(),
             source: format!(
-                "CRC32 checksum mismatch: expected {}, got {}",
-                stored_checksum, computed_checksum
+                "CRC32 checksum mismatch: expected {stored_checksum}, got {computed_checksum}"
             )
             .into(),
         });
@@ -497,7 +492,7 @@ fn build_graph_plaintext_compressed(
 
     // Compress the encoded data
     let compressed = zstd::encode_all(&encoded[..], compression_level).map_err(|e| {
-        IndexPersistenceError::Serialization(format!("zstd compression failed: {}", e))
+        IndexPersistenceError::Serialization(format!("zstd compression failed: {e}"))
     })?;
 
     // buffer: compressed_data + checksum (of uncompressed)
@@ -680,8 +675,7 @@ fn load_graph_index_mmap_plaintext(path: &Path) -> Result<GraphIndexData> {
         return Err(IndexPersistenceError::Corrupted {
             path: path.to_path_buf(),
             source: format!(
-                "CRC32 checksum mismatch: expected {}, got {}",
-                stored_checksum, computed_checksum
+                "CRC32 checksum mismatch: expected {stored_checksum}, got {computed_checksum}"
             )
             .into(),
         });
@@ -838,7 +832,7 @@ pub fn save_graph_index_delta(
 
     // Compress the encoded data
     let compressed = zstd::encode_all(&encoded[..], compression_level).map_err(|e| {
-        IndexPersistenceError::Serialization(format!("zstd compression failed: {}", e))
+        IndexPersistenceError::Serialization(format!("zstd compression failed: {e}"))
     })?;
 
     // Write: compressed_data + checksum (of uncompressed)
@@ -945,8 +939,7 @@ pub fn load_graph_index_with_delta(
         return Err(IndexPersistenceError::Corrupted {
             path: delta_path.to_path_buf(),
             source: format!(
-                "CRC32 checksum mismatch: expected {}, got {}",
-                stored_checksum, computed_checksum
+                "CRC32 checksum mismatch: expected {stored_checksum}, got {computed_checksum}"
             )
             .into(),
         });

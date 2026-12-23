@@ -37,7 +37,7 @@ fn test_graph_index_size_limit_exceeded() {
             assert!(message.contains("Graph index file size"));
             assert!(message.contains("exceeds limit"));
         }
-        _ => panic!("Expected SizeLimitExceeded error, got {:?}", result),
+        _ => panic!("Expected SizeLimitExceeded error, got {result:?}"),
     }
 }
 
@@ -66,7 +66,7 @@ fn test_graph_index_delta_size_limit_exceeded() {
             assert!(message.contains("Graph index delta file size"));
             assert!(message.contains("exceeds limit"));
         }
-        _ => panic!("Expected SizeLimitExceeded error, got {:?}", result),
+        _ => panic!("Expected SizeLimitExceeded error, got {result:?}"),
     }
 }
 
@@ -88,7 +88,7 @@ fn test_graph_index_mmap_sanity_limit_exceeded() {
             assert!(message.contains("Graph index file size"));
             assert!(message.contains("exceeds sanity limit"));
         }
-        _ => panic!("Expected SizeLimitExceeded error, got {:?}", result),
+        _ => panic!("Expected SizeLimitExceeded error, got {result:?}"),
     }
 }
 
@@ -108,7 +108,7 @@ fn test_vector_meta_size_limit_exceeded() {
             assert!(message.contains("Vector index file size"));
             assert!(message.contains("exceeds limit"));
         }
-        _ => panic!("Expected SizeLimitExceeded error, got {:?}", result),
+        _ => panic!("Expected SizeLimitExceeded error, got {result:?}"),
     }
 }
 
@@ -128,7 +128,7 @@ fn test_vector_mappings_size_limit_exceeded() {
             assert!(message.contains("Vector index file size"));
             assert!(message.contains("exceeds limit"));
         }
-        _ => panic!("Expected SizeLimitExceeded error, got {:?}", result),
+        _ => panic!("Expected SizeLimitExceeded error, got {result:?}"),
     }
 }
 
@@ -148,7 +148,7 @@ fn test_temporal_index_size_limit_exceeded() {
             assert!(message.contains("Temporal index file size"));
             assert!(message.contains("exceeds limit"));
         }
-        _ => panic!("Expected SizeLimitExceeded error, got {:?}", result),
+        _ => panic!("Expected SizeLimitExceeded error, got {result:?}"),
     }
 }
 
@@ -168,7 +168,7 @@ fn test_string_interner_size_limit_exceeded() {
             assert!(message.contains("String interner file size"));
             assert!(message.contains("exceeds limit"));
         }
-        _ => panic!("Expected SizeLimitExceeded error, got {:?}", result),
+        _ => panic!("Expected SizeLimitExceeded error, got {result:?}"),
     }
 }
 
@@ -188,6 +188,6 @@ fn test_manifest_size_limit_exceeded() {
             assert!(message.contains("Manifest file size"));
             assert!(message.contains("exceeds limit"));
         }
-        _ => panic!("Expected SizeLimitExceeded error, got {:?}", result),
+        _ => panic!("Expected SizeLimitExceeded error, got {result:?}"),
     }
 }

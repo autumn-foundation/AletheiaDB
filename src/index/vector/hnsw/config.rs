@@ -156,8 +156,7 @@ impl HnswConfig {
         if dimensions > MAX_VECTOR_DIMENSIONS {
             return Err(Error::Vector(VectorError::InvalidVector {
                 reason: format!(
-                    "dimensions {} exceeds maximum allowed {}",
-                    dimensions, MAX_VECTOR_DIMENSIONS
+                    "dimensions {dimensions} exceeds maximum allowed {MAX_VECTOR_DIMENSIONS}"
                 ),
             }));
         }

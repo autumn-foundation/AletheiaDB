@@ -215,7 +215,7 @@ impl<'a> TemporalDiff<'a> {
                     if val1 != val2
                         && let Some(s) = GLOBAL_INTERNER.resolve_with(*key, |s| s.to_string())
                     {
-                        changed.insert(s, (format!("{:?}", val1), format!("{:?}", val2)));
+                        changed.insert(s, (format!("{val1:?}"), format!("{val2:?}")));
                     }
                 }
             }

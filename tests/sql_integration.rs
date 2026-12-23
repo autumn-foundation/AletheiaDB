@@ -1634,8 +1634,7 @@ mod consistency_with_rust_api {
 
         assert_eq!(
             sql_count, api_count,
-            "SQL SELECT * FROM nodes count ({}) should match API label scan total ({})",
-            sql_count, api_count
+            "SQL SELECT * FROM nodes count ({sql_count}) should match API label scan total ({api_count})"
         );
     }
 
@@ -1656,8 +1655,7 @@ mod consistency_with_rust_api {
 
         assert_eq!(
             sql_count, api_count,
-            "SQL SELECT * FROM Person count ({}) should match scan_nodes_by_label(\"person\") count ({})",
-            sql_count, api_count
+            "SQL SELECT * FROM Person count ({sql_count}) should match scan_nodes_by_label(\"person\") count ({api_count})"
         );
     }
 

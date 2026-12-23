@@ -30,7 +30,7 @@ fn f3_elide_rung_never_larger_than_full() {
     let args = json!({});
     let full = build_candidate(node.clone(), Rung::Full, &budget, "get_node", &args, 10_000);
     let elided = build_candidate(
-        node.clone(),
+        node,
         Rung::ElideProperties,
         &budget,
         "get_node",

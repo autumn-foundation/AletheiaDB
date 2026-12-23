@@ -245,7 +245,7 @@ fn extract_order_by_distance(sql: &mut String, ops: &mut Vec<VectorOp>) -> Resul
     let remainder = sql[ref_end..].trim_start().to_string();
     let prefix = sql[..order_by_pos].to_string();
 
-    *sql = format!("{}{}", prefix, remainder);
+    *sql = format!("{prefix}{remainder}");
 
     Ok(())
 }
@@ -465,8 +465,7 @@ fn unquote_string(s: &str) -> Result<String, SqlError> {
         Ok(s[1..s.len() - 1].to_string())
     } else {
         Err(SqlError::ParseError(format!(
-            "Expected quoted string, got: '{}'",
-            s
+            "Expected quoted string, got: '{s}'"
         )))
     }
 }
@@ -488,12 +487,11 @@ fn parse_embedding_ref(s: &str) -> Result<EmbeddingRef, SqlError> {
 
     // Bare identifier (could be a parameter without $)
     if s.chars().all(|c| c.is_alphanumeric() || c == '_') {
-        return Ok(EmbeddingRef::Parameter(format!("${}", s)));
+        return Ok(EmbeddingRef::Parameter(format!("${s}")));
     }
 
     Err(SqlError::ParseError(format!(
-        "Cannot parse embedding reference: '{}'",
-        s
+        "Cannot parse embedding reference: '{s}'"
     )))
 }
 
@@ -521,12 +519,12 @@ fn parse_vector_literal(s: &str) -> Result<Vec<f32>, SqlError> {
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .ok_or_else(|| {
-            SqlError::ParseError(format!("Vector literal must be enclosed in []: '{}'", s))
+            SqlError::ParseError(format!("Vector literal must be enclosed in []: '{s}'"))
         })?;
 
     // Parse comma-separated floats
     let values: Result<Vec<f32>, _> = s.split(',').map(|v| v.trim().parse::<f32>()).collect();
-    values.map_err(|e| SqlError::ParseError(format!("Invalid vector literal: {}", e)))
+    values.map_err(|e| SqlError::ParseError(format!("Invalid vector literal: {e}")))
 }
 
 /// Extract property name from ORDER BY text before the distance operator.

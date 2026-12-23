@@ -95,8 +95,7 @@ fn parse_port() -> u16 {
             Ok(port) => port,
             Err(e) => {
                 eprintln!(
-                    "WARNING: Invalid ALETHEIADB_PORT '{}': {}. Using default port 1963.",
-                    port_str, e
+                    "WARNING: Invalid ALETHEIADB_PORT '{port_str}': {e}. Using default port 1963."
                 );
                 1963
             }

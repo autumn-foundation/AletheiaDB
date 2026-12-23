@@ -1045,7 +1045,6 @@ fn test_wait_for_flush_deadline_enforcement() {
     // We set threshold at 150ms to be safe for CI.
     assert!(
         elapsed < Duration::from_millis(150),
-        "Wait took {:?}, expected < 150ms",
-        elapsed
+        "Wait took {elapsed:?}, expected < 150ms"
     );
 }

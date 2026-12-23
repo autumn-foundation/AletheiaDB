@@ -242,7 +242,7 @@ fn test_resolve_with_concurrent() {
                 interner_clone
                     .resolve_with(id, |s| {
                         assert_eq!(s, "concurrent");
-                        format!("{}-{}", s, i)
+                        format!("{s}-{i}")
                     })
                     .unwrap()
             }));
@@ -252,7 +252,7 @@ fn test_resolve_with_concurrent() {
 
     // Verify each thread got the correct result
     for (i, result) in results.iter().enumerate() {
-        assert_eq!(result, &format!("concurrent-{}", i));
+        assert_eq!(result, &format!("concurrent-{i}"));
     }
 }
 
@@ -319,7 +319,7 @@ fn test_intern_capacity_exceeded_error() -> crate::core::error::Result<()> {
 
     // Intern 10 strings - should all succeed
     for i in 0..10 {
-        interner.intern(format!("string_{}", i))?;
+        interner.intern(format!("string_{i}"))?;
     }
 
     assert_eq!(interner.len(), 10);
@@ -336,8 +336,7 @@ fn test_intern_capacity_exceeded_error() -> crate::core::error::Result<()> {
                 crate::core::error::StorageError::CapacityExceeded { .. }
             )
         ),
-        "Expected CapacityExceeded error, got: {:?}",
-        err
+        "Expected CapacityExceeded error, got: {err:?}"
     );
 
     // Should still have exactly 10 strings
@@ -405,7 +404,7 @@ fn test_intern_concurrent_capacity_race() {
 
             let mut success_count = 0;
             for i in 0..20 {
-                let string = format!("thread_{}_string_{}", thread_id, i);
+                let string = format!("thread_{thread_id}_string_{i}");
                 if interner.intern(&string).is_ok() {
                     success_count += 1;
                 }
@@ -479,8 +478,7 @@ fn test_warm_common_strings_basic() {
     for s in COMMON_STRINGS {
         assert!(
             interner.contains(s),
-            "Common string '{}' should be interned after warming",
-            s
+            "Common string '{s}' should be interned after warming"
         );
     }
 
@@ -621,7 +619,7 @@ fn test_warm_common_strings_performance_benefit() {
     for s in COMMON_STRINGS {
         // get_id uses the fast path (no allocation)
         let id = interner.get_id(s);
-        assert!(id.is_some(), "String '{}' should be pre-interned", s);
+        assert!(id.is_some(), "String '{s}' should be pre-interned");
 
         // intern should also be fast (returns existing ID)
         let id_from_intern = interner.intern(s).unwrap();
@@ -636,8 +634,7 @@ fn test_global_interner_automatically_warmed() {
     for s in COMMON_STRINGS {
         assert!(
             GLOBAL_INTERNER.contains(s),
-            "Global interner should have '{}' pre-warmed",
-            s
+            "Global interner should have '{s}' pre-warmed"
         );
     }
 
@@ -656,13 +653,13 @@ fn test_display_impl() {
     // Test successful resolution via GLOBAL_INTERNER
     let s = "display_test_string";
     let id = GLOBAL_INTERNER.intern(s).unwrap();
-    assert_eq!(format!("{}", id), s);
+    assert_eq!(format!("{id}"), s);
 
     // Test fallback (ID not in GLOBAL_INTERNER)
     // We assume 1 billion is not used yet
     let raw_id = 1_000_000_000;
     let id = InternedString::from_raw(raw_id);
-    assert_eq!(format!("{}", id), format!("Interned({})", raw_id));
+    assert_eq!(format!("{id}"), format!("Interned({})", raw_id));
 }
 
 /// A writer descheduled between reserving an ID and publishing it must not
