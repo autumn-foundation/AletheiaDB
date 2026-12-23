@@ -168,8 +168,8 @@ For minting role-scoped keys, the anonymous-mode opt-in for local development
 > the embedded Rust demo. The `aletheia demo` subcommand runs that same seed +
 > guided-query tour in one command against an ephemeral database. To let an
 > agent explore a *seeded, persistent* graph, run the demo's seed logic against
-> a durable `AletheiaDB::open(path)` database and start the MCP server with the
-> same `ALETHEIADB_DATA_DIR` (a one-command seeded, agent-reachable *server* is
+> a durable `AletheiaDB::open(path)` database and, after that process ends, start
+> the MCP server with the same `ALETHEIADB_DATA_DIR` (a one-command seeded, agent-reachable *server* is
 > tracked as follow-up — see [Known gaps](#known-gaps--follow-ups)).
 
 ---

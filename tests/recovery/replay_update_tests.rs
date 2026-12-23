@@ -816,7 +816,7 @@ fn replay_double_update_same_node_in_one_tx_closes_intermediate() -> Result<()> 
 
         // Hard crash: no clean shutdown / persist; the Synchronous WAL is
         // already fsynced.
-        std::mem::forget(db);
+        db.simulate_crash();
         (node_id, start, end)
     };
 

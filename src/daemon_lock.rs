@@ -20,11 +20,10 @@
 //! retried. Liveness — not mere file existence — is the test, so an unclean
 //! shutdown never permanently bricks a data directory.
 //!
-//! It is *not* an OS-enforced mutual-exclusion primitive. A process that ignores
-//! this module entirely can still open the directory. The lock defends against
-//! accident (two daemons, a CLI command run while the daemon is up), not against
-//! a hostile local process — which, having write access to the data directory,
-//! could corrupt it directly anyway.
+//! It is *not* the lock that stops a second writer. Every open takes an OS file
+//! lock for that (`crate::storage::dir_lock`, Issue #4030). This claim tells
+//! other processes that the owner is a daemon, so that their refusal can point
+//! to its HTTP and MCP surface.
 
 use std::fs;
 use std::io::Write as _;

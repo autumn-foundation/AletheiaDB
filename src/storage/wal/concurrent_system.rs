@@ -44,8 +44,8 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -59,6 +59,7 @@ use super::monotonic_micros;
 use super::writer_lock::WriterSite;
 use super::{LSN, WalOperation};
 use crate::core::error::{Error, Result, StorageError, WalDrainer};
+use crate::storage::dir_lock::DirLock;
 use crate::storage::wal::DurabilityMode;
 
 /// Outcome of [`ConcurrentWalSystem::append_abort_record`] (Issue #3799).
@@ -960,6 +961,11 @@ pub struct ConcurrentWalSystem {
     /// Epoch hand-off shared with the flusher. A foreground drain delivers
     /// its outcome through it (Issue #3908).
     epochs: Arc<EpochHandoff>,
+    /// The database's claim on its directories (Issue #4030). A transaction
+    /// can outlive the database handle and still commit through this WAL, so
+    /// the claim lasts as long as the WAL. Declared last: it drops after
+    /// everything that writes.
+    dir_lock: OnceLock<Arc<DirLock>>,
 }
 
 impl ConcurrentWalSystem {
@@ -1164,7 +1170,15 @@ impl ConcurrentWalSystem {
             install_lock: Mutex::new(()),
             commit_membership,
             epochs,
+            dir_lock: OnceLock::new(),
         })
+    }
+
+    /// Keep `lock` until this WAL closes (Issue #4030).
+    pub(crate) fn hold_dir_lock(&self, lock: Arc<DirLock>) {
+        // Open calls this once. A second lock would be a second claim on the
+        // same directories, which `DirLock::acquire` refuses.
+        let _ = self.dir_lock.set(lock);
     }
 
     // ---- flush-thread path: begin ----
