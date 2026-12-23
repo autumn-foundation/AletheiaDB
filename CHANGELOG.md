@@ -97,6 +97,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matched rows too, and `COUNT(n.key)` counts the rows whose node stores a
   non-null `key`. `COUNT` of a literal, of an undeclared variable or of a
   relationship property is now an error instead of a list of rows.
+- `aletheia-daemon` sets `isError: true` on a failed MCP tool call, as the stdio
+  server does. Failures such as `NOT_FOUND` or a refused `delete_node` came back
+  from `/mcp` (and the `ALETHEIADB_DAEMON_URL` relay) as `isError: false`. The
+  result text and the REST responses do not change (Issue #4010).
 - A retracted node no longer keeps its unique-constraint value reserved.
   Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
   naming the retracted node until the process restarted (Issue #4081).

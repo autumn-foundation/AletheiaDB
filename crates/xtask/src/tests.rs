@@ -370,7 +370,7 @@ fn cache_keys_are_per_job() {
     assert!(key.contains("matrix.rust"), "ci.yml test key {key}");
     assert_eq!(
         cond.as_deref(),
-        Some("runner.os != 'Windows'"),
-        "the Windows test cells must not save their target cache"
+        Some("runner.os == 'macOS'"),
+        "the Windows and Linux test cells must not save their target cache"
     );
 }
