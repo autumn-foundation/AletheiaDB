@@ -341,7 +341,7 @@ pub(crate) fn apply_node_delete(
         valid_from,
         commit_timestamp,
         node.label,
-        node.properties.clone(),
+        node.properties,
         true, // is_tombstone
         provenance,
     )?;
@@ -387,7 +387,7 @@ pub(crate) fn apply_edge_delete(
         edge.label,
         edge.source,
         edge.target,
-        edge.properties.clone(),
+        edge.properties,
         true, // is_tombstone
         provenance,
     )?;
@@ -450,7 +450,7 @@ pub(crate) fn apply_node_retract(
         valid_to,
         commit_timestamp,
         node.label,
-        node.properties.clone(),
+        node.properties,
         provenance,
     )?;
 
@@ -503,7 +503,7 @@ pub(crate) fn apply_edge_retract(
         edge.label,
         edge.source,
         edge.target,
-        edge.properties.clone(),
+        edge.properties,
         provenance,
     )?;
 
@@ -616,8 +616,7 @@ pub(crate) fn apply_single_write(
             let tombstone_version_id = VersionId::new_unchecked(tombstone_ids.next().ok_or_else(|| {
                 StorageError::InconsistentState {
                     reason: format!(
-                        "Tombstone ID exhaustion for DeleteNode: expected {} deletes, iterator depleted at node_id {:?}",
-                        num_deletes, node_id
+                        "Tombstone ID exhaustion for DeleteNode: expected {num_deletes} deletes, iterator depleted at node_id {node_id:?}"
                     ),
                 }
             })?);
@@ -641,8 +640,7 @@ pub(crate) fn apply_single_write(
             let tombstone_version_id = VersionId::new_unchecked(tombstone_ids.next().ok_or_else(|| {
                 StorageError::InconsistentState {
                     reason: format!(
-                        "Tombstone ID exhaustion for DeleteEdge: expected {} deletes, iterator depleted at edge_id {:?}",
-                        num_deletes, edge_id
+                        "Tombstone ID exhaustion for DeleteEdge: expected {num_deletes} deletes, iterator depleted at edge_id {edge_id:?}"
                     ),
                 }
             })?);
@@ -667,8 +665,7 @@ pub(crate) fn apply_single_write(
             let retraction_version_id = VersionId::new_unchecked(tombstone_ids.next().ok_or_else(|| {
                 StorageError::InconsistentState {
                     reason: format!(
-                        "Version ID exhaustion for RetractNode: expected {} closing versions, iterator depleted at node_id {:?}",
-                        num_deletes, node_id
+                        "Version ID exhaustion for RetractNode: expected {num_deletes} closing versions, iterator depleted at node_id {node_id:?}"
                     ),
                 }
             })?);
@@ -691,8 +688,7 @@ pub(crate) fn apply_single_write(
             let retraction_version_id = VersionId::new_unchecked(tombstone_ids.next().ok_or_else(|| {
                 StorageError::InconsistentState {
                     reason: format!(
-                        "Version ID exhaustion for RetractEdge: expected {} closing versions, iterator depleted at edge_id {:?}",
-                        num_deletes, edge_id
+                        "Version ID exhaustion for RetractEdge: expected {num_deletes} closing versions, iterator depleted at edge_id {edge_id:?}"
                     ),
                 }
             })?);
@@ -806,8 +802,7 @@ pub(crate) fn apply_changes<'a>(
     // Safety check
     debug_assert!(
         tombstone_ids.next().is_none(),
-        "Tombstone ID surplus: expected {} deletes, but iterator has remaining IDs",
-        num_deletes
+        "Tombstone ID surplus: expected {num_deletes} deletes, but iterator has remaining IDs"
     );
 
     // With incremental adjacency indexes, edge updates are immediately visible

@@ -12,7 +12,7 @@ fn test_repro_data_loss_missing_wal_replay() {
     let config = AletheiaDBConfig::builder()
         .wal(
             aletheiadb::config::WalConfigBuilder::new()
-                .wal_dir(wal_dir.clone())
+                .wal_dir(wal_dir)
                 .build(),
         )
         .persistence(PersistenceConfig {
@@ -54,12 +54,11 @@ fn test_repro_data_loss_missing_wal_replay() {
         let db = AletheiaDB::with_unified_config(config).unwrap();
 
         let count = db.node_count();
-        println!("Node count after recovery: {}", count);
+        println!("Node count after recovery: {count}");
 
         assert_eq!(
             count, 10,
-            "Data loss detected! Expected 10 nodes (from WAL), found {}",
-            count
+            "Data loss detected! Expected 10 nodes (from WAL), found {count}"
         );
     }
 }

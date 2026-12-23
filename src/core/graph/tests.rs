@@ -174,7 +174,7 @@ fn test_node_debug() {
         VersionId::new(1).unwrap(),
     );
 
-    let debug_str = format!("{:?}", node);
+    let debug_str = format!("{node:?}");
     assert!(
         debug_str.contains("Person"),
         "Debug output should contain resolved label"
@@ -197,7 +197,7 @@ fn test_node_debug_fallback() {
         VersionId::new(1).unwrap(),
     );
 
-    let debug_str = format!("{:?}", node);
+    let debug_str = format!("{node:?}");
     // Should fallback to InternedString(4294967295)
     assert!(
         debug_str.contains("InternedString(4294967295)"),
@@ -217,7 +217,7 @@ fn test_edge_debug() {
         VersionId::new(1).unwrap(),
     );
 
-    let debug_str = format!("{:?}", edge);
+    let debug_str = format!("{edge:?}");
     assert!(
         debug_str.contains("KNOWS"),
         "Debug output should contain resolved label"
@@ -241,7 +241,7 @@ fn test_edge_debug_fallback() {
         VersionId::new(1).unwrap(),
     );
 
-    let debug_str = format!("{:?}", edge);
+    let debug_str = format!("{edge:?}");
     assert!(
         debug_str.contains("InternedString(4294967294)"),
         "Debug output should fallback to raw ID for unknown label"

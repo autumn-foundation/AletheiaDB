@@ -164,7 +164,7 @@ fn test_no_allocations_in_buffered_write_to_wal_operation() {
         node_id,
         version_id,
         label,
-        properties: properties.clone(),
+        properties,
         valid_from: temporal,
         provenance: None,
     };

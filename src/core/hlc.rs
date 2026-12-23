@@ -248,8 +248,7 @@ impl HybridTimestamp {
             return Err(TemporalError::InvalidTimestamp {
                 timestamp: invalid_ts,
                 reason: format!(
-                    "Wallclock {} exceeds MAX_VALID_TIMESTAMP ({})",
-                    wallclock, MAX_VALID_TIMESTAMP
+                    "Wallclock {wallclock} exceeds MAX_VALID_TIMESTAMP ({MAX_VALID_TIMESTAMP})"
                 ),
             });
         }
@@ -365,8 +364,7 @@ impl HybridTimestamp {
                     logical: 0,
                 },
                 reason: format!(
-                    "Send wallclock {} exceeds MAX_VALID_TIMESTAMP ({})",
-                    new_wallclock, MAX_VALID_TIMESTAMP
+                    "Send wallclock {new_wallclock} exceeds MAX_VALID_TIMESTAMP ({MAX_VALID_TIMESTAMP})"
                 ),
             });
         }
@@ -455,8 +453,7 @@ impl HybridTimestamp {
                     logical: 0,
                 },
                 reason: format!(
-                    "Receive wallclock {} exceeds MAX_VALID_TIMESTAMP ({})",
-                    new_wallclock, MAX_VALID_TIMESTAMP
+                    "Receive wallclock {new_wallclock} exceeds MAX_VALID_TIMESTAMP ({MAX_VALID_TIMESTAMP})"
                 ),
             });
         }
@@ -531,16 +528,14 @@ impl HybridTimestamp {
         // Allow i64::MAX as a special sentinel value for TIMESTAMP_MAX (represents infinity/"still current")
         if wallclock > MAX_VALID_TIMESTAMP && wallclock != i64::MAX {
             return Err(StorageError::CorruptedData(format!(
-                "Deserialized wallclock {} exceeds MAX_VALID_TIMESTAMP ({})",
-                wallclock, MAX_VALID_TIMESTAMP
+                "Deserialized wallclock {wallclock} exceeds MAX_VALID_TIMESTAMP ({MAX_VALID_TIMESTAMP})"
             )));
         }
 
         // Validate that TIMESTAMP_MAX sentinel (i64::MAX) must have logical counter 0
         if wallclock == i64::MAX && logical != 0 {
             return Err(StorageError::CorruptedData(format!(
-                "Deserialized timestamp has wallclock i64::MAX but non-zero logical counter: {}",
-                logical
+                "Deserialized timestamp has wallclock i64::MAX but non-zero logical counter: {logical}"
             )));
         }
 

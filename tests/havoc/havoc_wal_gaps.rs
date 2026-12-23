@@ -95,20 +95,20 @@ fn test_havoc_wal_batch_gaps() {
     );
 
     let err = result.unwrap_err();
-    println!("Append batch error (expected): {}", err);
+    println!("Append batch error (expected): {err}");
     assert!(
         err.to_string().contains("CapacityExceeded") || err.to_string().contains("WAL entry size")
     );
 
     // 3. Append another valid operation successfully
     let lsn_after = wal.append_async(test_operation(4)).unwrap();
-    println!("Appended valid op after failure, LSN: {:?}", lsn_after);
+    println!("Appended valid op after failure, LSN: {lsn_after:?}");
 
     // 4. Drain and inspect LSNs
     let entries = wal.drain_all();
     let lsns: Vec<u64> = entries.iter().map(|e| e.lsn.0).collect();
 
-    println!("Drained LSNs: {:?}", lsns);
+    println!("Drained LSNs: {lsns:?}");
 
     // 5. Verify the contract: the failed batch left ZERO residue.
     //
@@ -155,18 +155,18 @@ fn test_havoc_wal_batch_last_entry_failure_no_residue() {
     );
 
     let err = result.unwrap_err();
-    println!("Append batch error (expected): {}", err);
+    println!("Append batch error (expected): {err}");
     assert!(
         err.to_string().contains("CapacityExceeded") || err.to_string().contains("WAL entry size")
     );
 
     // A later valid op must still succeed and be the ONLY visible entry.
     let lsn_after = wal.append_async(test_operation(4)).unwrap();
-    println!("Appended valid op after failure, LSN: {:?}", lsn_after);
+    println!("Appended valid op after failure, LSN: {lsn_after:?}");
 
     let entries = wal.drain_all();
     let lsns: Vec<u64> = entries.iter().map(|e| e.lsn.0).collect();
-    println!("Drained LSNs: {:?}", lsns);
+    println!("Drained LSNs: {lsns:?}");
 
     // The max-residue assertion: no entry of the N-1 prefix may be present.
     // The batch takes no LSN (Issue #3897), so op4 is LSN 1 and the only
@@ -217,7 +217,7 @@ fn test_havoc_wal_batch_no_residue_on_replay() {
     // buggy code this flush is what sweeps the orphaned prefix (node 1) to
     // disk.
     let lsn_after = system.append_sync(test_operation(4)).unwrap();
-    println!("post-failure durable write at LSN {:?}", lsn_after);
+    println!("post-failure durable write at LSN {lsn_after:?}");
 
     // Force REAL replay: read entries back from the on-disk WAL segments,
     // exactly as crash recovery does (no index snapshot exists at this layer
@@ -230,23 +230,20 @@ fn test_havoc_wal_batch_no_residue_on_replay() {
             _ => None,
         })
         .collect();
-    println!("replayed node ids: {:?}", replayed_ids);
+    println!("replayed node ids: {replayed_ids:?}");
 
     // No entry of the FAILED batch may survive replay.
     for failed_id in [1u64, 2, 3] {
         assert!(
             !replayed_ids.contains(&failed_id),
-            "node {} from the FAILED batch must NOT be replayed (found {:?})",
-            failed_id,
-            replayed_ids
+            "node {failed_id} from the FAILED batch must NOT be replayed (found {replayed_ids:?})"
         );
     }
 
     // The post-failure write is durable and replayed.
     assert!(
         replayed_ids.contains(&4),
-        "the post-failure durable write (node 4) must be replayed, found {:?}",
-        replayed_ids
+        "the post-failure durable write (node 4) must be replayed, found {replayed_ids:?}"
     );
 
     println!("✅ ZERO-RESIDUE ON REPLAY: failed batch left no on-disk entries.");

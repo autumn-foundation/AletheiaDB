@@ -154,7 +154,7 @@ mod dst_tests {
         let cfg = FaultConfig::default().with_corruption_rate(0.5);
 
         let sim_a = Simulator::with_seed_and_faults(7, cfg.clone());
-        let sim_b = Simulator::with_seed_and_faults(7, cfg.clone());
+        let sim_b = Simulator::with_seed_and_faults(7, cfg);
 
         let mut data_a = vec![0xFF_u8; 32];
         let mut data_b = data_a.clone();
@@ -172,7 +172,7 @@ mod dst_tests {
         let cfg = FaultConfig::default().with_corruption_rate(0.5);
 
         let sim_a = Simulator::with_seed_and_faults(1, cfg.clone());
-        let sim_b = Simulator::with_seed_and_faults(2, cfg.clone());
+        let sim_b = Simulator::with_seed_and_faults(2, cfg);
 
         // Run many rounds to make collision extremely unlikely
         let mut any_differ = false;
@@ -249,7 +249,7 @@ mod dst_tests {
             Box::new(|| 2_u32),
             Box::new(|| 3_u32),
         ]);
-        let mut sorted = results.clone();
+        let mut sorted = results;
         sorted.sort_unstable();
         assert_eq!(sorted, vec![1, 2, 3]);
     }
@@ -337,7 +337,7 @@ mod dst_tests {
         // Create some nodes
         let props = PropertyMapBuilder::new().build();
         let n1 = db.create_node("Person", props.clone()).unwrap();
-        let n2 = db.create_node("Person", props.clone()).unwrap();
+        let n2 = db.create_node("Person", props).unwrap();
 
         // Update a node (creates a new version)
         db.write(|tx: &mut aletheiadb::WriteTransaction| {
@@ -363,7 +363,7 @@ mod dst_tests {
         let (_temp, db) = aletheiadb::test_utils::create_test_db().unwrap();
         let props = PropertyMapBuilder::new().build();
         db.create_node("X", props.clone()).unwrap();
-        db.create_node("X", props.clone()).unwrap();
+        db.create_node("X", props).unwrap();
         let report = sim.verify_temporal_invariants(&db);
         assert_eq!(report.nodes_checked, 2);
     }
@@ -399,7 +399,7 @@ mod dst_tests {
         sim.inject_clock_jump(-20_000_000); // jump back 20 seconds → t=90s
 
         // Create a *new* node at t=90s: this is valid (fresh entity).
-        db.create_node("Event", props.clone()).unwrap();
+        db.create_node("Event", props).unwrap();
 
         // Updating the first node at t=90s < creation-time (100s) must be
         // rejected — the DB is correctly enforcing temporal ordering.

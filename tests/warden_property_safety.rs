@@ -45,8 +45,7 @@ fn test_deserialize_array_dos_amplification() {
     // We expect "Insufficient buffer size" check to fire BEFORE allocation
     assert!(
         msg.contains("Insufficient buffer size"),
-        "Should fail on buffer size check, got: {}",
-        msg
+        "Should fail on buffer size check, got: {msg}"
     );
 }
 
@@ -66,8 +65,7 @@ fn test_deserialize_string_dos_amplification() {
 
     assert!(
         msg.contains("Buffer too short"),
-        "Should fail on buffer size check, got: {}",
-        msg
+        "Should fail on buffer size check, got: {msg}"
     );
 }
 
@@ -88,7 +86,6 @@ fn test_deserialize_vector_dos_amplification() {
 
     assert!(
         msg.contains("Buffer too short"),
-        "Should fail on buffer size check, got: {}",
-        msg
+        "Should fail on buffer size check, got: {msg}"
     );
 }

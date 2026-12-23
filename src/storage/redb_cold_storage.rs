@@ -711,43 +711,43 @@ impl AtomicColdStorageStats {
 
 #[inline]
 fn map_io_error(context: &str) -> impl Fn(std::io::Error) -> crate::core::error::Error + '_ {
-    move |e| StorageError::io_error(format!("{}: {}", context, e)).into()
+    move |e| StorageError::io_error(format!("{context}: {e}")).into()
 }
 
 #[inline]
 fn map_db_error(context: &str) -> impl Fn(redb::DatabaseError) -> crate::core::error::Error + '_ {
-    move |e| StorageError::io_error(format!("{}: {}", context, e)).into()
+    move |e| StorageError::io_error(format!("{context}: {e}")).into()
 }
 
 #[inline]
 fn map_table_error(context: &str) -> impl Fn(redb::TableError) -> crate::core::error::Error + '_ {
-    move |e| StorageError::io_error(format!("{}: {}", context, e)).into()
+    move |e| StorageError::io_error(format!("{context}: {e}")).into()
 }
 
 #[inline]
 fn map_commit_error(context: &str) -> impl Fn(redb::CommitError) -> crate::core::error::Error + '_ {
-    move |e| StorageError::io_error(format!("{}: {}", context, e)).into()
+    move |e| StorageError::io_error(format!("{context}: {e}")).into()
 }
 
 #[inline]
 fn map_transaction_error(
     context: &str,
 ) -> impl Fn(redb::TransactionError) -> crate::core::error::Error + '_ {
-    move |e| StorageError::io_error(format!("{}: {}", context, e)).into()
+    move |e| StorageError::io_error(format!("{context}: {e}")).into()
 }
 
 #[inline]
 fn map_storage_error(
     context: &str,
 ) -> impl Fn(redb::StorageError) -> crate::core::error::Error + '_ {
-    move |e| StorageError::io_error(format!("{}: {}", context, e)).into()
+    move |e| StorageError::io_error(format!("{context}: {e}")).into()
 }
 
 #[inline]
 fn map_compaction_error(
     context: &str,
 ) -> impl Fn(redb::CompactionError) -> crate::core::error::Error + '_ {
-    move |e| StorageError::io_error(format!("{}: {}", context, e)).into()
+    move |e| StorageError::io_error(format!("{context}: {e}")).into()
 }
 
 /// Configuration for Redb cold storage.
@@ -1581,7 +1581,7 @@ impl RedbColdStorage {
             }
             Ok(None) => Ok(None),
             Err(e) => {
-                Err(StorageError::io_error(format!("Failed to read flushed_lsn: {}", e)).into())
+                Err(StorageError::io_error(format!("Failed to read flushed_lsn: {e}")).into())
             }
         }
     }
@@ -1619,7 +1619,7 @@ impl RedbColdStorage {
         table
             .insert(FLUSHED_LSN_KEY, lsn_bytes.as_slice())
             .map_err(|e| -> crate::core::error::Error {
-                StorageError::io_error(format!("Failed to write flushed_lsn: {}", e)).into()
+                StorageError::io_error(format!("Failed to write flushed_lsn: {e}")).into()
             })?;
         Ok(())
     }
@@ -1648,11 +1648,9 @@ impl RedbColdStorage {
             // A cold store that never persisted metadata has no such table.
             Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
             Err(e) => {
-                return Err(StorageError::io_error(format!(
-                    "Failed to open metadata table: {}",
-                    e
-                ))
-                .into());
+                return Err(
+                    StorageError::io_error(format!("Failed to open metadata table: {e}")).into(),
+                );
             }
         };
 
@@ -1660,7 +1658,7 @@ impl RedbColdStorage {
             Ok(Some(value)) => Ok(ColdTemporalExtentBounds::from_bytes(value.value())),
             Ok(None) => Ok(None),
             Err(e) => {
-                Err(StorageError::io_error(format!("Failed to read temporal_extent: {}", e)).into())
+                Err(StorageError::io_error(format!("Failed to read temporal_extent: {e}")).into())
             }
         }
     }
@@ -1693,18 +1691,16 @@ impl RedbColdStorage {
             }
             Ok(None) => ColdTemporalExtentBounds::default(),
             Err(e) => {
-                return Err(StorageError::io_error(format!(
-                    "Failed to read temporal_extent: {}",
-                    e
-                ))
-                .into());
+                return Err(
+                    StorageError::io_error(format!("Failed to read temporal_extent: {e}")).into(),
+                );
             }
         };
         current.merge(delta);
         table
             .insert(TEMPORAL_EXTENT_KEY, current.to_bytes().as_slice())
             .map_err(|e| -> crate::core::error::Error {
-                StorageError::io_error(format!("Failed to write temporal_extent: {}", e)).into()
+                StorageError::io_error(format!("Failed to write temporal_extent: {e}")).into()
             })?;
         Ok(())
     }
@@ -2376,7 +2372,7 @@ impl RedbColdStorage {
                 Ok(Some(version))
             }
             Ok(None) => Ok(None),
-            Err(e) => Err(StorageError::io_error(format!("Failed to read version: {}", e)).into()),
+            Err(e) => Err(StorageError::io_error(format!("Failed to read version: {e}")).into()),
         }
     }
 
@@ -2415,10 +2411,10 @@ impl RedbColdStorage {
         let mut out = Vec::new();
         let iter = table
             .iter()
-            .map_err(|e| StorageError::io_error(format!("Failed to iterate cold table: {}", e)))?;
+            .map_err(|e| StorageError::io_error(format!("Failed to iterate cold table: {e}")))?;
         for entry in iter {
             let (_key, value) = entry
-                .map_err(|e| StorageError::io_error(format!("Failed to read cold entry: {}", e)))?;
+                .map_err(|e| StorageError::io_error(format!("Failed to read cold entry: {e}")))?;
             let raw: &[u8] = value.value();
             let compressed = self.decrypt_if_needed(raw)?;
             let decompressed = self.decompress(&compressed)?;
@@ -2489,10 +2485,10 @@ impl RedbColdStorage {
 
         let iter = table
             .iter()
-            .map_err(|e| StorageError::io_error(format!("Failed to iterate cold table: {}", e)))?;
+            .map_err(|e| StorageError::io_error(format!("Failed to iterate cold table: {e}")))?;
         for entry in iter {
             let (_key, value) = entry
-                .map_err(|e| StorageError::io_error(format!("Failed to read cold entry: {}", e)))?;
+                .map_err(|e| StorageError::io_error(format!("Failed to read cold entry: {e}")))?;
             let raw: &[u8] = value.value();
             let compressed = self.decrypt_if_needed(raw)?;
             let decompressed = self.decompress(&compressed)?;
@@ -3040,13 +3036,13 @@ impl RedbColdStorage {
         let table = read_txn
             .open_table(table_def)
             .map_err(|e| -> crate::core::error::Error {
-                StorageError::io_error(format!("Failed to open table: {}", e)).into()
+                StorageError::io_error(format!("Failed to open table: {e}")).into()
             })?;
 
         match table.get(id.as_u64()) {
             Ok(Some(_)) => Ok(true),
             Ok(None) => Ok(false),
-            Err(e) => Err(StorageError::io_error(format!("Failed to check version: {}", e)).into()),
+            Err(e) => Err(StorageError::io_error(format!("Failed to check version: {e}")).into()),
         }
     }
 
@@ -3750,7 +3746,7 @@ fn decode_provenance(
         p.correlation_id,
         p.principal,
     )
-    .map_err(|e| StorageError::corruption(format!("Invalid persisted provenance: {}", e)))?;
+    .map_err(|e| StorageError::corruption(format!("Invalid persisted provenance: {e}")))?;
     Ok(Some(std::sync::Arc::new(provenance)))
 }
 
@@ -3808,7 +3804,7 @@ pub fn decode_node_version(data: &[u8]) -> Result<NodeVersion> {
     ) = if data.starts_with(&COLD_RECORD_MAGIC_V3) {
         let s: SerializableNodeVersion = bitcode::decode(&data[COLD_RECORD_MAGIC_V3.len()..])
             .map_err(|e| {
-                StorageError::corruption(format!("Failed to decode node version V3: {}", e))
+                StorageError::corruption(format!("Failed to decode node version V3: {e}"))
             })?;
         (
             s.label,
@@ -3826,7 +3822,7 @@ pub fn decode_node_version(data: &[u8]) -> Result<NodeVersion> {
     } else if data.starts_with(&COLD_RECORD_MAGIC_V2) {
         let s: SerializableNodeVersionV2 = bitcode::decode(&data[COLD_RECORD_MAGIC_V2.len()..])
             .map_err(|e| {
-                StorageError::corruption(format!("Failed to decode node version V2: {}", e))
+                StorageError::corruption(format!("Failed to decode node version V2: {e}"))
             })?;
         (
             s.label,
@@ -3843,7 +3839,7 @@ pub fn decode_node_version(data: &[u8]) -> Result<NodeVersion> {
         )
     } else {
         let s: SerializableNodeVersionV1 = bitcode::decode(data).map_err(|e| {
-            StorageError::corruption(format!("Failed to decode node version V1: {}", e))
+            StorageError::corruption(format!("Failed to decode node version V1: {e}"))
         })?;
         (
             s.label,
@@ -3864,32 +3860,32 @@ pub fn decode_node_version(data: &[u8]) -> Result<NodeVersion> {
         HybridTimestamp::new_unchecked(temporal_valid_start, 0),
         HybridTimestamp::new_unchecked(temporal_valid_end, 0),
     )
-    .map_err(|e| StorageError::corruption(format!("Invalid valid time range: {}", e)))?;
+    .map_err(|e| StorageError::corruption(format!("Invalid valid time range: {e}")))?;
     let tx_time = TimeRange::new(
         HybridTimestamp::new_unchecked(temporal_tx_start, 0),
         HybridTimestamp::new_unchecked(temporal_tx_end, 0),
     )
-    .map_err(|e| StorageError::corruption(format!("Invalid transaction time range: {}", e)))?;
+    .map_err(|e| StorageError::corruption(format!("Invalid transaction time range: {e}")))?;
 
     Ok(NodeVersion {
         id: VersionId::new(id)
-            .map_err(|e| StorageError::corruption(format!("Invalid version ID: {}", e)))?,
+            .map_err(|e| StorageError::corruption(format!("Invalid version ID: {e}")))?,
         node_id: NodeId::new(node_id)
-            .map_err(|e| StorageError::corruption(format!("Invalid node ID: {}", e)))?,
+            .map_err(|e| StorageError::corruption(format!("Invalid node ID: {e}")))?,
         commit_timestamp: tx_time.start(),
         temporal: BiTemporalInterval::new(valid_time, tx_time),
         label: GLOBAL_INTERNER
             .intern(&label)
-            .map_err(|e| StorageError::corruption(format!("Failed to intern label: {}", e)))?,
+            .map_err(|e| StorageError::corruption(format!("Failed to intern label: {e}")))?,
         data: decode_version_data(data_field)?,
         next_version: next_version
             .map(VersionId::new)
             .transpose()
-            .map_err(|e| StorageError::corruption(format!("Invalid next version ID: {}", e)))?,
+            .map_err(|e| StorageError::corruption(format!("Invalid next version ID: {e}")))?,
         prev_version: prev_version
             .map(VersionId::new)
             .transpose()
-            .map_err(|e| StorageError::corruption(format!("Invalid prev version ID: {}", e)))?,
+            .map_err(|e| StorageError::corruption(format!("Invalid prev version ID: {e}")))?,
         provenance,
     })
 }
@@ -3960,7 +3956,7 @@ pub fn decode_edge_version(data: &[u8]) -> Result<EdgeVersion> {
     ) = if data.starts_with(&COLD_RECORD_MAGIC_V3) {
         let s: SerializableEdgeVersion = bitcode::decode(&data[COLD_RECORD_MAGIC_V3.len()..])
             .map_err(|e| {
-                StorageError::corruption(format!("Failed to decode edge version V3: {}", e))
+                StorageError::corruption(format!("Failed to decode edge version V3: {e}"))
             })?;
         (
             s.label,
@@ -3980,7 +3976,7 @@ pub fn decode_edge_version(data: &[u8]) -> Result<EdgeVersion> {
     } else if data.starts_with(&COLD_RECORD_MAGIC_V2) {
         let s: SerializableEdgeVersionV2 = bitcode::decode(&data[COLD_RECORD_MAGIC_V2.len()..])
             .map_err(|e| {
-                StorageError::corruption(format!("Failed to decode edge version V2: {}", e))
+                StorageError::corruption(format!("Failed to decode edge version V2: {e}"))
             })?;
         (
             s.label,
@@ -3999,7 +3995,7 @@ pub fn decode_edge_version(data: &[u8]) -> Result<EdgeVersion> {
         )
     } else {
         let s: SerializableEdgeVersionV1 = bitcode::decode(data).map_err(|e| {
-            StorageError::corruption(format!("Failed to decode edge version V1: {}", e))
+            StorageError::corruption(format!("Failed to decode edge version V1: {e}"))
         })?;
         (
             s.label,
@@ -4022,36 +4018,36 @@ pub fn decode_edge_version(data: &[u8]) -> Result<EdgeVersion> {
         HybridTimestamp::new_unchecked(temporal_valid_start, 0),
         HybridTimestamp::new_unchecked(temporal_valid_end, 0),
     )
-    .map_err(|e| StorageError::corruption(format!("Invalid valid time range: {}", e)))?;
+    .map_err(|e| StorageError::corruption(format!("Invalid valid time range: {e}")))?;
     let tx_time = TimeRange::new(
         HybridTimestamp::new_unchecked(temporal_tx_start, 0),
         HybridTimestamp::new_unchecked(temporal_tx_end, 0),
     )
-    .map_err(|e| StorageError::corruption(format!("Invalid transaction time range: {}", e)))?;
+    .map_err(|e| StorageError::corruption(format!("Invalid transaction time range: {e}")))?;
 
     Ok(EdgeVersion {
         id: VersionId::new(id)
-            .map_err(|e| StorageError::corruption(format!("Invalid version ID: {}", e)))?,
+            .map_err(|e| StorageError::corruption(format!("Invalid version ID: {e}")))?,
         edge_id: EdgeId::new(edge_id)
-            .map_err(|e| StorageError::corruption(format!("Invalid edge ID: {}", e)))?,
+            .map_err(|e| StorageError::corruption(format!("Invalid edge ID: {e}")))?,
         commit_timestamp: tx_time.start(),
         temporal: BiTemporalInterval::new(valid_time, tx_time),
         label: GLOBAL_INTERNER
             .intern(&label)
-            .map_err(|e| StorageError::corruption(format!("Failed to intern label: {}", e)))?,
+            .map_err(|e| StorageError::corruption(format!("Failed to intern label: {e}")))?,
         source: NodeId::new(source)
-            .map_err(|e| StorageError::corruption(format!("Invalid source ID: {}", e)))?,
+            .map_err(|e| StorageError::corruption(format!("Invalid source ID: {e}")))?,
         target: NodeId::new(target)
-            .map_err(|e| StorageError::corruption(format!("Invalid target ID: {}", e)))?,
+            .map_err(|e| StorageError::corruption(format!("Invalid target ID: {e}")))?,
         data: decode_version_data(data_field)?,
         next_version: next_version
             .map(VersionId::new)
             .transpose()
-            .map_err(|e| StorageError::corruption(format!("Invalid next version ID: {}", e)))?,
+            .map_err(|e| StorageError::corruption(format!("Invalid next version ID: {e}")))?,
         prev_version: prev_version
             .map(VersionId::new)
             .transpose()
-            .map_err(|e| StorageError::corruption(format!("Invalid prev version ID: {}", e)))?,
+            .map_err(|e| StorageError::corruption(format!("Invalid prev version ID: {e}")))?,
         provenance,
     })
 }
@@ -4128,17 +4124,17 @@ fn decode_version_data(
         SerializableVersionData::Delta { changed, removed } => {
             let mut delta = PropertyDelta::new();
             for (key, value) in changed {
-                let interned_key = GLOBAL_INTERNER.intern(&key).map_err(|e| {
-                    StorageError::corruption(format!("Failed to intern key: {}", e))
-                })?;
+                let interned_key = GLOBAL_INTERNER
+                    .intern(&key)
+                    .map_err(|e| StorageError::corruption(format!("Failed to intern key: {e}")))?;
                 delta
                     .changed
                     .insert(interned_key, decode_property_value(value)?);
             }
             for key in removed {
-                let interned_key = GLOBAL_INTERNER.intern(&key).map_err(|e| {
-                    StorageError::corruption(format!("Failed to intern key: {}", e))
-                })?;
+                let interned_key = GLOBAL_INTERNER
+                    .intern(&key)
+                    .map_err(|e| StorageError::corruption(format!("Failed to intern key: {e}")))?;
                 delta.removed.insert(interned_key);
             }
             Ok(VersionData::Delta { delta })
@@ -4212,7 +4208,7 @@ fn decode_property_value(
         SerializablePropertyValue::Bytes(b) => PropertyValue::bytes(&b),
         SerializablePropertyValue::Array(encoded) => {
             let elements: Vec<SimpleArrayElement> = bitcode::decode(&encoded)
-                .map_err(|e| StorageError::corruption(format!("Failed to decode array: {}", e)))?;
+                .map_err(|e| StorageError::corruption(format!("Failed to decode array: {e}")))?;
             let values: Vec<PropertyValue> = elements
                 .into_iter()
                 .map(|e| match e {
@@ -4234,7 +4230,7 @@ fn decode_property_value(
             values,
         } => {
             let sparse = SparseVec::new(indices, values, dimension as u32)
-                .map_err(|e| StorageError::corruption(format!("Invalid sparse vector: {}", e)))?;
+                .map_err(|e| StorageError::corruption(format!("Invalid sparse vector: {e}")))?;
             PropertyValue::sparse_vector(sparse)
         }
     })

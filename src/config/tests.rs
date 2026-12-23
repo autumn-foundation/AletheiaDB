@@ -708,6 +708,19 @@ fn persistence_max_interned_strings_toml_round_trip() {
     assert_eq!(c.persistence.max_interned_strings, 10_000_000);
 }
 
+/// `persist_on_shutdown` defaults to on, and a partial `[persistence]` table
+/// that omits it keeps that default.
+#[test]
+#[cfg(feature = "config-toml")]
+fn persistence_persist_on_shutdown_toml_round_trip() {
+    let c =
+        AletheiaDBConfig::from_toml_str("[persistence]\npersist_on_shutdown = false\n").unwrap();
+    assert!(!c.persistence.persist_on_shutdown);
+
+    let c = AletheiaDBConfig::from_toml_str("[persistence]\ndata_dir = \"custom\"\n").unwrap();
+    assert!(c.persistence.persist_on_shutdown);
+}
+
 /// The canonical durable entry point must keep persistence enabled with
 /// explicit directories, unaffected by the Issue #3388 default flip.
 #[test]

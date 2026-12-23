@@ -231,23 +231,23 @@ impl From<crate::sql::SqlError> for Error {
             }
             crate::sql::SqlError::InvalidTable(table) => QueryError::InvalidParameter {
                 parameter: "table".to_string(),
-                reason: format!("invalid table '{}': expected 'nodes' or 'edges'", table),
+                reason: format!("invalid table '{table}': expected 'nodes' or 'edges'"),
             },
             crate::sql::SqlError::InvalidColumn(column) => QueryError::InvalidParameter {
                 parameter: "column".to_string(),
-                reason: format!("invalid column reference: {}", column),
+                reason: format!("invalid column reference: {column}"),
             },
             crate::sql::SqlError::InvalidTemporalClause(clause) => QueryError::InvalidParameter {
                 parameter: "temporal_clause".to_string(),
-                reason: format!("invalid temporal clause: {}", clause),
+                reason: format!("invalid temporal clause: {clause}"),
             },
             crate::sql::SqlError::InvalidTimestamp(timestamp) => QueryError::InvalidParameter {
                 parameter: "timestamp".to_string(),
-                reason: format!("invalid timestamp: {}", timestamp),
+                reason: format!("invalid timestamp: {timestamp}"),
             },
             crate::sql::SqlError::MissingClause(clause) => QueryError::InvalidParameter {
                 parameter: "clause".to_string(),
-                reason: format!("missing required clause: {}", clause),
+                reason: format!("missing required clause: {clause}"),
             },
             crate::sql::SqlError::TypeError(actual) => QueryError::TypeMismatch {
                 expected: "compatible SQL type".to_string(),
@@ -279,13 +279,13 @@ impl From<crate::cypher::CypherError> for Error {
             crate::cypher::CypherError::InvalidTemporalClause(clause) => {
                 QueryError::InvalidParameter {
                     parameter: "temporal_clause".to_string(),
-                    reason: format!("invalid temporal clause: {}", clause),
+                    reason: format!("invalid temporal clause: {clause}"),
                 }
             }
             crate::cypher::CypherError::InvalidTimestamp(timestamp) => {
                 QueryError::InvalidParameter {
                     parameter: "timestamp".to_string(),
-                    reason: format!("invalid timestamp: {}", timestamp),
+                    reason: format!("invalid timestamp: {timestamp}"),
                 }
             }
             crate::cypher::CypherError::ParameterError(reason) => QueryError::InvalidParameter {
@@ -347,7 +347,7 @@ impl std::fmt::Display for PersistenceErrorKind {
             PersistenceErrorKind::Serialization => "serialization",
             PersistenceErrorKind::Unknown => "unknown",
         };
-        write!(f, "{}", kind)
+        write!(f, "{kind}")
     }
 }
 
@@ -988,11 +988,10 @@ pub enum QueryError {
 /// Format the `IndexNotFound` display message with optional hint.
 fn format_index_not_found(index_type: &str, property_name: &str, hint: &Option<String>) -> String {
     let mut msg = format!(
-        "Query requires {} index on '{}' property which is not enabled",
-        index_type, property_name
+        "Query requires {index_type} index on '{property_name}' property which is not enabled"
     );
     if let Some(hint_msg) = hint {
-        msg.push_str(&format!(". Hint: {}", hint_msg));
+        msg.push_str(&format!(". Hint: {hint_msg}"));
     }
     msg
 }

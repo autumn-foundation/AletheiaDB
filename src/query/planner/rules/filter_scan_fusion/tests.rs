@@ -29,7 +29,7 @@ fn test_fuses_eq_filter_on_labeled_scan() {
             assert_eq!(label, "Person");
             assert_eq!(key, "name");
         }
-        other => panic!("Expected PropertyScan, got {:?}", other),
+        other => panic!("Expected PropertyScan, got {other:?}"),
     }
 }
 
@@ -401,7 +401,7 @@ mod differential {
             }
 
             let eq = format!("n.{eq_key} = {eq_value}");
-            let mut conjuncts = others.clone();
+            let mut conjuncts = others;
             if eq_first {
                 conjuncts.insert(0, eq);
             } else {

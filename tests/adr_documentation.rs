@@ -16,11 +16,7 @@ fn test_adr_0009_documents_memory_ordering() {
     let adr_path = Path::new("docs/adr/0009-strong-id-types.md");
 
     // Verify the ADR file exists
-    assert!(
-        adr_path.exists(),
-        "ADR-0009 file not found at {:?}",
-        adr_path
-    );
+    assert!(adr_path.exists(), "ADR-0009 file not found at {adr_path:?}");
 
     let content = fs::read_to_string(adr_path).expect("Failed to read ADR-0009");
 

@@ -163,9 +163,8 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> Result<f32> {
     // We use a looser threshold (0.2) to accomodate these edge cases found by fuzzing.
     debug_assert!(
         result.is_nan() || result.abs() <= 1.0 + 0.2,
-        "Cosine similarity {} out of valid range before clamping. \
-         This may indicate numerical issues with the input vectors.",
-        result
+        "Cosine similarity {result} out of valid range before clamping. \
+         This may indicate numerical issues with the input vectors."
     );
 
     // Clamp to handle minor floating-point inaccuracies that could produce
@@ -258,17 +257,15 @@ pub fn cosine_similarity_normalized(a: &[f32], b: &[f32]) -> Result<f32> {
         let a_valid = (mag_a_sq - 1.0).abs() < 1e-4 || mag_a_sq < SQUARED_MAGNITUDE_THRESHOLD;
         debug_assert!(
             a_valid,
-            "First vector is not unit length: ||a||² = {} (expected 1.0). \
-             Use cosine_similarity() for non-normalized vectors.",
-            mag_a_sq
+            "First vector is not unit length: ||a||² = {mag_a_sq} (expected 1.0). \
+             Use cosine_similarity() for non-normalized vectors."
         );
 
         let b_valid = (mag_b_sq - 1.0).abs() < 1e-4 || mag_b_sq < SQUARED_MAGNITUDE_THRESHOLD;
         debug_assert!(
             b_valid,
-            "Second vector is not unit length: ||b||² = {} (expected 1.0). \
-             Use cosine_similarity() for non-normalized vectors.",
-            mag_b_sq
+            "Second vector is not unit length: ||b||² = {mag_b_sq} (expected 1.0). \
+             Use cosine_similarity() for non-normalized vectors."
         );
     }
 
@@ -712,8 +709,7 @@ pub fn normalize_in_place(v: &mut [f32]) {
 pub fn is_normalized(v: &[f32], tolerance: f32) -> bool {
     debug_assert!(
         (0.0..1.0).contains(&tolerance),
-        "tolerance must be in range [0.0, 1.0), got {}",
-        tolerance
+        "tolerance must be in range [0.0, 1.0), got {tolerance}"
     );
     // Use squared_magnitude to avoid sqrt for better numerical stability
     // |magnitude - 1.0| <= tolerance  ⟺  (1-tolerance)² <= ||v||² <= (1+tolerance)²

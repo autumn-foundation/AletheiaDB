@@ -297,10 +297,7 @@ fn bench_reads_under_write(label: &str, mode: DurabilityMode) {
         results.push((threads, ops));
     }
     report(label, &results);
-    println!(
-        "    writer commits during each window: {:?}",
-        writer_commits
-    );
+    println!("    writer commits during each window: {writer_commits:?}");
 }
 
 /// Control: what four contended `Arc` clone+drop pairs cost on this box.

@@ -30,6 +30,7 @@ pub mod auth;
 pub mod concurrency;
 pub mod cursor;
 pub mod mcp_gate;
+pub(crate) mod mcp_tool_result;
 pub mod rate_limit;
 pub mod rbac;
 pub mod resource_limits;

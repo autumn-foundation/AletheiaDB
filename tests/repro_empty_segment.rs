@@ -21,7 +21,7 @@ fn test_read_segment_zero_byte_file() {
     // If it succeeds, then maybe mmap handles it on this platform, but we should ensure portability.
     match result {
         Ok(entries) => assert!(entries.is_empty(), "Should be empty"),
-        Err(e) => panic!("Failed to read zero-byte segment: {}", e),
+        Err(e) => panic!("Failed to read zero-byte segment: {e}"),
     }
 }
 

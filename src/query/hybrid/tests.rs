@@ -526,7 +526,7 @@ fn test_find_similar_as_of_respects_k_limit() {
         db.create_node(
             "Person",
             PropertyMapBuilder::new()
-                .insert("name", format!("Person{}", i))
+                .insert("name", format!("Person{i}"))
                 .insert_vector("embedding", &vector)
                 .build(),
         )

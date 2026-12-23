@@ -296,7 +296,7 @@ fn test_append_batch_many_operations() {
     let ops: Vec<WalOperation> = (0..100)
         .map(|i| WalOperation::CreateNode {
             node_id: NodeId::new(i + 1).unwrap(),
-            label: GLOBAL_INTERNER.intern(format!("Node{}", i)).unwrap(),
+            label: GLOBAL_INTERNER.intern(format!("Node{i}")).unwrap(),
             properties: PropertyMap::new(),
             valid_from: now,
             provenance: None,

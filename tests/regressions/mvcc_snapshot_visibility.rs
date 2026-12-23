@@ -57,8 +57,7 @@ fn test_phantom_delete_violation() {
 
         assert_eq!(
             name, "Doctor",
-            "CONSISTENCY FAIL: We read the new data ({}) instead of old (Doctor)!",
-            name
+            "CONSISTENCY FAIL: We read the new data ({name}) instead of old (Doctor)!"
         );
     });
 
