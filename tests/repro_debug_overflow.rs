@@ -15,12 +15,12 @@ fn test_debug_stack_overflow() {
     // Try to debug print it.
     // This should NOT crash with safe implementation.
     println!("Attempting to print deeply nested value...");
-    let debug_str = format!("{:?}", value);
-    println!("Successfully printed debug: {:.20}...", debug_str);
+    let debug_str = format!("{value:?}");
+    println!("Successfully printed debug: {debug_str:.20}...");
 
     // Try to display print it.
-    let display_str = format!("{}", value);
-    println!("Successfully printed display: {:.20}...", display_str);
+    let display_str = format!("{value}");
+    println!("Successfully printed display: {display_str:.20}...");
 
     // Drop the value.
     // This should NOT crash with safe Drop implementation.

@@ -93,8 +93,7 @@ impl<'a> Dreamer<'a> {
 
         if snapshots.is_empty() {
             return Err(Error::Vector(VectorError::IndexError(format!(
-                "No vector history found for node {} in property '{}' within the specified window",
-                node_id, property
+                "No vector history found for node {node_id} in property '{property}' within the specified window"
             ))));
         }
 

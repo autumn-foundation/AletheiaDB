@@ -166,7 +166,7 @@ impl SparseVec {
                 if curr <= prev {
                     if curr == prev {
                         return Err(Error::Vector(VectorError::InvalidSparseVector {
-                            reason: format!("Duplicate index {} found", curr),
+                            reason: format!("Duplicate index {curr} found"),
                         }));
                     }
                     // Unsorted
@@ -176,10 +176,7 @@ impl SparseVec {
 
                 if curr >= dimension {
                     return Err(Error::Vector(VectorError::InvalidSparseVector {
-                        reason: format!(
-                            "Index {} is out of bounds for dimension {}",
-                            curr, dimension
-                        ),
+                        reason: format!("Index {curr} is out of bounds for dimension {dimension}"),
                     }));
                 }
 
@@ -211,10 +208,7 @@ impl SparseVec {
                 // Check index bounds
                 if *idx >= dimension {
                     return Err(Error::Vector(VectorError::InvalidSparseVector {
-                        reason: format!(
-                            "Index {} is out of bounds for dimension {}",
-                            idx, dimension
-                        ),
+                        reason: format!("Index {idx} is out of bounds for dimension {dimension}"),
                     }));
                 }
                 // Check for duplicates
@@ -222,7 +216,7 @@ impl SparseVec {
                     && prev == *idx
                 {
                     return Err(Error::Vector(VectorError::InvalidSparseVector {
-                        reason: format!("Duplicate index {} found", idx),
+                        reason: format!("Duplicate index {idx} found"),
                     }));
                 }
                 prev_idx = Some(*idx);

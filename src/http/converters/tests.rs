@@ -18,8 +18,7 @@ fn test_json_recursion_limit() {
         Ok(_) => panic!("Recursion limit was not enforced!"),
         Err(e) => assert!(
             e.contains("Recursion limit exceeded"),
-            "Unexpected error: {}",
-            e
+            "Unexpected error: {e}"
         ),
     }
 }
@@ -63,8 +62,7 @@ fn test_property_value_to_json_recursion_limit() {
         Ok(_) => panic!("Recursion limit was not enforced for serialization!"),
         Err(e) => assert!(
             e.contains("Recursion limit exceeded"),
-            "Unexpected error: {}",
-            e
+            "Unexpected error: {e}"
         ),
     }
 }
@@ -88,11 +86,7 @@ fn test_json_vector_dimension_bypass() {
     match result {
         Ok(_) => panic!("Validation failed: should have rejected large vector"),
         Err(e) => {
-            assert!(
-                e.contains("exceeds limit"),
-                "Unexpected error message: {}",
-                e
-            );
+            assert!(e.contains("exceeds limit"), "Unexpected error message: {e}");
         }
     }
 }
@@ -148,11 +142,7 @@ fn test_json_to_parameter_value_vector_dimension_limit() {
     let result = json_to_parameter_value(&json_val);
     match result {
         Ok(_) => panic!("oversized embedding parameter should have been rejected"),
-        Err(e) => assert!(
-            e.contains("exceeds limit"),
-            "unexpected error message: {}",
-            e
-        ),
+        Err(e) => assert!(e.contains("exceeds limit"), "unexpected error message: {e}"),
     }
 }
 

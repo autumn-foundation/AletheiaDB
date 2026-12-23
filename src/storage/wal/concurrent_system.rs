@@ -510,15 +510,13 @@ impl BackgroundFlusher {
         if let Error::Storage(StorageError::LockPoisoned { .. }) = err {
             panic!(
                 "GroupCommitCoordinator lock poisoned - flush thread cannot continue \
-                 (while {}: {})",
-                what, err
+                 (while {what}: {err})"
             );
         }
 
         self.flush_cycle_errors.fetch_add(1, Ordering::Relaxed);
         log_flush_error(&format!(
-            "WAL flush cycle skipped: {} failed ({}); retrying next interval",
-            what, err
+            "WAL flush cycle skipped: {what} failed ({err}); retrying next interval"
         ));
     }
 
@@ -645,11 +643,10 @@ impl BackgroundFlusher {
                 // `MAX_PENDING_FINISHES` for why neither dropping nor growing
                 // is an acceptable alternative.
                 panic!(
-                    "GroupCommitCoordinator has refused finish_flush for {} consecutive \
-                     epochs (queue depth {}) - the state mutex is unusable and no \
+                    "GroupCommitCoordinator has refused finish_flush for {MAX_PENDING_FINISHES} consecutive \
+                     epochs (queue depth {depth}) - the state mutex is unusable and no \
                      transaction has reached durability in that time; flush thread cannot \
-                     continue",
-                    MAX_PENDING_FINISHES, depth
+                     continue"
                 );
             }
         }
@@ -765,12 +762,11 @@ impl BackgroundFlusher {
                 let errors = self.error_counter.fetch_add(1, Ordering::Relaxed) + 1;
                 if errors == FLUSH_ERROR_WARNING_THRESHOLD {
                     log_flush_error(&format!(
-                        "CRITICAL: WAL flush failed {} consecutive times. \
-                         Data durability may be compromised. Last error: {}",
-                        errors, e
+                        "CRITICAL: WAL flush failed {errors} consecutive times. \
+                         Data durability may be compromised. Last error: {e}"
                     ));
                 } else {
-                    log_flush_error(&format!("WAL flush error: {}", e));
+                    log_flush_error(&format!("WAL flush error: {e}"));
                 }
 
                 // The failure still has to reach this epoch's waiters, so it
@@ -1480,7 +1476,7 @@ impl ConcurrentWalSystem {
             .wait_timeout(std::time::Duration::from_millis(DEFAULT_ACQUIRE_TIMEOUT_MS))
             .map_err(|e| {
                 Error::Storage(StorageError::WalError {
-                    reason: format!("WAL flush failed: {}", e),
+                    reason: format!("WAL flush failed: {e}"),
                 })
             })?;
 
@@ -1555,7 +1551,7 @@ impl ConcurrentWalSystem {
                     .flush_drained(WriterSite::AppendBatch, true, || self.wal.drain_all())
                     .map_err(|e| {
                         Error::Storage(StorageError::WalError {
-                            reason: format!("Failed to flush batch after drain: {}", e),
+                            reason: format!("Failed to flush batch after drain: {e}"),
                         })
                     })?;
 
@@ -1569,7 +1565,7 @@ impl ConcurrentWalSystem {
                         .wait_timeout(std::time::Duration::from_millis(DEFAULT_ACQUIRE_TIMEOUT_MS))
                         .map_err(|e| {
                             Error::Storage(StorageError::WalError {
-                                reason: format!("WAL flush failed: {}", e),
+                                reason: format!("WAL flush failed: {e}"),
                             })
                         })?;
                 }

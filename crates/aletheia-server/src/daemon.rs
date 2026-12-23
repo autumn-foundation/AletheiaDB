@@ -353,7 +353,7 @@ fn owned_data_dir(config: &DaemonConfig) -> Option<PathBuf> {
     }
     let path = aletheiadb::config::config_path_from_env()?;
     let toml = aletheiadb::config::AletheiaDBConfig::from_toml_file(&path).ok()?;
-    let data_dir = toml.persistence.data_dir.clone();
+    let data_dir = toml.persistence.data_dir;
     // The persistence layer's directory is `{root}/indexes` under the canonical
     // durable layout; the owned root is its parent when that holds.
     if data_dir.file_name().is_some_and(|name| name == "indexes") {

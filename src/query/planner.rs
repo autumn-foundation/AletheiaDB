@@ -533,7 +533,7 @@ impl QueryPlanner {
 
             // Should have been handled by apply_source_op
             _ => Err(Error::Query(QueryError::SyntaxError {
-                message: format!("Unexpected source operation in unary context: {:?}", op),
+                message: format!("Unexpected source operation in unary context: {op:?}"),
             })),
         }
     }
@@ -563,7 +563,7 @@ impl QueryPlanner {
         };
 
         Error::Query(QueryError::SyntaxError {
-            message: format!("{} requires a source", op_name),
+            message: format!("{op_name} requires a source"),
         })
     }
 
@@ -698,8 +698,7 @@ impl QueryPlanner {
                 index_type: "vector".to_string(),
                 property_name: effective_property.clone(),
                 hint: Some(format!(
-                    "Call db.vector_index(\"{}\").hnsw(...).enable() first",
-                    effective_property
+                    "Call db.vector_index(\"{effective_property}\").hnsw(...).enable() first"
                 )),
             }));
         }

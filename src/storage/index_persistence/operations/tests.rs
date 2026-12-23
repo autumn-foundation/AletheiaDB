@@ -637,8 +637,7 @@ fn test_graph_persist_keeps_interner_consistent_with_graph_string_ids() {
 
     assert!(
         GLOBAL_INTERNER.get_id(&unique_value).is_none(),
-        "unique test string unexpectedly already interned: {}",
-        unique_value
+        "unique test string unexpectedly already interned: {unique_value}"
     );
 
     let properties = PropertyMapBuilder::new()
@@ -713,8 +712,7 @@ fn test_persist_all_indexes_creates_manifest() {
     let manifest_path = manager.base_path().join("indexes").join("manifest.idx");
     assert!(
         manifest_path.exists(),
-        "Manifest file should be created by persist_all_indexes at {:?}",
-        manifest_path
+        "Manifest file should be created by persist_all_indexes at {manifest_path:?}"
     );
 
     // Verify string interner exists (created by default)
@@ -725,8 +723,7 @@ fn test_persist_all_indexes_creates_manifest() {
         .join("interner.idx");
     assert!(
         interner_path.exists(),
-        "String interner should be persisted by persist_all_indexes at {:?}",
-        interner_path
+        "String interner should be persisted by persist_all_indexes at {interner_path:?}"
     );
 }
 
@@ -748,8 +745,7 @@ fn test_temporal_persist_keeps_interner_consistent_with_temporal_string_ids() {
 
     assert!(
         GLOBAL_INTERNER.get_id(&unique_value).is_none(),
-        "unique test string unexpectedly already interned: {}",
-        unique_value
+        "unique test string unexpectedly already interned: {unique_value}"
     );
 
     let label = GLOBAL_INTERNER
@@ -1627,8 +1623,7 @@ fn snapshot_persist_from_snapshot_uses_keyring_and_writes_encrypted() {
     assert!(
         is_encrypted_index(&graph_bytes),
         "persist_graph_index_from_snapshot must write an AEIX-encrypted file when a \
-         keyring is configured (found plaintext at {:?})",
-        graph_path
+         keyring is configured (found plaintext at {graph_path:?})"
     );
 
     let temporal_path = manager.temporal_path().join("versions.idx");
@@ -1636,8 +1631,7 @@ fn snapshot_persist_from_snapshot_uses_keyring_and_writes_encrypted() {
     assert!(
         is_encrypted_index(&temporal_bytes),
         "persist_temporal_index_from_snapshot must write an AEIX-encrypted file when a \
-         keyring is configured (found plaintext at {:?})",
-        temporal_path
+         keyring is configured (found plaintext at {temporal_path:?})"
     );
 
     // ── Round-trip: the encrypted bytes decrypt through the keyring ─────────

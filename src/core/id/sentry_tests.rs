@@ -99,9 +99,9 @@ fn test_tx_id_generator_default() {
 #[test]
 fn test_tx_id_display() {
     let tx_id = TxId::new(12345);
-    assert_eq!(format!("{}", tx_id), "TxId(12345)");
-    assert_ne!(format!("{}", tx_id), "TxId(0)");
-    assert_ne!(format!("{}", tx_id), "");
+    assert_eq!(format!("{tx_id}"), "TxId(12345)");
+    assert_ne!(format!("{tx_id}"), "TxId(0)");
+    assert_ne!(format!("{tx_id}"), "");
 }
 
 #[test]

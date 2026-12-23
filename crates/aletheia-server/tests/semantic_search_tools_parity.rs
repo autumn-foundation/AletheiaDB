@@ -242,7 +242,7 @@ async fn assert_all_six_parity(mode: AuthMode, token: Option<&'static str>) {
         let legacy: Value = serde_json::from_str(&server.dispatch_tool_json(tool, args.clone()))
             .unwrap_or_else(|e| panic!("legacy {tool} json: {e}"));
         assert_eq!(
-            normalize(autumn.clone()),
+            normalize(autumn),
             normalize(legacy),
             "{uri} parity vs legacy dispatch of {tool}"
         );

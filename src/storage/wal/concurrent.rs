@@ -394,13 +394,12 @@ impl ConcurrentWal {
         self.slow_batch_diagnostics.fetch_add(1, Ordering::Relaxed);
 
         super::log_wal_diagnostic(&format!(
-            "WAL append_batch is progressing but slow: {}/{} entries placed after {}ms, \
-             which is past {} stall window(s) of {}ms. The drainer is alive (each window \
+            "WAL append_batch is progressing but slow: {placed}/{total} entries placed after {elapsed_ms}ms, \
+             which is past {due} stall window(s) of {bound_ms}ms. The drainer is alive (each window \
              saw progress, so the batch is NOT being failed), but it is freeing slots \
              barely fast enough, and this call holds the commit path for its whole \
              duration. Consider is_healthy(), the flush thread's stats, and disk \
-             throughput.",
-            placed, total, elapsed_ms, due, bound_ms
+             throughput."
         ));
     }
 
@@ -695,7 +694,7 @@ impl ConcurrentWal {
                     .wait_timeout(std::time::Duration::from_secs(120))
                     .map_err(|e| {
                         Error::Storage(StorageError::WalError {
-                            reason: format!("WAL flush failed: {}", e),
+                            reason: format!("WAL flush failed: {e}"),
                         })
                     })?;
                 Ok(lsn)

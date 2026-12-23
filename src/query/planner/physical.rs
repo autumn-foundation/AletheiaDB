@@ -145,8 +145,7 @@ impl PhysicalPlan {
         if let Some(ref ctx) = self.temporal_context {
             if let Some((valid, tx)) = ctx.as_of_tuple() {
                 output.push_str(&format!(
-                    "  Temporal Context: as_of(valid={}, tx={})\n",
-                    valid, tx
+                    "  Temporal Context: as_of(valid={valid}, tx={tx})\n"
                 ));
             }
             if let Some(ref range) = ctx.valid_time_between {
@@ -198,7 +197,7 @@ impl PhysicalPlan {
         let op_name = op.name();
 
         // Build the line for this operator
-        let mut line = format!("{}{}{}", indent_str, prefix, op_name);
+        let mut line = format!("{indent_str}{prefix}{op_name}");
 
         // Add operator-specific details
         match op {
@@ -209,18 +208,18 @@ impl PhysicalPlan {
                 label,
                 estimated_rows,
             } => {
-                line.push_str(&format!(" (rows: ~{})", estimated_rows));
+                line.push_str(&format!(" (rows: ~{estimated_rows})"));
                 if let Some(l) = label {
-                    line.push_str(&format!(" [label={}]", l));
+                    line.push_str(&format!(" [label={l}]"));
                 }
             }
             PhysicalOp::EdgeScan {
                 edge_type,
                 estimated_rows,
             } => {
-                line.push_str(&format!(" (rows: ~{})", estimated_rows));
+                line.push_str(&format!(" (rows: ~{estimated_rows})"));
                 if let Some(t) = edge_type {
-                    line.push_str(&format!(" [type={}]", t));
+                    line.push_str(&format!(" [type={t}]"));
                 }
             }
             PhysicalOp::HnswSearch {
@@ -229,12 +228,12 @@ impl PhysicalPlan {
                 property_key,
                 ..
             } => {
-                line.push_str(&format!(" (k={})", k));
+                line.push_str(&format!(" (k={k})"));
                 if let Some(l) = label_filter {
-                    line.push_str(&format!(" [label={}]", l));
+                    line.push_str(&format!(" [label={l}]"));
                 }
                 if let Some(prop) = property_key {
-                    line.push_str(&format!(" [property={}]", prop));
+                    line.push_str(&format!(" [property={prop}]"));
                 }
             }
             PhysicalOp::TemporalNodeLookup {
@@ -250,9 +249,9 @@ impl PhysicalPlan {
                 property_key,
                 ..
             } => {
-                line.push_str(&format!(" (k={}, ts={})", k, timestamp));
+                line.push_str(&format!(" (k={k}, ts={timestamp})"));
                 if let Some(prop) = property_key {
-                    line.push_str(&format!(" [property={}]", prop));
+                    line.push_str(&format!(" [property={prop}]"));
                 }
             }
             PhysicalOp::TemporalNodeScan {
@@ -260,9 +259,9 @@ impl PhysicalPlan {
                 valid_time,
                 transaction_time,
             } => {
-                line.push_str(&format!(" (vt={}, tt={})", valid_time, transaction_time));
+                line.push_str(&format!(" (vt={valid_time}, tt={transaction_time})"));
                 if let Some(l) = label {
-                    line.push_str(&format!(" [label={}]", l));
+                    line.push_str(&format!(" [label={l}]"));
                 }
             }
             PhysicalOp::TemporalNodeRangeScan {
@@ -272,11 +271,10 @@ impl PhysicalPlan {
                 transaction_time,
             } => {
                 line.push_str(&format!(
-                    " (valid=[{}, {}), tt={})",
-                    valid_from, valid_to, transaction_time
+                    " (valid=[{valid_from}, {valid_to}), tt={transaction_time})"
                 ));
                 if let Some(l) = label {
-                    line.push_str(&format!(" [label={}]", l));
+                    line.push_str(&format!(" [label={l}]"));
                 }
             }
             PhysicalOp::SimilarToNode {
@@ -285,11 +283,11 @@ impl PhysicalPlan {
                 property_key,
                 ..
             } => {
-                line.push_str(&format!(" (k={})", k));
+                line.push_str(&format!(" (k={k})"));
                 if let Some(l) = label_filter {
-                    line.push_str(&format!(" [label={}]", l));
+                    line.push_str(&format!(" [label={l}]"));
                 }
-                line.push_str(&format!(" [property={}]", property_key));
+                line.push_str(&format!(" [property={property_key}]"));
             }
             PhysicalOp::PropertyScan {
                 label,
@@ -298,8 +296,7 @@ impl PhysicalPlan {
                 ..
             } => {
                 line.push_str(&format!(
-                    " (rows: ~{}) [label={}, key={}]",
-                    estimated_rows, label, key
+                    " (rows: ~{estimated_rows}) [label={label}, key={key}]"
                 ));
             }
             PhysicalOp::IndexedTraversal {
@@ -308,29 +305,29 @@ impl PhysicalPlan {
                 depth,
                 ..
             } => {
-                line.push_str(&format!(" (depth={}, dir={:?})", depth, direction));
+                line.push_str(&format!(" (depth={depth}, dir={direction:?})"));
                 if let Some(l) = label {
-                    line.push_str(&format!(" [label={}]", l));
+                    line.push_str(&format!(" [label={l}]"));
                 }
             }
             PhysicalOp::Filter { predicate, .. } => {
-                line.push_str(&format!(" [{:?}]", predicate));
+                line.push_str(&format!(" [{predicate:?}]"));
             }
             PhysicalOp::Limit { count, offset, .. } => {
-                line.push_str(&format!(" (count={}, offset={})", count, offset));
+                line.push_str(&format!(" (count={count}, offset={offset})"));
             }
             PhysicalOp::VectorRerank { k, .. } => {
-                line.push_str(&format!(" (k={})", k));
+                line.push_str(&format!(" (k={k})"));
             }
             PhysicalOp::Sort { keys, .. } => {
-                line.push_str(&format!(" (keys={:?})", keys));
+                line.push_str(&format!(" (keys={keys:?})"));
             }
             PhysicalOp::HashJoin {
                 left_key,
                 right_key,
                 ..
             } => {
-                line.push_str(&format!(" ({}={})", left_key, right_key));
+                line.push_str(&format!(" ({left_key}={right_key})"));
             }
             PhysicalOp::Project { properties, .. } => {
                 line.push_str(&format!(" ({})", properties.join(", ")));
@@ -401,7 +398,7 @@ fn format_memory(bytes: usize) -> String {
     } else if bytes >= KB {
         format!("{:.1}KB", bytes as f64 / KB as f64)
     } else {
-        format!("{}B", bytes)
+        format!("{bytes}B")
     }
 }
 
@@ -920,25 +917,19 @@ impl PhysicalOp {
 
         match self {
             PhysicalOp::NodeLookup { node_ids } => {
-                format!("{prefix}{name} (ids: {:?})", node_ids)
+                format!("{prefix}{name} (ids: {node_ids:?})")
             }
             PhysicalOp::NodeScan {
                 label,
                 estimated_rows,
             } => {
-                format!(
-                    "{prefix}{name} (label: {:?}, est_rows: {})",
-                    label, estimated_rows
-                )
+                format!("{prefix}{name} (label: {label:?}, est_rows: {estimated_rows})")
             }
             PhysicalOp::EdgeScan {
                 edge_type,
                 estimated_rows,
             } => {
-                format!(
-                    "{prefix}{name} (edge_type: {:?}, est_rows: {})",
-                    edge_type, estimated_rows
-                )
+                format!("{prefix}{name} (edge_type: {edge_type:?}, est_rows: {estimated_rows})")
             }
             PhysicalOp::HnswSearch {
                 k,
@@ -948,12 +939,9 @@ impl PhysicalOp {
             } => {
                 let prop_str = property_key
                     .as_ref()
-                    .map(|p| format!(", prop: {}", p))
+                    .map(|p| format!(", prop: {p}"))
                     .unwrap_or_default();
-                format!(
-                    "{prefix}{name} (k: {}, label: {:?}{})",
-                    k, label_filter, prop_str
-                )
+                format!("{prefix}{name} (k: {k}, label: {label_filter:?}{prop_str})")
             }
             PhysicalOp::TemporalNodeLookup {
                 node_ids,
@@ -962,8 +950,7 @@ impl PhysicalOp {
                 use_batch,
             } => {
                 format!(
-                    "{prefix}{name} (ids: {:?}, vt: {}, tt: {}, batch: {})",
-                    node_ids, valid_time, transaction_time, use_batch
+                    "{prefix}{name} (ids: {node_ids:?}, vt: {valid_time}, tt: {transaction_time}, batch: {use_batch})"
                 )
             }
             PhysicalOp::TemporalVectorSearch {
@@ -974,9 +961,9 @@ impl PhysicalOp {
             } => {
                 let prop_str = property_key
                     .as_ref()
-                    .map(|p| format!(", prop: {}", p))
+                    .map(|p| format!(", prop: {p}"))
                     .unwrap_or_default();
-                format!("{prefix}{name} (k: {}, ts: {}{})", k, timestamp, prop_str)
+                format!("{prefix}{name} (k: {k}, ts: {timestamp}{prop_str})")
             }
             PhysicalOp::TemporalNodeScan {
                 label,
@@ -984,8 +971,7 @@ impl PhysicalOp {
                 transaction_time,
             } => {
                 format!(
-                    "{prefix}{name} (label: {:?}, vt: {}, tt: {})",
-                    label, valid_time, transaction_time
+                    "{prefix}{name} (label: {label:?}, vt: {valid_time}, tt: {transaction_time})"
                 )
             }
             PhysicalOp::TemporalNodeRangeScan {
@@ -995,8 +981,7 @@ impl PhysicalOp {
                 transaction_time,
             } => {
                 format!(
-                    "{prefix}{name} (label: {:?}, valid: [{}, {}), tt: {})",
-                    label, valid_from, valid_to, transaction_time
+                    "{prefix}{name} (label: {label:?}, valid: [{valid_from}, {valid_to}), tt: {transaction_time})"
                 )
             }
             PhysicalOp::SimilarToNode {
@@ -1006,8 +991,7 @@ impl PhysicalOp {
                 label_filter,
             } => {
                 format!(
-                    "{prefix}{name} (source: {:?}, prop: {}, k: {}, label: {:?})",
-                    source_node, property_key, k, label_filter
+                    "{prefix}{name} (source: {source_node:?}, prop: {property_key}, k: {k}, label: {label_filter:?})"
                 )
             }
             PhysicalOp::IndexedTraversal {
@@ -1019,7 +1003,7 @@ impl PhysicalOp {
                 temporal_context,
             } => {
                 let temporal_str = if let Some((vt, tt)) = temporal_context {
-                    format!(", as_of: ({}, {})", vt, tt)
+                    format!(", as_of: ({vt}, {tt})")
                 } else {
                     String::new()
                 };

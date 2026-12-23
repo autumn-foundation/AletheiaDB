@@ -552,8 +552,7 @@ impl PropertyValue {
     fn serialize_recursive(&self, buffer: &mut Vec<u8>, depth: usize) -> Result<()> {
         if depth > MAX_RECURSION_DEPTH {
             return Err(StorageError::CorruptedData(format!(
-                "Property value recursion depth limit exceeded (max {})",
-                MAX_RECURSION_DEPTH
+                "Property value recursion depth limit exceeded (max {MAX_RECURSION_DEPTH})"
             ))
             .into());
         }
@@ -629,8 +628,7 @@ impl PropertyValue {
         // Depth 0 = top level, depth 100 = maximum nesting level
         if depth > MAX_RECURSION_DEPTH {
             return Err(StorageError::CorruptedData(format!(
-                "Property value recursion depth limit exceeded (max {})",
-                MAX_RECURSION_DEPTH
+                "Property value recursion depth limit exceeded (max {MAX_RECURSION_DEPTH})"
             ))
             .into());
         }
@@ -660,11 +658,10 @@ impl PropertyValue {
                 let (sparse_vector, consumed) = deserialize_sparse_vector(bytes)?;
                 Ok((PropertyValue::SparseVector(sparse_vector), consumed))
             }
-            _ => Err(StorageError::CorruptedData(format!(
-                "Unknown PropertyValue type tag: {}",
-                tag
-            ))
-            .into()),
+            _ => Err(
+                StorageError::CorruptedData(format!("Unknown PropertyValue type tag: {tag}"))
+                    .into(),
+            ),
         }
     }
 
@@ -727,7 +724,7 @@ impl PropertyValue {
 
         let string_data = &bytes[offset..required_len];
         let s = std::str::from_utf8(string_data)
-            .map_err(|e| StorageError::CorruptedData(format!("Invalid UTF-8 in String: {}", e)))?;
+            .map_err(|e| StorageError::CorruptedData(format!("Invalid UTF-8 in String: {e}")))?;
         Ok((PropertyValue::String(Arc::from(s)), required_len))
     }
 
@@ -772,8 +769,7 @@ impl PropertyValue {
         // Prevent DoS via memory exhaustion from malicious input
         if count > MAX_ARRAY_ELEMENTS {
             return Err(StorageError::CorruptedData(format!(
-                "Array count {} exceeds maximum allowed {}",
-                count, MAX_ARRAY_ELEMENTS
+                "Array count {count} exceeds maximum allowed {MAX_ARRAY_ELEMENTS}"
             ))
             .into());
         }
@@ -843,8 +839,7 @@ impl PropertyValue {
     fn estimated_heap_size_recursive(&self, depth: usize) -> Result<usize> {
         if depth > MAX_RECURSION_DEPTH {
             return Err(StorageError::CorruptedData(format!(
-                "Property value recursion depth limit exceeded (max {})",
-                MAX_RECURSION_DEPTH
+                "Property value recursion depth limit exceeded (max {MAX_RECURSION_DEPTH})"
             ))
             .into());
         }
@@ -897,8 +892,7 @@ impl PropertyValue {
     fn serialized_size_recursive(&self, depth: usize) -> Result<usize> {
         if depth > MAX_RECURSION_DEPTH {
             return Err(StorageError::CorruptedData(format!(
-                "Property value recursion depth limit exceeded (max {})",
-                MAX_RECURSION_DEPTH
+                "Property value recursion depth limit exceeded (max {MAX_RECURSION_DEPTH})"
             ))
             .into());
         }
@@ -964,10 +958,10 @@ impl PropertyValue {
 
         match self {
             PropertyValue::Null => write!(f, "null"),
-            PropertyValue::Bool(b) => write!(f, "{}", b),
-            PropertyValue::Int(i) => write!(f, "{}", i),
-            PropertyValue::Float(fl) => write!(f, "{}", fl),
-            PropertyValue::String(s) => write!(f, "\"{}\"", s),
+            PropertyValue::Bool(b) => write!(f, "{b}"),
+            PropertyValue::Int(i) => write!(f, "{i}"),
+            PropertyValue::Float(fl) => write!(f, "{fl}"),
+            PropertyValue::String(s) => write!(f, "\"{s}\""),
             PropertyValue::Bytes(b) => write!(f, "<{} bytes>", b.len()),
             PropertyValue::Array(a) => {
                 write!(f, "[")?;
@@ -1003,11 +997,11 @@ impl PropertyValue {
 
         match self {
             PropertyValue::Null => write!(f, "Null"),
-            PropertyValue::Bool(b) => write!(f, "Bool({:?})", b),
-            PropertyValue::Int(i) => write!(f, "Int({:?})", i),
-            PropertyValue::Float(fl) => write!(f, "Float({:?})", fl),
-            PropertyValue::String(s) => write!(f, "String({:?})", s),
-            PropertyValue::Bytes(b) => write!(f, "Bytes({:?})", b),
+            PropertyValue::Bool(b) => write!(f, "Bool({b:?})"),
+            PropertyValue::Int(i) => write!(f, "Int({i:?})"),
+            PropertyValue::Float(fl) => write!(f, "Float({fl:?})"),
+            PropertyValue::String(s) => write!(f, "String({s:?})"),
+            PropertyValue::Bytes(b) => write!(f, "Bytes({b:?})"),
             PropertyValue::Array(a) => {
                 write!(f, "Array([")?;
                 for (i, v) in a.iter().enumerate() {
@@ -1033,11 +1027,11 @@ impl PropertyValue {
                         write!(f, "... ({} more)", v.len() - i)?;
                         break;
                     }
-                    write!(f, "{:?}", val)?;
+                    write!(f, "{val:?}")?;
                 }
                 write!(f, "])")
             }
-            PropertyValue::SparseVector(sv) => write!(f, "SparseVector({:?})", sv),
+            PropertyValue::SparseVector(sv) => write!(f, "SparseVector({sv:?})"),
         }
     }
 }

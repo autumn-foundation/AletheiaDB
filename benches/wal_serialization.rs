@@ -49,7 +49,7 @@ fn bench_serialize_create_node(c: &mut Criterion) {
                 // Create operation with varying property counts
                 let mut props = PropertyMapBuilder::new();
                 for i in 0..*prop_count {
-                    let key = format!("prop_{}", i);
+                    let key = format!("prop_{i}");
                     props = props.insert(&key, i as i64);
                 }
 
@@ -83,7 +83,7 @@ fn bench_serialize_create_edge(c: &mut Criterion) {
             b.iter(|| {
                 let mut props = PropertyMapBuilder::new();
                 for i in 0..*prop_count {
-                    let key = format!("prop_{}", i);
+                    let key = format!("prop_{i}");
                     props = props.insert(&key, i as i64);
                 }
 
@@ -118,7 +118,7 @@ fn bench_serialize_update_node(c: &mut Criterion) {
             b.iter(|| {
                 let mut props = PropertyMapBuilder::new();
                 for i in 0..*prop_count {
-                    let key = format!("prop_{}", i);
+                    let key = format!("prop_{i}");
                     props = props.insert(&key, i as i64);
                 }
 
