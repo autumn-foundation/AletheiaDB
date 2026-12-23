@@ -30,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `resolved` now with its fate (`superseded`, `withdrawn` or `refreshed`), and
   `until`, the checkpoint for the next call. Read-only, cursor-paged.
 
+- Import of a Parquet history export: `Importer::history_from_parquet` and
+  `aletheia import --format parquet --mode history` rebuild the valid-time
+  history of each node and edge, retracted ones included, so `AS OF VALID_TIME`
+  answers match the source at every valid time (#3990). `aletheia import` also
+  takes `--edge-label-column`, so one edge file can hold several types.
 - Edge builds: a rolling GitHub prerelease tagged `edge`, rebuilt daily from
   trunk, with the `aletheia` CLI archives and the Python wheels. Never
   published to crates.io or PyPI (ADR-0075).
@@ -105,6 +110,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matched rows too, and `COUNT(n.key)` counts the rows whose node stores a
   non-null `key`. `COUNT` of a literal, of an undeclared variable or of a
   relationship property is now an error instead of a list of rows.
+- The Parquet guide said that a current-state round trip keeps
+  `AS OF VALID_TIME` answers. It does so only at or after each entity's current
+  `valid_time`; the guide now says that and points to the history round trip
+  (#3990). `nodes_from_parquet` and `edges_from_parquet` now refuse a history
+  export, which they used to load as one entity per row.
 - `aletheia-daemon` applies the provenance filter (`provenance_source`,
   `provenance_sources`, `min_confidence`, `include_unattributed`) on
   `get_node`, `list_nodes`, `get_outgoing_edges`, `get_incoming_edges`,
