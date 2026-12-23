@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are not at risk: the next open replays them from the WAL. Code that builds
   `PersistenceConfig` without `..Default::default()` must add the field.
 
+- Decision review (experimental, `semantic-temporal`):
+  `AletheiaDB::review_decision(&DecisionReviewQuery)` answers "was I wrong, or
+  did the world move on?" for a past conclusion. It walks the conclusion's
+  derivation lineage and judges each cited premise at the moment the citing
+  version is about: `holds`, `outdated` (true then, changed since), `mistaken`
+  (corrected later), `overlooked` (the record already said otherwise when the
+  decision was written), `withdrawn` or `unresolved`, with the write that says
+  otherwise. Read-only.
+
 - Source re-rating preview (experimental, `semantic-reasoning`):
   `AletheiaDB::preview_source_rating(&SourceRatingQuery)` answers "what if
   every claim from this source had confidence `c`?" before anything is

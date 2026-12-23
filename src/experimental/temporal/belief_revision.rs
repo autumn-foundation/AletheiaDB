@@ -53,6 +53,15 @@
 //! `as_of_transaction_time` filtering relies on versions being appended in
 //! transaction-time-monotonic order.
 //!
+//! # Decision review: was I wrong, or did the world move on?
+//!
+//! [`AletheiaDB::review_decision`] asks the correction-or-world-change question
+//! of a *conclusion*. It walks the conclusion's derivation lineage and judges
+//! every cited premise at the moment the citing version is about, with what was
+//! on record when it was written and with what is on record now. See
+//! [`PremiseVerdict`] for the verdicts and
+//! `docs/plans/2026-12-23-decision-review.md` for the rule.
+//!
 //! # Worked example — correction vs world-change on the same entity
 //!
 //! ```rust,no_run
@@ -77,13 +86,17 @@
 //! # fn main() {}
 //! ```
 
+use std::collections::{HashSet, VecDeque};
+
 use crate::AletheiaDB;
-use crate::core::error::{Error, QueryError, Result};
+use crate::core::error::{Error, QueryError, Result, StorageError};
 use crate::core::history::{EntityHistory, VersionDiff, VersionInfo};
 use crate::core::id::{EntityId, VersionId};
-use crate::core::property::PropertyValue;
+use crate::core::interning::InternedString;
+use crate::core::lineage::LineageRef;
+use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::provenance::Provenance;
-use crate::core::temporal::Timestamp;
+use crate::core::temporal::{BiTemporalInterval, Timestamp, time};
 
 /// Default number of revisions returned when `RevisionOptions::limit` is unset.
 pub const DEFAULT_REVISION_LIMIT: usize = 100;
@@ -600,8 +613,411 @@ impl AletheiaDB {
     }
 }
 
+/// Citations judged when the caller sets no limit.
+pub const DEFAULT_REVIEW_LIMIT: usize = 1_000;
+/// Most citations a caller may ask to have judged.
+pub const MAX_REVIEW_LIMIT: usize = 10_000;
+
+/// What the record says about a premise a decision cited, mildest first (the
+/// order `Ord` uses).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PremiseVerdict {
+    /// True of the moment the decision was about, and still true.
+    Holds,
+    /// Cannot be judged: a version the rule needs has left the hot tier, or the
+    /// only difference is in crypto-shred erased values.
+    Unresolved,
+    /// True of the moment the decision was about; the world has changed since.
+    Outdated,
+    /// Agreed with the record when the decision was made; the entity has been
+    /// deleted since (or retracted from its start), so the record no longer
+    /// says anything in its place.
+    Withdrawn,
+    /// Agreed with the record when the decision was made; the record has been
+    /// corrected since.
+    Mistaken,
+    /// Not true of the moment the decision was about, and the record already
+    /// said so when the decision was written. This includes a revision that
+    /// committed between the decider's read and its write.
+    Overlooked,
+}
+
+impl PremiseVerdict {
+    /// Lowercase token for JSON / display surfaces.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Holds => "holds",
+            Self::Unresolved => "unresolved",
+            Self::Outdated => "outdated",
+            Self::Withdrawn => "withdrawn",
+            Self::Mistaken => "mistaken",
+            Self::Overlooked => "overlooked",
+        }
+    }
+}
+
+/// Bounds for [`AletheiaDB::review_decision`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecisionReviewQuery {
+    /// The derived version under review.
+    pub conclusion: LineageRef,
+    /// Most hops to walk upstream (`None` = the whole closure).
+    pub max_depth: Option<usize>,
+    /// Most citations to judge (`1..=MAX_REVIEW_LIMIT`), nearest first.
+    pub limit: usize,
+}
+
+impl DecisionReviewQuery {
+    /// Review `conclusion` over its whole upstream closure, default limit.
+    #[must_use]
+    pub const fn new(conclusion: LineageRef) -> Self {
+        Self {
+            conclusion,
+            max_depth: None,
+            limit: DEFAULT_REVIEW_LIMIT,
+        }
+    }
+
+    /// Walk at most `max_depth` hops (`1` = the premises it cites itself).
+    #[must_use]
+    pub const fn with_max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = Some(max_depth);
+        self
+    }
+
+    /// Judge at most `limit` citations.
+    #[must_use]
+    pub const fn with_limit(mut self, limit: usize) -> Self {
+        self.limit = limit;
+        self
+    }
+}
+
+/// One cited premise that does not simply hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PremiseFinding {
+    /// The cited version.
+    pub premise: LineageRef,
+    /// The version that cited it: the conclusion, or something upstream of it.
+    pub cited_by: LineageRef,
+    /// Hops from the conclusion (`1` = cited by the conclusion itself).
+    pub depth: usize,
+    /// The verdict, never [`PremiseVerdict::Holds`].
+    pub verdict: PremiseVerdict,
+    /// The valid time judged: the first instant both versions claim to hold.
+    /// `None` when unresolved.
+    pub about: Option<Timestamp>,
+    /// The write that says otherwise: on record when the decision was made for
+    /// `Overlooked`, on record now for `Mistaken` and `Outdated`. `None` when
+    /// the record holds nothing in its place.
+    pub on_record: Option<LineageRef>,
+    /// Commit time of `on_record`.
+    pub on_record_since: Option<Timestamp>,
+}
+
+/// Result of [`AletheiaDB::review_decision`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionReview {
+    /// The version under review.
+    pub conclusion: LineageRef,
+    /// The most severe verdict over every citation judged. `None` when there
+    /// was no premise to judge, which does not mean the conclusion is sound.
+    pub verdict: Option<PremiseVerdict>,
+    /// Citations that do not hold, nearest first, then in declaration order.
+    pub findings: Vec<PremiseFinding>,
+    /// Citations judged, holding or not.
+    pub citations_judged: usize,
+    /// `true` when `limit` or `max_depth` left citations unjudged: the verdict
+    /// is then a lower bound.
+    pub truncated: bool,
+}
+
+/// What the record says about an entity at one bi-temporal point.
+struct Statement {
+    /// The version visible there (possibly structural).
+    version: VersionId,
+    label: InternedString,
+    properties: PropertyMap,
+}
+
+impl AletheiaDB {
+    /// Review a past decision with what is known now: was each premise it was
+    /// derived from true of the moment it was about, could the decider have
+    /// known otherwise, and has the world changed since?
+    ///
+    /// Walks the upstream lineage of `query.conclusion`. Each citation is
+    /// judged at the citing version's own time, so a sound intermediate note is
+    /// not blamed for what happened after it. See [`PremiseVerdict`] and
+    /// `docs/plans/2026-12-23-decision-review.md`.
+    ///
+    /// # Errors
+    ///
+    /// - `NOT_FOUND` if the conclusion's version is not in the hot tier, or
+    ///   belongs to another entity.
+    /// - `INVALID_ARGUMENT` for a `max_depth` of 0 or a `limit` outside
+    ///   `1..=MAX_REVIEW_LIMIT`.
+    /// - A storage error if a version's properties cannot be rebuilt.
+    pub fn review_decision(&self, query: &DecisionReviewQuery) -> Result<DecisionReview> {
+        if query.max_depth == Some(0) {
+            return Err(invalid_argument("max_depth", "must be greater than 0"));
+        }
+        if query.limit == 0 || query.limit > MAX_REVIEW_LIMIT {
+            return Err(invalid_argument(
+                "limit",
+                format!(
+                    "must be between 1 and {MAX_REVIEW_LIMIT}, got {}",
+                    query.limit
+                ),
+            ));
+        }
+        if self.hot_interval(query.conclusion).is_none() {
+            return Err(StorageError::VersionNotFound(query.conclusion.version).into());
+        }
+
+        // Every commit at or before `now_tx` has applied, so reads there are
+        // repeatable without holding a guard over the walk.
+        let now_tx = self.current_timestamp.snapshot_for_read()?.just_before();
+        let now_valid = time::now().max(now_tx);
+
+        let mut review = DecisionReview {
+            conclusion: query.conclusion,
+            verdict: None,
+            findings: Vec::new(),
+            citations_judged: 0,
+            truncated: false,
+        };
+        let mut seen = HashSet::from([query.conclusion.version]);
+        let mut queue = VecDeque::from([(query.conclusion, 0)]);
+        'walk: while let Some((citer, hops)) = queue.pop_front() {
+            let Some(record) = self.lineage.record_for(citer.version) else {
+                continue;
+            };
+            if query.max_depth.is_some_and(|max| hops >= max) {
+                review.truncated = true;
+                continue;
+            }
+            let depth = hops + 1;
+            for premise in record.sources {
+                // An update that cites the version it replaces is not
+                // contradicted by having replaced it.
+                if premise.entity != citer.entity {
+                    if review.citations_judged == query.limit {
+                        review.truncated = true;
+                        break 'walk;
+                    }
+                    let finding = self.judge_citation(citer, premise, depth, now_valid, now_tx)?;
+                    review.citations_judged += 1;
+                    review.verdict = review.verdict.max(Some(finding.verdict));
+                    if finding.verdict != PremiseVerdict::Holds {
+                        review.findings.push(finding);
+                    }
+                }
+                if seen.insert(premise.version) {
+                    queue.push_back((premise, depth));
+                }
+            }
+        }
+        Ok(review)
+    }
+
+    /// Judge one citation (see [`PremiseVerdict`]).
+    fn judge_citation(
+        &self,
+        citer: LineageRef,
+        premise: LineageRef,
+        depth: usize,
+        now_valid: Timestamp,
+        now_tx: Timestamp,
+    ) -> Result<PremiseFinding> {
+        let mut finding = PremiseFinding {
+            premise,
+            cited_by: citer,
+            depth,
+            verdict: PremiseVerdict::Unresolved,
+            about: None,
+            on_record: None,
+            on_record_since: None,
+        };
+        let (Some(citing), Some(cited)) = (self.hot_interval(citer), self.hot_interval(premise))
+        else {
+            return Ok(finding);
+        };
+        if !self.hot_chain_reaches(premise) {
+            return Ok(finding);
+        }
+
+        let entity = premise.entity;
+        let start = cited.valid_time().start();
+        let about = start.max(citing.valid_time().start());
+        let decided = citing.transaction_time().start().just_before();
+        // A deletion tombstone is valid nowhere, so this reads as no claim.
+        let claim = self.statement_at(entity, start, cited.transaction_time().start())?;
+        let now = self.statement_at(entity, about, now_tx)?;
+
+        let Some(still_true) = self.same_claim(claim.as_ref(), now.as_ref()) else {
+            return Ok(finding);
+        };
+        let (verdict, instead) = if still_true {
+            let latest = self.statement_at(entity, now_valid.max(about), now_tx)?;
+            match self.same_claim(claim.as_ref(), latest.as_ref()) {
+                None => return Ok(finding),
+                Some(true) => (PremiseVerdict::Holds, None),
+                Some(false) => (PremiseVerdict::Outdated, latest),
+            }
+        } else {
+            let then = self.statement_at(entity, about, decided)?;
+            match self.same_claim(claim.as_ref(), then.as_ref()) {
+                None => return Ok(finding),
+                Some(false) => (PremiseVerdict::Overlooked, then),
+                Some(true)
+                    if now.is_none() && self.statement_at(entity, start, now_tx)?.is_none() =>
+                {
+                    (PremiseVerdict::Withdrawn, None)
+                }
+                Some(true) => (PremiseVerdict::Mistaken, now),
+            }
+        };
+
+        finding.verdict = verdict;
+        finding.about = Some(about);
+        finding.on_record = instead.map(|s| LineageRef {
+            entity,
+            version: self.write_behind(entity, s.version),
+        });
+        finding.on_record_since = finding
+            .on_record
+            .and_then(|r| self.hot_interval(r))
+            .map(|interval| interval.transaction_time().start());
+        Ok(finding)
+    }
+
+    /// Whether two points of the record make the same claim; `None` when they
+    /// differ only in values that cannot be read any more (crypto-shred
+    /// erased: ciphertexts of one value differ). Saying nothing is a claim too:
+    /// a cited deletion holds while the entity stays deleted.
+    fn same_claim(&self, a: Option<&Statement>, b: Option<&Statement>) -> Option<bool> {
+        let (Some(a), Some(b)) = (a, b) else {
+            return Some(a.is_none() && b.is_none());
+        };
+        let diff = VersionDiff::compute(&a.properties, &b.properties, a.version, b.version);
+        if a.label == b.label && !diff.has_changes() {
+            return Some(true);
+        }
+        #[cfg(feature = "audit-export")]
+        if a.label == b.label
+            && diff.added.is_empty()
+            && diff.removed.is_empty()
+            && diff
+                .modified
+                .iter()
+                .all(|(_, old, new)| Self::is_sealed(old) || Self::is_sealed(new))
+        {
+            return None;
+        }
+        Some(false)
+    }
+
+    /// The write a version restates (itself, unless it is structural).
+    fn write_behind(&self, entity: EntityId, version: VersionId) -> VersionId {
+        match entity {
+            EntityId::Node(_) => self.node_fact_version(version),
+            EntityId::Edge(_) => self.edge_fact_version(version),
+        }
+        .unwrap_or(version)
+    }
+
+    /// The interval of `reference`'s version, if it is in the hot tier and
+    /// belongs to the entity named.
+    fn hot_interval(&self, reference: LineageRef) -> Option<BiTemporalInterval> {
+        let historical = self.historical.read();
+        match reference.entity {
+            EntityId::Node(id) => historical
+                .get_node_version(reference.version)
+                .filter(|v| v.node_id == id)
+                .map(|v| v.temporal),
+            EntityId::Edge(id) => historical
+                .get_edge_version(reference.version)
+                .filter(|v| v.edge_id == id)
+                .map(|v| v.temporal),
+        }
+    }
+
+    /// Whether every version from the entity's head back to `reference` is in
+    /// the hot tier. Point reads see the hot tier only, so across a gap "not
+    /// found" would not mean "nothing was on record".
+    fn hot_chain_reaches(&self, reference: LineageRef) -> bool {
+        let historical = self.historical.read();
+        let mut cursor = match reference.entity {
+            EntityId::Node(id) => historical.get_current_node_version(id),
+            EntityId::Edge(id) => historical.get_current_edge_version(id),
+        };
+        while let Some(version) = cursor {
+            if version == reference.version {
+                return true;
+            }
+            cursor = match reference.entity {
+                EntityId::Node(_) => historical
+                    .get_node_version(version)
+                    .and_then(|v| v.prev_version),
+                EntityId::Edge(_) => historical
+                    .get_edge_version(version)
+                    .and_then(|v| v.prev_version),
+            };
+        }
+        false
+    }
+
+    /// What the record says about `entity` at `(valid, tx)`; `None` if nothing.
+    /// Reads through the point-in-time API, which unseals crypto-shred
+    /// designated properties: sealed bytes of equal values differ.
+    fn statement_at(
+        &self,
+        entity: EntityId,
+        valid: Timestamp,
+        tx: Timestamp,
+    ) -> Result<Option<Statement>> {
+        // Look first, so that an expected absence is not counted as an error.
+        match entity {
+            EntityId::Node(id) => {
+                let visible = self
+                    .historical
+                    .read()
+                    .find_node_version_at_time(id, valid, tx);
+                if visible.is_none() {
+                    return Ok(None);
+                }
+                let node = self.get_node_at_time(id, valid, tx)?;
+                Ok(Some(Statement {
+                    version: node.current_version,
+                    label: node.label,
+                    properties: node.properties,
+                }))
+            }
+            EntityId::Edge(id) => {
+                let visible = self
+                    .historical
+                    .read()
+                    .find_edge_version_at_time(id, valid, tx);
+                if visible.is_none() {
+                    return Ok(None);
+                }
+                let edge = self.get_edge_at_time(id, valid, tx)?;
+                Ok(Some(Statement {
+                    version: edge.current_version,
+                    label: edge.label,
+                    properties: edge.properties,
+                }))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod db_tests;
+
+#[cfg(test)]
+mod review_tests;
