@@ -332,6 +332,9 @@ impl PhysicalPlan {
             PhysicalOp::Project { properties, .. } => {
                 line.push_str(&format!(" ({})", properties.join(", ")));
             }
+            PhysicalOp::Variables { op, .. } => {
+                line.push_str(&format!(" ({op:?})"));
+            }
             _ => {} // Other operators don't need extra details
         }
 
@@ -354,6 +357,7 @@ impl PhysicalPlan {
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Distinct { input, .. }
             | PhysicalOp::Count { input, .. }
             | PhysicalOp::Aggregate { input, .. }
@@ -687,6 +691,14 @@ pub enum PhysicalOp {
         projection: crate::query::ir::ProvenanceProjection,
     },
 
+    /// Keep or read a named `MATCH` variable on each row (Issue #4001).
+    Variables {
+        /// Input operator
+        input: Box<PhysicalOp>,
+        /// The step to apply to each row.
+        op: crate::query::ir::VariableOp,
+    },
+
     /// Distinct/deduplicate
     Distinct {
         /// Input operator
@@ -821,6 +833,7 @@ impl PhysicalOp {
             PhysicalOp::Limit { .. } => "Limit",
             PhysicalOp::Project { .. } => "Project",
             PhysicalOp::ProjectProvenance { .. } => "ProjectProvenance",
+            PhysicalOp::Variables { .. } => "Variables",
             PhysicalOp::Distinct { .. } => "Distinct",
             PhysicalOp::Count { .. } => "Count",
             PhysicalOp::Aggregate { .. } => "Aggregate",
@@ -875,6 +888,7 @@ impl PhysicalOp {
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Distinct { input, .. }
             | PhysicalOp::Count { input, .. }
             | PhysicalOp::Aggregate { input, .. }
@@ -1073,6 +1087,7 @@ impl PhysicalOp {
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Distinct { input, .. }
             | PhysicalOp::Count { input, .. }
             | PhysicalOp::Aggregate { input, .. }

@@ -106,6 +106,14 @@ Because an omitted `namespace` argument defaults to `default`-only (fail-closed
 `MATCH`); otherwise the server returns a structured `unsupported_construct` /
 `INVALID_ARGUMENT` error rather than silently running it unscoped.
 
+### Rows of a multi-variable RETURN
+
+A `RETURN` on one variable gives a row with `entity`, `score`, `path` and
+`timestamp`. A `RETURN` on several variables gives a row with one key for each
+item, in AQL and in Cypher: `MATCH (a:A)-[:E]->(b:B) RETURN a, b.name` answers
+`{"a": {"type": "node", ...}, "b.name": "target"}`. The `columns` list names the
+keys.
+
 ## Querying provenance (Issue #3354a)
 
 Write-time provenance (source / confidence / reason, Issue #3224 — the same
