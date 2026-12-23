@@ -396,10 +396,9 @@ WHERE confidence(n) >= 0.8 AND n.name = 'Alice'
 RETURN n
 ```
 
-> **v1 limitation.** Like ordinary property predicates, an AQL provenance
-> accessor is evaluated against the row's bound entity, not resolved
-> per-variable (`confidence(r)` and `confidence(n)` both read the row entity's
-> provenance). Provenance in `RETURN`/`ORDER BY` projections is a deferred
+> **v1 limitation.** An accessor over a node variable reads that node, like an
+> ordinary property predicate. An accessor over a relationship variable
+> (`confidence(r)`) reads the row's node, not the relationship. Provenance in `RETURN`/`ORDER BY` projections is a deferred
 > follow-up (needs scalar-projection-into-row lowering).
 >
 > **Edge rows.** In the single-entity pipeline, a non-provenance property leaf
@@ -407,8 +406,36 @@ RETURN n
 > leaves actually filter edge rows. So a mixed predicate over an edge filters
 > **only on its provenance clause** (e.g. the provenance leaf of
 > `foo = 'x' AND confidence(e) >= 0.9` decides the edge; the `foo` leaf passes
-> through). Note that AQL `RETURN e` currently projects the traversal node, so
-> this edge behavior is reached only where edge rows exist in the pipeline.
+> through). AQL `WHERE` runs before `RETURN`, on node rows, so this edge
+> behavior is reached only where edge rows exist in the pipeline.
+
+### Returned Variables (Issue #4001)
+
+`RETURN` answers with the variables it names, whatever their place in the
+pattern.
+
+| `RETURN` | Row |
+|----------|-----|
+| `a` | the entity `a` |
+| `a.x, a.y` | the entity `a` with only the properties `x` and `y` |
+| `r` | the relationship `r` |
+| `a, b` | one binding for each variable |
+| `a, b.x`, `a.x, b.y` | one binding for each bare variable, one column for each property |
+
+A binding or column is named by its alias, else `v` or `v.x`. A missing
+property is a null column.
+
+- `ORDER BY v.x` reads `v`, also when `RETURN` does not name `v`. Keys can be on
+  different variables. The first key is the primary one.
+- `COUNT(v.x)` counts the non-null `x` values of `v`.
+- `RANK BY SIMILARITY` ranks the returned node. When `RETURN` names several
+  variables, it ranks the last node of the pattern.
+- A relationship variable needs a pattern with one fixed-length hop. In a
+  multi-hop or variable-length pattern it is refused with
+  `unsupported_construct`.
+- An undeclared variable is an error.
+- In a comma-separated `MATCH`, only the variables of the last pattern can be
+  returned. Use Cypher for a cartesian product.
 
 ## Semantic Mapping
 
@@ -436,7 +463,9 @@ RETURN n
 | `RETURN DISTINCT` | `QueryOp::Distinct` |
 | `RETURN COUNT(*)`, `RETURN COUNT(n)` | `QueryOp::Count` (one row, column `count`) |
 | `RETURN COUNT(n.key)` | `QueryOp::Aggregate` counting non-null `key` values (column `count`) |
-| `RETURN a, b` | `QueryOp::Project(vec!["a", "b"])` |
+| `RETURN b`, `b` the last node | no operation: the row's entity is `b` |
+| `RETURN b.x`, `b` the last node | `QueryOp::Project(vec!["x"])` |
+| `RETURN` or `ORDER BY` on another variable | `QueryOp::Variables(...)` (see [Returned Variables](#returned-variables-issue-4001)) |
 
 ### Predicate Mapping
 
@@ -466,6 +495,17 @@ between values with no order (a string against a number). `NOT null` is null,
 `false AND null` is false, and `true OR null` is true. A row is kept only
 when the whole predicate is true. To match rows where a property is missing,
 use `IS NULL`.
+
+**Which node a condition reads.** AQL splits `WHERE` on `AND` and evaluates
+each condition at the node it names. In
+`MATCH (n:Person)-[r:KNOWS]->(f:Person) WHERE n.age = 10 AND f.age = 20`, the
+`n` condition is a `Filter` before the traversal and the `f` condition is a
+`Filter` after it. This works at each node of a longer pattern. A condition on
+`r` runs on the row of its target node, so it can be mixed with `f` in one
+`OR`. One condition that names two nodes of the pattern
+(`n.age = 10 OR f.age = 20`, or `NOT (n.age = 10 AND f.age = 20)`) is an error,
+and so is a condition on a node of an earlier comma-separated pattern. Cypher
+evaluates such conditions.
 
 ## Parser Architecture
 
