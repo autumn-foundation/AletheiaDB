@@ -6709,3 +6709,226 @@ fn repeated_scan_that_fits_the_cache_hits_it() {
          after warm-up; primary hits per pass: {hits_per_pass:?}"
     );
 }
+
+/// Issue #4072: a second version with one id is refused, and nothing changes.
+mod reused_version_id {
+    use super::*;
+
+    fn vid(raw: u64) -> VersionId {
+        VersionId::new(raw).unwrap()
+    }
+
+    fn props(k: i64) -> PropertyMap {
+        PropertyMapBuilder::new().insert("k", k).build()
+    }
+
+    fn assert_refused<T: std::fmt::Debug>(result: Result<T>) {
+        assert!(
+            matches!(
+                &result,
+                Err(crate::core::error::Error::Storage(StorageError::InconsistentState { reason }))
+                    if reason.contains("already in use")
+            ),
+            "{result:?}"
+        );
+    }
+
+    /// `stats()` also checks the cached counters against the tables.
+    fn assert_counts(h: &HistoricalStorage, nodes: (usize, usize), edges: (usize, usize)) {
+        let stats = h.stats();
+        assert_eq!((stats.node_anchor_count, stats.node_delta_count), nodes);
+        assert_eq!((stats.edge_anchor_count, stats.edge_delta_count), edges);
+        assert_eq!(h.node_versions.len(), nodes.0 + nodes.1);
+        assert_eq!(h.edge_versions.len(), edges.0 + edges.1);
+    }
+
+    #[test]
+    fn restore_refuses_a_duplicate_node_version() {
+        let label = GLOBAL_INTERNER.intern("Dup").unwrap();
+        let version = |node, k| {
+            NodeVersion::new_anchor(
+                vid(7),
+                NodeId::new(node).unwrap(),
+                BiTemporalInterval::current(1000.into()),
+                label,
+                props(k),
+            )
+        };
+        let mut h = HistoricalStorage::new();
+        h.insert_restored_node_version(version(1, 1)).unwrap();
+        assert_refused(h.insert_restored_node_version(version(1, 1)));
+        assert_refused(h.insert_restored_node_version(version(2, 2)));
+
+        assert_counts(&h, (1, 0), (0, 0));
+        let two = NodeId::new(2).unwrap();
+        assert_eq!(h.get_current_node_version(two), None);
+        assert_eq!(h.node_version_counts.get(&two), None);
+        assert_eq!(h.reconstruct_node_properties(vid(7)).unwrap(), props(1));
+    }
+
+    #[test]
+    fn restore_refuses_a_duplicate_edge_version() {
+        let label = GLOBAL_INTERNER.intern("DUP").unwrap();
+        let node = NodeId::new(1).unwrap();
+        let version = |edge| {
+            EdgeVersion::new_anchor(
+                vid(7),
+                EdgeId::new(edge).unwrap(),
+                BiTemporalInterval::current(1000.into()),
+                label,
+                node,
+                node,
+                props(1),
+            )
+        };
+        let mut h = HistoricalStorage::new();
+        h.insert_restored_edge_version(version(1)).unwrap();
+        assert_refused(h.insert_restored_edge_version(version(1)));
+        assert_refused(h.insert_restored_edge_version(version(2)));
+
+        assert_counts(&h, (0, 0), (1, 0));
+        assert_eq!(h.get_current_edge_version(EdgeId::new(2).unwrap()), None);
+    }
+
+    /// Node 2 has a head, so a late refusal would leave that head closed.
+    #[test]
+    fn add_node_version_refuses_a_reused_id() {
+        let label = GLOBAL_INTERNER.intern("Dup").unwrap();
+        let (one, two) = (NodeId::new(1).unwrap(), NodeId::new(2).unwrap());
+        let mut h = HistoricalStorage::new();
+        let mut add = |node, id, at: i64, k| {
+            h.add_node_version(node, vid(id), at.into(), at.into(), label, props(k), false)
+        };
+        add(one, 7, 1000, 1).unwrap();
+        add(two, 8, 1000, 2).unwrap();
+        assert_refused(add(two, 7, 2000, 3));
+
+        assert_counts(&h, (2, 0), (0, 0));
+        assert_eq!(h.get_current_node_version(one), Some(vid(7)));
+        assert_eq!(h.get_current_node_version(two), Some(vid(8)));
+        let head = h.get_node_version(vid(8)).unwrap();
+        assert!(head.temporal.is_currently_recorded());
+        assert_eq!(head.next_version, None);
+        assert_eq!(h.reconstruct_node_properties(vid(7)).unwrap(), props(1));
+
+        // The next free id still goes in.
+        h.add_node_version(
+            two,
+            vid(9),
+            2000.into(),
+            2000.into(),
+            label,
+            props(3),
+            false,
+        )
+        .unwrap();
+        assert_counts(&h, (2, 1), (0, 0));
+    }
+
+    #[test]
+    fn add_edge_version_refuses_a_reused_id() {
+        let label = GLOBAL_INTERNER.intern("DUP").unwrap();
+        let node = NodeId::new(1).unwrap();
+        let (one, two) = (EdgeId::new(1).unwrap(), EdgeId::new(2).unwrap());
+        let mut h = HistoricalStorage::new();
+        let mut add = |edge, id, at: i64| {
+            h.add_edge_version(
+                edge,
+                vid(id),
+                at.into(),
+                at.into(),
+                label,
+                node,
+                node,
+                props(at),
+                false,
+            )
+        };
+        add(one, 7, 1000).unwrap();
+        add(two, 8, 1000).unwrap();
+        assert_refused(add(two, 7, 2000));
+
+        assert_counts(&h, (0, 0), (2, 0));
+        assert_eq!(h.get_current_edge_version(two), Some(vid(8)));
+        let head = h.get_edge_version(vid(8)).unwrap();
+        assert!(head.temporal.is_currently_recorded());
+        assert_eq!(head.next_version, None);
+    }
+
+    /// A supersession closes the old slice before it adds a version. Each of
+    /// its ids is checked before that close.
+    #[test]
+    fn apply_update_refuses_a_reused_id_before_it_closes_a_slice() {
+        let label = GLOBAL_INTERNER.intern("Dup").unwrap();
+        let node = NodeId::new(1).unwrap();
+        let edge = EdgeId::new(1).unwrap();
+        let carry = VersionId::structural(9).unwrap();
+        let mut h = HistoricalStorage::new();
+        h.add_node_version(
+            node,
+            vid(7),
+            1000.into(),
+            1000.into(),
+            label,
+            props(1),
+            false,
+        )
+        .unwrap();
+        h.add_edge_version(
+            edge,
+            vid(7),
+            1000.into(),
+            1000.into(),
+            label,
+            node,
+            node,
+            props(1),
+            false,
+        )
+        .unwrap();
+        for (id, carry) in [(vid(7), carry), (vid(8), vid(7))] {
+            let plan = h.plan_node_update(node, 2000.into());
+            assert!(plan.carry_from.is_some());
+            assert_refused(h.apply_node_update(
+                node,
+                &plan,
+                2000.into(),
+                2000.into(),
+                id,
+                label,
+                props(2),
+                None,
+                Some(carry),
+                None,
+            ));
+            let plan = h.plan_edge_update(edge, 2000.into());
+            assert_refused(h.apply_edge_update(
+                edge,
+                &plan,
+                2000.into(),
+                2000.into(),
+                id,
+                label,
+                node,
+                node,
+                props(2),
+                None,
+                Some(carry),
+                None,
+            ));
+        }
+        assert_counts(&h, (1, 0), (1, 0));
+        assert!(
+            h.get_node_version(vid(7))
+                .unwrap()
+                .temporal
+                .is_currently_recorded()
+        );
+        assert!(
+            h.get_edge_version(vid(7))
+                .unwrap()
+                .temporal
+                .is_currently_recorded()
+        );
+    }
+}

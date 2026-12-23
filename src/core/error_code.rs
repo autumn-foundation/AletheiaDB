@@ -161,9 +161,8 @@ const fn storage(e: &StorageError) -> (ErrorCode, bool) {
         | StorageError::WalKeyringNotInstalled { .. }
         | StorageError::IndexKeyringAlreadyInstalled { .. }
         | StorageError::ColdKeyringAlreadyInstalled { .. }
-        | StorageError::PreV13WalTailRequiresMigration { .. } => {
-            (ErrorCode::FailedPrecondition, false)
-        }
+        | StorageError::PreV13WalTailRequiresMigration { .. }
+        | StorageError::DatabaseLocked { .. } => (ErrorCode::FailedPrecondition, false),
         // A fairness quota (Issue #3678). A retry with backoff can succeed.
         StorageError::PrincipalQuotaExceeded { .. } => (ErrorCode::ResourceExhausted, true),
         // Backpressure (Issue #3800). A retry is safe: the entry is not in the

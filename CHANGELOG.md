@@ -54,6 +54,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Two live handles on one data directory no longer lose a committed write.
+  Both used to open, hand out the same ids and acknowledge their commits, and
+  the next open kept only one of them. Every open now takes a file lock, and a
+  second one, from the same process or another, is refused with
+  `StorageError::DatabaseLocked` (`FAILED_PRECONDITION`). A setup that opened a
+  directory twice, such as a CLI command against the directory of a running
+  server, must close the other handle or use the daemon. See ADR-0077
+  (Issue #4030).
 - The `delete_node` and `delete_edge` tool descriptions, the `apply_batch`
   schema and the guides no longer say that a delete's `valid_time` records when
   a fact stopped being true. A delete withdraws the fact at every valid time,
@@ -104,6 +112,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dropped the parameters and returned unfiltered facts, so a client that asked
   for `min_confidence=0.9` got low-confidence facts with no sign that the
   filter was ignored. An invalid filter is now `INVALID_ARGUMENT` (Issue #4008).
+- AQL `WHERE` tests the node each condition names. A condition on any node
+  but the last of a `MATCH` pattern tested the last node instead:
+  `MATCH (n:Person)-[:KNOWS]->(f:Person) WHERE n.age = 10` returned the
+  friends who are 10. The same applied to `source(n)`, `confidence(n)`,
+  `reason(n)` and `provenance(n)`. **This changes results**: a query that
+  relied on the old behavior must name the last node (`f.age = 10`). One
+  condition that names two nodes (`n.age = 10 OR f.age = 20`), or a node of an
+  earlier comma-separated pattern, is now an `UnsupportedFeature` error
+  instead of a wrong answer. Conditions on the first node also run before the
+  traversal, so nodes that fail them are not expanded (Issue #3977).
+- AQL `RETURN` answers with the variable it names (Issue #4001).
+  `MATCH (a:A)-[:E]->(b:B) RETURN a` returned `b`, the last node of the
+  pattern, and so did `RETURN a.name` and `RETURN a, b`. Now `RETURN a` returns
+  `a`, `RETURN a, b` returns a row with both, and `RETURN r` returns the
+  relationship. `ORDER BY a.x` and `COUNT(a.x)` read `a` too, and
+  `RANK BY SIMILARITY` ranks the returned node. **Behavior change:** a `RETURN`
+  or `ORDER BY` that names an undeclared variable, or a relationship of a
+  multi-hop or variable-length pattern, is now an error instead of a wrong row.
+- The HTTP `execute_query` operation returns the values of a computed row.
+  `RETURN COUNT(*)` answered `{"null": true}`; it now answers
+  `{"columns": {"count": 3}}`. A row with several variables has `bindings`.
+  Python `execute_aql` and `execute_cypher` rows have the same `columns` and
+  `bindings` keys.
 - `aletheia-daemon` sets `isError: true` on a failed MCP tool call, as the stdio
   server does. Failures such as `NOT_FOUND` or a refused `delete_node` came back
   from `/mcp` (and the `ALETHEIADB_DAEMON_URL` relay) as `isError: false`. The
@@ -142,6 +173,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed fact (#4042). Both now take their candidates from trust reach. The
   preview also stops counting, as `unchanged`, facts the evaluator never reads
   the target for, and `MAX_DOWNSTREAM_PER_VERSION` is gone from both modules.
+- History no longer loses a version when a version id is used two times
+  (Issue #4072). Storage replaced the old version, with no error, and counted
+  it again, so `stats()` drifted (and panicked in a debug build). Storage now
+  refuses the id with `InconsistentState` and changes nothing. A commit that
+  meets it fails before its WAL append, and later commits go on.
+- WAL replay no longer reuses a version id (Issue #4072). A create does not log
+  its id, and replay could give it the id that a later update or delete logs,
+  when transactions took their ids in one order and committed in another. That
+  update was then missing from history after a crash, a point-in-time restore,
+  or on a replica. Replay now skips the logged ids, and records an operation
+  whose id is in use under a new one.
+- Opening a database fails if its version-history file does not restore. It
+  used to print a warning and open with part of the history, which the next
+  persist then wrote over the file (Issue #4072).
 
 ### Changed
 

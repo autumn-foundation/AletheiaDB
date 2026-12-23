@@ -1616,6 +1616,9 @@ pub struct TraversalIterator {
     /// its capacity, so an expansion allocates only when a node has more
     /// neighbors than any node expanded before it.
     neighbor_buf: Vec<(NodeId, EdgeId)>,
+    /// The saved `MATCH` variables of the current input row. Each row reached
+    /// from it carries them (Issue #4001). `None` when the plan saves none.
+    saved_variables: Option<Vec<(String, EntityResult)>>,
     input_exhausted: bool,
 }
 
@@ -1654,6 +1657,7 @@ impl TraversalIterator {
             path_arena: Vec::new(),
             visited: HashSet::default(),
             neighbor_buf: Vec::new(),
+            saved_variables: None,
             input_exhausted: false,
         }
     }
@@ -2039,6 +2043,7 @@ impl ResultIterator for TraversalIterator {
                             Err(e) => return Some(Err(e)),
                         }
                     }
+                    row.bindings.clone_from(&self.saved_variables);
                     return Some(Ok(row));
                 }
                 continue;
@@ -2054,6 +2059,7 @@ impl ResultIterator for TraversalIterator {
                     if let Some(node_id) = row.entity.node_id() {
                         self.visited.clear();
                         self.path_arena.clear();
+                        self.saved_variables = row.bindings;
                         self.visited.insert(node_id);
                         let head = self.push_path_step(None, EntityId::Node(node_id));
                         self.frontier.push_back(FrontierEntry {
@@ -5096,8 +5102,8 @@ enum DistinctRowKey {
     /// Keyed by the row's entity identity (node/edge id, or `None` for a null
     /// binding).
     Entity(Option<EntityId>),
-    /// A computed aggregate row, keyed by its rendered columns.
-    Columns(String),
+    /// A computed row, keyed by its bound entities and its rendered columns.
+    Computed(Vec<Option<EntityId>>, String),
 }
 
 /// `RETURN DISTINCT` iterator: yields each distinct row once, preserving first
@@ -5117,11 +5123,16 @@ impl DistinctIterator {
     }
 
     fn key(row: &QueryRow) -> DistinctRowKey {
-        if let Some(cols) = &row.columns {
-            DistinctRowKey::Columns(format!("{cols:?}"))
-        } else {
-            DistinctRowKey::Entity(row.entity.id())
+        if row.columns.is_none() && row.bindings.is_none() {
+            return DistinctRowKey::Entity(row.entity.id());
         }
+        let bound = row
+            .bindings
+            .iter()
+            .flatten()
+            .map(|(_, entity)| entity.id())
+            .collect();
+        DistinctRowKey::Computed(bound, format!("{:?}", row.columns))
     }
 }
 
@@ -5809,6 +5820,9 @@ impl ResultIterator for CountIterator {
         (usize::from(!self.done), Some(usize::from(!self.done)))
     }
 }
+
+mod variables;
+pub use variables::VariableIterator;
 
 #[cfg(test)]
 mod count_tests;

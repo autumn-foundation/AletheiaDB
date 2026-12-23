@@ -454,6 +454,7 @@ fn primary_kill_mid_load_promotes_replica_with_bounded_loss() {
     // including step 8's reopen -- and is left to drop (and clean up) the
     // normal way once the test itself ends, rather than leaking a directory
     // on every run.
+    primary.release_dir_lock_for_crash_test();
     std::mem::forget(primary);
 
     // ---- 6. Promote the replica; measure RTO ------------------------------
