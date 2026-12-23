@@ -406,8 +406,36 @@ RETURN n
 > leaves actually filter edge rows. So a mixed predicate over an edge filters
 > **only on its provenance clause** (e.g. the provenance leaf of
 > `foo = 'x' AND confidence(e) >= 0.9` decides the edge; the `foo` leaf passes
-> through). Note that AQL `RETURN e` currently projects the traversal node, so
-> this edge behavior is reached only where edge rows exist in the pipeline.
+> through). AQL `WHERE` runs before `RETURN`, on node rows, so this edge
+> behavior is reached only where edge rows exist in the pipeline.
+
+### Returned Variables (Issue #4001)
+
+`RETURN` answers with the variables it names, whatever their place in the
+pattern.
+
+| `RETURN` | Row |
+|----------|-----|
+| `a` | the entity `a` |
+| `a.x, a.y` | the entity `a` with only the properties `x` and `y` |
+| `r` | the relationship `r` |
+| `a, b` | one binding for each variable |
+| `a, b.x`, `a.x, b.y` | one binding for each bare variable, one column for each property |
+
+A binding or column is named by its alias, else `v` or `v.x`. A missing
+property is a null column.
+
+- `ORDER BY v.x` reads `v`, also when `RETURN` does not name `v`. Keys can be on
+  different variables. The first key is the primary one.
+- `COUNT(v.x)` counts the non-null `x` values of `v`.
+- `RANK BY SIMILARITY` ranks the returned node. When `RETURN` names several
+  variables, it ranks the last node of the pattern.
+- A relationship variable needs a pattern with one fixed-length hop. In a
+  multi-hop or variable-length pattern it is refused with
+  `unsupported_construct`.
+- An undeclared variable is an error.
+- In a comma-separated `MATCH`, only the variables of the last pattern can be
+  returned. Use Cypher for a cartesian product.
 
 ## Semantic Mapping
 
@@ -435,7 +463,9 @@ RETURN n
 | `RETURN DISTINCT` | `QueryOp::Distinct` |
 | `RETURN COUNT(*)`, `RETURN COUNT(n)` | `QueryOp::Count` (one row, column `count`) |
 | `RETURN COUNT(n.key)` | `QueryOp::Aggregate` counting non-null `key` values (column `count`) |
-| `RETURN a, b` | `QueryOp::Project(vec!["a", "b"])` |
+| `RETURN b`, `b` the last node | no operation: the row's entity is `b` |
+| `RETURN b.x`, `b` the last node | `QueryOp::Project(vec!["x"])` |
+| `RETURN` or `ORDER BY` on another variable | `QueryOp::Variables(...)` (see [Returned Variables](#returned-variables-issue-4001)) |
 
 ### Predicate Mapping
 
