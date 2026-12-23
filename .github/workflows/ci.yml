@@ -43,7 +43,7 @@ jobs:
 
       - name: Free disk space (Ubuntu)
         if: runner.os == 'Linux'
-        run: cargo xtask free-disk
+        run: cargo xtask free-disk --aggressive
 
       - name: Cache cargo registry
         uses: actions/cache@v6
