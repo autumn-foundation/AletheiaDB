@@ -97,6 +97,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matched rows too, and `COUNT(n.key)` counts the rows whose node stores a
   non-null `key`. `COUNT` of a literal, of an undeclared variable or of a
   relationship property is now an error instead of a list of rows.
+- AQL `WHERE` tests the node each condition names. A condition on any node
+  but the last of a `MATCH` pattern tested the last node instead:
+  `MATCH (n:Person)-[:KNOWS]->(f:Person) WHERE n.age = 10` returned the
+  friends who are 10. The same applied to `source(n)`, `confidence(n)`,
+  `reason(n)` and `provenance(n)`. **This changes results**: a query that
+  relied on the old behavior must name the last node (`f.age = 10`). One
+  condition that names two nodes (`n.age = 10 OR f.age = 20`), or a node of an
+  earlier comma-separated pattern, is now an `UnsupportedFeature` error
+  instead of a wrong answer. Conditions on the first node also run before the
+  traversal, so nodes that fail them are not expanded (Issue #3977).
 - AQL `RETURN` answers with the variable it names (Issue #4001).
   `MATCH (a:A)-[:E]->(b:B) RETURN a` returned `b`, the last node of the
   pattern, and so did `RETURN a.name` and `RETURN a, b`. Now `RETURN a` returns

@@ -166,7 +166,7 @@
 //! - **Avoid large IN lists**: Large `IN [...]` clauses are converted to sequential
 //!   value checks; consider using joins for very large lists
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::core::NodeId;
@@ -499,11 +499,12 @@ fn is_simple_hop_depth(depth: &Option<DepthSpec>) -> bool {
 
 /// Per-query classification of a MATCH pattern's variables, used to scope AQL
 /// `WHERE` / `ORDER BY` leaves that reference the **relationship** variable to
-/// the row's traversed edge side channel (Issue #3622). Node-variable leaves are
-/// left untouched (node-scoped, byte-identical to prior behavior); a
-/// relationship-variable leaf in a shape that cannot bind a single edge
-/// (multi-hop or variable-length) is rejected with a structured error rather
-/// than silently applied to the wrong entity.
+/// the row's traversed edge side channel (Issue #3622). A node-variable `WHERE`
+/// leaf stays unwrapped and is evaluated at the hop that binds its node
+/// ([`EdgeScope::position`], Issue #3977); a relationship-variable leaf in a
+/// shape that cannot bind a single edge (multi-hop or variable-length) is
+/// rejected with a structured error rather than silently applied to the wrong
+/// entity.
 ///
 /// Lane scope / AQL-vs-Cypher differences (Issue #3622):
 /// - AQL rejects a cross-entity property-to-property comparison such as
@@ -517,6 +518,13 @@ struct EdgeScope {
     rel_vars: HashSet<String>,
     /// All node variable names declared across the MATCH patterns.
     node_vars: HashSet<String>,
+    /// Hop index of each node variable of the last MATCH pattern: `0` for its
+    /// first node, `k` for the node its `k`-th relationship reaches. The rows
+    /// of an earlier comma-separated pattern do not reach the `WHERE`, so its
+    /// variables have no entry. A repeated variable keeps its last index.
+    node_positions: HashMap<String, usize>,
+    /// Number of relationships in the last MATCH pattern.
+    hops: usize,
     /// The single relationship variable, iff the MATCH has exactly one
     /// relationship and it is a simple single hop; `None` otherwise.
     single_hop_rel: Option<String>,
@@ -541,12 +549,17 @@ impl EdgeScope {
         };
         let mut rel_vars = HashSet::new();
         let mut node_vars = HashSet::new();
+        let mut node_positions = HashMap::new();
+        let mut hops = 0;
         let mut rels: Vec<&RelationshipPattern> = Vec::new();
         for pattern in patterns {
+            node_positions.clear();
+            hops = 0;
             for el in &pattern.elements {
                 match el {
                     PatternElement::Relationship(rel) => {
                         rels.push(rel);
+                        hops += 1;
                         if let Some(v) = &rel.variable {
                             rel_vars.insert(v.clone());
                         }
@@ -554,6 +567,7 @@ impl EdgeScope {
                     PatternElement::Node(node) => {
                         if let Some(v) = &node.variable {
                             node_vars.insert(v.clone());
+                            node_positions.insert(v.clone(), hops);
                         }
                     }
                 }
@@ -569,11 +583,55 @@ impl EdgeScope {
         EdgeScope {
             rel_vars,
             node_vars,
+            node_positions,
+            hops,
             single_hop_rel,
             multi_hop,
             variable_depth,
             match_source: true,
         }
+    }
+
+    /// The hop index at which the `WHERE` condition `expr` can be evaluated:
+    /// the position of the one node it names (Issue #3977).
+    ///
+    /// A relationship variable is bound on the row of its target node, so it
+    /// takes the last position. A provenance accessor over a relationship
+    /// reads that target node too.
+    ///
+    /// A row carries one node, so a condition that names nodes at two
+    /// positions, or a node of an earlier comma-separated pattern, is refused.
+    fn position(&self, expr: &PredicateExpr) -> Result<usize> {
+        let mut vars = Vec::new();
+        collect_predicate_vars(expr, &mut vars);
+        let mut found: Option<(&str, usize)> = None;
+        for var in vars {
+            let position = match self.node_positions.get(var) {
+                Some(position) => *position,
+                None if self.node_vars.contains(var) => {
+                    return Err(Error::Query(QueryError::UnsupportedFeature {
+                        feature: format!(
+                            "WHERE condition on '{var}', which only an earlier comma-separated \
+                             MATCH pattern binds; name the node in the last pattern"
+                        ),
+                    }));
+                }
+                None => self.hops,
+            };
+            match found {
+                Some((first, at)) if at != position => {
+                    return Err(Error::Query(QueryError::UnsupportedFeature {
+                        feature: format!(
+                            "one WHERE condition on both '{first}' and '{var}': AQL evaluates \
+                             each condition on one node of the pattern. Join conditions on \
+                             different nodes with AND, not OR or NOT"
+                        ),
+                    }));
+                }
+                _ => found = Some((var, position)),
+            }
+        }
+        Ok(found.map_or(self.hops, |(_, position)| position))
     }
 
     /// Scope a WHERE leaf `leaf` (built for `var`.`prop`): wrap it in
@@ -636,6 +694,58 @@ impl EdgeScope {
                  edge-property WHERE/ORDER BY requires a single, fixed-length hop"
             ),
         })
+    }
+}
+
+/// Split `expr` on `AND` into the conditions that must all be true, in source
+/// order.
+fn split_conjuncts<'a>(expr: &'a PredicateExpr, out: &mut Vec<&'a PredicateExpr>) {
+    match expr {
+        PredicateExpr::And(left, right) => {
+            split_conjuncts(left, out);
+            split_conjuncts(right, out);
+        }
+        PredicateExpr::Grouped(inner) => split_conjuncts(inner, out),
+        _ => out.push(expr),
+    }
+}
+
+/// Collect the pattern variables that `expr` reads, in source order.
+fn collect_predicate_vars<'a>(expr: &'a PredicateExpr, out: &mut Vec<&'a str>) {
+    match expr {
+        PredicateExpr::Comparison { left, right, .. } => {
+            collect_expression_vars(left, out);
+            collect_expression_vars(right, out);
+        }
+        PredicateExpr::Exists(property)
+        | PredicateExpr::IsNull(property)
+        | PredicateExpr::IsNotNull(property)
+        | PredicateExpr::Contains { property, .. }
+        | PredicateExpr::StartsWith { property, .. }
+        | PredicateExpr::EndsWith { property, .. }
+        | PredicateExpr::In { property, .. } => out.push(&property.variable),
+        PredicateExpr::ProvenanceIsNull { variable, .. } => out.push(variable),
+        PredicateExpr::And(left, right) | PredicateExpr::Or(left, right) => {
+            collect_predicate_vars(left, out);
+            collect_predicate_vars(right, out);
+        }
+        PredicateExpr::Not(inner) | PredicateExpr::Grouped(inner) => {
+            collect_predicate_vars(inner, out);
+        }
+    }
+}
+
+/// Collect the pattern variables that a comparison operand reads.
+fn collect_expression_vars<'a>(expr: &'a Expression, out: &mut Vec<&'a str>) {
+    match expr {
+        Expression::Property(property) => out.push(&property.variable),
+        Expression::Identifier(name) => out.push(name),
+        Expression::FunctionCall { args, .. } => {
+            for arg in args {
+                collect_expression_vars(arg, out);
+            }
+        }
+        Expression::Literal(_) | Expression::Parameter(_) => {}
     }
 }
 
@@ -1368,14 +1478,45 @@ impl AstConverter {
         })
     }
 
+    /// Convert the `WHERE` clause, putting each condition where its node is
+    /// the row's entity (Issue #3977).
+    ///
+    /// The clause is split on `AND`. The conditions on one node become one
+    /// `Filter`, inserted after the hop that binds the node: after the scan
+    /// for the first node, before any edge is followed.
+    ///
+    /// `ops` must end with the last pattern's traversals, one op for each
+    /// relationship, as `convert_source` leaves it.
     fn convert_where_clause(
         &self,
         where_clause: &super::ast::WhereClause,
         ops: &mut Vec<QueryOp>,
         scope: &EdgeScope,
     ) -> Result<()> {
-        let predicate = self.convert_predicate(&where_clause.predicate, scope)?;
-        ops.push(QueryOp::Filter(predicate));
+        if scope.hops == 0 && scope.node_positions.len() == scope.node_vars.len() {
+            let predicate = self.convert_predicate(&where_clause.predicate, scope)?;
+            ops.push(QueryOp::Filter(predicate));
+            return Ok(());
+        }
+
+        let mut conjuncts = Vec::new();
+        split_conjuncts(&where_clause.predicate, &mut conjuncts);
+        let mut by_position: BTreeMap<usize, Predicate> = BTreeMap::new();
+        for conjunct in conjuncts {
+            let predicate = self.convert_predicate(conjunct, scope)?;
+            let position = scope.position(conjunct)?;
+            let merged = match by_position.remove(&position) {
+                Some(earlier) => earlier.and(predicate),
+                None => predicate,
+            };
+            by_position.insert(position, merged);
+        }
+
+        // Last position first, so an insert does not move a later target.
+        let end = ops.len();
+        for (position, predicate) in by_position.into_iter().rev() {
+            ops.insert(end - (scope.hops - position), QueryOp::Filter(predicate));
+        }
         Ok(())
     }
 
