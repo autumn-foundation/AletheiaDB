@@ -142,6 +142,9 @@ data/wal/
 └── manifest.json     # Segment metadata
 ```
 
+The directory also holds `writer.lock`, the
+[single-writer lock](#database-directory--is-already-open).
+
 ### Configuration Options
 
 ```rust
@@ -510,6 +513,25 @@ the interner on its own schedule.
 - Persistence is enabled and points to the same `data_dir` on restart.
 - `load_on_startup` is `true`.
 - Recovery path is `CheckpointManager` (`storage::checkpoint`), not legacy `storage::persistence`.
+
+### "database directory ... is already open"
+
+**Error:**
+```
+Storage error: database directory '/data/wal' is already open in process 4242. ...
+```
+
+**Cause:** Another live handle has the directory open, in a different process or
+in this one. AletheiaDB is single-writer: two writers would reuse ids and lose
+committed data, so open refuses the second one (Issue #4030,
+[ADR-0077](../adr/0077-single-writer-lock.md)).
+
+**Solutions:**
+- Drop the other `AletheiaDB` handle, and every write transaction from it.
+- To share one database between processes, use [daemon mode](daemon-mode.md).
+
+The lock is an OS lock on `writer.lock`. It ends with the process, so do not
+delete the file after a crash.
 
 ### "Access is denied" (Windows)
 

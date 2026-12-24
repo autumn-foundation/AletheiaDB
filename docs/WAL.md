@@ -253,7 +253,9 @@ for entry in wal_entries {
 **Replay Semantics:**
 
 1. **CreateNode/CreateEdge:**
-   - Generate sequential version IDs during replay
+   - Use the version ID that the entry logs (Issue #4143,
+     [ADR-0078](adr/0078-log-the-version-id-of-a-create.md)). A segment before v17 logs none:
+     replay then makes an ID that no other entry logs
    - Intern label strings into global interner
    - Insert into current storage (triggers vector indexing if enabled)
    - Add version to historical storage with bi-temporal interval
@@ -1303,25 +1305,35 @@ println!("Current LSN: {:?}", wal.current_lsn());
 
 ## Adding New WAL Versions
 
-When adding new serialization features:
+The version is a byte in the segment header. It applies to every entry of the
+segment. All of this is in `src/storage/wal/segment_reader.rs`:
 
-1. Increment `WAL_VERSION` constant
-2. Add version-aware serialization logic
-3. Add version-aware deserialization logic
-4. Update tests for new version
+| Version (plaintext / encrypted) | Adds |
+|---|---|
+| 1 / 2 | First format |
+| 3 / 4 | Provenance on creates and updates |
+| 5 / 6 | `principal` in the provenance |
+| 7 / 8 | Transaction frames |
+| 9 / 10 | Version ID of a delete or retraction |
+| 11 / 12 | Provenance on deletes and retractions |
+| 13 / 14 | Labels as strings |
+| - / 16 | 9-byte header with the WAL key version |
+| 17 / 18 | Version ID of a create |
 
-```rust
-// In src/storage/wal.rs
-const WAL_VERSION: u8 = 2;  // Increment version
+A build reads every older version and writes only the newest. It refuses a
+newer one with `Unsupported WAL version`, so a new version ends the downgrade
+path for a directory once the new build has written to it.
 
-fn serialize_entry(entry: &WalEntry, version: u8) -> Vec<u8> {
-    let mut buf = Vec::new();
-    buf.extend_from_slice(b"GWAL");
-    buf.push(version);
-    // ... serialize fields, with version-specific logic
-    buf
-}
-```
+To add one:
+
+1. Add a plaintext (odd) and an encrypted (even) constant. Extend
+   `is_supported_segment_version`, `is_keyversioned`, `payload_version` and
+   `WAL_VERSION_NEWEST`.
+2. Write the new field in `serialization.rs` and gate its parse on the version.
+3. Use the new constants in `FlushCoordinator::current_write_format`.
+4. Raise `PROTOCOL_VERSION` in `src/storage/replication/tcp.rs`, and keep the old
+   layout for peers that speak the old version.
+5. Test that a segment of the previous version still replays.
 
 ## References
 

@@ -89,6 +89,33 @@ fn every_workflow_xtask_call_parses() {
     }
 }
 
+/// `edge.yml` sets `EDGE_FORCE` from an input that a scheduled run does not
+/// have, so the variable is set but empty.
+#[test]
+fn an_empty_edge_force_means_false() {
+    const CHILD: &str = "XTASK_TEST_EDGE_FORCE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let want = std::env::var("EDGE_FORCE").is_ok_and(|v| v == "true");
+        let cli = Cli::try_parse_from(["xtask", "release", "edge", "plan"])
+            .unwrap_or_else(|err| panic!("does not parse:\n{err}"));
+        let Command::Release(ReleaseCmd::Edge(EdgeCmd::Plan { force })) = cli.command else {
+            panic!("parsed as another command");
+        };
+        assert_eq!(force, want);
+        return;
+    }
+    // The variable is process-wide, so each value gets its own process.
+    for value in ["", "false", "true"] {
+        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", "tests::an_empty_edge_force_means_false"])
+            .env(CHILD, "1")
+            .env("EDGE_FORCE", value)
+            .status()
+            .expect("run the test binary");
+        assert!(status.success(), "EDGE_FORCE={value:?}");
+    }
+}
+
 #[test]
 fn every_lane_a_workflow_names_exists_and_every_lane_is_used() {
     let calls = xtask_calls();

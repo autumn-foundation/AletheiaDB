@@ -246,6 +246,10 @@ pub enum UnaryOp {
     /// [`super::ir::QueryOp::ProjectProvenance`].
     ProjectProvenance(super::ir::ProvenanceProjection),
 
+    /// Keep or read a named `MATCH` variable on each row (Issue #4001).
+    /// Mirrors [`super::ir::QueryOp::Variables`].
+    Variables(super::ir::VariableOp),
+
     /// Limit number of results
     Limit(usize),
 

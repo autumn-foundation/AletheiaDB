@@ -15,8 +15,8 @@
 //!
 //! # Forwarding: typed methods vs. raw-argument dispatch
 //!
-//! The **writes** (`create_edge`/`update_edge`/`delete_edge`/`retract_edge`) and
-//! `count_edges` forward through the main crate's typed per-tool methods
+//! The **writes** (`create_edge`/`update_edge`/`delete_edge`/`retract_edge`)
+//! forward through the main crate's typed per-tool methods
 //! (`AletheiaMcpServer::create_edge`, …). The **four budgetable reads**
 //! (`get_edge`/`list_edges`/`get_outgoing_edges`/`get_incoming_edges`) instead
 //! forward the raw JSON arguments through
@@ -55,11 +55,11 @@ use crate::security::{Authorized, ReadClass, WriteClass};
 use crate::state::ServerState;
 use aletheiadb::auth::AccessClass;
 use aletheiadb::mcp::{
-    CountEdgesRequest, CreateEdgeRequest, DeleteEdgeRequest, RetractEdgeRequest, UpdateEdgeRequest,
+    CreateEdgeRequest, DeleteEdgeRequest, RetractEdgeRequest, UpdateEdgeRequest,
 };
 use autumn_web::prelude::{Json, Path, Query, get, post};
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 
 /// The dispatch-routed budgetable edge reads, each paired with (a) the
 /// **hardcoded literal tool name** it pins in its `dispatch_tool_json(...)` call
@@ -140,7 +140,8 @@ pub const DISPATCH_ROUTED_READ_TOOLS: &[(&str, AccessClass)] = &[
 ///
 /// It is [`DISPATCH_ROUTED_READ_TOOLS`] (the budgetable/cursorable slow reads)
 /// **plus** the three provenance-hash-chain tools (`audit_export`,
-/// `verify_chain`, `export_chain_head`, Issue #3524 PR7) which also pin a literal
+/// `verify_chain`, `export_chain_head`, Issue #3524 PR7) and the two counts
+/// (`count_nodes`, `count_edges`, #4045), which also pin a literal
 /// name in `dispatch_tool_json` but are **not** budgetable/cursorable (so they
 /// stay out of `DISPATCH_ROUTED_READ_TOOLS`, whose semantic remains "budgetable
 /// reads"). The three chain handlers pin their **own** tool name (a
@@ -192,6 +193,9 @@ pub const ALL_DISPATCH_ROUTED: &[(&str, AccessClass)] = &[
     ("audit_export", AccessClass::Read),
     ("verify_chain", AccessClass::Read),
     ("export_chain_head", AccessClass::Read),
+    // Not budgetable: dispatched so that an `as_of_*` argument is refused (#4045).
+    ("count_nodes", AccessClass::Read),
+    ("count_edges", AccessClass::Read),
 ];
 
 /// Parse an MCP tool method's JSON string result into a [`Value`] for the HTTP
@@ -233,6 +237,21 @@ pub(crate) fn insert_budget(
     if let Some(props) = priority_properties {
         args.insert("priority_properties".to_string(), Value::from(props));
     }
+}
+
+/// Forward the `as_of_*` arguments of a tool that does not take them, so that
+/// dispatch refuses them (#4045).
+pub(crate) fn insert_as_of<V: Into<Value>>(
+    args: &mut Map<String, Value>,
+    valid_time: Option<V>,
+    transaction_time: Option<V>,
+) {
+    insert_opt(args, "as_of_valid_time", valid_time.map(Into::into));
+    insert_opt(
+        args,
+        "as_of_transaction_time",
+        transaction_time.map(Into::into),
+    );
 }
 
 /// A query parameter given once (a string) or as a list (repeated keys).
@@ -291,6 +310,72 @@ where
     }))
 }
 
+/// Fold the Issue #3348 provenance filter into the raw arguments object, each
+/// parameter only when present. Dispatch reads the filter off the raw
+/// arguments, validates it, and applies it.
+///
+/// Every tool in the main crate's `PROVENANCE_FILTERABLE_TOOLS` must declare
+/// these four fields and call this: serde drops an undeclared parameter, and
+/// the read then returns unfiltered facts with no sign of it (Issue #4008).
+pub(crate) fn insert_provenance_filter(
+    args: &mut Map<String, Value>,
+    provenance_source: Option<String>,
+    provenance_sources: Option<Vec<String>>,
+    min_confidence: Option<f64>,
+    include_unattributed: Option<bool>,
+) {
+    insert_opt(
+        args,
+        "provenance_source",
+        provenance_source.map(Value::from),
+    );
+    insert_opt(
+        args,
+        "provenance_sources",
+        provenance_sources.map(Value::from),
+    );
+    // A query string can carry `NaN` or `inf`; JSON cannot, and `Value::from`
+    // makes them null, which dispatch reads as "no filter". Forward the text
+    // instead, so dispatch rejects it.
+    insert_opt(
+        args,
+        "min_confidence",
+        min_confidence
+            .map(|c| Number::from_f64(c).map_or_else(|| Value::from(c.to_string()), Value::Number)),
+    );
+    insert_opt(
+        args,
+        "include_unattributed",
+        include_unattributed.map(Value::from),
+    );
+}
+
+/// Deserialize the Issue #3348 `provenance_sources` query parameter.
+///
+/// One plain value is a comma-separated list (`?provenance_sources=a,b`), like
+/// `namespace`. A repeated or bracketed key (`?provenance_sources[]=a`, the
+/// form `/mcp` sends) is a list already and is taken verbatim, so a source that
+/// contains a comma can be named. An empty value stays an empty list, which
+/// dispatch rejects: a filter that names no source must not read as no filter.
+pub(crate) fn de_provenance_sources<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(
+        Option::<OneOrMany>::deserialize(deserializer)?.map(|sources| match sources {
+            OneOrMany::Many(items) => items,
+            OneOrMany::One(joined) => joined
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(str::to_string)
+                .collect(),
+        }),
+    )
+}
+
 /// Convert the HTTP query-string `namespace` scope value into the raw MCP
 /// `namespace` argument (Issue #3349 FIX1), so an HTTP read scopes **identically**
 /// to its MCP twin (through the same `parse_opt_scope` / `reject_unsupported_scope`
@@ -343,7 +428,8 @@ pub(crate) fn namespace_query_value(ns: Option<OneOrMany>) -> Option<Value> {
 // params, so typed forwarding would silently drop them. With neither budget nor
 // cursor present, `dispatch_tool_json` reproduces the typed method's output
 // byte-for-byte (same `handle_*`, anonymous auth is a no-op). `count_edges` is
-// not budgetable/cursorable, so it keeps the typed method.
+// not budgetable/cursorable; it dispatches so that an `as_of_*` argument is
+// refused (#4045).
 // ════════════════════════════════════════════════════════════════════════════
 
 /// Query options for [`get_edge`] — the entity flag plus the #3353 token-budget
@@ -369,6 +455,12 @@ pub struct GetEdgeQuery {
     /// (`a,b`), or `all`. Omitted = the `default` namespace only. Forwarded into
     /// dispatch so HTTP scopes identically to the MCP twin.
     pub namespace: Option<OneOrMany>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<String>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<String>,
 }
 
 /// `get_edge` — fetch an edge by id, with bi-temporal bounds. HTTP + MCP tool.
@@ -396,6 +488,11 @@ pub async fn get_edge(
         opts.max_response_tokens,
         opts.max_response_bytes,
         opts.priority_properties,
+    );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
     );
     insert_opt(
         &mut args,
@@ -435,6 +532,12 @@ pub struct ListEdgesQuery {
     /// silently-unscoped result), identical to the MCP twin. Forwarded so HTTP
     /// matches.
     pub namespace: Option<OneOrMany>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<String>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<String>,
 }
 
 /// `list_edges` — list edges with optional label filtering + paging. HTTP + MCP
@@ -466,6 +569,11 @@ pub async fn list_edges(
         opts.max_response_bytes,
         opts.priority_properties,
     );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
+    );
     insert_opt(
         &mut args,
         "namespace",
@@ -479,6 +587,12 @@ pub async fn list_edges(
 pub struct CountEdgesQuery {
     /// Count only edges with this label (else all edges).
     pub label: Option<String>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<String>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<String>,
 }
 
 /// `count_edges` — total edge count, or count matching a label. HTTP + MCP tool.
@@ -494,8 +608,14 @@ pub async fn count_edges(
     Query(opts): Query<CountEdgesQuery>,
 ) -> Json<Value> {
     let server = state.mcp_server();
-    let out = server.count_edges(CountEdgesRequest { label: opts.label });
-    tool_json(out)
+    let mut args = Map::new();
+    insert_opt(&mut args, "label", opts.label.map(Value::from));
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
+    );
+    tool_json(server.dispatch_tool_json("count_edges", Value::Object(args)))
 }
 
 /// Query options for [`get_outgoing_edges`] / [`get_incoming_edges`] — the
@@ -528,6 +648,22 @@ pub struct AdjacencyQuery {
     /// scan's `node_id`; the path `node_id` is still required by the route but
     /// is superseded by the token on continuation.
     pub cursor: Option<String>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<String>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<String>,
+    /// #3348: keep only facts whose provenance source equals this value.
+    pub provenance_source: Option<String>,
+    /// #3348: keep facts whose provenance source is any of these.
+    /// See [`crate::edge_tools::de_provenance_sources`] for the query forms.
+    #[serde(default, deserialize_with = "crate::edge_tools::de_provenance_sources")]
+    pub provenance_sources: Option<Vec<String>>,
+    /// #3348: keep facts whose recorded confidence is at least this, in `[0, 1]`.
+    pub min_confidence: Option<f64>,
+    /// #3348: also keep facts with no recorded provenance.
+    pub include_unattributed: Option<bool>,
 }
 
 /// Build the raw adjacency arguments (node_id + filter/flag + #3353 budget +
@@ -548,8 +684,20 @@ fn adjacency_args(node_id: u64, opts: AdjacencyQuery) -> Value {
         opts.max_response_bytes,
         opts.priority_properties,
     );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
+    );
     insert_opt(&mut args, "use_cursor", opts.use_cursor.map(Value::from));
     insert_opt(&mut args, "cursor", opts.cursor.map(Value::from));
+    insert_provenance_filter(
+        &mut args,
+        opts.provenance_source,
+        opts.provenance_sources,
+        opts.min_confidence,
+        opts.include_unattributed,
+    );
     Value::Object(args)
 }
 

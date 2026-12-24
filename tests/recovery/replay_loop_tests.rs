@@ -70,6 +70,7 @@ fn test_recover_tracks_max_node_id() -> Result<()> {
     // Append nodes with various IDs
     for id in [10, 20, 100] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(id).unwrap(),
             label: GLOBAL_INTERNER.intern("Test").unwrap(),
             properties: PropertyMap::new(),
@@ -109,6 +110,7 @@ fn test_recover_tracks_max_edge_id() -> Result<()> {
     // Create nodes first
     for id in [1, 2] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(id).unwrap(),
             label: GLOBAL_INTERNER.intern("Node").unwrap(),
             properties: PropertyMap::new(),
@@ -120,6 +122,7 @@ fn test_recover_tracks_max_edge_id() -> Result<()> {
     // Append edges with various IDs
     for id in [5, 15, 50] {
         wal.append(WalOperation::CreateEdge {
+            version_id: None,
             edge_id: EdgeId::new(id).unwrap(),
             source: NodeId::new(1).unwrap(),
             target: NodeId::new(2).unwrap(),
@@ -167,6 +170,7 @@ fn test_recover_tracks_max_version_id() -> Result<()> {
 
     // Create node first
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Node").unwrap(),
         properties: PropertyMap::new(),
@@ -221,6 +225,7 @@ fn test_recover_handles_non_sequential_version_ids() -> Result<()> {
 
     // Create node
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Node").unwrap(),
         properties: PropertyMap::new(),
@@ -288,6 +293,7 @@ fn test_recover_with_multiple_operation_types() -> Result<()> {
 
     // Create node
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMap::new(),
@@ -297,6 +303,7 @@ fn test_recover_with_multiple_operation_types() -> Result<()> {
 
     // Create edge
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: node_id,
         target: NodeId::new(2).unwrap(),
@@ -352,6 +359,7 @@ fn test_recover_from_checkpoint_lsn() -> Result<()> {
     // Add 100 operations to WAL
     for i in 1..=100 {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Test").unwrap(),
             properties: PropertyMap::new(),
@@ -408,6 +416,7 @@ fn test_recover_handles_checkpoint_marker() -> Result<()> {
     // Add some operations
     for i in 1..=10 {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Test").unwrap(),
             properties: PropertyMap::new(),
@@ -425,6 +434,7 @@ fn test_recover_handles_checkpoint_marker() -> Result<()> {
     // Add more operations
     for i in 11..=20 {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Test").unwrap(),
             properties: PropertyMap::new(),

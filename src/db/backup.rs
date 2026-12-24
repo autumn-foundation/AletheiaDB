@@ -361,6 +361,13 @@ impl AletheiaDB {
         check_target_empty(&index_root).map_err(Error::Backup)?;
 
         let (payload, key) = read_backup(path, encryption)?;
+
+        // Claim the target before the first write to it, and hold the claim
+        // through a failed restore's cleanup (Issue #4030). Another restore can
+        // have filled the target since the check above.
+        let config = crate::config::durable_config_for_data_dir(data_dir);
+        let dir_lock = crate::db::config::lock_dirs(&config)?;
+        check_target_empty(&index_root).map_err(Error::Backup)?;
         materialize_to_dir(&payload, &index_root, key.as_ref()).map_err(Error::Backup)?;
 
         // An encrypted backup restores encrypted: record the key source and
@@ -388,7 +395,7 @@ impl AletheiaDB {
 
         // If a step after the materialize fails, remove the index root, so
         // that the target is clean and a retry can run (as PITR does).
-        match finish_durable_restore(data_dir, &payload) {
+        match finish_durable_restore(config, &payload, &dir_lock) {
             Ok(db) => Ok(db),
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&index_root);
@@ -401,13 +408,13 @@ impl AletheiaDB {
 /// Open the materialized durable restore, then apply the state that the
 /// index files do not hold.
 fn finish_durable_restore(
-    data_dir: &Path,
+    // The canonical durable config, so the layout written above is exactly the
+    // layout `open`/`open_from_env` will read on restart.
+    config: crate::config::AletheiaDBConfig,
     payload: &crate::storage::backup::BackupPayload,
+    dir_lock: &std::sync::Arc<crate::storage::dir_lock::DirLock>,
 ) -> Result<AletheiaDB> {
-    // Reopen through the canonical durable config so the layout written above
-    // is exactly the layout `open`/`open_from_env` will read on restart.
-    let config = crate::config::durable_config_for_data_dir(data_dir);
-    let db = AletheiaDB::with_unified_config(config)?;
+    let db = AletheiaDB::with_unified_config_locked(config, std::sync::Arc::clone(dir_lock))?;
 
     // Re-declare uniqueness constraints (Issue #3218). Because
     // `enable_unique_constraint` appends a `DeclareUniqueConstraint` WAL

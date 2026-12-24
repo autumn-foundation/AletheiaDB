@@ -1760,3 +1760,23 @@ fn property_scan_keeps_the_first_equality_without_a_better_index() {
     );
     assert!(text.contains("key=status"), "{text}");
 }
+
+#[test]
+fn test_variables_requires_source() {
+    let planner = test_planner();
+    let query = Query {
+        ops: vec![QueryOp::Variables(crate::query::ir::VariableOp::Save(
+            "a".to_string(),
+        ))],
+        temporal_context: None,
+        hints: QueryHints::default(),
+        scope: None,
+        limits: None,
+        time_range_error: None,
+    };
+
+    let result = planner.plan(query);
+    assert!(result.is_err());
+    let err = result.unwrap_err();
+    assert!(err.to_string().contains("Variables requires a source"));
+}

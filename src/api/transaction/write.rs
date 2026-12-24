@@ -869,7 +869,8 @@ impl WriteTransaction {
         // Issue #3413 (WAL abort framing): run the commit-time precondition guards
         // HERE — under `current_timestamp`, BEFORE the WAL append — instead of
         // inside `apply_changes` after the frame is already durable. Each guard
-        // reads only current storage (never `historical`), and `current_timestamp`
+        // reads only current storage (the version-id check also reads
+        // `historical`, and releases it before the append), and `current_timestamp`
         // is held across `apply_changes` below, so a guard that passes now stays
         // valid through apply: no other committer can apply in between. A rejection
         // returns here with NO WAL frame appended, so a transaction refused at
@@ -889,6 +890,9 @@ impl WriteTransaction {
         // Issue #3799: a caller-made vector error must not fail the apply, which
         // would fence the database. Reject it here, before the WAL append.
         apply::detect_vector_index_violations(self)?;
+        // Issue #4072: the storage layer refuses a version id that it already
+        // holds. Find that here too, for the same reason.
+        apply::detect_reused_version_ids(self, &closing_version_ids)?;
 
         #[cfg(feature = "observability")]
         let wal_start = std::time::Instant::now();

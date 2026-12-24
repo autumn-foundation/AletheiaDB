@@ -74,6 +74,44 @@ The `get_belief_revisions` tool exposes the same audit over MCP (requires the
 classified revision sequence plus the confidence trajectory. See the MCP tool
 reference in [mcp-query-tool.md](mcp-query-tool.md).
 
+## Decision review: was I wrong, or did the world move on?
+
+`review_decision` asks the same question of a *conclusion* that declared its
+[derivation lineage](derivation-lineage.md). Each premise it cites is judged at
+the moment the conclusion is about, against what was on record when it was
+written and what is on record now:
+
+| Verdict | Meaning |
+|---------|---------|
+| `holds` | true then, still true |
+| `outdated` | true then; the world has changed since, so decide again |
+| `mistaken` | agreed with the record then; the record was corrected later |
+| `overlooked` | the record already said otherwise when the decision was written |
+| `withdrawn` | the premise was deleted later, or retracted from its start |
+| `unresolved` | a needed version has left the hot tier, or a differing value was crypto-shred erased |
+
+```rust
+use aletheiadb::experimental::temporal::belief_revision::DecisionReviewQuery;
+
+let review = db.review_decision(&DecisionReviewQuery::new(conclusion_ref))?;
+if let Some(verdict) = review.verdict {
+    println!("worst premise: {}", verdict.as_str());
+}
+for f in &review.findings {
+    println!("{:?} ({} hops up): {}, see {:?}", f.premise, f.depth, f.verdict.as_str(), f.on_record);
+}
+```
+
+- The walk covers the whole upstream closure (`with_max_depth`, `with_limit`
+  bound it; `truncated` says a bound was hit). A premise of an intermediate
+  note is judged at the note's own time, not the conclusion's.
+- The moment judged is the later of the two versions' `valid_from`.
+- `overlooked` includes a revision that committed between the decider's read
+  and its write; `on_record_since` shows how close it was.
+- `verdict` is `None` for a version with no lineage. That is not `holds`.
+- Lineage is in memory only, so decisions from before a restart cannot be
+  reviewed ([limitations](derivation-lineage.md#limitations-v1)).
+
 ## Semantics & caveats
 
 - A property-scoped audit reports each surviving revision with the
@@ -88,5 +126,6 @@ reference in [mcp-query-tool.md](mcp-query-tool.md).
 
 - Source: `src/experimental/temporal/belief_revision.rs`
 - Design plan: [../plans/2026-07-18-3362-belief-revision-audit.md](../plans/2026-07-18-3362-belief-revision-audit.md)
+- Decision review plan: [../plans/2026-12-23-decision-review.md](../plans/2026-12-23-decision-review.md)
 - [Knowledge Half-Life](knowledge-half-life.md) reuses this classifier as its event oracle
 - [Contradiction Genealogy](contradiction-genealogy.md)

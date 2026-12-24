@@ -2896,7 +2896,7 @@ fn resume_path_persists_before_retiring_survives_second_crash() {
     // ONLY in the (old-generation) active WAL segment at an LSN above L_c; the
     // ledger is PENDING with the WAL in scope.
     //
-    // The crash is simulated with `std::mem::forget` so the db's `Drop`
+    // The crash is simulated with `simulate_crash` so the db's `Drop`
     // (which signals the background persistence thread to run a FINAL
     // shutdown persist_all_indexes) never runs — exactly like a `SIGKILL`.
     // A clean drop here would durably snapshot Carol and mask the bug. ──
@@ -2945,11 +2945,11 @@ fn resume_path_persists_before_retiring_survives_second_crash() {
             checkpoint_lsn,
             "precondition: Carol is NOT yet in the durable index snapshot"
         );
-        std::mem::forget(db); // crash A — skip the clean-shutdown final persist
+        db.simulate_crash(); // crash A — skip the clean-shutdown final persist
     }
 
     // ── Reopen 1 (crash-A recovery): the startup resume path runs. Read the
-    // durable manifest IMMEDIATELY, then crash again (`mem::forget`) so no
+    // durable manifest IMMEDIATELY, then crash again (`simulate_crash`) so no
     // async/shutdown checkpoint captures Carol after resume. The crux
     // invariant: by the time resume has retired any old-generation segment,
     // the durable manifest LSN must already cover Carol. The old
@@ -2973,7 +2973,7 @@ fn resume_path_persists_before_retiring_survives_second_crash() {
                  else a retired segment held un-snapshotted acknowledged writes and a second \
                  crash before the async checkpoint loses them (resume-path data-loss window)"
         );
-        std::mem::forget(db); // crash B — no async/shutdown checkpoint runs
+        db.simulate_crash(); // crash B — no async/shutdown checkpoint runs
     }
 
     // ── Reopen 2 (crash-B recovery, now under the NEW key — the rotation

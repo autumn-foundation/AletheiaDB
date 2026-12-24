@@ -36,6 +36,7 @@ fn test_recover_initializes_node_id_generator() -> Result<()> {
     // Create nodes with IDs 1, 2, 3, 4, 5
     for i in 1..=5 {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Node").unwrap(),
             properties: PropertyMap::new(),
@@ -75,6 +76,7 @@ fn test_recover_initializes_edge_id_generator() -> Result<()> {
     // Create nodes
     for i in 1..=2 {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Node").unwrap(),
             properties: PropertyMap::new(),
@@ -86,6 +88,7 @@ fn test_recover_initializes_edge_id_generator() -> Result<()> {
     // Create edges with IDs 1, 2, 3
     for i in 1..=3 {
         wal.append(WalOperation::CreateEdge {
+            version_id: None,
             edge_id: EdgeId::new(i).unwrap(),
             source: NodeId::new(1).unwrap(),
             target: NodeId::new(2).unwrap(),
@@ -132,6 +135,7 @@ fn test_recover_initializes_version_id_generator() -> Result<()> {
 
     // Create node (version 1)
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Node").unwrap(),
         properties: PropertyMapBuilder::new().insert("count", 0_i64).build(),
@@ -185,6 +189,7 @@ fn test_recover_handles_gaps_in_ids() -> Result<()> {
     // Create nodes with gaps in IDs
     for id in [1, 5, 10] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(id).unwrap(),
             label: GLOBAL_INTERNER.intern("Node").unwrap(),
             properties: PropertyMap::new(),
@@ -223,6 +228,7 @@ fn test_recover_with_deletes_tracks_max_ids() -> Result<()> {
     // Create nodes 1, 2, 3
     for i in 1..=3 {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Node").unwrap(),
             properties: PropertyMap::new(),
@@ -294,6 +300,7 @@ fn test_recover_single_zero_node_id_advances_generator() -> Result<()> {
     let wal = ConcurrentWalSystem::new(wal_config)?;
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(0).unwrap(),
         label: GLOBAL_INTERNER.intern("Node")?,
         properties: PropertyMap::new(),
@@ -330,6 +337,7 @@ fn test_recover_all_generators_independent() -> Result<()> {
     // Create 3 nodes (node IDs 1, 2, 3 + version IDs 1, 2, 3)
     for i in 1..=3 {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Node").unwrap(),
             properties: PropertyMap::new(),
@@ -341,6 +349,7 @@ fn test_recover_all_generators_independent() -> Result<()> {
     // Create 2 edges (edge IDs 1, 2 + version IDs 4, 5)
     for i in 1..=2 {
         wal.append(WalOperation::CreateEdge {
+            version_id: None,
             edge_id: EdgeId::new(i).unwrap(),
             source: NodeId::new(1).unwrap(),
             target: NodeId::new(2).unwrap(),

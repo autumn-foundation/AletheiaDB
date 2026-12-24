@@ -51,6 +51,7 @@ fn test_large_dataset_recovery_10k_nodes() -> Result<()> {
 
     for i in 1..=LARGE_DATASET_NODE_COUNT {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("LargeNode").unwrap(),
             properties: PropertyMapBuilder::new()
@@ -140,6 +141,7 @@ fn test_large_dataset_recovery_50k_edges() -> Result<()> {
     println!("Creating {node_count} nodes...");
     for i in 1..=node_count {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Node").unwrap(),
             properties: PropertyMap::new(),
@@ -157,6 +159,7 @@ fn test_large_dataset_recovery_50k_edges() -> Result<()> {
         let target = (((i - 1) * 7) % node_count) + 1; // Different pattern for target
 
         wal.append(WalOperation::CreateEdge {
+            version_id: None,
             edge_id: EdgeId::new(i).unwrap(),
             source: NodeId::new(source).unwrap(),
             target: NodeId::new(target).unwrap(),
@@ -246,6 +249,7 @@ fn test_large_dataset_full_recovery() -> Result<()> {
 
     for i in 1..=LARGE_DATASET_NODE_COUNT {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Entity").unwrap(),
             properties: PropertyMapBuilder::new()
@@ -273,6 +277,7 @@ fn test_large_dataset_full_recovery() -> Result<()> {
         let target = (((i - 1) * 31) % LARGE_DATASET_NODE_COUNT) + 1; // Prime multiplier for variety
 
         wal.append(WalOperation::CreateEdge {
+            version_id: None,
             edge_id: EdgeId::new(i).unwrap(),
             source: NodeId::new(source).unwrap(),
             target: NodeId::new(target).unwrap(),
@@ -387,6 +392,7 @@ fn test_large_dataset_with_updates() -> Result<()> {
     // Create nodes
     for i in 1..=node_count {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("VersionedNode").unwrap(),
             properties: PropertyMapBuilder::new()
@@ -485,6 +491,7 @@ fn test_large_dataset_with_deletions() -> Result<()> {
     // Create all nodes
     for i in 1..=node_count {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Node").unwrap(),
             properties: PropertyMapBuilder::new().insert("index", i as i64).build(),
@@ -585,6 +592,7 @@ fn bench_recovery_throughput() -> Result<()> {
         // Create nodes
         for i in 1..=size {
             wal.append(WalOperation::CreateNode {
+                version_id: None,
                 node_id: NodeId::new(i as u64).unwrap(),
                 label: GLOBAL_INTERNER.intern("BenchNode").unwrap(),
                 properties: PropertyMapBuilder::new().insert("i", i as i64).build(),

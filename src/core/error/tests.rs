@@ -628,3 +628,18 @@ fn test_clock_skew_display_zero_drift_is_forward() {
     assert!(!msg.contains("backward"));
     assert!(msg.contains("by 0"));
 }
+
+#[test]
+fn a_locked_database_names_its_holder() {
+    let me = std::process::id();
+    let message = |owner_pid| {
+        StorageError::DatabaseLocked {
+            path: "db".into(),
+            owner_pid,
+        }
+        .to_string()
+    };
+    assert!(message(Some(me)).contains(" in this process"));
+    assert!(message(Some(me + 1)).contains(&format!(" in process {}", me + 1)));
+    assert!(!message(None).contains(" in "), "{}", message(None));
+}

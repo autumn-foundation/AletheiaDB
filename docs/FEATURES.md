@@ -261,8 +261,8 @@ ALETHEIADB_AUTH_MODE=anonymous cargo run --bin aletheia-mcp --features mcp-serve
 
 **Daemon-owned mode (Issue #2905)**: AletheiaDB is single-writer, but MCP
 clients spawn one server process per session — so without a daemon each session
-either gets its own **ephemeral** database or several processes open the **same**
-data directory as unsupported concurrent writers (on Windows the live
+either gets its own **ephemeral** database or is refused, because another
+process has the **same** data directory open (Issue #4030, ADR-0077) (on Windows the live
 `aletheia-mcp.exe` handles also break `cargo install --force` with
 `Access is denied. (os error 5)`). `aletheia daemon start` makes **one**
 `aletheia-daemon` process the local owner of the WAL, indexes, and recovery,
@@ -1048,6 +1048,13 @@ premise's namespace and hop depth. It answers "did a private note get promoted
 into the shared knowledge base?" and "can this agent check what it sees?".
 Cursor-paged and read-only. See
 [docs/guides/derivation-lineage.md](guides/derivation-lineage.md).
+
+**Decision review (experimental, `semantic-temporal`):**
+`review_decision(&DecisionReviewQuery)` answers "was I wrong, or did the world
+move on?" for a past conclusion. It joins derivation lineage and bi-temporal
+reads: each cited premise is judged at the moment the citing version is about,
+and is `holds`, `outdated`, `mistaken`, `overlooked`, `withdrawn` or
+`unresolved`. See [belief-revision.md](guides/belief-revision.md#decision-review-was-i-wrong-or-did-the-world-move-on).
 
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version
