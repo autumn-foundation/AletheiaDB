@@ -134,6 +134,17 @@ fn a_pattern_does_not_cross_an_edge_twice() {
     assert!(aql(&db, "MATCH (a:P)-[:K]->(b)<-[:K]-(c) RETURN c").is_empty());
 }
 
+/// A variable-length hop keeps one of the paths to a node, so its edges do not
+/// block a later hop. The edges of a single hop before it still do.
+#[test]
+fn a_variable_length_hop_does_not_block_its_edges() {
+    let (db, ids) = build(2, &vec![(0, 1)]);
+    let rows = aql(&db, "MATCH (a:P)-[:K*1..2]->(b)<-[:K]-(c) RETURN c");
+    assert_eq!(nodes(&rows), [ids[0]]);
+    let q = "MATCH (a:P)-[:K]->(b)<-[:K*1..2]-(c) RETURN c";
+    assert!(aql(&db, q).is_empty());
+}
+
 /// Each clause has its own relationship uniqueness.
 #[cfg(feature = "cypher")]
 #[test]
