@@ -11,7 +11,6 @@ use sqlparser::ast::{
     Select, SelectItem, SetExpr, Statement, TableFactor, TableWithJoins, Value, ValueWithSpan,
 };
 
-use crate::index::vector::DistanceMetric;
 use crate::query::builder::Query;
 use crate::query::ir::{Predicate, PredicateValue, QueryOp, SortKey};
 use crate::query::plan::QueryHints;
@@ -696,7 +695,7 @@ impl SqlConverter {
                     QueryOp::VectorSearch {
                         embedding,
                         k: effective_k,
-                        metric: *metric,
+                        metric: Some(*metric),
                         property_key: Some(property_key.clone()),
                     },
                 );
@@ -733,7 +732,7 @@ impl SqlConverter {
                     QueryOp::VectorSearch {
                         embedding,
                         k: *k,
-                        metric: DistanceMetric::Cosine,
+                        metric: None,
                         property_key: Some(property_key.clone()),
                     },
                 );
@@ -765,7 +764,7 @@ impl SqlConverter {
                     QueryOp::VectorSearch {
                         embedding,
                         k,
-                        metric: DistanceMetric::Cosine,
+                        metric: None,
                         property_key: Some(property_key.clone()),
                     },
                 );

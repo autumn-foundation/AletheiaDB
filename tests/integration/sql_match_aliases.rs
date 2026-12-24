@@ -3,8 +3,6 @@
 //! The converter used to drop the alias, so `WHERE`, `ORDER BY`, `SELECT` and
 //! a second `MATCH` all read the last node of the pattern.
 
-#![cfg(feature = "sql")]
-
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 

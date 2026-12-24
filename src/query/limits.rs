@@ -367,6 +367,8 @@ pub fn estimate_row_bytes(row: &QueryRow) -> usize {
         }
     }
 
+    total += row.entity_names.iter().map(String::len).sum::<usize>();
+
     if let Some(edge) = &row.edge {
         total += ENTITY_OVERHEAD + edge.properties.serialized_size();
     }

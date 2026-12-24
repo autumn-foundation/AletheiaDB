@@ -17,12 +17,11 @@ use super::converter::SqlConverter;
 use super::error::SqlError;
 use super::match_parser::GraphPattern;
 use super::vector_parser::VectorOp;
-use crate::core::vector::DistanceMetric as RankMetric;
-use crate::index::vector::DistanceMetric as IndexMetric;
 use crate::query::builder::Query;
 use crate::query::ir::{
     QueryOp, ReturnedItem, ScoreComparison, ScoreThreshold, SortKey, VariableOp,
 };
+use crate::query::metric::exact_metric;
 
 /// One hop of the walk. Hop `k` (from 1) binds node `k`; node 0 is the table.
 struct Hop {
@@ -244,12 +243,15 @@ impl SqlConverter {
                         Some(alias) => scope.node(alias)?,
                         None => scope.last(),
                     };
+                    let rank_metric = exact_metric(*metric).ok_or_else(|| {
+                        SqlError::UnsupportedFeature(format!("ranking by {metric:?}"))
+                    })?;
                     let op = QueryOp::RankBySimilarity {
                         embedding: self.resolve_embedding(embedding_ref)?,
                         // The rows that OFFSET skips are ranked rows too.
                         top_k: limit.map(|n| n.saturating_add(offset.unwrap_or(0))),
                         property_key: Some(property_key.clone()),
-                        metric: rank_metric(*metric)?,
+                        metric: Some(rank_metric),
                         threshold: None,
                         score_alias: None,
                     };
@@ -268,7 +270,7 @@ impl SqlConverter {
                         embedding: self.resolve_embedding(embedding_ref)?,
                         top_k: None,
                         property_key: Some(key.to_string()),
-                        metric: RankMetric::Cosine,
+                        metric: None,
                         threshold: Some(ScoreThreshold {
                             op: ScoreComparison::Ge,
                             value: *threshold as f32,
@@ -494,17 +496,6 @@ fn unsupported_item(item: &SelectItem) -> SqlError {
     SqlError::UnsupportedFeature(format!(
         "'{item}' in the SELECT list of a MATCH query. Select *, alias.* or alias.column"
     ))
-}
-
-fn rank_metric(metric: IndexMetric) -> Result<RankMetric, SqlError> {
-    match metric {
-        IndexMetric::Cosine => Ok(RankMetric::Cosine),
-        IndexMetric::Euclidean => Ok(RankMetric::Euclidean),
-        IndexMetric::DotProduct => Ok(RankMetric::DotProduct),
-        other => Err(SqlError::UnsupportedFeature(format!(
-            "ranking a MATCH query by {other:?} distance"
-        ))),
-    }
 }
 
 /// Split `expr` on `AND` into the conditions that must all be true.
