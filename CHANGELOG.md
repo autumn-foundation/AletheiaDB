@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A Cypher query that starts with `OPTIONAL MATCH` honors `AS OF` and
+  `BETWEEN` (#4148). Its first node was read from the current state, so a
+  question about the past got today's nodes with no error. It now reads the
+  nodes `MATCH` reads, and gives one null row when there are none. `EXPLAIN`
+  shows the node scan under `OptionalApply`. In the Rust API, the physical plan
+  step `OptionalPhysicalStep::Scan` no longer has a `label`: the scan is the
+  `input` of `PhysicalOp::OptionalApply`.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

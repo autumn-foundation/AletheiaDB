@@ -451,22 +451,29 @@ impl QueryExecutor {
     /// polls only when a row leaves the plan, so an operator that pulls many
     /// input rows per output row (or none) would otherwise run past the
     /// deadline. Operators that emit at least one row per input row
-    /// (`Project`, `ProjectProvenance`, `Variables`, `OptionalApply`) return to
-    /// the guard often enough and stay unwrapped. `Filter` polls in its own
-    /// loop (see `build_pipe`). With no deadline nothing is wrapped.
+    /// (`Project`, `ProjectProvenance`, `Variables`, `OptionalApply` over seed
+    /// rows) return to the guard often enough and stay unwrapped. `Filter`
+    /// polls in its own loop (see `build_pipe`). With no deadline nothing is
+    /// wrapped.
     fn poll_deadline_between(
         &self,
         op: &PhysicalOp,
         input: Box<dyn ResultIterator>,
     ) -> Box<dyn ResultIterator> {
-        if matches!(
-            op,
+        use crate::query::planner::physical::OptionalPhysicalStep;
+
+        let returns_often = match op {
             PhysicalOp::Project { .. }
-                | PhysicalOp::ProjectProvenance { .. }
-                | PhysicalOp::Variables { .. }
-                | PhysicalOp::OptionalApply { .. }
-                | PhysicalOp::Filter { .. }
-        ) {
+            | PhysicalOp::ProjectProvenance { .. }
+            | PhysicalOp::Variables { .. }
+            | PhysicalOp::Filter { .. } => true,
+            // The standalone form can drop every row of its scan.
+            PhysicalOp::OptionalApply { steps, .. } => {
+                !matches!(steps.first(), Some(OptionalPhysicalStep::Scan))
+            }
+            _ => false,
+        };
+        if returns_often {
             return input;
         }
         match self.deadline_poll() {
@@ -824,8 +831,8 @@ impl QueryExecutor {
     /// Build an `OptionalApply` (OPTIONAL MATCH) over its built input.
     ///
     /// With a restricting namespace scope (Issue #3349, PR2), the
-    /// sub-pipeline's source and hops are scope-bounded, as in the main
-    /// pipeline. The unscoped path uses the plain constructor.
+    /// sub-pipeline's hops are scope-bounded, as in the main pipeline. The
+    /// scope already bounds `input_iter`. The unscoped path uses the plain constructor.
     fn build_optional_apply(
         &self,
         input_iter: Box<dyn ResultIterator>,

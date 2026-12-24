@@ -3925,6 +3925,122 @@ fn test_e2e_one_dimension_as_of_traverses_edges_at_that_time() {
     assert_eq!(names("MATCH (x:Src)-[:E]->(y) RETURN y"), ["new"]);
 }
 
+/// Fixture for Issue #4148. `alice` is valid from 1_000. `bob` is valid from
+/// 1_000 as "bob v1" and from 5_000 as "bob v2". `ghost` is valid over
+/// [1_000, 3_000). `newbie` is valid from 20_000. `alice-[:E]->bob` holds from
+/// 1_000.
+fn leading_optional_as_of_db() -> AletheiaDB {
+    let db = AletheiaDB::new().unwrap();
+    let node = |name: &str, valid_from: i64| {
+        db.create_node_with_valid_time("P", person(name), Some(valid_from.into()))
+            .unwrap()
+    };
+    let (alice, bob, ghost) = (
+        node("alice", 1_000),
+        node("bob v1", 1_000),
+        node("ghost", 1_000),
+    );
+    node("newbie", 20_000);
+    db.update_node_with_valid_time(bob, person("bob v2"), Some(5_000.into()))
+        .unwrap();
+    db.retract_node(ghost, 3_000.into()).unwrap();
+    let props = PropertyMapBuilder::new().build();
+    db.create_edge_with_valid_time(alice, bob, "E", props, Some(1_000.into()))
+        .unwrap();
+    db
+}
+
+/// #4148: a leading `OPTIONAL MATCH` reads the nodes the temporal clause asks
+/// for, as `MATCH` does. When `MATCH` has no row it gives one null row.
+#[test]
+fn test_e2e_leading_optional_match_honors_temporal_clause() {
+    let db = leading_optional_as_of_db();
+    let rows = |q: &str| collect_rows(db.execute_cypher(q).unwrap());
+
+    let clauses: [(&str, &[&str]); 7] = [
+        ("AS OF VALID_TIME '2000'", &["alice", "bob v1", "ghost"]),
+        ("AS OF VALID_TIME '10000'", &["alice", "bob v2"]),
+        ("AS OF VALID_TIME '30000'", &["alice", "bob v2", "newbie"]),
+        ("AS OF VALID_TIME '500'", &[]),
+        ("AS OF SYSTEM_TIME '500'", &[]),
+        ("BETWEEN '100' AND '500'", &[]),
+        ("", &["alice", "bob v2", "newbie"]),
+    ];
+    for (clause, want) in clauses {
+        let q = format!("MATCH (n:P) {clause} RETURN n");
+        assert_eq!(sorted_names(&rows(&q)), want, "{q}");
+
+        let q = format!("OPTIONAL {q}");
+        let got = rows(&q);
+        assert_eq!(sorted_names(&got), want, "{q}");
+        assert_eq!(got.len(), want.len().max(1), "{q}");
+        assert_eq!(got[0].entity.is_null(), want.is_empty(), "{q}");
+    }
+
+    // A range that matches rows agrees with `MATCH` too.
+    let q = "MATCH (n:P) BETWEEN '6000' AND '30000' RETURN n";
+    let want = sorted_names(&rows(q));
+    assert!(!want.is_empty());
+    assert_eq!(sorted_names(&rows(&format!("OPTIONAL {q}"))), want);
+}
+
+/// #4148: the `WHERE` and the first hop of a leading `OPTIONAL MATCH` start
+/// from the nodes at the requested time.
+#[test]
+fn test_e2e_leading_optional_match_as_of_filters_and_hops() {
+    let db = leading_optional_as_of_db();
+    let cases: [(&str, &[&str]); 5] = [
+        (
+            "OPTIONAL MATCH (n:P) WHERE n.name = 'bob v1' AS OF VALID_TIME '2000' RETURN n",
+            &["bob v1"],
+        ),
+        (
+            "OPTIONAL MATCH (n:P {name: 'bob v2'}) AS OF VALID_TIME '2000' RETURN n",
+            &[],
+        ),
+        (
+            "OPTIONAL MATCH (x:P)-[:E]->(y) AS OF VALID_TIME '2000' RETURN y",
+            &["bob v1"],
+        ),
+        (
+            "OPTIONAL MATCH (x:P {name: 'bob v1'})<-[:E]-(y) AS OF VALID_TIME '2000' RETURN y",
+            &["alice"],
+        ),
+        (
+            "OPTIONAL MATCH (x:P)-[:E]->(y) AS OF VALID_TIME '500' RETURN y",
+            &[],
+        ),
+    ];
+    for (q, want) in cases {
+        let got = collect_rows(db.execute_cypher(q).unwrap());
+        assert_eq!(sorted_names(&got), want, "{q}");
+        assert_eq!(got.len(), want.len().max(1), "{q}");
+    }
+}
+
+/// #4148: a namespace scope still bounds a leading `OPTIONAL MATCH` when its
+/// scan reads history.
+#[test]
+fn test_e2e_leading_optional_match_as_of_stays_in_namespace_scope() {
+    use crate::core::namespace::{Namespace, NamespaceScope};
+
+    let db = AletheiaDB::new().unwrap();
+    for (name, space) in [("mine", "agent:a"), ("theirs", "agent:b")] {
+        db.create_node_in_namespace("P", person(name), space)
+            .unwrap();
+    }
+    let scope = NamespaceScope::single(Namespace::new("agent:a").unwrap());
+    for clause in [
+        "",
+        "AS OF VALID_TIME '2999-01-01T00:00:00Z'",
+        "BETWEEN '2000-01-01T00:00:00Z' AND '2999-01-01T00:00:00Z'",
+    ] {
+        let q = format!("OPTIONAL MATCH (n:P) {clause} RETURN n");
+        let got = collect_rows(db.execute_cypher_scoped(&q, scope.clone()).unwrap());
+        assert_eq!(sorted_names(&got), ["mine"], "{q}");
+    }
+}
+
 /// #4003: the `QueryBuilder` one-dimension forms agree with Cypher, from a
 /// node lookup as well as a label scan.
 #[test]

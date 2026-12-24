@@ -3410,9 +3410,7 @@ fn test_optional_apply_standalone_unmatched_bare_null_row() {
 
     let mut iter = OptionalApplyIterator::new(
         Box::new(EmptyIterator),
-        vec![OptionalPhysicalStep::Scan {
-            label: Some("Person".to_string()),
-        }],
+        vec![OptionalPhysicalStep::Scan],
         current,
         historical,
     );
