@@ -426,46 +426,51 @@ pub(crate) fn shape_response(
     // a larger budget makes the disclosed `budget` block's own numbers
     // (`effective_max_bytes`, `requested_max_tokens`) wider, so a naive "size at
     // the current tiny cap" underestimates. Iterate to a fixpoint, simulating
-    // the caller re-issuing `max_response_tokens = min_tokens`, until the
-    // minimal-rung candidate actually fits that budget (Issue #3353 AC6/T6).
-    let mut min_bytes = measured_bytes(&minimal_candidate(
-        &value,
-        minimal_rung,
-        summarized,
-        budget,
-        tool,
-        args,
-        cap,
-    ));
-    let mut min_tokens = (min_bytes as u64).div_ceil(BYTES_PER_TOKEN);
-    for _ in 0..8 {
-        let probe_cap = min_tokens.saturating_mul(BYTES_PER_TOKEN);
-        let probe = BudgetRequest {
-            effective_bytes: probe_cap,
-            max_tokens: Some(min_tokens),
-            max_bytes: None,
-            priority_properties: budget.priority_properties.clone(),
-        };
-        let cand = minimal_candidate(
+    // the caller re-issuing at the minimum in each form it can take, until the
+    // minimal-rung candidate fits in all of them (Issue #3353 AC6/T6, #4093).
+    let minimal_bytes = |request: &BudgetRequest| {
+        measured_bytes(&minimal_candidate(
             &value,
             minimal_rung,
             summarized,
-            &probe,
+            request,
             tool,
             args,
-            probe_cap,
-        );
-        let b = measured_bytes(&cand);
-        min_bytes = b;
-        if b as u64 <= probe_cap {
-            break;
+            request.effective_bytes,
+        )) as u64
+    };
+    let mut min_tokens = minimal_bytes(budget).div_ceil(BYTES_PER_TOKEN);
+    for _ in 0..8 {
+        let overflow = reissue_requests(min_tokens, &budget.priority_properties)
+            .iter()
+            .map(&minimal_bytes)
+            .find(|&bytes| bytes > min_tokens.saturating_mul(BYTES_PER_TOKEN));
+        match overflow {
+            Some(bytes) => min_tokens = bytes.div_ceil(BYTES_PER_TOKEN),
+            None => break,
         }
-        min_tokens = (b as u64).div_ceil(BYTES_PER_TOKEN);
     }
-    // Report the fitting token budget (and its byte equivalent) so re-issuing at
-    // `min_viable_tokens` — or `min_viable_bytes` — succeeds.
-    let report_bytes = (min_tokens.saturating_mul(BYTES_PER_TOKEN)).max(min_bytes as u64) as usize;
+    let report_bytes = min_tokens.saturating_mul(BYTES_PER_TOKEN) as usize;
     Err(too_small_error(report_bytes, budget))
+}
+
+/// The requests a caller can make from a too-small error that reports
+/// `min_tokens`: by tokens, by bytes, or by both. The byte cap is the same in
+/// all three, but the `budget` block echoes the requested numbers (`null` when
+/// absent), so the size of the response differs between them (Issue #4093).
+fn reissue_requests(min_tokens: u64, priority_properties: &[String]) -> [BudgetRequest; 3] {
+    let min_bytes = min_tokens.saturating_mul(BYTES_PER_TOKEN);
+    [
+        (Some(min_tokens), None),
+        (None, Some(min_bytes)),
+        (Some(min_tokens), Some(min_bytes)),
+    ]
+    .map(|(max_tokens, max_bytes)| BudgetRequest {
+        effective_bytes: min_bytes,
+        max_tokens,
+        max_bytes,
+        priority_properties: priority_properties.to_vec(),
+    })
 }
 
 /// Attach the `budget` block for `rung` and keep it if the response then fits

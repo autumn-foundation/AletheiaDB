@@ -676,8 +676,8 @@ properties to protect; they out-survive unprotected ones at every rung.
 budget (only per-result payloads degrade), and temporal responses never omit
 temporal coordinates. A budget too small for even the minimal rung returns a
 #3234 `INVALID_ARGUMENT` stating a minimum viable budget that is self-consistent
-(re-issuing at the reported `min_viable_tokens` succeeds) — never a silently
-empty success. Omitting the budget parameters reproduces prior behavior exactly,
+(re-issuing at the reported `min_viable_tokens` or `min_viable_bytes` succeeds)
+— never a silently empty success. Omitting the budget parameters reproduces prior behavior exactly,
 and a **misspelled/unknown budget key** (e.g. `max_tokens`) is ignored — the
 full response is returned — so use the exact key names. Write/admin tools are out
 of scope. See
