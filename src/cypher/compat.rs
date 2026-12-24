@@ -382,6 +382,12 @@ fn supported_execute_cases() -> Vec<Case> {
         ),
         Case::new(
             "patterns",
+            "out_edge_target_label_excludes_other_labels",
+            "MATCH (a:Person)-[:WORKS_AT]->(c:Person) RETURN c",
+            Executes(0),
+        ),
+        Case::new(
+            "patterns",
             "in_edge",
             "MATCH (a:Person {name: 'Bob'})<-[:KNOWS]-(x) RETURN x",
             Executes(1),

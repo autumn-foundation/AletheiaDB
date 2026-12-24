@@ -850,6 +850,13 @@ harness = false
 path = "benches/mcp_round_trip.rs"
 required-features = ["mcp-server", "config-toml"]
 
+# Timeout-race worker cost of a cheap MCP read, one and four callers (Issue #4104).
+[[bench]]
+name = "mcp_timed_reads"
+harness = false
+path = "benches/mcp_timed_reads.rs"
+required-features = ["mcp-server"]
+
 # Crypto-shred designation overhead + non-designated zero-regression (Issue #3665, AC8).
 # Quantifies sealed-write latency/throughput vs plain writes and the <2us
 # non-designated single-hop guarantee. Requires the audit-export feature that
