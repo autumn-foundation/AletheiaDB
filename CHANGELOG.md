@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `QueryOp::VectorSearch.metric` and
+  `QueryOp::RankBySimilarity.metric` (and their logical-plan forms) are now
+  `Option`: `None` means the metric of the vector index. AQL `RankClause` has a
+  new `metric` field.
+- `rank_by_similarity`, `traverse_and_rank` and AQL `RANK BY SIMILARITY` score
+  with the metric of the vector index. They used cosine on every index. On an
+  index with a Haversine, Hamming, Tanimoto or custom metric they are refused
+  unless the query names a metric.
+
+### Added
+
+- AQL `RANK BY SIMILARITY TO <embedding> USING <metric>`, and
+  `RankBySimilarityBuilder::metric`.
+
+### Fixed
+
+- A vector search that names a metric the index does not have gives the rows of
+  that metric (Issue #4119). AQL `SIMILAR TO ... USING`, SQL `<=>` / `<->` and
+  `find_similar_with_metric` ignored it and returned the index's order. Such a
+  search is now exact: it scans the nodes, and the plan shows
+  `ExactVectorSearch`.
+- A query on the default vector property reads `embedding`. With several vector
+  indexes it read the property that is first in the alphabet.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`
