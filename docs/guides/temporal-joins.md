@@ -90,6 +90,9 @@ For 1 driver with 100 versions and 1 joined entity that is **~101 calls**; the
 `ALIGN` form is **one** query — a ≥ 99% round-trip reduction, and over MCP the
 difference between one `< 30ms` response and 100+ sequential calls.
 
+The query reads the history of each bound entity once, however many matched
+rows share it: the customer of 300 orders costs one history read, not 300.
+
 ## Boundary and dimension semantics (the falsifiable contract)
 
 - **Half-open `[from, to)`**, consistent with the storage model and the `#3363`

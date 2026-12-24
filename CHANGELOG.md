@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the confidence its record supports. Read-only.
 ### Changed
 
+- **AQL temporal joins read a shared entity's history once per query.** An
+  `ALIGN` query rebuilt the history of every participant for every matched
+  row, so a customer with 300 orders was read 300 times, under the history
+  read lock. It is now read once. On the temporal join workload, the queries
+  run 60% fewer instructions and rebuild 82% fewer versions. Results are
+  unchanged.
 - **Point-in-time finds make far fewer allocations.** Every as-of read of a
   node or edge put the version it found in a one-element heap list.
   `TemporalIndexes` now keeps up to two visible versions inline. On the

@@ -92,3 +92,100 @@ data needs O(distinct participants), and it all happens under that guard.
 `temporal_join_reads_a_shared_participant_once`
 (`tests/traversal_path_alloc.rs`) fails on this commit: 92 allocations per
 additional order of a customer with 60 versions.
+
+## Change
+
+`TemporalJoinIterator::drain` (`src/query/executor/iterators.rs`) counts how
+many participant slots name each node before it takes the read guard. While it
+aligns, a row takes a node's timeline, and hands it on if a later row still
+needs that node. The timeline is dropped after its last use, so a node matched
+once is never kept.
+
+Why it stays correct: a timeline is a function of the node id and the
+transaction-time coordinate. The coordinate is fixed for the query, and one
+`historical` read guard spans all rows, so no write can fall between two uses.
+Nothing outlives the drain.
+
+A row that names one node in both roles (a self-loop) reads that history one
+extra time. Edge presence is not shared: each edge is matched once.
+
+No index, on-disk format, lock order, plan or public API change.
+
+## After
+
+Plans: unchanged.
+
+### Instructions (callgrind, same harness and fixture)
+
+| Purchases | statement | before | after | delta |
+|---:|---|---:|---:|---:|
+| 500 | all | 145,457,094 | 46,992,657 | -67.7% |
+| 500 | q0 | 117,349,761 | 34,973,257 | -70.2% |
+| 500 | q1 | 10,315,219 | 8,868,071 | -14.0% |
+| 500 | q2 | 16,856,624 | 2,353,311 | -86.0% |
+| 500 | q3 | 842,399 | 848,828 | +0.8% |
+| 2,000 | all | 471,958,330 | 188,960,752 | **-60.0%** |
+| 2,000 | q0 | 385,749,117 | 144,907,569 | -62.4% |
+| 2,000 | q1 | 47,125,870 | 38,123,138 | -19.1% |
+| 2,000 | q2 | 40,580,505 | 5,574,479 | -86.3% |
+| 2,000 | q3 | 648,876 | 641,028 | -1.2% |
+| 8,000 | all | 1,840,833,569 | 938,771,359 | -49.0% |
+| 8,000 | q0 | 1,497,256,589 | 759,827,265 | -49.3% |
+| 8,000 | q1 | 234,217,103 | 167,601,527 | -28.4% |
+| 8,000 | q2 | 107,719,793 | 13,585,331 | -87.4% |
+| 8,000 | q3 | 814,645 | 823,425 | +1.1% |
+
+q3 shares nothing: its difference is within about 1% in both directions.
+
+### Storage calls (callgrind)
+
+| Purchases | `get_node_history` calls | after | versions reconstructed | after |
+|---:|---:|---:|---:|---:|
+| 500 | 5,406 | 2,961 | 64,355 | 9,077 (-85.9%) |
+| 2,000 | 21,000 | 11,499 | 199,317 | 35,124 (**-82.4%**) |
+| 8,000 | 82,576 | 45,276 | 683,288 | 139,149 (-79.6%) |
+
+For q2, one customer's orders, 5 rounds at 2,000 purchases: 832 history reads
+before, 421 after. The reads left are the orders, each a distinct entity, plus
+the customer once per round.
+
+The join without its input falls from 420.8M to 143.1M Ir at 2,000 purchases
+(-66.0%). Almost all of that runs under the `historical` read guard, which
+blocks writers.
+
+### Allocations (DHAT, 2,000 purchases, 5 rounds minus a 0-round run)
+
+| | before | after | delta |
+|---|---:|---:|---:|
+| blocks | 479,551 | 259,403 | -45.9% |
+| bytes | 115,949,099 | 40,219,195 | -65.3% |
+| peak live bytes, whole run | 22,497,420 | 22,574,524 | +0.3% |
+
+### Equivalence
+
+- `verify`: 0 mismatches in 80 queries at each size.
+- `dump`: digests unchanged: 500 `95bbfe0322e10d62`, 2,000
+  `117f33ce790a6988`, 8,000 `9dc1de6b75c6f565`.
+- The batch-against-single-rows proptest passes, and
+  `temporal_join_reads_a_shared_participant_once` now passes.
+
+### What is left
+
+Each remaining read builds a hash map per timeline to resolve same-instant
+corrections, and `get_node_history` copies the label into a new `String` per
+version. Past about 10,000 versions, the reconstruction cache starts to miss,
+so the 8,000-purchase run spends 22% of its instructions on rebuilding
+versions.
+
+## Reproduce
+
+```text
+cargo build --profile bench --example ledger_temporal_join_workload
+LEDGER_MODE=verify  target/release/examples/ledger_temporal_join_workload
+LEDGER_MODE=dump    target/release/examples/ledger_temporal_join_workload
+LEDGER_MODE=explain target/release/examples/ledger_temporal_join_workload
+LEDGER_NODES=2000 valgrind --tool=callgrind --toggle-collect='*run_queries*' \
+    target/release/examples/ledger_temporal_join_workload
+LEDGER_QUERY_ITERS=5 valgrind --tool=dhat target/release/examples/ledger_temporal_join_workload
+LEDGER_QUERY_ITERS=0 valgrind --tool=dhat target/release/examples/ledger_temporal_join_workload
+```
