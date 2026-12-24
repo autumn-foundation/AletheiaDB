@@ -173,6 +173,9 @@ use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::*;
 use super::version_id_hint;
 use crate::auth::{AccessClass, AuthMode, Principal};
+use worker_pool::{Job, WorkerPool};
+
+mod worker_pool;
 
 /// The entity a point-in-time read asked for (see `at_time_error`).
 #[derive(Debug, Clone, Copy)]
@@ -348,6 +351,9 @@ pub struct AletheiaMcpServer {
     /// occupying capacity. Shared across clones so the cloned server used for
     /// the race sees the same live count.
     in_flight_queries: Arc<AtomicUsize>,
+    /// Reusable worker threads for the timeout race (Issue #4104). Shared
+    /// across clones, like the in-flight count that bounds it.
+    workers: Arc<WorkerPool>,
     /// Optional embedding-model handle (Issue #2906). Present only when the
     /// `embeddings` feature is compiled AND a model has been configured via
     /// [`with_embedder`](Self::with_embedder). `None` -> the embedding tools
@@ -409,7 +415,7 @@ enum AwaitChangesStep {
 }
 
 /// RAII slot in the bounded in-flight-query pool (Issue #3368). Decrements the
-/// shared counter on drop — which happens inside the spawned worker closure
+/// shared counter on drop — which happens on the worker thread
 /// when the WORKER finishes (never when the caller merely times out), so a
 /// discarded-but-still-running query keeps holding its slot until it actually
 /// completes.
@@ -537,6 +543,7 @@ impl AletheiaMcpServer {
             query_limits: Arc::new(QueryLimitsConfig::default()),
             limit_counters: Arc::new(LimitCounters::default()),
             in_flight_queries: Arc::new(AtomicUsize::new(0)),
+            workers: Arc::new(WorkerPool::new()),
             #[cfg(feature = "embeddings")]
             embedder: None,
         }
@@ -680,6 +687,7 @@ impl AletheiaMcpServer {
             query_limits: Arc::new(QueryLimitsConfig::default()),
             limit_counters: Arc::new(LimitCounters::default()),
             in_flight_queries: Arc::new(AtomicUsize::new(0)),
+            workers: Arc::new(WorkerPool::new()),
             #[cfg(feature = "embeddings")]
             embedder: None,
         }
@@ -9650,7 +9658,7 @@ impl AletheiaMcpServer {
     /// (Issue #3368).
     ///
     /// When `timeout_ms` is `0` (unlimited), the query runs inline with no
-    /// overhead. Otherwise it runs on a dedicated thread raced against the
+    /// overhead. Otherwise it runs on a worker thread raced against the
     /// deadline: if the deadline elapses first the caller gets a prompt,
     /// structured `RESOURCE_EXHAUSTED` timeout error (retriable — the `query`
     /// tool is read-only, so a tightened retry is always sound). Mirroring the
@@ -9668,16 +9676,16 @@ impl AletheiaMcpServer {
         scope: Option<crate::core::namespace::NamespaceScope>,
     ) -> CallToolResult {
         if effective.timeout_ms == 0 {
-            // Inline (unlimited-timeout) path: no worker thread is spawned, so
+            // Inline (unlimited-timeout) path: no worker thread is used, so
             // the in-flight guard does not apply (Issue #3368).
             return self.execute_query_core(effective, &language, &req, row_limit, &scope);
         }
 
         // Bounded in-flight-query DoS guard (Issue #3368): the timeout race
-        // spawns a detached, non-cancellable worker; without a cap a caller
+        // occupies a detached, non-cancellable worker; without a cap a caller
         // could pile up thousands of still-running expensive queries. Acquire a
-        // slot before spawning; at the cap, reject with a retriable UNAVAILABLE
-        // rather than spawning yet another worker.
+        // slot before taking a worker; at the cap, reject with a retriable
+        // UNAVAILABLE rather than starting yet another worker.
         let cap = self.query_limits.max_in_flight_queries;
         let guard = match self.try_acquire_in_flight(cap) {
             Some(guard) => guard,
@@ -9735,7 +9743,7 @@ impl AletheiaMcpServer {
     /// deterministic panic can never masquerade as an infinitely-retriable
     /// timeout.
     ///
-    /// `f` runs on a dedicated thread and is **not** cancelled on timeout — it
+    /// `f` runs on a [`WorkerPool`] thread and is **not** cancelled on timeout — it
     /// runs to completion and its result is discarded — so the caller's wait is
     /// bounded without engine-level cancellation (mirroring the HTTP `/query`
     /// surface). `f` must therefore be free of externally-visible side effects
@@ -9747,21 +9755,17 @@ impl AletheiaMcpServer {
     where
         F: FnOnce() -> CallToolResult + Send + 'static,
     {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            // Hold the in-flight slot for the worker's whole lifetime; it is
-            // released when `_guard` drops at the end of this closure — even if
-            // the caller already timed out and discarded the result.
-            let _guard = guard;
-            // A send error only means the receiver already timed out and went
-            // away; the computed result is simply discarded.
-            let _ = tx.send(f());
+        let (reply, rx) = std::sync::mpsc::channel();
+        self.workers.submit(Job {
+            slot: guard,
+            run: Box::new(f),
+            reply,
         });
         match rx.recv_timeout(std::time::Duration::from_millis(timeout_ms)) {
             Ok(result) => RaceOutcome::Completed(result),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => RaceOutcome::TimedOut,
-            // The sender dropped without sending — the worker panicked (or was
-            // otherwise torn down). Do NOT treat this as a timeout.
+            // The sender dropped without sending — the worker panicked, or the
+            // OS refused to start one. Do NOT treat this as a timeout.
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => RaceOutcome::WorkerDied,
         }
     }
@@ -9785,7 +9789,7 @@ impl AletheiaMcpServer {
     }
 
     /// Build the structured in-flight-capacity error (Issue #3368): the bounded
-    /// worker pool is full, so the query was rejected instead of spawning yet
+    /// worker pool is full, so the query was rejected instead of starting yet
     /// another non-cancellable worker. Retriable `UNAVAILABLE` — the caller
     /// should back off and retry once load subsides.
     fn in_flight_capacity_error(&self, language: &str, cap: usize) -> CallToolResult {
@@ -10364,7 +10368,7 @@ impl AletheiaMcpServer {
     /// covered tools this resolves the server-default effective limits (no
     /// per-call override in v1):
     ///
-    /// - **Timeout.** The zero-overhead inline path (no thread spawn, no clone,
+    /// - **Timeout.** The zero-overhead inline path (no worker, no clone,
     ///   no in-flight guard) applies **only when the effective timeout is `0`**
     ///   — i.e. the `disabled()` config. Under the *default* config the
     ///   effective timeout is 30_000 ms (not 0), so each covered call takes the
@@ -10374,9 +10378,9 @@ impl AletheiaMcpServer {
     ///   outcome maps to the retriable `RESOURCE_EXHAUSTED` timeout error, a
     ///   `WorkerDied` (panic) outcome to the non-retriable INTERNAL error. The
     ///   response bytes are unchanged versus a bare `dispatch_read_tool`, but
-    ///   the per-call worker spawn is real overhead on hot-path reads
-    ///   (including cheap `get_node_at_time` / `get_edge_at_time`); a
-    ///   quantifying micro-benchmark is a deferred (Lane-2) follow-up.
+    ///   the handoff to a [`WorkerPool`] thread and back is real overhead on
+    ///   cheap reads such as `get_node_at_time`. `benches/mcp_timed_reads.rs`
+    ///   measures it.
     /// - **Byte cap.** A *non-error* response is then held to the effective
     ///   response-byte cap post-hoc (see
     ///   [`enforce_result_byte_cap`](Self::enforce_result_byte_cap)); errors

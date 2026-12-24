@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
+  worker threads instead of starting one per call. With four concurrent
+  callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and
+  one caller waits about half as long. The timeout, the in-flight cap and every
+  response are unchanged. See ADR-0081 (Issue #4104).
 ### Fixed
 
 - A Cypher `RETURN` with a vector score alias answers with every item. Through
