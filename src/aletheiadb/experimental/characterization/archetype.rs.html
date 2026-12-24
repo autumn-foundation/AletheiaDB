@@ -13,9 +13,9 @@
 <a href=#13 id=13 data-nosnippet>13</a>
 <a href=#14 id=14 data-nosnippet>14</a></span><span class="kw">use </span><span class="kw">crate</span>::AletheiaDB;
 <a href=#15 id=15 data-nosnippet>15</a><span class="kw">use </span><span class="kw">crate</span>::api::transaction::ReadOps;
-<a href=#16 id=16 data-nosnippet>16</a><span class="kw">use </span><span class="kw">crate</span>::core::error::{Error, <span class="prelude-ty">Result</span>};
+<a href=#16 id=16 data-nosnippet>16</a><span class="kw">use </span><span class="kw">crate</span>::core::error::{Error, <span class="prelude-ty">Result</span>, VectorError};
 <a href=#17 id=17 data-nosnippet>17</a><span class="kw">use </span><span class="kw">crate</span>::core::id::NodeId;
-<a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span><span class="kw">crate</span>::core::vector::ops;
+<a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span><span class="kw">crate</span>::core::vector::{ops, validate_vector};
 <a href=#19 id=19 data-nosnippet>19</a>
 <a href=#20 id=20 data-nosnippet>20</a><span class="doccomment">/// Result of an archetype analysis for a specific node.
 <a href=#21 id=21 data-nosnippet>21</a></span><span class="attr">#[derive(Debug, Clone)]
@@ -55,90 +55,106 @@
 <a href=#55 id=55 data-nosnippet>55</a>    ///
 <a href=#56 id=56 data-nosnippet>56</a>    /// # Returns
 <a href=#57 id=57 data-nosnippet>57</a>    /// An `ArchetypeResult` containing the centroid and sorted purity scores.
-<a href=#58 id=58 data-nosnippet>58</a>    </span><span class="kw">pub fn </span>analyze(<span class="kw-2">&amp;</span><span class="self">self</span>, nodes: <span class="kw-2">&amp;</span>[NodeId], property_name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;ArchetypeResult&gt; {
-<a href=#59 id=59 data-nosnippet>59</a>        <span class="kw">if </span>nodes.is_empty() {
-<a href=#60 id=60 data-nosnippet>60</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(Error::other(<span class="string">"Cannot analyze empty node list"</span>));
-<a href=#61 id=61 data-nosnippet>61</a>        }
-<a href=#62 id=62 data-nosnippet>62</a>
-<a href=#63 id=63 data-nosnippet>63</a>        <span class="kw">let </span><span class="kw-2">mut </span>vectors = Vec::new();
-<a href=#64 id=64 data-nosnippet>64</a>        <span class="kw">let </span><span class="kw-2">mut </span>valid_nodes = Vec::new();
-<a href=#65 id=65 data-nosnippet>65</a>
-<a href=#66 id=66 data-nosnippet>66</a>        <span class="self">self</span>.db.read(|tx| {
-<a href=#67 id=67 data-nosnippet>67</a>            <span class="kw">for </span><span class="kw-2">&amp;</span>node_id <span class="kw">in </span>nodes {
-<a href=#68 id=68 data-nosnippet>68</a>                <span class="kw">if let </span><span class="prelude-val">Ok</span>(node) = tx.get_node(node_id) {
-<a href=#69 id=69 data-nosnippet>69</a>                    <span class="attr">#[allow(clippy::collapsible_if)]
-<a href=#70 id=70 data-nosnippet>70</a>                    </span><span class="kw">if let </span><span class="prelude-val">Some</span>(prop) = node.get_property(property_name).and_then(|p| p.as_vector())
-<a href=#71 id=71 data-nosnippet>71</a>                    {
-<a href=#72 id=72 data-nosnippet>72</a>                        vectors.push(prop.to_vec());
-<a href=#73 id=73 data-nosnippet>73</a>                        valid_nodes.push(node_id);
-<a href=#74 id=74 data-nosnippet>74</a>                    }
-<a href=#75 id=75 data-nosnippet>75</a>                }
-<a href=#76 id=76 data-nosnippet>76</a>            }
-<a href=#77 id=77 data-nosnippet>77</a>            <span class="prelude-val">Ok</span>::&lt;(), Error&gt;(())
-<a href=#78 id=78 data-nosnippet>78</a>        })<span class="question-mark">?</span>;
-<a href=#79 id=79 data-nosnippet>79</a>
-<a href=#80 id=80 data-nosnippet>80</a>        <span class="kw">if </span>vectors.is_empty() {
-<a href=#81 id=81 data-nosnippet>81</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(Error::other(
-<a href=#82 id=82 data-nosnippet>82</a>                <span class="string">"None of the provided nodes have the specified vector property"</span>,
-<a href=#83 id=83 data-nosnippet>83</a>            ));
-<a href=#84 id=84 data-nosnippet>84</a>        }
-<a href=#85 id=85 data-nosnippet>85</a>
-<a href=#86 id=86 data-nosnippet>86</a>        <span class="comment">// 1. Calculate the Centroid (Archetype)
-<a href=#87 id=87 data-nosnippet>87</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>centroid = <span class="self">Self</span>::average_vectors(<span class="kw-2">&amp;</span>vectors)<span class="question-mark">?</span>;
-<a href=#88 id=88 data-nosnippet>88</a>        ops::normalize_in_place(<span class="kw-2">&amp;mut </span>centroid);
-<a href=#89 id=89 data-nosnippet>89</a>
-<a href=#90 id=90 data-nosnippet>90</a>        <span class="comment">// 2. Calculate Purity Scores
-<a href=#91 id=91 data-nosnippet>91</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>node_results = Vec::with_capacity(valid_nodes.len());
-<a href=#92 id=92 data-nosnippet>92</a>        <span class="kw">for </span>(i, vec) <span class="kw">in </span>vectors.iter().enumerate() {
-<a href=#93 id=93 data-nosnippet>93</a>            <span class="kw">let </span><span class="kw-2">mut </span>normalized_vec = vec.clone();
-<a href=#94 id=94 data-nosnippet>94</a>            ops::normalize_in_place(<span class="kw-2">&amp;mut </span>normalized_vec);
-<a href=#95 id=95 data-nosnippet>95</a>
-<a href=#96 id=96 data-nosnippet>96</a>            <span class="kw">let </span>similarity = ops::cosine_similarity(<span class="kw-2">&amp;</span>centroid, <span class="kw-2">&amp;</span>normalized_vec)<span class="question-mark">?</span>;
-<a href=#97 id=97 data-nosnippet>97</a>            <span class="comment">// Cosine similarity ranges from -1.0 to 1.0. We normalize it to 0.0 - 1.0 for purity.
-<a href=#98 id=98 data-nosnippet>98</a>            </span><span class="kw">let </span>purity_score = ((similarity + <span class="number">1.0</span>) / <span class="number">2.0</span>).clamp(<span class="number">0.0</span>, <span class="number">1.0</span>);
-<a href=#99 id=99 data-nosnippet>99</a>
-<a href=#100 id=100 data-nosnippet>100</a>            node_results.push(ArchetypeNodeResult {
-<a href=#101 id=101 data-nosnippet>101</a>                node_id: valid_nodes[i],
-<a href=#102 id=102 data-nosnippet>102</a>                purity_score,
-<a href=#103 id=103 data-nosnippet>103</a>            });
-<a href=#104 id=104 data-nosnippet>104</a>        }
+<a href=#58 id=58 data-nosnippet>58</a>    ///
+<a href=#59 id=59 data-nosnippet>59</a>    /// # Errors
+<a href=#60 id=60 data-nosnippet>60</a>    /// Returns [`VectorError::InvalidVector`] if a node's vector contains NaN or
+<a href=#61 id=61 data-nosnippet>61</a>    /// infinity, because one such value makes the centroid and every score
+<a href=#62 id=62 data-nosnippet>62</a>    /// meaningless. The error names the node. The same error is returned if the
+<a href=#63 id=63 data-nosnippet>63</a>    /// vectors are so large that their sum overflows `f32`.
+<a href=#64 id=64 data-nosnippet>64</a>    ///
+<a href=#65 id=65 data-nosnippet>65</a>    /// Also returns an error if `nodes` is empty, if no node has the property,
+<a href=#66 id=66 data-nosnippet>66</a>    /// or if the vectors have different dimensions.
+<a href=#67 id=67 data-nosnippet>67</a>    </span><span class="kw">pub fn </span>analyze(<span class="kw-2">&amp;</span><span class="self">self</span>, nodes: <span class="kw-2">&amp;</span>[NodeId], property_name: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;ArchetypeResult&gt; {
+<a href=#68 id=68 data-nosnippet>68</a>        <span class="kw">if </span>nodes.is_empty() {
+<a href=#69 id=69 data-nosnippet>69</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(Error::other(<span class="string">"Cannot analyze empty node list"</span>));
+<a href=#70 id=70 data-nosnippet>70</a>        }
+<a href=#71 id=71 data-nosnippet>71</a>
+<a href=#72 id=72 data-nosnippet>72</a>        <span class="kw">let </span><span class="kw-2">mut </span>vectors = Vec::new();
+<a href=#73 id=73 data-nosnippet>73</a>        <span class="kw">let </span><span class="kw-2">mut </span>valid_nodes = Vec::new();
+<a href=#74 id=74 data-nosnippet>74</a>
+<a href=#75 id=75 data-nosnippet>75</a>        <span class="self">self</span>.db.read(|tx| {
+<a href=#76 id=76 data-nosnippet>76</a>            <span class="kw">for </span><span class="kw-2">&amp;</span>node_id <span class="kw">in </span>nodes {
+<a href=#77 id=77 data-nosnippet>77</a>                <span class="kw">if let </span><span class="prelude-val">Ok</span>(node) = tx.get_node(node_id) {
+<a href=#78 id=78 data-nosnippet>78</a>                    <span class="attr">#[allow(clippy::collapsible_if)]
+<a href=#79 id=79 data-nosnippet>79</a>                    </span><span class="kw">if let </span><span class="prelude-val">Some</span>(prop) = node.get_property(property_name).and_then(|p| p.as_vector())
+<a href=#80 id=80 data-nosnippet>80</a>                    {
+<a href=#81 id=81 data-nosnippet>81</a>                        validate_vector(prop).map_err(|e| VectorError::InvalidVector {
+<a href=#82 id=82 data-nosnippet>82</a>                            reason: <span class="macro">format!</span>(<span class="string">"property '{property_name}' of {node_id}: {e}"</span>),
+<a href=#83 id=83 data-nosnippet>83</a>                        })<span class="question-mark">?</span>;
+<a href=#84 id=84 data-nosnippet>84</a>                        vectors.push(prop.to_vec());
+<a href=#85 id=85 data-nosnippet>85</a>                        valid_nodes.push(node_id);
+<a href=#86 id=86 data-nosnippet>86</a>                    }
+<a href=#87 id=87 data-nosnippet>87</a>                }
+<a href=#88 id=88 data-nosnippet>88</a>            }
+<a href=#89 id=89 data-nosnippet>89</a>            <span class="prelude-val">Ok</span>::&lt;(), Error&gt;(())
+<a href=#90 id=90 data-nosnippet>90</a>        })<span class="question-mark">?</span>;
+<a href=#91 id=91 data-nosnippet>91</a>
+<a href=#92 id=92 data-nosnippet>92</a>        <span class="kw">if </span>vectors.is_empty() {
+<a href=#93 id=93 data-nosnippet>93</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(Error::other(
+<a href=#94 id=94 data-nosnippet>94</a>                <span class="string">"None of the provided nodes have the specified vector property"</span>,
+<a href=#95 id=95 data-nosnippet>95</a>            ));
+<a href=#96 id=96 data-nosnippet>96</a>        }
+<a href=#97 id=97 data-nosnippet>97</a>
+<a href=#98 id=98 data-nosnippet>98</a>        <span class="comment">// 1. Calculate the Centroid (Archetype)
+<a href=#99 id=99 data-nosnippet>99</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>centroid = <span class="self">Self</span>::average_vectors(<span class="kw-2">&amp;</span>vectors)<span class="question-mark">?</span>;
+<a href=#100 id=100 data-nosnippet>100</a>        <span class="comment">// The inputs are finite, so only an overflow in the sum can fail here.
+<a href=#101 id=101 data-nosnippet>101</a>        </span>validate_vector(<span class="kw-2">&amp;</span>centroid).map_err(|e| VectorError::InvalidVector {
+<a href=#102 id=102 data-nosnippet>102</a>            reason: <span class="macro">format!</span>(<span class="string">"centroid of '{property_name}' overflows f32: {e}"</span>),
+<a href=#103 id=103 data-nosnippet>103</a>        })<span class="question-mark">?</span>;
+<a href=#104 id=104 data-nosnippet>104</a>        ops::normalize_in_place(<span class="kw-2">&amp;mut </span>centroid);
 <a href=#105 id=105 data-nosnippet>105</a>
-<a href=#106 id=106 data-nosnippet>106</a>        <span class="comment">// Sort by purity descending
-<a href=#107 id=107 data-nosnippet>107</a>        </span>node_results.sort_by(|a, b| b.purity_score.partial_cmp(<span class="kw-2">&amp;</span>a.purity_score).unwrap());
-<a href=#108 id=108 data-nosnippet>108</a>
-<a href=#109 id=109 data-nosnippet>109</a>        <span class="prelude-val">Ok</span>(ArchetypeResult {
-<a href=#110 id=110 data-nosnippet>110</a>            centroid,
-<a href=#111 id=111 data-nosnippet>111</a>            nodes: node_results,
-<a href=#112 id=112 data-nosnippet>112</a>        })
-<a href=#113 id=113 data-nosnippet>113</a>    }
-<a href=#114 id=114 data-nosnippet>114</a>
-<a href=#115 id=115 data-nosnippet>115</a>    <span class="doccomment">/// Helper to average a list of vectors.
-<a href=#116 id=116 data-nosnippet>116</a>    </span><span class="kw">fn </span>average_vectors(vectors: <span class="kw-2">&amp;</span>[Vec&lt;f32&gt;]) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;f32&gt;&gt; {
-<a href=#117 id=117 data-nosnippet>117</a>        <span class="kw">if </span>vectors.is_empty() {
-<a href=#118 id=118 data-nosnippet>118</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(Error::other(<span class="string">"Cannot average empty vector list"</span>));
-<a href=#119 id=119 data-nosnippet>119</a>        }
-<a href=#120 id=120 data-nosnippet>120</a>
-<a href=#121 id=121 data-nosnippet>121</a>        <span class="kw">let </span>dim = vectors[<span class="number">0</span>].len();
-<a href=#122 id=122 data-nosnippet>122</a>        <span class="kw">let </span><span class="kw-2">mut </span>sum = <span class="macro">vec!</span>[<span class="number">0.0</span>; dim];
-<a href=#123 id=123 data-nosnippet>123</a>
-<a href=#124 id=124 data-nosnippet>124</a>        <span class="kw">for </span>vec <span class="kw">in </span>vectors {
-<a href=#125 id=125 data-nosnippet>125</a>            <span class="kw">if </span>vec.len() != dim {
-<a href=#126 id=126 data-nosnippet>126</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(Error::other(<span class="string">"Vector dimensions do not match"</span>));
-<a href=#127 id=127 data-nosnippet>127</a>            }
-<a href=#128 id=128 data-nosnippet>128</a>            <span class="kw">for </span>i <span class="kw">in </span><span class="number">0</span>..dim {
-<a href=#129 id=129 data-nosnippet>129</a>                sum[i] += vec[i];
-<a href=#130 id=130 data-nosnippet>130</a>            }
-<a href=#131 id=131 data-nosnippet>131</a>        }
-<a href=#132 id=132 data-nosnippet>132</a>
-<a href=#133 id=133 data-nosnippet>133</a>        <span class="kw">let </span>count = vectors.len() <span class="kw">as </span>f32;
-<a href=#134 id=134 data-nosnippet>134</a>        <span class="kw">for </span>val <span class="kw">in </span><span class="kw-2">&amp;mut </span>sum {
-<a href=#135 id=135 data-nosnippet>135</a>            <span class="kw-2">*</span>val /= count;
-<a href=#136 id=136 data-nosnippet>136</a>        }
-<a href=#137 id=137 data-nosnippet>137</a>
-<a href=#138 id=138 data-nosnippet>138</a>        <span class="prelude-val">Ok</span>(sum)
-<a href=#139 id=139 data-nosnippet>139</a>    }
-<a href=#140 id=140 data-nosnippet>140</a>}
-<a href=#141 id=141 data-nosnippet>141</a>
-<a href=#142 id=142 data-nosnippet>142</a><span class="attr">#[cfg(test)]
-<a href=#143 id=143 data-nosnippet>143</a></span><span class="kw">mod </span>tests;
+<a href=#106 id=106 data-nosnippet>106</a>        <span class="comment">// 2. Calculate Purity Scores
+<a href=#107 id=107 data-nosnippet>107</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>node_results = Vec::with_capacity(valid_nodes.len());
+<a href=#108 id=108 data-nosnippet>108</a>        <span class="kw">for </span>(i, vec) <span class="kw">in </span>vectors.iter().enumerate() {
+<a href=#109 id=109 data-nosnippet>109</a>            <span class="kw">let </span><span class="kw-2">mut </span>normalized_vec = vec.clone();
+<a href=#110 id=110 data-nosnippet>110</a>            ops::normalize_in_place(<span class="kw-2">&amp;mut </span>normalized_vec);
+<a href=#111 id=111 data-nosnippet>111</a>
+<a href=#112 id=112 data-nosnippet>112</a>            <span class="kw">let </span>similarity = ops::cosine_similarity(<span class="kw-2">&amp;</span>centroid, <span class="kw-2">&amp;</span>normalized_vec)<span class="question-mark">?</span>;
+<a href=#113 id=113 data-nosnippet>113</a>            <span class="comment">// Cosine similarity ranges from -1.0 to 1.0. We normalize it to 0.0 - 1.0 for purity.
+<a href=#114 id=114 data-nosnippet>114</a>            </span><span class="kw">let </span>purity_score = ((similarity + <span class="number">1.0</span>) / <span class="number">2.0</span>).clamp(<span class="number">0.0</span>, <span class="number">1.0</span>);
+<a href=#115 id=115 data-nosnippet>115</a>
+<a href=#116 id=116 data-nosnippet>116</a>            node_results.push(ArchetypeNodeResult {
+<a href=#117 id=117 data-nosnippet>117</a>                node_id: valid_nodes[i],
+<a href=#118 id=118 data-nosnippet>118</a>                purity_score,
+<a href=#119 id=119 data-nosnippet>119</a>            });
+<a href=#120 id=120 data-nosnippet>120</a>        }
+<a href=#121 id=121 data-nosnippet>121</a>
+<a href=#122 id=122 data-nosnippet>122</a>        <span class="comment">// Sort by purity descending
+<a href=#123 id=123 data-nosnippet>123</a>        </span>node_results.sort_by(|a, b| b.purity_score.total_cmp(<span class="kw-2">&amp;</span>a.purity_score));
+<a href=#124 id=124 data-nosnippet>124</a>
+<a href=#125 id=125 data-nosnippet>125</a>        <span class="prelude-val">Ok</span>(ArchetypeResult {
+<a href=#126 id=126 data-nosnippet>126</a>            centroid,
+<a href=#127 id=127 data-nosnippet>127</a>            nodes: node_results,
+<a href=#128 id=128 data-nosnippet>128</a>        })
+<a href=#129 id=129 data-nosnippet>129</a>    }
+<a href=#130 id=130 data-nosnippet>130</a>
+<a href=#131 id=131 data-nosnippet>131</a>    <span class="doccomment">/// Helper to average a list of vectors.
+<a href=#132 id=132 data-nosnippet>132</a>    </span><span class="kw">fn </span>average_vectors(vectors: <span class="kw-2">&amp;</span>[Vec&lt;f32&gt;]) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;f32&gt;&gt; {
+<a href=#133 id=133 data-nosnippet>133</a>        <span class="kw">if </span>vectors.is_empty() {
+<a href=#134 id=134 data-nosnippet>134</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(Error::other(<span class="string">"Cannot average empty vector list"</span>));
+<a href=#135 id=135 data-nosnippet>135</a>        }
+<a href=#136 id=136 data-nosnippet>136</a>
+<a href=#137 id=137 data-nosnippet>137</a>        <span class="kw">let </span>dim = vectors[<span class="number">0</span>].len();
+<a href=#138 id=138 data-nosnippet>138</a>        <span class="kw">let </span><span class="kw-2">mut </span>sum = <span class="macro">vec!</span>[<span class="number">0.0</span>; dim];
+<a href=#139 id=139 data-nosnippet>139</a>
+<a href=#140 id=140 data-nosnippet>140</a>        <span class="kw">for </span>vec <span class="kw">in </span>vectors {
+<a href=#141 id=141 data-nosnippet>141</a>            <span class="kw">if </span>vec.len() != dim {
+<a href=#142 id=142 data-nosnippet>142</a>                <span class="kw">return </span><span class="prelude-val">Err</span>(Error::other(<span class="string">"Vector dimensions do not match"</span>));
+<a href=#143 id=143 data-nosnippet>143</a>            }
+<a href=#144 id=144 data-nosnippet>144</a>            <span class="kw">for </span>i <span class="kw">in </span><span class="number">0</span>..dim {
+<a href=#145 id=145 data-nosnippet>145</a>                sum[i] += vec[i];
+<a href=#146 id=146 data-nosnippet>146</a>            }
+<a href=#147 id=147 data-nosnippet>147</a>        }
+<a href=#148 id=148 data-nosnippet>148</a>
+<a href=#149 id=149 data-nosnippet>149</a>        <span class="kw">let </span>count = vectors.len() <span class="kw">as </span>f32;
+<a href=#150 id=150 data-nosnippet>150</a>        <span class="kw">for </span>val <span class="kw">in </span><span class="kw-2">&amp;mut </span>sum {
+<a href=#151 id=151 data-nosnippet>151</a>            <span class="kw-2">*</span>val /= count;
+<a href=#152 id=152 data-nosnippet>152</a>        }
+<a href=#153 id=153 data-nosnippet>153</a>
+<a href=#154 id=154 data-nosnippet>154</a>        <span class="prelude-val">Ok</span>(sum)
+<a href=#155 id=155 data-nosnippet>155</a>    }
+<a href=#156 id=156 data-nosnippet>156</a>}
+<a href=#157 id=157 data-nosnippet>157</a>
+<a href=#158 id=158 data-nosnippet>158</a><span class="attr">#[cfg(test)]
+<a href=#159 id=159 data-nosnippet>159</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
