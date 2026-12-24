@@ -214,7 +214,7 @@ fn explain_tree_shows_traversal_label_and_annotations_in_preorder() {
             transaction_time: ts(6),
         }),
         direction: Direction::Incoming,
-        label: Some("KNOWS".to_string()),
+        labels: vec!["KNOWS".to_string()],
         min_depth: 1,
         depth: 2,
         temporal_context: None,
@@ -297,7 +297,7 @@ fn op_explain_shows_traversal_as_of_context() {
     let traversal = PhysicalOp::IndexedTraversal {
         input: Box::new(PhysicalOp::Empty),
         direction: Direction::Outgoing,
-        label: None,
+        labels: vec![],
         min_depth: 1,
         depth: 1,
         temporal_context: Some((ts(3), ts(4))),

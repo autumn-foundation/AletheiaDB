@@ -88,7 +88,7 @@ fn test_traversal_cost() {
             node_ids: vec![NodeId::new(1).unwrap()],
         }),
         direction: crate::query::ir::Direction::Outgoing,
-        label: None,
+        labels: vec![],
         min_depth: 2,
         depth: 2,
         temporal_context: None,
