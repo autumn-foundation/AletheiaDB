@@ -1411,13 +1411,13 @@ fn test_optional_apply_planning_after_scan() {
             match &steps[0] {
                 physical::OptionalPhysicalStep::Traverse {
                     direction,
-                    label,
+                    labels,
                     min_depth,
                     depth,
                     temporal_context,
                 } => {
                     assert_eq!(*direction, Direction::Outgoing);
-                    assert_eq!(label.as_deref(), Some("KNOWS"));
+                    assert_eq!(labels, &["KNOWS"]);
                     assert_eq!(*min_depth, 1);
                     assert_eq!(*depth, 1);
                     assert!(temporal_context.is_none());
@@ -1487,10 +1487,43 @@ fn test_optional_apply_traverse_directions_and_default_depth() {
     }
 }
 
-/// A leading `Optional` (source position) plans to OptionalApply over an
-/// Empty input with a Scan first step (standalone form).
+/// A leading `Optional` (source position) plans to OptionalApply over its own
+/// node scan, with a Scan first step (standalone form).
 #[test]
 fn test_leading_optional_match_planning() {
+    let input = plan_leading_optional(None).unwrap();
+    let PhysicalOp::NodeScan { label, .. } = &input else {
+        panic!("expected NodeScan input, got {input:?}");
+    };
+    assert_eq!(label.as_deref(), Some("Person"));
+}
+
+/// The scan of a leading `Optional` honors the temporal context, like the scan
+/// of a `MATCH` (Issue #4148).
+#[test]
+fn test_leading_optional_scan_inherits_temporal_context() {
+    let input = plan_leading_optional(Some(TemporalContext::as_of(1000.into(), 2000.into())));
+    assert!(matches!(
+        input.unwrap(),
+        PhysicalOp::TemporalNodeScan { label: Some(l), valid_time, transaction_time }
+            if l == "Person" && valid_time == 1000.into() && transaction_time == 2000.into()
+    ));
+
+    let range = crate::core::temporal::TimeRange::new(1000.into(), 2000.into()).unwrap();
+    let input = plan_leading_optional(Some(TemporalContext::valid_time_between(range)));
+    assert!(matches!(
+        input.unwrap(),
+        PhysicalOp::TemporalNodeRangeScan { label: Some(l), valid_from, valid_to, .. }
+            if l == "Person" && valid_from == 1000.into() && valid_to == 2000.into()
+    ));
+
+    // No label scan supports a transaction-time range: an error, not current rows.
+    plan_leading_optional(Some(TemporalContext::transaction_time_between(range))).unwrap_err();
+}
+
+/// Plan a leading `OPTIONAL MATCH (:Person)-[:KNOWS]->()` and return the input
+/// of its `OptionalApply`.
+fn plan_leading_optional(temporal_context: Option<TemporalContext>) -> Result<PhysicalOp> {
     let planner = test_planner();
     let query = Query {
         ops: vec![QueryOp::Optional {
@@ -1504,24 +1537,19 @@ fn test_leading_optional_match_planning() {
                 },
             ],
         }],
-        temporal_context: None,
+        temporal_context,
         hints: QueryHints::default(),
         scope: None,
         limits: None,
         time_range_error: None,
     };
 
-    let plan = planner.plan(query).unwrap();
-    match &plan.root {
+    let plan = planner.plan(query)?;
+    match plan.root {
         PhysicalOp::OptionalApply { input, steps } => {
-            assert!(matches!(**input, PhysicalOp::Empty));
             assert_eq!(steps.len(), 2);
-            match &steps[0] {
-                physical::OptionalPhysicalStep::Scan { label } => {
-                    assert_eq!(label.as_deref(), Some("Person"));
-                }
-                other => panic!("expected Scan step, got {other:?}"),
-            }
+            assert!(matches!(steps[0], physical::OptionalPhysicalStep::Scan));
+            Ok(*input)
         }
         other => panic!("expected OptionalApply root, got {other:?}"),
     }

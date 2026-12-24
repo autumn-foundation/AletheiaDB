@@ -490,60 +490,7 @@ fn validate_order_by_wrong_variable_is_unsupported() {
     }
 }
 
-// --- order_kind --------------------------------------------------------
-
-#[test]
-fn order_kind_homogeneous_kinds() {
-    assert!(matches!(
-        order_kind(&[urow(PropertyValue::Int(1)), urow(PropertyValue::Float(2.0))]).unwrap(),
-        OrderKind::Numeric
-    ));
-    assert!(matches!(
-        order_kind(&[urow(PropertyValue::String(Arc::from("a")))]).unwrap(),
-        OrderKind::Text
-    ));
-    assert!(matches!(
-        order_kind(&[urow(PropertyValue::Bool(true))]).unwrap(),
-        OrderKind::Boolean
-    ));
-}
-
-#[test]
-fn order_kind_all_null_defaults_to_numeric() {
-    assert!(matches!(
-        order_kind(&[urow(PropertyValue::Null)]).unwrap(),
-        OrderKind::Numeric
-    ));
-    assert!(matches!(order_kind(&[]).unwrap(), OrderKind::Numeric));
-}
-
-#[test]
-fn order_kind_non_scalar_is_unsupported() {
-    let arr = PropertyValue::Array(Arc::new(vec![PropertyValue::Int(1)]));
-    match order_kind(&[urow(arr)]) {
-        Err(CypherError::UnsupportedFeature(m)) => {
-            assert!(m.contains("only scalar values"), "got {m}");
-        }
-        Ok(_) => panic!("expected an error, got Ok"),
-        Err(other) => panic!("expected UnsupportedFeature, got {other:?}"),
-    }
-}
-
-#[test]
-fn order_kind_heterogeneous_is_unsupported() {
-    match order_kind(&[
-        urow(PropertyValue::Int(1)),
-        urow(PropertyValue::String(Arc::from("a"))),
-    ]) {
-        Err(CypherError::UnsupportedFeature(m)) => {
-            assert!(m.contains("homogeneous scalar"), "got {m}");
-        }
-        Ok(_) => panic!("expected an error, got Ok"),
-        Err(other) => panic!("expected UnsupportedFeature, got {other:?}"),
-    }
-}
-
-// --- order_rows / compare_scalar --------------------------------------
+// --- order_rows --------------------------------------------------------
 
 fn first_values(rows: &[UnwindRow]) -> Vec<PropertyValue> {
     rows.iter().map(|(v, _)| v.clone()).collect()
@@ -556,7 +503,7 @@ fn order_rows_ascending_and_descending_ints() {
         urow(PropertyValue::Int(1)),
         urow(PropertyValue::Int(2)),
     ];
-    order_rows(&mut rows, false).unwrap();
+    order_rows(&mut rows, false);
     assert_eq!(
         first_values(&rows),
         vec![
@@ -565,7 +512,7 @@ fn order_rows_ascending_and_descending_ints() {
             PropertyValue::Int(3)
         ]
     );
-    order_rows(&mut rows, true).unwrap();
+    order_rows(&mut rows, true);
     assert_eq!(
         first_values(&rows),
         vec![
@@ -582,7 +529,7 @@ fn order_rows_large_ints_keep_precision() {
     let a = (1_i64 << 53) + 1;
     let b = (1_i64 << 53) + 2;
     let mut rows = vec![urow(PropertyValue::Int(b)), urow(PropertyValue::Int(a))];
-    order_rows(&mut rows, false).unwrap();
+    order_rows(&mut rows, false);
     assert_eq!(
         first_values(&rows),
         vec![PropertyValue::Int(a), PropertyValue::Int(b)]
@@ -595,7 +542,7 @@ fn order_rows_strings_and_bools() {
         urow(PropertyValue::String(Arc::from("b"))),
         urow(PropertyValue::String(Arc::from("a"))),
     ];
-    order_rows(&mut rows, false).unwrap();
+    order_rows(&mut rows, false);
     assert_eq!(
         first_values(&rows),
         vec![
@@ -608,7 +555,7 @@ fn order_rows_strings_and_bools() {
         urow(PropertyValue::Bool(true)),
         urow(PropertyValue::Bool(false)),
     ];
-    order_rows(&mut bools, false).unwrap();
+    order_rows(&mut bools, false);
     assert_eq!(
         first_values(&bools),
         vec![PropertyValue::Bool(false), PropertyValue::Bool(true)]
@@ -623,7 +570,7 @@ fn order_rows_null_placement() {
         urow(PropertyValue::Int(2)),
         urow(PropertyValue::Int(1)),
     ];
-    order_rows(&mut asc, false).unwrap();
+    order_rows(&mut asc, false);
     assert_eq!(
         first_values(&asc),
         vec![
@@ -638,7 +585,7 @@ fn order_rows_null_placement() {
         urow(PropertyValue::Null),
         urow(PropertyValue::Int(2)),
     ];
-    order_rows(&mut desc, true).unwrap();
+    order_rows(&mut desc, true);
     assert_eq!(
         first_values(&desc),
         vec![

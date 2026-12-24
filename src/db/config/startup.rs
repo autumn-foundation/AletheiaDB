@@ -706,16 +706,7 @@ impl AletheiaDB {
             )?;
         drop(historical);
 
-        for (label, property) in self.constraint_registry.list() {
-            let interner = &crate::core::interning::GLOBAL_INTERNER;
-            if let (Some(label_id), Some(property_id)) =
-                (interner.get_id(&label), interner.get_id(&property))
-            {
-                let nodes = self.current.get_nodes_by_label(&label);
-                self.constraint_registry
-                    .rebuild_from_nodes(&nodes, label_id, property_id);
-            }
-        }
+        self.rebuild_unique_reservations();
 
         if let Some(max_nid) = max_node_id {
             self.node_id_gen.ensure_at_least(max_nid + 1);

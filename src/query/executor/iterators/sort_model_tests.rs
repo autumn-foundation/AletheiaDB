@@ -21,12 +21,22 @@ struct Spec {
     age_as_float: bool,
     name: Option<String>,
     flag: Option<bool>,
+    /// A property that holds a string, a boolean or a number.
+    mixed: Option<Val>,
     /// A computed column named `total`.
     total: Option<i64>,
     /// The traversed edge: its target and its `since` property.
     hop: Option<(u64, Option<i64>)>,
     score: Option<u8>,
     wallclock: Option<i64>,
+}
+
+fn arb_mixed() -> impl Strategy<Value = Val> {
+    prop_oneof![
+        "[a-c]{0,2}".prop_map(Val::Text),
+        any::<bool>().prop_map(Val::Flag),
+        (0_i64..12).prop_map(|v| Val::Num(v as f64 / 2.0)),
+    ]
 }
 
 fn arb_spec() -> impl Strategy<Value = Spec> {
@@ -36,18 +46,20 @@ fn arb_spec() -> impl Strategy<Value = Spec> {
         any::<bool>(),
         prop::option::weighted(0.8, "[a-c]{0,2}"),
         prop::option::weighted(0.8, any::<bool>()),
+        prop::option::weighted(0.8, arb_mixed()),
         prop::option::weighted(0.5, 0_i64..4),
         prop::option::weighted(0.7, (1_u64..5, prop::option::weighted(0.7, 0_i64..4))),
         prop::option::weighted(0.9, 0_u8..4),
         prop::option::weighted(0.7, 1_i64..5),
     )
         .prop_map(
-            |(is_edge, age, age_as_float, name, flag, total, hop, score, wallclock)| Spec {
+            |(is_edge, age, age_as_float, name, flag, mixed, total, hop, score, wallclock)| Spec {
                 is_edge,
                 age,
                 age_as_float,
                 name,
                 flag,
+                mixed,
                 total,
                 hop,
                 // `None` scores compare below every present score.
@@ -85,6 +97,12 @@ fn row(i: usize, s: &Spec) -> QueryRow {
     if let Some(flag) = s.flag {
         props = props.insert("flag", flag);
     }
+    props = match &s.mixed {
+        Some(Val::Text(v)) => props.insert("mixed", v.as_str()),
+        Some(Val::Flag(v)) => props.insert("mixed", *v),
+        Some(Val::Num(v)) => props.insert("mixed", *v),
+        None => props,
+    };
     let entity = if s.is_edge {
         EntityResult::Edge(edge(id, id % 4 + 1, props.build()))
     } else {
@@ -111,12 +129,13 @@ fn row(i: usize, s: &Spec) -> QueryRow {
     row
 }
 
-/// A comparable value of the model.
+/// A comparable value of the model. The derived order puts the variants in
+/// openCypher's order: strings, booleans, numbers.
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 enum Val {
-    Num(f64),
     Text(String),
     Flag(bool),
+    Num(f64),
 }
 
 /// The keys the model knows, and what each reads.
@@ -125,6 +144,7 @@ enum Key {
     Age,
     Name,
     Flag,
+    Mixed,
     Total,
     Missing,
     /// `type`, `target` and `id` of an edge row (edge mode only).
@@ -145,6 +165,7 @@ impl Key {
             Key::Age => prop("age"),
             Key::Name => prop("name"),
             Key::Flag => prop("flag"),
+            Key::Mixed => prop("mixed"),
             Key::Total => prop("total"),
             Key::Missing => prop("sort_model_never_interned"),
             Key::RowTarget => prop("target"),
@@ -166,6 +187,7 @@ impl Key {
             Key::Age => s.age.filter(|_| own).map(Val::Num),
             Key::Name => s.name.clone().filter(|_| own).map(Val::Text),
             Key::Flag => s.flag.filter(|_| own).map(Val::Flag),
+            Key::Mixed => s.mixed.clone().filter(|_| own),
             Key::Total => s.total.map(|t| Val::Num(t as f64)),
             Key::Missing => None,
             Key::RowTarget => (s.is_edge && edge_mode).then_some(Val::Num((id % 4 + 1) as f64)),
@@ -198,6 +220,7 @@ fn arb_key() -> impl Strategy<Value = Key> {
         Key::Age,
         Key::Name,
         Key::Flag,
+        Key::Mixed,
         Key::Total,
         Key::Missing,
         Key::RowTarget,

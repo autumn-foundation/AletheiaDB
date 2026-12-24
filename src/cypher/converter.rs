@@ -46,10 +46,10 @@ use crate::query::converter::{
     ProvenanceLoweringError, lower_provenance_comparison, provenance_field_name,
 };
 use crate::query::ir::{
-    AggregateArg, AggregateFunc, AggregateGroupKey, AggregateSpec, Predicate, PredicateValue,
-    ProvenanceCmp, ProvenanceField, ProvenanceOperand, ProvenancePredicate, ProvenanceProjection,
-    ProvenanceProjectionItem, QueryOp, ReturnedItem, ScoreComparison, ScoreThreshold, SortKey,
-    TraversalDepth, VariableOp,
+    AggregateArg, AggregateFunc, AggregateGroupKey, AggregateSpec, Direction, Predicate,
+    PredicateValue, ProvenanceCmp, ProvenanceField, ProvenanceOperand, ProvenancePredicate,
+    ProvenanceProjection, ProvenanceProjectionItem, QueryOp, ReturnedItem, ScoreComparison,
+    ScoreThreshold, SortKey, TraversalDepth, VariableOp,
 };
 use crate::query::plan::{QueryHints, TemporalContext};
 
@@ -640,8 +640,15 @@ impl CypherConverter {
                 CypherPatternElement::Node(node) => {
                     if first_node {
                         // The first node in the pattern produces a ScanNodes op.
-                        let label = node.labels.first().cloned();
-                        ops.push(QueryOp::ScanNodes { label });
+                        let label = node.labels.first();
+                        ops.push(QueryOp::ScanNodes {
+                            label: label.cloned(),
+                        });
+                        // `(n:A:B)` needs every label, and a node has exactly
+                        // one, so two different labels match no node.
+                        if node.labels.iter().any(|other| Some(other) != label) {
+                            ops.push(QueryOp::Filter(Predicate::False));
+                        }
                         first_node = false;
                     } else {
                         Self::convert_node_labels(node, ops);
@@ -1106,7 +1113,8 @@ impl CypherConverter {
         Ok(())
     }
 
-    /// Convert a relationship pattern into a traversal op.
+    /// Convert a relationship pattern into a traversal op. Several types
+    /// (`-[:A|B]->`) lower to [`QueryOp::TraverseAnyOf`].
     ///
     /// Refuses inline relationship properties (`-[:TYPE {since: 2020}]->`):
     /// they constrain the edge, which a post-traversal `Filter` cannot test.
@@ -1115,13 +1123,29 @@ impl CypherConverter {
         rel: &CypherRelPattern,
         ops: &mut Vec<QueryOp>,
     ) -> Result<(), CypherError> {
-        let label = rel.rel_types.first().cloned();
         let depth = self.convert_depth(&rel.depth);
+        // `[:A|B]` and `[:B|A]` name the same set, so both lower to one plan.
+        let mut labels = rel.rel_types.clone();
+        labels.sort_unstable();
+        labels.dedup();
 
-        let op = match rel.direction {
-            CypherDirection::Outgoing => QueryOp::TraverseOut { label, depth },
-            CypherDirection::Incoming => QueryOp::TraverseIn { label, depth },
-            CypherDirection::Both => QueryOp::TraverseBoth { label, depth },
+        let op = if labels.len() > 1 {
+            QueryOp::TraverseAnyOf {
+                direction: match rel.direction {
+                    CypherDirection::Outgoing => Direction::Outgoing,
+                    CypherDirection::Incoming => Direction::Incoming,
+                    CypherDirection::Both => Direction::Both,
+                },
+                labels,
+                depth,
+            }
+        } else {
+            let label = labels.pop();
+            match rel.direction {
+                CypherDirection::Outgoing => QueryOp::TraverseOut { label, depth },
+                CypherDirection::Incoming => QueryOp::TraverseIn { label, depth },
+                CypherDirection::Both => QueryOp::TraverseBoth { label, depth },
+            }
         };
 
         // Inline relationship properties (`-[:TYPE {key: val}]->`) constrain
