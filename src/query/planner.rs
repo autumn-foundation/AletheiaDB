@@ -1161,15 +1161,26 @@ impl QueryPlanner {
             }),
 
             UnaryOp::OptionalApply { steps } => {
+                // A leading OPTIONAL MATCH has no input rows. Its input is its
+                // own node scan, lowered like the scan of a MATCH, so that it
+                // honors the temporal clause (Issue #4148).
+                let input = match steps.first() {
+                    Some(OptionalStep::Scan { label }) => self.scan_to_physical(
+                        &ScanOp::NodeScan {
+                            label: label.clone(),
+                            estimated_rows: None,
+                        },
+                        temporal,
+                    )?,
+                    _ => input,
+                };
                 // Mirror UnaryOp::Traverse: extract the temporal context for
                 // edge filtering inside optional traversal steps.
                 let temporal_ctx = temporal.as_ref().and_then(|ctx| ctx.as_of_tuple());
                 let physical_steps = steps
                     .iter()
                     .map(|step| match step {
-                        OptionalStep::Scan { label } => physical::OptionalPhysicalStep::Scan {
-                            label: label.clone(),
-                        },
+                        OptionalStep::Scan { .. } => physical::OptionalPhysicalStep::Scan,
                         OptionalStep::Traverse {
                             direction,
                             label,

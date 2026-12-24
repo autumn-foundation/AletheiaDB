@@ -105,7 +105,7 @@ correctly.
 | Label on any node of a pattern | `MATCH (a:Person)-[:KNOWS]->(b:Company) RETURN b` | also on middle nodes and in `OPTIONAL MATCH` (#4116) |
 | Variable-length paths | `-[:KNOWS*1..3]->`, `*2`, `*`, `*2..`, `*..2` | **node-distinct / shortest-path reachability** (v1 simplification of trail semantics); open-ended bounds capped at depth 10 |
 | `RETURN` / `RETURN DISTINCT` / `AS` | `RETURN DISTINCT n AS person` | `DISTINCT` dedups by entity id |
-| `ORDER BY` (multi-key, `ASC`/`DESC`) | `RETURN n ORDER BY n.dept, n.age DESC` | openCypher null placement (nulls last `ASC`, first `DESC`) |
+| `ORDER BY` (multi-key, `ASC`/`DESC`) | `RETURN n ORDER BY n.dept, n.age DESC` | openCypher null placement (nulls last `ASC`, first `DESC`). A property with values of several types sorts in openCypher order: lists, vectors, byte arrays, strings, booleans, numbers (`NaN` last). `min` and `max` use the same order. AQL and SQL sort the same way |
 | `SKIP` / `LIMIT` | `RETURN n SKIP 1 LIMIT 2` | |
 | Aggregation | `count(*)`, `count(expr)`, `count(DISTINCT e)`, `sum`/`avg`/`min`/`max`/`collect` | openCypher implicit grouping (non-aggregate `RETURN` items form the key) |
 | Grouped aggregation | `RETURN n.dept, count(*)` | one row per group key |
