@@ -286,9 +286,9 @@ The "Mutation Testing" workflow (`.github/workflows/mutants.yml`) has two paths:
   touches, then `cargo xtask mutants gate` enforces a minimum
   mutation score. The check name is **`Mutants (PR diff)`**; it fails the PR
   when the diff's score is below the threshold. One mutant costs about
-  8.5 min on a hosted runner, so the run is sharded:
+  8.5 to 14 min on a hosted runner, so the run is sharded:
   - `Mutants (PR diff plan)` lists the diff's mutants and starts one
-    `Mutants (PR diff shard N)` job for each `PR_MUTANTS_PER_SHARD` (10)
+    `Mutants (PR diff shard N)` job for each `PR_MUTANTS_PER_SHARD` (7)
     mutants, at most `PR_MAX_SHARDS` (20). Each shard job runs
     `--sharding round-robin --shard N/total`. The feature set, these
     constants and the exit-code handling are in
