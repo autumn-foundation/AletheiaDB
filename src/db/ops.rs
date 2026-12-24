@@ -1787,6 +1787,24 @@ impl AletheiaDB {
         }))
     }
 
+    /// Replace the unique-constraint reservations with the values that current
+    /// state holds for each declared constraint.
+    ///
+    /// Recovery, point-in-time restore, and replica promotion call this. Replay
+    /// writes current state without a reservation, so an index built before the
+    /// replay can miss new values and hold freed ones (Issue #4059). The caller
+    /// must make sure that no transaction commits at the same time.
+    pub(crate) fn rebuild_unique_reservations(&self) {
+        let registry = &self.constraint_registry;
+        registry.clear_reservations();
+        for (label, property) in registry.declared_pairs() {
+            if let Some(name) = GLOBAL_INTERNER.resolve_with(label, |s| s.to_string()) {
+                let nodes = self.current.get_nodes_by_label(&name);
+                registry.rebuild_from_nodes(&nodes, label, property);
+            }
+        }
+    }
+
     /// List all active uniqueness constraints as `(label, property)` string pairs.
     pub fn list_unique_constraints(&self) -> Vec<(String, String)> {
         self.constraint_registry.list()

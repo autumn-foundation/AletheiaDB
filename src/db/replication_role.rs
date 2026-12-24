@@ -90,8 +90,11 @@ pub struct PromotionReport {
     /// applied since the last periodic persist exists in memory only, and a
     /// crash before then loses it with no former primary left to re-stream
     /// from. An operator seeing this should retry persistence (or back up)
-    /// before trusting the promoted node's durability. `None` when the
-    /// persist succeeded or no persistence is configured.
+    /// before trusting the promoted node's durability. Also set when the
+    /// replicated unique-constraint declarations could not be written to the
+    /// local WAL: they bind in this process, but a restart can lose them.
+    /// `None` when both writes succeeded, or when the declarations were
+    /// written and no persistence is configured.
     pub index_persist_error: Option<String>,
 }
 
@@ -173,13 +176,16 @@ impl AletheiaDB {
     /// 2. Seeds the local WAL's next LSN to `applied_lsn + 1` (never
     ///    backwards) so a newly-accepted write's LSN can never collide with
     ///    history this node already applied as a replica.
-    /// 3. Persists indexes at the promotion point, if index persistence is
+    /// 3. Rebuilds the unique-constraint reservations from current state, and
+    ///    logs the replicated constraint set in the local WAL, so that each
+    ///    constraint binds now and after a restart (Issue #4059).
+    /// 4. Persists indexes at the promotion point, if index persistence is
     ///    configured, so a subsequent restart resumes from here rather than
     ///    needing to re-replicate from the (now former) primary.
-    /// 4. Flips the role atomic to `Primary`.
+    /// 5. Flips the role atomic to `Primary`.
     ///
     /// On a node with no running applier (already `Primary`, or a `Replica`
-    /// on which replication was never started), only step 4 runs. Idempotent
+    /// on which replication was never started), only step 5 runs. Idempotent
     /// — promoting an already-primary node is `Ok(_)` and a no-op.
     pub fn promote_to_primary(&self) -> Result<PromotionReport> {
         let mut report = PromotionReport::default();
@@ -221,7 +227,7 @@ impl AletheiaDB {
                 // contract): only ever move the allocator forward.
                 let next = crate::storage::wal::LSN(applied_lsn.saturating_add(1));
                 if next > self.wal.current_lsn() {
-                    self.wal.set_next_lsn(next);
+                    self.wal.raise_next_lsn(next);
                 }
                 // Issue #3897: holes from an earlier life of this WAL are in
                 // the LSN space of the replicated history. Never skip them.
@@ -231,6 +237,17 @@ impl AletheiaDB {
                 // the first local commit moves the chain head past it.
                 if let Some(chain) = &self.chain {
                     self.rebuild_chain_tail(chain);
+                }
+
+                // Issue #4059: the applier writes nodes without reserving
+                // their unique values, and it does not write the local WAL.
+                // The node is still read-only here, so no commit can race
+                // the rebuild.
+                self.rebuild_unique_reservations();
+                if let Err(e) = self.log_replicated_constraints() {
+                    report.index_persist_error = Some(format!(
+                        "the replicated unique constraints were not written to the local WAL: {e}"
+                    ));
                 }
 
                 if let (Some(manager), Some(tracker)) =
@@ -252,7 +269,11 @@ impl AletheiaDB {
                             applied_lsn,
                         )
                     {
-                        report.index_persist_error = Some(e.to_string());
+                        let earlier = report.index_persist_error.take();
+                        report.index_persist_error = Some(match earlier {
+                            Some(earlier) => format!("{earlier}; index persist failed: {e}"),
+                            None => e.to_string(),
+                        });
                     }
                 }
             }
@@ -260,6 +281,30 @@ impl AletheiaDB {
 
         self.role.store(NodeRole::Primary.to_u8(), Ordering::SeqCst);
         Ok(report)
+    }
+
+    /// Write the replicated constraint set to the local WAL, so that a restart
+    /// recovers it: index snapshots do not hold unique constraints.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn log_replicated_constraints(&self) -> Result<()> {
+        use crate::storage::wal::WalOperation;
+
+        let registry = &self.constraint_registry;
+        let drops = registry.replicated_drops();
+        let declared = registry.declared_pairs();
+        if drops.is_empty() && declared.is_empty() {
+            return Ok(());
+        }
+        for (label, property) in drops {
+            self.wal
+                .append(WalOperation::DropUniqueConstraint { label, property })?;
+        }
+        for (label, property) in declared {
+            self.wal
+                .append(WalOperation::DeclareUniqueConstraint { label, property })?;
+        }
+        self.wal.flush()?;
+        Ok(())
     }
 }
 
