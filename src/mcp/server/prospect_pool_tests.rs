@@ -51,8 +51,13 @@ fn probe(pool_on: bool) {
 
     // (c) new calls succeed; the pool holds no more than CAP threads.
     for _ in 0..50 {
-        let g = s.try_acquire_in_flight(CAP).expect("(c) slot after slow calls end");
-        assert!(matches!(s.race_deadline(1_000, g, ok), RaceOutcome::Completed(_)));
+        let g = s
+            .try_acquire_in_flight(CAP)
+            .expect("(c) slot after slow calls end");
+        assert!(matches!(
+            s.race_deadline(1_000, g, ok),
+            RaceOutcome::Completed(_)
+        ));
     }
     if pool_on {
         let grown = prospect_pool::threads() - threads_before;
@@ -62,13 +67,22 @@ fn probe(pool_on: bool) {
     // (d) a panic is WorkerDied, and the next call is still served.
     let g = s.try_acquire_in_flight(CAP).expect("slot");
     let out = s.race_deadline(1_000, g, || panic!("prospect probe panic"));
-    assert!(matches!(out, RaceOutcome::WorkerDied), "(d) panic is WorkerDied");
+    assert!(
+        matches!(out, RaceOutcome::WorkerDied),
+        "(d) panic is WorkerDied"
+    );
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(in_flight(&s), 0, "(d) panicked worker released its slot");
     let g = s.try_acquire_in_flight(CAP).expect("slot");
-    assert!(matches!(s.race_deadline(1_000, g, ok), RaceOutcome::Completed(_)));
+    assert!(matches!(
+        s.race_deadline(1_000, g, ok),
+        RaceOutcome::Completed(_)
+    ));
     if pool_on {
-        assert!(prospect_pool::threads() - threads_before <= CAP, "(d) no thread lost to the panic");
+        assert!(
+            prospect_pool::threads() - threads_before <= CAP,
+            "(d) no thread lost to the panic"
+        );
     }
     prospect_pool::set_enabled(false);
 }
