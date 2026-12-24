@@ -1500,36 +1500,54 @@ pub struct HybridQueryRequest {
     #[schemars(description = "Starting node ID (optional, for graph-first queries)")]
     pub start_node_id: Option<u64>,
 
-    /// Edge label for traversal (optional).
-    #[schemars(description = "Edge label for traversal (optional)")]
+    /// Edge label for traversal (optional). Needs `start_node_id`.
+    #[schemars(description = "Edge label for traversal (optional). Needs start_node_id.")]
     pub traverse_edge: Option<String>,
 
-    /// Traversal depth (optional, default: 1).
-    #[schemars(description = "Traversal depth (optional, default: 1)")]
+    /// Traversal depth (optional, default: 1). Needs `traverse_edge`.
+    #[schemars(description = "Traversal depth (optional, default: 1). Needs traverse_edge.")]
     pub traverse_depth: Option<usize>,
 
-    /// Property name for vector similarity (optional).
-    #[schemars(description = "Property name for vector similarity (optional)")]
+    /// Property name for vector similarity (optional, default: `embedding`).
+    /// Needs `query_embedding`.
+    #[schemars(
+        description = "Property name for vector similarity (optional, default: 'embedding'). Needs query_embedding."
+    )]
     pub vector_property: Option<String>,
 
-    /// Query embedding for vector similarity (optional).
-    #[schemars(description = "Query embedding for vector similarity (optional)")]
+    /// Query embedding for vector similarity (optional). Finds the nearest
+    /// nodes, or ranks the start node or the traversal by similarity. A node
+    /// without the vector property is not a result.
+    #[schemars(
+        description = "Query embedding for vector similarity (optional). Without start_node_id it finds the nearest nodes; with start_node_id it ranks the traversal results by similarity. Nodes without the vector property are left out."
+    )]
     pub query_embedding: Option<Vec<f32>>,
 
-    /// Number of similar results for vector search (optional).
-    #[schemars(description = "Number of similar results for vector search (optional)")]
+    /// Number of most similar results to keep (optional, default: 10, max:
+    /// 1000). Needs `query_embedding`.
+    #[schemars(
+        description = "Number of most similar results to keep (optional, default: 10, max: 1000). Needs query_embedding."
+    )]
     pub top_k: Option<usize>,
 
-    /// Valid time for temporal filtering (optional, ISO 8601).
-    #[schemars(description = "Valid time for temporal filtering (optional, ISO 8601)")]
+    /// Valid time for temporal filtering (optional, ISO 8601). Nodes, edges,
+    /// labels and embeddings are read as of this time.
+    #[schemars(
+        description = "Valid time for temporal filtering (optional, ISO 8601): read nodes, edges, labels and embeddings as of this time. If only transaction_time is given, valid time is now."
+    )]
     pub valid_time: Option<String>,
 
     /// Transaction time for temporal filtering (optional, ISO 8601).
-    #[schemars(description = "Transaction time for temporal filtering (optional, ISO 8601)")]
+    #[schemars(
+        description = "Transaction time for temporal filtering (optional, ISO 8601): read what was recorded at this time. If only valid_time is given, transaction time is now."
+    )]
     pub transaction_time: Option<String>,
 
-    /// Filter by node label (optional).
-    #[schemars(description = "Filter by node label (optional)")]
+    /// Keep only result nodes with this label (optional). Alone, it lists the
+    /// nodes with the label.
+    #[schemars(
+        description = "Keep only result nodes with this label (optional). Applied before top_k and limit."
+    )]
     pub filter_label: Option<String>,
 
     /// Maximum number of results.

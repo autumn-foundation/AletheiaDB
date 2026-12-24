@@ -1761,6 +1761,12 @@ impl HistoricalStorage {
         self.node_version_heads.keys().copied().collect()
     }
 
+    /// The number of nodes that have ever had at least one version recorded.
+    #[must_use]
+    pub fn versioned_node_count(&self) -> usize {
+        self.node_version_heads.len()
+    }
+
     /// Get the IDs of every edge that has ever had at least one version recorded.
     ///
     /// Used for bi-temporal schema discovery (Issue #3214): the caller reconstructs

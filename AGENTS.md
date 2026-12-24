@@ -30,7 +30,9 @@ that every change must follow, for tools that read `AGENTS.md` and not
    new modules are `foo.rs` + `foo/`, unit tests go in `foo/tests.rs`, moves
    land as a move-only commit first, and the lint ratchet in the root
    `Cargo.toml` and the layer ratchet (`UPWARD_EDGE_BUDGET` in
-   `tests/module_layout.rs`) may only shrink.
+   `tests/module_layout.rs`) may only shrink. A new integration test is a
+   module in `tests/integration/`, not a new `tests/*.rs` binary
+   (`TOP_LEVEL_TEST_FILE_BUDGET` may only shrink too).
 7. **Coverage stays at or above** 88% lines, 88% functions, 88% regions
    (`just coverage-check`). Performance-critical changes need a benchmark.
 

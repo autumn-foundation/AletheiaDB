@@ -317,7 +317,7 @@ against the inner tool of `call_tool` (Issue #3916). See
 | **Contradiction** | `contradiction_genealogy`, `find_contradictions` (reconstruct how conflicting claims about a fact evolved across bi-temporal history + provenance, and scan for entity/property contradictions; require the `semantic-temporal` feature; Issue #3352) |
 | **Counterfactual** | `counterfactual_replay` (materialize a read-only counterfactual view excluding a source's writes and report the blast radius; the real DB is never mutated; response carries a `counterfactual: true` marker; requires the `semantic-temporal` feature; Issue #3357) |
 | **Trust** | `trust_breakdown`, `list_trust_policies` (explain a fact's computed confidence as a tree over its derivation lineage, and list the active trust-propagation policies; require the `semantic-reasoning` feature; Issue #3382) |
-| **Hybrid** | `hybrid_query` (combined graph + vector + temporal) |
+| **Hybrid** | `hybrid_query` (combined graph + vector + temporal; every argument applies to every combination, see [the query tool guide](guides/mcp-query-tool.md#hybrid_query-how-the-arguments-combine-issue-4118)) |
 | **Lineage** | `lineage_upstream` / `lineage_downstream` (fact-to-fact derivation closure in both directions; the write tools take an optional `derived_from`) |
 | **Query** | `query` (execute a single read-only Cypher/AQL statement; see below) |
 | **Schema** | `get_schema` (node labels, edge types, and property keys, each with counts; optional bi-temporal `as_of_valid_time`/`as_of_transaction_time`) |
@@ -1025,6 +1025,14 @@ value now and after, and whether it falls below or rises above an optional
 threshold, largest change first. Read-only. See
 [docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
+**Verification priority (experimental, `semantic-reasoning`):**
+`verification_priority(&VerificationQuery)` answers "which premise should I
+re-check first?" for one conclusion: each live leaf its computed confidence
+reads, with the conclusion's value if a check confirms that premise and if it
+refutes it, ranked by the spread, and whether the answer decides the side of
+an optional threshold. Read-only. See
+[docs/guides/trust-propagation.md](guides/trust-propagation.md).
+
 **Trust reach (experimental, `semantic-reasoning`):**
 `trust_dependents(&TrustReachQuery)` lists every live fact whose computed
 confidence reads a given fact, with hop depth and a shortest-path predecessor,
@@ -1042,6 +1050,16 @@ longer read as three independent confirmations. The audit lists every echo,
 largest inflation first. Read-only. See
 [docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
+**Breaking sets (experimental, `semantic-reasoning`):**
+`breaking_sets(&BreakingSetQuery)` answers "how many premises must be wrong
+before this conclusion falls below a line, and which ones?": the minimal sets of
+premises that, discredited together, put its computed confidence below a
+threshold, smallest first. A conclusion that rests on one source three times
+over has a set of one; three independent sources need two or more failures. The
+search is bounded by set size and by evaluations, and reports the largest size
+it searched completely. Read-only. See
+[docs/guides/trust-propagation.md](guides/trust-propagation.md).
+
 **Hidden premises (experimental, `semantic-temporal`):**
 `hidden_premises(&HiddenPremiseQuery)` joins derivation lineage and
 namespaces: for a reader scope it reports each live conclusion the scope can
@@ -1057,6 +1075,14 @@ move on?" for a past conclusion. It joins derivation lineage and bi-temporal
 reads: each cited premise is judged at the moment the citing version is about,
 and is `holds`, `outdated`, `mistaken`, `overlooked`, `withdrawn` or
 `unresolved`. See [belief-revision.md](guides/belief-revision.md#decision-review-was-i-wrong-or-did-the-world-move-on).
+
+**Source track record (experimental, `semantic-temporal`):**
+`source_track_record(&TrackRecordQuery)` answers "how often has this source been
+right?". It joins provenance and version history: each property value a write set
+is a claim that `holds`, is `outdated`, `mistaken` or `withdrawn`. Per source it
+gives the counts, the mistakes, stated confidence against outcome, and the
+confidence the record supports. See
+[belief-revision.md](guides/belief-revision.md#source-track-record-how-often-has-this-source-been-right).
 
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version
