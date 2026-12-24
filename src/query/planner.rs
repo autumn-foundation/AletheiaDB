@@ -63,11 +63,15 @@ use std::sync::Arc;
 #[cfg(feature = "observability")]
 use tracing;
 
-use crate::core::error::{Error, QueryError, Result};
+use crate::core::error::{Error, QueryError, Result, VectorError};
+use crate::core::vector::DistanceMetric as VectorMetric;
+use crate::core::vector::validation::validate_vector;
+use crate::index::vector::{DistanceMetric, HnswConfig};
 use crate::storage::CurrentStorage;
 
 use super::builder::Query;
 use super::ir::QueryOp;
+use super::metric::{exact_metric, index_metric};
 use super::plan::{LogicalOp, LogicalPlan, OptionalStep, ScanOp, TemporalContext, UnaryOp};
 
 pub use cost::{Cost, CostModel};
@@ -103,9 +107,6 @@ fn cap_traversal_depth(depth: &super::ir::TraversalDepth) -> usize {
 
 /// Default `top_k` for vector re-rank when the caller does not provide one.
 const DEFAULT_VECTOR_TOP_K: usize = 10;
-
-/// Pseudo-property key used to represent the node label in filter predicates.
-const LABEL_PSEUDO_KEY: &str = "_label";
 
 /// Default property key assumed to hold a node's embedding vector.
 const DEFAULT_EMBEDDING_PROPERTY: &str = "embedding";
@@ -339,6 +340,9 @@ impl QueryPlanner {
                     depth: *depth,
                 },
                 QueryOp::Filter(predicate) => OptionalStep::Filter(predicate.clone()),
+                QueryOp::FilterLabel(label) => {
+                    OptionalStep::Filter(super::ir::Predicate::HasLabel(label.clone()))
+                }
                 other => {
                     return Err(Error::Query(QueryError::SyntaxError {
                         message: format!("unsupported operation inside OPTIONAL MATCH: {other:?}"),
@@ -466,10 +470,7 @@ impl QueryPlanner {
             }
 
             QueryOp::FilterLabel(label) => Ok(LogicalOp::unary(
-                UnaryOp::Filter(super::ir::Predicate::Eq {
-                    key: LABEL_PSEUDO_KEY.to_string(),
-                    value: super::ir::PredicateValue::String(label.clone()),
-                }),
+                UnaryOp::Filter(super::ir::Predicate::HasLabel(label.clone())),
                 input,
             )),
 
@@ -705,6 +706,96 @@ impl QueryPlanner {
         Ok(effective_property)
     }
 
+    /// Config of the index a vector search on `property` reads: the temporal
+    /// vector index for an `AS OF` search, else the current one.
+    fn search_index_config(&self, property: &str, as_of: bool) -> Option<HnswConfig> {
+        if as_of {
+            self.storage
+                .get_temporal_vector_config_for(property)
+                .and_then(|config| config.hnsw_config)
+        } else {
+            self.storage.vector_index_config(property)
+        }
+    }
+
+    /// Metric for a rank that names none: the metric of the property's index.
+    ///
+    /// # Errors
+    ///
+    /// Returns `UnsupportedFeature` when the index has a metric that the rank
+    /// cannot compute. Another metric would give a wrong order.
+    fn index_rank_metric(&self, property: &str) -> Result<VectorMetric> {
+        let metric = self
+            .storage
+            .vector_index_config(property)
+            .and_then(|config| index_metric(&config));
+        metric.and_then(exact_metric).ok_or_else(|| {
+            let name = metric.map_or_else(|| "a custom metric".to_string(), |m| format!("{m:?}"));
+            Error::Query(QueryError::UnsupportedFeature {
+                feature: format!(
+                    "ranking by the metric of the vector index on '{property}' ({name}); name \
+                     cosine, euclidean or dot product in the query"
+                ),
+            })
+        })
+    }
+
+    /// Lower a vector search whose metric the index does not have.
+    ///
+    /// An HNSW index finds neighbors for its own metric only, so a re-score of
+    /// its candidates can miss the nearest ones. The search scans the nodes
+    /// and scores each one instead.
+    fn exact_vector_search(
+        &self,
+        scan: &ScanOp,
+        metric: DistanceMetric,
+        config: &HnswConfig,
+        property_key: String,
+        temporal: &Option<TemporalContext>,
+    ) -> Result<PhysicalOp> {
+        let ScanOp::VectorSearch {
+            embedding,
+            k,
+            label_filter,
+            ..
+        } = scan
+        else {
+            return Err(Error::Query(QueryError::ExecutionError {
+                message: "exact vector search needs a vector search".to_string(),
+            }));
+        };
+        let Some(metric) = exact_metric(metric) else {
+            return Err(Error::Query(QueryError::UnsupportedFeature {
+                feature: format!(
+                    "{metric:?} search on '{property_key}', whose vector index has another \
+                     metric; exact search supports cosine, euclidean and dot product"
+                ),
+            }));
+        };
+        // The checks the index makes on a query vector.
+        validate_vector(embedding)?;
+        if embedding.len() != config.dimensions {
+            return Err(Error::Vector(VectorError::DimensionMismatch {
+                expected: config.dimensions,
+                actual: embedding.len(),
+            }));
+        }
+        let input = self.scan_to_physical(
+            &ScanOp::NodeScan {
+                label: label_filter.clone(),
+                estimated_rows: Some(self.storage.node_count()),
+            },
+            temporal,
+        )?;
+        Ok(PhysicalOp::ExactVectorSearch {
+            input: Box::new(input),
+            embedding: embedding.clone(),
+            k: *k,
+            property_key,
+            metric,
+        })
+    }
+
     /// Convert a scan operation to physical
     ///
     /// # Index Validation
@@ -802,12 +893,20 @@ impl QueryPlanner {
                 embedding,
                 k,
                 label_filter,
-                metric: _,
+                metric,
                 property_key,
             } => {
-                self.validate_vector_index(property_key.as_deref())?;
+                let property = self.validate_vector_index(property_key.as_deref())?;
+                let as_of = temporal.as_ref().and_then(|ctx| ctx.as_of_tuple());
 
-                if let Some((_, tx_time)) = temporal.as_ref().and_then(|ctx| ctx.as_of_tuple()) {
+                if let Some(metric) = *metric
+                    && let Some(config) = self.search_index_config(&property, as_of.is_some())
+                    && index_metric(&config) != Some(metric)
+                {
+                    return self.exact_vector_search(scan, metric, &config, property, temporal);
+                }
+
+                if let Some((_, tx_time)) = as_of {
                     return Ok(PhysicalOp::TemporalVectorSearch {
                         embedding: embedding.clone(),
                         k: *k,
@@ -819,7 +918,7 @@ impl QueryPlanner {
                     embedding: embedding.clone(),
                     k: *k,
                     label_filter: label_filter.clone(),
-                    property_key: property_key.clone(),
+                    property_key: Some(property),
                 })
             }
 
@@ -981,7 +1080,11 @@ impl QueryPlanner {
                 threshold,
                 score_alias,
             } => {
-                self.validate_vector_index(property_key.as_deref())?;
+                let property = self.validate_vector_index(property_key.as_deref())?;
+                let metric = match metric {
+                    Some(metric) => *metric,
+                    None => self.index_rank_metric(&property)?,
+                };
 
                 // A pure threshold filter (no explicit top_k) keeps *every*
                 // passing row, so leave `k` unbounded rather than clamping to
@@ -996,8 +1099,8 @@ impl QueryPlanner {
                     input: Box::new(input),
                     embedding: embedding.clone(),
                     k,
-                    property_key: property_key.clone(),
-                    metric: *metric,
+                    property_key: Some(property),
+                    metric,
                     threshold: *threshold,
                     score_alias: score_alias.clone(),
                 })
