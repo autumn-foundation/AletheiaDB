@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `aletheia-daemon` refuses an `as_of_valid_time` / `as_of_transaction_time`
+  that a tool does not take on every plain HTTP tool route, writes included.
+  History, lineage, `/changes`, the `at_time` and `diff` routes and others
+  dropped the key and answered as if it was not sent (#4150).
 - `ORDER BY` on a property that holds several types, such as numbers and a
   string, now sorts. The comparators called values of different types equal,
   which is not a total order: under 21 rows the numbers came back out of order,
