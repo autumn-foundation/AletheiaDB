@@ -178,7 +178,7 @@ fn bench_batch_edge_insertions(c: &mut Criterion) {
     // Test different batch sizes (DEFAULT_MAX_OPERATIONS is 50K)
     // Each iteration creates batch_size nodes + (batch_size - 1) edges = ~2*batch_size ops
     for batch_size in [100, 1000, 10000] {
-        group.bench_function(format!("batch_{}_edges", batch_size), |b| {
+        group.bench_function(format!("batch_{batch_size}_edges"), |b| {
             b.iter(|| {
                 let db = AletheiaDB::new().unwrap();
 
@@ -324,7 +324,7 @@ fn bench_batch_insertions_with_prepopulated_graph(c: &mut Criterion) {
 
     // Test adding edges to graphs of different sizes
     for existing_edges in [1000, 10000] {
-        group.bench_function(format!("add_1000_to_{}_existing", existing_edges), |b| {
+        group.bench_function(format!("add_1000_to_{existing_edges}_existing"), |b| {
             b.iter_batched(
                 || {
                     // Setup: create DB with existing edges
@@ -463,7 +463,7 @@ fn bench_concurrent_visibility_checks(c: &mut Criterion) {
 
     // Benchmark with different thread counts to show scalability
     for thread_count in [1, 2, 4, 8] {
-        group.bench_function(format!("{}_threads", thread_count), |b| {
+        group.bench_function(format!("{thread_count}_threads"), |b| {
             b.iter(|| {
                 let handles: Vec<_> = (0..thread_count)
                     .map(|_| {
@@ -534,7 +534,7 @@ fn bench_concurrent_transaction_creation_with_active_txs(c: &mut Criterion) {
 
     // Test with different numbers of concurrent active transactions
     for active_count in [10, 50, 100] {
-        group.bench_function(format!("{}_active_txs", active_count), |b| {
+        group.bench_function(format!("{active_count}_active_txs"), |b| {
             b.iter_batched(
                 || {
                     // Setup: create DB and start many active write transactions
@@ -578,7 +578,7 @@ fn bench_apply_changes_large_tx(c: &mut Criterion) {
     // Test different transaction sizes
     for size in [10, 100, 1000] {
         // Mixed operations: creates, updates, deletes
-        group.bench_function(format!("mixed_{}_ops", size), |b| {
+        group.bench_function(format!("mixed_{size}_ops"), |b| {
             b.iter_batched(
                 || {
                     // Setup: create DB with some existing data for updates/deletes
@@ -659,7 +659,7 @@ fn bench_apply_changes_large_tx(c: &mut Criterion) {
         });
 
         // Create-heavy workload
-        group.bench_function(format!("creates_{}_ops", size), |b| {
+        group.bench_function(format!("creates_{size}_ops"), |b| {
             b.iter(|| {
                 let db = AletheiaDB::new().unwrap();
                 db.write(|tx| {
@@ -668,7 +668,7 @@ fn bench_apply_changes_large_tx(c: &mut Criterion) {
                             "Person",
                             PropertyMapBuilder::new()
                                 .insert("id", i as i64)
-                                .insert("name", format!("Person{}", i))
+                                .insert("name", format!("Person{i}"))
                                 .build(),
                         )?;
                     }
@@ -679,7 +679,7 @@ fn bench_apply_changes_large_tx(c: &mut Criterion) {
         });
 
         // Delete-heavy workload (tests tombstone ID pre-generation optimization)
-        group.bench_function(format!("deletes_{}_ops", size), |b| {
+        group.bench_function(format!("deletes_{size}_ops"), |b| {
             b.iter_batched(
                 || {
                     // Setup: create DB with nodes and edges to delete
@@ -765,7 +765,7 @@ fn bench_commit_vector_vs_nonvector(c: &mut Criterion) {
                     tx.create_node(
                         "Person",
                         PropertyMapBuilder::new()
-                            .insert("name", format!("Person{}", i))
+                            .insert("name", format!("Person{i}"))
                             .insert("age", (20 + i) as i64)
                             .insert("active", true)
                             .build(),
@@ -788,7 +788,7 @@ fn bench_commit_vector_vs_nonvector(c: &mut Criterion) {
                     tx.create_node(
                         "Document",
                         PropertyMapBuilder::new()
-                            .insert("title", format!("Doc{}", i))
+                            .insert("title", format!("Doc{i}"))
                             .insert_vector("embedding", &embedding)
                             .build(),
                     )?;
@@ -810,7 +810,7 @@ fn bench_commit_vector_vs_nonvector(c: &mut Criterion) {
                         "Person",
                         PropertyMapBuilder::new()
                             .insert("id", i as i64)
-                            .insert("name", format!("User{}", i))
+                            .insert("name", format!("User{i}"))
                             .build(),
                     )?;
                 }

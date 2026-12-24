@@ -1373,8 +1373,7 @@ mod phase3_graph {
         let err = result.unwrap_err().to_string();
         assert!(
             err.contains("MATCH"),
-            "Error should suggest MATCH alternative: {}",
-            err
+            "Error should suggest MATCH alternative: {err}"
         );
     }
 
@@ -1400,8 +1399,7 @@ mod phase3_graph {
             .count();
         assert_eq!(
             traverse_count, 2,
-            "Expected exactly 2 traversal ops, got {}",
-            traverse_count
+            "Expected exactly 2 traversal ops, got {traverse_count}"
         );
     }
 
@@ -1642,8 +1640,7 @@ mod phase4_vector {
         let err = result.unwrap_err().to_string();
         assert!(
             err.contains("nonexistent") || err.contains("Unbound"),
-            "Error should mention parameter: {}",
-            err
+            "Error should mention parameter: {err}"
         );
     }
 
@@ -1934,8 +1931,7 @@ mod polish {
         let err = result.unwrap_err().to_string();
         assert!(
             err.contains("ORDER BY") || err.contains("Complex") || err.contains("not supported"),
-            "Error should be about ORDER BY expressions: {}",
-            err
+            "Error should be about ORDER BY expressions: {err}"
         );
     }
 

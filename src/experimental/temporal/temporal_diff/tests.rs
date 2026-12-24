@@ -78,7 +78,7 @@ fn test_temporal_diff_lifecycle() {
                 // Explicitly verify is_empty logic by asserting this diff is NOT empty
                 assert!(!diff.is_empty(), "PropertyDiff should not be empty");
             }
-            _ => panic!("Expected Modified, got {:?}", change),
+            _ => panic!("Expected Modified, got {change:?}"),
         }
     } else {
         panic!("Expected Node change");

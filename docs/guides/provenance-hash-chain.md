@@ -268,6 +268,15 @@ to be: if a crash loses chain records for already-committed WAL transactions,
 recovery re-derives them. No WAL durability mode can produce a chain that
 disagrees with recovered history.
 
+This needs replay to give each version the id that the chain sealed. The WAL
+logs the id of every write for this. **WAL segments from 0.4.0 and older do not
+log the id of a create**, so a create that such a build wrote can still get
+another id at replay, and `aletheia verify` then reports a mismatch on data that
+nobody changed (Issue #4143). If the old build runs with `[persistence]`
+enabled, close it cleanly before the upgrade: the stored index keeps the ids,
+and nothing is replayed. A database without index persistence has no stored ids,
+so its older creates stay affected.
+
 ### What is guaranteed per WAL mode × flush mode
 
 Two independent questions:
@@ -380,7 +389,7 @@ mutation goes undetected," not "no mutation is ever possible."
   state is re-derived on recovery rather than loaded from a durable
   chain-specific WAL payload (durable rehydration is a tracked follow-up that
   will not change the verification contract).
-- A chain sealed before every `valid_to` was bound (0.5.0 and earlier) holds
+- A chain sealed before every `valid_to` was bound (0.4.0 and earlier) holds
   leaves without the `valid_to` of a **future-dated** retraction (one whose
   end is later than its write). Verifying such a chain reports the first of
   those versions as broken. Check that the retraction is genuine, then start a

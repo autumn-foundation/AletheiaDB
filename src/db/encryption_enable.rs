@@ -745,7 +745,7 @@ impl AletheiaDB {
         // the flip->clear-gap resume case).
         write_encryption_state_durable(
             manager.base_path(),
-            &EncryptionState::enabled_with_algorithm(fresh.new_source.clone(), algorithm),
+            &EncryptionState::enabled_with_algorithm(fresh.new_source, algorithm),
         )?;
         clear_rotation_state(manager);
         Ok(())

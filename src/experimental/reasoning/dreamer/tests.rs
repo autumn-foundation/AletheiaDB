@@ -169,6 +169,6 @@ fn test_dreamer_mixed_dimensions_error() {
     assert!(res.is_err());
     match res {
         Err(Error::Vector(VectorError::DimensionMismatch { .. })) => (),
-        _ => panic!("Expected DimensionMismatch error, got {:?}", res),
+        _ => panic!("Expected DimensionMismatch error, got {res:?}"),
     }
 }

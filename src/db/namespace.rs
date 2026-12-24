@@ -185,7 +185,7 @@ impl NamespaceRegistry {
             let mut entries = self.entries.write();
             if entries.contains_key(&info.name) {
                 return Err(NamespaceError::AlreadyExists {
-                    namespace: info.name.clone(),
+                    namespace: info.name,
                 }
                 .into());
             }

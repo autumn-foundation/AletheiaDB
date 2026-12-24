@@ -266,7 +266,7 @@ fn test_db_persist_indexes_mvp() {
     // Phase 1: Create database, add data, persist indexes
     {
         let config = AletheiaDBConfig::builder()
-            .wal(WalConfigBuilder::new().wal_dir(wal_dir.clone()).build())
+            .wal(WalConfigBuilder::new().wal_dir(wal_dir).build())
             .persistence(PersistenceConfig {
                 enabled: true,
                 data_dir: data_dir.clone(),
@@ -445,10 +445,10 @@ fn test_full_persistence_lifecycle() {
     // Phase 2: Restart database and verify data was restored
     {
         let config = AletheiaDBConfig::builder()
-            .wal(WalConfigBuilder::new().wal_dir(wal_dir.clone()).build())
+            .wal(WalConfigBuilder::new().wal_dir(wal_dir).build())
             .persistence(PersistenceConfig {
                 enabled: true,
-                data_dir: data_dir.clone(),
+                data_dir,
                 load_on_startup: true,
                 ..Default::default()
             })
@@ -588,7 +588,7 @@ fn test_automatic_persistence_integration() {
             .create_node(
                 "TestNode",
                 PropertyMapBuilder::new()
-                    .insert("name", format!("Node {}", i))
+                    .insert("name", format!("Node {i}"))
                     .insert("index", i as i64)
                     .build(),
             )
@@ -667,7 +667,7 @@ fn test_automatic_persistence_integration() {
         assert_eq!(node.id, node_id);
 
         let name = node.properties.get("name").and_then(|v| v.as_str());
-        assert_eq!(name, Some(&*format!("Node {}", i)));
+        assert_eq!(name, Some(&*format!("Node {i}")));
 
         let index = node.properties.get("index").and_then(|v| v.as_int());
         assert_eq!(index, Some(i as i64));
@@ -691,7 +691,7 @@ fn test_automatic_persistence_integration() {
     // Try to load - should handle corruption gracefully
     let persistence_config = PersistenceConfig {
         enabled: true,
-        data_dir: data_dir.clone(),
+        data_dir,
         load_on_startup: true,
         policies: PersistencePolicies::default(),
         use_mmap: false,
@@ -699,7 +699,7 @@ fn test_automatic_persistence_integration() {
     };
 
     let config = AletheiaDBConfig::builder()
-        .wal(WalConfigBuilder::new().wal_dir(wal_dir.clone()).build())
+        .wal(WalConfigBuilder::new().wal_dir(wal_dir).build())
         .persistence(persistence_config)
         .build();
 
@@ -788,7 +788,7 @@ fn test_compression_reduces_file_size() {
 
     for i in 0..100 {
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("Node_{}", i))
+            .insert("name", format!("Node_{i}"))
             .insert("index", i as i64)
             .build();
 
@@ -807,21 +807,19 @@ fn test_compression_reduces_file_size() {
     save_graph_index(&graph_data, &uncompressed_path).unwrap();
     let uncompressed_size = std::fs::metadata(&uncompressed_path).unwrap().len();
 
-    println!("Uncompressed size: {} bytes", uncompressed_size);
+    println!("Uncompressed size: {uncompressed_size} bytes");
 
     // Save with compression
     let compressed_path = dir.path().join("compressed.idx");
     save_graph_index_compressed(&graph_data, &compressed_path, 3).unwrap();
     let compressed_size = std::fs::metadata(&compressed_path).unwrap().len();
 
-    println!("Compressed size: {} bytes", compressed_size);
+    println!("Compressed size: {compressed_size} bytes");
 
     // Verify compression actually reduced size
     assert!(
         compressed_size < uncompressed_size,
-        "Compressed size ({}) should be smaller than uncompressed ({})",
-        compressed_size,
-        uncompressed_size
+        "Compressed size ({compressed_size}) should be smaller than uncompressed ({uncompressed_size})"
     );
 
     // Verify compression ratio is reasonable (at least 30% reduction)
@@ -864,13 +862,10 @@ fn test_parallel_loading_is_faster() {
 
     for i in 0..1000 {
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("Node_{}", i))
+            .insert("name", format!("Node_{i}"))
             .insert(
                 "description",
-                format!(
-                    "This is a longer description for node {} to make the data larger",
-                    i
-                ),
+                format!("This is a longer description for node {i} to make the data larger"),
             )
             .insert("index", i as i64)
             .build();
@@ -904,7 +899,7 @@ fn test_parallel_loading_is_faster() {
     let data3 = load_graph_index(&graph_path3).unwrap();
     let sequential_duration = start.elapsed();
 
-    println!("Sequential loading took: {:?}", sequential_duration);
+    println!("Sequential loading took: {sequential_duration:?}");
 
     // Test the library's parallel loading function
     // Load graph, temporal (if exists), and vector (if exists) in parallel
@@ -916,9 +911,9 @@ fn test_parallel_loading_is_faster() {
 
     // Load three indexes in parallel by calling the function three times concurrently
     use std::thread;
-    let graph_path_clone1 = graph_path.clone();
-    let graph_path_clone2 = graph_path2.clone();
-    let graph_path_clone3 = graph_path3.clone();
+    let graph_path_clone1 = graph_path;
+    let graph_path_clone2 = graph_path2;
+    let graph_path_clone3 = graph_path3;
 
     let handle1 = thread::spawn(move || load_indexes_parallel(&graph_path_clone1, None, vec![]));
     let handle2 = thread::spawn(move || load_indexes_parallel(&graph_path_clone2, None, vec![]));
@@ -930,7 +925,7 @@ fn test_parallel_loading_is_faster() {
 
     let parallel_duration = start.elapsed();
 
-    println!("Parallel loading took: {:?}", parallel_duration);
+    println!("Parallel loading took: {parallel_duration:?}");
 
     // Verify parallel is faster (though due to caching, this might not always be true)
     // The important thing is that the function works correctly
@@ -970,7 +965,7 @@ fn test_memory_mapped_loading() {
 
     for i in 0..500 {
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("Node_{}", i))
+            .insert("name", format!("Node_{i}"))
             .insert("value", i as i64)
             .build();
 
@@ -1038,7 +1033,7 @@ fn test_delta_encoding_reduces_incremental_save_size() {
 
     for i in 0..100 {
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("Node_{}", i))
+            .insert("name", format!("Node_{i}"))
             .insert("value", i as i64)
             .build();
 
@@ -1090,7 +1085,7 @@ fn test_delta_encoding_reduces_incremental_save_size() {
     // 1. ADDITIONS: Add 10 new nodes (IDs 100-109)
     for i in 100..110 {
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("Node_{}", i))
+            .insert("name", format!("Node_{i}"))
             .insert("value", i as i64)
             .build();
 
@@ -1107,7 +1102,7 @@ fn test_delta_encoding_reduces_incremental_save_size() {
     // 2. MODIFICATIONS: Modify nodes 10-19 (change their properties)
     for i in 10..20 {
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("Modified_Node_{}", i))
+            .insert("name", format!("Modified_Node_{i}"))
             .insert("value", (i * 1000) as i64) // Changed value
             .insert("modified", true) // New property
             .build();
@@ -1186,15 +1181,10 @@ fn test_delta_encoding_reduces_incremental_save_size() {
     // Verify delta is smaller than full save
     assert!(
         delta_size < full_size,
-        "Delta size ({}) should be smaller than full save ({})",
-        delta_size,
-        full_size
+        "Delta size ({delta_size}) should be smaller than full save ({full_size})"
     );
 
-    println!(
-        "Delta size: {} bytes (vs {} bytes full)",
-        delta_size, full_size
-    );
+    println!("Delta size: {delta_size} bytes (vs {full_size} bytes full)");
     println!(
         "Delta reduction: {:.1}%",
         (1.0 - delta_size as f64 / full_size as f64) * 100.0
@@ -1218,8 +1208,7 @@ fn test_delta_encoding_reduces_incremental_save_size() {
     for i in 100..110 {
         assert!(
             reconstructed_data.nodes.iter().any(|n| n.id == i),
-            "Added node {} should exist",
-            i
+            "Added node {i} should exist"
         );
     }
     println!("  ✓ 10 node additions verified");
@@ -1230,26 +1219,23 @@ fn test_delta_encoding_reduces_incremental_save_size() {
             .nodes
             .iter()
             .find(|n| n.id == i)
-            .unwrap_or_else(|| panic!("Modified node {} should exist", i));
+            .unwrap_or_else(|| panic!("Modified node {i} should exist"));
 
         let restored_props = restore_property_map(&node.properties).unwrap();
         assert_eq!(
             restored_props.get("name").and_then(|v| v.as_str()),
-            Some(&*format!("Modified_Node_{}", i)),
-            "Node {} should have modified name",
-            i
+            Some(&*format!("Modified_Node_{i}")),
+            "Node {i} should have modified name"
         );
         assert_eq!(
             restored_props.get("value").and_then(|v| v.as_int()),
             Some((i * 1000) as i64),
-            "Node {} should have modified value",
-            i
+            "Node {i} should have modified value"
         );
         assert_eq!(
             restored_props.get("modified").and_then(|v| v.as_bool()),
             Some(true),
-            "Node {} should have new 'modified' property",
-            i
+            "Node {i} should have new 'modified' property"
         );
     }
     println!("  ✓ 10 node modifications verified");
@@ -1258,8 +1244,7 @@ fn test_delta_encoding_reduces_incremental_save_size() {
     for i in 90..100 {
         assert!(
             !reconstructed_data.nodes.iter().any(|n| n.id == i),
-            "Deleted node {} should NOT exist",
-            i
+            "Deleted node {i} should NOT exist"
         );
     }
     println!("  ✓ 10 node deletions verified");
@@ -1283,8 +1268,7 @@ fn test_delta_encoding_reduces_incremental_save_size() {
     for i in 100..110 {
         assert!(
             reconstructed_data.edges.iter().any(|e| e.id == i),
-            "Added edge {} should exist",
-            i
+            "Added edge {i} should exist"
         );
     }
     println!("  ✓ 10 edge additions verified");
@@ -1295,22 +1279,20 @@ fn test_delta_encoding_reduces_incremental_save_size() {
             .edges
             .iter()
             .find(|e| e.id == i)
-            .unwrap_or_else(|| panic!("Modified edge {} should exist", i));
+            .unwrap_or_else(|| panic!("Modified edge {i} should exist"));
 
         let restored_props = restore_property_map(&edge.properties).unwrap();
         assert_eq!(
             restored_props.get("weight").and_then(|v| v.as_int()),
             Some((i * 2000) as i64),
-            "Edge {} should have modified weight",
-            i
+            "Edge {i} should have modified weight"
         );
         assert_eq!(
             restored_props
                 .get("modified_edge")
                 .and_then(|v| v.as_bool()),
             Some(true),
-            "Edge {} should have new 'modified_edge' property",
-            i
+            "Edge {i} should have new 'modified_edge' property"
         );
     }
     println!("  ✓ 10 edge modifications verified");
@@ -1319,8 +1301,7 @@ fn test_delta_encoding_reduces_incremental_save_size() {
     for i in 90..100 {
         assert!(
             !reconstructed_data.edges.iter().any(|e| e.id == i),
-            "Deleted edge {} should NOT exist",
-            i
+            "Deleted edge {i} should NOT exist"
         );
     }
     println!("  ✓ 10 edge deletions verified");
@@ -1488,10 +1469,10 @@ fn test_invalid_id_detection() {
     // Try to load - should handle gracefully
     // Note: Current implementation may skip invalid IDs during restoration
     let config = AletheiaDBConfig::builder()
-        .wal(WalConfigBuilder::new().wal_dir(wal_dir.clone()).build())
+        .wal(WalConfigBuilder::new().wal_dir(wal_dir).build())
         .persistence(PersistenceConfig {
             enabled: true,
-            data_dir: data_dir.clone(),
+            data_dir,
             load_on_startup: true,
             ..Default::default()
         })
@@ -1545,10 +1526,10 @@ fn test_missing_interner_entries() {
 
     // Try to load - should handle missing interner gracefully
     let config = AletheiaDBConfig::builder()
-        .wal(WalConfigBuilder::new().wal_dir(wal_dir.clone()).build())
+        .wal(WalConfigBuilder::new().wal_dir(wal_dir).build())
         .persistence(PersistenceConfig {
             enabled: true,
-            data_dir: data_dir.clone(),
+            data_dir,
             load_on_startup: true,
             ..Default::default()
         })
@@ -1658,7 +1639,7 @@ fn test_multiple_restoration_errors() {
             db.create_node(
                 "Person",
                 PropertyMapBuilder::new()
-                    .insert("name", format!("Person {}", i))
+                    .insert("name", format!("Person {i}"))
                     .insert("id", i as i64)
                     .build(),
             )
@@ -1704,10 +1685,10 @@ fn test_multiple_restoration_errors() {
     // Load and verify it handles multiple errors gracefully
     // With our new logging, this should print warnings for each skipped node
     let config = AletheiaDBConfig::builder()
-        .wal(WalConfigBuilder::new().wal_dir(wal_dir.clone()).build())
+        .wal(WalConfigBuilder::new().wal_dir(wal_dir).build())
         .persistence(PersistenceConfig {
             enabled: true,
-            data_dir: data_dir.clone(),
+            data_dir,
             load_on_startup: true,
             ..Default::default()
         })
@@ -1853,22 +1834,19 @@ fn test_vector_index_persistence() {
         let meta_path = vec_path.join("meta.idx");
         assert!(
             meta_path.exists(),
-            "Vector metadata file should exist: {:?}",
-            meta_path
+            "Vector metadata file should exist: {meta_path:?}"
         );
 
         let mappings_path = vec_path.join("mappings.idx");
         assert!(
             mappings_path.exists(),
-            "Vector mappings file should exist: {:?}",
-            mappings_path
+            "Vector mappings file should exist: {mappings_path:?}"
         );
 
         let usearch_path = vec_path.join("current.usearch");
         assert!(
             usearch_path.exists(),
-            "Usearch index file should exist: {:?}",
-            usearch_path
+            "Usearch index file should exist: {usearch_path:?}"
         );
 
         println!("✓ All vector index files exist on disk");
@@ -1899,10 +1877,10 @@ fn test_vector_index_persistence() {
 
     {
         let config = AletheiaDBConfig::builder()
-            .wal(WalConfigBuilder::new().wal_dir(wal_dir.clone()).build())
+            .wal(WalConfigBuilder::new().wal_dir(wal_dir).build())
             .persistence(PersistenceConfig {
                 enabled: true,
-                data_dir: data_dir.clone(),
+                data_dir,
                 load_on_startup: true, // This should load vector indexes
                 ..Default::default()
             })
@@ -2047,8 +2025,8 @@ fn test_temporal_version_round_trip() {
 
     // Create temporal data
     let mut temporal_data = new_temporal_index_data();
-    temporal_data.node_versions.push(node_entry.clone());
-    temporal_data.edge_versions.push(edge_entry.clone());
+    temporal_data.node_versions.push(node_entry);
+    temporal_data.edge_versions.push(edge_entry);
 
     // Save to disk
     let temporal_path = manager.temporal_path().join("versions.idx");
@@ -2237,8 +2215,7 @@ fn test_temporal_persistence_with_database() {
 
         assert!(
             temporal_path.exists(),
-            "Temporal index file should exist: {:?}",
-            temporal_path
+            "Temporal index file should exist: {temporal_path:?}"
         );
 
         println!("✓ Temporal index file exists");
@@ -2272,10 +2249,10 @@ fn test_temporal_persistence_with_database() {
 
     {
         let config = AletheiaDBConfig::builder()
-            .wal(WalConfigBuilder::new().wal_dir(wal_dir.clone()).build())
+            .wal(WalConfigBuilder::new().wal_dir(wal_dir).build())
             .persistence(PersistenceConfig {
                 enabled: true,
-                data_dir: data_dir.clone(),
+                data_dir,
                 load_on_startup: true, // This should load temporal versions
                 ..Default::default()
             })
@@ -2655,7 +2632,7 @@ fn test_persist_indexes_uses_actual_wal_lsn() {
     let wal_dir = dir.path().join("wal");
 
     let config = AletheiaDBConfig::builder()
-        .wal(WalConfigBuilder::new().wal_dir(wal_dir.clone()).build())
+        .wal(WalConfigBuilder::new().wal_dir(wal_dir).build())
         .persistence(PersistenceConfig {
             enabled: true,
             data_dir: data_dir.clone(),
@@ -2674,7 +2651,7 @@ fn test_persist_indexes_uses_actual_wal_lsn() {
                 "TestNode",
                 PropertyMapBuilder::new()
                     .insert("index", i as i64)
-                    .insert("name", format!("Node_{}", i))
+                    .insert("name", format!("Node_{i}"))
                     .build(),
             )
             .unwrap();
@@ -2845,7 +2822,7 @@ fn test_parallel_loading_error_propagation() {
 
     // Verify the error is related to the missing file
     let err = result.unwrap_err();
-    let err_str = format!("{}", err);
+    let err_str = format!("{err}");
     // On different OSs, the IO error message varies.
     // Windows: "The system cannot find the file specified"
     // Unix: "No such file or directory"
@@ -2854,8 +2831,7 @@ fn test_parallel_loading_error_propagation() {
         err_str.contains("mappings.idx")
             || err_str.contains("No such file")
             || err_str.contains("cannot find the file"),
-        "Error should indicate missing mappings file, got: {}",
-        err_str
+        "Error should indicate missing mappings file, got: {err_str}"
     );
 
     println!("✓ Parallel loading error propagation test passed");
@@ -2881,14 +2857,13 @@ fn test_parallel_loading_graph_error() {
 
     // Verify the error
     let err = result.unwrap_err();
-    let err_str = format!("{}", err);
+    let err_str = format!("{err}");
     // The exact error message depends on the OS, but it should be an IO error about missing file
     assert!(
         err_str.contains("No such file")
             || err_str.contains("entity not found")
             || err_str.contains("os error"),
-        "Error should indicate missing graph file, got: {}",
-        err_str
+        "Error should indicate missing graph file, got: {err_str}"
     );
 
     println!("✓ Parallel loading graph error test passed");

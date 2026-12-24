@@ -81,7 +81,7 @@ pub(crate) fn restore_provenance(
         p.principal,
     )
     .map_err(|e| {
-        IndexPersistenceError::Serialization(format!("Invalid persisted provenance: {}", e))
+        IndexPersistenceError::Serialization(format!("Invalid persisted provenance: {e}"))
     })?;
     Ok(Some(Arc::new(provenance)))
 }
@@ -502,7 +502,7 @@ fn restore_version_link(
     raw.map(crate::core::id::VersionId::new)
         .transpose()
         .map_err(|e| {
-            IndexPersistenceError::Serialization(format!("Invalid {} ID {:?}: {}", field, raw, e))
+            IndexPersistenceError::Serialization(format!("Invalid {field} ID {raw:?}: {e}"))
         })
 }
 
@@ -669,10 +669,7 @@ pub fn restore_into_historical_storage(
         historical
             .insert_restored_node_version(version)
             .map_err(|e| {
-                IndexPersistenceError::Serialization(format!(
-                    "Failed to insert node version: {}",
-                    e
-                ))
+                IndexPersistenceError::Serialization(format!("Failed to insert node version: {e}"))
             })?;
     }
 
@@ -682,10 +679,7 @@ pub fn restore_into_historical_storage(
         historical
             .insert_restored_edge_version(version)
             .map_err(|e| {
-                IndexPersistenceError::Serialization(format!(
-                    "Failed to insert edge version: {}",
-                    e
-                ))
+                IndexPersistenceError::Serialization(format!("Failed to insert edge version: {e}"))
             })?;
     }
 

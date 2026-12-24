@@ -240,8 +240,7 @@ impl PropertyMap {
         // Prevent DoS via memory exhaustion from malicious input
         if count > MAX_PROPERTY_MAP_CAPACITY {
             return Err(StorageError::CorruptedData(format!(
-                "PropertyMap count {} exceeds maximum allowed {}",
-                count, MAX_PROPERTY_MAP_CAPACITY
+                "PropertyMap count {count} exceeds maximum allowed {MAX_PROPERTY_MAP_CAPACITY}"
             ))
             .into());
         }
@@ -289,7 +288,7 @@ impl PropertyMap {
                     )
                 })?;
             let key_str = std::str::from_utf8(key_bytes).map_err(|e| {
-                StorageError::CorruptedData(format!("Invalid UTF-8 in property key: {}", e))
+                StorageError::CorruptedData(format!("Invalid UTF-8 in property key: {e}"))
             })?;
             // Intern the key for efficient storage and comparison
             let key = GLOBAL_INTERNER.intern(key_str)?;
@@ -314,9 +313,8 @@ impl PropertyMap {
                 // We enforce strict validation: offset (consumed bytes) must match
                 // the logical size of the constructed map.
                 return Err(StorageError::CorruptedData(format!(
-                    "Duplicate property key found during deserialization: '{}'. \
-                     This indicates corrupted data or invalid serialization format.",
-                    key_str
+                    "Duplicate property key found during deserialization: '{key_str}'. \
+                     This indicates corrupted data or invalid serialization format."
                 ))
                 .into());
             }
@@ -327,9 +325,8 @@ impl PropertyMap {
         // inconsistent size calculations.
         if offset != calculated_size {
             return Err(StorageError::CorruptedData(format!(
-                "PropertyMap deserialization size mismatch: consumed {} bytes but logical size is {}. \
-                 Data corruption suspected.",
-                offset, calculated_size
+                "PropertyMap deserialization size mismatch: consumed {offset} bytes but logical size is {calculated_size}. \
+                 Data corruption suspected."
             ))
             .into());
         }
@@ -632,7 +629,47 @@ impl PropertyMapBuilder {
     }
 
     /// Insert a property with an already-interned key (fallible).
-    pub fn try_insert_by_key(mut self, key: PropertyKey, value: PropertyValue) -> Result<Self> {
+    pub fn try_insert_by_key(self, key: PropertyKey, value: PropertyValue) -> Result<Self> {
+        // A new entry needs the key's byte length. We must look it up since
+        // we only have the ID. This is a tradeoff: we pay lookup cost for new
+        // keys, but avoid it for updates and for subsequent serialization
+        // size checks.
+        let key_len = |key: PropertyKey| {
+            GLOBAL_INTERNER
+                .resolve_with(key, |s| s.len())
+                .unwrap_or_else(|| {
+                    // This should be unreachable if the PropertyKey is valid (which it should be).
+                    // In debug builds, we panic to catch this state corruption.
+                    // In release, we fallback to a safe estimate (256 bytes) to avoid crashing.
+                    debug_assert!(false, "PropertyKey {} missing from interner", key.as_u32());
+                    256
+                })
+        };
+        self.insert_sized(key, value, key_len)
+    }
+
+    /// Insert a property under an interned `key` whose string the caller
+    /// already holds, so the entry's size needs no interner lookup.
+    ///
+    /// `key_str` must be the string `key` was interned from: its length is
+    /// the key's share of `cached_size`.
+    pub(crate) fn try_insert_known_key(
+        self,
+        key: PropertyKey,
+        key_str: &str,
+        value: PropertyValue,
+    ) -> Result<Self> {
+        self.insert_sized(key, value, |_| key_str.len())
+    }
+
+    /// Insert `value` under `key`, keeping `current_size` in step.
+    /// `key_len` gives the key's byte length; it runs only for a new entry.
+    fn insert_sized(
+        mut self,
+        key: PropertyKey,
+        value: PropertyValue,
+        key_len: impl FnOnce(PropertyKey) -> usize,
+    ) -> Result<Self> {
         let val_size = value.serialized_size()?;
 
         if let Some(old_val) = self.map.insert(key, value) {
@@ -642,20 +679,7 @@ impl PropertyMapBuilder {
                 .saturating_sub((&old_val as &PropertyValue).serialized_size()?)
                 .saturating_add(val_size);
         } else {
-            // New entry - need key size!
-            // We must look up the string length since we only have the ID.
-            // This is a tradeoff: we pay lookup cost for new keys, but
-            // avoid it for updates and for subsequent serialization size checks.
-            let key_len = GLOBAL_INTERNER
-                .resolve_with(key, |s| s.len())
-                .unwrap_or_else(|| {
-                    // This should be unreachable if the PropertyKey is valid (which it should be).
-                    // In debug builds, we panic to catch this state corruption.
-                    // In release, we fallback to a safe estimate (256 bytes) to avoid crashing.
-                    debug_assert!(false, "PropertyKey {} missing from interner", key.as_u32());
-                    256
-                });
-            let key_size = 4 + key_len;
+            let key_size = 4 + key_len(key);
             self.current_size = self
                 .current_size
                 .saturating_add(key_size)

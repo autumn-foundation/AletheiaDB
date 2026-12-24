@@ -151,9 +151,9 @@ pub(crate) fn apply_replica_batch(
         let _publish = handles.current.begin_apply_publish();
         // Detach the live temporal indexes before replaying, so the
         // "close previous version" hooks `replay_entries_into_storage_with_constraints`
-        // triggers are no-ops during this pass -- exactly like startup replay
-        // and PITR's `finish_pitr_replay`, which both replay into a
-        // `HistoricalStorage` whose temporal indexes are not wired yet.
+        // triggers are no-ops during this pass, as in startup replay (whose
+        // temporal indexes are not wired yet) and PITR's `finish_pitr_replay`
+        // (which detaches them the same way).
         // Without this, a batch containing 2+ versions of the SAME entity
         // (e.g. a create immediately followed by its own update, landing in
         // one fetch) hits a temporal-index inconsistency: the predecessor

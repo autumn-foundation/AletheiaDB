@@ -125,8 +125,7 @@ fn test_async_mode_returns_immediately() {
         assert_eq!(
             node.properties.get("index"),
             Some(&(i as i64).into()),
-            "node {} should have correct index property",
-            i
+            "node {i} should have correct index property"
         );
     }
 }
@@ -250,9 +249,7 @@ fn test_group_commit_respects_max_delay() {
     let threshold = Duration::from_secs(10);
     assert!(
         elapsed < threshold,
-        "GroupCommit took too long: {:?} (threshold: {:?})",
-        elapsed,
-        threshold
+        "GroupCommit took too long: {elapsed:?} (threshold: {threshold:?})"
     );
 
     let node = db.get_node(node_id).expect("lookup failed");
@@ -326,8 +323,7 @@ fn test_group_commit_triggers_on_batch_size() {
     // We give very generous headroom (10s) for CI environments with thread starvation.
     assert!(
         elapsed < Duration::from_secs(10),
-        "Batch didn't trigger in reasonable time: {:?}",
-        elapsed
+        "Batch didn't trigger in reasonable time: {elapsed:?}"
     );
 }
 
@@ -504,7 +500,7 @@ fn test_async_data_flushed_on_shutdown() {
     let node_id;
     {
         let config = WalConfigBuilder::new()
-            .wal_dir(wal_path.clone())
+            .wal_dir(wal_path)
             .segment_size(10 * 1024 * 1024)
             .unwrap()
             .segments_to_retain(3)
@@ -566,7 +562,7 @@ fn test_write_with_options_closure_semantics() {
             tx.create_node(
                 "TestNode",
                 PropertyMapBuilder::new()
-                    .insert("name", format!("{}node", prefix))
+                    .insert("name", format!("{prefix}node"))
                     .build(),
             )
         })
@@ -595,7 +591,7 @@ fn test_write_options_bulk_import_preset_integration() {
                     "BulkData",
                     PropertyMapBuilder::new()
                         .insert("index", i as i64)
-                        .insert("data", format!("bulk_item_{}", i))
+                        .insert("data", format!("bulk_item_{i}"))
                         .build(),
                 )?;
                 ids.push(node_id);
@@ -805,7 +801,7 @@ fn test_segment_rotation_with_background_thread() {
                     "RotationTest",
                     PropertyMapBuilder::new()
                         .insert("index", i as i64)
-                        .insert("data", format!("test data {}", i))
+                        .insert("data", format!("test data {i}"))
                         .build(),
                 )
             })
@@ -825,7 +821,7 @@ fn test_segment_rotation_with_background_thread() {
     for (i, node_id) in node_ids.iter().enumerate() {
         let node = db
             .get_node(*node_id)
-            .unwrap_or_else(|_| panic!("Node {} not found in memory - write failed!", i));
+            .unwrap_or_else(|_| panic!("Node {i} not found in memory - write failed!"));
         assert_eq!(get_label(&node), "RotationTest");
     }
 
@@ -901,10 +897,7 @@ fn test_async_batched_mode_returns_immediately() {
     let max_async_time = sync_elapsed / 2;
     assert!(
         async_elapsed < max_async_time,
-        "AsyncBatched writes not significantly faster than sync: async={:?}, sync={:?}, threshold={:?}",
-        async_elapsed,
-        sync_elapsed,
-        max_async_time
+        "AsyncBatched writes not significantly faster than sync: async={async_elapsed:?}, sync={sync_elapsed:?}, threshold={max_async_time:?}"
     );
 
     // All nodes should be immediately visible (data in memory/WAL buffer)
@@ -955,8 +948,7 @@ fn test_async_batched_triggers_on_batch_size() {
     // Use 10s threshold for CI environments with thread starvation.
     assert!(
         elapsed < Duration::from_secs(10),
-        "Batch size didn't trigger flush: {:?}",
-        elapsed
+        "Batch size didn't trigger flush: {elapsed:?}"
     );
 
     // All nodes should be visible
@@ -1054,7 +1046,7 @@ fn test_async_batched_graceful_shutdown() {
     let node_id;
     {
         let config = WalConfigBuilder::new()
-            .wal_dir(wal_path.clone())
+            .wal_dir(wal_path)
             .segment_size(10 * 1024 * 1024)
             .unwrap()
             .segments_to_retain(3)
@@ -1226,7 +1218,7 @@ fn test_async_batched_with_segment_rotation() {
                     "RotationTest",
                     PropertyMapBuilder::new()
                         .insert("index", i as i64)
-                        .insert("data", format!("test data {}", i))
+                        .insert("data", format!("test data {i}"))
                         .build(),
                 )
             })
@@ -1244,7 +1236,7 @@ fn test_async_batched_with_segment_rotation() {
     for (i, node_id) in node_ids.iter().enumerate() {
         let node = db
             .get_node(*node_id)
-            .unwrap_or_else(|_| panic!("Node {} not found", i));
+            .unwrap_or_else(|_| panic!("Node {i} not found"));
         assert_eq!(get_label(&node), "RotationTest");
     }
 }
@@ -1311,6 +1303,7 @@ fn test_recovery_after_concurrent_writes() {
                         let node_id =
                             NodeId::new((thread_id * appends_per_thread + i) as u64).unwrap();
                         let operation = WalOperation::CreateNode {
+                            version_id: None,
                             node_id,
                             label: GLOBAL_INTERNER.intern("CrashTest").unwrap(),
                             properties: PropertyMap::new(),
@@ -1329,8 +1322,7 @@ fn test_recovery_after_concurrent_writes() {
                                 }
                                 Err(e) => {
                                     panic!(
-                                        "Thread {} append {} failed after retries: {:?}",
-                                        thread_id, i, e
+                                        "Thread {thread_id} append {i} failed after retries: {e:?}"
                                     )
                                 }
                             }
@@ -1392,8 +1384,7 @@ fn test_recovery_after_concurrent_writes() {
     for expected_lsn in 1..=total_expected as u64 {
         assert!(
             lsn_set.contains(&expected_lsn),
-            "Missing LSN {}",
-            expected_lsn
+            "Missing LSN {expected_lsn}"
         );
     }
 }
@@ -1446,6 +1437,7 @@ fn test_recovery_partial_flush_ordering() {
                         let node_id =
                             NodeId::new((thread_id * appends_per_thread + i) as u64).unwrap();
                         let operation = WalOperation::CreateNode {
+                            version_id: None,
                             node_id,
                             label: GLOBAL_INTERNER.intern("PartialCrashTest").unwrap(),
                             properties: PropertyMap::new(),

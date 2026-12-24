@@ -47,7 +47,7 @@ fn create_cold_storage() -> Arc<RedbColdStorage> {
 #[test]
 fn test_default_policy() {
     let policy = MigrationPolicy::default();
-    assert_eq!(policy.age_threshold, Duration::from_secs(7 * 24 * 60 * 60));
+    assert_eq!(policy.age_threshold, Duration::from_hours(168));
     assert_eq!(policy.memory_threshold_bytes, 1024 * 1024 * 1024);
     assert_eq!(policy.min_hot_versions, 1);
     assert_eq!(policy.batch_size, 1000);
@@ -57,7 +57,7 @@ fn test_default_policy() {
 #[test]
 fn test_aggressive_policy() {
     let policy = MigrationPolicy::aggressive();
-    assert_eq!(policy.age_threshold, Duration::from_secs(24 * 60 * 60));
+    assert_eq!(policy.age_threshold, Duration::from_hours(24));
     assert_eq!(policy.memory_threshold_bytes, 512 * 1024 * 1024);
     assert_eq!(policy.batch_size, 2000);
 }
@@ -65,7 +65,7 @@ fn test_aggressive_policy() {
 #[test]
 fn test_conservative_policy() {
     let policy = MigrationPolicy::conservative();
-    assert_eq!(policy.age_threshold, Duration::from_secs(30 * 24 * 60 * 60));
+    assert_eq!(policy.age_threshold, Duration::from_hours(720));
     assert_eq!(policy.min_hot_versions, 5);
 }
 
@@ -78,7 +78,7 @@ fn test_disabled_policy() {
 #[test]
 fn test_policy_builder() {
     let policy = MigrationPolicy::builder()
-        .age_threshold(Duration::from_secs(86400))
+        .age_threshold(Duration::from_hours(24))
         .memory_threshold_bytes(2 * 1024 * 1024 * 1024)
         .min_hot_versions(3)
         .batch_size(500)
@@ -86,7 +86,7 @@ fn test_policy_builder() {
         .enabled(true)
         .build();
 
-    assert_eq!(policy.age_threshold, Duration::from_secs(86400));
+    assert_eq!(policy.age_threshold, Duration::from_hours(24));
     assert_eq!(policy.memory_threshold_bytes, 2 * 1024 * 1024 * 1024);
     assert_eq!(policy.min_hot_versions, 3);
     assert_eq!(policy.batch_size, 500);
@@ -353,7 +353,7 @@ fn test_graceful_shutdown_waits_for_inflight() {
 
     // Track batch completions via callback
     let batches_completed = Arc::new(AtomicUsize::new(0));
-    let batches_completed_clone = batches_completed.clone();
+    let batches_completed_clone = batches_completed;
 
     struct BatchTracker {
         completed: Arc<AtomicUsize>,
@@ -539,9 +539,9 @@ fn test_identify_candidates_with_lru() {
     let v4 = create_test_node_version(4, 200);
 
     versions.insert(v1.id, v1.clone());
-    versions.insert(v2.id, v2.clone());
+    versions.insert(v2.id, v2);
     versions.insert(v3.id, v3.clone());
-    versions.insert(v4.id, v4.clone());
+    versions.insert(v4.id, v4);
 
     heads.insert(node1, VersionId::new(2).unwrap());
     heads.insert(node2, VersionId::new(4).unwrap());
@@ -1038,7 +1038,7 @@ fn test_service_policy_getter() {
 fn test_migrate_empty_edge_versions() {
     let cold = create_cold_storage();
     let policy = MigrationPolicy::default();
-    let service = MigrationService::new(cold.clone(), policy);
+    let service = MigrationService::new(cold, policy);
 
     let edge_versions: Vec<EdgeVersion> = vec![];
     let migrated = service.migrate_edge_versions(&edge_versions).unwrap();
@@ -1117,7 +1117,7 @@ fn test_migration_candidate_debug_and_clone() {
     assert_eq!(cloned.estimated_size, candidate.estimated_size);
 
     // Test Debug
-    let debug_str = format!("{:?}", candidate);
+    let debug_str = format!("{candidate:?}");
     assert!(debug_str.contains("MigrationCandidate"));
 }
 
@@ -1128,7 +1128,7 @@ fn test_migration_candidate_debug_and_clone() {
 #[test]
 fn test_conservative_policy_values() {
     let policy = MigrationPolicy::conservative();
-    assert_eq!(policy.age_threshold, Duration::from_secs(30 * 24 * 60 * 60));
+    assert_eq!(policy.age_threshold, Duration::from_hours(720));
     assert_eq!(policy.memory_threshold_bytes, 4 * 1024 * 1024 * 1024);
     assert_eq!(policy.min_hot_versions, 5);
     assert_eq!(policy.batch_size, 500);
@@ -1139,7 +1139,7 @@ fn test_conservative_policy_values() {
 #[test]
 fn test_aggressive_policy_values() {
     let policy = MigrationPolicy::aggressive();
-    assert_eq!(policy.age_threshold, Duration::from_secs(24 * 60 * 60));
+    assert_eq!(policy.age_threshold, Duration::from_hours(24));
     assert_eq!(policy.memory_threshold_bytes, 512 * 1024 * 1024);
     assert_eq!(policy.min_hot_versions, 1);
     assert_eq!(policy.batch_size, 2000);
@@ -1159,7 +1159,7 @@ fn test_policy_builder_default() {
     let builder = MigrationPolicyBuilder::default();
     let policy = builder.build();
     // Should match MigrationPolicy::default()
-    assert_eq!(policy.age_threshold, Duration::from_secs(7 * 24 * 60 * 60));
+    assert_eq!(policy.age_threshold, Duration::from_hours(168));
 }
 
 // ========================================================================
@@ -1382,7 +1382,7 @@ fn test_migration_with_coordinator_set() {
 
     // Create flush coordinator
     let config = FlushCoordinatorConfig {
-        wal_dir: wal_dir.clone(),
+        wal_dir,
         segment_size: 1024,
         ..Default::default()
     };
@@ -1391,7 +1391,7 @@ fn test_migration_with_coordinator_set() {
     // Create migration service with flush coordinator
     let policy = MigrationPolicy::default();
     let mut service = MigrationService::new(cold.clone(), policy);
-    service.set_flush_coordinator(coordinator.clone());
+    service.set_flush_coordinator(coordinator);
 
     // Verify coordinator is set
     assert!(service.flush_coordinator().is_some());
@@ -1429,7 +1429,7 @@ fn test_migration_failure_does_not_truncate_wal() {
 
     // Create flush coordinator
     let config = FlushCoordinatorConfig {
-        wal_dir: wal_dir.clone(),
+        wal_dir,
         segment_size: 1024,
         ..Default::default()
     };
@@ -1444,7 +1444,7 @@ fn test_migration_failure_does_not_truncate_wal() {
 
     let policy = MigrationPolicy::default();
     let mut service = MigrationService::new(cold.clone(), policy);
-    service.set_flush_coordinator(coordinator.clone());
+    service.set_flush_coordinator(coordinator);
 
     // Attempt migration - should fail
     let nodes: Vec<NodeVersion> = (1..=3).map(|i| create_test_node_version(i, 100)).collect();
@@ -1538,7 +1538,7 @@ fn test_set_and_get_flush_coordinator() {
     assert!(service.flush_coordinator().is_none());
 
     // Set coordinator
-    service.set_flush_coordinator(coordinator.clone());
+    service.set_flush_coordinator(coordinator);
 
     // Now should have coordinator
     assert!(service.flush_coordinator().is_some());
@@ -1565,7 +1565,7 @@ fn test_truncation_uses_actual_flushed_lsn() {
     let cold = Arc::new(RedbColdStorage::new(&db_path, RedbConfig::new()).unwrap());
     let policy = MigrationPolicy::default();
     let mut service = MigrationService::new(cold.clone(), policy);
-    service.set_flush_coordinator(coordinator.clone());
+    service.set_flush_coordinator(coordinator);
 
     // Migrate batch with LSN 100
     let result = service.migrate_batch_with_lsn(&[], &[], LSN(100)).unwrap();
@@ -1629,7 +1629,7 @@ fn test_lsn_invariant_maintained() {
     let cold = Arc::new(RedbColdStorage::new(&db_path, RedbConfig::new()).unwrap());
     let policy = MigrationPolicy::default();
     let mut service = MigrationService::new(cold.clone(), policy);
-    service.set_flush_coordinator(coordinator.clone());
+    service.set_flush_coordinator(coordinator);
 
     // Migrate multiple batches in sequence
     let lsns = vec![LSN(100), LSN(200), LSN(300), LSN(400), LSN(500)];
@@ -1640,12 +1640,7 @@ fn test_lsn_invariant_maintained() {
         // After each migration:
         // 1. Cold storage should have the LSN
         let cold_lsn = cold.get_flushed_lsn().unwrap();
-        assert_eq!(
-            cold_lsn,
-            Some(lsn),
-            "Cold storage should have LSN {:?}",
-            lsn
-        );
+        assert_eq!(cold_lsn, Some(lsn), "Cold storage should have LSN {lsn:?}");
 
         // 2. Result should reflect the actual flushed LSN
         assert_eq!(

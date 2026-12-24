@@ -42,7 +42,7 @@ fn test_tapestry_weave() {
     let b = db.create_node("Node", props.clone()).unwrap();
     let c = db.create_node("Node", props.clone()).unwrap();
     let d = db.create_node("Node", props.clone()).unwrap();
-    let e = db.create_node("Node", props.clone()).unwrap();
+    let e = db.create_node("Node", props).unwrap();
 
     db.create_edge(a, b, "NEXT", PropertyMapBuilder::new().build())
         .unwrap();

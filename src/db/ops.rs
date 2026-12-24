@@ -288,6 +288,13 @@ impl AletheiaDB {
     /// delete that also removes connected edges. Only use this method if you
     /// explicitly need to preserve edges for a specialized use case.
     ///
+    /// # Valid time
+    ///
+    /// The delete withdraws the node: later reads do not find it at any valid
+    /// time, including times before `valid_from`, which only dates the
+    /// tombstone. To end a fact and keep it readable before the end, use
+    /// [`retract_node`](Self::retract_node).
+    ///
     /// # Errors
     ///
     /// Returns a typed [`TemporalError`](crate::core::error::TemporalError) if
@@ -303,6 +310,11 @@ impl AletheiaDB {
     }
 
     /// Delete an edge with an optional valid time.
+    ///
+    /// The delete withdraws the edge: later reads do not find it at any valid
+    /// time, including times before `valid_from`, which only dates the
+    /// tombstone. To end a fact and keep it readable before the end, use
+    /// [`retract_edge`](Self::retract_edge).
     ///
     /// # Errors
     ///

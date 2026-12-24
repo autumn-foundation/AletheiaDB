@@ -24,6 +24,7 @@ fn test_wal_entry_round_trip_correctness() {
         .build();
 
     let op = WalOperation::CreateNode {
+        version_id: None,
         node_id: crate::core::NodeId::new(42).unwrap(),
         label: GLOBAL_INTERNER.intern("TestLabel").unwrap(),
         properties,
@@ -47,7 +48,7 @@ fn test_wal_entry_round_trip_correctness() {
     let (parsed_entry, consumed) = parse_entry_at(
         &buffer,
         0,
-        crate::storage::wal::segment_reader::WAL_VERSION_STRING_LABELS,
+        crate::storage::wal::segment_reader::WAL_VERSION_CREATE_VERSION_ID,
     )
     .expect("Deserialization failed");
 
@@ -70,7 +71,7 @@ fn test_wal_entry_round_trip_correctness() {
     // carry the decode version rather than silently staying `None`.
     assert_eq!(
         parsed_entry.segment_version,
-        Some(crate::storage::wal::segment_reader::WAL_VERSION_STRING_LABELS),
+        Some(crate::storage::wal::segment_reader::WAL_VERSION_CREATE_VERSION_ID),
         "parse_entry_at must stamp the decoded segment/payload version (Issue #3746)"
     );
     // Normalize it (like the checksum/framed) so the equality below targets

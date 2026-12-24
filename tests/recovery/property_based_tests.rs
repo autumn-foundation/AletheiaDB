@@ -187,7 +187,7 @@ struct RecoveryTestHarness {
 impl RecoveryTestHarness {
     fn new() -> Result<Self> {
         let temp_dir = TempDir::new().map_err(|e| {
-            aletheiadb::core::error::Error::other(format!("Failed to create temp dir: {}", e))
+            aletheiadb::core::error::Error::other(format!("Failed to create temp dir: {e}"))
         })?;
         let wal_dir = temp_dir.path().join("wal");
         let checkpoint_dir = temp_dir.path().join("checkpoints");
@@ -225,6 +225,7 @@ impl RecoveryTestHarness {
                 DbOperation::CreateNode { id, label, value } => {
                     if !created_nodes.contains(id) {
                         wal.append(WalOperation::CreateNode {
+                            version_id: None,
                             node_id: NodeId::new(*id)?,
                             label: GLOBAL_INTERNER.intern(label).unwrap(),
                             properties: PropertyMapBuilder::new().insert("value", *value).build(),
@@ -272,6 +273,7 @@ impl RecoveryTestHarness {
                         && created_nodes.contains(to)
                     {
                         wal.append(WalOperation::CreateEdge {
+                            version_id: None,
                             edge_id: EdgeId::new(*id)?,
                             source: NodeId::new(*from)?,
                             target: NodeId::new(*to)?,
@@ -456,14 +458,13 @@ fn verify_version_chain_integrity(
 
         // Verify current storage matches latest version (if it exists in current)
         if let Ok(current_node) = current.get_node(node_id) {
-            let latest = sorted_versions.last().ok_or_else(|| {
-                format!("Node {:?}: Empty version chain after filtering", node_id)
-            })?;
+            let latest = sorted_versions
+                .last()
+                .ok_or_else(|| format!("Node {node_id:?}: Empty version chain after filtering"))?;
 
             if current_node.label != latest.label {
                 return Err(format!(
-                    "Node {:?}: Current storage label differs from latest version",
-                    node_id
+                    "Node {node_id:?}: Current storage label differs from latest version"
                 ));
             }
         }
@@ -486,14 +487,13 @@ fn verify_version_chain_integrity(
 
         // Verify current storage matches latest version (if it exists in current)
         if let Ok(current_edge) = current.get_edge(edge_id) {
-            let latest = sorted_versions.last().ok_or_else(|| {
-                format!("Edge {:?}: Empty version chain after filtering", edge_id)
-            })?;
+            let latest = sorted_versions
+                .last()
+                .ok_or_else(|| format!("Edge {edge_id:?}: Empty version chain after filtering"))?;
 
             if current_edge.label != latest.label {
                 return Err(format!(
-                    "Edge {:?}: Current storage label differs from latest version",
-                    edge_id
+                    "Edge {edge_id:?}: Current storage label differs from latest version"
                 ));
             }
         }
@@ -591,15 +591,13 @@ fn verify_referential_integrity(
 
             if !from_exists {
                 return Err(format!(
-                    "Edge {:?} version: References non-existent source_node {:?}",
-                    edge_id, from_node
+                    "Edge {edge_id:?} version: References non-existent source_node {from_node:?}"
                 ));
             }
 
             if !to_exists {
                 return Err(format!(
-                    "Edge {:?} version: References non-existent target_node {:?}",
-                    edge_id, to_node
+                    "Edge {edge_id:?} version: References non-existent target_node {to_node:?}"
                 ));
             }
         }

@@ -37,7 +37,7 @@ fn create_test_server() -> AletheiaMcpServer {
 /// Helper to parse JSON response and check for errors.
 fn parse_response<T: serde::de::DeserializeOwned>(response: &str) -> Result<T, String> {
     let value: serde_json::Value =
-        serde_json::from_str(response).map_err(|e| format!("Failed to parse JSON: {}", e))?;
+        serde_json::from_str(response).map_err(|e| format!("Failed to parse JSON: {e}"))?;
 
     if let Some(error) = value.get("error") {
         // Structured error shape (Issue #3234): `{code, message, retriable}`.
@@ -48,7 +48,7 @@ fn parse_response<T: serde::de::DeserializeOwned>(response: &str) -> Result<T, S
             .to_string());
     }
 
-    serde_json::from_value(value).map_err(|e| format!("Failed to deserialize: {}", e))
+    serde_json::from_value(value).map_err(|e| format!("Failed to deserialize: {e}"))
 }
 
 // ============================================================================
@@ -58,8 +58,8 @@ fn parse_response<T: serde::de::DeserializeOwned>(response: &str) -> Result<T, S
 #[test]
 fn test_server_creation() {
     let server = create_test_server();
-    assert!(server.db().node_count() == 0);
-    assert!(server.db().edge_count() == 0);
+    assert_eq!(server.db().node_count(), 0);
+    assert_eq!(server.db().edge_count(), 0);
 }
 
 #[test]
@@ -2218,8 +2218,7 @@ mod coverage_tests {
         });
         assert!(
             !response.contains("error"),
-            "Failed to enable index: {}",
-            response
+            "Failed to enable index: {response}"
         );
 
         // Try to search with wrong dimensions (3 instead of 4)
@@ -2236,8 +2235,7 @@ mod coverage_tests {
         assert!(response.contains("error"), "Expected error response");
         assert!(
             response.contains("dimension mismatch") || response.contains("Embedding dimension"),
-            "Expected dimension mismatch error, got: {}",
-            response
+            "Expected dimension mismatch error, got: {response}"
         );
     }
 
@@ -2253,8 +2251,7 @@ mod coverage_tests {
         });
         assert!(
             !response.contains("error"),
-            "Failed to enable index: {}",
-            response
+            "Failed to enable index: {response}"
         );
 
         // Try hybrid query with wrong embedding dimensions
@@ -2277,8 +2274,7 @@ mod coverage_tests {
         assert!(response.contains("error"), "Expected error response");
         assert!(
             response.contains("dimension mismatch") || response.contains("Embedding dimension"),
-            "Expected dimension mismatch error, got: {}",
-            response
+            "Expected dimension mismatch error, got: {response}"
         );
     }
 
@@ -2313,8 +2309,7 @@ mod coverage_tests {
             let err_str = error["message"].as_str().unwrap_or("");
             assert!(
                 !err_str.contains("Invalid timestamp format"),
-                "ISO 8601 timestamp should be parsed correctly, got error: {}",
-                err_str
+                "ISO 8601 timestamp should be parsed correctly, got error: {err_str}"
             );
         }
     }
@@ -2348,8 +2343,7 @@ mod coverage_tests {
             let err_str = error["message"].as_str().unwrap_or("");
             assert!(
                 !err_str.contains("Invalid timestamp format"),
-                "ISO 8601 timestamp without TZ should be parsed correctly, got error: {}",
-                err_str
+                "ISO 8601 timestamp without TZ should be parsed correctly, got error: {err_str}"
             );
         }
     }
@@ -2446,8 +2440,7 @@ mod coverage_tests {
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert!(
             value.get("error").is_none(),
-            "Large offset should not cause error: {}",
-            response
+            "Large offset should not cause error: {response}"
         );
     }
 
@@ -2505,8 +2498,7 @@ mod coverage_tests {
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
         assert!(
             value.get("error").is_none(),
-            "Large depth should be capped, not error: {}",
-            response
+            "Large depth should be capped, not error: {response}"
         );
     }
 }
@@ -2947,8 +2939,7 @@ mod temporal_extended_tests {
         let error_str = value["error"]["message"].as_str().unwrap();
         assert!(
             error_str.contains("Invalid timestamp format"),
-            "Should report invalid timestamp: {}",
-            error_str
+            "Should report invalid timestamp: {error_str}"
         );
     }
 
@@ -3028,8 +3019,7 @@ mod temporal_extended_tests {
             let err_str = error["message"].as_str().unwrap_or("");
             assert!(
                 !err_str.contains("Invalid timestamp format"),
-                "Offset timezone should be parsed correctly, got error: {}",
-                err_str
+                "Offset timezone should be parsed correctly, got error: {err_str}"
             );
         }
     }
@@ -3820,7 +3810,7 @@ mod list_nodes_extended_tests {
                 namespace: None,
                 derived_from: None,
                 valid_time: None,
-                label: format!("Type{}", i),
+                label: format!("Type{i}"),
                 properties: None,
                 provenance: None,
             });
@@ -4719,7 +4709,7 @@ mod query_tool_tests {
         );
         let kind = error_obj(&value)["kind"].as_str();
         assert!(
-            matches!(kind, Some("invalid_params") | Some("parse_error")),
+            matches!(kind, Some("invalid_params" | "parse_error")),
             "an invalid temporal timestamp must yield a structured error: {value}"
         );
     }
@@ -5906,10 +5896,7 @@ mod vector_elision_tests {
     fn create_node_with_embedding(server: &AletheiaMcpServer, dim: usize) -> (u64, Vec<f32>) {
         let embedding = embedding_of(dim);
         let mut props = HashMap::new();
-        props.insert(
-            "embedding".to_string(),
-            serde_json::json!(embedding.clone()),
-        );
+        props.insert("embedding".to_string(), serde_json::json!(embedding));
         let response = server.create_node(CreateNodeRequest {
             namespace: None,
             derived_from: None,
@@ -6642,7 +6629,7 @@ mod retraction_tests {
 
         let response = server.retract_node(RetractNodeRequest {
             node_id,
-            valid_time: Some(t_retract.clone()),
+            valid_time: Some(t_retract),
             detach: None,
         });
         let value: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -15573,7 +15560,7 @@ mod budget_tests {
         let cap = 16usize;
         let server = create_test_server().with_max_priority_properties(cap);
         let id = seed_big_node(&server, "Person", "Alice");
-        let over: Vec<String> = (0..cap + 1).map(|i| format!("p{i}")).collect();
+        let over: Vec<String> = (0..=cap).map(|i| format!("p{i}")).collect();
         let (value, is_error) = dispatch_json(
             &server,
             "get_node",
@@ -15817,7 +15804,7 @@ mod budget_tests {
         assert!(!e2, "resume call must succeed: {page2}");
         let page2_ids = collect_node_ids(&page2);
 
-        let mut union = page1_ids.clone();
+        let mut union = page1_ids;
         union.extend(page2_ids.iter().copied());
         let mut sorted_union = union.clone();
         sorted_union.sort_unstable();
@@ -15829,7 +15816,7 @@ mod budget_tests {
             "no duplicate rows across pages"
         );
 
-        let mut expected = full_ids.clone();
+        let mut expected = full_ids;
         expected.sort_unstable();
         assert_eq!(
             sorted_union, expected,
@@ -16753,7 +16740,7 @@ mod cursor_tests {
         let server = create_test_server();
         let ids = make_people(&server, 6); // names p0..p5, ascending ids
         let sorted: Vec<u64> = {
-            let mut s = ids.clone();
+            let mut s = ids;
             s.sort_unstable();
             s
         };
@@ -17501,7 +17488,7 @@ mod provenance_chain_tests {
         );
 
         // Anchor-extension verify against the exported head must pass.
-        let (against, err) = dispatch(&server, "verify_chain", json!({ "against": head.clone() }));
+        let (against, err) = dispatch(&server, "verify_chain", json!({ "against": head }));
         assert!(!err, "anchor verify must succeed: {against}");
         assert_eq!(against["passed"].as_bool(), Some(true), "{against}");
         assert_eq!(against["scope"].as_str(), Some("anchor"));

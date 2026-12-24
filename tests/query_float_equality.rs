@@ -194,9 +194,9 @@ proptest! {
         let want = expected(&values, b);
         let not_want: Vec<usize> = (0..values.len()).filter(|i| !want.contains(i)).collect();
         let b = lit(b);
-        prop_assert_eq!(aql(&db, &format!("MATCH (n) WHERE n.x = {b} RETURN n")), want.clone());
-        prop_assert_eq!(aql(&db, &format!("MATCH (n:p) WHERE n.x = {b} RETURN n")), want.clone());
-        prop_assert_eq!(aql(&db, &format!("MATCH (n) WHERE n.x IN [{b}] RETURN n")), want);
-        prop_assert_eq!(aql(&db, &format!("MATCH (n) WHERE n.x <> {b} RETURN n")), not_want);
+        prop_assert_eq!(&aql(&db, &format!("MATCH (n) WHERE n.x = {b} RETURN n")), &want);
+        prop_assert_eq!(&aql(&db, &format!("MATCH (n:p) WHERE n.x = {b} RETURN n")), &want);
+        prop_assert_eq!(&aql(&db, &format!("MATCH (n) WHERE n.x IN [{b}] RETURN n")), &want);
+        prop_assert_eq!(&aql(&db, &format!("MATCH (n) WHERE n.x <> {b} RETURN n")), &not_want);
     }
 }

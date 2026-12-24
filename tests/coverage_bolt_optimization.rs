@@ -31,7 +31,7 @@ fn test_with_node_api_coverage() {
     let result = db.with_node(non_existent, |_| 0);
     assert!(result.is_err());
     let err = result.unwrap_err();
-    assert!(format!("{}", err).contains("not found"));
+    assert!(format!("{err}").contains("not found"));
 }
 
 #[test]
@@ -52,8 +52,8 @@ fn test_get_node_vector_failure_coverage() {
     assert!(result.is_err());
     let err = result.unwrap_err();
     // The exact error message depends on how StorageError is formatted
-    let err_msg = format!("{}", err);
-    assert!(err_msg.contains("not found"), "Actual error: {}", err_msg);
+    let err_msg = format!("{err}");
+    assert!(err_msg.contains("not found"), "Actual error: {err_msg}");
 
     // 2. Test failure: property not found (triggers PropertyNotFound path in get_node_vector)
     let props = PropertyMapBuilder::new().insert("name", "Bob").build();
@@ -62,11 +62,10 @@ fn test_get_node_vector_failure_coverage() {
     let result = db.find_similar(node_id, 1);
     assert!(result.is_err());
     let err = result.unwrap_err();
-    let err_msg = format!("{}", err);
+    let err_msg = format!("{err}");
     assert!(
         err_msg.contains("Property") && err_msg.contains("not found"),
-        "Actual error: {}",
-        err_msg
+        "Actual error: {err_msg}"
     );
 
     // 3. Test failure: invalid vector (triggers InvalidVector path in get_node_vector)
@@ -80,10 +79,9 @@ fn test_get_node_vector_failure_coverage() {
     let result = db.find_similar(node_id_invalid, 1);
     assert!(result.is_err());
     let err = result.unwrap_err();
-    let err_msg = format!("{}", err);
+    let err_msg = format!("{err}");
     assert!(
         err_msg.contains("Property is not a vector"),
-        "Actual error: {}",
-        err_msg
+        "Actual error: {err_msg}"
     );
 }

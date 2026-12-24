@@ -96,7 +96,7 @@ fn test_decompress_with_limit_exceeded() {
             assert_eq!(resource, "decompressed_size");
             assert_eq!(limit, 100);
         }
-        e => panic!("Expected CapacityExceeded, got: {:?}", e),
+        e => panic!("Expected CapacityExceeded, got: {e:?}"),
     }
 }
 

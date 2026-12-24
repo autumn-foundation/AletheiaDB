@@ -12,8 +12,9 @@ use tempfile::tempdir;
 
 fn create_test_operation(id: u64) -> WalOperation {
     WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(id).unwrap(),
-        label: GLOBAL_INTERNER.intern(format!("Node{}", id)).unwrap(),
+        label: GLOBAL_INTERNER.intern(format!("Node{id}")).unwrap(),
         properties: PropertyMap::new(),
         valid_from: time::now(),
         provenance: None,
@@ -99,7 +100,7 @@ fn test_shutdown_data_consistency() {
     // 4. Item Y is never flushed.
     // 5. flushed < accepted.
 
-    println!("Accepted: {}, Flushed: {}", accepted, flushed);
+    println!("Accepted: {accepted}, Flushed: {flushed}");
     assert_eq!(
         accepted, flushed,
         "Data loss detected: Accepted writes were not flushed"

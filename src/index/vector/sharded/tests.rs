@@ -342,8 +342,8 @@ fn test_hash_based_distribution() -> Result<()> {
     // With 4 shards and 1000 vectors, expect ~250 per shard
     // Allow some variance (between 150 and 350 per shard)
     for size in &stats.shard_sizes {
-        assert!(*size >= 100, "Shard too small: {}", size);
-        assert!(*size <= 400, "Shard too large: {}", size);
+        assert!(*size >= 100, "Shard too small: {size}");
+        assert!(*size <= 400, "Shard too large: {size}");
     }
 
     Ok(())
@@ -441,12 +441,7 @@ fn test_range_based_max_id_edge_case() -> Result<()> {
     for id in edge_ids {
         if let Ok(node) = NodeId::new(id) {
             let shard = index.shard_for_id(node);
-            assert!(
-                shard < 4,
-                "Shard index {} out of bounds for id {}",
-                shard,
-                id
-            );
+            assert!(shard < 4, "Shard index {shard} out of bounds for id {id}");
         }
     }
 

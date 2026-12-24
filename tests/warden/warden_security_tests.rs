@@ -34,14 +34,12 @@ fn test_lsn_allocator_overflow_protection() {
         if let Some(msg) = e.downcast_ref::<&str>() {
             assert!(
                 msg.contains("LSN Allocator Overflow"),
-                "Unexpected panic message: {}",
-                msg
+                "Unexpected panic message: {msg}"
             );
         } else if let Some(msg) = e.downcast_ref::<String>() {
             assert!(
                 msg.contains("LSN Allocator Overflow"),
-                "Unexpected panic message: {}",
-                msg
+                "Unexpected panic message: {msg}"
             );
         }
     }
@@ -92,14 +90,12 @@ fn test_lsn_allocator_batch_overflow_protection() {
         if let Some(msg) = e.downcast_ref::<&str>() {
             assert!(
                 msg.contains("LSN Allocator Overflow"),
-                "Unexpected panic message: {}",
-                msg
+                "Unexpected panic message: {msg}"
             );
         } else if let Some(msg) = e.downcast_ref::<String>() {
             assert!(
                 msg.contains("LSN Allocator Overflow"),
-                "Unexpected panic message: {}",
-                msg
+                "Unexpected panic message: {msg}"
             );
         }
     }

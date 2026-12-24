@@ -758,7 +758,7 @@ fn test_parse_error_traits() {
     // Test PartialEq
     assert_eq!(err1, err2);
     // Test Debug
-    let debug_str = format!("{:?}", err1);
+    let debug_str = format!("{err1:?}");
     assert!(debug_str.contains("ParseError"));
     assert!(debug_str.contains("msg"));
 }
@@ -772,7 +772,7 @@ fn test_parse_error_display_full() {
         expected: Some("exp".to_string()),
         found: Some(Token::Eof),
     };
-    let s = format!("{}", err);
+    let s = format!("{err}");
     assert!(s.contains("Parse error at position 1: Error"));
     assert!(s.contains("(expected exp)"));
     assert!(s.contains("(found EOF)"));
@@ -784,7 +784,7 @@ fn test_parse_error_display_full() {
         expected: None,
         found: None,
     };
-    let s = format!("{}", err);
+    let s = format!("{err}");
     assert_eq!(s, "Parse error at position 1: Error");
 
     // Case 3: Expected only
@@ -794,7 +794,7 @@ fn test_parse_error_display_full() {
         expected: Some("exp".to_string()),
         found: None,
     };
-    let s = format!("{}", err);
+    let s = format!("{err}");
     assert!(s.contains("(expected exp)"));
     assert!(!s.contains("(found"));
 
@@ -805,7 +805,7 @@ fn test_parse_error_display_full() {
         expected: None,
         found: Some(Token::Eof),
     };
-    let s = format!("{}", err);
+    let s = format!("{err}");
     assert!(!s.contains("(expected"));
     assert!(s.contains("(found EOF)"));
 }

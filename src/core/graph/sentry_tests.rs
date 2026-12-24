@@ -256,7 +256,7 @@ fn test_debug_format_not_empty() {
         VersionId::new(1).unwrap(),
     );
 
-    let node_debug = format!("{:?}", node);
+    let node_debug = format!("{node:?}");
     assert!(
         !node_debug.is_empty(),
         "Node debug format must not be empty"
@@ -277,7 +277,7 @@ fn test_debug_format_not_empty() {
         VersionId::new(1).unwrap(),
     );
 
-    let edge_debug = format!("{:?}", edge);
+    let edge_debug = format!("{edge:?}");
     assert!(
         !edge_debug.is_empty(),
         "Edge debug format must not be empty"

@@ -167,7 +167,7 @@ impl<'a> GraphContextBuilder<'a> {
 
             for (key_id, val) in props {
                 let key = Self::resolve(*key_id);
-                writeln!(&mut output, "- {}: {}", key, val).unwrap();
+                writeln!(&mut output, "- {key}: {val}").unwrap();
             }
         }
 
@@ -187,7 +187,7 @@ impl<'a> GraphContextBuilder<'a> {
                         )
                         .unwrap();
                         for change in &event.changes {
-                            writeln!(&mut output, "  - {}", change).unwrap();
+                            writeln!(&mut output, "  - {change}").unwrap();
                         }
                     }
                     if events.len() > self.history_limit {
@@ -201,7 +201,7 @@ impl<'a> GraphContextBuilder<'a> {
                 }
             }
             Err(e) => {
-                writeln!(&mut output, "- Error retrieving history: {}", e).unwrap();
+                writeln!(&mut output, "- Error retrieving history: {e}").unwrap();
             }
         }
 
@@ -232,7 +232,7 @@ impl<'a> GraphContextBuilder<'a> {
                         format!("Node {}", edge.target.as_u64())
                     };
 
-                    writeln!(&mut output, "- {} -> {}", edge_label, target_desc).unwrap();
+                    writeln!(&mut output, "- {edge_label} -> {target_desc}").unwrap();
 
                     // Edge properties (compact)
                     if !edge.properties.is_empty() {

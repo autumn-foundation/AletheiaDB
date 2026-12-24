@@ -1625,13 +1625,13 @@ impl AletheiaDB {
         let index_metric = index.distance_metric();
         let consistent = matches!(
             (spec.metric, index_metric),
-            (DriftMetric::Cosine, crate::index::vector::DistanceMetric::Cosine)
-                | (
-                    DriftMetric::Euclidean,
-                    crate::index::vector::DistanceMetric::Euclidean
-                )
-                // Angular is a cosine-family refinement permitted on a cosine index.
-                | (DriftMetric::Angular, crate::index::vector::DistanceMetric::Cosine)
+            (
+                DriftMetric::Cosine | DriftMetric::Angular,
+                crate::index::vector::DistanceMetric::Cosine
+            ) | (
+                DriftMetric::Euclidean,
+                crate::index::vector::DistanceMetric::Euclidean
+            )
         );
         if !consistent {
             return Err(invalid_argument(

@@ -317,8 +317,7 @@ fn maintenance_does_not_spawn_a_thread_per_database() {
         cost_with <= cost_without + 2,
         "{DBS} databases cost {cost_with} threads with background adjacency \
          maintenance and {cost_without} without it; maintenance must not spawn \
-         a thread per database (a per-database thread would cost {} more)",
-        DBS
+         a thread per database (a per-database thread would cost {DBS} more)"
     );
 }
 
