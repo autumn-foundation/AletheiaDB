@@ -13,9 +13,9 @@
 
 use crate::AletheiaDB;
 use crate::api::transaction::ReadOps;
-use crate::core::error::{Error, Result};
+use crate::core::error::{Error, Result, VectorError};
 use crate::core::id::NodeId;
-use crate::core::vector::ops;
+use crate::core::vector::{ops, validate_vector};
 
 /// Result of an archetype analysis for a specific node.
 #[derive(Debug, Clone)]
@@ -55,6 +55,15 @@ impl<'a> Archetype<'a> {
     ///
     /// # Returns
     /// An `ArchetypeResult` containing the centroid and sorted purity scores.
+    ///
+    /// # Errors
+    /// Returns [`VectorError::InvalidVector`] if a node's vector contains NaN or
+    /// infinity, because one such value makes the centroid and every score
+    /// meaningless. The error names the node. The same error is returned if the
+    /// vectors are so large that their sum overflows `f32`.
+    ///
+    /// Also returns an error if `nodes` is empty, if no node has the property,
+    /// or if the vectors have different dimensions.
     pub fn analyze(&self, nodes: &[NodeId], property_name: &str) -> Result<ArchetypeResult> {
         if nodes.is_empty() {
             return Err(Error::other("Cannot analyze empty node list"));
@@ -69,6 +78,9 @@ impl<'a> Archetype<'a> {
                     #[allow(clippy::collapsible_if)]
                     if let Some(prop) = node.get_property(property_name).and_then(|p| p.as_vector())
                     {
+                        validate_vector(prop).map_err(|e| VectorError::InvalidVector {
+                            reason: format!("property '{property_name}' of {node_id}: {e}"),
+                        })?;
                         vectors.push(prop.to_vec());
                         valid_nodes.push(node_id);
                     }
@@ -85,6 +97,10 @@ impl<'a> Archetype<'a> {
 
         // 1. Calculate the Centroid (Archetype)
         let mut centroid = Self::average_vectors(&vectors)?;
+        // The inputs are finite, so only an overflow in the sum can fail here.
+        validate_vector(&centroid).map_err(|e| VectorError::InvalidVector {
+            reason: format!("centroid of '{property_name}' overflows f32: {e}"),
+        })?;
         ops::normalize_in_place(&mut centroid);
 
         // 2. Calculate Purity Scores
@@ -104,7 +120,7 @@ impl<'a> Archetype<'a> {
         }
 
         // Sort by purity descending
-        node_results.sort_by(|a, b| b.purity_score.partial_cmp(&a.purity_score).unwrap());
+        node_results.sort_by(|a, b| b.purity_score.total_cmp(&a.purity_score));
 
         Ok(ArchetypeResult {
             centroid,

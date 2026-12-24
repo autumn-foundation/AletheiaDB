@@ -243,7 +243,7 @@ fn overlap_two_entities_hand_computed() {
 // `sample_index_absent_at_or_after_closed_valid_to`). A current-state MATCH
 // does not bind a fully retracted or deleted edge or node, so these tests are
 // unit tests. An outer `AS OF` before the delete binds a deleted edge (#3964,
-// `tests/aql_as_of_deleted_edge.rs`).)
+// `tests/integration/aql_as_of_deleted_edge.rs`).)
 // ---------------------------------------------------------------------------
 
 #[test]

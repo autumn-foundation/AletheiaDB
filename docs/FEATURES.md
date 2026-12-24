@@ -1025,6 +1025,14 @@ value now and after, and whether it falls below or rises above an optional
 threshold, largest change first. Read-only. See
 [docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
+**Verification priority (experimental, `semantic-reasoning`):**
+`verification_priority(&VerificationQuery)` answers "which premise should I
+re-check first?" for one conclusion: each live leaf its computed confidence
+reads, with the conclusion's value if a check confirms that premise and if it
+refutes it, ranked by the spread, and whether the answer decides the side of
+an optional threshold. Read-only. See
+[docs/guides/trust-propagation.md](guides/trust-propagation.md).
+
 **Trust reach (experimental, `semantic-reasoning`):**
 `trust_dependents(&TrustReachQuery)` lists every live fact whose computed
 confidence reads a given fact, with hop depth and a shortest-path predecessor,
@@ -1040,6 +1048,16 @@ premises by overlapping upstream evidence and recompute its noisy-OR
 confidence with each group counted once, so three summaries of one source no
 longer read as three independent confirmations. The audit lists every echo,
 largest inflation first. Read-only. See
+[docs/guides/trust-propagation.md](guides/trust-propagation.md).
+
+**Breaking sets (experimental, `semantic-reasoning`):**
+`breaking_sets(&BreakingSetQuery)` answers "how many premises must be wrong
+before this conclusion falls below a line, and which ones?": the minimal sets of
+premises that, discredited together, put its computed confidence below a
+threshold, smallest first. A conclusion that rests on one source three times
+over has a set of one; three independent sources need two or more failures. The
+search is bounded by set size and by evaluations, and reports the largest size
+it searched completely. Read-only. See
 [docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
 **Hidden premises (experimental, `semantic-temporal`):**
