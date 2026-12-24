@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `Archetype::analyze` (experimental, `semantic-characterization`) no longer
+  panics when a node's vector contains NaN or infinity. It returns
+  `VectorError::InvalidVector`, which names the node and the property. It
+  returns the same error when the sum of the vectors overflows `f32`, which
+  gave wrong scores before (Issue #4111).
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`
