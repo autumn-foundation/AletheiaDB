@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use aletheiadb::core::property::PropertyMap;
 use aletheiadb::mcp::{AletheiaMcpServer, QueryLimitsConfig};
-use aletheiadb::{AletheiaDB, WriteOps};
+use aletheiadb::{AletheiaDB, PropertyMapBuilder, WriteOps};
 use serde_json::{Value, json};
 
 /// 99,999 one-minute windows: just under the documented window cap.
@@ -112,5 +112,45 @@ fn timed_out_window_query_does_not_block_writers() {
         written.recv_timeout(Duration::from_secs(5)),
         Ok(true),
         "a write still waits 5 s after the query's 200 ms timeout"
+    );
+}
+
+/// `ALIGN` expands rows under the same `historical` read guard as `WINDOW` and
+/// has the same shape of bug. The per-row drain in its Phase 2 must poll the
+/// deadline and drop the lock on breach.
+///
+/// This is deterministic, not timing-sensitive: 4,000 driver rows are resolved
+/// (Phase 1, outside the guard) before the drain begins, so with a 1 ms budget
+/// the deadline is already past when the first Phase-2 row polls it.
+#[test]
+fn timed_out_align_query_is_cut_off() {
+    let db = Arc::new(AletheiaDB::new().expect("db"));
+    for _ in 0..8 {
+        db.write(|tx| {
+            for _ in 0..500 {
+                tx.create_node(
+                    "Product",
+                    PropertyMapBuilder::new().insert("k", 1_i64).build(),
+                )?;
+            }
+            Ok::<_, aletheiadb::Error>(())
+        })
+        .expect("seed");
+    }
+    let server = AletheiaMcpServer::new(Arc::clone(&db)).with_query_limits(QueryLimitsConfig {
+        default_timeout_ms: 1,
+        ..QueryLimitsConfig::default()
+    });
+
+    let answer = query(
+        &server,
+        "MATCH (p:Product) ALIGN EVENTS DRIVER p \
+         OVER VALID_TIME FROM '2000-01-01T00:00:00Z' TO '2100-01-01T00:00:00Z' \
+         RETURN p.k",
+    );
+    assert_eq!(
+        answer["error"]["code"].as_str(),
+        Some("RESOURCE_EXHAUSTED"),
+        "expected a wall-clock timeout from the ALIGN drain: {answer}"
     );
 }
