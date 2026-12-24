@@ -72,7 +72,7 @@ fn test_pushdown_vector_rank_neq() {
             embedding: vec![0.1f32].into(),
             top_k: None,
             property_key: None,
-            metric: crate::core::vector::DistanceMetric::Cosine,
+            metric: Some(crate::core::vector::DistanceMetric::Cosine),
             threshold: None,
             score_alias: None,
         },
