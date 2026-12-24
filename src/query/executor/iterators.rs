@@ -2299,7 +2299,11 @@ impl ResolvedKeys {
                 }
             }
             Predicate::Not(inner) | Predicate::EdgeScoped(inner) => self.collect(inner),
-            Predicate::True | Predicate::False | Predicate::Provenance(_) => {}
+            Predicate::True
+            | Predicate::False
+            | Predicate::HasLabel(_)
+            | Predicate::HasNodeId(_)
+            | Predicate::Provenance(_) => {}
         }
     }
 
@@ -2531,6 +2535,8 @@ impl FilterIterator {
             Predicate::Provenance(p) => Some(Self::eval_provenance_leaf(p, prov_cache, || {
                 self.resolve_node_provenance(node)
             })),
+            Predicate::HasLabel(label) => Some(node.has_label_str(label)),
+            Predicate::HasNodeId(id) => Some(node.id == *id),
             Predicate::And(preds) => kleene_and(
                 preds
                     .iter()
@@ -2593,7 +2599,7 @@ impl FilterIterator {
     /// Evaluate the property/structural leaves of a predicate against a bare
     /// [`PropertyMap`], shared by the node and edge (Issue #3622) paths. Returns
     /// `Some(truth)` for a property leaf, `None` for a leaf that needs entity
-    /// context (provenance) or a logical combinator, which the caller handles
+    /// context (a label, an id, provenance) or a logical combinator, which the caller handles
     /// with the appropriate entity-aware resolver.
     ///
     /// A missing property is null, so every comparison on it is null.
@@ -2632,9 +2638,11 @@ impl FilterIterator {
                 Some(prop) => self.value_leaf_truth(predicate, prop),
                 None => None,
             },
-            // Provenance / logical combinators / edge-scoped wrappers need
-            // entity context (resolved by the caller).
-            Predicate::Provenance(_)
+            // Labels, ids, provenance, logical combinators and edge-scoped
+            // wrappers need entity context (resolved by the caller).
+            Predicate::HasLabel(_)
+            | Predicate::HasNodeId(_)
+            | Predicate::Provenance(_)
             | Predicate::And(_)
             | Predicate::Or(_)
             | Predicate::Not(_)
@@ -2718,6 +2726,8 @@ impl FilterIterator {
             Predicate::Provenance(p) => Some(Self::eval_provenance_leaf(p, prov_cache, || {
                 self.resolve_edge_provenance(edge)
             })),
+            Predicate::HasLabel(label) => Some(edge.has_label_str(label)),
+            Predicate::HasNodeId(_) => Some(false),
             Predicate::And(preds) => {
                 kleene_and(preds.iter().map(|p| self.edge_truth(p, edge, prov_cache)))
             }
@@ -2910,6 +2920,8 @@ impl FilterIterator {
             | Predicate::Contains { .. }
             | Predicate::StartsWith { .. }
             | Predicate::EndsWith { .. } => false,
+            // A null binding has no label and no id.
+            Predicate::HasLabel(_) | Predicate::HasNodeId(_) => false,
             // A null OPTIONAL MATCH binding carries no traversed edge either, so
             // an edge-scoped leaf is not-true (Issue #3622).
             Predicate::EdgeScoped(_) => false,

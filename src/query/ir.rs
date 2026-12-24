@@ -760,10 +760,18 @@ pub enum Predicate {
     /// `false`.
     EdgeScoped(Box<Predicate>),
 
+    /// The node (or edge) has this label. The label is not a property, so a
+    /// stored property of any name never answers this (Issue #4121).
+    HasLabel(String),
+
+    /// The row's node has this id. AQL lowers an inline `{id: X}` on a node
+    /// after the first one to this (Issue #4116). An edge row never matches.
+    HasNodeId(NodeId),
+
     /// Filter on a version's write-time provenance (Issue #3354a).
     ///
-    /// Unlike every other [`Predicate`] variant (which reads a stored *property*
-    /// of the row entity), this reads the [`Provenance`](crate::core::provenance::Provenance)
+    /// Unlike the property variants of [`Predicate`] (which read a stored
+    /// *property* of the row entity), this reads the [`Provenance`](crate::core::provenance::Provenance)
     /// bundle recorded on the version the row represents — resolved from the
     /// entity's version id at the query's bi-temporal coordinate, so an `AS OF`
     /// query filters on the provenance recorded on the version visible at that
