@@ -20,12 +20,11 @@ fn test_deeply_nested_serialization_recursion_limit() {
 
     // Verify the error message
     let err = result.unwrap_err();
-    let err_str = format!("{}", err);
+    let err_str = format!("{err}");
     assert!(
         err_str
             .to_lowercase()
             .contains("recursion depth limit exceeded"),
-        "Error should mention recursion depth. Got: {}",
-        err_str
+        "Error should mention recursion depth. Got: {err_str}"
     );
 }

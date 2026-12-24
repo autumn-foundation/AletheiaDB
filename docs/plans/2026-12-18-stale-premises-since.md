@@ -56,9 +56,17 @@ The audit as of `t` uses only:
 
 - lineage records with `recorded_at <= t`;
 - versions with `commit_timestamp <= t` as successors of a pinned version;
-- liveness = a version is visible at valid time `t` and transaction time `t`
-  (`find_node_version_at_time(id, t, t)`, the point `get_node_at_time(id, t, t)`
-  reads).
+- liveness = the entity was in current state at `t`: the newest version of it
+  committed by `t` (structural versions included) has an open-ended valid
+  interval. A delete leaves an empty interval and a retraction a closed one, so
+  either one ends liveness at its commit, whatever valid time it names. Valid
+  time plays no other part, as in the current-state audit: a fact valid from
+  tomorrow is live today, and a fact retracted from tomorrow is not.
+
+  The first version of this plan used visibility at valid and transaction time
+  `t` (`find_node_version_at_time(id, t, t)`). That disagrees with the
+  current-state audit whenever a valid interval does not cover `t`, and made
+  `since` report changes no write caused (#4088).
 
 `since(t)` is the symmetric difference of the stale sets at `t` and at
 `until`, ordered by conclusion version and cursor-paged. `until` is the instant
@@ -74,8 +82,12 @@ the same.
 
 `src/experimental/temporal/stale_premises/tests.rs`:
 
-- **Replay** (proptest, 24 random workloads of facts, conclusions, revisions,
-  re-derivations, deletions and retractions): after each step the test keeps
+- **Replay** (proptest, 48 random workloads of facts, conclusions, revisions,
+  re-derivations, deletions and retractions, with valid times from ten days back
+  to two days ahead since #4088: backdated facts and backfills, facts and
+  conclusions valid from later, deletions and retractions effective later).
+  After each step it also checks the liveness rule against current storage for
+  every node written so far. After each step the test keeps
   the current-state report and the read point `t`. At the end,
   `stale_premises(as_of t)` equals that report exactly, timestamps included,
   and `stale_premises_since(t)` equals its set difference with the final
@@ -83,7 +95,13 @@ the same.
 - Happy paths: before a revision, after a deletion, conclusions recorded later,
   a conclusion re-derived after `t`, newly stale + superseded + withdrawn in one
   delta, chaining `since(delta.until)` is empty, `since(0)` lists everything.
-- Pure cores: `successor_of_at` (inclusive bound), `diff_staleness` (order,
+- Valid time not "now" (#4088): a premise valid from tomorrow is fresh, one
+  deleted or retracted from tomorrow is retracted, an edge retracted from
+  tomorrow is retracted, a conclusion valid from tomorrow is in force, all
+  three paths (now, as of the read point, `since(0)`) agree, and a premise
+  coming into force between two `since` calls is not a change.
+- Pure cores: `in_current_state_at` (newest version committed by `t`, closed
+  head is not live), `successor_of_at` (inclusive bound), `diff_staleness` (order,
   `fate` asked only for resolved entries), paging and `limit` errors.
 - Mutation checks run by hand: dropping the commit-time bound on successors
   (6 tests fail), reading current-state liveness as of `t` (3 fail), dropping

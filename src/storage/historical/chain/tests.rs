@@ -262,7 +262,7 @@ impl Tables {
         }
     }
 
-    fn store(&mut self, version: NodeVersion) -> bool {
+    fn store(&mut self, version: NodeVersion) -> Result<bool> {
         let id = version.node_id;
         let props = PropertyMapBuilder::new().insert("v", 1i64).build();
         ChainTables {
@@ -284,8 +284,8 @@ fn store_updates_head_counts_and_caches() {
     let mut t = Tables::new();
     let id = NodeId::new(1).unwrap();
 
-    assert!(t.store(node(10, 100, true)));
-    assert!(!t.store(node(20, 200, false)));
+    assert!(t.store(node(10, 100, true)).unwrap());
+    assert!(!t.store(node(20, 200, false)).unwrap());
 
     assert_eq!(t.heads[&id], vid(20));
     assert_eq!(t.counts[&id], 2);
@@ -305,11 +305,35 @@ fn store_counts_structural_versions() {
     let mut version = node(30, 300, false);
     version.id = structural;
 
-    t.store(version);
+    t.store(version).unwrap();
 
     assert_eq!(t.structural[&id], 1);
     assert_eq!(t.counts[&id], 1);
     assert_eq!(t.heads[&id], structural);
+}
+
+#[test]
+fn store_refuses_a_version_id_in_use() {
+    let mut t = Tables::new();
+    let id = NodeId::new(1).unwrap();
+    t.store(node(10, 100, true)).unwrap();
+    t.store(node(20, 200, false)).unwrap();
+
+    for anchor in [true, false] {
+        let error = t.store(node(10, 300, anchor)).unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Storage(StorageError::InconsistentState { .. })
+        ));
+    }
+
+    assert_eq!(
+        t.versions[&vid(10)].temporal.transaction_time().start(),
+        100.into()
+    );
+    assert_eq!(t.heads[&id], vid(20));
+    assert_eq!(t.counts[&id], 2);
+    assert_eq!((t.anchors, t.deltas), (1, 1));
 }
 
 #[test]

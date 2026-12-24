@@ -9,7 +9,7 @@
 //! of another string, or under another key.
 //!
 //! A test simulates a process restart with `GLOBAL_INTERNER.clear()` and a
-//! kill with `std::mem::forget(db)`, so no shutdown persist runs.
+//! kill with `db.simulate_crash()`, so no shutdown persist runs.
 
 use aletheiadb::config::{AletheiaDBConfig, WalConfigBuilder};
 use aletheiadb::core::GLOBAL_INTERNER;
@@ -115,7 +115,7 @@ fn first_process(path: &Path) -> NodeId {
     )
     .expect("update the scope");
     db.persist_indexes().expect("persist every index");
-    std::mem::forget(db);
+    db.simulate_crash();
     id
 }
 
@@ -133,7 +133,7 @@ fn process_that_saves_only_the_interner(path: &Path, prefix: &str) {
     )
     .expect("write a node with new strings");
     std::thread::sleep(Duration::from_millis(2500));
-    std::mem::forget(db);
+    db.simulate_crash();
 }
 
 fn blocks(db: &AletheiaDB, id: NodeId) -> Option<String> {

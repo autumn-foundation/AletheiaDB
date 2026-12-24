@@ -35,10 +35,11 @@
 //!
 //! [`StalePremiseQuery::as_of`] runs the same audit at a past transaction time
 //! `t`: only lineage recorded at or before `t`, only versions committed at or
-//! before `t`, and an entity counts as live when a version of it is visible at
-//! valid time `t` and transaction time `t` (the point
-//! `get_node_at_time(id, t, t)` reads). The result is the report the audit
-//! would have given at `t`.
+//! before `t`, and an entity counts as live when it was in current state at
+//! `t`: the newest version of it committed by then is open-ended in valid
+//! time. Valid time plays no other part, as in the audit now, so a fact valid
+//! from tomorrow is live today and a fact retracted from tomorrow is not. The
+//! result is the report the audit would have given at `t`.
 //!
 //! [`AletheiaDB::stale_premises_since`] diffs two of those audits: the one at
 //! `since` and the one at the database's read point now. It answers the
@@ -504,6 +505,45 @@ fn successor_of_at(
     Successor::Changed(None, None)
 }
 
+/// One version on an entity's chain, as [`in_current_state_at`] reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ChainLink {
+    /// The version written before this one.
+    prev: Option<VersionId>,
+    /// When this version committed.
+    committed: Timestamp,
+    /// Whether its valid interval is open-ended.
+    open: bool,
+}
+
+/// Whether the entity was in current state at transaction time `at`.
+///
+/// Current state holds an entity until a delete or a retraction removes it,
+/// whatever its valid interval says: a fact valid from tomorrow is in current
+/// state today, and a fact retracted from tomorrow is out of it already
+/// (`AletheiaDB::retract_node`). Every write that keeps the entity leaves an
+/// open-ended head, and every write that removes it leaves a closed one (a
+/// delete tombstone's empty interval, a retraction's `[from, valid_to)`). So
+/// the entity was live at `at` when the newest version committed by then,
+/// structural versions included, is open-ended.
+fn in_current_state_at(
+    head: Option<VersionId>,
+    at: Timestamp,
+    step: impl Fn(VersionId) -> Option<ChainLink>,
+) -> bool {
+    let mut cursor = head;
+    while let Some(version) = cursor {
+        let Some(link) = step(version) else {
+            return false;
+        };
+        if link.committed <= at {
+            return link.open;
+        }
+        cursor = link.prev;
+    }
+    false
+}
+
 impl AletheiaDB {
     /// Audit every live conclusion for stale premises (see the
     /// [module docs](self) for the rule), now or as of a past transaction
@@ -612,8 +652,9 @@ impl AletheiaDB {
     }
 
     /// [`premise_problem`](Self::premise_problem) as of transaction time
-    /// `as_of`: liveness is visibility at valid and transaction time `as_of`,
-    /// and only versions committed by then count as successors.
+    /// `as_of`: liveness is membership in current state at `as_of`
+    /// ([`in_current_state_at`]), and only versions committed by then count
+    /// as successors.
     fn premise_problem_at(
         &self,
         historical: &HistoricalStorage,
@@ -625,9 +666,13 @@ impl AletheiaDB {
                 as_of.map_or_else(
                     || self.current.contains_node(node_id.as_u64()),
                     |at| {
-                        historical
-                            .find_node_version_at_time(node_id, at, at)
-                            .is_some()
+                        in_current_state_at(historical.get_current_node_version(node_id), at, |v| {
+                            historical.get_node_version(v).map(|n| ChainLink {
+                                prev: n.prev_version,
+                                committed: n.commit_timestamp,
+                                open: n.temporal.valid_time().is_current(),
+                            })
+                        })
                     },
                 ),
                 successor_of_at(
@@ -645,9 +690,13 @@ impl AletheiaDB {
                 as_of.map_or_else(
                     || self.current.get_edge(edge_id).is_ok(),
                     |at| {
-                        historical
-                            .find_edge_version_at_time(edge_id, at, at)
-                            .is_some()
+                        in_current_state_at(historical.get_current_edge_version(edge_id), at, |v| {
+                            historical.get_edge_version(v).map(|e| ChainLink {
+                                prev: e.prev_version,
+                                committed: e.commit_timestamp,
+                                open: e.temporal.valid_time().is_current(),
+                            })
+                        })
                     },
                 ),
                 successor_of_at(

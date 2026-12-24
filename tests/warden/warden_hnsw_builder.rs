@@ -17,8 +17,7 @@ fn test_hnsw_builder_huge_dimensions() {
             // We now expect a specific validation error
             assert!(
                 msg.contains("dimensions 1000000000 exceeds maximum allowed"),
-                "Unexpected error message: {}",
-                msg
+                "Unexpected error message: {msg}"
             );
         }
     }

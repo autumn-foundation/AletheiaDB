@@ -207,7 +207,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     //   ALETHEIADB_CONFIG=/path/to/config.toml   -> full TOML-driven config
     //   ALETHEIADB_DATA_DIR=/path                -> canonical durable layout
     //   (neither set)                            -> ephemeral tempdir-backed DB
-    let db = AletheiaDB::open_from_env()?;
+    let db = match AletheiaDB::open_from_env() {
+        Ok(db) => db,
+        Err(e) => {
+            eprintln!("aletheia-mcp refusing to start: {e}");
+            std::process::exit(1);
+        }
+    };
 
     // Resolve authentication (Issue #3350): required by default; the
     // session credential authenticates every tool call.

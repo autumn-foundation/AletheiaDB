@@ -437,7 +437,7 @@ impl ShardingSimulation {
 
                 for i in 0..self.config.num_shards {
                     let shard_id = ShardId::new_unchecked(i as u16);
-                    let extra = if (i as u64) < remainder { 1 } else { 0 };
+                    let extra = u64::from((i as u64) < remainder);
                     distribution.insert(shard_id, nodes_per_shard + extra);
                 }
             }
@@ -568,7 +568,7 @@ impl ShardingSimulation {
 
         report.push_str("Node Distribution:\n");
         for (shard_id, count) in &result.nodes_per_shard {
-            report.push_str(&format!("  {}: {} nodes\n", shard_id, count));
+            report.push_str(&format!("  {shard_id}: {count} nodes\n"));
         }
         report.push_str(&format!(
             "  Balance ratio (CV): {:.2}%\n\n",

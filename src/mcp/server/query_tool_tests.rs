@@ -322,3 +322,87 @@ fn query_checks_run_before_execution() {
     let tool = ok(&server, "query", args.clone());
     assert_eq!(parse(&server.query(req(args))), tool);
 }
+
+/// The reproduction of Issue #4001: AQL answered with `b` whatever variable
+/// `RETURN` named.
+#[test]
+fn an_aql_return_answers_with_the_variable_it_names() {
+    let (_db, server) = setup();
+    let create = |label: &str, name: &str| {
+        ok(
+            &server,
+            "create_node",
+            json!({"label": label, "properties": {"name": name}}),
+        )["id"]
+            .clone()
+    };
+    let a = create("A", "anchor");
+    let b = create("B", "target");
+    ok(
+        &server,
+        "create_edge",
+        json!({"source_id": a, "target_id": b, "label": "E"}),
+    );
+    let query = |returned: &str| {
+        let text = format!("MATCH (a:A)-[r:E]->(b:B) RETURN {returned}");
+        ok(&server, "query", json!({"language": "aql", "query": text}))
+    };
+
+    let out = query("a");
+    assert_eq!(out["rows"][0]["entity"]["id"], a, "{out}");
+    let out = query("a.name");
+    assert_eq!(out["rows"][0]["entity"]["id"], a, "{out}");
+    assert_eq!(
+        out["rows"][0]["entity"]["properties"],
+        json!({"name": "anchor"})
+    );
+    let out = query("r");
+    assert_eq!(out["rows"][0]["entity"]["type"], "edge", "{out}");
+    let out = query("a, b, b.name");
+    let row = &out["rows"][0];
+    assert_eq!((&row["a"]["id"], &row["b"]["id"]), (&a, &b), "{out}");
+    assert_eq!(row["b.name"], "target", "{out}");
+}
+
+#[test]
+fn a_ranked_row_of_several_variables_keeps_its_score() {
+    use crate::query::executor::{EntityResult, QueryRow};
+
+    let (_db, server) = setup();
+    let mut row = QueryRow::from_bindings(vec![("a".to_string(), EntityResult::Null)], None);
+    row.score = Some(0.5);
+    assert_eq!(
+        server.query_row_to_json(row),
+        json!({"a": null, "score": 0.5})
+    );
+}
+
+#[test]
+fn a_ranked_return_of_several_variables_lists_the_score_column() {
+    use crate::core::property::PropertyMapBuilder;
+    use crate::index::vector::{DistanceMetric, HnswConfig};
+
+    let (db, server) = setup();
+    db.vector_index("embedding")
+        .hnsw(HnswConfig::new(2, DistanceMetric::Cosine))
+        .enable()
+        .expect("index");
+    let props = PropertyMapBuilder::new()
+        .insert_vector("embedding", &[1.0_f32, 0.0])
+        .build();
+    let a = db
+        .create_node("A", PropertyMapBuilder::new().build())
+        .expect("a");
+    let b = db.create_node("B", props).expect("b");
+    db.create_edge(a, b, "E", PropertyMapBuilder::new().build())
+        .expect("edge");
+    let columns = |returned: &str| {
+        let text = format!(
+            "MATCH (a:A)-[:E]->(b:B) RANK BY SIMILARITY TO [1.0, 0.0] TOP 5 RETURN {returned}"
+        );
+        let out = ok(&server, "query", json!({"language": "aql", "query": text}));
+        out["columns"].to_string().matches("score").count()
+    };
+    assert_eq!(columns("a, b"), 1);
+    assert_eq!(columns("a AS score, b"), columns("a, b"));
+}

@@ -37,6 +37,7 @@ fn big_entry(lsn: u64, payload_bytes: usize) -> WalEntry {
         lsn: crate::storage::wal::LSN(lsn),
         timestamp: HybridTimestamp::new_unchecked(1, 0),
         operation: WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(lsn).unwrap(),
             label: GLOBAL_INTERNER.intern("TcpTest").unwrap(),
             properties: props,
@@ -54,6 +55,7 @@ fn small_entry(lsn: u64) -> WalEntry {
         lsn: crate::storage::wal::LSN(lsn),
         timestamp: HybridTimestamp::new_unchecked(1, 0),
         operation: WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(lsn).unwrap(),
             label: GLOBAL_INTERNER.intern("TcpTest").unwrap(),
             properties: PropertyMap::new(),
@@ -79,10 +81,11 @@ fn oversize_batch_is_truncated_not_errored() {
         big_entry(2, 28 * 1024 * 1024),
         big_entry(3, 28 * 1024 * 1024),
     ];
-    let payload = encode_entries_payload(3, 0, &entries, &[]).expect("must not error");
+    let payload =
+        encode_entries_payload(3, 0, &entries, &[], PROTOCOL_VERSION).expect("must not error");
     assert!(payload.len() <= MAX_FRAME_SIZE as usize);
 
-    let (header, decoded) = decode_entries_payload(&payload).expect("decode");
+    let (header, decoded) = decode_entries_payload(&payload, PROTOCOL_VERSION).expect("decode");
     assert_eq!(header.count as usize, decoded.len());
     assert!(
         !decoded.is_empty() && decoded.len() < 3,
@@ -100,8 +103,8 @@ fn oversize_batch_is_truncated_not_errored() {
 #[test]
 fn small_batch_roundtrips_completely() {
     let entries = vec![small_entry(7), small_entry(8), small_entry(9)];
-    let payload = encode_entries_payload(9, 123, &entries, &[]).expect("encode");
-    let (header, decoded) = decode_entries_payload(&payload).expect("decode");
+    let payload = encode_entries_payload(9, 123, &entries, &[], PROTOCOL_VERSION).expect("encode");
+    let (header, decoded) = decode_entries_payload(&payload, PROTOCOL_VERSION).expect("decode");
     assert_eq!(header.count, 3);
     assert_eq!(header.primary_flushed_lsn, 9);
     assert_eq!(header.primary_wallclock_micros, 123);
@@ -115,9 +118,9 @@ fn small_batch_roundtrips_completely() {
 fn single_near_max_entry_ships() {
     // ~63.9 MiB payload: within the WAL's own 64 MiB entry cap.
     let entries = vec![big_entry(1, 63 * 1024 * 1024 + 900 * 1024)];
-    let payload = encode_entries_payload(1, 0, &entries, &[]).expect("must fit");
+    let payload = encode_entries_payload(1, 0, &entries, &[], PROTOCOL_VERSION).expect("must fit");
     assert!(payload.len() <= MAX_FRAME_SIZE as usize);
-    let (header, decoded) = decode_entries_payload(&payload).expect("decode");
+    let (header, decoded) = decode_entries_payload(&payload, PROTOCOL_VERSION).expect("decode");
     assert_eq!(header.count, 1);
     assert_eq!(decoded.len(), 1);
 }
@@ -130,8 +133,9 @@ fn skipped_ranges_roundtrip() {
         LsnRange { start: 8, end: 9 },
         LsnRange { start: 10, end: 12 },
     ];
-    let payload = encode_entries_payload(12, 0, &entries, &skipped).expect("encode");
-    let (header, decoded) = decode_entries_payload(&payload).expect("decode");
+    let payload =
+        encode_entries_payload(12, 0, &entries, &skipped, PROTOCOL_VERSION).expect("encode");
+    let (header, decoded) = decode_entries_payload(&payload, PROTOCOL_VERSION).expect("decode");
     assert_eq!(header.skipped, skipped.to_vec());
     assert_eq!(decoded.len(), 3);
 }
@@ -146,8 +150,9 @@ fn truncated_batch_drops_trailing_skips() {
         big_entry(4, 28 * 1024 * 1024),
     ];
     let skipped = [LsnRange { start: 3, end: 4 }];
-    let payload = encode_entries_payload(4, 0, &entries, &skipped).expect("encode");
-    let (header, decoded) = decode_entries_payload(&payload).expect("decode");
+    let payload =
+        encode_entries_payload(4, 0, &entries, &skipped, PROTOCOL_VERSION).expect("encode");
+    let (header, decoded) = decode_entries_payload(&payload, PROTOCOL_VERSION).expect("decode");
     assert_eq!(decoded.len(), 2, "the third entry does not fit");
     assert!(header.skipped.is_empty(), "{:?}", header.skipped);
 }
@@ -200,9 +205,10 @@ fn far_skips_do_not_block_a_near_max_first_entry() {
         });
         entries.push(small_entry(lsn));
     }
-    let payload = encode_entries_payload(1, 0, &entries, &skipped).expect("must ship");
+    let payload =
+        encode_entries_payload(1, 0, &entries, &skipped, PROTOCOL_VERSION).expect("must ship");
     assert!(payload.len() <= MAX_FRAME_SIZE as usize);
-    let (header, decoded) = decode_entries_payload(&payload).expect("decode");
+    let (header, decoded) = decode_entries_payload(&payload, PROTOCOL_VERSION).expect("decode");
     assert_eq!(decoded[0].lsn.0, 1);
     assert!(decoded.len() < entries.len(), "the frame cap truncates");
     // One skip before each packed entry after the first, none after.
@@ -263,7 +269,7 @@ fn version_1_client_gets_the_dense_prefix_over_the_wire() {
         write_frame(&mut stream, MSG_FETCH_ENTRIES, &to_json(&req).unwrap()).unwrap();
         let (msg_type, payload) = read_frame(&mut stream).unwrap();
         assert_eq!(msg_type, MSG_ENTRIES);
-        decode_entries_payload(&payload).unwrap()
+        decode_entries_payload(&payload, version).unwrap()
     };
 
     let (header, entries) = fetch(1);
@@ -282,4 +288,54 @@ fn version_1_client_gets_the_dense_prefix_over_the_wire() {
         }]
     );
     assert!(entries.last().is_some_and(|e| e.lsn.0 > hole));
+    assert!(create_version_ids(&entries).iter().all(Option::is_none));
+
+    // Version 3 adds the version id of each create (Issue #4143).
+    let (_, entries) = fetch(3);
+    let ids = create_version_ids(&entries);
+    assert!(!ids.is_empty() && ids.iter().all(Option::is_some));
+}
+
+/// The version id of each node create in `entries`.
+fn create_version_ids(entries: &[WalEntry]) -> Vec<Option<crate::core::id::VersionId>> {
+    entries
+        .iter()
+        .filter_map(|e| match e.operation {
+            WalOperation::CreateNode { version_id, .. } => Some(version_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A replica that talks to a primary of protocol version 2 (0.4.0) reads its
+/// entries, which have no version id on a create (Issue #4143).
+#[test]
+fn replica_reads_the_entries_of_a_version_2_primary() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let primary = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut stream = Conn::Plain(stream);
+        let (_, payload) = read_frame(&mut stream).unwrap();
+        let hello: HelloMsg = from_json(&payload).unwrap();
+        let ack = HelloAckMsg {
+            protocol_version: hello.protocol_version.min(2),
+        };
+        write_frame(&mut stream, MSG_HELLO_ACK, &to_json(&ack).unwrap()).unwrap();
+        let _ = read_frame(&mut stream).unwrap();
+        let payload =
+            encode_entries_payload(2, 0, &[small_entry(1), small_entry(2)], &[], 2).unwrap();
+        write_frame(&mut stream, MSG_ENTRIES, &payload).unwrap();
+    });
+
+    let outcome = TcpSource::new(addr, "tok").fetch_entries(1, 10).unwrap();
+    primary.join().unwrap();
+    let FetchOutcome::Entries { entries, .. } = outcome else {
+        panic!("expected entries");
+    };
+    assert_eq!(
+        entries.iter().map(|e| e.lsn.0).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    assert_eq!(create_version_ids(&entries), vec![None, None]);
 }

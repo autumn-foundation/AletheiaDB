@@ -1163,13 +1163,7 @@ fn test_cache_hit_on_second_read() {
 
     storage
         .add_node_version(
-            node_id,
-            version_id,
-            timestamp,
-            timestamp,
-            label,
-            props.clone(),
-            false, // not a tombstone
+            node_id, version_id, timestamp, timestamp, label, props, false, // not a tombstone
         )
         .unwrap();
 
@@ -2696,7 +2690,7 @@ fn test_reconstruction_depth_limit_exceeded_for_nodes() {
         ) => {
             assert_eq!(max_depth, MAX_RECONSTRUCTION_DEPTH);
         }
-        other => panic!("Expected MaxDepthExceeded error, got: {:?}", other),
+        other => panic!("Expected MaxDepthExceeded error, got: {other:?}"),
     }
 }
 
@@ -2832,7 +2826,7 @@ fn test_reconstruction_depth_limit_exceeded_for_edges() {
         ) => {
             assert_eq!(max_depth, MAX_RECONSTRUCTION_DEPTH);
         }
-        other => panic!("Expected MaxDepthExceeded error, got: {:?}", other),
+        other => panic!("Expected MaxDepthExceeded error, got: {other:?}"),
     }
 }
 
@@ -3170,7 +3164,7 @@ fn test_delta_reconstruction_uses_anchor_cache() {
         let temporal = BiTemporalInterval::current((i as i64 * 1000).into());
         let props = PropertyMapBuilder::new()
             .insert("version", i as i64)
-            .insert("data", format!("content_{}", i))
+            .insert("data", format!("content_{i}"))
             .build();
 
         storage
@@ -3314,7 +3308,7 @@ fn test_should_resize_cache_recommends_growth_on_low_hit_rate() {
         let temporal = BiTemporalInterval::current((i as i64 * 1000).into());
         let props = PropertyMapBuilder::new()
             .insert("counter", i as i64)
-            .insert("data", format!("value_{}", i))
+            .insert("data", format!("value_{i}"))
             .build();
 
         storage
@@ -3426,8 +3420,7 @@ fn test_cache_hit_rate_tracking() {
     // We verify it's reasonable (>20%) rather than the old >50% expectation.
     assert!(
         hit_rate.unwrap() > 0.20,
-        "Hit rate should be > 20% with some repeated access, got {:?}",
-        hit_rate
+        "Hit rate should be > 20% with some repeated access, got {hit_rate:?}"
     );
 }
 
@@ -3452,7 +3445,7 @@ fn test_cache_resize_maintains_correctness() {
         let temporal = BiTemporalInterval::current((i as i64 * 1000).into());
         let props = PropertyMapBuilder::new()
             .insert("id", i as i64)
-            .insert("name", format!("item_{}", i))
+            .insert("name", format!("item_{i}"))
             .build();
 
         storage
@@ -3475,7 +3468,7 @@ fn test_cache_resize_maintains_correctness() {
         assert_eq!(props.get("id").and_then(|v| v.as_int()), Some(i as i64));
         assert_eq!(
             props.get("name").and_then(|v| v.as_str()),
-            Some(format!("item_{}", i).as_str())
+            Some(format!("item_{i}").as_str())
         );
     }
 
@@ -4272,8 +4265,7 @@ fn test_counter_cache_rebuilt_after_persistence_restore() {
         // Both should be deltas
         assert!(
             restored.get_node_version(vid).unwrap().is_delta(),
-            "Version {} should be delta",
-            i
+            "Version {i} should be delta"
         );
     }
 
@@ -4463,7 +4455,7 @@ fn test_node_reconstruction_with_long_delta_chain() {
 
         // Update properties based on iteration
         if i % 3 == 0 {
-            current_name = format!("test_{}", i);
+            current_name = format!("test_{i}");
         }
         if i % 5 == 0 {
             current_active = i % 2 == 0;
@@ -4547,7 +4539,7 @@ fn test_edge_reconstruction_with_long_delta_chain() {
         let vid = VersionId::new(i).unwrap();
 
         if i % 7 == 0 {
-            current_type = format!("updated_{}", i);
+            current_type = format!("updated_{i}");
         }
 
         storage
@@ -4629,15 +4621,12 @@ fn test_reconstruction_correctness_at_various_depths() {
         assert_eq!(
             props.get("version").and_then(|v| v.as_int()),
             Some(i as i64),
-            "Version {} should have version={}",
-            i,
-            i
+            "Version {i} should have version={i}"
         );
         assert_eq!(
             props.get("sum").and_then(|v| v.as_int()),
             Some((i * (i + 1) / 2) as i64),
-            "Version {} should have correct sum",
-            i
+            "Version {i} should have correct sum"
         );
     }
 }
@@ -5046,8 +5035,7 @@ fn test_delta_creation_caches_properties() {
         assert_eq!(
             props.get("version").unwrap().as_int().unwrap(),
             i as i64,
-            "Property reconstruction failed for version {}",
-            i
+            "Property reconstruction failed for version {i}"
         );
     }
 }
@@ -6720,4 +6708,227 @@ fn repeated_scan_that_fits_the_cache_hits_it() {
         "a scan of {NODES} versions through a {CAPACITY}-entry cache should hit \
          after warm-up; primary hits per pass: {hits_per_pass:?}"
     );
+}
+
+/// Issue #4072: a second version with one id is refused, and nothing changes.
+mod reused_version_id {
+    use super::*;
+
+    fn vid(raw: u64) -> VersionId {
+        VersionId::new(raw).unwrap()
+    }
+
+    fn props(k: i64) -> PropertyMap {
+        PropertyMapBuilder::new().insert("k", k).build()
+    }
+
+    fn assert_refused<T: std::fmt::Debug>(result: Result<T>) {
+        assert!(
+            matches!(
+                &result,
+                Err(crate::core::error::Error::Storage(StorageError::InconsistentState { reason }))
+                    if reason.contains("already in use")
+            ),
+            "{result:?}"
+        );
+    }
+
+    /// `stats()` also checks the cached counters against the tables.
+    fn assert_counts(h: &HistoricalStorage, nodes: (usize, usize), edges: (usize, usize)) {
+        let stats = h.stats();
+        assert_eq!((stats.node_anchor_count, stats.node_delta_count), nodes);
+        assert_eq!((stats.edge_anchor_count, stats.edge_delta_count), edges);
+        assert_eq!(h.node_versions.len(), nodes.0 + nodes.1);
+        assert_eq!(h.edge_versions.len(), edges.0 + edges.1);
+    }
+
+    #[test]
+    fn restore_refuses_a_duplicate_node_version() {
+        let label = GLOBAL_INTERNER.intern("Dup").unwrap();
+        let version = |node, k| {
+            NodeVersion::new_anchor(
+                vid(7),
+                NodeId::new(node).unwrap(),
+                BiTemporalInterval::current(1000.into()),
+                label,
+                props(k),
+            )
+        };
+        let mut h = HistoricalStorage::new();
+        h.insert_restored_node_version(version(1, 1)).unwrap();
+        assert_refused(h.insert_restored_node_version(version(1, 1)));
+        assert_refused(h.insert_restored_node_version(version(2, 2)));
+
+        assert_counts(&h, (1, 0), (0, 0));
+        let two = NodeId::new(2).unwrap();
+        assert_eq!(h.get_current_node_version(two), None);
+        assert_eq!(h.node_version_counts.get(&two), None);
+        assert_eq!(h.reconstruct_node_properties(vid(7)).unwrap(), props(1));
+    }
+
+    #[test]
+    fn restore_refuses_a_duplicate_edge_version() {
+        let label = GLOBAL_INTERNER.intern("DUP").unwrap();
+        let node = NodeId::new(1).unwrap();
+        let version = |edge| {
+            EdgeVersion::new_anchor(
+                vid(7),
+                EdgeId::new(edge).unwrap(),
+                BiTemporalInterval::current(1000.into()),
+                label,
+                node,
+                node,
+                props(1),
+            )
+        };
+        let mut h = HistoricalStorage::new();
+        h.insert_restored_edge_version(version(1)).unwrap();
+        assert_refused(h.insert_restored_edge_version(version(1)));
+        assert_refused(h.insert_restored_edge_version(version(2)));
+
+        assert_counts(&h, (0, 0), (1, 0));
+        assert_eq!(h.get_current_edge_version(EdgeId::new(2).unwrap()), None);
+    }
+
+    /// Node 2 has a head, so a late refusal would leave that head closed.
+    #[test]
+    fn add_node_version_refuses_a_reused_id() {
+        let label = GLOBAL_INTERNER.intern("Dup").unwrap();
+        let (one, two) = (NodeId::new(1).unwrap(), NodeId::new(2).unwrap());
+        let mut h = HistoricalStorage::new();
+        let mut add = |node, id, at: i64, k| {
+            h.add_node_version(node, vid(id), at.into(), at.into(), label, props(k), false)
+        };
+        add(one, 7, 1000, 1).unwrap();
+        add(two, 8, 1000, 2).unwrap();
+        assert_refused(add(two, 7, 2000, 3));
+
+        assert_counts(&h, (2, 0), (0, 0));
+        assert_eq!(h.get_current_node_version(one), Some(vid(7)));
+        assert_eq!(h.get_current_node_version(two), Some(vid(8)));
+        let head = h.get_node_version(vid(8)).unwrap();
+        assert!(head.temporal.is_currently_recorded());
+        assert_eq!(head.next_version, None);
+        assert_eq!(h.reconstruct_node_properties(vid(7)).unwrap(), props(1));
+
+        // The next free id still goes in.
+        h.add_node_version(
+            two,
+            vid(9),
+            2000.into(),
+            2000.into(),
+            label,
+            props(3),
+            false,
+        )
+        .unwrap();
+        assert_counts(&h, (2, 1), (0, 0));
+    }
+
+    #[test]
+    fn add_edge_version_refuses_a_reused_id() {
+        let label = GLOBAL_INTERNER.intern("DUP").unwrap();
+        let node = NodeId::new(1).unwrap();
+        let (one, two) = (EdgeId::new(1).unwrap(), EdgeId::new(2).unwrap());
+        let mut h = HistoricalStorage::new();
+        let mut add = |edge, id, at: i64| {
+            h.add_edge_version(
+                edge,
+                vid(id),
+                at.into(),
+                at.into(),
+                label,
+                node,
+                node,
+                props(at),
+                false,
+            )
+        };
+        add(one, 7, 1000).unwrap();
+        add(two, 8, 1000).unwrap();
+        assert_refused(add(two, 7, 2000));
+
+        assert_counts(&h, (0, 0), (2, 0));
+        assert_eq!(h.get_current_edge_version(two), Some(vid(8)));
+        let head = h.get_edge_version(vid(8)).unwrap();
+        assert!(head.temporal.is_currently_recorded());
+        assert_eq!(head.next_version, None);
+    }
+
+    /// A supersession closes the old slice before it adds a version. Each of
+    /// its ids is checked before that close.
+    #[test]
+    fn apply_update_refuses_a_reused_id_before_it_closes_a_slice() {
+        let label = GLOBAL_INTERNER.intern("Dup").unwrap();
+        let node = NodeId::new(1).unwrap();
+        let edge = EdgeId::new(1).unwrap();
+        let carry = VersionId::structural(9).unwrap();
+        let mut h = HistoricalStorage::new();
+        h.add_node_version(
+            node,
+            vid(7),
+            1000.into(),
+            1000.into(),
+            label,
+            props(1),
+            false,
+        )
+        .unwrap();
+        h.add_edge_version(
+            edge,
+            vid(7),
+            1000.into(),
+            1000.into(),
+            label,
+            node,
+            node,
+            props(1),
+            false,
+        )
+        .unwrap();
+        for (id, carry) in [(vid(7), carry), (vid(8), vid(7))] {
+            let plan = h.plan_node_update(node, 2000.into());
+            assert!(plan.carry_from.is_some());
+            assert_refused(h.apply_node_update(
+                node,
+                &plan,
+                2000.into(),
+                2000.into(),
+                id,
+                label,
+                props(2),
+                None,
+                Some(carry),
+                None,
+            ));
+            let plan = h.plan_edge_update(edge, 2000.into());
+            assert_refused(h.apply_edge_update(
+                edge,
+                &plan,
+                2000.into(),
+                2000.into(),
+                id,
+                label,
+                node,
+                node,
+                props(2),
+                None,
+                Some(carry),
+                None,
+            ));
+        }
+        assert_counts(&h, (1, 0), (1, 0));
+        assert!(
+            h.get_node_version(vid(7))
+                .unwrap()
+                .temporal
+                .is_currently_recorded()
+        );
+        assert!(
+            h.get_edge_version(vid(7))
+                .unwrap()
+                .temporal
+                .is_currently_recorded()
+        );
+    }
 }

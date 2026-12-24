@@ -241,7 +241,7 @@ fn bench_mixed_workload_designation_ratio(c: &mut Criterion) {
     let mut nonce: u64 = 0;
 
     // 0% designated: none of the batch is sealed.
-    group.bench_with_input(BenchmarkId::new("designated_pct", 0), &(), |b, _| {
+    group.bench_with_input(BenchmarkId::new("designated_pct", 0), &(), |b, ()| {
         b.iter_batched(
             || {
                 nonce += 1;
@@ -259,7 +259,7 @@ fn bench_mixed_workload_designation_ratio(c: &mut Criterion) {
     });
 
     // 10% designated: the first 10% of the batch is sealed on write.
-    group.bench_with_input(BenchmarkId::new("designated_pct", 10), &(), |b, _| {
+    group.bench_with_input(BenchmarkId::new("designated_pct", 10), &(), |b, ()| {
         b.iter_batched(
             || {
                 nonce += 1;

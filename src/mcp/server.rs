@@ -158,6 +158,7 @@ use crate::index::vector::{DistanceMetric, HnswConfig};
 use crate::query::executor::{EntityId as ResultEntityId, EntityResult};
 use crate::query::limits::QueryResourceLimits;
 
+use super::as_of_guard;
 use super::at_time_hint::{self, EntityKind, RequestedTime};
 use super::auth::{McpAuthConfig, SessionAuth, read_only_replica_error, tool_access_class};
 use super::batch::ApplyBatchRequest;
@@ -167,8 +168,10 @@ use super::error::{McpError, McpErrorCode, query_kind_classification};
 use super::limits::{
     EffectiveQueryLimits, LimitCounters, LimitCountsSnapshot, LimitDimension, QueryLimitsConfig,
 };
+use super::page::{PageBody, ScopedTraversalResult};
 use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::*;
+use super::version_id_hint;
 use crate::auth::{AccessClass, AuthMode, Principal};
 
 /// The entity a point-in-time read asked for (see `at_time_error`).
@@ -917,6 +920,18 @@ impl AletheiaMcpServer {
         Self::extract_text(self.dispatch_tool(name, args))
     }
 
+    /// The error JSON for an `as_of_*` argument that `tool` does not take, or
+    /// `None` when `args` has none (Issue #4045).
+    ///
+    /// [`dispatch_tool_json`](Self::dispatch_tool_json) makes this check itself.
+    /// It is for a surface that routes a call by typed fields, which drop the
+    /// key before dispatch sees it.
+    #[must_use]
+    pub fn unsupported_as_of(tool: &str, args: &serde_json::Value) -> Option<String> {
+        as_of_guard::refuse_unsupported(tool, args)
+            .map(|err| json!({ "error": err.to_json() }).to_string())
+    }
+
     /// Every advertised tool's classified [`AccessClass`], exposed for
     /// external conformance sweeps (e.g. the Issue #3355 replica read-only
     /// enforcement test) without depending on the crate-private
@@ -924,6 +939,23 @@ impl AletheiaMcpServer {
     #[must_use]
     pub fn tool_access_classes() -> Vec<(&'static str, AccessClass)> {
         super::auth::TOOL_ACCESS_CLASSES.to_vec()
+    }
+
+    /// Every advertised tool's name and `inputSchema`, in catalog order.
+    ///
+    /// The daemon's `/mcp` endpoint advertises these same schemas, so both MCP
+    /// transports describe one argument shape (Issue #4009).
+    #[must_use]
+    pub fn tool_input_schemas() -> Vec<(String, serde_json::Map<String, serde_json::Value>)> {
+        tool_definitions()
+            .into_iter()
+            .map(|tool| {
+                (
+                    tool.name.into_owned(),
+                    Arc::unwrap_or_clone(tool.input_schema),
+                )
+            })
+            .collect()
     }
 
     /// Get an edge by its ID.
@@ -1630,7 +1662,7 @@ impl AletheiaMcpServer {
     /// A full key interner is `FAILED_PRECONDITION` (see [`Self::db_error`]).
     /// A bad value is `INVALID_ARGUMENT`; [`Self::property_error_parts`] gives
     /// its message and details.
-    pub(crate) fn property_map_error(&self, e: crate::core::error::Error) -> CallToolResult {
+    pub(crate) fn property_map_error(&self, e: crate::core::error::Error) -> ToolError {
         if matches!(
             &e,
             crate::core::error::Error::Storage(
@@ -1685,8 +1717,7 @@ impl AletheiaMcpServer {
         }
 
         Err(format!(
-            "Invalid timestamp format: '{}'. Expected ISO 8601 (e.g., '2024-01-15T10:00:00Z') or microseconds since epoch.",
-            s
+            "Invalid timestamp format: '{s}'. Expected ISO 8601 (e.g., '2024-01-15T10:00:00Z') or microseconds since epoch."
         ))
     }
 
@@ -1703,10 +1734,7 @@ impl AletheiaMcpServer {
             .as_deref()
             .map(|s| self.parse_timestamp(s))
             .transpose()
-            .map_err(|e| {
-                self.invalid_argument(&format!("Invalid {label}: {e}"))
-                    .into()
-            })
+            .map_err(|e| self.invalid_argument(&format!("Invalid {label}: {e}")))
     }
 
     /// Parse an optional namespace **write** argument (Issue #3349, PR3a),
@@ -1722,9 +1750,7 @@ impl AletheiaMcpServer {
             None => Ok(None),
             Some(s) => match crate::core::namespace::Namespace::new(s) {
                 Ok(ns) => Ok(Some(ns)),
-                Err(e) => Err(self
-                    .db_error(crate::core::error::Error::Namespace(e))
-                    .into()),
+                Err(e) => Err(self.db_error(crate::core::error::Error::Namespace(e))),
             },
         }
     }
@@ -1735,11 +1761,9 @@ impl AletheiaMcpServer {
     /// ([`NamespaceError::Immutable`]) rather than a silent no-op. `None` ⇒ OK.
     fn reject_namespace_on_write_update(&self, value: &Option<String>) -> ToolResult<()> {
         if value.is_some() {
-            return Err(self
-                .db_error(crate::core::error::Error::Namespace(
-                    crate::core::namespace::NamespaceError::Immutable,
-                ))
-                .into());
+            return Err(self.db_error(crate::core::error::Error::Namespace(
+                crate::core::namespace::NamespaceError::Immutable,
+            )));
         }
         Ok(())
     }
@@ -1783,31 +1807,31 @@ impl AletheiaMcpServer {
             serde_json::Value::String(s) if s == "all" => NamespaceScope::All,
             serde_json::Value::String(s) => match Namespace::new(s.as_str()) {
                 Ok(ns) => NamespaceScope::Single(ns),
-                Err(e) => return Err(self.db_error(Error::Namespace(e)).into()),
+                Err(e) => return Err(self.db_error(Error::Namespace(e))),
             },
             serde_json::Value::Array(arr) => {
                 let mut namespaces = Vec::with_capacity(arr.len());
                 for el in arr {
                     let Some(name) = el.as_str() else {
-                        return Err(self
-                            .invalid_argument("namespace scope array elements must be strings")
-                            .into());
+                        return Err(
+                            self.invalid_argument("namespace scope array elements must be strings")
+                        );
                     };
                     match Namespace::new(name) {
                         Ok(ns) => namespaces.push(ns),
-                        Err(e) => return Err(self.db_error(Error::Namespace(e)).into()),
+                        Err(e) => return Err(self.db_error(Error::Namespace(e))),
                     }
                 }
                 // Empty list ⇒ INVALID_ARGUMENT (never-silently-match-nothing).
                 match NamespaceScope::list(namespaces) {
                     Ok(scope) => scope,
-                    Err(e) => return Err(self.db_error(Error::Namespace(e)).into()),
+                    Err(e) => return Err(self.db_error(Error::Namespace(e))),
                 }
             }
             _ => {
-                return Err(self
-                    .invalid_argument("namespace must be a string, an array of strings, or \"all\"")
-                    .into());
+                return Err(self.invalid_argument(
+                    "namespace must be a string, an array of strings, or \"all\"",
+                ));
             }
         };
         Ok(Some(scope))
@@ -1826,7 +1850,7 @@ impl AletheiaMcpServer {
     ) -> ToolResult<()> {
         match self.parse_opt_scope(value)? {
             None | Some(crate::core::namespace::NamespaceScope::All) => Ok(()),
-            Some(_) => Err(self.invalid_argument(message).into()),
+            Some(_) => Err(self.invalid_argument(message)),
         }
     }
 
@@ -1946,9 +1970,7 @@ impl AletheiaMcpServer {
             None | Some(serde_json::Value::Null) => None,
             Some(serde_json::Value::String(s)) => Some(s.clone()),
             Some(_) => {
-                return Err(self
-                    .provenance_filter_type_error("provenance_source", "a string")
-                    .into());
+                return Err(self.provenance_filter_type_error("provenance_source", "a string"));
             }
         };
 
@@ -1960,21 +1982,19 @@ impl AletheiaMcpServer {
                     match item {
                         serde_json::Value::String(s) => out.push(s.clone()),
                         _ => {
-                            return Err(self
-                                .provenance_filter_type_error(
-                                    "provenance_sources",
-                                    "an array of strings",
-                                )
-                                .into());
+                            return Err(self.provenance_filter_type_error(
+                                "provenance_sources",
+                                "an array of strings",
+                            ));
                         }
                     }
                 }
                 Some(out)
             }
             Some(_) => {
-                return Err(self
-                    .provenance_filter_type_error("provenance_sources", "an array of strings")
-                    .into());
+                return Err(
+                    self.provenance_filter_type_error("provenance_sources", "an array of strings")
+                );
             }
         };
 
@@ -1984,14 +2004,13 @@ impl AletheiaMcpServer {
                 Some(f) => Some(f),
                 None => {
                     return Err(self
-                        .provenance_filter_type_error("min_confidence", "a number in [0.0, 1.0]")
-                        .into());
+                        .provenance_filter_type_error("min_confidence", "a number in [0.0, 1.0]"));
                 }
             },
             Some(_) => {
-                return Err(self
-                    .provenance_filter_type_error("min_confidence", "a number in [0.0, 1.0]")
-                    .into());
+                return Err(
+                    self.provenance_filter_type_error("min_confidence", "a number in [0.0, 1.0]")
+                );
             }
         };
 
@@ -1999,9 +2018,7 @@ impl AletheiaMcpServer {
             None | Some(serde_json::Value::Null) => false,
             Some(serde_json::Value::Bool(b)) => *b,
             Some(_) => {
-                return Err(self
-                    .provenance_filter_type_error("include_unattributed", "a boolean")
-                    .into());
+                return Err(self.provenance_filter_type_error("include_unattributed", "a boolean"));
             }
         };
 
@@ -2016,13 +2033,12 @@ impl AletheiaMcpServer {
                 McpError::new(McpErrorCode::InvalidArgument, e.to_string())
                     .details(json!({ "field": e.field() })),
             )
-            .into()
         })
     }
 
     /// Structured `INVALID_ARGUMENT` for a wrong-typed provenance-filter
     /// parameter (Issue #3348), naming the field so the caller can repair it.
-    fn provenance_filter_type_error(&self, field: &str, expected: &str) -> CallToolResult {
+    fn provenance_filter_type_error(&self, field: &str, expected: &str) -> ToolError {
         self.error_result(
             McpError::new(
                 McpErrorCode::InvalidArgument,
@@ -2050,11 +2066,9 @@ impl AletheiaMcpServer {
             None | Some(serde_json::Value::Null) => return Ok(None),
             Some(serde_json::Value::Object(m)) => m,
             Some(_) => {
-                return Err(self
-                    .invalid_argument(
-                        "Invalid 'fusion_policy': expected an object with optional numeric weights",
-                    )
-                    .into());
+                return Err(self.invalid_argument(
+                    "Invalid 'fusion_policy': expected an object with optional numeric weights",
+                ));
             }
         };
 
@@ -2065,9 +2079,9 @@ impl AletheiaMcpServer {
             match policy_val.get(key) {
                 None | Some(serde_json::Value::Null) => Ok(None),
                 Some(serde_json::Value::Number(n)) => Ok(Some(n.as_f64().unwrap_or(f64::NAN))),
-                Some(_) => Err(self
-                    .invalid_argument(&format!("Invalid 'fusion_policy.{key}': expected a number"))
-                    .into()),
+                Some(_) => Err(self.invalid_argument(&format!(
+                    "Invalid 'fusion_policy.{key}': expected a number"
+                ))),
             }
         };
 
@@ -2093,7 +2107,6 @@ impl AletheiaMcpServer {
                 McpError::new(McpErrorCode::InvalidArgument, e.to_string())
                     .details(json!({ "param": "fusion_policy" })),
             )
-            .into()
         })
     }
 
@@ -2133,11 +2146,9 @@ impl AletheiaMcpServer {
                 self.invalid_argument(&format!("Invalid derived_from edge id: {e}"))
             })?),
             other => {
-                return Err(self
-                    .invalid_argument(&format!(
-                        "Invalid derived_from entity_kind '{other}': expected 'node' or 'edge'"
-                    ))
-                    .into());
+                return Err(self.invalid_argument(&format!(
+                    "Invalid derived_from entity_kind '{other}': expected 'node' or 'edge'"
+                )));
             }
         };
         Ok(crate::core::lineage::LineageRef { entity, version })
@@ -2234,10 +2245,24 @@ impl AletheiaMcpServer {
         )])
     }
 
-    /// Serialize a structured [`McpError`] into an error `CallToolResult`
-    /// with the Issue #3234 shape:
+    /// [`Self::success_json`] for a page: the object `fields`, with `rows`
+    /// under `key`.
+    ///
+    /// The rows are printed from their types, not through a `Value` tree, and
+    /// the text is the same (see `page.rs`).
+    fn success_page<T: serde::Serialize>(
+        &self,
+        fields: serde_json::Value,
+        key: &'static str,
+        rows: &[T],
+    ) -> ToolResult<CallToolResult> {
+        self.success_response(&PageBody::new(fields, key, rows))
+    }
+
+    /// Render a structured [`McpError`] as a [`ToolError`] (an error
+    /// `CallToolResult`) with the Issue #3234 shape:
     /// `{"error": {"code", "message", "retriable", "details"?}}`.
-    pub(crate) fn error_result(&self, err: McpError) -> CallToolResult {
+    pub(crate) fn error_result(&self, err: McpError) -> ToolError {
         Self::error_result_with_top_level(err, serde_json::Map::new())
     }
 
@@ -2248,7 +2273,7 @@ impl AletheiaMcpServer {
     pub(crate) fn error_result_with_top_level(
         err: McpError,
         mut top_level: serde_json::Map<String, serde_json::Value>,
-    ) -> CallToolResult {
+    ) -> ToolError {
         top_level.insert("error".to_string(), err.to_json());
         let value = serde_json::Value::Object(top_level);
         // Compact serialization, matching both the pre-#3234 error payloads
@@ -2256,17 +2281,18 @@ impl AletheiaMcpServer {
         CallToolResult::error(vec![ContentBlock::text(
             serde_json::to_string(&value).unwrap_or_else(|_| value.to_string()),
         )])
+        .into()
     }
 
     /// Caller-fault error: malformed arguments, bad IDs, unparseable
     /// timestamps, inconsistent parameter combinations. Never retriable.
-    pub(crate) fn invalid_argument(&self, msg: &str) -> CallToolResult {
+    pub(crate) fn invalid_argument(&self, msg: &str) -> ToolError {
         self.error_result(McpError::new(McpErrorCode::InvalidArgument, msg))
     }
 
     /// The request is well-formed but the system is not in the required
     /// state (e.g. a vector index is not enabled). Never retriable as-is.
-    fn failed_precondition(&self, msg: &str) -> CallToolResult {
+    fn failed_precondition(&self, msg: &str) -> ToolError {
         self.error_result(McpError::new(McpErrorCode::FailedPrecondition, msg))
     }
 
@@ -2275,7 +2301,7 @@ impl AletheiaMcpServer {
     /// A `UniqueViolation` additionally carries its constraint metadata under
     /// `error.details` and (for backward compatibility) as legacy top-level
     /// fields, exactly as before #3234.
-    fn db_error(&self, e: impl Into<crate::core::error::Error>) -> CallToolResult {
+    fn db_error(&self, e: impl Into<crate::core::error::Error>) -> ToolError {
         let e = e.into();
         if let Some(crate::core::error::ConstraintError::UniqueViolation {
             label,
@@ -2320,7 +2346,7 @@ impl AletheiaMcpServer {
         target: AtTimeTarget,
         scope: &crate::core::namespace::NamespaceScope,
         requested: RequestedTime<'_>,
-    ) -> CallToolResult {
+    ) -> ToolError {
         use crate::core::error::{Error, StorageError};
         let hint = match (&err, target) {
             (Error::Storage(StorageError::NodeNotFound(missing)), AtTimeTarget::Node(id))
@@ -2360,11 +2386,12 @@ impl AletheiaMcpServer {
     }
 
     /// Deserialize a tool's raw JSON arguments into its typed request.
-    fn parse_args<R: serde::de::DeserializeOwned>(&self, args: serde_json::Value) -> ToolResult<R> {
-        serde_json::from_value(args).map_err(|e| {
-            self.invalid_argument(&format!("Invalid arguments: {e}"))
-                .into()
-        })
+    pub(crate) fn parse_args<R: serde::de::DeserializeOwned>(
+        &self,
+        args: serde_json::Value,
+    ) -> ToolResult<R> {
+        serde_json::from_value(args)
+            .map_err(|e| self.invalid_argument(&format!("Invalid arguments: {e}")))
     }
 
     /// Validate a caller-supplied node id.
@@ -2373,7 +2400,7 @@ impl AletheiaMcpServer {
     /// `StorageError` text: `db_error` would wrap it in `Error::Storage` and
     /// prefix "Storage error: ", which clients before #3234 never saw.
     fn node_id_arg(&self, raw: u64) -> ToolResult<NodeId> {
-        NodeId::new(raw).map_err(|e| self.invalid_argument(&e.to_string()).into())
+        NodeId::new(raw).map_err(|e| self.invalid_argument(&e.to_string()))
     }
 
     /// Converts a JSON value for an exact-match property lookup. The tool
@@ -2388,32 +2415,31 @@ impl AletheiaMcpServer {
                 )
                 .details(json!({ "field": "property_value" })),
             )
-            .into()
         })
     }
 
     /// Validate a caller-supplied edge id (see [`Self::node_id_arg`] for why
     /// the message is the bare `StorageError` text).
     fn edge_id_arg(&self, raw: u64) -> ToolResult<EdgeId> {
-        EdgeId::new(raw).map_err(|e| self.invalid_argument(&e.to_string()).into())
+        EdgeId::new(raw).map_err(|e| self.invalid_argument(&e.to_string()))
     }
 
     /// Parse a required timestamp argument; the message is the parser's own.
     fn timestamp_arg(&self, s: &str) -> ToolResult<Timestamp> {
         self.parse_timestamp(s)
-            .map_err(|e| self.invalid_argument(&e).into())
+            .map_err(|e| self.invalid_argument(&e))
     }
 
     /// Parse an optional transaction-time argument, defaulting to now.
     fn tx_time_arg(&self, tx_time: Option<&str>) -> ToolResult<Timestamp> {
         self.parse_optional_tx_time(tx_time)
-            .map_err(|e| self.invalid_argument(&e).into())
+            .map_err(|e| self.invalid_argument(&e))
     }
 
     /// Validate a caller-supplied version id (see [`Self::node_id_arg`] for
     /// why the message is the bare `StorageError` text).
     fn version_id_arg(&self, raw: u64) -> ToolResult<VersionId> {
-        VersionId::new(raw).map_err(|e| self.invalid_argument(&e.to_string()).into())
+        VersionId::new(raw).map_err(|e| self.invalid_argument(&e.to_string()))
     }
 
     /// Read an edge back after a write and render it with its full vectors.
@@ -2423,14 +2449,17 @@ impl AletheiaMcpServer {
     }
 
     /// Serialize a typed tool response into a success result.
+    ///
+    /// `T` must print like its `Value` does: fields in alphabetical order (see
+    /// `page.rs`).
     fn success_response<T: serde::Serialize>(&self, response: &T) -> ToolResult<CallToolResult> {
-        let value = serde_json::to_value(response).map_err(|e| {
+        let text = serde_json::to_string_pretty(response).map_err(|e| {
             self.error_result(McpError::new(
                 McpErrorCode::Internal,
                 format!("Failed to serialize response: {e}"),
             ))
         })?;
-        Ok(self.success_json(value))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     /// Read a node back after a write and render it with its full vectors.
@@ -2461,7 +2490,6 @@ impl AletheiaMcpServer {
             })),
             top_level,
         )
-        .into()
     }
 
     /// Attach result-completeness signals (Issue #3226) to a bounded read
@@ -2536,7 +2564,7 @@ impl AletheiaMcpServer {
     /// (Issue #3348 v1): the snapshot-anchored cursor token does not yet carry
     /// the filter, so rather than silently ignore it, reject with guidance to
     /// use offset paging.
-    fn provenance_filter_cursor_unsupported(&self) -> CallToolResult {
+    fn provenance_filter_cursor_unsupported(&self) -> ToolError {
         self.error_result(
             McpError::new(
                 McpErrorCode::InvalidArgument,
@@ -2620,10 +2648,6 @@ impl AletheiaMcpServer {
             .collect();
 
         let mut obj = serde_json::Map::new();
-        obj.insert(
-            "nodes".to_string(),
-            serde_json::to_value(&responses).unwrap_or_else(|_| json!([])),
-        );
         obj.insert("count".to_string(), json!(responses.len()));
         obj.insert("total_matching".to_string(), json!(total_matching));
         obj.insert("sampled".to_string(), json!(sampled));
@@ -2646,7 +2670,7 @@ impl AletheiaMcpServer {
             })?;
         }
 
-        Ok(self.success_json(serde_json::Value::Object(obj)))
+        self.success_page(serde_json::Value::Object(obj), "nodes", &responses)
     }
 
     /// Insert the `snapshot_valid_time` / `snapshot_transaction_time` pair a
@@ -2757,12 +2781,12 @@ impl AletheiaMcpServer {
                 let pv = self.property_value_arg(val)?;
                 self.db
                     .find_nodes_by_property_at(label, key, &pv, vt, tt)
-                    .map_err(|e| self.db_error(e).into())
+                    .map_err(|e| self.db_error(e))
             }
             _ => self
                 .db
                 .find_nodes_at_time(label, vt, tt)
-                .map_err(|e| self.db_error(e).into()),
+                .map_err(|e| self.db_error(e)),
         }
     }
 
@@ -2828,10 +2852,6 @@ impl AletheiaMcpServer {
             .collect();
 
         let mut obj = serde_json::Map::new();
-        obj.insert(
-            "edges".to_string(),
-            serde_json::to_value(&responses).unwrap_or_else(|_| json!([])),
-        );
         obj.insert("count".to_string(), json!(responses.len()));
         obj.insert("total_matching".to_string(), json!(total_matching));
         obj.insert("has_more".to_string(), json!(has_more));
@@ -2855,7 +2875,7 @@ impl AletheiaMcpServer {
             })?;
         }
 
-        Ok(self.success_json(serde_json::Value::Object(obj)))
+        self.success_page(serde_json::Value::Object(obj), "edges", &responses)
     }
 
     /// Cursor-mode dispatch shared by `get_outgoing_edges` /
@@ -2926,21 +2946,19 @@ impl AletheiaMcpServer {
         if let Some(filter) = prov_filter
             && !filter.matches(response.provenance.as_ref())
         {
-            return Err(self
-                .error_result(
-                    McpError::new(
-                        McpErrorCode::NotFound,
-                        format!(
-                            "Node {} exists but does not satisfy the provenance filter",
-                            node_id.as_u64()
-                        ),
-                    )
-                    .details(json!({
-                        "node_id": node_id.as_u64(),
-                        "reason": "provenance_filter_excluded"
-                    })),
+            return Err(self.error_result(
+                McpError::new(
+                    McpErrorCode::NotFound,
+                    format!(
+                        "Node {} exists but does not satisfy the provenance filter",
+                        node_id.as_u64()
+                    ),
                 )
-                .into());
+                .details(json!({
+                    "node_id": node_id.as_u64(),
+                    "reason": "provenance_filter_excluded"
+                })),
+            ));
         }
         self.success_response(&response)
     }
@@ -3056,13 +3074,11 @@ impl AletheiaMcpServer {
         let valid_from = self.parse_opt_timestamp("valid_time", &req.valid_time)?;
 
         if detach && valid_from.is_some() {
-            return Err(self
-                .invalid_argument(
-                    "valid_time is not supported together with detach:true; cascade delete does \
+            return Err(self.invalid_argument(
+                "valid_time is not supported together with detach:true; cascade delete does \
                      not support backdating. Delete the connected edges individually with \
                      valid_time, or omit valid_time to cascade-delete at now.",
-                )
-                .into());
+            ));
         }
 
         // Issue #3427: stamp the authenticated session principal onto the
@@ -3297,7 +3313,7 @@ impl AletheiaMcpServer {
     /// `FAILED_PRECONDITION`). We map directly instead. Its `Display` never
     /// contains key bytes or plaintext (guaranteed by the error type), so the
     /// message is safe to surface verbatim.
-    fn crypto_shred_error(&self, e: crate::db::CryptoShredError) -> CallToolResult {
+    fn crypto_shred_error(&self, e: crate::db::CryptoShredError) -> ToolError {
         let code = match e.code() {
             "INVALID_ARGUMENT" => McpErrorCode::InvalidArgument,
             "FAILED_PRECONDITION" => McpErrorCode::FailedPrecondition,
@@ -3330,21 +3346,19 @@ impl AletheiaMcpServer {
         if submitted <= self.max_designate_targets {
             return Ok(());
         }
-        Err(self
-            .error_result(
-                McpError::new(
-                    McpErrorCode::InvalidArgument,
-                    format!(
-                        "designate targets length {submitted} exceeds maximum of {}",
-                        self.max_designate_targets
-                    ),
-                )
-                .details(json!({
-                    "limit": self.max_designate_targets,
-                    "submitted": submitted,
-                })),
+        Err(self.error_result(
+            McpError::new(
+                McpErrorCode::InvalidArgument,
+                format!(
+                    "designate targets length {submitted} exceeds maximum of {}",
+                    self.max_designate_targets
+                ),
             )
-            .into())
+            .details(json!({
+                "limit": self.max_designate_targets,
+                "submitted": submitted,
+            })),
+        ))
     }
 
     fn run_designate_subject(&self, req: DesignateSubjectRequest) -> ToolResult<CallToolResult> {
@@ -3364,9 +3378,9 @@ impl AletheiaMcpServer {
                     ("node", Some(keys)) => Ok(DesignationTarget::NodeProperties(t.id, keys)),
                     ("edge", None) => Ok(DesignationTarget::WholeEdge(t.id)),
                     ("edge", Some(keys)) => Ok(DesignationTarget::EdgeProperties(t.id, keys)),
-                    (other, _) => Err(ToolError::from(self.invalid_argument(&format!(
+                    (other, _) => Err(self.invalid_argument(&format!(
                         "invalid entity_kind '{other}' (expected 'node' or 'edge')"
-                    )))),
+                    ))),
                 }
             })
             .collect::<ToolResult<Vec<_>>>()?;
@@ -3458,17 +3472,15 @@ impl AletheiaMcpServer {
         let property_key = Self::arg_str(args, "property_key");
         let property_value = Self::arg_value(args, "property_value");
         if property_key.is_some() != property_value.is_some() {
-            return Err(self
-                .invalid_argument("Both 'property_key' and 'property_value' are required together")
-                .into());
+            return Err(self.invalid_argument(
+                "Both 'property_key' and 'property_value' are required together",
+            ));
         }
         let Some(label) = Self::arg_str(args, "label") else {
-            return Err(self
-                .invalid_argument(
-                    "Cursor paging requires 'label' (an unlabeled node list has no ordered, \
+            return Err(self.invalid_argument(
+                "Cursor paging requires 'label' (an unlabeled node list has no ordered, \
                      enumerable candidate set to page over).",
-                )
-                .into());
+            ));
         };
         self.first_node_cursor_page(
             CursorPage::first("list_nodes", args, (now, now)),
@@ -3505,7 +3517,7 @@ impl AletheiaMcpServer {
             // Issue #3348: fail closed rather than silently ignore a filter
             // the cursor path does not yet honor.
             if Self::has_provenance_filter_args(&args) {
-                return self.provenance_filter_cursor_unsupported();
+                return self.provenance_filter_cursor_unsupported().into();
             }
             // Issue #3349: a narrowing namespace scope does not yet compose with
             // the #3360 cursor path — fail closed rather than page an unscoped
@@ -3548,14 +3560,14 @@ impl AletheiaMcpServer {
 
         // Validate property filter: both key and value are required together with label
         if req.property_key.is_some() != req.property_value.is_some() {
-            return Err(self
-                .invalid_argument("Both 'property_key' and 'property_value' are required together")
-                .into());
+            return Err(self.invalid_argument(
+                "Both 'property_key' and 'property_value' are required together",
+            ));
         }
         if req.property_key.is_some() && req.label.is_none() {
-            return Err(self
-                .invalid_argument("Property filtering requires 'label' to be specified")
-                .into());
+            return Err(
+                self.invalid_argument("Property filtering requires 'label' to be specified")
+            );
         }
 
         // Issue #3349 (FIX2): an omitted scope resolves to the `default`
@@ -3611,7 +3623,6 @@ impl AletheiaMcpServer {
             // next page.
             let has_more = offset.saturating_add(limit) < total_matching;
             let mut response = json!({
-                "nodes": nodes,
                 "count": nodes.len(),
                 "offset": offset,
                 "limit": limit
@@ -3625,7 +3636,7 @@ impl AletheiaMcpServer {
                 Some(total_matching)
             };
             Self::attach_completeness(&mut response, offset, limit, has_more, reported_total);
-            return Ok(self.success_json(response));
+            return self.success_page(response, "nodes", &nodes);
         }
 
         // Without a label filter, we cannot efficiently list all nodes.
@@ -3693,13 +3704,12 @@ impl AletheiaMcpServer {
         // `page_window`, not `nodes.len()`, so a provenance-filtered page never
         // re-skips or duplicates rows on the next page.
         let mut response = json!({
-            "nodes": nodes,
             "count": nodes.len(),
             "offset": offset,
             "limit": limit
         });
         Self::attach_completeness(&mut response, offset, page_window, has_more, None);
-        Ok(self.success_json(response))
+        self.success_page(response, "nodes", &nodes)
     }
 
     /// Namespace-scoped `list_nodes` page (Issue #3349): candidates come from
@@ -3775,7 +3785,6 @@ impl AletheiaMcpServer {
 
         let has_more = offset.saturating_add(limit) < total_matching;
         let mut response = json!({
-            "nodes": nodes,
             "count": nodes.len(),
             "offset": offset,
             "limit": limit,
@@ -3793,7 +3802,7 @@ impl AletheiaMcpServer {
             Some(total_matching)
         };
         Self::attach_completeness(&mut response, offset, limit, has_more, reported_total);
-        Ok(self.success_json(response))
+        self.success_page(response, "nodes", &nodes)
     }
 
     fn handle_count_nodes(&self, args: serde_json::Value) -> CallToolResult {
@@ -4089,7 +4098,7 @@ impl AletheiaMcpServer {
                      snapshot-anchored cursor paging (use_cursor / cursor).",
                 )
                 .details(json!({ "cursorable_alternatives": ["get_outgoing_edges", "get_incoming_edges"] })),
-            );
+            ).into();
         }
         let run = || {
             // The scope is checked before the arguments are parsed, so a
@@ -4160,7 +4169,7 @@ impl AletheiaMcpServer {
         // path below is unchanged for backward compatibility.
         if Self::cursor_requested(&args) {
             if Self::has_provenance_filter_args(&args) {
-                return self.provenance_filter_cursor_unsupported();
+                return self.provenance_filter_cursor_unsupported().into();
             }
             return self
                 .run_adjacency_cursor("get_outgoing_edges", false, &args)
@@ -4189,7 +4198,7 @@ impl AletheiaMcpServer {
         let edges = edge_ids
             .into_iter()
             .filter_map(|eid| self.db.get_edge(eid).ok());
-        Ok(self.adjacency_response(edges, req.include_vectors, prov_filter))
+        self.adjacency_response(edges, req.include_vectors, prov_filter)
     }
 
     fn handle_get_incoming_edges(&self, args: serde_json::Value) -> CallToolResult {
@@ -4197,7 +4206,7 @@ impl AletheiaMcpServer {
         // path below is unchanged for backward compatibility.
         if Self::cursor_requested(&args) {
             if Self::has_provenance_filter_args(&args) {
-                return self.provenance_filter_cursor_unsupported();
+                return self.provenance_filter_cursor_unsupported().into();
             }
             return self
                 .run_adjacency_cursor("get_incoming_edges", true, &args)
@@ -4228,7 +4237,7 @@ impl AletheiaMcpServer {
                     .as_ref()
                     .is_none_or(|l| self.matches_label(e.label, l))
             });
-        Ok(self.adjacency_response(edges, req.include_vectors, prov_filter))
+        self.adjacency_response(edges, req.include_vectors, prov_filter)
     }
 
     /// Render a node's complete adjacency, keeping only edges whose
@@ -4241,7 +4250,7 @@ impl AletheiaMcpServer {
         edges: impl Iterator<Item = crate::core::Edge>,
         include_vectors: Option<bool>,
         prov_filter: Option<&ProvenanceFilter>,
-    ) -> CallToolResult {
+    ) -> ToolResult<CallToolResult> {
         let include_vectors = include_vectors.unwrap_or(false);
         // One request-scoped wallclock for every entity in the response
         // (Issue #3391).
@@ -4252,11 +4261,10 @@ impl AletheiaMcpServer {
             .collect();
         let count = edges.len();
         let mut response = json!({
-            "edges": edges,
             "count": count
         });
         Self::attach_completeness(&mut response, 0, 0, false, Some(count));
-        self.success_json(response)
+        self.success_page(response, "edges", &edges)
     }
 
     /// Fetch a node, optionally as of a bi-temporal coordinate.
@@ -4375,7 +4383,7 @@ impl AletheiaMcpServer {
         // is unchanged for backward compatibility.
         if Self::cursor_requested(&args) {
             if Self::has_provenance_filter_args(&args) {
-                return self.provenance_filter_cursor_unsupported();
+                return self.provenance_filter_cursor_unsupported().into();
             }
             // Issue #3349: a narrowing namespace scope does not compose with the
             // #3360 cursor path in v1 — fail closed.
@@ -4487,30 +4495,27 @@ impl AletheiaMcpServer {
             results.retain(|r| filter.matches(r.node.provenance.as_ref()));
         }
 
-        let mut response = Self::traverse_page_json(results, temporal);
+        let mut response = Self::traverse_page_json(results.len(), temporal);
         // The matching total would require exhausting the traversal, so
         // `total_matching` is omitted; `has_more`/`next_offset` carry the
         // completeness signal.
         Self::attach_completeness(&mut response, page.offset, page_window, has_more, None);
-        Ok(self.success_json(response))
+        self.success_page(response, "results", &results)
     }
 
-    /// The `{results, count, as_of_*?}` body shared by the scoped and
-    /// unscoped offset-paged `traverse` responses.
-    fn traverse_page_json<T: serde::Serialize>(
-        results: Vec<T>,
+    /// The `{count, as_of_*?}` fields shared by the scoped and unscoped
+    /// offset-paged `traverse` responses.
+    fn traverse_page_json(
+        count: usize,
         temporal: Option<(Timestamp, Timestamp)>,
     ) -> serde_json::Value {
-        let count = results.len();
         match temporal {
             Some((vt, tt)) => json!({
-                "results": results,
                 "count": count,
                 "as_of_valid_time": time::to_iso8601(vt),
                 "as_of_transaction_time": time::to_iso8601(tt),
             }),
             None => json!({
-                "results": results,
                 "count": count,
             }),
         }
@@ -4547,12 +4552,10 @@ impl AletheiaMcpServer {
             "incoming" => crate::db::namespace_query::TraverseDirection::Incoming,
             "both" => crate::db::namespace_query::TraverseDirection::Both,
             other => {
-                return Err(self
-                    .invalid_argument(&format!(
-                        "invalid traverse direction {other:?}; expected \"outgoing\", \
+                return Err(self.invalid_argument(&format!(
+                    "invalid traverse direction {other:?}; expected \"outgoing\", \
                          \"incoming\", or \"both\""
-                    ))
-                    .into());
+                )));
             }
         };
         // The scoped BFS takes an optional edge label; the MCP tool always
@@ -4580,7 +4583,7 @@ impl AletheiaMcpServer {
 
         let total = reachable.len();
         let include_vectors = req.include_vectors.unwrap_or(false);
-        let mut results: Vec<serde_json::Value> = Vec::new();
+        let mut results: Vec<ScopedTraversalResult> = Vec::new();
         for node_id in reachable.into_iter().skip(page.offset).take(page.limit) {
             let node = match page.temporal {
                 Some((vt, tt)) => self.db.get_node_at_time(node_id, vt, tt),
@@ -4589,13 +4592,13 @@ impl AletheiaMcpServer {
             if let Ok(node) = node {
                 let resp = self.node_to_response(&node, include_vectors, page.now);
                 if prov_filter.is_none_or(|f| f.matches(resp.provenance.as_ref())) {
-                    results.push(json!({ "node": resp }));
+                    results.push(ScopedTraversalResult { node: resp });
                 }
             }
         }
 
         let has_more = page.offset.saturating_add(page.limit) < total;
-        let mut response = Self::traverse_page_json(results, page.temporal);
+        let mut response = Self::traverse_page_json(results.len(), page.temporal);
         Self::attach_completeness(
             &mut response,
             page.offset,
@@ -4603,7 +4606,7 @@ impl AletheiaMcpServer {
             has_more,
             Some(total),
         );
-        Ok(self.success_json(response))
+        self.success_page(response, "results", &results)
     }
 
     /// The DFS core of `traverse`, shared by the offset path and the
@@ -4737,10 +4740,6 @@ impl AletheiaMcpServer {
         let count = results.len();
 
         let mut obj = serde_json::Map::new();
-        obj.insert(
-            "results".to_string(),
-            serde_json::to_value(&results).unwrap_or_else(|_| json!([])),
-        );
         obj.insert("count".to_string(), json!(count));
         Self::insert_cursor_snapshot(&mut obj, page.cursor.snapshot);
         obj.insert("has_more".to_string(), json!(has_more));
@@ -4764,7 +4763,7 @@ impl AletheiaMcpServer {
             })?;
         }
 
-        Ok(self.success_json(serde_json::Value::Object(obj)))
+        self.success_page(serde_json::Value::Object(obj), "results", &results)
     }
 
     /// Rebuild a cursor-mode `traverse` page from its continuation token.
@@ -4861,6 +4860,7 @@ impl AletheiaMcpServer {
                 "required_feature": "semantic-search",
             })),
         )
+        .into()
     }
 
     #[cfg(not(feature = "semantic-search"))]
@@ -4891,50 +4891,48 @@ impl AletheiaMcpServer {
         let navigator =
             crate::semantic_search::semantic_navigator::SemanticNavigator::new(&self.db);
         use crate::semantic_search::semantic_navigator::PathSearchOutcome;
-        Ok(
-            match navigator.find_path_bounded(start, end, &req.property_name, max_expansions) {
-                Ok(PathSearchOutcome::Found(path)) => {
-                    let ids: Vec<u64> = path.iter().map(|n| n.as_u64()).collect();
-                    self.success_json(json!({
-                        "path": ids,
-                        "length": path.len(),
-                        "start": req.start,
-                        "end": req.end,
-                        "property_name": req.property_name,
-                    }))
-                }
-                // A genuinely disconnected pair is a NORMAL outcome, not a server
-                // bug: report NOT_FOUND (non-retriable) rather than INTERNAL, so an
-                // LLM treats it as "no such route" instead of escalating.
-                Ok(PathSearchOutcome::NoPath) => self.error_result(McpError::new(
-                    McpErrorCode::NotFound,
+        match navigator.find_path_bounded(start, end, &req.property_name, max_expansions) {
+            Ok(PathSearchOutcome::Found(path)) => {
+                let ids: Vec<u64> = path.iter().map(|n| n.as_u64()).collect();
+                Ok(self.success_json(json!({
+                    "path": ids,
+                    "length": path.len(),
+                    "start": req.start,
+                    "end": req.end,
+                    "property_name": req.property_name,
+                })))
+            }
+            // A genuinely disconnected pair is a NORMAL outcome, not a server
+            // bug: report NOT_FOUND (non-retriable) rather than INTERNAL, so an
+            // LLM treats it as "no such route" instead of escalating.
+            Ok(PathSearchOutcome::NoPath) => Err(self.error_result(McpError::new(
+                McpErrorCode::NotFound,
+                format!(
+                    "no path found between nodes {} and {} within max_depth {}",
+                    req.start, req.end, max_depth
+                ),
+            ))),
+            // The DoS-protection expansion budget was exhausted before a path
+            // was found. This is a resource-limit refusal (FAILED_PRECONDITION,
+            // matching StorageError::CapacityExceeded's classification), not an
+            // internal error: the caller can lower max_depth or pick closer
+            // endpoints and retry a smaller search.
+            Ok(PathSearchOutcome::BudgetExhausted { max_expansions }) => Err(self.error_result(
+                McpError::new(
+                    McpErrorCode::FailedPrecondition,
                     format!(
-                        "no path found between nodes {} and {} within max_depth {}",
-                        req.start, req.end, max_depth
-                    ),
-                )),
-                // The DoS-protection expansion budget was exhausted before a path
-                // was found. This is a resource-limit refusal (FAILED_PRECONDITION,
-                // matching StorageError::CapacityExceeded's classification), not an
-                // internal error: the caller can lower max_depth or pick closer
-                // endpoints and retry a smaller search.
-                Ok(PathSearchOutcome::BudgetExhausted { max_expansions }) => self.error_result(
-                    McpError::new(
-                        McpErrorCode::FailedPrecondition,
-                        format!(
-                            "semantic path search hit its expansion budget of {max_expansions} \
+                        "semantic path search hit its expansion budget of {max_expansions} \
                              node expansions before finding a path; lower max_depth or choose \
                              closer endpoints"
-                        ),
-                    )
-                    .details(json!({
-                        "reason": "expansion_budget_exceeded",
-                        "max_expansions": max_expansions,
-                    })),
-                ),
-                Err(e) => self.db_error(e),
-            },
-        )
+                    ),
+                )
+                .details(json!({
+                    "reason": "expansion_budget_exceeded",
+                    "max_expansions": max_expansions,
+                })),
+            )),
+            Err(e) => Err(self.db_error(e)),
+        }
     }
 
     #[cfg(not(feature = "semantic-search"))]
@@ -4960,7 +4958,7 @@ impl AletheiaMcpServer {
             .with_property(&req.property_name);
         match algebra.analogy(a, b, c, k) {
             Ok(results) => Ok(self.success_json(Self::rank_response(&results, &req.property_name))),
-            Err(e) => Err(self.db_error(e).into()),
+            Err(e) => Err(self.db_error(e)),
         }
     }
 
@@ -4979,13 +4977,11 @@ impl AletheiaMcpServer {
     #[cfg(feature = "semantic-search")]
     fn run_concept_mean(&self, req: ConceptMeanRequest) -> ToolResult<CallToolResult> {
         if req.nodes.len() > MAX_RESULT_LIMIT {
-            return Err(self
-                .invalid_argument(&format!(
-                    "Too many nodes ({}); at most {} are accepted.",
-                    req.nodes.len(),
-                    MAX_RESULT_LIMIT
-                ))
-                .into());
+            return Err(self.invalid_argument(&format!(
+                "Too many nodes ({}); at most {} are accepted.",
+                req.nodes.len(),
+                MAX_RESULT_LIMIT
+            )));
         }
         let nodes = req
             .nodes
@@ -4998,7 +4994,7 @@ impl AletheiaMcpServer {
             .with_property(&req.property_name);
         match algebra.mean(&nodes, k) {
             Ok(results) => Ok(self.success_json(Self::rank_response(&results, &req.property_name))),
-            Err(e) => Err(self.db_error(e).into()),
+            Err(e) => Err(self.db_error(e)),
         }
     }
 
@@ -5027,13 +5023,13 @@ impl AletheiaMcpServer {
         self.require_vector_index(&req.property_name)?;
         let threshold = req.threshold.unwrap_or(0.9);
         if !(0.0..=1.0).contains(&threshold) {
-            return Err(self
-                .invalid_argument(&format!("threshold must be in [0, 1] (got {threshold})."))
-                .into());
+            return Err(
+                self.invalid_argument(&format!("threshold must be in [0, 1] (got {threshold})."))
+            );
         }
         let limit = req.limit.unwrap_or(DEFAULT_VECTOR_K).clamp(1, MAX_VECTOR_K);
         let detector = crate::semantic_search::highlander::HighlanderDetector::new(&self.db);
-        Ok(match detector.find_duplicates(node_id, threshold, limit) {
+        match detector.find_duplicates(node_id, threshold, limit) {
             Ok(results) => {
                 // The underlying similarity query resolves against the target's
                 // own embedding, so it can return the target itself (similarity
@@ -5044,15 +5040,15 @@ impl AletheiaMcpServer {
                     .map(|(id, sim)| json!({ "node_id": id.as_u64(), "similarity": sim }))
                     .collect();
                 let count = candidates.len();
-                self.success_json(json!({
+                Ok(self.success_json(json!({
                     "candidates": candidates,
                     "count": count,
                     "threshold": threshold,
                     "target": req.node_id,
-                }))
+                })))
             }
-            Err(e) => self.db_error(e),
-        })
+            Err(e) => Err(self.db_error(e)),
+        }
     }
 
     #[cfg(not(feature = "semantic-search"))]
@@ -5071,12 +5067,10 @@ impl AletheiaMcpServer {
     fn run_semantic_horizon(&self, req: SemanticHorizonRequest) -> ToolResult<CallToolResult> {
         let seed = self.node_id_arg(req.seed)?;
         if !(0.0..=1.0).contains(&req.threshold) {
-            return Err(self
-                .invalid_argument(&format!(
-                    "threshold must be in [0, 1] (got {}).",
-                    req.threshold
-                ))
-                .into());
+            return Err(self.invalid_argument(&format!(
+                "threshold must be in [0, 1] (got {}).",
+                req.threshold
+            )));
         }
         self.require_vector_index(&req.property_name)?;
         let max_depth = req
@@ -5084,46 +5078,43 @@ impl AletheiaMcpServer {
             .unwrap_or(MAX_TRAVERSAL_DEPTH)
             .clamp(1, MAX_TRAVERSAL_DEPTH);
         let engine = crate::semantic_search::horizon::HorizonEngine::new(&self.db);
-        Ok(
-            match engine.map_horizon(seed, &req.property_name, req.threshold, max_depth) {
-                Ok(result) => {
-                    let mut interior: Vec<u64> =
-                        result.interior.iter().map(|n| n.as_u64()).collect();
-                    interior.sort_unstable();
-                    let mut horizon: Vec<u64> = result.horizon.iter().map(|n| n.as_u64()).collect();
-                    horizon.sort_unstable();
-                    self.success_json(json!({
-                        "seed": req.seed,
-                        "threshold": req.threshold,
-                        "max_depth": max_depth,
-                        "interior_count": interior.len(),
-                        "horizon_count": horizon.len(),
-                        "interior": interior,
-                        "horizon": horizon,
-                    }))
-                }
-                // The visited-node DoS cap (a resource-limit refusal) surfaces as a
-                // FAILED_PRECONDITION naming the cap, not an INTERNAL error, so a
-                // caller knows to narrow the query (lower max_depth / raise
-                // threshold) rather than escalate a server bug.
-                Err(crate::core::error::Error::Storage(
-                    crate::core::error::StorageError::CapacityExceeded { limit, .. },
-                )) => self.error_result(
-                    McpError::new(
-                        McpErrorCode::FailedPrecondition,
-                        format!(
-                            "semantic horizon search hit its visited-node cap of {limit} nodes; \
+        match engine.map_horizon(seed, &req.property_name, req.threshold, max_depth) {
+            Ok(result) => {
+                let mut interior: Vec<u64> = result.interior.iter().map(|n| n.as_u64()).collect();
+                interior.sort_unstable();
+                let mut horizon: Vec<u64> = result.horizon.iter().map(|n| n.as_u64()).collect();
+                horizon.sort_unstable();
+                Ok(self.success_json(json!({
+                    "seed": req.seed,
+                    "threshold": req.threshold,
+                    "max_depth": max_depth,
+                    "interior_count": interior.len(),
+                    "horizon_count": horizon.len(),
+                    "interior": interior,
+                    "horizon": horizon,
+                })))
+            }
+            // The visited-node DoS cap (a resource-limit refusal) surfaces as a
+            // FAILED_PRECONDITION naming the cap, not an INTERNAL error, so a
+            // caller knows to narrow the query (lower max_depth / raise
+            // threshold) rather than escalate a server bug.
+            Err(crate::core::error::Error::Storage(
+                crate::core::error::StorageError::CapacityExceeded { limit, .. },
+            )) => Err(self.error_result(
+                McpError::new(
+                    McpErrorCode::FailedPrecondition,
+                    format!(
+                        "semantic horizon search hit its visited-node cap of {limit} nodes; \
                          narrow the query by lowering max_depth or raising threshold"
-                        ),
-                    )
-                    .details(json!({
-                        "reason": "visit_cap_exceeded",
-                        "max_visited_nodes": limit,
-                    })),
-                ),
-                Err(e) => self.db_error(e),
-            },
-        )
+                    ),
+                )
+                .details(json!({
+                    "reason": "visit_cap_exceeded",
+                    "max_visited_nodes": limit,
+                })),
+            )),
+            Err(e) => Err(self.db_error(e)),
+        }
     }
 
     #[cfg(not(feature = "semantic-search"))]
@@ -5145,45 +5136,43 @@ impl AletheiaMcpServer {
         let k = req.k.unwrap_or(DEFAULT_VECTOR_K).clamp(1, MAX_VECTOR_K);
         let include_vectors = req.include_vectors.unwrap_or(false);
         let chameleon = crate::semantic_search::chameleon::Chameleon::new(&self.db);
-        Ok(
-            match chameleon.analyze_context(node_id, &req.property_name, k) {
-                Ok(aspects) => {
-                    let aspects_json: Vec<serde_json::Value> = aspects
-                        .iter()
-                        .map(|aspect| {
-                            // Sort exemplars by ascending node id for deterministic,
-                            // reproducible LLM-facing output (Chameleon clustering
-                            // order is not guaranteed stable). Mirrors the sorted
-                            // interior/horizon sets in semantic_horizon.
-                            let mut exemplars: Vec<u64> =
-                                aspect.exemplars.iter().map(|n| n.as_u64()).collect();
-                            exemplars.sort_unstable();
-                            // Elide the centroid vector by default (#3220).
-                            let centroid = if include_vectors {
-                                json!(aspect.centroid)
-                            } else {
-                                json!({
-                                    "type": "vector",
-                                    "dim": aspect.centroid.len(),
-                                    "elided": true,
-                                })
-                            };
+        match chameleon.analyze_context(node_id, &req.property_name, k) {
+            Ok(aspects) => {
+                let aspects_json: Vec<serde_json::Value> = aspects
+                    .iter()
+                    .map(|aspect| {
+                        // Sort exemplars by ascending node id for deterministic,
+                        // reproducible LLM-facing output (Chameleon clustering
+                        // order is not guaranteed stable). Mirrors the sorted
+                        // interior/horizon sets in semantic_horizon.
+                        let mut exemplars: Vec<u64> =
+                            aspect.exemplars.iter().map(|n| n.as_u64()).collect();
+                        exemplars.sort_unstable();
+                        // Elide the centroid vector by default (#3220).
+                        let centroid = if include_vectors {
+                            json!(aspect.centroid)
+                        } else {
                             json!({
-                                "weight": aspect.weight,
-                                "exemplars": exemplars,
-                                "centroid": centroid,
+                                "type": "vector",
+                                "dim": aspect.centroid.len(),
+                                "elided": true,
                             })
+                        };
+                        json!({
+                            "weight": aspect.weight,
+                            "exemplars": exemplars,
+                            "centroid": centroid,
                         })
-                        .collect();
-                    self.success_json(json!({
-                        "node_id": req.node_id,
-                        "count": aspects_json.len(),
-                        "aspects": aspects_json,
-                    }))
-                }
-                Err(e) => self.db_error(e),
-            },
-        )
+                    })
+                    .collect();
+                Ok(self.success_json(json!({
+                    "node_id": req.node_id,
+                    "count": aspects_json.len(),
+                    "aspects": aspects_json,
+                })))
+            }
+            Err(e) => Err(self.db_error(e)),
+        }
     }
 
     /// Refuse with `FAILED_PRECONDITION` unless a vector index covers
@@ -5193,12 +5182,10 @@ impl AletheiaMcpServer {
         if self.db.is_vector_index_enabled_for(property_name) {
             Ok(())
         } else {
-            Err(self
-                .failed_precondition(&format!(
-                    "Vector index not enabled for property '{property_name}'. Use \
+            Err(self.failed_precondition(&format!(
+                "Vector index not enabled for property '{property_name}'. Use \
                      enable_vector_index first."
-                ))
-                .into())
+            )))
         }
     }
 
@@ -5270,12 +5257,10 @@ impl AletheiaMcpServer {
             .min(MAX_VECTOR_K.saturating_sub(k));
 
         if !self.db.is_vector_index_enabled_for(&req.property_name) {
-            return Err(self
-                .failed_precondition(&format!(
-                    "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                    req.property_name
-                ))
-                .into());
+            return Err(self.failed_precondition(&format!(
+                "Vector index not enabled for property '{}'. Use enable_vector_index first.",
+                req.property_name
+            )));
         }
         self.validate_embedding_dimensions(&req.embedding, &req.property_name)
             .map_err(|e| self.invalid_argument(&e))?;
@@ -5310,11 +5295,10 @@ impl AletheiaMcpServer {
         let page: Vec<SimilarityResult> = rows.into_iter().skip(offset).take(k).collect();
         let count = page.len();
         let mut response = json!({
-            "results": page,
             "count": count,
         });
         Self::attach_completeness(&mut response, offset, k, has_more, None);
-        Ok(self.success_json(response))
+        self.success_page(response, "results", &page)
     }
 
     fn run_find_similar(
@@ -5392,11 +5376,10 @@ impl AletheiaMcpServer {
             .collect();
         let count = page.len();
         let mut response = json!({
-            "results": page,
             "count": count
         });
         Self::attach_completeness(&mut response, offset, k, has_more, None);
-        Ok(self.success_json(response))
+        self.success_page(response, "results", &page)
     }
 
     /// Namespace-scoped `find_similar` (Issue #3349). Routes through the
@@ -5464,7 +5447,7 @@ impl AletheiaMcpServer {
         // for Cosine; reject other metrics rather than distorting the term
         // (mirrors `FusionError::UnsupportedMetric`).
         if let Some(err) = self.fusion_metric_precondition(&req.property_name) {
-            return Err(err.into());
+            return Err(err);
         }
 
         let scope = self.parse_opt_scope(&req.namespace)?.unwrap_or_default();
@@ -5567,6 +5550,7 @@ impl AletheiaMcpServer {
             )
             .details(json!({ "feature": "embeddings", "available": false })),
         )
+        .into()
     }
 
     /// Run an embedding future to completion on the ambient multi-threaded
@@ -5592,13 +5576,11 @@ impl AletheiaMcpServer {
             Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
                 Ok(tokio::task::block_in_place(move || handle.block_on(fut)))
             }
-            _ => Err(self
-                .error_result(McpError::new(
-                    McpErrorCode::Unavailable,
-                    "No multi-threaded async runtime is available to run embedding generation. \
+            _ => Err(self.error_result(McpError::new(
+                McpErrorCode::Unavailable,
+                "No multi-threaded async runtime is available to run embedding generation. \
                  Serve the MCP/HTTP surface on a multi-threaded Tokio runtime.",
-                ))
-                .into()),
+            ))),
         }
     }
 
@@ -5612,7 +5594,6 @@ impl AletheiaMcpServer {
                  AletheiaMcpServer::with_embedder (or the server's embedding-model option) \
                  before using the embedding tools.",
             )
-            .into()
         })
     }
 
@@ -5648,12 +5629,10 @@ impl AletheiaMcpServer {
         if text.len() <= MAX_EMBED_TEXT_BYTES {
             return Ok(());
         }
-        Err(self
-            .invalid_argument(&format!(
-                "{field} exceeds the maximum of {MAX_EMBED_TEXT_BYTES} bytes (got {})",
-                text.len()
-            ))
-            .into())
+        Err(self.invalid_argument(&format!(
+            "{field} exceeds the maximum of {MAX_EMBED_TEXT_BYTES} bytes (got {})",
+            text.len()
+        )))
     }
 
     /// Embed multiple texts with real chunk expansion (Issue #2906): each input
@@ -5685,33 +5664,25 @@ impl AletheiaMcpServer {
         #[cfg(feature = "embeddings")]
         {
             if req.texts.is_empty() {
-                return Err(self
-                    .invalid_argument("texts must contain at least one string")
-                    .into());
+                return Err(self.invalid_argument("texts must contain at least one string"));
             }
             if req.texts.len() > MAX_EMBED_TEXTS {
-                return Err(self
-                    .invalid_argument(&format!(
-                        "texts exceeds the maximum of {} entries (got {})",
-                        MAX_EMBED_TEXTS,
-                        req.texts.len()
-                    ))
-                    .into());
+                return Err(self.invalid_argument(&format!(
+                    "texts exceeds the maximum of {} entries (got {})",
+                    MAX_EMBED_TEXTS,
+                    req.texts.len()
+                )));
             }
             if let Some(oversized) = req.texts.iter().find(|t| t.len() > MAX_EMBED_TEXT_BYTES) {
-                return Err(self
-                    .invalid_argument(&format!(
-                        "a text entry exceeds the maximum of {} bytes (got {})",
-                        MAX_EMBED_TEXT_BYTES,
-                        oversized.len()
-                    ))
-                    .into());
+                return Err(self.invalid_argument(&format!(
+                    "a text entry exceeds the maximum of {} bytes (got {})",
+                    MAX_EMBED_TEXT_BYTES,
+                    oversized.len()
+                )));
             }
             // A zero cap is a caller error: it can never return anything useful.
             if req.max_chunks == Some(0) {
-                return Err(self
-                    .invalid_argument("max_chunks must be greater than zero")
-                    .into());
+                return Err(self.invalid_argument("max_chunks must be greater than zero"));
             }
             let chunk_cap = req
                 .max_chunks
@@ -5759,10 +5730,10 @@ impl AletheiaMcpServer {
                 .map_err(|e| {
                     // Do not leak upstream provider/model/path detail to the caller.
                     eprintln!("embed_text: embedding generation failed: {e}");
-                    ToolError::from(self.error_result(McpError::new(
+                    self.error_result(McpError::new(
                         McpErrorCode::Internal,
                         "embedding generation failed",
-                    )))
+                    ))
                 })?;
 
             // `process_chunks` returns a fresh `Arc<Vec<EmbedData>>` (refcount 1),
@@ -5771,9 +5742,9 @@ impl AletheiaMcpServer {
             let chunks = crate::embeddings::embed_data_to_dense_iter(data, None)
                 .map(|item| {
                     let dense = item.map_err(|e| {
-                        ToolError::from(self.failed_precondition(&format!(
+                        self.failed_precondition(&format!(
                             "Configured embedding model produced an unsupported (non-dense) result: {e}"
-                        )))
+                        ))
                     })?;
                     let dim = dense.embedding.len();
                     Ok(json!({
@@ -5805,18 +5776,16 @@ impl AletheiaMcpServer {
         // Validate the target index up front (cheap, no model needed) so a
         // missing index is a clear FAILED_PRECONDITION even before embedding.
         if !self.db.is_vector_index_enabled_for(&req.property_name) {
-            return Err(self
-                .failed_precondition(&format!(
-                    "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                    req.property_name
-                ))
-                .into());
+            return Err(self.failed_precondition(&format!(
+                "Vector index not enabled for property '{}'. Use enable_vector_index first.",
+                req.property_name
+            )));
         }
         let embedder = self.require_embedder()?;
         let embedding = self.embed_one(&req.query_text, embedder)?;
         // Dimension mismatch is a caller-fault INVALID_ARGUMENT.
         self.validate_embedding_dimensions(&embedding, &req.property_name)
-            .map_err(|e| ToolError::from(self.invalid_argument(&e)))?;
+            .map_err(|e| self.invalid_argument(&e))?;
 
         // Delegate to the exact find_similar handler with a rebuilt request so
         // the success envelope (results/score/temporal/#3220 elision/#3226
@@ -5873,11 +5842,7 @@ impl AletheiaMcpServer {
             let properties = base
                 .builder()
                 .try_insert_vector(&req.embedding_property, &embedding)
-                .map_err(|e| {
-                    ToolError::from(
-                        self.invalid_argument(&format!("Invalid embedding property: {e}")),
-                    )
-                })?
+                .map_err(|e| self.invalid_argument(&format!("Invalid embedding property: {e}")))?
                 .build();
 
             let mut options = crate::api::transaction::WriteRequestOptions::new();
@@ -5980,10 +5945,8 @@ impl AletheiaMcpServer {
                     Ok::<(), UpdateEmbeddingError>(())
                 })
                 .map_err(|e| match e {
-                    UpdateEmbeddingError::Vector(msg) => {
-                        ToolError::from(self.invalid_argument(&msg))
-                    }
-                    UpdateEmbeddingError::Db(e) => ToolError::from(self.db_error(e)),
+                    UpdateEmbeddingError::Vector(msg) => self.invalid_argument(&msg),
+                    UpdateEmbeddingError::Db(e) => self.db_error(e),
                 })?;
             // Write path returns the full vector it just wrote.
             self.written_node_response(node_id)
@@ -6014,17 +5977,13 @@ impl AletheiaMcpServer {
             .next()
         {
             Some(Ok(v)) => Ok(v),
-            Some(Err(e)) => Err(self
-                .failed_precondition(&format!(
-                    "Configured embedding model produced an unsupported (non-dense) result: {e}"
-                ))
-                .into()),
-            None => Err(self
-                .error_result(McpError::new(
-                    McpErrorCode::Internal,
-                    "Embedding model returned no result",
-                ))
-                .into()),
+            Some(Err(e)) => Err(self.failed_precondition(&format!(
+                "Configured embedding model produced an unsupported (non-dense) result: {e}"
+            ))),
+            None => Err(self.error_result(McpError::new(
+                McpErrorCode::Internal,
+                "Embedding model returned no result",
+            ))),
         }
     }
 
@@ -6244,19 +6203,17 @@ impl AletheiaMcpServer {
         let property_key = Self::arg_str(args, "property_key");
         let property_value = Self::arg_value(args, "property_value");
         if property_key.is_some() != property_value.is_some() {
-            return Err(self
-                .invalid_argument("Both 'property_key' and 'property_value' are required together")
-                .into());
+            return Err(self.invalid_argument(
+                "Both 'property_key' and 'property_value' are required together",
+            ));
         }
         let valid_time_str = Self::arg_str(args, "valid_time").unwrap_or_default();
-        let valid_time = self.parse_timestamp(&valid_time_str).map_err(|e| {
-            ToolError::from(self.invalid_argument(&format!("Invalid valid_time: {e}")))
-        })?;
+        let valid_time = self
+            .parse_timestamp(&valid_time_str)
+            .map_err(|e| self.invalid_argument(&format!("Invalid valid_time: {e}")))?;
         let tx_time = self
             .parse_optional_tx_time(Self::arg_str(args, "transaction_time").as_deref())
-            .map_err(|e| {
-                ToolError::from(self.invalid_argument(&format!("Invalid transaction_time: {e}")))
-            })?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {e}")))?;
         self.first_node_cursor_page(
             CursorPage::first("find_nodes_at_time", args, (valid_time, tx_time)),
             &label,
@@ -6320,19 +6277,17 @@ impl AletheiaMcpServer {
         // Validate property filter: both key and value are required together
         // (mirroring list_nodes).
         if req.property_key.is_some() != req.property_value.is_some() {
-            return Err(self
-                .invalid_argument("Both 'property_key' and 'property_value' are required together")
-                .into());
+            return Err(self.invalid_argument(
+                "Both 'property_key' and 'property_value' are required together",
+            ));
         }
 
-        let valid_time = self.parse_timestamp(&req.valid_time).map_err(|e| {
-            ToolError::from(self.invalid_argument(&format!("Invalid valid_time: {e}")))
-        })?;
+        let valid_time = self
+            .parse_timestamp(&req.valid_time)
+            .map_err(|e| self.invalid_argument(&format!("Invalid valid_time: {e}")))?;
         let tx_time = self
             .parse_optional_tx_time(req.transaction_time.as_deref())
-            .map_err(|e| {
-                ToolError::from(self.invalid_argument(&format!("Invalid transaction_time: {e}")))
-            })?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {e}")))?;
 
         // Apply resource limits exactly like list_nodes: a page must be able
         // to carry a continuation cursor, so the limit is at least 1.
@@ -6394,7 +6349,6 @@ impl AletheiaMcpServer {
 
         let has_more = offset.saturating_add(limit) < total_matching;
         let mut response = json!({
-            "nodes": nodes,
             "count": nodes.len(),
             "offset": offset,
             "limit": limit,
@@ -6407,7 +6361,7 @@ impl AletheiaMcpServer {
             "transaction_time": Self::format_timestamp_rfc3339(tx_time),
         });
         Self::attach_completeness(&mut response, offset, limit, has_more, Some(total_matching));
-        Ok(self.success_json(response))
+        self.success_page(response, "nodes", &nodes)
     }
 
     fn handle_list_changes(&self, args: serde_json::Value) -> CallToolResult {
@@ -6419,10 +6373,10 @@ impl AletheiaMcpServer {
     fn run_list_changes(&self, req: ListChangesRequest) -> ToolResult<CallToolResult> {
         let tx_from = self
             .parse_timestamp(&req.tx_from)
-            .map_err(|e| self.invalid_argument(&format!("Invalid tx_from: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid tx_from: {e}")))?;
         let tx_to = self
             .parse_timestamp(&req.tx_to)
-            .map_err(|e| self.invalid_argument(&format!("Invalid tx_to: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid tx_to: {e}")))?;
         let valid_from = self.parse_opt_timestamp("valid_from", &req.valid_from)?;
         let valid_to = self.parse_opt_timestamp("valid_to", &req.valid_to)?;
 
@@ -6621,7 +6575,7 @@ impl AletheiaMcpServer {
     fn reauthorize_after_wait(&self, result: CallToolResult) -> CallToolResult {
         match self.auth.authorize_tool("await_changes") {
             Ok(()) => result,
-            Err(err) => self.error_result(err),
+            Err(err) => self.error_result(err).into(),
         }
     }
 
@@ -6798,6 +6752,7 @@ impl AletheiaMcpServer {
                     .retriable(true)
                     .details(details),
                 )
+                .into()
             }
         }
     }
@@ -6907,7 +6862,18 @@ impl AletheiaMcpServer {
         let diff = self
             .db
             .diff_node_versions(node_id, from_version, to_version)
-            .map_err(|e| self.db_error(e))?;
+            .map_err(|e| {
+                let hint = self.db.get_node_history(node_id).ok().and_then(|history| {
+                    version_id_hint::unknown_version(
+                        EntityKind::Node,
+                        node_id.as_u64(),
+                        &history,
+                        from_version,
+                        to_version,
+                    )
+                });
+                hint.map_or_else(|| self.db_error(e), |hint| self.error_result(hint))
+            })?;
         Ok(self.success_json(self.version_diff_to_response(&diff)))
     }
 
@@ -7012,7 +6978,18 @@ impl AletheiaMcpServer {
         let diff = self
             .db
             .diff_edge_versions(edge_id, from_version, to_version)
-            .map_err(|e| self.db_error(e))?;
+            .map_err(|e| {
+                let hint = self.db.get_edge_history(edge_id).ok().and_then(|history| {
+                    version_id_hint::unknown_version(
+                        EntityKind::Edge,
+                        edge_id.as_u64(),
+                        &history,
+                        from_version,
+                        to_version,
+                    )
+                });
+                hint.map_or_else(|| self.db_error(e), |hint| self.error_result(hint))
+            })?;
         Ok(self.success_json(self.version_diff_to_response(&diff)))
     }
 
@@ -7076,7 +7053,7 @@ impl AletheiaMcpServer {
             .map(|(key, old_val, new_val)| {
                 let key_str = GLOBAL_INTERNER
                     .resolve_with(*key, |s| s.to_string())
-                    .unwrap_or_else(|| format!("{:?}", key));
+                    .unwrap_or_else(|| format!("{key:?}"));
 
                 json!({
                     "key": key_str,
@@ -7402,6 +7379,7 @@ impl AletheiaMcpServer {
                 "required_feature": "semantic-temporal",
             })),
         )
+        .into()
     }
 
     /// Handle the `get_belief_revisions` tool (Issue #3362): classify an
@@ -7427,11 +7405,9 @@ impl AletheiaMcpServer {
             "node" => EntityId::Node(self.node_id_arg(req.id)?),
             "edge" => EntityId::Edge(self.edge_id_arg(req.id)?),
             other => {
-                return Err(self
-                    .invalid_argument(&format!(
-                        "entity_kind must be 'node' or 'edge', got '{other}'"
-                    ))
-                    .into());
+                return Err(self.invalid_argument(&format!(
+                    "entity_kind must be 'node' or 'edge', got '{other}'"
+                )));
             }
         };
 
@@ -7592,6 +7568,7 @@ impl AletheiaMcpServer {
             )
             .details(json!({ "tool": tool, "required_feature": "semantic-temporal" })),
         )
+        .into()
     }
 
     #[cfg(not(feature = "semantic-temporal"))]
@@ -7742,11 +7719,9 @@ impl AletheiaMcpServer {
             "per_entity" => DriftTarget::PerEntity,
             "label_centroid" => DriftTarget::LabelCentroid,
             other => {
-                return Err(self
-                    .invalid_argument(&format!(
-                        "target must be 'per_entity' or 'label_centroid', got '{other}'"
-                    ))
-                    .into());
+                return Err(self.invalid_argument(&format!(
+                    "target must be 'per_entity' or 'label_centroid', got '{other}'"
+                )));
             }
         };
         let mode = match (req.mode.as_str(), req.scheduled_interval_micros) {
@@ -7755,16 +7730,14 @@ impl AletheiaMcpServer {
                 interval: std::time::Duration::from_micros(us),
             },
             ("scheduled", None) => {
-                return Err(self
-                    .invalid_argument("mode 'scheduled' requires scheduled_interval_micros")
-                    .into());
+                return Err(
+                    self.invalid_argument("mode 'scheduled' requires scheduled_interval_micros")
+                );
             }
             (other, _) => {
-                return Err(self
-                    .invalid_argument(&format!(
-                        "mode must be 'on_write' or 'scheduled', got '{other}'"
-                    ))
-                    .into());
+                return Err(self.invalid_argument(&format!(
+                    "mode must be 'on_write' or 'scheduled', got '{other}'"
+                )));
             }
         };
         let entities = req
@@ -7884,11 +7857,9 @@ impl AletheiaMcpServer {
         match (start, end) {
             (Some(s), Some(e)) => Ok(Some((self.timestamp_arg(s)?, self.timestamp_arg(e)?))),
             (None, None) => Ok(None),
-            _ => Err(self
-                .invalid_argument(&format!(
-                    "{start_name} and {end_name} must be provided together"
-                ))
-                .into()),
+            _ => Err(self.invalid_argument(&format!(
+                "{start_name} and {end_name} must be provided together"
+            ))),
         }
     }
 
@@ -8052,15 +8023,13 @@ impl AletheiaMcpServer {
         match kind.trim().to_ascii_lowercase().as_str() {
             "node" => NodeId::new(id)
                 .map(EntityId::Node)
-                .map_err(|e| self.invalid_argument(&e.to_string()).into()),
+                .map_err(|e| self.invalid_argument(&e.to_string())),
             "edge" => EdgeId::new(id)
                 .map(EntityId::Edge)
-                .map_err(|e| self.invalid_argument(&e.to_string()).into()),
-            other => Err(self
-                .invalid_argument(&format!(
-                    "entity_kind must be 'node' or 'edge', got '{other}'"
-                ))
-                .into()),
+                .map_err(|e| self.invalid_argument(&e.to_string())),
+            other => Err(self.invalid_argument(&format!(
+                "entity_kind must be 'node' or 'edge', got '{other}'"
+            ))),
         }
     }
 
@@ -8146,11 +8115,9 @@ impl AletheiaMcpServer {
             "edges" => EntityKindScope::Edges,
             "both" => EntityKindScope::Both,
             other => {
-                return Err(self
-                    .invalid_argument(&format!(
-                        "entity_kind must be 'nodes', 'edges', or 'both', got '{other}'"
-                    ))
-                    .into());
+                return Err(self.invalid_argument(&format!(
+                    "entity_kind must be 'nodes', 'edges', or 'both', got '{other}'"
+                )));
             }
         };
 
@@ -8241,25 +8208,19 @@ impl AletheiaMcpServer {
             (Some(s), None) => ExclusionPredicate::source(s),
             (None, Some(list)) => {
                 if list.is_empty() {
-                    return Err(self
-                        .invalid_argument("exclude_sources must be a non-empty array")
-                        .into());
+                    return Err(self.invalid_argument("exclude_sources must be a non-empty array"));
                 }
                 ExclusionPredicate::sources(list)
             }
             (None, None) => {
-                return Err(self
-                    .invalid_argument(
-                        "provide exactly one of 'exclude_source' or 'exclude_sources'",
-                    )
-                    .into());
+                return Err(self.invalid_argument(
+                    "provide exactly one of 'exclude_source' or 'exclude_sources'",
+                ));
             }
             (Some(_), Some(_)) => {
-                return Err(self
-                    .invalid_argument(
-                        "provide only one of 'exclude_source' or 'exclude_sources', not both",
-                    )
-                    .into());
+                return Err(self.invalid_argument(
+                    "provide only one of 'exclude_source' or 'exclude_sources', not both",
+                ));
             }
         };
 
@@ -8274,27 +8235,25 @@ impl AletheiaMcpServer {
             config.max_replay_versions = cap;
         }
 
-        Ok(
-            match self.db.counterfactual_replay(name, predicate, config) {
-                Ok(view) => self.success_json(self.counterfactual_report_to_json(view.report())),
-                Err(CounterfactualError::HistoryTooLarge { versions, cap }) => self.error_result(
-                    McpError::new(
-                        McpErrorCode::FailedPrecondition,
-                        format!(
-                            "recorded history too large for counterfactual replay: {versions} \
+        match self.db.counterfactual_replay(name, predicate, config) {
+            Ok(view) => Ok(self.success_json(self.counterfactual_report_to_json(view.report()))),
+            Err(CounterfactualError::HistoryTooLarge { versions, cap }) => Err(self.error_result(
+                McpError::new(
+                    McpErrorCode::FailedPrecondition,
+                    format!(
+                        "recorded history too large for counterfactual replay: {versions} \
                          versions exceeds cap of {cap}"
-                        ),
-                    )
-                    .details(json!({ "versions": versions, "cap": cap })),
-                ),
-                Err(CounterfactualError::NotFound(m)) => {
-                    self.error_result(McpError::new(McpErrorCode::NotFound, m))
-                }
-                Err(CounterfactualError::Internal(m)) => {
-                    self.error_result(McpError::new(McpErrorCode::Internal, m))
-                }
-            },
-        )
+                    ),
+                )
+                .details(json!({ "versions": versions, "cap": cap })),
+            )),
+            Err(CounterfactualError::NotFound(m)) => {
+                Err(self.error_result(McpError::new(McpErrorCode::NotFound, m)))
+            }
+            Err(CounterfactualError::Internal(m)) => {
+                Err(self.error_result(McpError::new(McpErrorCode::Internal, m)))
+            }
+        }
     }
 
     // ========================================================================
@@ -8316,6 +8275,7 @@ impl AletheiaMcpServer {
             )
             .details(json!({ "tool": tool, "required_feature": "semantic-reasoning" })),
         )
+        .into()
     }
 
     #[cfg(not(feature = "semantic-reasoning"))]
@@ -8450,11 +8410,9 @@ impl AletheiaMcpServer {
             "node" => AuditScope::node(self.node_id_arg(req.entity_id)?),
             "edge" => AuditScope::edge(self.edge_id_arg(req.entity_id)?),
             other => {
-                return Err(self
-                    .invalid_argument(&format!(
-                        "entity_type must be 'node' or 'edge', got '{other}'"
-                    ))
-                    .into());
+                return Err(self.invalid_argument(&format!(
+                    "entity_type must be 'node' or 'edge', got '{other}'"
+                )));
             }
         };
 
@@ -8474,8 +8432,8 @@ impl AletheiaMcpServer {
             options = options.redact(req.redact_keys);
         }
 
-        Ok(match self.db.audit_export(scope, &signing_key, &options) {
-            Ok(export) => match serde_json::to_value(&export) {
+        match self.db.audit_export(scope, &signing_key, &options) {
+            Ok(export) => Ok(match serde_json::to_value(&export) {
                 Ok(artifact) => self.success_json(json!({
                     "artifact": artifact,
                     "public_key": signing_key.public_key().to_hex(),
@@ -8485,23 +8443,25 @@ impl AletheiaMcpServer {
                     "version_count": export.version_count(),
                     "chain_root": export.chain.root,
                 })),
-                Err(e) => self.error_result(McpError::new(
-                    McpErrorCode::Internal,
-                    format!("failed to serialize artifact: {e}"),
-                )),
-            },
-            Err(crate::audit::AuditError::NoHistory(msg)) => self.error_result(McpError::new(
+                Err(e) => self
+                    .error_result(McpError::new(
+                        McpErrorCode::Internal,
+                        format!("failed to serialize artifact: {e}"),
+                    ))
+                    .into(),
+            }),
+            Err(crate::audit::AuditError::NoHistory(msg)) => Err(self.error_result(McpError::new(
                 McpErrorCode::NotFound,
                 format!("no exportable history: {msg}"),
-            )),
+            ))),
             Err(e @ crate::audit::AuditError::SchemeNotPermitted { .. }) => {
-                self.failed_precondition(&format!("audit export failed: {e}"))
+                Err(self.failed_precondition(&format!("audit export failed: {e}")))
             }
-            Err(e) => self.error_result(McpError::new(
+            Err(e) => Err(self.error_result(McpError::new(
                 McpErrorCode::Internal,
                 format!("audit export failed: {e}"),
-            )),
-        })
+            ))),
+        }
     }
 
     /// Handle the `database_stats` tool (Issue #3222).
@@ -8595,10 +8555,12 @@ impl AletheiaMcpServer {
                 }
                 self.success_json(value)
             }
-            Err(e) => self.error_result(McpError::new(
-                McpErrorCode::Internal,
-                format!("Failed to serialize database stats: {}", e),
-            )),
+            Err(e) => self
+                .error_result(McpError::new(
+                    McpErrorCode::Internal,
+                    format!("Failed to serialize database stats: {e}"),
+                ))
+                .into(),
         }
     }
 
@@ -8640,17 +8602,15 @@ impl AletheiaMcpServer {
                     "node" => EntityKind::Node,
                     "edge" => EntityKind::Edge,
                     other => {
-                        return Err(self
-                            .invalid_argument(&format!(
-                                "entity_kind must be 'node' or 'edge', got '{other}'"
-                            ))
-                            .into());
+                        return Err(self.invalid_argument(&format!(
+                            "entity_kind must be 'node' or 'edge', got '{other}'"
+                        )));
                     }
                 },
                 None => {
-                    return Err(self
-                        .invalid_argument("entity_kind is required when `id` is supplied")
-                        .into());
+                    return Err(
+                        self.invalid_argument("entity_kind is required when `id` is supplied")
+                    );
                 }
             };
             let id = req.id.ok_or_else(|| {
@@ -8696,19 +8656,21 @@ impl AletheiaMcpServer {
         match self.db.export_chain_head() {
             Ok(head) => match serde_json::to_value(&head) {
                 Ok(value) => self.success_json(value),
-                Err(e) => self.error_result(McpError::new(
-                    McpErrorCode::Internal,
-                    format!("Failed to serialize chain head: {}", e),
-                )),
+                Err(e) => self
+                    .error_result(McpError::new(
+                        McpErrorCode::Internal,
+                        format!("Failed to serialize chain head: {e}"),
+                    ))
+                    .into(),
             },
-            Err(e) => self.chain_not_enabled(e),
+            Err(e) => self.chain_not_enabled(e).into(),
         }
     }
 
     /// Map the "chain not enabled" database error (Issue #3351) to a structured
     /// `FAILED_PRECONDITION` so a caller learns the chain must be enabled for
     /// this data dir rather than misreading a bare failure.
-    fn chain_not_enabled(&self, e: crate::core::error::Error) -> CallToolResult {
+    fn chain_not_enabled(&self, e: crate::core::error::Error) -> ToolError {
         self.failed_precondition(&e.to_string())
     }
 
@@ -8791,13 +8753,13 @@ impl AletheiaMcpServer {
             .as_deref()
             .map(|vt| self.parse_timestamp(vt))
             .transpose()
-            .map_err(|e| self.invalid_argument(&format!("Invalid valid_time: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid valid_time: {e}")))?;
         let tx_time = req
             .transaction_time
             .as_deref()
             .map(|tt| self.parse_timestamp(tt))
             .transpose()
-            .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {e}")))?;
 
         let ctx = HybridContext {
             scope_is_restricting: !matches!(
@@ -8831,14 +8793,17 @@ impl AletheiaMcpServer {
                 // the (valid, tx) coordinate here.
                 let results =
                     self.hybrid_start_node(&node, node_id, Some(vt.wallclock().to_string()), &ctx);
-                return Ok(self.success_json(json!({
-                    "results": results,
-                    "count": results.len(),
-                    "temporal_query": {
-                        "valid_time": req.valid_time,
-                        "transaction_time": req.transaction_time
-                    }
-                })));
+                return self.success_page(
+                    json!({
+                        "count": results.len(),
+                        "temporal_query": {
+                            "valid_time": req.valid_time,
+                            "transaction_time": req.transaction_time
+                        }
+                    }),
+                    "results",
+                    &results,
+                );
             }
 
             // Graph-first query with optional vector ranking
@@ -8849,10 +8814,7 @@ impl AletheiaMcpServer {
                 // current version (documented partial-coordinate limitation).
                 let node = self.db.get_node(node_id).map_err(|e| self.db_error(e))?;
                 let results = self.hybrid_start_node(&node, node_id, None, &ctx);
-                return Ok(self.success_json(json!({
-                    "results": results,
-                    "count": results.len(),
-                })));
+                return self.success_page(json!({ "count": results.len() }), "results", &results);
             };
             let builder = if depth > 1 {
                 builder.traverse_n(edge_label, depth)
@@ -8869,10 +8831,7 @@ impl AletheiaMcpServer {
                 limit,
                 &ctx,
             )?;
-            return Ok(self.success_json(json!({
-                "results": results,
-                "count": results.len()
-            })));
+            return self.success_page(json!({ "count": results.len() }), "results", &results);
         }
 
         if let Some(ref embedding) = req.query_embedding {
@@ -8880,12 +8839,9 @@ impl AletheiaMcpServer {
             let property_name = req.vector_property.as_deref().unwrap_or("embedding");
 
             if !self.db.is_vector_index_enabled_for(property_name) {
-                return Err(self
-                    .failed_precondition(&format!(
-                        "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                        property_name
-                    ))
-                    .into());
+                return Err(self.failed_precondition(&format!(
+                    "Vector index not enabled for property '{property_name}'. Use enable_vector_index first."
+                )));
             }
             self.validate_embedding_dimensions(embedding, property_name)
                 .map_err(|e| self.invalid_argument(&e))?;
@@ -8898,7 +8854,7 @@ impl AletheiaMcpServer {
             if ctx.filters.fusion_policy.is_some()
                 && let Some(err) = self.fusion_metric_precondition(property_name)
             {
-                return Err(err.into());
+                return Err(err);
             }
 
             // Issue #3372 (HIGH-1): when a fusion policy is present, over-fetch
@@ -8944,11 +8900,14 @@ impl AletheiaMcpServer {
                 limit,
                 &ctx,
             )?;
-            return Ok(self.success_json(json!({
-                "results": results,
-                "count": results.len(),
-                "vector_property": property_name
-            })));
+            return self.success_page(
+                json!({
+                    "count": results.len(),
+                    "vector_property": property_name
+                }),
+                "results",
+                &results,
+            );
         }
 
         if let Some(ref label) = req.filter_label {
@@ -8960,15 +8919,12 @@ impl AletheiaMcpServer {
                 limit,
                 &ctx,
             )?;
-            return Ok(self.success_json(json!({
-                "results": results,
-                "count": results.len()
-            })));
+            return self.success_page(json!({ "count": results.len() }), "results", &results);
         }
 
-        Err(self
-            .invalid_argument("Must specify either start_node_id, query_embedding, or filter_label")
-            .into())
+        Err(self.invalid_argument(
+            "Must specify either start_node_id, query_embedding, or filter_label",
+        ))
     }
 
     /// The single-row result of a `hybrid_query` that names a start node and
@@ -9076,7 +9032,7 @@ impl AletheiaMcpServer {
     /// another metric, else `None`. Shared by the `find_similar` and
     /// `hybrid_query` fused paths.
     #[cfg(feature = "semantic-retrieval-fusion")]
-    fn fusion_metric_precondition(&self, property_name: &str) -> Option<CallToolResult> {
+    fn fusion_metric_precondition(&self, property_name: &str) -> Option<ToolError> {
         if let Some(info) = self
             .db
             .list_vector_indexes()
@@ -9438,6 +9394,11 @@ impl AletheiaMcpServer {
                 for (name, value) in columns {
                     obj.insert(name, self.property_value_to_json(&value, true));
                 }
+            }
+            // `RANK BY ... RETURN a, b` (Issue #4001): keep the score that a
+            // one-entity row reports.
+            if let Some(score) = row.score {
+                obj.entry("score").or_insert_with(|| json!(score));
             }
             return serde_json::Value::Object(obj);
         }
@@ -10056,6 +10017,9 @@ impl AletheiaMcpServer {
                     if let Some(cols) = &row.columns {
                         names.extend(cols.iter().map(|(name, _)| name.clone()));
                     }
+                    if row.score.is_some() && !names.iter().any(|name| name == "score") {
+                        names.push("score".to_string());
+                    }
                     computed_columns = Some(names);
                 } else if let Some(cols) = &row.columns {
                     computed_columns = Some(cols.iter().map(|(name, _)| name.clone()).collect());
@@ -10178,7 +10142,7 @@ impl AletheiaMcpServer {
     /// are not gated — a Rust caller already holds the `Arc<AletheiaDB>`.
     pub(crate) fn dispatch_tool(&self, name: &str, args: serde_json::Value) -> CallToolResult {
         if let Err(err) = self.auth.authorize_tool(name) {
-            return self.error_result(err);
+            return self.error_result(err).into();
         }
         // Read-only replica enforcement (Issue #3355, Slice A). Runs after
         // authorization (so an unauthenticated/unauthorized caller still
@@ -10190,10 +10154,15 @@ impl AletheiaMcpServer {
         if self.db.is_replica()
             && matches!(
                 tool_access_class(name),
-                Some(AccessClass::Write) | Some(AccessClass::Admin)
+                Some(AccessClass::Write | AccessClass::Admin)
             )
         {
-            return self.error_result(read_only_replica_error());
+            return self.error_result(read_only_replica_error()).into();
+        }
+        // An `as_of_*` key the tool does not take is an error, not a key to
+        // drop: the caller would read current state as history (Issue #4045).
+        if let Some(err) = as_of_guard::refuse_unsupported(name, &args) {
+            return self.error_result(err).into();
         }
         // Token-budget-aware response shaping (Issue #3353). For the read tools
         // listed in `BUDGETABLE_READ_TOOLS`, an optional `max_response_tokens` /
@@ -10215,7 +10184,7 @@ impl AletheiaMcpServer {
                     return self.apply_budget(name, result, &budget_req, &orig_args);
                 }
                 Ok(None) => {}
-                Err(err) => return self.error_result(err),
+                Err(err) => return self.error_result(err).into(),
             }
         }
         self.dispatch_read_tool_limited(name, args)
@@ -10245,7 +10214,7 @@ impl AletheiaMcpServer {
             Err(_) => {
                 return match budget::enforce_raw_cap(text, budget_req) {
                     Ok(capped) => self.success_json(serde_json::Value::String(capped)),
-                    Err(err) => self.error_result(err),
+                    Err(err) => self.error_result(err).into(),
                 };
             }
         };
@@ -10260,12 +10229,12 @@ impl AletheiaMcpServer {
             }
             return match budget::enforce_raw_cap(serialized, budget_req) {
                 Ok(capped) => self.success_json(serde_json::Value::String(capped)),
-                Err(err) => self.error_result(err),
+                Err(err) => self.error_result(err).into(),
             };
         }
         match budget::shape_response(value, budget_req, name, args) {
             Ok(shaped) => self.success_json(shaped),
-            Err(err) => self.error_result(err),
+            Err(err) => self.error_result(err).into(),
         }
     }
 
@@ -10363,10 +10332,12 @@ impl AletheiaMcpServer {
             // GDPR crypto-shred — ADMIN-class (Issue #3359, Slice 4b).
             "designate_subject" => self.handle_designate_subject(args),
             "erase_subject" => self.handle_erase_subject(args),
-            _ => self.error_result(
-                McpError::new(McpErrorCode::NotFound, format!("Unknown tool: {}", name))
-                    .details(json!({ "tool": name })),
-            ),
+            _ => self
+                .error_result(
+                    McpError::new(McpErrorCode::NotFound, format!("Unknown tool: {name}"))
+                        .details(json!({ "tool": name })),
+                )
+                .into(),
         }
     }
 
@@ -10437,7 +10408,7 @@ impl AletheiaMcpServer {
             }) {
                 RaceOutcome::Completed(result) => result,
                 RaceOutcome::TimedOut => {
-                    return self.read_tool_timeout_error(name, eff.timeout_ms);
+                    return self.read_tool_timeout_error(name, eff.timeout_ms).into();
                 }
                 RaceOutcome::WorkerDied => return self.worker_died_error(name),
             }
@@ -10473,7 +10444,7 @@ impl AletheiaMcpServer {
             .and_then(|c| c.as_text().map(|t| t.text.len()))
             .unwrap_or(0);
         if len > cap {
-            return self.read_tool_byte_cap_error(name, len, cap);
+            return self.read_tool_byte_cap_error(name, len, cap).into();
         }
         result
     }
@@ -10509,7 +10480,7 @@ impl AletheiaMcpServer {
             .unwrap_or(0);
         let estimated = len.saturating_mul(MEMORY_WORKING_SET_EXPANSION);
         if estimated > mem_cap {
-            return self.read_tool_memory_error(name, estimated, mem_cap);
+            return self.read_tool_memory_error(name, estimated, mem_cap).into();
         }
         result
     }
@@ -10529,7 +10500,7 @@ impl AletheiaMcpServer {
     /// with tool-neutral remediation. Records the `WallClockTimeout`
     /// termination exactly once; retriable, since these tools are read-only so
     /// a narrower retry is always sound.
-    fn read_tool_timeout_error(&self, name: &str, timeout_ms: u64) -> CallToolResult {
+    fn read_tool_timeout_error(&self, name: &str, timeout_ms: u64) -> ToolError {
         self.limit_counters
             .record_termination(LimitDimension::WallClockTimeout);
         self.error_result(
@@ -10555,7 +10526,7 @@ impl AletheiaMcpServer {
     /// tools have no per-call override). Records the `ResultBytes` termination
     /// exactly once; non-retriable — the same request yields the same oversized
     /// response, so the caller must narrow it.
-    fn read_tool_byte_cap_error(&self, name: &str, consumed: usize, cap: usize) -> CallToolResult {
+    fn read_tool_byte_cap_error(&self, name: &str, consumed: usize, cap: usize) -> ToolError {
         self.limit_counters
             .record_termination(LimitDimension::ResultBytes);
         self.error_result(
@@ -10583,7 +10554,7 @@ impl AletheiaMcpServer {
     /// a measured allocation. Records the `Memory` termination exactly once;
     /// non-retriable — the same request materializes the same estimate, so the
     /// caller must narrow it.
-    fn read_tool_memory_error(&self, name: &str, consumed: usize, cap: usize) -> CallToolResult {
+    fn read_tool_memory_error(&self, name: &str, consumed: usize, cap: usize) -> ToolError {
         self.limit_counters
             .record_termination(LimitDimension::Memory);
         self.error_result(
@@ -10858,7 +10829,7 @@ fn computed_query_columns(names: &[String]) -> serde_json::Value {
 ///
 /// Shared between [`ServerHandler::list_tools`] and test helpers so the advertised tool
 /// set and the `call_tool` dispatch table cannot silently drift apart.
-fn tool_definitions() -> Vec<Tool> {
+pub(super) fn tool_definitions() -> Vec<Tool> {
     let mut tools = vec![
         Tool::new(
             "get_node",
@@ -10891,9 +10862,12 @@ fn tool_definitions() -> Vec<Tool> {
                      edges and `detach` is not true, the deletion is refused and the response \
                      reports `connected_edges`. Pass `detach: true` to delete the node together \
                      with all connected edges; the response then reports `edges_removed`. \
-                     Optionally pass `valid_time` to record when this fact stopped being true in \
-                     the real world; omit it to default to the transaction time. Not supported \
-                     together with `detach: true` (cascade delete does not support backdating).",
+                     A delete withdraws the fact: later AS OF VALID_TIME reads do not find the \
+                     node at any valid time. If the fact was true and then ended, use \
+                     retract_node instead, so reads before the end still find it. \
+                     Optional `valid_time` only dates the deletion record in the history; omit \
+                     it to default to the transaction time. Not supported together with \
+                     `detach: true` (cascade delete does not support backdating).",
             make_input_schema::<DeleteNodeRequest>(),
         ),
         Tool::new(
@@ -10916,8 +10890,8 @@ fn tool_definitions() -> Vec<Tool> {
             "retract_edge",
             "Retract an edge as of a valid time (bi-temporal): close its valid-time interval \
                      at `valid_time` (ISO 8601 or microseconds since epoch; defaults to now) \
-                     WITHOUT deleting its history. Queries AS OF a valid time strictly before \
-                     `valid_time` still return the edge; AS OF SYSTEM_TIME queries positioned \
+                     WITHOUT deleting its history. Unlike delete_edge, queries AS OF a valid time \
+                     strictly before `valid_time` still return the edge; AS OF SYSTEM_TIME queries positioned \
                      before the retraction still show it open-ended. Re-retracting is an \
                      idempotent no-op returning the existing interval with \
                      `already_retracted: true`. The response carries the closed half-open \
@@ -10977,9 +10951,11 @@ fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "delete_edge",
-            "Delete an edge by its ID. Optionally pass `valid_time` to record when this \
-                     relationship stopped being true in the real world; omit it to default to the \
-                     transaction time.",
+            "Delete an edge by its ID. A delete withdraws the relationship: later AS OF \
+                     VALID_TIME reads do not find the edge at any valid time. If the relationship \
+                     was true and then ended, use retract_edge instead, so reads before the end \
+                     still find it. Optional `valid_time` only dates the deletion record in the \
+                     history; omit it to default to the transaction time.",
             make_input_schema::<DeleteEdgeRequest>(),
         ),
         Tool::new(
@@ -10987,7 +10963,9 @@ fn tool_definitions() -> Vec<Tool> {
             "Apply an ordered list of write operations ATOMICALLY (all-or-nothing) in one \
                      call. Each operation is a tagged object (`op`: create_node, create_edge, \
                      update_node, update_edge, delete_node, delete_edge) mirroring the single-op \
-                     tools, including optional per-op `valid_time`. A `create_node` may carry a \
+                     tools, including optional per-op `valid_time`. The delete ops withdraw a fact \
+                     at every valid time; to end a fact that was true, call retract_node or \
+                     retract_edge outside the batch. A `create_node` may carry a \
                      `ref` alias; later edge operations may reference batch-created nodes as \
                      '$alias' (or positionally as '$<index>') wherever a node id is accepted as \
                      an endpoint — forward references are rejected. If ANY operation fails \
@@ -11642,6 +11620,12 @@ fn tool_definitions() -> Vec<Tool> {
             inject_provenance_filter_schema_params(&mut tool.input_schema);
             let mut desc = tool.description.as_deref().unwrap_or("").to_string();
             desc.push_str(PROVENANCE_FILTER_TOOL_HINT);
+            if takes_as_of(tool) {
+                desc.push_str(" The filter composes with `as_of_*`.");
+            } else {
+                desc.push_str(" This tool takes no `as_of_*` argument. ");
+                desc.push_str(as_of_guard::past_state_hint(&tool.name).0);
+            }
             tool.description = Some(std::borrow::Cow::Owned(desc));
         }
         // Advertise the Issue #3372 provenance-weighted fusion policy on
@@ -11771,13 +11755,25 @@ fn inject_provenance_filter_schema_params(
         });
 }
 
+/// Does this tool's input schema have the `as_of_*` parameters?
+fn takes_as_of(tool: &Tool) -> bool {
+    tool.input_schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|props| {
+            as_of_guard::AS_OF_KEYS
+                .iter()
+                .all(|key| props.contains_key(*key))
+        })
+}
+
 /// Uniform description suffix documenting the provenance-filter parameters
 /// (Issue #3348), appended to every filterable read tool.
 const PROVENANCE_FILTER_TOOL_HINT: &str = " Optional provenance filter (Issue #3348): pass \
     `provenance_source` (exact) and/or `provenance_sources` (any-of) and/or `min_confidence` \
     (inclusive lower bound in [0,1]) to return only facts whose write-time provenance meets your \
-    bar; the constraints are ANDed. The filter is evaluated per-version (so it composes with \
-    `as_of_*` temporal reads). Facts with no recorded provenance are excluded unless \
+    bar; the constraints are ANDed. The filter is evaluated on the version the tool \
+    returns. Facts with no recorded provenance are excluded unless \
     `include_unattributed: true`. Invalid values (confidence out of [0,1], empty source list) \
     return INVALID_ARGUMENT naming the field. Omit for unchanged behavior.";
 
@@ -11887,7 +11883,10 @@ impl ServerHandler for AletheiaMcpServer {
         // here to mirror `dispatch_tool`.
         if request.name.as_ref() == "await_changes" {
             if let Err(err) = self.auth.authorize_tool("await_changes") {
-                return Ok(self.error_result(err).into());
+                return Ok(self.error_result(err).into_result().into());
+            }
+            if let Some(err) = as_of_guard::refuse_unsupported("await_changes", &args) {
+                return Ok(self.error_result(err).into_result().into());
             }
             let result = self.dispatch_await_changes_async(args, None).await;
             return Ok(self.reauthorize_after_wait(result).into());
@@ -11913,6 +11912,9 @@ mod node_tool_tests;
 
 #[cfg(test)]
 mod edge_tool_tests;
+
+#[cfg(test)]
+mod as_of_refusal_tests;
 
 #[cfg(test)]
 mod temporal_tool_tests;
@@ -11955,3 +11957,6 @@ mod semantic_search_tool_tests;
 
 #[cfg(test)]
 mod version_id_tool_tests;
+
+#[cfg(test)]
+mod non_finite_wrapper_tests;

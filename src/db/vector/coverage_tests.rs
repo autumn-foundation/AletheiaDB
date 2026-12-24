@@ -10,7 +10,7 @@ fn test_enable_temporal_vector_index_missing_config() {
     let result = db.enable_temporal_vector_index("embedding", config);
     assert!(result.is_err());
     let err = result.unwrap_err();
-    assert!(format!("{}", err).contains("HNSW configuration is required"));
+    assert!(format!("{err}").contains("HNSW configuration is required"));
 }
 
 // --- Issue #383: per-entity snapshot policy wrappers, end-to-end through AletheiaDB ---

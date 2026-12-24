@@ -1,8 +1,7 @@
 //! Real historical-version tamper tests (Issue #3351 finding 6, exercising
 //! findings 1 & 2). Unlike the AC3 integration test (which tampers the sealed
 //! `chain.log`), these mutate a **stored data version**'s content in place via
-//! the `pub(crate)` `insert_restored_*_version` storage API — the same path
-//! index-persistence restore uses — then assert `verify_chain` recomputes the
+//! the test-only `tamper_*_version` storage API, then assert `verify_chain` recomputes the
 //! leaf from the tampered version, finds it disagrees with the sealed leaf,
 //! and localizes the break. This is the dual of AC3 and the only in-crate way
 //! to reach the stored version without touching off-limits storage internals.
@@ -74,7 +73,7 @@ fn tampering_stored_node_label_is_detected() {
         let vid = hist.get_current_node_version(alice).unwrap();
         let mut v = hist.get_node_version(vid).unwrap().clone();
         v.label = GLOBAL_INTERNER.intern("Robot").unwrap();
-        hist.insert_restored_node_version(v).unwrap();
+        hist.tamper_node_version(v);
     }
 
     let v = db.verify_chain().unwrap();
@@ -101,7 +100,7 @@ fn tampering_stored_edge_endpoint_is_detected() {
         let vid = hist.get_current_edge_version(edge).unwrap();
         let mut v = hist.get_edge_version(vid).unwrap().clone();
         v.target = c;
-        hist.insert_restored_edge_version(v).unwrap();
+        hist.tamper_edge_version(v);
     }
 
     let v = db.verify_chain().unwrap();
@@ -130,7 +129,7 @@ fn tampering_retraction_valid_to_is_detected() {
         let extended =
             crate::core::hlc::HybridTimestamp::new_unchecked(vf.wallclock() + 10_000_000_000, 0);
         v.temporal = v.temporal.close_valid_time(extended).unwrap();
-        hist.insert_restored_node_version(v).unwrap();
+        hist.tamper_node_version(v);
     }
 
     let v = db.verify_chain().unwrap();
@@ -161,7 +160,7 @@ fn tampering_tombstone_reopen_is_detected() {
         let vf = v.temporal.valid_time().start();
         let tx_from = v.temporal.transaction_time().start();
         v.temporal = BiTemporalInterval::with_valid_time(vf, tx_from); // open valid
-        hist.insert_restored_node_version(v).unwrap();
+        hist.tamper_node_version(v);
     }
 
     let v = db.verify_chain().unwrap();

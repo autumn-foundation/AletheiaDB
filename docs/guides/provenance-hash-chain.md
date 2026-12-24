@@ -268,6 +268,15 @@ to be: if a crash loses chain records for already-committed WAL transactions,
 recovery re-derives them. No WAL durability mode can produce a chain that
 disagrees with recovered history.
 
+This needs replay to give each version the id that the chain sealed. The WAL
+logs the id of every write for this. **WAL segments from 0.4.0 and older do not
+log the id of a create**, so a create that such a build wrote can still get
+another id at replay, and `aletheia verify` then reports a mismatch on data that
+nobody changed (Issue #4143). If the old build runs with `[persistence]`
+enabled, close it cleanly before the upgrade: the stored index keeps the ids,
+and nothing is replayed. A database without index persistence has no stored ids,
+so its older creates stay affected.
+
 ### What is guaranteed per WAL mode × flush mode
 
 Two independent questions:
@@ -408,7 +417,7 @@ exported before the edit shows it.
   state is re-derived on recovery rather than loaded from a durable
   chain-specific WAL payload (durable rehydration is a tracked follow-up that
   will not change the verification contract).
-- A chain sealed before every `valid_to` was bound (0.5.0 and earlier) holds
+- A chain sealed before every `valid_to` was bound (0.4.0 and earlier) holds
   leaves without the `valid_to` of a **future-dated** retraction (one whose
   end is later than its write). Verifying such a chain reports the first of
   those versions as broken. Check that the retraction is genuine, then start a
@@ -419,10 +428,11 @@ exported before the edit shows it.
   `WriteTransaction::commit` (the closure form, `AletheiaDB::write`, was
   sealed), and a chain rebuilt after a crash could seal structural versions.
   Check the version named in the failure, then start a new chain as above.
-- A transaction that rolled back uses up version ids that the log does not
-  record. If the process then crashes before the next index save, replay can
-  number later versions differently, and verification reports a sealed version
-  as not found. Start a new chain as above.
+- The WAL does not log the ids of structural versions. Replay makes them again,
+  and can give one another id when a transaction updates more than one entity
+  or one entity more than one time, or when transactions run at the same time.
+  A later version's leaf binds that id, so after a crash verification can
+  report a mismatch on data that nobody changed. Start a new chain as above.
 - Cold tier: verification reads versions through the tiered (hot **and** cold)
   path, so it does not false-fail after a sealed version migrates to the Redb
   cold tier. The startup **tail rebuild** scans hot history only; a version

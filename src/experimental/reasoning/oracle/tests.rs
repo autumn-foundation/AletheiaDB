@@ -9,7 +9,7 @@ fn test_oracle_ppr_sink() {
     // A -> B (Sink)
     let a = db.create_node("Node", props.clone()).unwrap();
     let b = db.create_node("Node", props.clone()).unwrap();
-    db.create_edge(a, b, "NEXT", props.clone()).unwrap();
+    db.create_edge(a, b, "NEXT", props).unwrap();
 
     let oracle = Oracle::new(&db);
 
@@ -33,8 +33,7 @@ fn test_oracle_ppr_sink() {
     );
     assert!(
         score_a > 0.6 && score_a < 0.75,
-        "P(A) should be around 0.66 (got {})",
-        score_a
+        "P(A) should be around 0.66 (got {score_a})"
     );
 }
 
@@ -49,7 +48,7 @@ fn test_oracle_reachability() {
     let c = db.create_node("Node", props.clone()).unwrap();
 
     db.create_edge(a, b, "NEXT", props.clone()).unwrap();
-    db.create_edge(b, c, "NEXT", props.clone()).unwrap();
+    db.create_edge(b, c, "NEXT", props).unwrap();
 
     let oracle = Oracle::new(&db);
 
@@ -73,7 +72,7 @@ fn test_oracle_cycle() {
     let b = db.create_node("Node", props.clone()).unwrap();
 
     db.create_edge(a, b, "NEXT", props.clone()).unwrap();
-    db.create_edge(b, a, "NEXT", props.clone()).unwrap();
+    db.create_edge(b, a, "NEXT", props).unwrap();
 
     let oracle = Oracle::new(&db);
 
@@ -86,8 +85,6 @@ fn test_oracle_cycle() {
 
     assert!(
         (score_a - score_b).abs() < 0.1,
-        "Scores should be roughly equal in symmetric cycle (A: {}, B: {})",
-        score_a,
-        score_b
+        "Scores should be roughly equal in symmetric cycle (A: {score_a}, B: {score_b})"
     );
 }

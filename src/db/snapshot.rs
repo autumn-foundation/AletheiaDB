@@ -294,47 +294,18 @@ impl SnapshotRegistry {
         // in-memory-only (persistence is compiled out) and `path` is retained
         // solely so a later save is a clean no-op.
         #[cfg(feature = "serde")]
-        if let Some(path) = path {
-            match std::fs::read_to_string(&path) {
-                Ok(contents) => match serde_json::from_str::<PersistedRegistry>(&contents) {
-                    Ok(parsed) if parsed.version <= PERSIST_FORMAT_VERSION => {
-                        let mut entries = registry.entries.write();
-                        for snapshot in parsed.snapshots {
-                            entries.insert(snapshot.name.clone(), snapshot);
-                        }
-                    }
-                    Ok(parsed) => {
-                        log_registry_warning(&format!(
-                            "snapshot registry at {} has unsupported future version {} (this \
-                             build understands up to {}); quarantining it and starting with an \
-                             empty registry",
-                            path.display(),
-                            parsed.version,
-                            PERSIST_FORMAT_VERSION
-                        ));
-                        quarantine_corrupt_registry(&path);
-                    }
-                    Err(e) => {
-                        log_registry_warning(&format!(
-                            "failed to parse snapshot registry at {} ({e}); quarantining it and \
-                             starting with an empty registry",
-                            path.display()
-                        ));
-                        quarantine_corrupt_registry(&path);
-                    }
-                },
-                // Missing file is the normal first-run case: start empty, no warning.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                // Any other read I/O error (permissions, sharing violation,
-                // corruption) must not brick startup: warn, quarantine, empty.
-                Err(e) => {
-                    log_registry_warning(&format!(
-                        "failed to read snapshot registry at {} ({e}); quarantining it and \
-                         starting with an empty registry",
-                        path.display()
-                    ));
-                    quarantine_corrupt_registry(&path);
-                }
+        if let Some(path) = path
+            && let crate::db::durable_write::SidecarRead::Loaded(parsed) =
+                crate::db::durable_write::read_sidecar::<PersistedRegistry>(
+                    &path,
+                    "snapshot registry",
+                    PERSIST_FORMAT_VERSION,
+                    |p| p.version,
+                )
+        {
+            let mut entries = registry.entries.write();
+            for snapshot in parsed.snapshots {
+                entries.insert(snapshot.name.clone(), snapshot);
             }
         }
         Ok(registry)
@@ -476,41 +447,6 @@ impl SnapshotRegistry {
 
         crate::db::durable_write::write_sidecar(path, &serialized)?;
         Ok(())
-    }
-}
-
-/// Emit a warning about the snapshot registry under either logging
-/// configuration, matching the crate's `observability`-gated logging style
-/// (mirrors `log_scan_warning` in `src/storage/wal/segment_reader.rs`).
-///
-/// Only used by the serde-gated sidecar load path.
-#[cfg(feature = "serde")]
-fn log_registry_warning(message: &str) {
-    #[cfg(feature = "observability")]
-    tracing::warn!("{}", message);
-    #[cfg(not(feature = "observability"))]
-    eprintln!("WARNING: {}", message);
-}
-
-/// Move a corrupt/unreadable sidecar aside so startup can proceed with an empty
-/// registry while preserving the bad bytes for inspection. Renames `path` to
-/// `path.corrupt` (overwriting a prior quarantine, which is fine — the current
-/// bad file is the interesting one). Failure to quarantine is itself logged but
-/// never fatal: the in-memory registry is already empty, and a later `save()`
-/// overwrites the file atomically.
-///
-/// Only used by the serde-gated sidecar load path.
-#[cfg(feature = "serde")]
-fn quarantine_corrupt_registry(path: &std::path::Path) {
-    let mut corrupt = path.as_os_str().to_owned();
-    corrupt.push(".corrupt");
-    let corrupt = PathBuf::from(corrupt);
-    if let Err(e) = std::fs::rename(path, &corrupt) {
-        log_registry_warning(&format!(
-            "could not quarantine corrupt snapshot registry {} -> {}: {e}",
-            path.display(),
-            corrupt.display()
-        ));
     }
 }
 

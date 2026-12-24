@@ -74,7 +74,7 @@ fn test_telepathy_decay_chain() {
         .build();
     let a = db.create_node("Node", props.clone()).unwrap();
     let b = db.create_node("Node", props.clone()).unwrap();
-    let c = db.create_node("Node", props.clone()).unwrap();
+    let c = db.create_node("Node", props).unwrap();
 
     db.create_edge(a, b, "NEXT", PropertyMapBuilder::new().build())
         .unwrap();

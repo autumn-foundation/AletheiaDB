@@ -649,8 +649,8 @@ mod no_false_alarm {
         Reopen,
         /// Open a copy of the files taken while the database runs, so the open
         /// replays the log. The copy leaves out the chain: the log does not
-        /// record the version id of a create, so replay can number a version
-        /// differently from the leaf that sealed it.
+        /// record structural version ids, and a write's leaf binds the id of
+        /// the version before it, so replay can change a sealed leaf.
         Crash,
     }
 

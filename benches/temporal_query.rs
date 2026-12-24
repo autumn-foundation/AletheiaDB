@@ -28,7 +28,7 @@ fn bench_valid_at_query(c: &mut Criterion) {
     // Test with 100, 1K, 10K versions per entity
     for version_count in [100, 1000, 10000] {
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}_versions", version_count)),
+            BenchmarkId::from_parameter(format!("{version_count}_versions")),
             &version_count,
             |b, &count| {
                 b.iter_batched(
@@ -256,6 +256,27 @@ fn bench_concurrent_write_throughput(c: &mut Criterion) {
     group.finish();
 }
 
+/// A fresh index holding `count` sequential versions (IDs `0..count`) of
+/// `node_id`, version `i` valid over `[i * 1000, (i + 1) * 1000)`.
+fn prepopulated_index(node_id: NodeId, count: u64) -> TemporalIndexes {
+    let indexes = TemporalIndexes::new();
+    for i in 0..count {
+        let version_id = VersionId::new(i).unwrap();
+        indexes
+            .insert_node_version(
+                node_id,
+                version_id,
+                BiTemporalInterval::new(
+                    TimeRange::new(((i * 1000) as i64).into(), (((i + 1) * 1000) as i64).into())
+                        .unwrap(),
+                    TimeRange::from(0.into()),
+                ),
+            )
+            .unwrap();
+    }
+    indexes
+}
+
 fn bench_read_latency_under_write_contention(c: &mut Criterion) {
     let mut group = c.benchmark_group("read_under_write_contention");
 
@@ -265,32 +286,19 @@ fn bench_read_latency_under_write_contention(c: &mut Criterion) {
             BenchmarkId::new("concurrent_writers", num_writers),
             &num_writers,
             |b, &writers| {
-                // Setup: Pre-populate with 10K versions
-                let indexes = Arc::new(TemporalIndexes::new());
+                // Setup is per batch (below): every batch reads a fresh index
+                // pre-populated with 10K versions, so the writers' version IDs
+                // never collide with an earlier batch's (the index rejects a
+                // duplicate VersionId, Issue #196) and the index does not grow
+                // across batches.
                 let node_id = NodeId::new(1).unwrap();
-                for i in 0..10_000 {
-                    let version_id = VersionId::new(i).unwrap();
-                    indexes
-                        .insert_node_version(
-                            node_id,
-                            version_id,
-                            BiTemporalInterval::new(
-                                TimeRange::new(
-                                    ((i * 1000) as i64).into(),
-                                    (((i + 1) * 1000) as i64).into(),
-                                )
-                                .unwrap(),
-                                TimeRange::from(0.into()),
-                            ),
-                        )
-                        .unwrap();
-                }
 
                 // Query range in the middle
                 let query_range = TimeRange::new(5_000_000.into(), 5_001_000.into()).unwrap();
 
                 b.iter_batched(
                     || {
+                        let indexes = Arc::new(prepopulated_index(node_id, 10_000));
                         // Spawn background writers
                         let writer_handles: Vec<_> = (0..writers)
                             .map(|thread_id| {
@@ -378,8 +386,8 @@ fn bench_concurrent_read_same_entity(c: &mut Criterion) {
         for num_readers in [2, 4, 8, 16] {
             group.bench_with_input(
                 BenchmarkId::new(
-                    format!("{}_versions", version_count),
-                    format!("{}_readers", num_readers),
+                    format!("{version_count}_versions"),
+                    format!("{num_readers}_readers"),
                 ),
                 &(num_readers, Arc::clone(&indexes)),
                 |b, (readers, idx)| {
@@ -429,93 +437,83 @@ fn bench_mixed_read_write_same_entity(c: &mut Criterion) {
 
     for num_readers in [4, 8] {
         for num_writers in [0, 1, 2] {
-            let indexes = Arc::new(TemporalIndexes::new());
             let node_id = NodeId::new(1).unwrap();
-
-            // Pre-populate with 1000 versions
-            for i in 0..1000 {
-                let version_id = VersionId::new(i).unwrap();
-                indexes
-                    .insert_node_version(
-                        node_id,
-                        version_id,
-                        BiTemporalInterval::new(
-                            TimeRange::new(
-                                ((i * 1000) as i64).into(),
-                                (((i + 1) * 1000) as i64).into(),
-                            )
-                            .unwrap(),
-                            TimeRange::from(0.into()),
-                        ),
-                    )
-                    .unwrap();
-            }
 
             group.bench_with_input(
                 BenchmarkId::new(
-                    format!("{}_readers", num_readers),
-                    format!("{}_writers", num_writers),
+                    format!("{num_readers}_readers"),
+                    format!("{num_writers}_writers"),
                 ),
-                &(num_readers, num_writers, Arc::clone(&indexes)),
-                |b, (readers, writers, idx)| {
-                    b.iter(|| {
-                        let mut reader_handles = Vec::new();
-                        let mut writer_handles = Vec::new();
+                &(num_readers, num_writers),
+                |b, (readers, writers)| {
+                    // Each batch gets a fresh index pre-populated with 1000
+                    // versions: the writers insert fixed version IDs, which an
+                    // index shared across iterations rejects as DuplicateId
+                    // (Issue #196) from the second iteration on.
+                    b.iter_batched(
+                        || Arc::new(prepopulated_index(node_id, 1000)),
+                        |idx| {
+                            let mut reader_handles = Vec::new();
+                            let mut writer_handles = Vec::new();
 
-                        // Spawn reader threads
-                        for reader_id in 0..*readers {
-                            let idx_clone = Arc::clone(idx);
-                            reader_handles.push(thread::spawn(move || {
-                                let mut results = Vec::new();
-                                for q in 0..25 {
-                                    let time = ((reader_id * 25 + q) * 1000) as i64;
-                                    let range =
-                                        TimeRange::new(time.into(), (time + 1).into()).unwrap();
-                                    let r = idx_clone
-                                        .find_node_versions_in_valid_time_range(node_id, range);
-                                    results.push(r);
-                                }
-                                results
-                            }));
-                        }
+                            // Spawn reader threads
+                            for reader_id in 0..*readers {
+                                let idx_clone = Arc::clone(&idx);
+                                reader_handles.push(thread::spawn(move || {
+                                    let mut results = Vec::new();
+                                    for q in 0..25 {
+                                        let time = ((reader_id * 25 + q) * 1000) as i64;
+                                        let range =
+                                            TimeRange::new(time.into(), (time + 1).into()).unwrap();
+                                        let r = idx_clone
+                                            .find_node_versions_in_valid_time_range(node_id, range);
+                                        results.push(r);
+                                    }
+                                    results
+                                }));
+                            }
 
-                        // Spawn writer threads
-                        for writer_id in 0..*writers {
-                            let idx_clone = Arc::clone(idx);
-                            writer_handles.push(thread::spawn(move || {
-                                for w in 0..10 {
-                                    let version_id =
-                                        VersionId::new(1000 + writer_id * 10 + w).unwrap();
-                                    idx_clone
-                                        .insert_node_version(
-                                            node_id,
-                                            version_id,
-                                            BiTemporalInterval::new(
-                                                TimeRange::new(
-                                                    (((1000 + writer_id * 10 + w) * 1000) as i64)
-                                                        .into(),
-                                                    (((1001 + writer_id * 10 + w) * 1000) as i64)
-                                                        .into(),
-                                                )
-                                                .unwrap(),
-                                                TimeRange::from(0.into()),
-                                            ),
-                                        )
-                                        .unwrap();
-                                }
-                            }));
-                        }
+                            // Spawn writer threads
+                            for writer_id in 0..*writers {
+                                let idx_clone = Arc::clone(&idx);
+                                writer_handles.push(thread::spawn(move || {
+                                    for w in 0..10 {
+                                        let version_id =
+                                            VersionId::new(1000 + writer_id * 10 + w).unwrap();
+                                        idx_clone
+                                            .insert_node_version(
+                                                node_id,
+                                                version_id,
+                                                BiTemporalInterval::new(
+                                                    TimeRange::new(
+                                                        (((1000 + writer_id * 10 + w) * 1000)
+                                                            as i64)
+                                                            .into(),
+                                                        (((1001 + writer_id * 10 + w) * 1000)
+                                                            as i64)
+                                                            .into(),
+                                                    )
+                                                    .unwrap(),
+                                                    TimeRange::from(0.into()),
+                                                ),
+                                            )
+                                            .unwrap();
+                                    }
+                                }));
+                            }
 
-                        // Wait for all threads
-                        for h in reader_handles {
-                            h.join().unwrap();
-                        }
-                        for h in writer_handles {
-                            h.join().unwrap();
-                        }
+                            // Wait for all threads
+                            for h in reader_handles {
+                                h.join().unwrap();
+                            }
+                            for h in writer_handles {
+                                h.join().unwrap();
+                            }
 
-                        black_box(())
-                    })
+                            black_box(())
+                        },
+                        criterion::BatchSize::SmallInput,
+                    )
                 },
             );
         }
@@ -643,7 +641,7 @@ fn setup_database_with_versions(count: usize) -> AletheiaDB {
     // Batch writes if possible, otherwise individual
     for i in 0..count {
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("Node_{}", i).as_str())
+            .insert("name", format!("Node_{i}").as_str())
             .insert("value", i as i64)
             .build();
 
@@ -653,7 +651,7 @@ fn setup_database_with_versions(count: usize) -> AletheiaDB {
         for version in 1..3 {
             // Reduced versions to speed up setup, still sufficient for testing
             let updated_props = PropertyMapBuilder::new()
-                .insert("name", format!("Node_{}", i).as_str())
+                .insert("name", format!("Node_{i}").as_str())
                 .insert("value", (i * 10 + version) as i64)
                 .insert("version", version as i64)
                 .build();

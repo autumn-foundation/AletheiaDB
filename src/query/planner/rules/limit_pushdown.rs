@@ -6,7 +6,7 @@
 use crate::core::error::Result;
 use crate::query::plan::{LogicalOp, LogicalPlan, UnaryOp};
 
-use super::{OptimizationRule, Statistics};
+use super::{OptimizationRule, Statistics, over_new_input, over_new_inputs, with_root};
 
 /// Limit pushdown optimization rule.
 ///
@@ -80,22 +80,14 @@ use super::{OptimizationRule, Statistics};
 pub struct LimitPushdown;
 
 impl OptimizationRule for LimitPushdown {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "limit-pushdown"
     }
 
     fn apply(&self, plan: &LogicalPlan, _stats: &Statistics) -> Result<Option<LogicalPlan>> {
-        let (new_root, changed) = self.push_down(&plan.root, None)?;
-
-        if changed {
-            Ok(Some(LogicalPlan {
-                root: new_root,
-                temporal_context: plan.temporal_context.clone(),
-                hints: plan.hints.clone(),
-            }))
-        } else {
-            Ok(None)
-        }
+        Ok(self
+            .push_down(&plan.root, None)
+            .map(|root| with_root(plan, root)))
     }
 }
 
@@ -103,7 +95,8 @@ impl LimitPushdown {
     /// Recursively push down limit information where possible.
     ///
     /// `limit` is Some(n) if there's a LIMIT above that we might propagate.
-    fn push_down(&self, op: &LogicalOp, limit: Option<usize>) -> Result<(LogicalOp, bool)> {
+    /// Returns the rewritten tree, or `None` when no limit changes it.
+    fn push_down(&self, op: &LogicalOp, limit: Option<usize>) -> Option<LogicalOp> {
         match op {
             // Limit operation: propagate limit value down
             LogicalOp::Unary {
@@ -111,42 +104,37 @@ impl LimitPushdown {
                 input,
             } => {
                 // Use the smaller of the two limits
-                let effective_limit = limit.map(|l| l.min(*n)).unwrap_or(*n);
-                let (optimized_input, changed) = self.push_down(input, Some(effective_limit))?;
+                let effective_limit = limit.map_or(*n, |l| l.min(*n));
+                let new_input = self.push_down(input, Some(effective_limit));
 
                 // If the child is also a Limit, we can combine them
                 if let LogicalOp::Unary {
                     op: UnaryOp::Limit(child_limit),
                     input: child_input,
-                } = &optimized_input
+                } = new_input.as_ref().unwrap_or(input)
                 {
                     let combined_limit = effective_limit.min(*child_limit);
-                    return Ok((
-                        LogicalOp::unary(UnaryOp::Limit(combined_limit), (**child_input).clone()),
-                        true,
+                    return Some(LogicalOp::unary(
+                        UnaryOp::Limit(combined_limit),
+                        (**child_input).clone(),
                     ));
                 }
 
-                Ok((
-                    LogicalOp::unary(UnaryOp::Limit(effective_limit), optimized_input),
-                    changed || effective_limit != *n,
+                if new_input.is_none() && effective_limit == *n {
+                    return None;
+                }
+                Some(LogicalOp::unary(
+                    UnaryOp::Limit(effective_limit),
+                    new_input.unwrap_or_else(|| (**input).clone()),
                 ))
             }
 
             // VectorRank: can use limit hint for top-k optimization
             LogicalOp::Unary {
-                op:
-                    UnaryOp::VectorRank {
-                        embedding,
-                        top_k,
-                        property_key,
-                        metric,
-                        threshold,
-                        score_alias,
-                    },
+                op: rank @ UnaryOp::VectorRank { top_k, .. },
                 input,
             } => {
-                let (optimized_input, input_changed) = self.push_down(input, None)?;
+                let new_input = self.push_down(input, None);
 
                 // If there's a limit and it's smaller than current top_k, use it
                 let new_top_k = match (limit, *top_k) {
@@ -154,86 +142,40 @@ impl LimitPushdown {
                     (Some(l), None) => Some(l),
                     (None, k) => k,
                 };
+                if new_top_k == *top_k {
+                    return over_new_input(rank, new_input);
+                }
 
-                let changed = input_changed || new_top_k != *top_k;
-
-                Ok((
-                    LogicalOp::unary(
-                        UnaryOp::VectorRank {
-                            embedding: embedding.clone(),
-                            top_k: new_top_k,
-                            property_key: property_key.clone(),
-                            metric: *metric,
-                            threshold: *threshold,
-                            score_alias: score_alias.clone(),
-                        },
-                        optimized_input,
-                    ),
-                    changed,
-                ))
-            }
-
-            // Sort: propagate limit for top-k sort optimization
-            // (handled at physical plan level, but we track it)
-            LogicalOp::Unary {
-                op: UnaryOp::Sort { key, descending },
-                input,
-            } => {
-                let (optimized_input, changed) = self.push_down(input, None)?;
-                Ok((
-                    LogicalOp::unary(
-                        UnaryOp::Sort {
-                            key: key.clone(),
-                            descending: *descending,
-                        },
-                        optimized_input,
-                    ),
-                    changed,
-                ))
-            }
-
-            // Filter: propagate limit through (filtering might reduce result count)
-            LogicalOp::Unary {
-                op: UnaryOp::Filter(predicate),
-                input,
-            } => {
-                let (optimized_input, changed) = self.push_down(input, None)?; // A filter reduces the row count. We cannot propagate a strict limit through it.
-                Ok((
-                    LogicalOp::unary(UnaryOp::Filter(predicate.clone()), optimized_input),
-                    changed,
+                let mut new_rank = rank.clone();
+                if let UnaryOp::VectorRank { top_k, .. } = &mut new_rank {
+                    *top_k = new_top_k;
+                }
+                Some(LogicalOp::unary(
+                    new_rank,
+                    new_input.unwrap_or_else(|| (**input).clone()),
                 ))
             }
 
             // Project: propagate limit through (projection doesn't change row count)
             LogicalOp::Unary {
-                op: UnaryOp::Project(props),
+                op: project @ UnaryOp::Project(_),
                 input,
-            } => {
-                let (optimized_input, changed) = self.push_down(input, limit)?;
-                Ok((
-                    LogicalOp::unary(UnaryOp::Project(props.clone()), optimized_input),
-                    changed,
-                ))
-            }
+            } => over_new_input(project, self.push_down(input, limit)),
 
-            // Other unary ops: recursively optimize
-            LogicalOp::Unary { op, input } => {
-                let (optimized_input, changed) = self.push_down(input, None)?;
-                Ok((LogicalOp::unary(op.clone(), optimized_input), changed))
-            }
+            // Other unary ops: recursively optimize, without the limit. A
+            // filter reduces the row count, so a strict limit cannot pass it. A
+            // sort needs every row; its top-k is chosen at the physical level.
+            LogicalOp::Unary { op, input } => over_new_input(op, self.push_down(input, None)),
 
             // Binary: recursively optimize both branches (don't propagate limit)
-            LogicalOp::Binary { op, left, right } => {
-                let (opt_left, left_changed) = self.push_down(left, None)?;
-                let (opt_right, right_changed) = self.push_down(right, None)?;
-                Ok((
-                    LogicalOp::binary(op.clone(), opt_left, opt_right),
-                    left_changed || right_changed,
-                ))
-            }
+            LogicalOp::Binary { op, left, right } => over_new_inputs(
+                op,
+                (left, self.push_down(left, None)),
+                (right, self.push_down(right, None)),
+            ),
 
             // Leaf nodes: no change
-            LogicalOp::Scan(_) | LogicalOp::Empty => Ok((op.clone(), false)),
+            LogicalOp::Scan(_) | LogicalOp::Empty => None,
         }
     }
 }

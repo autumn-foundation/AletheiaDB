@@ -10,6 +10,7 @@ use tempfile::tempdir;
 
 fn create_op(id: u64) -> WalOperation {
     WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(id).unwrap(),
         label: GLOBAL_INTERNER.intern(format!("ReaderNode{id}")).unwrap(),
         properties: PropertyMap::new(),

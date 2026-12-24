@@ -615,15 +615,13 @@ impl PropertyDelta {
                         // Sparse delta requires base vector to materialize
                         let base_value = base.get_by_interned_key(&key).ok_or_else(|| {
                             format!(
-                                "Cannot materialize sparse vector delta: base property not found for key {:?}",
-                                key
+                                "Cannot materialize sparse vector delta: base property not found for key {key:?}"
                             )
                         })?;
 
                         let base_vec = base_value.as_vector().ok_or_else(|| {
                             format!(
-                                "Cannot materialize sparse vector delta: base property is not a vector for key {:?}",
-                                key
+                                "Cannot materialize sparse vector delta: base property is not a vector for key {key:?}"
                             )
                         })?;
 

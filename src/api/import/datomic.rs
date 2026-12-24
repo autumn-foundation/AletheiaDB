@@ -229,7 +229,7 @@ fn file_basename(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().to_string())
 }
 
-impl<'a> Importer<'a> {
+impl Importer<'_> {
     /// Replay a Datomic datom stream + attribute schema (both EDN, Issue #3384).
     ///
     /// # Errors

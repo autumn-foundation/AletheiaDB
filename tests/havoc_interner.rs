@@ -23,7 +23,7 @@ fn test_interner_snapshot_consistency() {
             let mut i: u64 = 0;
             while running.load(std::sync::atomic::Ordering::Relaxed) {
                 // Intern a non-empty string
-                let s = format!("s-{}", i);
+                let s = format!("s-{i}");
                 let _ = interner.intern(&s);
                 i = i.wrapping_add(1);
                 #[allow(clippy::manual_is_multiple_of)]
@@ -36,8 +36,6 @@ fn test_interner_snapshot_consistency() {
 
     // Reader thread: continuously gets all strings and checks for consistency
     let reader = {
-        let interner = interner.clone();
-        let running = running.clone();
         thread::spawn(move || {
             // Ensure writer stops even if reader panics
             let _guard = RunningGuard(running);

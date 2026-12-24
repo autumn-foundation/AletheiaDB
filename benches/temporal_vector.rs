@@ -90,7 +90,7 @@ fn bench_point_in_time_queries(c: &mut Criterion) {
     for size in [100, 1000, 10000] {
         group.throughput(Throughput::Elements(1));
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}vectors", size)),
+            BenchmarkId::from_parameter(format!("{size}vectors")),
             &size,
             |b, &size| {
                 let index = create_temporal_index(128);
@@ -131,7 +131,7 @@ fn bench_time_range_queries(c: &mut Criterion) {
     // Test with increasing snapshot counts to demonstrate parallel scalability
     for snapshot_count in [5, 10, 20, 40] {
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}snapshots", snapshot_count)),
+            BenchmarkId::from_parameter(format!("{snapshot_count}snapshots")),
             &snapshot_count,
             |b, &snapshot_count| {
                 let index = create_temporal_index(128);
@@ -173,7 +173,7 @@ fn bench_snapshot_pruning(c: &mut Criterion) {
 
     for snapshot_count in [10, 50, 100] {
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}snapshots", snapshot_count)),
+            BenchmarkId::from_parameter(format!("{snapshot_count}snapshots")),
             &snapshot_count,
             |b, &snapshot_count| {
                 let vectors: Vec<Vec<f32>> =
@@ -297,7 +297,7 @@ fn bench_snapshot_creation_by_size(c: &mut Criterion) {
     for vector_count in [100, 500, 1000, 5000] {
         group.throughput(Throughput::Elements(vector_count as u64));
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}vectors", vector_count)),
+            BenchmarkId::from_parameter(format!("{vector_count}vectors")),
             &vector_count,
             |b, &vector_count| {
                 // Pre-allocate vectors
@@ -337,7 +337,7 @@ fn bench_semantic_evolution(c: &mut Criterion) {
     for snapshot_count in [10, 50, 100] {
         group.throughput(Throughput::Elements(1));
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}snapshots", snapshot_count)),
+            BenchmarkId::from_parameter(format!("{snapshot_count}snapshots")),
             &snapshot_count,
             |b, &snapshot_count| {
                 let index = create_temporal_index(384);
@@ -370,7 +370,7 @@ fn bench_track_semantic_drift(c: &mut Criterion) {
     for snapshot_count in [10, 50, 100] {
         group.throughput(Throughput::Elements(1));
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}snapshots", snapshot_count)),
+            BenchmarkId::from_parameter(format!("{snapshot_count}snapshots")),
             &snapshot_count,
             |b, &snapshot_count| {
                 let index = create_temporal_index(384);
@@ -424,7 +424,7 @@ fn bench_calculate_consecutive_drift(c: &mut Criterion) {
     for snapshot_count in [10, 50, 100] {
         group.throughput(Throughput::Elements(snapshot_count as u64 - 1)); // N-1 pairs
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}snapshots", snapshot_count)),
+            BenchmarkId::from_parameter(format!("{snapshot_count}snapshots")),
             &snapshot_count,
             |b, &snapshot_count| {
                 let index = create_temporal_index(384);
@@ -468,7 +468,7 @@ fn bench_semantic_evolution_memory_overhead(c: &mut Criterion) {
 
     for vector_count in [100, 500, 1000] {
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}vectors_10snapshots", vector_count)),
+            BenchmarkId::from_parameter(format!("{vector_count}vectors_10snapshots")),
             &vector_count,
             |b, &vector_count| {
                 // Pre-allocate vectors for all snapshots
@@ -613,7 +613,7 @@ fn bench_concurrent_add_operations(c: &mut Criterion) {
         group.throughput(Throughput::Elements((num_threads * 100) as u64));
 
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}threads", num_threads)),
+            BenchmarkId::from_parameter(format!("{num_threads}threads")),
             &num_threads,
             |b, &num_threads| {
                 b.iter_batched(

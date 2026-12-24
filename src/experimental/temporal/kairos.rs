@@ -158,8 +158,7 @@ impl<'a> Kairos<'a> {
                             version_id,
                             event_type: EventType::SemanticJump { distance: dist },
                             description: format!(
-                                "Significant semantic shift (distance: {:.4})",
-                                dist
+                                "Significant semantic shift (distance: {dist:.4})"
                             ),
                             score: dist,
                         });
@@ -203,7 +202,7 @@ impl<'a> Kairos<'a> {
                         .resolve_with(*key, |s| s.to_string())
                         .unwrap();
                     if key_str != vector_property {
-                        significant_props.push(format!("Added '{}'", key_str));
+                        significant_props.push(format!("Added '{key_str}'"));
                     }
                 }
 
@@ -213,7 +212,7 @@ impl<'a> Kairos<'a> {
                         .resolve_with(*key, |s| s.to_string())
                         .unwrap();
                     if key_str != vector_property {
-                        significant_props.push(format!("Modified '{}'", key_str));
+                        significant_props.push(format!("Modified '{key_str}'"));
                     }
                 }
 
@@ -223,7 +222,7 @@ impl<'a> Kairos<'a> {
                         .resolve_with(*key, |s| s.to_string())
                         .unwrap();
                     if key_str != vector_property {
-                        significant_props.push(format!("Removed '{}'", key_str));
+                        significant_props.push(format!("Removed '{key_str}'"));
                     }
                 }
 

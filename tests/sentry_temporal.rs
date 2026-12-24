@@ -460,18 +460,16 @@ fn test_temporal_display_exact() {
     let closed_range = TimeRange::new(ts_start, ts_end).unwrap();
 
     // TimeRange formatting
-    let open_fmt = format!("{}", open_range);
-    let closed_fmt = format!("{}", closed_range);
+    let open_fmt = format!("{open_range}");
+    let closed_fmt = format!("{closed_range}");
 
     assert!(
         open_fmt.contains("current"),
-        "Open range should contain infinity symbol: {}",
-        open_fmt
+        "Open range should contain infinity symbol: {open_fmt}"
     );
     assert!(
         !closed_fmt.contains("current"),
-        "Closed range should not contain infinity symbol: {}",
-        closed_fmt
+        "Closed range should not contain infinity symbol: {closed_fmt}"
     );
 
     // Ensure it doesn't return Ok(Default::default())
@@ -480,17 +478,15 @@ fn test_temporal_display_exact() {
 
     // BiTemporalInterval formatting
     let interval = BiTemporalInterval::new(open_range, closed_range);
-    let interval_fmt = format!("{}", interval);
+    let interval_fmt = format!("{interval}");
 
     assert!(
         interval_fmt.contains("valid:"),
-        "BiTemporalInterval should contain VT prefix: {}",
-        interval_fmt
+        "BiTemporalInterval should contain VT prefix: {interval_fmt}"
     );
     assert!(
         interval_fmt.contains("tx:"),
-        "BiTemporalInterval should contain TT prefix: {}",
-        interval_fmt
+        "BiTemporalInterval should contain TT prefix: {interval_fmt}"
     );
     assert!(!interval_fmt.is_empty());
 }
@@ -711,7 +707,7 @@ fn test_timerange_deserialize_exact_bounds() {
     ));
 
     // More than 24 bytes should be OK, only reading 24
-    let mut long_bytes = bytes.clone();
+    let mut long_bytes = bytes;
     long_bytes.push(0xFF);
     let (_, read_len_long) = TimeRange::deserialize(&long_bytes).unwrap();
     assert_eq!(read_len_long, 24);

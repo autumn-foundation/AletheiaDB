@@ -38,6 +38,7 @@ pub mod daemon;
 pub mod deferred_batch_tools;
 pub mod edge_tools;
 pub mod http_routes;
+pub mod mcp_args;
 pub mod metrics_exposition;
 pub mod namespace_tools;
 pub mod node_tools;
