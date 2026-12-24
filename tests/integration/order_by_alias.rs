@@ -5,8 +5,6 @@
 //! `RETURN n.age AS a ORDER BY a` kept insertion order, and
 //! `RETURN n.age AS name ORDER BY name` sorted by `n.name`.
 
-#![cfg(feature = "cypher")]
-
 use aletheiadb::AletheiaDB;
 use aletheiadb::api::transaction::WriteRequestOptions;
 use aletheiadb::core::property::{PropertyMapBuilder, PropertyValue};

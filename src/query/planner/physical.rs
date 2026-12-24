@@ -793,10 +793,12 @@ pub enum PhysicalOp {
     /// that row; if it yields nothing, one null-bound row is emitted so the
     /// input row is preserved. When the first step is
     /// [`OptionalPhysicalStep::Scan`] the operator is standalone (leading
-    /// `OPTIONAL MATCH`): the sub-pipeline runs once from its own scan and
-    /// `input` (typically [`PhysicalOp::Empty`]) is ignored.
+    /// `OPTIONAL MATCH`): `input` is the pattern's own node scan, and the
+    /// sub-pipeline runs once over all of its rows. No row at all gives one
+    /// null-bound row.
     OptionalApply {
-        /// Input operator providing seed rows.
+        /// Input operator providing seed rows, or the node scan of the
+        /// standalone form.
         input: Box<PhysicalOp>,
         /// The optional sub-pipeline, applied per seed row.
         steps: Vec<OptionalPhysicalStep>,
@@ -809,12 +811,10 @@ pub enum PhysicalOp {
 /// A single step inside a [`PhysicalOp::OptionalApply`] sub-pipeline.
 #[derive(Debug, Clone)]
 pub enum OptionalPhysicalStep {
-    /// Scan source for a standalone (first-clause) `OPTIONAL MATCH`.
+    /// Marks a standalone (first-clause) `OPTIONAL MATCH`: the steps after it
+    /// read the rows of the operator's `input`, the pattern's node scan.
     /// Only valid as the first step.
-    Scan {
-        /// Optional node label filter.
-        label: Option<String>,
-    },
+    Scan,
 
     /// A traversal hop inside the optional pattern.
     Traverse {

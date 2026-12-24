@@ -1660,10 +1660,11 @@ fn test_execute_optional_apply_standalone_scan() {
     // Standalone (leading OPTIONAL MATCH) over an empty store: one null row.
     let plan = PhysicalPlan {
         root: PhysicalOp::OptionalApply {
-            input: Box::new(PhysicalOp::Empty),
-            steps: vec![OptionalPhysicalStep::Scan {
+            input: Box::new(PhysicalOp::NodeScan {
                 label: Some("Person".to_string()),
-            }],
+                estimated_rows: 1,
+            }),
+            steps: vec![OptionalPhysicalStep::Scan],
         },
         estimated_cost: Default::default(),
         temporal_context: None,

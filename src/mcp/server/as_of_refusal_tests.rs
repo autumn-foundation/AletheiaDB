@@ -75,10 +75,11 @@ fn current_state_reads_refuse_as_of_and_name_the_tool_to_use() {
             json!({"property_name": "v", "embedding": [0.1]}),
             "find_nodes_at_time",
         ),
+        // Its own `valid_time` and `transaction_time` read the past.
         (
             "hybrid_query",
             json!({"start_node_id": a}),
-            "get_node_at_time",
+            "Its parameter is `",
         ),
         ("get_edge", json!({"edge_id": 0}), "get_edge_at_time"),
         ("count_nodes", json!({}), "get_schema"),
