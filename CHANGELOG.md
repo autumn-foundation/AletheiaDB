@@ -9,16 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Cypher `[:A|B]` follows edges of every listed type in single-variable
-  queries (`RETURN y`, `count(*)`, `OPTIONAL MATCH`, `AS OF`,
-  variable-length). It followed only the first type, so rows were missing and
-  `A|B` and `B|A` gave different answers. `MATCH (n:A:B)` with two different
-  labels now matches no node; it returned every `A`. For code that builds
-  query plans by hand: `QueryOp` has a new `TraverseAnyOf` variant, and the
-  `label: Option<String>` field of the plan-level traversal operators
-  (`UnaryOp::Traverse`, `OptionalStep::Traverse`,
-  `PhysicalOp::IndexedTraversal`, `OptionalPhysicalStep::Traverse`) is now
-  `labels: Vec<String>`, where empty means every edge (Issue #4120).
+- `Archetype::analyze` (experimental, `semantic-characterization`) no longer
+  panics when a node's vector contains NaN or infinity. It returns
+  `VectorError::InvalidVector`, which names the node and the property. It
+  returns the same error when the sum of the vectors overflows `f32`, which
+  gave wrong scores before (Issue #4111).
 - MCP token budgets: re-issuing a request at the `min_viable_bytes` a too-small
   budget error reports now succeeds. Only the `min_viable_tokens` form was
   checked, so a `query` could be refused a second time with a minimum 4 bytes
@@ -41,6 +36,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A label filter that runs after the scan matches. AQL
   `MATCH (n:Person {id: 0})`, the query builder's `.with_label()` and SQL
   `KNN('table', ...)` returned no rows (#4121).
+- Cypher `[:A|B]` follows edges of every listed type in single-variable
+  queries (`RETURN y`, `count(*)`, `OPTIONAL MATCH`, `AS OF`,
+  variable-length). It followed only the first type, so rows were missing and
+  `A|B` and `B|A` gave different answers. `MATCH (n:A:B)` with two different
+  labels now matches no node; it returned every `A`. For code that builds
+  query plans by hand: `QueryOp` has a new `TraverseAnyOf` variant, and the
+  `label: Option<String>` field of the plan-level traversal operators
+  (`UnaryOp::Traverse`, `OptionalStep::Traverse`,
+  `PhysicalOp::IndexedTraversal`, `OptionalPhysicalStep::Traverse`) is now
+  `labels: Vec<String>`, where empty means every edge (Issue #4120).
 - Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
   worker threads instead of starting one per call. With four concurrent
   callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and
