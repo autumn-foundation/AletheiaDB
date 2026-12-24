@@ -120,7 +120,7 @@ impl FilterScanFusion {
     fn fuse(&self, op: &LogicalOp) -> Option<LogicalOp> {
         match op {
             // Pattern: Filter(Eq { key, value }) over NodeScan { label: Some(l) }
-            // Skip pseudo-keys like "_label" which are internal label filters, not properties.
+            // Skip pseudo-keys like "__aletheia_label" which are internal label filters, not properties.
             LogicalOp::Unary {
                 op: filter @ UnaryOp::Filter(Predicate::Eq { key, value }),
                 input,

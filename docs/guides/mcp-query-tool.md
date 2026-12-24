@@ -1861,10 +1861,52 @@ them, because it would answer with the current state:
 | `get_outgoing_edges`, `get_incoming_edges`, `list_edges` | `traverse` with `as_of_*` |
 | `count_nodes`, `count_edges` | `get_schema` with `as_of_*` |
 | `query` | the same tool, with an `AS OF` clause |
+| `hybrid_query` | the same tool, with `valid_time` / `transaction_time` |
 
 A `null` value counts as absent. `aletheia-daemon` `/mcp` refuses the keys on
 every tool too. Its plain HTTP routes do so for node, edge, vector, semantic
 and `query` reads.
+
+## `hybrid_query`: how the arguments combine (Issue #4118)
+
+Every argument applies, whatever the others are. The steps run in this order:
+
+1. **Candidates.** With `start_node_id`: that node, or the nodes
+   `traverse_depth` hops away along `traverse_edge`. Without it: every node.
+2. **Time.** With `valid_time`, `transaction_time` or both, nodes, edges,
+   labels and embeddings are read as of that point. A missing time is now. The
+   response repeats the times under `temporal_query`.
+3. **Filters.** The namespace scope, `filter_label` and the provenance filter.
+4. **Ranking.** With `query_embedding`: by similarity on `vector_property`
+   (default `embedding`), to the best `top_k` (default 10, maximum 1000). Nodes
+   without that vector are left out.
+5. **Page.** The first `limit` rows (default 100).
+
+"Which of Alice's contacts in 2023 were most similar to X?":
+
+```json
+{ "name": "hybrid_query",
+  "arguments": {
+    "start_node_id": 1, "traverse_edge": "KNOWS",
+    "query_embedding": [0.1, 0.2, 0.3], "top_k": 5,
+    "filter_label": "Person",
+    "valid_time": "2023-01-01T00:00:00Z" } }
+```
+
+- An argument that nothing can use is an `INVALID_ARGUMENT`: `traverse_edge`
+  without `start_node_id`, `traverse_depth` without `traverse_edge`, and
+  `top_k` or `vector_property` without `query_embedding`.
+- A start node that did not exist at the requested time is `NOT_FOUND`.
+- A past-time request without `start_node_id` reads every node of that time, so
+  it costs more than a current one, which uses the index. It reads at most
+  `max_schema_as_of_entities` nodes, and `sampled: true` says that it left some
+  out.
+- `similarity_score` of a `euclidean` index depends on the path: the index
+  search gives the negated squared distance, and the ranking of a traversal or
+  a past time gives `1 / (1 + distance)`. Higher is better in both, but do not
+  compare scores across the two. `cosine` and `dot_product` scores agree.
+- An index with any other metric ranks current nodes only. With `start_node_id`
+  or a past time it is a `FAILED_PRECONDITION`.
 
 ## Filtering by provenance (Issue #3348)
 

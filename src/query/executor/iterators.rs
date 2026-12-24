@@ -25,6 +25,7 @@ use crate::query::ir::{
     SortKey, TemporalWindowSpec, WindowAggArg, WindowAggFunc,
 };
 use crate::query::ir::{AlignNodeSource, TemporalAlignSpec};
+use crate::query::planner::LABEL_PSEUDO_KEY;
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 use std::cell::RefCell;
@@ -2514,6 +2515,15 @@ impl FilterIterator {
         edge: Option<&crate::core::graph::Edge>,
         prov_cache: &RefCell<Option<Option<Provenance>>>,
     ) -> Truth {
+        // A label filter (`QueryOp::FilterLabel`): the label is not a property.
+        if let Predicate::Eq {
+            key,
+            value: PredicateValue::String(label),
+        } = predicate
+            && key == LABEL_PSEUDO_KEY
+        {
+            return Some(GLOBAL_INTERNER.get_id(label) == Some(node.label));
+        }
         if let Some(truth) = self.property_leaf_truth(predicate, &node.properties) {
             return truth;
         }

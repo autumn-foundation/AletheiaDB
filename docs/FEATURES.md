@@ -317,7 +317,7 @@ against the inner tool of `call_tool` (Issue #3916). See
 | **Contradiction** | `contradiction_genealogy`, `find_contradictions` (reconstruct how conflicting claims about a fact evolved across bi-temporal history + provenance, and scan for entity/property contradictions; require the `semantic-temporal` feature; Issue #3352) |
 | **Counterfactual** | `counterfactual_replay` (materialize a read-only counterfactual view excluding a source's writes and report the blast radius; the real DB is never mutated; response carries a `counterfactual: true` marker; requires the `semantic-temporal` feature; Issue #3357) |
 | **Trust** | `trust_breakdown`, `list_trust_policies` (explain a fact's computed confidence as a tree over its derivation lineage, and list the active trust-propagation policies; require the `semantic-reasoning` feature; Issue #3382) |
-| **Hybrid** | `hybrid_query` (combined graph + vector + temporal) |
+| **Hybrid** | `hybrid_query` (combined graph + vector + temporal; every argument applies to every combination, see [the query tool guide](guides/mcp-query-tool.md#hybrid_query-how-the-arguments-combine-issue-4118)) |
 | **Lineage** | `lineage_upstream` / `lineage_downstream` (fact-to-fact derivation closure in both directions; the write tools take an optional `derived_from`) |
 | **Query** | `query` (execute a single read-only Cypher/AQL statement; see below) |
 | **Schema** | `get_schema` (node labels, edge types, and property keys, each with counts; optional bi-temporal `as_of_valid_time`/`as_of_transaction_time`) |

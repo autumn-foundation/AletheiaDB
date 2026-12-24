@@ -105,7 +105,10 @@ fn cap_traversal_depth(depth: &super::ir::TraversalDepth) -> usize {
 const DEFAULT_VECTOR_TOP_K: usize = 10;
 
 /// Pseudo-property key used to represent the node label in filter predicates.
-const LABEL_PSEUDO_KEY: &str = "_label";
+///
+/// The filter operator compares it with the label of the node. It has the
+/// reserved `__aletheia_` prefix, so it cannot be the name of a user property.
+pub(crate) const LABEL_PSEUDO_KEY: &str = "__aletheia_label";
 
 /// Default property key assumed to hold a node's embedding vector.
 const DEFAULT_EMBEDDING_PROPERTY: &str = "embedding";

@@ -325,3 +325,45 @@ fn as_of_traversal_follows_edges_that_existed_then() {
         assert_eq!(names(rows), now, "`{pattern}` now");
     }
 }
+
+/// A label filter reads the node's label at any point of a query. It used to
+/// match no node, because the label was looked up as a property (Issue #4118).
+#[test]
+fn with_label_keeps_the_nodes_with_the_label() {
+    let db = AletheiaDB::new().unwrap();
+    // A property with the old internal name of the label must not count.
+    let decoy = PropertyMapBuilder::new().insert("_label", "A").build();
+    let hub = db.create_node("Hub", decoy.clone()).unwrap();
+    let a = db
+        .create_node("A", PropertyMapBuilder::new().build())
+        .unwrap();
+    let b = db.create_node("B", decoy).unwrap();
+    for target in [a, b] {
+        db.create_edge(hub, target, "HAS", PropertyMapBuilder::new().build())
+            .unwrap();
+    }
+    let ids = |rows: aletheiadb::query::executor::QueryResults| -> Vec<_> {
+        rows.map(|row| row.unwrap().entity.node_id().unwrap())
+            .collect()
+    };
+
+    let scan = db.query().scan(None).with_label("A").execute(&db).unwrap();
+    assert_eq!(ids(scan), [a]);
+    let hop = |label: &str| {
+        db.query()
+            .start(hub)
+            .traverse("HAS")
+            .with_label(label)
+            .execute(&db)
+            .unwrap()
+    };
+    assert_eq!(ids(hop("A")), [a]);
+    assert_eq!(ids(hop("B")), [b]);
+    assert!(ids(hop("never written")).is_empty());
+
+    // AQL turns an inline id into a start node plus a label filter.
+    for (label, expected) in [("A", vec![a]), ("B", vec![])] {
+        let aql = format!("MATCH (n:{label} {{id: {}}}) RETURN n", a.as_u64());
+        assert_eq!(ids(db.execute_aql(&aql).unwrap()), expected, "{aql}");
+    }
+}
