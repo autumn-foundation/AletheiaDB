@@ -172,7 +172,6 @@ use std::sync::Arc;
 use crate::core::NodeId;
 use crate::core::error::{Error, QueryError, Result};
 use crate::core::temporal::{TimeRange, Timestamp, time};
-use crate::index::vector::DistanceMetric;
 
 use super::ast::{
     AlignClause, AlignMode as AstAlignMode, ComparisonOp, DepthSpec, EmbeddingRef, Expression,
@@ -1532,11 +1531,12 @@ impl AstConverter {
         ops: &mut Vec<QueryOp>,
     ) -> Result<()> {
         let embedding = self.resolve_embedding(&rank.embedding)?;
+        let metric = rank.metric.map(super::metric::rank_metric).transpose()?;
         ops.push(QueryOp::RankBySimilarity {
             embedding,
             top_k: rank.top_k,
             property_key: None,
-            metric: crate::core::vector::DistanceMetric::Cosine,
+            metric,
             threshold: None,
             score_alias: None,
         });
@@ -1761,7 +1761,7 @@ impl AstConverter {
                 ops.push(QueryOp::VectorSearch {
                     embedding: emb,
                     k: *limit,
-                    metric: metric.unwrap_or(DistanceMetric::Cosine),
+                    metric: *metric,
                     property_key: None,
                 });
             }

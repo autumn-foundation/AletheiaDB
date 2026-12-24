@@ -413,6 +413,7 @@ impl QueryExecutor {
             PhysicalOp::IndexedTraversal { input, .. }
             | PhysicalOp::Filter { input, .. }
             | PhysicalOp::VectorRerank { input, .. }
+            | PhysicalOp::ExactVectorSearch { input, .. }
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }
             | PhysicalOp::OptionalApply { input, .. }
@@ -736,6 +737,20 @@ impl QueryExecutor {
                 *threshold,
                 score_alias.clone(),
             )),
+            PhysicalOp::ExactVectorSearch {
+                embedding,
+                k,
+                property_key,
+                metric,
+                ..
+            } => Box::new(iterators::VectorRerankIterator::exact_search(
+                input_iter,
+                embedding.clone(),
+                *k,
+                Arc::clone(&self.current),
+                property_key.clone(),
+                *metric,
+            )),
             PhysicalOp::Limit { count, offset, .. } => {
                 Box::new(iterators::LimitIterator::new(input_iter, *offset, *count))
             }
@@ -1046,7 +1061,8 @@ fn subtree_yields_edges(op: &PhysicalOp) -> bool {
         | PhysicalOp::Limit { input, .. }
         | PhysicalOp::Project { input, .. }
         | PhysicalOp::Distinct { input, .. }
-        | PhysicalOp::VectorRerank { input, .. } => subtree_yields_edges(input),
+        | PhysicalOp::VectorRerank { input, .. }
+        | PhysicalOp::ExactVectorSearch { input, .. } => subtree_yields_edges(input),
         _ => false,
     }
 }
@@ -1092,6 +1108,7 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
         | PhysicalOp::Count { input, .. }
         | PhysicalOp::Aggregate { input, .. }
         | PhysicalOp::VectorRerank { input, .. }
+        | PhysicalOp::ExactVectorSearch { input, .. }
         | PhysicalOp::TemporalTrack { input, .. }
         | PhysicalOp::TemporalWindowAggregate { input, .. }
         | PhysicalOp::Materialize { input, .. }
@@ -1159,6 +1176,7 @@ fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
         | PhysicalOp::Count { input, .. }
         | PhysicalOp::Aggregate { input, .. }
         | PhysicalOp::VectorRerank { input, .. }
+        | PhysicalOp::ExactVectorSearch { input, .. }
         | PhysicalOp::TemporalTrack { input, .. }
         | PhysicalOp::TemporalWindowAggregate { input, .. }
         | PhysicalOp::TemporalAlign { input, .. }
