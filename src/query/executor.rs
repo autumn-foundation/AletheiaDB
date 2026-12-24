@@ -658,12 +658,7 @@ impl QueryExecutor {
                 timestamp,
                 property_key,
             } => {
-                // Always name the property. The default-property rule picks
-                // the alphabetically first temporal index, which is wrong
-                // when there are many temporal indexes.
-                let prop = property_key
-                    .as_deref()
-                    .unwrap_or(DEFAULT_EMBEDDING_PROPERTY);
+                let prop = embedding_property(property_key.as_deref());
                 let results = self
                     .current
                     .find_similar_as_of_in(prop, embedding, *k, *timestamp)?;
@@ -728,14 +723,7 @@ impl QueryExecutor {
                 embedding.clone(),
                 *k,
                 Arc::clone(&self.current),
-                // The same default as the index searches: the planner checked
-                // that this property has an index.
-                Some(
-                    property_key
-                        .as_deref()
-                        .unwrap_or(DEFAULT_EMBEDDING_PROPERTY)
-                        .to_owned(),
-                ),
+                Some(embedding_property(property_key.as_deref()).to_owned()),
                 *metric,
                 *threshold,
                 score_alias.clone(),
@@ -910,9 +898,7 @@ impl QueryExecutor {
         label_filter: Option<&str>,
         property_key: Option<&str>,
     ) -> Result<Box<dyn ResultIterator>> {
-        // Always name the property. The storage default is the alphabetically
-        // first index, which is wrong when there are many vector indexes.
-        let prop = property_key.unwrap_or(DEFAULT_EMBEDDING_PROPERTY);
+        let prop = embedding_property(property_key);
         let results = match label_filter {
             Some(label) => self
                 .current
@@ -996,6 +982,13 @@ impl QueryExecutor {
             Arc::clone(&self.current),
         )))
     }
+}
+
+/// The property a vector operator reads. The storage default is the
+/// alphabetically first index, which is wrong when there are many vector
+/// indexes, so an operator always names its property.
+fn embedding_property(property_key: Option<&str>) -> &str {
+    property_key.unwrap_or(DEFAULT_EMBEDDING_PROPERTY)
 }
 
 /// The error for an operator the executor does not support.
