@@ -33,7 +33,8 @@ jobs:
   eval-harness:
     name: Retrieval Eval Harness
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # A cold build takes 9 to 10 minutes; the gates themselves take seconds.
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
