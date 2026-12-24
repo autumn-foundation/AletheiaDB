@@ -9,6 +9,7 @@ fn ts(v: i64) -> Timestamp {
 
 fn create_node_op(id: u64) -> WalOperation {
     WalOperation::CreateNode {
+        version_id: None,
         node_id: crate::core::NodeId::new(id).unwrap(),
         label: GLOBAL_INTERNER.intern("ApplyTest").unwrap(),
         properties: PropertyMap::new(),
@@ -173,6 +174,7 @@ fn max_applied_timestamp_none_for_empty() {
 
 fn create_edge_op(id: u64, source: u64, target: u64) -> WalOperation {
     WalOperation::CreateEdge {
+        version_id: None,
         edge_id: crate::core::id::EdgeId::new(id).unwrap(),
         source: crate::core::NodeId::new(source).unwrap(),
         target: crate::core::NodeId::new(target).unwrap(),

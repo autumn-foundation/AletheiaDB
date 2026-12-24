@@ -319,6 +319,7 @@ fn daemon_liveness_uses_a_portable_pid_probe() {
 /// too. Without this the likeliest daemon misconfiguration — a client left
 /// without `ALETHEIADB_DAEMON_URL` while `ALETHEIADB_DATA_DIR` still points at
 /// the daemon's directory — silently produces a second writer.
+#[cfg(feature = "mcp-server")]
 #[test]
 fn embedded_mcp_server_refuses_a_data_dir_a_live_daemon_owns() {
     let dir = TempDir::new().expect("tempdir");

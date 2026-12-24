@@ -7,136 +7,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+## [0.5.0] - 2026-12-23
 
-- `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`
-  and closing the database no longer rewrites the index files, which a handle
-  that only reads a throwaway copy of a store pays for on every close. Commits
-  are not at risk: the next open replays them from the WAL. Code that builds
-  `PersistenceConfig` without `..Default::default()` must add the field.
+This release fixes silent data corruption and closes several security gaps. The
+main fixes: a string property could come back as another string after a restart
+(#4021), two live handles on one directory could lose a committed write (#4030),
+history could lose a version when a version id was used twice (#4072), AQL
+answered with the wrong node of a pattern (#3977, #4001), and backups of an
+encrypted database were plaintext. It has breaking changes, below, so under 0.x
+SemVer it is a minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust
+1.97 for `http-server` and `aletheia-server`.
 
-- Source re-rating preview (experimental, `semantic-reasoning`):
-  `AletheiaDB::preview_source_rating(&SourceRatingQuery)` answers "what if
-  every claim from this source had confidence `c`?" before anything is
-  rewritten: the source's facts the trust evaluator reads, and every live
-  conclusion whose computed confidence would move, with its value now and
-  after and its threshold crossing (falling or rising). Read-only.
+**Upgrading from 0.4.x?** Read the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md).
+In short:
 
-- Stale premises since a checkpoint (experimental, `semantic-temporal`):
-  `StalePremiseQuery::as_of(t)` runs the stale-premises audit as of a past
-  transaction time, and `AletheiaDB::stale_premises_since(&StalenessSinceQuery)`
-  answers "what went stale while I was away?": each conclusion that is
-  `newly_stale` since the checkpoint, each one that was stale then and is
-  `resolved` now with its fate (`superseded`, `withdrawn` or `refreshed`), and
-  `until`, the checkpoint for the next call. Read-only, cursor-paged.
+- A 0.4.0 data directory opens in place, but **0.4.0 cannot open it again after
+  0.5.0 has written to it**: new WAL segments have version 17. Copy the
+  directory first. Primary and replicas can be upgraded in any order.
+- **A data directory has one live handle.** A second open, from the same
+  process or another, fails with `StorageError::DatabaseLocked`.
+- **A version history that does not restore fails the open.** It used to open
+  with part of the history.
+- **AQL reads the variable you name** in `WHERE`, `RETURN`, `ORDER BY` and
+  `COUNT`. Some queries return other rows than before, and some that returned
+  wrong rows are now errors.
+- **Float `=`, `<>` and `IN` in `WHERE` are exact** (IEEE 754). Compare a
+  range where you relied on the old `f64::EPSILON` tolerance.
+- **A one-dimension `AS OF` reads edges, node lookups and vectors at that
+  time**, no longer their current state. MCP tools that take no `as_of_*`
+  argument refuse one.
+- **Backups of an encrypted database are encrypted** (`.albk` format 9) and
+  need the key to restore. Other backups stay format 8.
+- **Audit exports are format 3** (hybrid Ed25519 + ML-DSA-87 signatures).
+  Format-2 artifacts still verify; a format-3 artifact needs a 0.5.0 verifier.
+- `aletheia export --mode history` has a new `structural` column and a
+  nullable `version`. `nodes_from_parquet` and `edges_from_parquet` refuse a
+  history export.
+- Rust API: `EncryptionConfig` has `key_derivation`, `PersistenceConfig` has
+  `persist_on_shutdown`, `CacheMetrics` has `partial_cache_hits`,
+  `KeyDerivation::new` takes the KDF, provenance-chain digests are
+  `ChainDigest`, and `ErasureAttestation::signature` is a `Vec<u8>`.
 
-- Edge builds: a rolling GitHub prerelease tagged `edge`, rebuilt daily from
-  trunk, with the `aletheia` CLI archives and the Python wheels. Never
-  published to crates.io or PyPI (ADR-0075).
-- Trust reach (experimental, `semantic-reasoning`):
-  `AletheiaDB::trust_dependents(&TrustReachQuery)` answers "whose computed
-  confidence reads this fact?". It walks the graph the trust evaluator walks
-  (each reference resolved to its visible head, the head's lineage followed),
-  so it finds a conclusion that cites an old version of a fact later corrected
-  with the root as its justification, which no version-pinned
-  `downstream_lineage` walk reaches. Each dependent comes with its hop depth,
-  a shortest-path predecessor and its visible head; `with_as_of` evaluates at
-  a past transaction time. See ADR-0076.
-- Corroboration audit (experimental, `semantic-reasoning`):
-  `AletheiaDB::corroboration(fact)` and
-  `AletheiaDB::corroboration_audit(&CorroborationQuery)` answer "is the
-  agreement behind this conclusion independent?". Premises whose upstream
-  evidence overlaps form one evidence group; the adjusted confidence counts
-  each group once, so noisy-OR stops reading three summaries of one source as
-  three confirmations (the guide's `0.84` diamond adjusts to `0.6`). Each
-  group names the shared leaf facts. The audit lists every echo, largest
-  inflation first, with `limit` and `min_inflation` bounds.
+Highlights:
 
-### Fixed
+- **Strings survive a restart.** Each index directory keeps an append-only
+  string table, so index files never resolve to the wrong string.
+- **Post-quantum signatures and CNSA 2.0 hashing.** Audit exports and erasure
+  attestations are signed with ML-DSA-87, and `cnsa2` uses SHA-384 and
+  HKDF-SHA384 for new chains, exports and encrypted databases
+  ([ADR-0073](docs/adr/0073-post-quantum-crypto-profile.md) Phases 2 and 3).
+- **Authorization fixes.** Replicas refuse daemon writes, `reader` keys cannot
+  run Cypher writes, tenant quotas hold at commit, and the query deadline
+  stops the query.
+- **`aletheia-daemon` `/mcp` matches the stdio server**: real tool schemas, flat
+  arguments, `isError` on failures, and the provenance filter.
+- **Faster queries.** `AS OF` lookups, `BETWEEN` scans and temporal label scans
+  run up to 56% fewer instructions. Indexed equality filters and
+  `ORDER BY ... LIMIT` no longer read or sort every matching row.
+- **Lineage audits** (experimental): stale premises, hidden premises, premise
+  attestation, retraction and source re-rating previews, trust reach, the
+  corroboration audit, drift lineage and the confidence tripwire.
 
-- The `delete_node` and `delete_edge` tool descriptions, the `apply_batch`
-  schema and the guides no longer say that a delete's `valid_time` records when
-  a fact stopped being true. A delete withdraws the fact at every valid time,
-  and its `valid_time` only dates the deletion record. The descriptions now
-  send callers to `retract_node` / `retract_edge` to end a fact. No behavior
-  changed (Issue #4002).
-
-- A query with a one-dimension `AS OF` follows the edges at that time (Issue
-  #4003). Cypher `AS OF VALID_TIME` or `AS OF SYSTEM_TIME` alone, and the Rust
-  `as_of_valid_time` / `as_of_transaction_time` builders, walked the current
-  edges: `MATCH (x)-[:E]->(y) AS OF VALID_TIME '2003-01-01'` returned an edge
-  that began in 2010 and missed one that ended in 2005. Lookups by node id and
-  vector searches ignored a one-dimension `AS OF` in the same way. The
-  dimension that is not given is now, as documented. A vector search under a
-  one-dimension `AS OF` therefore needs a temporal vector index, as it already
-  did with both dimensions.
-- `aletheia-daemon` `/mcp` describes its tools and accepts the documented
-  arguments (Issue #4009). 68 of 74 tools were listed with an empty argument
-  schema, and flat arguments were refused, or ignored on reads:
-  `count_nodes {"label": "A"}` counted every label. `/mcp` now lists the stdio
-  server's input schemas and takes the same flat arguments. The old wrapped
-  shape (`body`, `query`, `id`) still works. Also fixed there: a number or
-  boolean `property_value` on `list_nodes` matched nothing, and six reads
-  (`get_belief_revisions`, `list_drift_monitors`, `query_drift_alarms`,
-  `contradiction_genealogy`, `find_contradictions`, `trust_breakdown`) ignored
-  the token budget. `GET /nodes` gains `property_value_json` for a value that
-  is not a string.
-- Point-in-time restore no longer panics in debug and test builds when the WAL
-  window writes one node or edge more than once, for example two updates, or an
-  update and then a delete (Issue #4024). The temporal index is now detached
-  during the replay and brought up to date after it. On a replica, an update
-  of an older fact now also closes the previous version in the temporal index;
-  reads were correct before, because they check storage.
-- A point-in-time restore that fails, by an error or a panic, removes the
-  `indexes/` and `wal/` directories it created, so the same restore can be
-  tried again.
-- AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
-  language design documents. The converter dropped the call, so the query
-  returned every matched node instead of the number (4,157 whole nodes for
-  "how many people are there" on a 5,000-node graph). `COUNT(n)` counts the
-  matched rows too, and `COUNT(n.key)` counts the rows whose node stores a
-  non-null `key`. `COUNT` of a literal, of an undeclared variable or of a
-  relationship property is now an error instead of a list of rows.
-- `aletheia-daemon` sets `isError: true` on a failed MCP tool call, as the stdio
-  server does. Failures such as `NOT_FOUND` or a refused `delete_node` came back
-  from `/mcp` (and the `ALETHEIADB_DAEMON_URL` relay) as `isError: false`. The
-  result text and the REST responses do not change (Issue #4010).
-- A retracted node no longer keeps its unique-constraint value reserved.
-  Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
-  naming the retracted node until the process restarted (Issue #4081).
-- **Security (multi-tenancy):** deleting a durable tenant now deletes its data.
-  `TenantManager::delete_tenant` used to remove the tenant directory while the
-  tenant's database was still open, and the database's final index persist
-  wrote the deleted tenant's indexes back. A tenant created later under the
-  same id read the deleted tenant's nodes. The directory is now removed when
-  the database closes. Until then `create_tenant` / `restore_tenant` with that
-  id answer `AlreadyExists`, and a directory left at an unregistered id's path
-  is moved to `tenants/.orphaned-{id}-{micros}` instead of being opened.
-- `lineage_upstream` / `lineage_downstream` (MCP and `aletheia-daemon`
-  `POST /lineage/*`) now cap `limit` and `offset` at 10,000 each, like every
-  other paginated read tool. Before, any value walked and serialized a fact's
-  whole derivation closure in one call.
-- MCP node and edge bodies (`create_*`, `update_*`, `get_*`, `get_*_at_time`,
-  `list_nodes` and every other tool that returns a node or edge) now carry
-  `version_id`, the fact version the body shows, so a client can pass it
-  straight to `derived_from` as the derivation-lineage guide describes
-  (#4043). Before, only `get_*_history` and `batch_write` returned it. A
-  structural version (ADR-0061) reports the write it restates; Rust callers
-  get the same mapping from `AletheiaDB::node_fact_version` /
-  `edge_fact_version`.
-- The first `AletheiaDB::open` of a new path no longer prints
-  `Warning: Failed to load manifest: Missing required index file: manifest.idx`
-  to stderr. A directory with no index files yet is a first run, not a fault;
-  `IndexPersistenceError::is_not_found()` now covers `MissingIndex`. The
-  README's first program printed it on every first run.
-- `preview_retraction` and `confidence_tripwire` (experimental,
-  `semantic-reasoning`) no longer miss a conclusion that cites an older version
-  of an intermediate fact whose newer version derives from the retracted or
-  changed fact (#4042). Both now take their candidates from trust reach. The
-  preview also stops counting, as `unchanged`, facts the evaluator never reads
-  the target for, and `MAX_DOWNSTREAM_PER_VERSION` is gone from both modules.
-
-### Changed
+Known issues, all present in 0.4.0 as well:
 
 - MCP tools that return nodes or edges (`traverse`, `list_nodes`, `get_node`,
   `find_similar`, `hybrid_query`, the adjacency tools and others) print their
@@ -217,6 +149,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   multi-variable harness the friend-of-a-friend read (about 2,000 matched rows
   for `LIMIT 20` at 5,000 nodes) runs 10% fewer instructions at 1,000 nodes,
   15% at 5,000 and 19% at 20,000; the whole workload falls 8%, 12% and 15%.
+- A grouped aggregation (Cypher `RETURN n.city, count(*), avg(n.age)`) no
+  longer builds a new key and copies its text for every row it reads: it looks
+  each row up in its group with one reused key, and resolves the property names
+  once per query. Rows and their order are unchanged. On the Ledger
+  aggregation harness, instructions fall 45% at 1,000 nodes and 47% at 5,000
+  and 20,000, and the queries allocate 76% fewer blocks.
+- A Cypher `MATCH` that returns more than one variable now tests a `WHERE`
+  condition on its first node while it scans, and copies only the nodes that
+  pass. It used to copy every scanned node first, and to rebuild the literal
+  (`'x'`, `36`, `$p`) for each one. Rows are unchanged. On
+  `bolt_cypher_workload` (2,000 nodes), `WHERE n.name = '...'` runs 31% fewer
+  instructions per query and the workload allocates 64% fewer blocks;
+  `WHERE n.age = ...` runs 10% fewer instructions and allocates 56% fewer
+  bytes.
+- Wrong rows in SQL `MATCH` with a condition on any node but the last (#4146),
+  in a leading Cypher `OPTIONAL MATCH` with `AS OF` or `BETWEEN` (#4148), and
+  in relationship patterns under `BETWEEN` (#4149). The MCP `query` tool drops
+  the node when `RETURN` also has a vector score alias (#4147).
+- One transaction holds at most about 1,022 writes with the default WAL
+  configuration (#4106). Raise the WAL `stripe_capacity` or split the batch.
 
 ### Security
 
@@ -241,12 +193,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   future-dated retraction, end a live fact, or open a gap in an entity's
   transaction time, and verification still passed. Every version's `valid_to`
   is now bound into its leaf, and a superseded version's `transaction_to` must
-  equal the next version's `transaction_from`. A chain sealed by 0.5.0 or
+  equal the next version's `transaction_from`. A chain sealed by 0.4.0 or
   earlier that holds a future-dated retraction reports that version as broken:
   check the retraction is genuine, then rebuild the chain and export a new
   anchor (see the provenance hash chain guide).
-
-### Security
 
 - A tenant's `.albk` backup (`TenantHandle::backup`) now holds only the
   strings its own data references. The string interner is process-global, and
@@ -255,53 +205,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tenant that had saved its indexes or been backed up. The artifact format is
   unchanged; the positions a backup does not use hold empty strings. Re-take
   any tenant backup you hand outside the operator team.
-
-## [0.5.0] - 2026-12-14
-
-This release fixes silent data corruption and closes several authorization
-gaps. The main fix: a string property could come back as another string after
-a restart (#4021). It also fixes a reopen that reused a version id (#3967), MCP
-writes that dropped JSON-object property values (#3978), `AS OF` queries that
-answered from present-day data, a read-only `query` tool that ran Cypher
-writes, and daemon write and admin routes that ran on a replica. It has
-breaking changes (exact float `=` in `WHERE`, the audit-export artifact format,
-and provenance-chain and key-derivation Rust APIs, below), so under 0.x SemVer
-it is a minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust 1.97
-for `http-server` and `aletheia-server`.
-
-**Upgrading from 0.4.x?** Read the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md).
-In short:
-
-- A 0.4.0 data directory opens in place. The WAL, index-persistence,
-  cold-storage, `.albk` backup (v8) and replication formats are unchanged.
-- **Float `=`, `<>` and `IN` in `WHERE` are exact** (IEEE 754). Compare a
-  range where you relied on the old `f64::EPSILON` tolerance.
-- **Audit exports are format 3** (hybrid Ed25519 + ML-DSA-87 signatures).
-  Format-2 artifacts still verify; a format-3 artifact needs a 0.5.0 verifier.
-- `aletheia export --mode history` has a new `structural` column and a
-  nullable `version`.
-- Rust API: `KeyDerivation::new` takes the KDF, provenance-chain digests are
-  `ChainDigest`, `CacheMetrics` has `partial_cache_hits`, and
-  `ErasureAttestation::signature` is a `Vec<u8>`.
-
-Highlights:
-
-- **Strings survive a restart.** Each index directory keeps an append-only
-  string table, so index files never resolve to the wrong string.
-- **Post-quantum signatures and CNSA 2.0 hashing.** Audit exports and erasure
-  attestations are signed with ML-DSA-87, and `cnsa2` uses SHA-384 and
-  HKDF-SHA384 for new chains, exports and encrypted databases
-  ([ADR-0073](docs/adr/0073-post-quantum-crypto-profile.md) Phases 2 and 3).
-- **Authorization fixes.** Replicas refuse daemon writes, `reader` keys cannot
-  run Cypher writes, tenant quotas hold at commit, and the query deadline
-  stops the query.
-- **Faster temporal queries.** `AS OF` lookups, `BETWEEN` scans and temporal
-  label scans run up to 56% fewer instructions, and `open()` makes 16% fewer
-  allocations.
-- **Lineage audits** (experimental): stale premises, hidden premises, premise
-  attestation, retraction preview, drift lineage and the confidence tripwire.
-
-### Security
 
 - Revoking an API key now also stops the changefeed requests it already has
   open, as `security-quickstart.md` promises ("revocation is immediate").
@@ -385,6 +288,54 @@ Highlights:
   any over-ceiling override.
 
 ### Added
+
+- `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`
+  and closing the database no longer rewrites the index files, which a handle
+  that only reads a throwaway copy of a store pays for on every close. Commits
+  are not at risk: the next open replays them from the WAL. Code that builds
+  `PersistenceConfig` without `..Default::default()` must add the field.
+
+- Source re-rating preview (experimental, `semantic-reasoning`):
+  `AletheiaDB::preview_source_rating(&SourceRatingQuery)` answers "what if
+  every claim from this source had confidence `c`?" before anything is
+  rewritten: the source's facts the trust evaluator reads, and every live
+  conclusion whose computed confidence would move, with its value now and
+  after and its threshold crossing (falling or rising). Read-only.
+
+- Stale premises since a checkpoint (experimental, `semantic-temporal`):
+  `StalePremiseQuery::as_of(t)` runs the stale-premises audit as of a past
+  transaction time, and `AletheiaDB::stale_premises_since(&StalenessSinceQuery)`
+  answers "what went stale while I was away?": each conclusion that is
+  `newly_stale` since the checkpoint, each one that was stale then and is
+  `resolved` now with its fate (`superseded`, `withdrawn` or `refreshed`), and
+  `until`, the checkpoint for the next call. Read-only, cursor-paged.
+
+- Import of a Parquet history export: `Importer::history_from_parquet` and
+  `aletheia import --format parquet --mode history` rebuild the valid-time
+  history of each node and edge, retracted ones included, so `AS OF VALID_TIME`
+  answers match the source at every valid time (#3990). `aletheia import` also
+  takes `--edge-label-column`, so one edge file can hold several types.
+- Edge builds: a rolling GitHub prerelease tagged `edge`, rebuilt daily from
+  trunk, with the `aletheia` CLI archives and the Python wheels. Never
+  published to crates.io or PyPI (ADR-0075).
+- Trust reach (experimental, `semantic-reasoning`):
+  `AletheiaDB::trust_dependents(&TrustReachQuery)` answers "whose computed
+  confidence reads this fact?". It walks the graph the trust evaluator walks
+  (each reference resolved to its visible head, the head's lineage followed),
+  so it finds a conclusion that cites an old version of a fact later corrected
+  with the root as its justification, which no version-pinned
+  `downstream_lineage` walk reaches. Each dependent comes with its hop depth,
+  a shortest-path predecessor and its visible head; `with_as_of` evaluates at
+  a past transaction time. See ADR-0076.
+- Corroboration audit (experimental, `semantic-reasoning`):
+  `AletheiaDB::corroboration(fact)` and
+  `AletheiaDB::corroboration_audit(&CorroborationQuery)` answer "is the
+  agreement behind this conclusion independent?". Premises whose upstream
+  evidence overlaps form one evidence group; the adjusted confidence counts
+  each group once, so noisy-OR stops reading three summaries of one source as
+  three confirmations (the guide's `0.84` diamond adjusts to `0.6`). Each
+  group names the shared leaf facts. The audit lists every echo, largest
+  inflation first, with `limit` and `min_inflation` bounds.
 
 - A point-in-time MCP read (`get_node_at_time`, `get_node_at_valid_time`,
   `get_node_at_transaction_time` and the edge twins) that finds no version of
@@ -479,6 +430,80 @@ Highlights:
     `ChainHashAlgorithm`.
 
 ### Changed
+
+- Every query is cheaper to plan, and every AQL statement is cheaper to parse:
+  planner rules no longer copy a plan they do not change, and the AQL lexer
+  matches keywords without a heap allocation. An AQL point lookup runs 21.7%
+  fewer instructions end to end. Plans and results are the same (Issue #4046).
+- Graph traversals (`db.query().start(..).traverse(..)`, AQL `MATCH` hops,
+  the MCP `hybrid_query` hop) no longer build a path for each row when nothing
+  reads it: a query without `with_provenance()` drops the path at the top of
+  the plan, so the traversal now leaves `QueryRow::path` empty from the start.
+  Queries with `with_provenance()`, a temporal align, or an edge variable
+  still get the path. A 2-hop traversal workload makes 52% fewer allocations
+  and runs 12.5% fewer instructions. `TraversalIterator` gains an
+  `emit_paths` builder (on by default).
+- `ORDER BY ... LIMIT k` (and `SKIP s LIMIT k`) in AQL and single-variable
+  Cypher keeps only the first `k` (or `s + k`) sorted rows instead of sorting
+  every matched row: most rows are compared once, against the largest row
+  kept. The rows and their order are unchanged, ties included. A top-10 over
+  4,157 nodes runs 77% fewer instructions. `ResultIterator` gains a
+  `limit_hint` method with a no-op default; `LimitIterator` sends it to its
+  input.
+- Lineage closure queries (`downstream_lineage`, `upstream_lineage`, and the
+  MCP `lineage_downstream` / `lineage_upstream` tools) no longer allocate for
+  each fact they visit: the walk reuses its neighbour buffers. A blast-radius
+  query over a 10,000-fact derivation graph makes 92.6% fewer allocations and
+  runs 28% fewer instructions.
+- History reads of an updated node or edge (`get_node_history`, the MCP
+  `get_node_history` tool, and other reads that go through versions in order)
+  now start from the cached previous write instead of walking the delta chain
+  back to the anchor. Each update also stores a structural carry-forward
+  version, which hid the cached write from the lookup. A history scan of 500
+  nodes with 50 writes each runs 75% fewer instructions.
+- A current-state `WHERE` that combines an equality with other conditions
+  (`MATCH (n:Person) WHERE n.email = 'x' AND n.verified = true`) now uses the
+  property scan, and the equality index when one covers the property, instead
+  of building a row for every node of the label and filtering it. The planner
+  already did this for a lone equality; an `AND` now fuses its first equality
+  and keeps the other conditions as a filter. Rows are unchanged (openCypher
+  three-valued `AND`), and `AS OF` / `BETWEEN` plans are not affected. On the
+  Ledger conjunctive-filter harness, instructions fall 64% at 1,000 nodes, 68%
+  at 5,000 and 70% at 20,000; `email = X AND verified = true` drops from 2.96M
+  to 63K instructions per call and reads 1 node instead of 4,157.
+- A Cypher `MATCH` that returns more than one variable now reads its first
+  node from the equality index when the node has a string or bool equality on
+  an indexed `(label, property)`, inline (`(a:Person {email: 'x'})`) or in
+  `WHERE` (`a.email = 'x'`, `a.email = $e`). It used to visit every node in
+  the database for that variable, so a one-row lookup cost grew with the
+  graph. Rows are unchanged. A number does not use the index, because `=`
+  also matches the other numeric type (`1` = `1.0`) and the index holds no
+  floats. On the Ledger multi-variable harness, `MATCH (a:Person {email: 'x'})
+  -[:KNOWS]->(b:Person) RETURN a.name, b.name` runs 69K instructions per call
+  at 1,000 nodes and 75K at 20,000 (was 755K and 13.5M); the whole workload
+  falls 60% to 62% at 1,000, 5,000 and 20,000 nodes.
+- A `WHERE` with more than one equality now answers the one with an equality
+  index from the index, whatever order the conditions are written in. The
+  planner used to take the first equality: `WHERE n.status = 'pending' AND
+  n.email = 'x'` with only `email` indexed walked every `Person` to match
+  `status`. It now picks the indexed equality whose index holds the fewest
+  nodes for its value and filters the rest. Rows are unchanged. On the Ledger
+  harness with the indexed equality written second, instructions fall 72% at
+  1,000 nodes, 84% at 5,000 and 86% at 20,000.
+- A Cypher `MATCH` that returns more than one variable no longer copies its
+  bound nodes for every edge it walks. It copied them for each edge, also for
+  the edges that `WHERE` then dropped; it now copies them only into a row it
+  keeps. Rows are unchanged. On the Ledger multi-variable harness, the
+  friend-of-a-friend read `MATCH (a:Person)-[:KNOWS]->(b)-[:KNOWS]->(c) WHERE
+  a.city = 'c' AND c.age > 40 ... LIMIT 20` runs 23% fewer instructions at
+  1,000, 5,000 and 20,000 nodes, and the queries allocate 43% fewer blocks.
+- A Cypher `MATCH` that returns more than one variable with `ORDER BY ...
+  LIMIT k` (or `SKIP s LIMIT k`) now keeps only the `s + k` best rows while it
+  orders them, instead of sorting every matched row and then cutting the list.
+  Rows and their order are unchanged, ties included. On the Ledger
+  multi-variable harness the friend-of-a-friend read (about 2,000 matched rows
+  for `LIMIT 20` at 5,000 nodes) runs 10% fewer instructions at 1,000 nodes,
+  15% at 5,000 and 19% at 20,000; the whole workload falls 8%, 12% and 15%.
 
 - A multi-variable Cypher `MATCH` with `ORDER BY`, `SKIP` or `LIMIT` now
   builds result rows only for the rows it returns. It sorted, skipped and
@@ -581,6 +606,170 @@ Highlights:
   -8.0%, heap allocations -21.3%).
 
 ### Fixed
+
+- Two live handles on one data directory no longer lose a committed write.
+  Both used to open, hand out the same ids and acknowledge their commits, and
+  the next open kept only one of them. Every open now takes a file lock, and a
+  second one, from the same process or another, is refused with
+  `StorageError::DatabaseLocked` (`FAILED_PRECONDITION`). A setup that opened a
+  directory twice, such as a CLI command against the directory of a running
+  server, must close the other handle or use the daemon. See ADR-0077
+  (Issue #4030).
+- The `delete_node` and `delete_edge` tool descriptions, the `apply_batch`
+  schema and the guides no longer say that a delete's `valid_time` records when
+  a fact stopped being true. A delete withdraws the fact at every valid time,
+  and its `valid_time` only dates the deletion record. The descriptions now
+  send callers to `retract_node` / `retract_edge` to end a fact. No behavior
+  changed (Issue #4002).
+- A query with a one-dimension `AS OF` follows the edges at that time (Issue
+  #4003). Cypher `AS OF VALID_TIME` or `AS OF SYSTEM_TIME` alone, and the Rust
+  `as_of_valid_time` / `as_of_transaction_time` builders, walked the current
+  edges: `MATCH (x)-[:E]->(y) AS OF VALID_TIME '2003-01-01'` returned an edge
+  that began in 2010 and missed one that ended in 2005. Lookups by node id and
+  vector searches ignored a one-dimension `AS OF` in the same way. The
+  dimension that is not given is now, as documented. A vector search under a
+  one-dimension `AS OF` therefore needs a temporal vector index, as it already
+  did with both dimensions.
+- `aletheia-daemon` `/mcp` describes its tools and accepts the documented
+  arguments (Issue #4009). 68 of 74 tools were listed with an empty argument
+  schema, and flat arguments were refused, or ignored on reads:
+  `count_nodes {"label": "A"}` counted every label. `/mcp` now lists the stdio
+  server's input schemas and takes the same flat arguments. The old wrapped
+  shape (`body`, `query`, `id`) still works. Also fixed there: a number or
+  boolean `property_value` on `list_nodes` matched nothing, and six reads
+  (`get_belief_revisions`, `list_drift_monitors`, `query_drift_alarms`,
+  `contradiction_genealogy`, `find_contradictions`, `trust_breakdown`) ignored
+  the token budget. `GET /nodes` gains `property_value_json` for a value that
+  is not a string.
+- Point-in-time restore no longer panics in debug and test builds when the WAL
+  window writes one node or edge more than once, for example two updates, or an
+  update and then a delete (Issue #4024). The temporal index is now detached
+  during the replay and brought up to date after it. On a replica, an update
+  of an older fact now also closes the previous version in the temporal index;
+  reads were correct before, because they check storage.
+- A point-in-time restore that fails, by an error or a panic, removes the
+  `indexes/` and `wal/` directories it created, so the same restore can be
+  tried again.
+- AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
+  language design documents. The converter dropped the call, so the query
+  returned every matched node instead of the number (4,157 whole nodes for
+  "how many people are there" on a 5,000-node graph). `COUNT(n)` counts the
+  matched rows too, and `COUNT(n.key)` counts the rows whose node stores a
+  non-null `key`. `COUNT` of a literal, of an undeclared variable or of a
+  relationship property is now an error instead of a list of rows.
+- An MCP tool that takes no `as_of_valid_time` / `as_of_transaction_time`
+  refuses them with `INVALID_ARGUMENT` and names the tool to use (#4045).
+  Before, `get_node`, `list_nodes`, `get_outgoing_edges`,
+  `get_incoming_edges`, `find_similar`, `hybrid_query` and others dropped the
+  key and answered with the current state, and six descriptions said that the
+  keys work. `aletheia-daemon` refuses them too: on every tool over `/mcp`,
+  and on the node, edge, vector, semantic and `query` reads over HTTP. `null`
+  still counts as absent.
+- `diff_node_versions` / `diff_edge_versions` (MCP) with a `version_number` in
+  place of a `version_id` say so and list the ids the entity has, under
+  `details.versions` (#4045). An id that belongs to another entity is now
+  `NOT_FOUND`, not `INTERNAL`.
+- The Parquet guide said that a current-state round trip keeps
+  `AS OF VALID_TIME` answers. It does so only at or after each entity's current
+  `valid_time`; the guide now says that and points to the history round trip
+  (#3990). `nodes_from_parquet` and `edges_from_parquet` now refuse a history
+  export, which they used to load as one entity per row.
+- `aletheia-daemon` applies the provenance filter (`provenance_source`,
+  `provenance_sources`, `min_confidence`, `include_unattributed`) on
+  `get_node`, `list_nodes`, `get_outgoing_edges`, `get_incoming_edges`,
+  `traverse`, `find_similar` and `hybrid_query`, over REST and `/mcp`. It
+  dropped the parameters and returned unfiltered facts, so a client that asked
+  for `min_confidence=0.9` got low-confidence facts with no sign that the
+  filter was ignored. An invalid filter is now `INVALID_ARGUMENT` (Issue #4008).
+- AQL `WHERE` tests the node each condition names. A condition on any node
+  but the last of a `MATCH` pattern tested the last node instead:
+  `MATCH (n:Person)-[:KNOWS]->(f:Person) WHERE n.age = 10` returned the
+  friends who are 10. The same applied to `source(n)`, `confidence(n)`,
+  `reason(n)` and `provenance(n)`. **This changes results**: a query that
+  relied on the old behavior must name the last node (`f.age = 10`). One
+  condition that names two nodes (`n.age = 10 OR f.age = 20`), or a variable of an
+  earlier comma-separated pattern, is now an `UnsupportedFeature` error
+  instead of a wrong answer. Conditions on the first node also run before the
+  traversal, so nodes that fail them are not expanded (Issue #3977).
+- AQL `RETURN` answers with the variable it names (Issue #4001).
+  `MATCH (a:A)-[:E]->(b:B) RETURN a` returned `b`, the last node of the
+  pattern, and so did `RETURN a.name` and `RETURN a, b`. Now `RETURN a` returns
+  `a`, `RETURN a, b` returns a row with both, and `RETURN r` returns the
+  relationship. `ORDER BY a.x` and `COUNT(a.x)` read `a` too, and
+  `RANK BY SIMILARITY` ranks the returned node. **Behavior change:** a `RETURN`
+  or `ORDER BY` that names an undeclared variable, or a relationship of a
+  multi-hop or variable-length pattern, is now an error instead of a wrong row.
+- The HTTP `execute_query` operation returns the values of a computed row.
+  `RETURN COUNT(*)` answered `{"null": true}`; it now answers
+  `{"columns": {"count": 3}}`. A row with several variables has `bindings`.
+  Python `execute_aql` and `execute_cypher` rows have the same `columns` and
+  `bindings` keys (Issue #4029).
+- `aletheia-daemon` sets `isError: true` on a failed MCP tool call, as the stdio
+  server does. Failures such as `NOT_FOUND` or a refused `delete_node` came back
+  from `/mcp` (and the `ALETHEIADB_DAEMON_URL` relay) as `isError: false`. The
+  result text and the REST responses do not change (Issue #4010).
+- A retracted node no longer keeps its unique-constraint value reserved.
+  Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
+  naming the retracted node until the process restarted (Issue #4081).
+- **Security (multi-tenancy):** deleting a durable tenant now deletes its data.
+  `TenantManager::delete_tenant` used to remove the tenant directory while the
+  tenant's database was still open, and the database's final index persist
+  wrote the deleted tenant's indexes back. A tenant created later under the
+  same id read the deleted tenant's nodes. The directory is now removed when
+  the database closes. Until then `create_tenant` / `restore_tenant` with that
+  id answer `AlreadyExists`, and a directory left at an unregistered id's path
+  is moved to `tenants/.orphaned-{id}-{micros}` instead of being opened.
+- `lineage_upstream` / `lineage_downstream` (MCP and `aletheia-daemon`
+  `POST /lineage/*`) now cap `limit` and `offset` at 10,000 each, like every
+  other paginated read tool. Before, any value walked and serialized a fact's
+  whole derivation closure in one call.
+- MCP node and edge bodies (`create_*`, `update_*`, `get_*`, `get_*_at_time`,
+  `list_nodes` and every other tool that returns a node or edge) now carry
+  `version_id`, the fact version the body shows, so a client can pass it
+  straight to `derived_from` as the derivation-lineage guide describes
+  (#4043). Before, only `get_*_history` and `batch_write` returned it. A
+  structural version (ADR-0061) reports the write it restates; Rust callers
+  get the same mapping from `AletheiaDB::node_fact_version` /
+  `edge_fact_version`.
+- The first `AletheiaDB::open` of a new path no longer prints
+  `Warning: Failed to load manifest: Missing required index file: manifest.idx`
+  to stderr. A directory with no index files yet is a first run, not a fault;
+  `IndexPersistenceError::is_not_found()` now covers `MissingIndex`. The
+  README's first program printed it on every first run.
+- `preview_retraction` and `confidence_tripwire` (experimental,
+  `semantic-reasoning`) no longer miss a conclusion that cites an older version
+  of an intermediate fact whose newer version derives from the retracted or
+  changed fact (#4042). Both now take their candidates from trust reach. The
+  preview also stops counting, as `unchanged`, facts the evaluator never reads
+  the target for, and `MAX_DOWNSTREAM_PER_VERSION` is gone from both modules.
+- History no longer loses a version when a version id is used two times
+  (Issue #4072). Storage replaced the old version, with no error, and counted
+  it again, so `stats()` drifted (and panicked in a debug build). Storage now
+  refuses the id with `InconsistentState` and changes nothing. A commit that
+  meets it fails before its WAL append, and later commits go on.
+- WAL replay no longer reuses a version id (Issue #4072). A create does not log
+  its id, and replay could give it the id that a later update or delete logs,
+  when transactions took their ids in one order and committed in another. That
+  update was then missing from history after a crash, a point-in-time restore,
+  or on a replica. Replay now skips the logged ids, and records an operation
+  whose id is in use under a new one.
+- Opening a database fails if its version-history file does not restore. It
+  used to print a warning and open with part of the history, which the next
+  persist then wrote over the file (Issue #4072).
+- `aletheia verify` no longer reports tampering on a database that nobody
+  changed (Issue #4143). The WAL did not log the version id of a new node or
+  edge, so a crash recovery, a point-in-time restore or a replica could give it
+  another id than the one the provenance chain sealed and the client was told.
+  A `derived_from` that cited the old id then answered `NOT_FOUND`, or could
+  name another fact. The WAL now logs the id and replay uses it.
+  **WAL format change:** new segments have version 17 (18 when encrypted). This
+  build reads all older segments. A 0.4.0 build refuses a directory
+  after this build has written to it (`Unsupported WAL version: 17`), so copy
+  the directory before the upgrade if you may need to go back. Creates that an
+  older build wrote have no logged id and can still get a new one at replay.
+  Primary and replicas can be upgraded in any order (replication protocol
+  version 3). Rust: `WalOperation::CreateNode` and `CreateEdge` have a new field
+  `version_id: Option<VersionId>`. See ADR-0078.
 
 - Links in `docs/FEATURES.md` open their guides again. They were written from
   the repository root, so 54 of them pointed at `docs/docs/...` and 404'd on

@@ -25,7 +25,8 @@ fn add_people(db: &AletheiaDB, count: usize) {
     }
 }
 
-/// Every file under `root`'s index directory.
+/// Every index file under `root`'s index directory. `writer.lock` is not one:
+/// every open writes its pid there.
 fn index_paths(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut pending = vec![root.join("indexes")];
@@ -37,7 +38,7 @@ fn index_paths(root: &Path) -> Vec<PathBuf> {
             let path = entry.expect("directory entry").path();
             if path.is_dir() {
                 pending.push(path);
-            } else {
+            } else if path.file_name().is_some_and(|name| name != "writer.lock") {
                 files.push(path);
             }
         }

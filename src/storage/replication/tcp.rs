@@ -22,8 +22,8 @@
 //! a JSON header (see [`EntriesHeaderMsg`]) followed by `count`
 //! length-prefixed binary WAL entries, each serialized with the existing WAL
 //! entry codec (`crate::storage::wal::serialization::serialize_operation_into`
-//! / `crate::storage::wal::segment_reader::parse_entry_at`) under the fixed
-//! wire version [`WIRE_WAL_VERSION`] -- reusing the exact bytes the WAL
+//! / `crate::storage::wal::segment_reader::parse_entry_at`) in the layout that
+//! the agreed protocol version selects ([`wire_wal_version`]) -- reusing the exact bytes the WAL
 //! itself persists, so there is no second serialization format to keep in
 //! sync.
 //!
@@ -102,28 +102,42 @@ use crate::core::error::{Error, Result, StorageError};
 use crate::db::AletheiaDB;
 use crate::storage::wal::concurrent_system::ConcurrentWalSystem;
 use crate::storage::wal::entry::WalEntry;
-use crate::storage::wal::segment_reader::{WAL_VERSION_STRING_LABELS, parse_entry_at};
-use crate::storage::wal::serialization::serialize_operation_into;
+use crate::storage::wal::segment_reader::{
+    WAL_VERSION_CREATE_VERSION_ID, WAL_VERSION_STRING_LABELS, parse_entry_at,
+};
+use crate::storage::wal::serialization::{
+    serialize_operation_into, serialize_operation_without_create_ids_into,
+};
 
 use super::feed::{FetchOutcome, LsnRange, ReplicationFeed, fetch_entries_from_wal};
 use super::source::ReplicationSource;
 
-/// Wire-format WAL entry version. Fixed (not negotiated) because this wire
-/// protocol -- unlike an on-disk segment, which must keep reading whatever
-/// version it was written at -- always serializes with the current writer,
-/// so both sides of a live connection agree on the newest plaintext layout.
-/// Bump alongside the WAL's own newest-plaintext-version bumps (see
-/// `crate::storage::wal::segment_reader`'s history-of-versions doc comment).
-const WIRE_WAL_VERSION: u8 = WAL_VERSION_STRING_LABELS;
+/// The WAL payload version of the entries on a connection with the agreed
+/// `protocol` version.
+///
+/// A new plaintext WAL version needs a new [`PROTOCOL_VERSION`] and a new case
+/// here and in [`encode_entries_payload`]. Then a primary and a replica of
+/// different builds can still talk, in both directions.
+const fn wire_wal_version(protocol: u32) -> u8 {
+    if protocol >= CREATE_IDS_PROTOCOL_VERSION {
+        WAL_VERSION_CREATE_VERSION_ID
+    } else {
+        WAL_VERSION_STRING_LABELS
+    }
+}
 
 /// Protocol handshake version. Bump on any wire-incompatible change.
 ///
-/// Version 2 adds skipped LSN ranges to `Entries` (Issue #3897). The server
-/// uses the lower of its version and the client's.
-pub const PROTOCOL_VERSION: u32 = 2;
+/// Version 2 adds skipped LSN ranges to `Entries` (Issue #3897). Version 3
+/// adds the version id of each create (Issue #4143). Both sides use the lower
+/// of the two versions, which the server sends in its `HelloAck`.
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// The first protocol version whose client accepts skipped LSN ranges.
 const SKIPS_PROTOCOL_VERSION: u32 = 2;
+
+/// The first protocol version whose entries carry the version id of a create.
+const CREATE_IDS_PROTOCOL_VERSION: u32 = 3;
 
 /// Maximum accepted frame payload size (sanity cap against a malformed or
 /// hostile peer claiming an enormous length prefix).
@@ -595,7 +609,13 @@ fn encode_entries_payload(
     primary_wallclock_micros: i64,
     entries: &[WalEntry],
     skipped: &[LsnRange],
+    protocol: u32,
 ) -> Result<Vec<u8>> {
+    let serialize = if protocol >= CREATE_IDS_PROTOCOL_VERSION {
+        serialize_operation_into
+    } else {
+        serialize_operation_without_create_ids_into
+    };
     // The header JSON's length varies only with the digit counts of its
     // fields; 256 bytes is comfortably above its maximum, and reserving it
     // up front lets entries be packed against a fixed budget before the
@@ -611,7 +631,7 @@ fn encode_entries_payload(
     let mut packed_count: u32 = 0;
     for entry in entries {
         entry_buf.clear();
-        serialize_operation_into(entry.lsn, entry.timestamp, &entry.operation, &mut entry_buf)
+        serialize(entry.lsn, entry.timestamp, &entry.operation, &mut entry_buf)
             .map_err(|e| protocol_error(format!("failed to serialize WAL entry for wire: {e}")))?;
         let skips_with_entry = skips_sent
             + skipped[skips_sent..]
@@ -652,7 +672,10 @@ fn encode_entries_payload(
 }
 
 /// Decode an `Entries` response payload produced by [`encode_entries_payload`].
-fn decode_entries_payload(payload: &[u8]) -> Result<(EntriesHeaderMsg, Vec<WalEntry>)> {
+fn decode_entries_payload(
+    payload: &[u8],
+    protocol: u32,
+) -> Result<(EntriesHeaderMsg, Vec<WalEntry>)> {
     let mut offset = 0usize;
     let json_len = read_u32_at(payload, offset)? as usize;
     offset += 4;
@@ -674,7 +697,7 @@ fn decode_entries_payload(payload: &[u8]) -> Result<(EntriesHeaderMsg, Vec<WalEn
         let entry_bytes = payload
             .get(offset..offset + entry_len)
             .ok_or_else(|| protocol_error("truncated WAL entry in replication payload"))?;
-        let (entry, _consumed) = parse_entry_at(entry_bytes, 0, WIRE_WAL_VERSION)
+        let (entry, _consumed) = parse_entry_at(entry_bytes, 0, wire_wal_version(protocol))
             .map_err(|e| protocol_error(format!("failed to parse WAL entry from wire: {e}")))?;
         offset += entry_len;
         entries.push(entry);
@@ -1059,6 +1082,7 @@ fn serve_fetch_entries(
                 primary_wallclock_micros,
                 &entries,
                 &skipped,
+                peer_version,
             ) {
                 Ok(payload) => write_frame(stream, MSG_ENTRIES, &payload).is_ok(),
                 Err(_) => false,
@@ -1164,6 +1188,8 @@ pub struct TcpSource {
     token: String,
     tls: Option<ClientTls>,
     stream: Option<Conn>,
+    /// The protocol version agreed for `stream`.
+    protocol: u32,
 }
 
 impl TcpSource {
@@ -1177,6 +1203,7 @@ impl TcpSource {
             token: token.into(),
             tls: None,
             stream: None,
+            protocol: PROTOCOL_VERSION,
         }
     }
 
@@ -1251,7 +1278,8 @@ impl TcpSource {
         let (msg_type, payload) = read_frame(&mut stream)?;
         match msg_type {
             MSG_HELLO_ACK => {
-                let _ack: HelloAckMsg = from_json(&payload)?;
+                let ack: HelloAckMsg = from_json(&payload)?;
+                self.protocol = ack.protocol_version.min(PROTOCOL_VERSION);
                 self.stream = Some(stream);
                 Ok(())
             }
@@ -1267,10 +1295,10 @@ impl TcpSource {
     /// Run `body` against the connected stream; on ANY error, drop the
     /// connection so the next call reconnects and re-handshakes from
     /// scratch.
-    fn with_connection<T>(&mut self, body: impl FnOnce(&mut Conn) -> Result<T>) -> Result<T> {
+    fn with_connection<T>(&mut self, body: impl FnOnce(&mut Conn, u32) -> Result<T>) -> Result<T> {
         let result = self.ensure_connected().and_then(|()| {
             let stream = self.stream.as_mut().expect("ensure_connected succeeded");
-            body(stream)
+            body(stream, self.protocol)
         });
         if result.is_err() {
             self.stream = None;
@@ -1281,7 +1309,7 @@ impl TcpSource {
 
 impl ReplicationSource for TcpSource {
     fn fetch_entries(&mut self, from_lsn: u64, max_entries: usize) -> Result<FetchOutcome> {
-        self.with_connection(|stream| {
+        self.with_connection(|stream, protocol| {
             let req = FetchEntriesMsg {
                 from_lsn,
                 max_entries: max_entries.min(u32::MAX as usize) as u32,
@@ -1291,7 +1319,7 @@ impl ReplicationSource for TcpSource {
             let (msg_type, payload) = read_frame(stream)?;
             match msg_type {
                 MSG_ENTRIES => {
-                    let (header, entries) = decode_entries_payload(&payload)?;
+                    let (header, entries) = decode_entries_payload(&payload, protocol)?;
                     Ok(FetchOutcome::Entries {
                         entries,
                         skipped: header.skipped,
@@ -1313,7 +1341,7 @@ impl ReplicationSource for TcpSource {
     }
 
     fn fetch_snapshot(&mut self, dest: &Path) -> Result<u64> {
-        self.with_connection(|stream| {
+        self.with_connection(|stream, _| {
             write_frame(stream, MSG_FETCH_SNAPSHOT, &[])?;
 
             let (msg_type, payload) = read_frame(stream)?;

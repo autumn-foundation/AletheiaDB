@@ -5,7 +5,7 @@
 
 use parking_lot::RwLock;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 #[cfg(feature = "observability")]
@@ -1616,6 +1616,9 @@ pub struct TraversalIterator {
     /// its capacity, so an expansion allocates only when a node has more
     /// neighbors than any node expanded before it.
     neighbor_buf: Vec<(NodeId, EdgeId)>,
+    /// The saved `MATCH` variables of the current input row. Each row reached
+    /// from it carries them (Issue #4001). `None` when the plan saves none.
+    saved_variables: Option<Vec<(String, EntityResult)>>,
     input_exhausted: bool,
 }
 
@@ -1654,6 +1657,7 @@ impl TraversalIterator {
             path_arena: Vec::new(),
             visited: HashSet::default(),
             neighbor_buf: Vec::new(),
+            saved_variables: None,
             input_exhausted: false,
         }
     }
@@ -2039,6 +2043,7 @@ impl ResultIterator for TraversalIterator {
                             Err(e) => return Some(Err(e)),
                         }
                     }
+                    row.bindings.clone_from(&self.saved_variables);
                     return Some(Ok(row));
                 }
                 continue;
@@ -2054,6 +2059,7 @@ impl ResultIterator for TraversalIterator {
                     if let Some(node_id) = row.entity.node_id() {
                         self.visited.clear();
                         self.path_arena.clear();
+                        self.saved_variables = row.bindings;
                         self.visited.insert(node_id);
                         let head = self.push_path_step(None, EntityId::Node(node_id));
                         self.frontier.push_back(FrontierEntry {
@@ -4120,14 +4126,15 @@ fn compare_property(a: &PropertyValue, b: &PropertyValue) -> std::cmp::Ordering 
 /// A hashable, `Eq` projection of a scalar property value used both for
 /// grouping keys and for `DISTINCT` deduplication of aggregate arguments.
 /// Floats are keyed by their bit pattern (total order); non-scalar values fall
-/// back to their debug representation.
-#[derive(Clone, PartialEq, Eq, Hash)]
+/// back to their debug representation. A string shares the property's
+/// allocation, so building a key for a row copies no text.
+#[derive(PartialEq, Eq, Hash)]
 enum GroupKeyValue {
     Null,
     Bool(bool),
     Int(i64),
     Float(u64),
-    Str(String),
+    Str(Arc<str>),
     Other(String),
 }
 
@@ -4138,7 +4145,7 @@ impl GroupKeyValue {
             Some(PropertyValue::Bool(b)) => GroupKeyValue::Bool(*b),
             Some(PropertyValue::Int(i)) => GroupKeyValue::Int(*i),
             Some(PropertyValue::Float(f)) => Self::float_key(*f),
-            Some(PropertyValue::String(s)) => GroupKeyValue::Str(s.to_string()),
+            Some(PropertyValue::String(s)) => GroupKeyValue::Str(Arc::clone(s)),
             Some(other) => GroupKeyValue::Other(format!("{other:?}")),
         }
     }
@@ -4348,71 +4355,84 @@ impl AggregateIterator {
             None => return Ok(()),
         };
 
-        let mut order: Vec<Vec<GroupKeyValue>> = Vec::new();
-        let mut groups: std::collections::HashMap<Vec<GroupKeyValue>, AggGroup> =
-            std::collections::HashMap::new();
+        // Every key this query reads, resolved once instead of once per row.
+        let mut keys = ResolvedKeys::default();
+        for gk in &self.group_keys {
+            keys.insert(&gk.property_key);
+        }
+        for spec in &self.aggregates {
+            if let AggregateArg::Property(k) = &spec.arg {
+                keys.insert(k);
+            }
+        }
+
+        // Groups in discovery order, and each key tuple's position in it.
+        let mut groups: Vec<AggGroup> = Vec::new();
+        let mut positions: HashMap<Vec<GroupKeyValue>, usize> = HashMap::new();
+        let new_accumulators = || self.aggregates.iter().map(AggAccumulator::new).collect();
 
         // A global aggregation always yields exactly one row, even over empty
         // input: seed the single (empty-key) group up front.
         if self.group_keys.is_empty() {
-            let key: Vec<GroupKeyValue> = Vec::new();
-            order.push(key.clone());
-            groups.insert(
-                key,
-                AggGroup {
-                    key_values: Vec::new(),
-                    accumulators: self.aggregates.iter().map(AggAccumulator::new).collect(),
-                },
-            );
+            positions.insert(Vec::new(), 0);
+            groups.push(AggGroup {
+                key_values: Vec::new(),
+                accumulators: new_accumulators(),
+            });
         }
 
+        // One buffer for the current row's key. Only a new group keeps it.
+        let mut key: Vec<GroupKeyValue> = Vec::with_capacity(self.group_keys.len());
         while let Some(row) = input.next() {
             let row = row?;
-            let key: Vec<GroupKeyValue> = self
-                .group_keys
-                .iter()
-                .map(|gk| GroupKeyValue::from_property(row_property(&row, &gk.property_key)))
-                .collect();
-
-            if !groups.contains_key(&key) {
-                order.push(key.clone());
-                let key_values = self
-                    .group_keys
+            let value_of = |name: &str| {
+                let node = row.entity.as_node()?;
+                keys.get(&node.properties, name)
+            };
+            key.clear();
+            key.extend(
+                self.group_keys
                     .iter()
-                    .map(|gk| {
-                        row_property(&row, &gk.property_key)
-                            .cloned()
-                            .unwrap_or(PropertyValue::Null)
-                    })
-                    .collect();
-                let accumulators = self.aggregates.iter().map(AggAccumulator::new).collect();
-                groups.insert(
-                    key.clone(),
-                    AggGroup {
-                        key_values,
-                        accumulators,
-                    },
-                );
-            }
+                    .map(|gk| GroupKeyValue::from_property(value_of(&gk.property_key))),
+            );
 
-            let group = groups
-                .get_mut(&key)
-                .expect("group inserted above must be present");
+            let position = match positions.get(key.as_slice()) {
+                Some(position) => *position,
+                None => {
+                    let key_values = self
+                        .group_keys
+                        .iter()
+                        .map(|gk| {
+                            value_of(&gk.property_key)
+                                .cloned()
+                                .unwrap_or(PropertyValue::Null)
+                        })
+                        .collect();
+                    let next_key = Vec::with_capacity(self.group_keys.len());
+                    positions.insert(std::mem::replace(&mut key, next_key), groups.len());
+                    groups.push(AggGroup {
+                        key_values,
+                        accumulators: new_accumulators(),
+                    });
+                    groups.len() - 1
+                }
+            };
+
+            let group = &mut groups[position];
             for (spec, acc) in self.aggregates.iter().zip(group.accumulators.iter_mut()) {
                 let input = match &spec.arg {
                     AggregateArg::Star => AggInput::Star,
                     AggregateArg::Entity => AggInput::Entity {
                         present: !row.entity.is_null(),
                     },
-                    AggregateArg::Property(k) => AggInput::Value(row_property(&row, k)),
+                    AggregateArg::Property(k) => AggInput::Value(value_of(k)),
                 };
                 acc.update(input);
             }
         }
 
-        let mut rows = Vec::with_capacity(order.len());
-        for key in order {
-            let group = groups.remove(&key).expect("group present in order");
+        let mut rows = Vec::with_capacity(groups.len());
+        for group in groups {
             let mut columns: Vec<(String, PropertyValue)> =
                 Vec::with_capacity(self.group_keys.len() + self.aggregates.len());
             for (gk, val) in self.group_keys.iter().zip(group.key_values) {
@@ -5096,8 +5116,8 @@ enum DistinctRowKey {
     /// Keyed by the row's entity identity (node/edge id, or `None` for a null
     /// binding).
     Entity(Option<EntityId>),
-    /// A computed aggregate row, keyed by its rendered columns.
-    Columns(String),
+    /// A computed row, keyed by its bound entities and its rendered columns.
+    Computed(Vec<Option<EntityId>>, String),
 }
 
 /// `RETURN DISTINCT` iterator: yields each distinct row once, preserving first
@@ -5117,11 +5137,16 @@ impl DistinctIterator {
     }
 
     fn key(row: &QueryRow) -> DistinctRowKey {
-        if let Some(cols) = &row.columns {
-            DistinctRowKey::Columns(format!("{cols:?}"))
-        } else {
-            DistinctRowKey::Entity(row.entity.id())
+        if row.columns.is_none() && row.bindings.is_none() {
+            return DistinctRowKey::Entity(row.entity.id());
         }
+        let bound = row
+            .bindings
+            .iter()
+            .flatten()
+            .map(|(_, entity)| entity.id())
+            .collect();
+        DistinctRowKey::Computed(bound, format!("{:?}", row.columns))
     }
 }
 
@@ -5810,6 +5835,11 @@ impl ResultIterator for CountIterator {
     }
 }
 
+mod variables;
+pub use variables::VariableIterator;
+
+#[cfg(test)]
+mod aggregate_tests;
 #[cfg(test)]
 mod count_tests;
 #[cfg(test)]

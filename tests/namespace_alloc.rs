@@ -11,6 +11,11 @@
 //!
 //! The counting allocator is local to this test binary. It counts only on the
 //! thread that arms it, so background threads do not change the result.
+//!
+//! The tests are `#[serial]`, because they share the global interner. The first
+//! thread in the process to wait for one of its locks allocates the lock
+//! library's wait table (2 allocations). If two tests used the interner at the
+//! same time, a measured call could be that thread.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -20,6 +25,7 @@ use aletheiadb::core::graph::{Edge, Node};
 use aletheiadb::core::id::{EdgeId, NodeId, VersionId};
 use aletheiadb::core::interning::GLOBAL_INTERNER;
 use aletheiadb::core::namespace::Namespace;
+use serial_test::serial;
 
 thread_local! {
     static MEASURING: Cell<bool> = const { Cell::new(false) };
@@ -77,6 +83,7 @@ fn default_node() -> Node {
 }
 
 #[test]
+#[serial]
 fn default_namespace_does_not_allocate() {
     let (allocs, ns) = count_allocs(Namespace::default);
     assert_eq!(ns.as_str(), Namespace::DEFAULT);
@@ -84,6 +91,7 @@ fn default_namespace_does_not_allocate() {
 }
 
 #[test]
+#[serial]
 fn default_node_namespace_does_not_allocate() {
     let node = default_node();
     let (allocs, ns) = count_allocs(|| node.namespace());
@@ -92,6 +100,7 @@ fn default_node_namespace_does_not_allocate() {
 }
 
 #[test]
+#[serial]
 fn default_edge_namespace_does_not_allocate() {
     let label = GLOBAL_INTERNER.intern("KNOWS").expect("intern label");
     let edge = Edge::new(
@@ -108,6 +117,7 @@ fn default_edge_namespace_does_not_allocate() {
 }
 
 #[test]
+#[serial]
 fn user_properties_without_reserved_keys_does_not_allocate() {
     let node = default_node();
     let (allocs, props) = count_allocs(|| node.user_properties());
@@ -119,6 +129,7 @@ fn user_properties_without_reserved_keys_does_not_allocate() {
 }
 
 #[test]
+#[serial]
 fn user_properties_still_elides_a_reserved_key() {
     // Behavior guard: the allocation-free scan must still find a reserved key.
     let props = PropertyMapBuilder::new()
