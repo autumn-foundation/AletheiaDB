@@ -1611,6 +1611,22 @@ impl CurrentStorage {
         }
     }
 
+    /// [`node_has_label`](Self::node_has_label) without the replica apply gate,
+    /// for a predicate that runs inside a vector index search.
+    ///
+    /// Such a predicate runs under the read lock of the index. A replica apply
+    /// holds the gate while it writes to the index, so a gated read here could
+    /// deadlock with it.
+    #[cfg(feature = "mcp-server")]
+    #[inline]
+    pub(crate) fn node_has_label_ungated(
+        &self,
+        node_id: NodeId,
+        label_id: crate::core::interning::InternedString,
+    ) -> bool {
+        self.indexes.check_node_label(node_id, label_id)
+    }
+
     /// Fast-path existence check using the compact node header.
     ///
     /// Returns `true` iff a live node with `node_id` exists, reading only the

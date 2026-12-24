@@ -73,6 +73,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A label filter that runs after the scan matches. AQL
   `MATCH (n:Person {id: 0})`, the query builder's `.with_label()` and SQL
   `KNN('table', ...)` returned no rows (#4121).
+- Cypher `[:A|B]` follows edges of every listed type in single-variable
+  queries (`RETURN y`, `count(*)`, `OPTIONAL MATCH`, `AS OF`,
+  variable-length). It followed only the first type, so rows were missing and
+  `A|B` and `B|A` gave different answers. `MATCH (n:A:B)` with two different
+  labels now matches no node; it returned every `A`. For code that builds
+  query plans by hand: `QueryOp` has a new `TraverseAnyOf` variant, and the
+  `label: Option<String>` field of the plan-level traversal operators
+  (`UnaryOp::Traverse`, `OptionalStep::Traverse`,
+  `PhysicalOp::IndexedTraversal`, `OptionalPhysicalStep::Traverse`) is now
+  `labels: Vec<String>`, where empty means every edge (Issue #4120).
+- Unique constraints bind after replica promotion (#4059). A promoted replica
+  accepted a duplicate of a replicated value, and could refuse a value that
+  replication had freed. Promotion now rebuilds the reservations from current
+  state and writes the replicated constraint set to the local WAL, so that it
+  also survives a restart. A debug build no longer panics when it promotes a
+  replica that was bootstrapped from a snapshot with a unique constraint.
 - **Breaking:** AQL, SQL and single-pattern Cypher `WHERE` compare an integer
   and a float by value for `=`, `<>` and `IN`, as openCypher, multi-pattern
   Cypher and `<=`/`>=` already did (#4068). A stored `30.0` did not match
@@ -96,6 +112,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   column name) is now an error. The public `QueryRow` has a new field,
   `entity_names`, so code that builds one without a constructor must add it
   (Issue #4147).
+- A Cypher query that starts with `OPTIONAL MATCH` honors `AS OF` and
+  `BETWEEN` (#4148). Its first node was read from the current state, so a
+  question about the past got today's nodes with no error. It now reads the
+  nodes `MATCH` reads, and gives one null row when there are none. `EXPLAIN`
+  shows the node scan under `OptionalApply`. In the Rust API, the physical plan
+  step `OptionalPhysicalStep::Scan` no longer has a `label`: the scan is the
+  `input` of `PhysicalOp::OptionalApply`.
 ### Changed
 
 - **Breaking:** `QueryOp::VectorSearch.metric` and
@@ -121,12 +144,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExactVectorSearch`.
 - A query on the default vector property reads `embedding`. With several vector
   indexes it read the property that is first in the alphabet.
+- The changefeed catch-up loop no longer skips changes that commit while a
+  subscription is being created (#4063). `subscribe_changes` now waits for a
+  commit in progress, so each commit is either visible to `list_changes` or
+  delivered live. This covers the Rust API, MCP `await_changes`, and HTTP
+  `/changes/await` and `/changes/stream`. `await_changes` also returns changes
+  whose commit timestamp is ahead of the wallclock; before, it skipped them or
+  refused its own `resume_token`.
 ### Fixed
 
 - MCP token budgets: the resume call of a cut `list_nodes`, `traverse` or
   `find_nodes_at_time` page returned rows past the page the caller asked for,
   because it kept the original `limit`. It now stops where that page stopped
   (Issue #4094).
+- MCP and HTTP `hybrid_query` applies every argument to every combination
+  (Issue #4118). It used to read only the arguments of one entry point and
+  silently ignored the rest:
+  - `top_k` bounds the result in every namespace scope. Without `top_k`, a
+    vector query returns at most 10 rows, as `namespace: "all"` already did.
+  - `query_embedding` ranks a start node or a traversal, and each row has its
+    `similarity_score`.
+  - `filter_label` filters vector searches and traversals.
+  - `vector_property` names the index that is searched.
+  - `valid_time` and `transaction_time`, alone or together, apply to every
+    query. A traversal with both times returned the start node.
+  - The provenance filter runs before `limit` on traversals and label scans.
+  - An argument with no effect is an `INVALID_ARGUMENT`, for example `top_k`
+    without `query_embedding`.
 - MCP token budgets: a request with long arguments (a long label or filter
   value) could be refused as too small a budget although fewer rows would have
   fit. The cut now counts the resume call at its real size.
@@ -134,6 +178,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that a tool does not take on every plain HTTP tool route, writes included.
   History, lineage, `/changes`, the `at_time` and `diff` routes and others
   dropped the key and answered as if it was not sent (#4150).
+- `ORDER BY` on a property that holds several types, such as numbers and a
+  string, now sorts. The comparators called values of different types equal,
+  which is not a total order: under 21 rows the numbers came back out of order,
+  and from 21 rows the sort could panic (`INTERNAL` over MCP and HTTP, a panic
+  in the caller's thread in Rust). AQL, SQL and Cypher now use one openCypher
+  order. Ascending: lists, vectors, byte arrays, strings, booleans, numbers,
+  null. An integer and a float compare by exact value, `NaN` is above every
+  other number, and a stored null sorts with a missing property. `min` and
+  `max` use the same order, so on mixed values they no longer depend on input
+  order. `UNWIND ... ORDER BY` accepts a mixed list instead of refusing it
+  (Issue #4075).
 
 ## [0.5.0] - 2026-12-23
 

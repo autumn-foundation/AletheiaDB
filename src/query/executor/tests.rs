@@ -349,7 +349,7 @@ fn test_execute_indexed_traversal() {
                 node_ids: vec![alice],
             }),
             direction: crate::query::ir::Direction::Outgoing,
-            label: Some("KNOWS".to_string()),
+            labels: vec!["KNOWS".to_string()],
             min_depth: 1,
             depth: 1,
             temporal_context: None,
@@ -544,7 +544,7 @@ fn test_plan_needs_edge_binding_detects_edge_var_references() {
     let traversal = |input: PhysicalOp| PhysicalOp::IndexedTraversal {
         input: Box::new(input),
         direction: Direction::Outgoing,
-        label: Some("KNOWS".to_string()),
+        labels: vec!["KNOWS".to_string()],
         min_depth: 1,
         depth: 1,
         temporal_context: None,
@@ -602,7 +602,7 @@ fn test_row_needs_builds_paths_only_when_a_reader_sees_them() {
     let traversal = |input: PhysicalOp| PhysicalOp::IndexedTraversal {
         input: Box::new(input),
         direction: Direction::Outgoing,
-        label: Some("KNOWS".to_string()),
+        labels: vec!["KNOWS".to_string()],
         min_depth: 1,
         depth: 2,
         temporal_context: None,
@@ -852,7 +852,7 @@ fn test_execute_nested_operations() {
                         node_ids: vec![alice],
                     }),
                     direction: crate::query::ir::Direction::Outgoing,
-                    label: Some("KNOWS".to_string()),
+                    labels: vec!["KNOWS".to_string()],
                     min_depth: 1,
                     depth: 1,
                     temporal_context: None,
@@ -1558,7 +1558,7 @@ fn test_execute_optional_apply_matched() {
             }),
             steps: vec![OptionalPhysicalStep::Traverse {
                 direction: crate::query::ir::Direction::Outgoing,
-                label: Some("KNOWS".to_string()),
+                labels: vec!["KNOWS".to_string()],
                 min_depth: 1,
                 depth: 1,
                 temporal_context: None,
@@ -1593,7 +1593,7 @@ fn test_execute_optional_apply_unmatched_yields_null_row() {
             }),
             steps: vec![OptionalPhysicalStep::Traverse {
                 direction: crate::query::ir::Direction::Outgoing,
-                label: Some("FOLLOWS".to_string()),
+                labels: vec!["FOLLOWS".to_string()],
                 min_depth: 1,
                 depth: 1,
                 temporal_context: None,
@@ -1629,7 +1629,7 @@ fn test_execute_optional_apply_filter_scoped_inside() {
             steps: vec![
                 OptionalPhysicalStep::Traverse {
                     direction: crate::query::ir::Direction::Outgoing,
-                    label: Some("KNOWS".to_string()),
+                    labels: vec!["KNOWS".to_string()],
                     min_depth: 1,
                     depth: 1,
                     temporal_context: None,
@@ -1660,10 +1660,11 @@ fn test_execute_optional_apply_standalone_scan() {
     // Standalone (leading OPTIONAL MATCH) over an empty store: one null row.
     let plan = PhysicalPlan {
         root: PhysicalOp::OptionalApply {
-            input: Box::new(PhysicalOp::Empty),
-            steps: vec![OptionalPhysicalStep::Scan {
+            input: Box::new(PhysicalOp::NodeScan {
                 label: Some("Person".to_string()),
-            }],
+                estimated_rows: 1,
+            }),
+            steps: vec![OptionalPhysicalStep::Scan],
         },
         estimated_cost: Default::default(),
         temporal_context: None,
@@ -1823,7 +1824,7 @@ fn pipe_ops_build_over_empty_input() {
         PhysicalOp::IndexedTraversal {
             input: empty(),
             direction: Direction::Outgoing,
-            label: None,
+            labels: vec![],
             min_depth: 1,
             depth: 1,
             temporal_context: None,
