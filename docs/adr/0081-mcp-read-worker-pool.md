@@ -1,4 +1,4 @@
-# ADR-0079: Timed MCP Reads Run on a Per-Server Worker Pool
+# ADR-0081: Timed MCP Reads Run on a Per-Server Worker Pool
 
 **Status:** Accepted
 **Date:** 2026-12-24

@@ -1,4 +1,4 @@
-//! Worker threads for timed MCP reads (Issue #4104, ADR-0079).
+//! Worker threads for timed MCP reads (Issue #4104, ADR-0081).
 //!
 //! A timed read runs on a worker while the caller waits with a deadline. A
 //! worker that finishes a read parks and takes the next one, so a steady load

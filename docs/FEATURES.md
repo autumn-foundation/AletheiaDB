@@ -468,7 +468,7 @@ unchanged under the default config, but the zero-overhead inline path applies
 on a timeout-race worker (exactly like the `query` tool) — response-identical
 but not free. Workers come from a per-server pool that reuses its threads
 (`src/mcp/server/worker_pool.rs`, Issue #4104,
-[ADR-0079](adr/0079-mcp-read-worker-pool.md)), so a call pays for a handoff to
+[ADR-0081](adr/0081-mcp-read-worker-pool.md)), so a call pays for a handoff to
 another thread and back, not for a new thread; `benches/mcp_timed_reads.rs`
 measures it. The `max_in_flight_queries` cap
 (default 64) is a **single shared pool** across the `query` tool and these

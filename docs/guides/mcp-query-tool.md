@@ -988,7 +988,7 @@ A worker that **panics** mid-computation is reported as a non-retriable
 become an invisible, infinitely-retriable "timeout".
 
 Workers are reused (Issue #4104,
-[ADR-0079](../adr/0079-mcp-read-worker-pool.md)). Each server keeps a pool of
+[ADR-0081](../adr/0081-mcp-read-worker-pool.md)). Each server keeps a pool of
 threads: a finished worker takes the next timed call, and a worker that is idle
 for 10 seconds ends. The in-flight cap also bounds the pool, so the default cap
 allows at most 64 worker threads.
