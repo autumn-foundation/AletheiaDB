@@ -316,6 +316,16 @@ impl PhysicalPlan {
             PhysicalOp::Limit { count, offset, .. } => {
                 line.push_str(&format!(" (count={count}, offset={offset})"));
             }
+            PhysicalOp::ExactVectorSearch {
+                k,
+                property_key,
+                metric,
+                ..
+            } => {
+                line.push_str(&format!(
+                    " (k={k}, metric={metric}) [property={property_key}]"
+                ));
+            }
             PhysicalOp::VectorRerank { k, .. } => {
                 line.push_str(&format!(" (k={k})"));
             }
@@ -353,6 +363,7 @@ impl PhysicalPlan {
             // Unary operators
             PhysicalOp::Filter { input, .. }
             | PhysicalOp::VectorRerank { input, .. }
+            | PhysicalOp::ExactVectorSearch { input, .. }
             | PhysicalOp::Sort { input, .. }
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }
@@ -648,6 +659,23 @@ pub enum PhysicalOp {
         score_alias: Option<String>,
     },
 
+    /// Exact k-NN: score every input row and keep the `k` nearest.
+    ///
+    /// Answers a vector search whose metric the vector index does not have.
+    /// The scores are on the scale an index with `metric` gives.
+    ExactVectorSearch {
+        /// Input operator (a node scan)
+        input: Box<PhysicalOp>,
+        /// Query embedding
+        embedding: Arc<[f32]>,
+        /// Number of results
+        k: usize,
+        /// Property that holds the vectors
+        property_key: String,
+        /// Metric that scores each row
+        metric: VectorMetric,
+    },
+
     /// Sort by one or more keys (stable, multi-key).
     ///
     /// `keys` lists `(key, descending)` pairs in **precedence order**: the
@@ -837,6 +865,7 @@ impl PhysicalOp {
             PhysicalOp::Except { .. } => "Except",
             PhysicalOp::Filter { .. } => "Filter",
             PhysicalOp::VectorRerank { .. } => "VectorRerank",
+            PhysicalOp::ExactVectorSearch { .. } => "ExactVectorSearch",
             PhysicalOp::Sort { .. } => "Sort",
             PhysicalOp::Limit { .. } => "Limit",
             PhysicalOp::Project { .. } => "Project",
@@ -892,6 +921,7 @@ impl PhysicalOp {
             PhysicalOp::IndexedTraversal { input, .. }
             | PhysicalOp::Filter { input, .. }
             | PhysicalOp::VectorRerank { input, .. }
+            | PhysicalOp::ExactVectorSearch { input, .. }
             | PhysicalOp::Sort { input, .. }
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }
@@ -1032,6 +1062,18 @@ impl PhysicalOp {
                     input.explain_indent(indent + 1)
                 )
             }
+            PhysicalOp::ExactVectorSearch {
+                input,
+                k,
+                property_key,
+                metric,
+                ..
+            } => {
+                format!(
+                    "{prefix}{name} (k: {k}, metric: {metric}, prop: {property_key})\n{}",
+                    input.explain_indent(indent + 1)
+                )
+            }
             PhysicalOp::VectorRerank { input, k, .. } => {
                 format!(
                     "{prefix}{name} (k: {})\n{}",
@@ -1091,6 +1133,7 @@ impl PhysicalOp {
             PhysicalOp::IndexedTraversal { input, .. }
             | PhysicalOp::Filter { input, .. }
             | PhysicalOp::VectorRerank { input, .. }
+            | PhysicalOp::ExactVectorSearch { input, .. }
             | PhysicalOp::Sort { input, .. }
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }

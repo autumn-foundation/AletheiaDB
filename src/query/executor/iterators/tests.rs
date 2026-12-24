@@ -633,6 +633,15 @@ fn edge_mode_filter_matches_edge_type() {
     assert_eq!(filter_edge_ids_edge_mode(edges, predicate), vec![1]);
 }
 
+/// An edge row answers a label check with its type, and never has a node id.
+#[test]
+fn edge_mode_filter_has_label_and_has_node_id() {
+    let ids = |predicate| filter_edge_ids_edge_mode(vec![edge_with_since(1, 2020)], predicate);
+    assert_eq!(ids(Predicate::HasLabel("KNOWS".into())), [1]);
+    assert!(ids(Predicate::HasLabel("LIKES".into())).is_empty());
+    assert!(ids(Predicate::HasNodeId(NodeId::new(1).unwrap())).is_empty());
+}
+
 #[test]
 fn edge_mode_filter_matches_edge_label_alias() {
     // `label` is an accepted alias for the edge type.
@@ -3321,6 +3330,10 @@ fn test_evaluate_null_all_predicate_arms() {
         key: "x".into(),
         suffix: "a".into(),
     }));
+
+    // A null binding has no label and no id.
+    assert!(!eval(&Predicate::HasLabel("Person".into())));
+    assert!(!eval(&Predicate::HasNodeId(NodeId::new(1).unwrap())));
 
     // A null binding has no properties.
     assert!(!eval(&Predicate::Exists("x".into())));

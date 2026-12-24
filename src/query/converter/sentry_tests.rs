@@ -4,7 +4,7 @@ use crate::query::parser::Parser;
 
 #[test]
 fn test_start_node_optimization_with_parameter() {
-    // 🎯 Target: convert_node_pattern optimization for id lookup
+    // 🎯 Target: convert_first_node optimization for id lookup
     // 💣 Risk: Optimization missed when using parameters -> full scan -> slow
     // 🧪 Strategy: Bind a parameter for ID and check for QueryOp::StartNode
 
@@ -53,7 +53,7 @@ fn test_comparison_asymmetry() {
 
 #[test]
 fn test_invalid_node_id_in_match() {
-    // 🎯 Target: convert_node_pattern with invalid ID
+    // 🎯 Target: convert_first_node with invalid ID
     // 💣 Risk: Undefined behavior or panic
     // 🧪 Strategy: Use negative ID (invalid for u64 NodeId)
 
@@ -68,7 +68,7 @@ fn test_invalid_node_id_in_match() {
 
 #[test]
 fn test_duplicate_property_keys() {
-    // 🎯 Target: convert_node_pattern property handling
+    // 🎯 Target: convert_first_node property handling
     // 💣 Risk: Ambiguous behavior
     // 🧪 Strategy: Use duplicate keys
 
@@ -82,13 +82,13 @@ fn test_duplicate_property_keys() {
         .iter()
         .filter(|op| matches!(op, QueryOp::Filter(_)))
         .count();
-    // convert_node_pattern generates QueryOp::Filter for each property
+    // convert_first_node generates QueryOp::Filter for each property
     assert_eq!(filters, 2);
 }
 
 #[test]
 fn test_start_node_optimization_preserves_filters() {
-    // 🎯 Target: convert_node_pattern optimization correctness
+    // 🎯 Target: convert_first_node optimization correctness
     // 💣 Risk: Optimization drops other filters (e.g. {id: 1, active: true} -> active ignored)
     // 🧪 Strategy: Bind parameter for ID, add another property, verify both StartNode and Filter present
 
@@ -113,7 +113,7 @@ fn test_start_node_optimization_preserves_filters() {
 
 #[test]
 fn test_start_node_optimization_with_integer_parameter() {
-    // 🎯 Target: convert_node_pattern optimization with Integer value
+    // 🎯 Target: convert_first_node optimization with Integer value
     // 💣 Risk: Integer parameters (common from JSON) not optimizing
     // 🧪 Strategy: Bind ParameterValue::Value(Int) instead of NodeId
 
@@ -276,7 +276,7 @@ fn test_parameter_not_found_error() {
 
 #[test]
 fn test_start_node_optimization_preserves_labels() {
-    // 🎯 Target: convert_node_pattern optimization security
+    // 🎯 Target: convert_first_node optimization security
     // 💣 Risk: Optimization drops label check (e.g. MATCH (n:Secret {id: 1}) returns node 1 even if not Secret)
     // 🧪 Strategy: Bind parameter for ID, include label, verify both StartNode and FilterLabel present
 
@@ -357,7 +357,7 @@ fn test_filter_before_project() {
 
 #[test]
 fn test_inline_property_filter_does_not_use_start_node() {
-    // 🎯 Target: convert_node_pattern "id" check
+    // 🎯 Target: convert_first_node "id" check
     // 💣 Risk: Treating other properties as ID -> StartNode optimization -> Wrong results
     // 🧪 Strategy: Match with inline property (not id), ensure StartNode is NOT used.
 
@@ -399,4 +399,52 @@ fn test_convert_string_predicate_unreachable() {
         property: "prop".to_string(),
     });
     let _ = converter.convert_string_predicate(&expr, &EdgeScope::default());
+}
+
+/// Labels and inline properties of a later node become filters right after
+/// the hop that reaches it, and `WHERE` conditions follow them.
+#[test]
+fn later_node_constraints_follow_their_hop() {
+    let ast =
+        Parser::parse("MATCH (a)-[:R]->(b:B {id: $id, k: 1})-[:R]->(c:C) WHERE b.x = 2 RETURN c")
+            .unwrap();
+    let id = NodeId::new(7).unwrap();
+    for param in [
+        ParameterValue::NodeId(id),
+        ParameterValue::Value(PredicateValue::Int(7)),
+    ] {
+        let mut converter = AstConverter::new();
+        converter.bind("id", param);
+        let ops = converter.convert(&ast).unwrap().ops;
+        let hop = QueryOp::TraverseOut {
+            label: Some("R".to_string()),
+            depth: TraversalDepth::Exact(1),
+        };
+        let filters = |ops: &[QueryOp]| format!("{ops:?}");
+        assert_eq!(
+            filters(&ops[1..8]),
+            filters(&[
+                hop.clone(),
+                QueryOp::FilterLabel("B".to_string()),
+                QueryOp::Filter(Predicate::HasNodeId(id)),
+                QueryOp::Filter(Predicate::eq("k", 1i64)),
+                QueryOp::Filter(Predicate::eq("x", 2i64)),
+                hop,
+                QueryOp::FilterLabel("C".to_string()),
+            ])
+        );
+    }
+}
+
+#[test]
+fn inline_id_refuses_a_value_that_is_not_a_node_id() {
+    let ast = Parser::parse("MATCH (a {id: $id}) RETURN a").unwrap();
+    for param in [
+        ParameterValue::Value(PredicateValue::String("x".to_string())),
+        ParameterValue::Embedding(Arc::from([0.1f32].as_slice())),
+    ] {
+        let mut converter = AstConverter::new();
+        converter.bind("id", param);
+        assert!(converter.convert(&ast).is_err());
+    }
 }

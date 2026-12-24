@@ -95,8 +95,10 @@ pub enum QueryOp {
         embedding: Arc<[f32]>,
         /// Number of results to return
         k: usize,
-        /// Distance metric to use
-        metric: DistanceMetric,
+        /// Distance metric to use. `None` uses the metric of the property's
+        /// vector index. A metric the index does not have is scored exactly,
+        /// with a scan.
+        metric: Option<DistanceMetric>,
         /// Property key containing the embedding (default: "embedding")
         property_key: Option<String>,
     },
@@ -123,9 +125,9 @@ pub enum QueryOp {
         property_key: Option<String>,
         /// Distance/similarity metric selected by the calling surface (e.g. the
         /// Cypher `vector.cosine` / `vector.euclidean` / `vector.dot_product`
-        /// function name). Determines how each candidate is scored; `Cosine`
-        /// reproduces the historical default.
-        metric: VectorMetric,
+        /// function name). Determines how each candidate is scored. `None` uses
+        /// the metric of the property's vector index.
+        metric: Option<VectorMetric>,
         /// Optional threshold that keeps only rows whose similarity score
         /// satisfies the comparison (Cypher `WHERE vector.similarity(...) > t`).
         /// `None` ranks/keeps all input rows.
@@ -260,7 +262,8 @@ pub enum QueryOp {
 
     /// Keep or read a named `MATCH` variable on each row (Issue #4001). The
     /// AQL converter emits it only when `RETURN`, `ORDER BY` or `COUNT(v.key)`
-    /// reads a variable other than the last node of the pattern.
+    /// reads a variable other than the last node of the pattern. The Cypher
+    /// converter emits it only for a `RETURN` with an aliased vector score.
     Variables(VariableOp),
 }
 
@@ -279,6 +282,16 @@ pub enum VariableOp {
     Select(String),
     /// Replace the saved entities with the items `RETURN` names.
     Return(Vec<ReturnedItem>),
+    /// Name what `RETURN` gives beside an aliased vector score (Issue #4147).
+    /// Every item reads the row's own entity, so no variable is saved. The row
+    /// keeps that entity: a bare variable adds its name to it, and a property
+    /// adds a column.
+    ReturnScored {
+        /// The items beside the score, in `RETURN` order.
+        items: Vec<ReturnedItem>,
+        /// How many of `items` come before the score.
+        score_at: usize,
+    },
 }
 
 /// One `RETURN` item: a variable, or a property of one (Issue #4001).
@@ -772,10 +785,18 @@ pub enum Predicate {
     /// `false`.
     EdgeScoped(Box<Predicate>),
 
+    /// The node (or edge) has this label. The label is not a property, so a
+    /// stored property of any name never answers this (Issue #4121).
+    HasLabel(String),
+
+    /// The row's node has this id. AQL lowers an inline `{id: X}` on a node
+    /// after the first one to this (Issue #4116). An edge row never matches.
+    HasNodeId(NodeId),
+
     /// Filter on a version's write-time provenance (Issue #3354a).
     ///
-    /// Unlike every other [`Predicate`] variant (which reads a stored *property*
-    /// of the row entity), this reads the [`Provenance`](crate::core::provenance::Provenance)
+    /// Unlike the property variants of [`Predicate`] (which read a stored
+    /// *property* of the row entity), this reads the [`Provenance`](crate::core::provenance::Provenance)
     /// bundle recorded on the version the row represents — resolved from the
     /// entity's version id at the query's bi-temporal coordinate, so an `AS OF`
     /// query filters on the provenance recorded on the version visible at that

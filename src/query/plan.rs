@@ -169,8 +169,8 @@ pub enum ScanOp {
         k: usize,
         /// Optional label filter
         label_filter: Option<String>,
-        /// Distance metric
-        metric: DistanceMetric,
+        /// Distance metric (None = the metric of the vector index)
+        metric: Option<DistanceMetric>,
         /// Property key containing the embedding (None = "embedding")
         property_key: Option<String>,
     },
@@ -275,8 +275,9 @@ pub enum UnaryOp {
         top_k: Option<usize>,
         /// Property key containing the embedding (None = "embedding")
         property_key: Option<String>,
-        /// Distance/similarity metric selected by the calling surface.
-        metric: VectorMetric,
+        /// Distance/similarity metric selected by the calling surface (None =
+        /// the metric of the vector index).
+        metric: Option<VectorMetric>,
         /// Optional similarity-score threshold (keeps only passing rows).
         threshold: Option<ScoreThreshold>,
         /// Optional output-column alias for the materialized similarity score.

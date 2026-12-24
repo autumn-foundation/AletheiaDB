@@ -23,7 +23,7 @@ fn test_has_vector_ops() {
         embedding: Arc::from([1.0f32; 384].as_slice()),
         k: 10,
         label_filter: None,
-        metric: DistanceMetric::Cosine,
+        metric: Some(DistanceMetric::Cosine),
         property_key: None,
     });
 
@@ -34,7 +34,7 @@ fn test_has_vector_ops() {
             embedding: Arc::from([1.0f32; 384].as_slice()),
             top_k: Some(10),
             property_key: None,
-            metric: crate::core::vector::DistanceMetric::Cosine,
+            metric: Some(crate::core::vector::DistanceMetric::Cosine),
             threshold: None,
             score_alias: None,
         },

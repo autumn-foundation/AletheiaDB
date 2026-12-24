@@ -210,3 +210,25 @@ fn a_first_node_needs_every_listed_label() {
     }
     assert_eq!(names(&db, "MATCH (x:Q:Q) RETURN x"), ["q"]);
 }
+
+/// Type alternation and the labels of a later node restrict a hop together.
+#[test]
+fn listed_types_combine_with_the_label_of_the_reached_node() {
+    let db = graph();
+    let id = |n: &str, label: &str| {
+        db.create_node(label, PropertyMapBuilder::new().insert("n", n).build())
+            .unwrap()
+    };
+    let (hub, p, q) = (id("hub", "Hub"), id("p", "P"), id("q", "Q"));
+    db.create_edge(hub, p, "KNOWS", PropertyMap::new()).unwrap();
+    db.create_edge(hub, q, "LIKES", PropertyMap::new()).unwrap();
+    let from_hub = |to: &str| {
+        names(
+            &db,
+            &format!("MATCH (h:Hub)-[:KNOWS|LIKES]->({to}) RETURN y"),
+        )
+    };
+    assert_eq!(from_hub("y"), ["p", "q"]);
+    assert_eq!(from_hub("y:Q"), ["q"]);
+    assert!(from_hub("y:P:Q").is_empty());
+}
