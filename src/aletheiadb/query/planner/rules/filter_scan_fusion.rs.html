@@ -120,7 +120,7 @@
 <a href=#120 id=120 data-nosnippet>120</a>    </span><span class="kw">fn </span>fuse(<span class="kw-2">&amp;</span><span class="self">self</span>, op: <span class="kw-2">&amp;</span>LogicalOp) -&gt; <span class="prelude-ty">Option</span>&lt;LogicalOp&gt; {
 <a href=#121 id=121 data-nosnippet>121</a>        <span class="kw">match </span>op {
 <a href=#122 id=122 data-nosnippet>122</a>            <span class="comment">// Pattern: Filter(Eq { key, value }) over NodeScan { label: Some(l) }
-<a href=#123 id=123 data-nosnippet>123</a>            // Skip pseudo-keys like "_label" which are internal label filters, not properties.
+<a href=#123 id=123 data-nosnippet>123</a>            // Keys that start with `_` stay in the filter.
 <a href=#124 id=124 data-nosnippet>124</a>            </span>LogicalOp::Unary {
 <a href=#125 id=125 data-nosnippet>125</a>                op: filter @ UnaryOp::Filter(Predicate::Eq { key, value }),
 <a href=#126 id=126 data-nosnippet>126</a>                input,
@@ -189,8 +189,8 @@
 <a href=#189 id=189 data-nosnippet>189</a>    }
 <a href=#190 id=190 data-nosnippet>190</a>}
 <a href=#191 id=191 data-nosnippet>191</a>
-<a href=#192 id=192 data-nosnippet>192</a><span class="doccomment">/// The first conjunct that a `PropertyScan` can answer: an `Eq` on a real
-<a href=#193 id=193 data-nosnippet>193</a>/// property (keys starting with `_`, such as `_label`, are internal filters).
+<a href=#192 id=192 data-nosnippet>192</a><span class="doccomment">/// The first conjunct that a `PropertyScan` can answer: an `Eq` on a
+<a href=#193 id=193 data-nosnippet>193</a>/// property whose key does not start with `_`.
 <a href=#194 id=194 data-nosnippet>194</a>/// Returns its position, key and value. This rule cannot see which keys are
 <a href=#195 id=195 data-nosnippet>195</a>/// indexed; physical planning may move the scan to a later conjunct whose
 <a href=#196 id=196 data-nosnippet>196</a>/// equality index holds fewer nodes (`super::super::index_choice`).
