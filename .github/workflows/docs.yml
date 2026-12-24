@@ -42,6 +42,8 @@ jobs:
     needs: build-docs
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && github.ref == 'refs/heads/trunk'
+    permissions:
+      contents: write
     steps:
       - name: Download documentation artifacts
         uses: actions/download-artifact@v8
@@ -50,11 +52,12 @@ jobs:
           path: ./docs
 
       - name: Deploy to GitHub Pages
-        uses: peaceiris/actions-gh-pages@v3
+        uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./docs
-          force_orphan: true
+          # The benchmark workflow publishes to the same branch.
+          keep_files: true
 
   check-docs:
     name: Check Documentation Quality

@@ -324,7 +324,7 @@ async fn event_driven_delivery_is_ordered_and_lossless() {
     // Cursor-ascending order.
     let keys: Vec<_> = collected.iter().map(key).collect();
     let mut sorted = keys.clone();
-    sorted.sort();
+    sorted.sort_unstable();
     assert_eq!(keys, sorted, "records delivered in cursor-ascending order");
 
     // Lossless: each commit is one node-create record, delivered exactly once.

@@ -220,7 +220,7 @@ impl HttpShardClient {
             .build()
             .map_err(|e| NetworkError::ConnectionFailed {
                 shard_id,
-                reason: format!("Failed to create HTTP client: {}", e),
+                reason: format!("Failed to create HTTP client: {e}"),
             })?;
 
         Ok(Self {
@@ -301,7 +301,7 @@ impl HttpShardClient {
         Err(
             last_error.unwrap_or_else(|| NetworkError::ConnectionFailed {
                 shard_id: self.shard_id,
-                reason: format!("Unknown error in {}", operation),
+                reason: format!("Unknown error in {operation}"),
             }),
         )
     }
@@ -316,8 +316,7 @@ impl HttpShardClient {
         Err(NetworkError::ConnectionFailed {
             shard_id: self.shard_id,
             reason: format!(
-                "RPC not available: enable 'sharding-rpc' feature for {} operation",
-                operation
+                "RPC not available: enable 'sharding-rpc' feature for {operation} operation"
             ),
         })
     }
@@ -367,7 +366,7 @@ impl HttpShardClient {
         }
 
         response.json().map_err(|e| {
-            NetworkError::SerializationError(format!("Failed to deserialize response: {}", e))
+            NetworkError::SerializationError(format!("Failed to deserialize response: {e}"))
         })
     }
 
@@ -401,7 +400,7 @@ impl HttpShardClient {
         }
 
         response.json().map_err(|e| {
-            NetworkError::SerializationError(format!("Failed to deserialize response: {}", e))
+            NetworkError::SerializationError(format!("Failed to deserialize response: {e}"))
         })
     }
 }

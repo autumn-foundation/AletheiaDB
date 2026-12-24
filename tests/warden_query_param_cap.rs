@@ -60,7 +60,7 @@ async fn oversized_embedding_parameter_is_rejected_with_400() {
     // the body compact (~200 KB) — well under GENEROUS_BODY_LIMIT, so the byte
     // gate cannot fire and the `400` must originate in the converter.
     let big_embedding: Vec<serde_json::Value> =
-        (0..MAX_VECTOR_DIMENSIONS + 1).map(|_| json!(1)).collect();
+        (0..=MAX_VECTOR_DIMENSIONS).map(|_| json!(1)).collect();
     let payload = json!({
         "operation": "execute_query",
         "query": "MATCH (n) RETURN n",

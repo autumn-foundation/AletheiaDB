@@ -795,33 +795,31 @@ impl DriftMonitorRegistry {
         };
         #[cfg(feature = "serde")]
         if let Some(path) = path {
-            match std::fs::read_to_string(&path) {
-                Ok(contents) => match serde_json::from_str::<PersistedRegistry>(&contents) {
-                    Ok(parsed) if parsed.version <= PERSIST_FORMAT_VERSION => {
-                        let mut max_id = 0u64;
-                        let mut entries = registry.entries.write();
-                        for pm in parsed.monitors {
-                            if let Some(monitor) = persisted_to_monitor(pm) {
-                                max_id = max_id.max(monitor.id.get());
-                                entries.insert(monitor.id.get(), monitor);
-                            }
+            match crate::storage::durable_write::read_sidecar::<PersistedRegistry>(
+                &path,
+                "drift-monitor registry",
+                PERSIST_FORMAT_VERSION,
+                |p| p.version,
+            ) {
+                crate::storage::durable_write::SidecarRead::Loaded(parsed) => {
+                    let mut max_id = 0u64;
+                    let mut entries = registry.entries.write();
+                    for pm in parsed.monitors {
+                        if let Some(monitor) = persisted_to_monitor(pm) {
+                            max_id = max_id.max(monitor.id.get());
+                            entries.insert(monitor.id.get(), monitor);
                         }
-                        // NIT-8: `saturating_add` guards the (unreachable)
-                        // u64::MAX-monitors edge from a debug panic / release wrap.
-                        registry
-                            .next_id
-                            .store(max_id.saturating_add(1), Ordering::SeqCst);
                     }
-                    _ => {
-                        quarantine(&path);
-                        registry.quarantined.store(true, Ordering::SeqCst);
-                    }
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => {
-                    quarantine(&path);
+                    // NIT-8: `saturating_add` guards the (unreachable)
+                    // u64::MAX-monitors edge from a debug panic / release wrap.
+                    registry
+                        .next_id
+                        .store(max_id.saturating_add(1), Ordering::SeqCst);
+                }
+                crate::storage::durable_write::SidecarRead::Quarantined => {
                     registry.quarantined.store(true, Ordering::SeqCst);
                 }
+                crate::storage::durable_write::SidecarRead::Missing => {}
             }
         }
         Ok(registry)
@@ -932,14 +930,6 @@ impl DriftMonitorRegistry {
             Ok(())
         }
     }
-}
-
-/// Move a corrupt/unreadable sidecar aside (`*.corrupt`) so startup proceeds.
-#[cfg(feature = "serde")]
-fn quarantine(path: &std::path::Path) {
-    let mut corrupt = path.as_os_str().to_owned();
-    corrupt.push(".corrupt");
-    let _ = std::fs::rename(path, std::path::PathBuf::from(corrupt));
 }
 
 #[cfg(feature = "serde")]
@@ -1635,13 +1625,13 @@ impl AletheiaDB {
         let index_metric = index.distance_metric();
         let consistent = matches!(
             (spec.metric, index_metric),
-            (DriftMetric::Cosine, crate::index::vector::DistanceMetric::Cosine)
-                | (
-                    DriftMetric::Euclidean,
-                    crate::index::vector::DistanceMetric::Euclidean
-                )
-                // Angular is a cosine-family refinement permitted on a cosine index.
-                | (DriftMetric::Angular, crate::index::vector::DistanceMetric::Cosine)
+            (
+                DriftMetric::Cosine | DriftMetric::Angular,
+                crate::index::vector::DistanceMetric::Cosine
+            ) | (
+                DriftMetric::Euclidean,
+                crate::index::vector::DistanceMetric::Euclidean
+            )
         );
         if !consistent {
             return Err(invalid_argument(

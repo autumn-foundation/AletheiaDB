@@ -176,7 +176,7 @@ impl<'a> JanusDetector<'a> {
             for (i, v) in data.iter().enumerate() {
                 let d0 = euclidean_distance_sq(&centroids[0], v);
                 let d1 = euclidean_distance_sq(&centroids[1], v);
-                let cluster = if d0 < d1 { 0 } else { 1 };
+                let cluster = usize::from(d0 >= d1);
 
                 if assignments[i] != cluster {
                     changes += 1;

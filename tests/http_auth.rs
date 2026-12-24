@@ -324,7 +324,7 @@ async fn every_registered_route_returns_uniform_401_without_credential() {
         let body: Value = serde_json::from_slice(&resp.body).expect("json 401 body");
         assert_eq!(body["error"]["code"], "UNAUTHENTICATED");
         match &reference_body {
-            None => reference_body = Some(resp.body.clone()),
+            None => reference_body = Some(resp.body),
             Some(reference) => assert_eq!(
                 &resp.body, reference,
                 "401 body must be byte-identical across the whole inventory \
@@ -648,7 +648,7 @@ async fn create_key_with_invalid_name_returns_400() {
     let (client, store, _db) = required_client();
     let admin_key = mint(&store, "root", Role::Admin);
 
-    for name in ["".to_string(), "x".repeat(300)] {
+    for name in [String::new(), "x".repeat(300)] {
         let resp = client
             .post("/admin/keys")
             .header("Authorization", &format!("Bearer {admin_key}"))

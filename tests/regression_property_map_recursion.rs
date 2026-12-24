@@ -54,7 +54,7 @@ fn regression_memory_amplification_prevented() {
     // If it succeeds, it means we handled 10M items without OOM.
     // The key is that it doesn't crash the process.
     if let Err(e) = result {
-        println!("Deserialization failed (unexpected): {:?}", e);
+        println!("Deserialization failed (unexpected): {e:?}");
         // Note: It might fail if we messed up the buffer construction, but shouldn't fail due to OOM.
     } else {
         println!("SUCCESS: Deserialization of max-allowed elements handled safely.");

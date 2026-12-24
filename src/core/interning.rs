@@ -91,7 +91,7 @@ impl fmt::Display for InternedString {
         // Try to resolve using the global interner first
         // This makes debugging much easier by showing the actual string
         // We use resolve_with to avoid allocating a new String just for display
-        let result = GLOBAL_INTERNER.resolve_with(*self, |s| write!(f, "{}", s));
+        let result = GLOBAL_INTERNER.resolve_with(*self, |s| write!(f, "{s}"));
 
         // If resolution failed (e.g. ID from a local interner), fallback to showing ID
         match result {
@@ -104,8 +104,7 @@ impl fmt::Display for InternedString {
 impl fmt::Debug for InternedString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Try to resolve using the global interner first
-        let result =
-            GLOBAL_INTERNER.resolve_with(*self, |s| write!(f, "InternedString(\"{}\")", s));
+        let result = GLOBAL_INTERNER.resolve_with(*self, |s| write!(f, "InternedString(\"{s}\")"));
 
         match result {
             Some(res) => res,
@@ -474,9 +473,8 @@ impl StringInterner {
                     // Safety valve: don't spin forever if something is truly broken
                     if started.elapsed() > MAX_SPIN_WAIT {
                         panic!(
-                            "Deadlock detected in get_all_strings: ID {} never appeared after {:?}. \
-                             This indicates a bug in the interner logic (e.g. rolled back ID not properly handled).",
-                            id, MAX_SPIN_WAIT
+                            "Deadlock detected in get_all_strings: ID {id} never appeared after {MAX_SPIN_WAIT:?}. \
+                             This indicates a bug in the interner logic (e.g. rolled back ID not properly handled)."
                         );
                     }
                 }

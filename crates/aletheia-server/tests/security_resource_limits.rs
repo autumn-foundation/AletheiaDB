@@ -51,7 +51,7 @@ fn resource_limits_are_sourced_from_config() {
     assert_eq!(limits.max_response_bytes, cfg.max_response_bytes);
     assert_eq!(limits.in_flight_cap, cfg.max_in_flight_queries);
     // Conservative defaults: generous, non-zero caps.
-    assert_eq!(limits.timeout, Duration::from_millis(30_000));
+    assert_eq!(limits.timeout, Duration::from_secs(30));
     assert_eq!(limits.max_result_rows, 10_000);
     assert_eq!(limits.max_response_bytes, 8 * 1024 * 1024);
     assert_eq!(limits.in_flight_cap, 64);
@@ -416,12 +416,16 @@ async fn blocking_body_returns_its_value_and_releases_the_slot() {
 
 /// A panicking body is an internal error, never a retriable timeout, and its
 /// slot is released.
+///
+/// The deadline is long because the panic hook runs inside the body: with
+/// `RUST_BACKTRACE=1` and a cold page cache, it takes several seconds to read
+/// the debug info.
 #[tokio::test]
 async fn blocking_body_panic_is_internal_and_releases_the_slot() {
     let limiter = InFlightLimiter::new(1);
     let guard = limiter.try_acquire().expect("slot");
     let out: Result<(), _> =
-        run_blocking_with_timeout(Duration::from_secs(5), false, guard, || panic!("boom")).await;
+        run_blocking_with_timeout(Duration::from_mins(2), false, guard, || panic!("boom")).await;
     assert!(
         matches!(out, Err(AletheiaHttpError::Internal(_))),
         "expected Internal, got {out:?}"

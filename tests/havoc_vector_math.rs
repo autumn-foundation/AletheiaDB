@@ -70,8 +70,8 @@ fn test_cosine_similarity_repro_regression() {
     // This ensures consistency with normalize().
     let res = cosine_similarity(&a, &b).unwrap();
 
-    assert!((-1.0..=1.0).contains(&res), "Result {} out of range", res);
+    assert!((-1.0..=1.0).contains(&res), "Result {res} out of range");
 
     // Should be 0.0 because `a` is effectively zero
-    assert_eq!(res, 0.0, "Result {} should be 0.0 (noise vector)", res);
+    assert_eq!(res, 0.0, "Result {res} should be 0.0 (noise vector)");
 }

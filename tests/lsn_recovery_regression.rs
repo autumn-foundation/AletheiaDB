@@ -14,7 +14,7 @@
 //!   skipped the entire previous session's writes (and duplicate LSNs across
 //!   segments broke LSN total ordering).
 //!
-//! Crash simulation: `std::mem::forget(db)` leaks the `AletheiaDB` handle so
+//! Crash simulation: `db.simulate_crash()` leaks the `AletheiaDB` handle so
 //! `Drop` never runs — no shutdown persist, no manifest update — exactly like
 //! a process kill after the WAL fsync. Because a leaked background
 //! persistence worker keeps running inside the test process, every test uses
@@ -173,7 +173,7 @@ fn assert_history_len(db: &AletheiaDB, id: NodeId, name: &str, expected: usize) 
 /// T1 — Issue #3419 exact repro: the FIRST write after a persist must survive
 /// a crash.
 ///
-/// create A → persist_indexes → create B, C → hard crash (mem::forget) →
+/// create A → persist_indexes → create B, C → hard crash (simulate_crash) →
 /// reopen: A, B, and C must all be present.
 ///
 /// Pre-fix failure mode: manifest stored next-to-allocate LSN N; replay
@@ -208,16 +208,16 @@ fn t1_first_post_persist_write_survives_crash() {
         let b = create_with_embedding(&db, "B", &embedding_b);
         let c = create(&db, "C");
         // Hard crash: no Drop, no shutdown persist.
-        std::mem::forget(db);
+        db.simulate_crash();
         (a, b, c, manifest_after_persist)
     };
 
-    // Sanity: mem::forget really skipped the Drop-time final persist —
+    // Sanity: simulate_crash really skipped the Drop-time final persist —
     // the on-disk manifest LSN must NOT have advanced past the manual persist.
     assert_eq!(
         manifest_lsn(db_path),
         manifest_after_persist,
-        "crash simulation invalid: manifest advanced after mem::forget"
+        "crash simulation invalid: manifest advanced after simulate_crash"
     );
 
     let db = open(db_path);
@@ -268,7 +268,7 @@ fn t2_lsn_allocation_continues_across_sessions() {
         let db = open(db_path);
         assert_node_present(&db, a, "A");
         let d = create(&db, "D");
-        std::mem::forget(db);
+        db.simulate_crash();
         d
     };
 
@@ -314,7 +314,7 @@ fn t3_multi_cycle_zero_loss_and_monotonic_lsns() {
         expected.push((post, format!("post-{cycle}")));
 
         last_session_end_lsn = db.__test_current_wal_lsn();
-        std::mem::forget(db);
+        db.simulate_crash();
     }
 
     let db = open(db_path);
@@ -366,7 +366,7 @@ fn t4_persist_then_crash_without_post_persist_writes() {
         let db = open(db_path);
         let a = create(&db, "A");
         db.persist_indexes().expect("manual persist");
-        std::mem::forget(db);
+        db.simulate_crash();
         a
     };
 
@@ -388,7 +388,7 @@ fn t4_persist_then_crash_without_post_persist_writes() {
         );
 
         let b = create(&db, "B");
-        std::mem::forget(db);
+        db.simulate_crash();
         b
     };
 
@@ -432,7 +432,7 @@ fn t6_wal_only_full_replay_without_manifest() {
         let a = create(&db, "A");
         let b = create(&db, "B");
         // Synchronous mode: entries are already fsynced; crash.
-        std::mem::forget(db);
+        db.simulate_crash();
         (a, b)
     };
 
@@ -494,7 +494,7 @@ fn t7_write_racing_persist_is_neither_lost_nor_duplicated() {
         });
 
         // Crash without any final persist.
-        std::mem::forget(db);
+        db.simulate_crash();
         ids
     };
 
@@ -562,7 +562,7 @@ fn t8_manifest_lsn_floor_survives_wal_truncation() {
              next LSN {next_lsn} < manifest {manifest}"
         );
         let b = create(&db, "B");
-        std::mem::forget(db);
+        db.simulate_crash();
         b
     };
 
@@ -630,7 +630,7 @@ fn t9_recovery_and_seeding_across_rotated_segments() {
                 (id, name)
             })
             .collect();
-        std::mem::forget(db);
+        db.simulate_crash();
         ids
     };
 
@@ -660,7 +660,7 @@ fn t9_recovery_and_seeding_across_rotated_segments() {
         assert_eq!(db.node_count(), WRITES);
         let extra = create(&db, "post-rotation");
         session_end_lsn = db.__test_current_wal_lsn();
-        std::mem::forget(db);
+        db.simulate_crash();
         extra
     };
 
@@ -710,7 +710,7 @@ fn t10_deleted_node_id_is_never_reissued_across_restart() {
         let b = create(&db, "B");
         db.write(|tx| tx.delete_node(b)).expect("delete B");
         db.persist_indexes().expect("manual persist");
-        std::mem::forget(db);
+        db.simulate_crash();
         (a, b)
     };
 
@@ -724,7 +724,7 @@ fn t10_deleted_node_id_is_never_reissued_across_restart() {
             "id generator reissued deleted node B's id to C — seeding must \
              cover HISTORICAL (deleted) entities, not just the live snapshot"
         );
-        std::mem::forget(db);
+        db.simulate_crash();
         c
     };
 
@@ -785,7 +785,7 @@ fn t11_constructor_tolerates_torn_wal_tail() {
         create(&db, "A");
         create(&db, "B");
         let lsn = db.__test_current_wal_lsn();
-        std::mem::forget(db); // crash: leave segments exactly as fsynced
+        db.simulate_crash(); // crash: leave segments exactly as fsynced
         lsn
     };
     assert!(session1_end_lsn > 1, "session 1 must have allocated LSNs");
@@ -852,7 +852,7 @@ fn t11_constructor_tolerates_torn_wal_tail() {
 ///
 /// Layout: declare constraint → create A → persist_indexes (manifest LSN now
 /// sits above the constraint declaration) → create tail B → hard crash
-/// (mem::forget) → reopen.
+/// (simulate_crash) → reopen.
 #[test]
 fn t3429_below_manifest_constraint_and_tail_survive_single_pass_startup() {
     let _g = lock();
@@ -882,7 +882,7 @@ fn t3429_below_manifest_constraint_and_tail_survive_single_pass_startup() {
             .expect("create tail B");
 
         // Hard crash: no Drop, no shutdown persist.
-        std::mem::forget(db);
+        db.simulate_crash();
         (a, b, manifest_after_persist)
     };
 
@@ -959,7 +959,7 @@ fn t12_open_succeeds_when_the_saved_history_is_ahead_of_the_manifest() {
             .expect("retract C");
         db.persist_indexes().expect("second persist");
         std::fs::copy(&early_manifest, &manifest).expect("restore the early manifest");
-        std::mem::forget(db);
+        db.simulate_crash();
         (a, b, c)
     };
 

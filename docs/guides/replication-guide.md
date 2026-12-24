@@ -151,6 +151,11 @@ This is the part to internalize before relying on a replica for anything:
   [ADR-0067](../adr/0067-replication-feed-skips-recorded-lsn-holes.md).
   Upgrade replicas before the primary: a replica before protocol version 2
   stops at a hole, as before.
+- **A replica reports the primary's version ids** (Issue #4143). Protocol
+  version 3 sends the version id of each create. The two sides use the lower of
+  their versions, so a new replica works with an old primary and the reverse.
+  Until both run the new build, a create can have another `version_id` on the
+  replica than on the primary.
 - **A paused/disconnected replica simply stops advancing** — it does not
   serve stale-but-moving data incorrectly, it serves a **frozen**,
   internally consistent snapshot at its last applied position until the

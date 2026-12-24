@@ -46,11 +46,12 @@ fn test_large_dataset_recovery_10k_nodes() -> Result<()> {
     let wal_config = ConcurrentWalSystemConfig::new(wal_dir.clone());
     let wal = ConcurrentWalSystem::new(wal_config)?;
 
-    println!("Creating {} nodes...", LARGE_DATASET_NODE_COUNT);
+    println!("Creating {LARGE_DATASET_NODE_COUNT} nodes...");
     let create_start = Instant::now();
 
     for i in 1..=LARGE_DATASET_NODE_COUNT {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("LargeNode").unwrap(),
             properties: PropertyMapBuilder::new()
@@ -62,7 +63,7 @@ fn test_large_dataset_recovery_10k_nodes() -> Result<()> {
         })?;
 
         if i % 1000 == 0 {
-            println!("  Created {} nodes...", i);
+            println!("  Created {i} nodes...");
         }
     }
     wal.flush()?;
@@ -96,8 +97,7 @@ fn test_large_dataset_recovery_10k_nodes() -> Result<()> {
     assert_eq!(
         current.node_count(),
         LARGE_DATASET_NODE_COUNT as usize,
-        "All {} nodes should be recovered",
-        LARGE_DATASET_NODE_COUNT
+        "All {LARGE_DATASET_NODE_COUNT} nodes should be recovered"
     );
 
     // Verify historical versions
@@ -138,9 +138,10 @@ fn test_large_dataset_recovery_50k_edges() -> Result<()> {
     // We'll use 1000 nodes for better edge distribution
     let node_count = 1000_u64;
 
-    println!("Creating {} nodes...", node_count);
+    println!("Creating {node_count} nodes...");
     for i in 1..=node_count {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Node").unwrap(),
             properties: PropertyMap::new(),
@@ -149,7 +150,7 @@ fn test_large_dataset_recovery_50k_edges() -> Result<()> {
         })?;
     }
 
-    println!("Creating {} edges...", LARGE_DATASET_EDGE_COUNT);
+    println!("Creating {LARGE_DATASET_EDGE_COUNT} edges...");
     let create_start = Instant::now();
 
     for i in 1..=LARGE_DATASET_EDGE_COUNT {
@@ -158,6 +159,7 @@ fn test_large_dataset_recovery_50k_edges() -> Result<()> {
         let target = (((i - 1) * 7) % node_count) + 1; // Different pattern for target
 
         wal.append(WalOperation::CreateEdge {
+            version_id: None,
             edge_id: EdgeId::new(i).unwrap(),
             source: NodeId::new(source).unwrap(),
             target: NodeId::new(target).unwrap(),
@@ -168,7 +170,7 @@ fn test_large_dataset_recovery_50k_edges() -> Result<()> {
         })?;
 
         if i % 10000 == 0 {
-            println!("  Created {} edges...", i);
+            println!("  Created {i} edges...");
         }
     }
     wal.flush()?;
@@ -203,8 +205,7 @@ fn test_large_dataset_recovery_50k_edges() -> Result<()> {
     assert_eq!(
         current.edge_count(),
         LARGE_DATASET_EDGE_COUNT as usize,
-        "All {} edges should be recovered",
-        LARGE_DATASET_EDGE_COUNT
+        "All {LARGE_DATASET_EDGE_COUNT} edges should be recovered"
     );
 
     // Verify historical versions
@@ -237,23 +238,18 @@ fn test_large_dataset_full_recovery() -> Result<()> {
     let wal = ConcurrentWalSystem::new(wal_config)?;
 
     println!("=== Large Dataset Recovery Test ===");
-    println!(
-        "Target: {} nodes, {} edges",
-        LARGE_DATASET_NODE_COUNT, LARGE_DATASET_EDGE_COUNT
-    );
-    println!(
-        "Recovery time target: {} seconds\n",
-        RECOVERY_TIME_TARGET_SECS
-    );
+    println!("Target: {LARGE_DATASET_NODE_COUNT} nodes, {LARGE_DATASET_EDGE_COUNT} edges");
+    println!("Recovery time target: {RECOVERY_TIME_TARGET_SECS} seconds\n");
 
     let total_start = Instant::now();
 
     // Create nodes
-    println!("Phase 1: Creating {} nodes...", LARGE_DATASET_NODE_COUNT);
+    println!("Phase 1: Creating {LARGE_DATASET_NODE_COUNT} nodes...");
     let node_start = Instant::now();
 
     for i in 1..=LARGE_DATASET_NODE_COUNT {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Entity").unwrap(),
             properties: PropertyMapBuilder::new()
@@ -272,7 +268,7 @@ fn test_large_dataset_full_recovery() -> Result<()> {
     println!(" Done ({:.2}s)", node_start.elapsed().as_secs_f64());
 
     // Create edges
-    println!("Phase 2: Creating {} edges...", LARGE_DATASET_EDGE_COUNT);
+    println!("Phase 2: Creating {LARGE_DATASET_EDGE_COUNT} edges...");
     let edge_start = Instant::now();
 
     for i in 1..=LARGE_DATASET_EDGE_COUNT {
@@ -281,6 +277,7 @@ fn test_large_dataset_full_recovery() -> Result<()> {
         let target = (((i - 1) * 31) % LARGE_DATASET_NODE_COUNT) + 1; // Prime multiplier for variety
 
         wal.append(WalOperation::CreateEdge {
+            version_id: None,
             edge_id: EdgeId::new(i).unwrap(),
             source: NodeId::new(source).unwrap(),
             target: NodeId::new(target).unwrap(),
@@ -324,7 +321,7 @@ fn test_large_dataset_full_recovery() -> Result<()> {
     // Print results
     println!("\n=== Recovery Results ===");
     println!("Recovery time: {:.2}s", recovery_duration.as_secs_f64());
-    println!("Final LSN: {:?}", final_lsn);
+    println!("Final LSN: {final_lsn:?}");
     println!("Nodes recovered: {}", current.node_count());
     println!("Edges recovered: {}", current.edge_count());
 
@@ -341,7 +338,7 @@ fn test_large_dataset_full_recovery() -> Result<()> {
     // Calculate throughput
     let total_operations = LARGE_DATASET_NODE_COUNT + LARGE_DATASET_EDGE_COUNT;
     let ops_per_sec = total_operations as f64 / recovery_duration.as_secs_f64();
-    println!("Recovery throughput: {:.0} ops/sec", ops_per_sec);
+    println!("Recovery throughput: {ops_per_sec:.0} ops/sec");
 
     // Assertions
     assert_eq!(
@@ -389,15 +386,13 @@ fn test_large_dataset_with_updates() -> Result<()> {
     let node_count = 5000_u64;
     let updates_per_node = 3_u64; // Each node gets 3 updates
 
-    println!(
-        "Creating {} nodes with {} updates each...",
-        node_count, updates_per_node
-    );
+    println!("Creating {node_count} nodes with {updates_per_node} updates each...");
     let start = Instant::now();
 
     // Create nodes
     for i in 1..=node_count {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("VersionedNode").unwrap(),
             properties: PropertyMapBuilder::new()
@@ -426,7 +421,7 @@ fn test_large_dataset_with_updates() -> Result<()> {
             })?;
             version_id += 1;
         }
-        println!("  Completed update round {}", update_round);
+        println!("  Completed update round {update_round}");
     }
 
     wal.flush()?;
@@ -463,8 +458,7 @@ fn test_large_dataset_with_updates() -> Result<()> {
     let hist_stats = historical.stats();
     assert_eq!(
         hist_stats.total_node_versions, expected_versions as usize,
-        "Should have {} historical versions",
-        expected_versions
+        "Should have {expected_versions} historical versions"
     );
 
     // Verify recovery time
@@ -491,15 +485,13 @@ fn test_large_dataset_with_deletions() -> Result<()> {
     let node_count = 10000_u64;
     let deletion_percentage = 50; // Delete 50% of nodes
 
-    println!(
-        "Creating {} nodes, then deleting {}%...",
-        node_count, deletion_percentage
-    );
+    println!("Creating {node_count} nodes, then deleting {deletion_percentage}%...");
     let start = Instant::now();
 
     // Create all nodes
     for i in 1..=node_count {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Node").unwrap(),
             properties: PropertyMapBuilder::new().insert("index", i as i64).build(),
@@ -543,8 +535,7 @@ fn test_large_dataset_with_deletions() -> Result<()> {
     assert_eq!(
         current.node_count(),
         expected_remaining as usize,
-        "Should have {} nodes remaining after deletion",
-        expected_remaining
+        "Should have {expected_remaining} nodes remaining after deletion"
     );
 
     // Verify deleted nodes don't exist
@@ -560,8 +551,7 @@ fn test_large_dataset_with_deletions() -> Result<()> {
     let hist_stats = historical.stats();
     assert_eq!(
         hist_stats.total_node_versions, expected_versions as usize,
-        "Should have {} historical versions (creates + tombstones)",
-        expected_versions
+        "Should have {expected_versions} historical versions (creates + tombstones)"
     );
 
     // Verify recovery time
@@ -602,6 +592,7 @@ fn bench_recovery_throughput() -> Result<()> {
         // Create nodes
         for i in 1..=size {
             wal.append(WalOperation::CreateNode {
+                version_id: None,
                 node_id: NodeId::new(i as u64).unwrap(),
                 label: GLOBAL_INTERNER.intern("BenchNode").unwrap(),
                 properties: PropertyMapBuilder::new().insert("i", i as i64).build(),

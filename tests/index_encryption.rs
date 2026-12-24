@@ -211,8 +211,7 @@ fn db_end_to_end_encrypted_persist_and_reopen() {
     let indexes_dir = data_dir.join("indexes");
     assert!(
         any_file_has_enc_header(&indexes_dir),
-        "expected at least one AEIX-encrypted index file under {:?}",
-        indexes_dir
+        "expected at least one AEIX-encrypted index file under {indexes_dir:?}"
     );
     // The graph adjacency index specifically must be encrypted.
     let adjacency = indexes_dir
@@ -234,8 +233,7 @@ fn db_end_to_end_encrypted_persist_and_reopen() {
     let usearch = vec_dir.join("current.usearch");
     assert!(
         usearch.exists(),
-        "expected native usearch index at {:?}",
-        usearch
+        "expected native usearch index at {usearch:?}"
     );
     assert!(
         file_has_enc_header(&usearch),
@@ -342,9 +340,8 @@ fn encrypted_reopen_roundtrips_multi_property_keys_and_values() {
         assert_eq!(
             node.properties.get(k).and_then(|val| val.as_str()),
             Some(v),
-            "property key {:?} must round-trip its String value verbatim after \
-             encrypted reopen (guards #481 x #3490 remap reconciliation)",
-            k
+            "property key {k:?} must round-trip its String value verbatim after \
+             encrypted reopen (guards #481 x #3490 remap reconciliation)"
         );
     }
     assert_eq!(
@@ -623,7 +620,7 @@ fn db_truncated_encrypted_index_recovers_from_wal() {
     let mut truncated = 0;
     visit(&data_dir.join("indexes"), &mut |p| {
         let name = p.file_name().and_then(|n| n.to_str());
-        let is_snapshot = matches!(name, Some("adjacency.idx") | Some("manifest.idx"));
+        let is_snapshot = matches!(name, Some("adjacency.idx" | "manifest.idx"));
         if is_snapshot && file_has_enc_header(p) {
             let bytes = std::fs::read(p).unwrap();
             std::fs::write(p, &bytes[..bytes.len() / 2]).unwrap();
@@ -693,6 +690,7 @@ fn append_create_nodes(wal: &ConcurrentWalSystem, first: u64, count: u64) -> Vec
     let mut ids = Vec::with_capacity(count as usize);
     for id in first..first + count {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(id).unwrap(),
             label: GLOBAL_INTERNER.intern("WalRecoveryProbe").unwrap(),
             properties: PropertyMap::new(),

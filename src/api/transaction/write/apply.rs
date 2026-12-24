@@ -341,7 +341,7 @@ pub(crate) fn apply_node_delete(
         valid_from,
         commit_timestamp,
         node.label,
-        node.properties.clone(),
+        node.properties,
         true, // is_tombstone
         provenance,
     )?;
@@ -387,7 +387,7 @@ pub(crate) fn apply_edge_delete(
         edge.label,
         edge.source,
         edge.target,
-        edge.properties.clone(),
+        edge.properties,
         true, // is_tombstone
         provenance,
     )?;
@@ -450,7 +450,7 @@ pub(crate) fn apply_node_retract(
         valid_to,
         commit_timestamp,
         node.label,
-        node.properties.clone(),
+        node.properties,
         provenance,
     )?;
 
@@ -503,7 +503,7 @@ pub(crate) fn apply_edge_retract(
         edge.label,
         edge.source,
         edge.target,
-        edge.properties.clone(),
+        edge.properties,
         provenance,
     )?;
 
@@ -616,8 +616,7 @@ pub(crate) fn apply_single_write(
             let tombstone_version_id = VersionId::new_unchecked(tombstone_ids.next().ok_or_else(|| {
                 StorageError::InconsistentState {
                     reason: format!(
-                        "Tombstone ID exhaustion for DeleteNode: expected {} deletes, iterator depleted at node_id {:?}",
-                        num_deletes, node_id
+                        "Tombstone ID exhaustion for DeleteNode: expected {num_deletes} deletes, iterator depleted at node_id {node_id:?}"
                     ),
                 }
             })?);
@@ -641,8 +640,7 @@ pub(crate) fn apply_single_write(
             let tombstone_version_id = VersionId::new_unchecked(tombstone_ids.next().ok_or_else(|| {
                 StorageError::InconsistentState {
                     reason: format!(
-                        "Tombstone ID exhaustion for DeleteEdge: expected {} deletes, iterator depleted at edge_id {:?}",
-                        num_deletes, edge_id
+                        "Tombstone ID exhaustion for DeleteEdge: expected {num_deletes} deletes, iterator depleted at edge_id {edge_id:?}"
                     ),
                 }
             })?);
@@ -667,8 +665,7 @@ pub(crate) fn apply_single_write(
             let retraction_version_id = VersionId::new_unchecked(tombstone_ids.next().ok_or_else(|| {
                 StorageError::InconsistentState {
                     reason: format!(
-                        "Version ID exhaustion for RetractNode: expected {} closing versions, iterator depleted at node_id {:?}",
-                        num_deletes, node_id
+                        "Version ID exhaustion for RetractNode: expected {num_deletes} closing versions, iterator depleted at node_id {node_id:?}"
                     ),
                 }
             })?);
@@ -691,8 +688,7 @@ pub(crate) fn apply_single_write(
             let retraction_version_id = VersionId::new_unchecked(tombstone_ids.next().ok_or_else(|| {
                 StorageError::InconsistentState {
                     reason: format!(
-                        "Version ID exhaustion for RetractEdge: expected {} closing versions, iterator depleted at edge_id {:?}",
-                        num_deletes, edge_id
+                        "Version ID exhaustion for RetractEdge: expected {num_deletes} closing versions, iterator depleted at edge_id {edge_id:?}"
                     ),
                 }
             })?);
@@ -806,8 +802,7 @@ pub(crate) fn apply_changes<'a>(
     // Safety check
     debug_assert!(
         tombstone_ids.next().is_none(),
-        "Tombstone ID surplus: expected {} deletes, but iterator has remaining IDs",
-        num_deletes
+        "Tombstone ID surplus: expected {num_deletes} deletes, but iterator has remaining IDs"
     );
 
     // With incremental adjacency indexes, edge updates are immediately visible
@@ -834,6 +829,46 @@ pub(super) fn detect_vector_index_violations(tx: &WriteTransaction) -> Result<()
         | BufferedWrite::UpdateNode { properties, .. } = write
         {
             tx.current.check_vectors_indexable(properties)?;
+        }
+    }
+    Ok(())
+}
+
+/// Commit-time check that history holds no version id of this transaction
+/// (Issue #4072).
+///
+/// Storage refuses a reused version id, but inside `apply_changes` that
+/// refusal sets the divergence fence. This check runs before the WAL append,
+/// so the commit fails alone and later commits can go on. Structural ids are
+/// minted during the apply, so only storage checks them.
+///
+/// `closing_version_ids` has one id per delete or retraction, in buffer order.
+pub(super) fn detect_reused_version_ids(
+    tx: &WriteTransaction,
+    closing_version_ids: &[VersionId],
+) -> Result<()> {
+    use crate::api::transaction::BufferedWrite as BW;
+
+    let historical = tx.historical.read();
+    let mut closing = closing_version_ids.iter();
+    for write in tx.buffer.operations() {
+        match write {
+            BW::CreateNode { version_id, .. } | BW::UpdateNode { version_id, .. } => {
+                historical.ensure_node_version_id_unused(*version_id)?;
+            }
+            BW::CreateEdge { version_id, .. } | BW::UpdateEdge { version_id, .. } => {
+                historical.ensure_edge_version_id_unused(*version_id)?;
+            }
+            BW::DeleteNode { .. } | BW::RetractNode { .. } => {
+                if let Some(id) = closing.next() {
+                    historical.ensure_node_version_id_unused(*id)?;
+                }
+            }
+            BW::DeleteEdge { .. } | BW::RetractEdge { .. } => {
+                if let Some(id) = closing.next() {
+                    historical.ensure_edge_version_id_unused(*id)?;
+                }
+            }
         }
     }
     Ok(())

@@ -179,13 +179,29 @@ fn open_quarantines_future_version_and_starts_empty() {
     );
 }
 
-// NOTE: an unreadable-file (non-NotFound I/O error) `open` case — e.g. a
-// `chmod 000` sidecar exercising the generic `Err(e)` quarantine arm — is
-// deliberately NOT tested here: the suite frequently runs as root (in CI
-// containers), and root bypasses Unix permission bits, so `read_to_string`
-// would succeed and the test could not reliably provoke the error. The arm
-// shares the parse-failure quarantine path, which the corrupt-sidecar and
-// future-version tests already cover.
+/// Characterization of the sidecar load (clone class "registry sidecar
+/// load", shared with the namespace, tenant, trust-policy and drift-monitor
+/// registries): a missing file is the first-run case (empty, nothing moved),
+/// and a path that cannot be read as a file is quarantined like corruption.
+///
+/// A directory at the sidecar path gives a non-NotFound read error even when
+/// the suite runs as root, which a `chmod 000` file does not.
+#[cfg(feature = "serde")]
+#[test]
+fn open_sidecar_missing_is_empty_and_unreadable_is_quarantined() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("snapshots.json");
+
+    let reg = SnapshotRegistry::open(Some(path.clone())).unwrap();
+    assert!(reg.list().is_empty(), "missing sidecar starts empty");
+    assert!(!dir.path().join("snapshots.json.corrupt").exists());
+
+    std::fs::create_dir(&path).unwrap();
+    let reg = SnapshotRegistry::open(Some(path.clone())).unwrap();
+    assert!(reg.list().is_empty(), "unreadable sidecar starts empty");
+    assert!(!path.exists(), "unreadable sidecar was moved aside");
+    assert!(dir.path().join("snapshots.json.corrupt").is_dir());
+}
 
 #[cfg(feature = "serde")]
 #[test]

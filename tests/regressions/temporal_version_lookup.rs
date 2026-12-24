@@ -96,8 +96,7 @@ fn test_version_lookup_correctness_many_versions() {
             .find_node_version_at_time(node_id, valid_start, tx_start)
             .unwrap_or_else(|| {
                 panic!(
-                    "Should find version at timestamp (valid={}, tx={}) (expected version index {})",
-                    valid_start, tx_start, expected_version_idx
+                    "Should find version at timestamp (valid={valid_start}, tx={tx_start}) (expected version index {expected_version_idx})"
                 )
             });
 
@@ -112,9 +111,7 @@ fn test_version_lookup_correctness_many_versions() {
 
         assert!(
             version_number.is_some(),
-            "Version property should exist for version at timestamp (valid={}, tx={})",
-            valid_start,
-            tx_start
+            "Version property should exist for version at timestamp (valid={valid_start}, tx={tx_start})"
         );
 
         // Note: The version number might not match expected_version_idx exactly
@@ -128,10 +125,7 @@ fn test_version_lookup_correctness_many_versions() {
         );
     }
 
-    println!(
-        "✓ Successfully queried {} versions with correct results",
-        NUM_VERSIONS
-    );
+    println!("✓ Successfully queried {NUM_VERSIONS} versions with correct results");
 }
 
 /// Benchmark version lookup performance with many versions.
@@ -180,7 +174,7 @@ fn test_version_lookup_performance_scaling() {
     const NUM_VERSIONS: usize = 1000;
     let mut version_timestamps = Vec::new();
 
-    println!("Creating {} versions...", NUM_VERSIONS);
+    println!("Creating {NUM_VERSIONS} versions...");
     for i in 0..NUM_VERSIONS {
         std::thread::sleep(std::time::Duration::from_millis(2));
 
@@ -335,10 +329,7 @@ fn test_edge_version_lookup_correctness_many_versions() {
         let version_id = hist_guard
             .find_edge_version_at_time(edge_id, valid_start, tx_start)
             .unwrap_or_else(|| {
-                panic!(
-                    "Should find edge version at timestamp (valid={}, tx={})",
-                    valid_start, tx_start
-                )
+                panic!("Should find edge version at timestamp (valid={valid_start}, tx={tx_start})")
             });
 
         let props = hist_guard
@@ -350,16 +341,11 @@ fn test_edge_version_lookup_correctness_many_versions() {
             .and_then(|v: &aletheiadb::core::property::PropertyValue| v.as_int());
         assert!(
             weight.is_some(),
-            "Weight property should exist at timestamp (valid={}, tx={})",
-            valid_start,
-            tx_start
+            "Weight property should exist at timestamp (valid={valid_start}, tx={tx_start})"
         );
     }
 
-    println!(
-        "✓ Edge version lookup test passed with {} versions",
-        NUM_VERSIONS
-    );
+    println!("✓ Edge version lookup test passed with {NUM_VERSIONS} versions");
 }
 
 /// Test that temporal index is populated correctly during version creation.
@@ -465,18 +451,14 @@ fn test_temporal_index_matches_linear_scan() {
         if let Some(linear_version) = linear_result {
             assert!(
                 index_result.is_some(),
-                "Temporal index should find version when linear scan does (timestamp {}, iteration {})",
-                query_time,
-                i
+                "Temporal index should find version when linear scan does (timestamp {query_time}, iteration {i})"
             );
 
             // The versions should be the same
             assert_eq!(
                 index_result.unwrap(),
                 linear_version,
-                "Temporal index result should match linear scan result (timestamp {}, iteration {})",
-                query_time,
-                i
+                "Temporal index result should match linear scan result (timestamp {query_time}, iteration {i})"
             );
         }
     }

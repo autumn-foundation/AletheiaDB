@@ -109,8 +109,7 @@ fn property_value_to_json_recursive(
 ) -> Result<serde_json::Value, String> {
     if depth >= MAX_JSON_RECURSION_DEPTH {
         return Err(format!(
-            "Recursion limit exceeded (max {})",
-            MAX_JSON_RECURSION_DEPTH
+            "Recursion limit exceeded (max {MAX_JSON_RECURSION_DEPTH})"
         ));
     }
 
@@ -241,8 +240,58 @@ pub fn json_to_parameter_value(value: &serde_json::Value) -> Result<ParameterVal
 pub fn query_row_to_json(row: QueryRow) -> Result<serde_json::Value, String> {
     let mut obj = serde_json::Map::new();
 
-    // Add entity data
-    match row.entity {
+    // A row that RETURN computes has no entity of its own: `bindings` holds
+    // each returned variable and `columns` each computed value (Issue #4001).
+    let is_computed = row.bindings.is_some() || row.columns.is_some();
+    if !(is_computed && row.entity.is_null()) {
+        insert_entity(&mut obj, row.entity)?;
+    }
+    if let Some(bindings) = row.bindings {
+        let mut bound = serde_json::Map::with_capacity(bindings.len());
+        for (name, entity) in bindings {
+            let mut value = serde_json::Map::new();
+            insert_entity(&mut value, entity)?;
+            bound.insert(name, serde_json::Value::Object(value));
+        }
+        obj.insert("bindings".to_string(), serde_json::Value::Object(bound));
+    }
+    if let Some(columns) = row.columns {
+        let mut values = serde_json::Map::with_capacity(columns.len());
+        for (name, value) in columns {
+            values.insert(name, property_value_to_json(&value)?);
+        }
+        obj.insert("columns".to_string(), serde_json::Value::Object(values));
+    }
+
+    // Add metadata
+    if let Some(score) = row.score {
+        obj.insert("score".to_string(), json!(score));
+    }
+
+    if let Some(path) = row.path {
+        let path_json: Vec<serde_json::Value> = path
+            .iter()
+            .map(|id| match id {
+                EntityId::Node(nid) => json!({"type": "node", "id": nid.as_u64()}),
+                EntityId::Edge(eid) => json!({"type": "edge", "id": eid.as_u64()}),
+            })
+            .collect();
+        obj.insert("path".to_string(), serde_json::Value::Array(path_json));
+    }
+
+    if let Some(ts) = row.timestamp {
+        obj.insert("timestamp".to_string(), json!(ts.wallclock()));
+    }
+
+    Ok(serde_json::Value::Object(obj))
+}
+
+/// Add `entity` to `obj` under the key that names its kind.
+fn insert_entity(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    entity: EntityResult,
+) -> Result<(), String> {
+    match entity {
         EntityResult::Node(node) => {
             obj.insert(
                 "node".to_string(),
@@ -277,28 +326,7 @@ pub fn query_row_to_json(row: QueryRow) -> Result<serde_json::Value, String> {
             obj.insert("null".to_string(), json!(true));
         }
     }
-
-    // Add metadata
-    if let Some(score) = row.score {
-        obj.insert("score".to_string(), json!(score));
-    }
-
-    if let Some(path) = row.path {
-        let path_json: Vec<serde_json::Value> = path
-            .iter()
-            .map(|id| match id {
-                EntityId::Node(nid) => json!({"type": "node", "id": nid.as_u64()}),
-                EntityId::Edge(eid) => json!({"type": "edge", "id": eid.as_u64()}),
-            })
-            .collect();
-        obj.insert("path".to_string(), serde_json::Value::Array(path_json));
-    }
-
-    if let Some(ts) = row.timestamp {
-        obj.insert("timestamp".to_string(), json!(ts.wallclock()));
-    }
-
-    Ok(serde_json::Value::Object(obj))
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1146,7 +1146,7 @@ fn aql_parallel_edges_both_surface() {
         "both parallel edges surface (relationship-distinct), not node-distinct"
     );
     let mut sinces: Vec<i64> = rows.iter().filter_map(aql_row_edge_since).collect();
-    sinces.sort();
+    sinces.sort_unstable();
     assert_eq!(sinces, vec![2019, 2023]);
 }
 

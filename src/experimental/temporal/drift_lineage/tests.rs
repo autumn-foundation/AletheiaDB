@@ -44,7 +44,7 @@ fn spec(target: DriftTarget) -> DriftMonitorSpec {
         entities: None,
         metric: DriftMetric::Cosine,
         threshold: 0.5,
-        window: Duration::from_secs(5400),
+        window: Duration::from_mins(90),
         target,
         mode: EvalMode::OnWrite,
     }

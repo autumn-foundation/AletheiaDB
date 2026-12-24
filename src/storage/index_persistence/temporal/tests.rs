@@ -311,7 +311,7 @@ fn test_convert_node_version_anchor() {
         temporal: temporal_636,
         label,
         data: VersionData::Anchor {
-            properties: props.clone(),
+            properties: props,
             vector_snapshot_id: Some(42),
         },
         next_version: None,
@@ -398,7 +398,7 @@ fn test_convert_edge_version_anchor() {
         source: NodeId::new(1).unwrap(),
         target: NodeId::new(2).unwrap(),
         data: VersionData::Anchor {
-            properties: props.clone(),
+            properties: props,
             vector_snapshot_id: None,
         },
         next_version: None,
@@ -729,13 +729,11 @@ fn test_persist_delta_with_sparse_vector_delta_fails() {
     let err_msg = result.unwrap_err().to_string();
     assert!(
         err_msg.contains("VectorDelta::Sparse"),
-        "Error should mention Sparse delta: {}",
-        err_msg
+        "Error should mention Sparse delta: {err_msg}"
     );
     assert!(
         err_msg.contains("materialize_vector_deltas"),
-        "Error should mention materialization: {}",
-        err_msg
+        "Error should mention materialization: {err_msg}"
     );
 }
 

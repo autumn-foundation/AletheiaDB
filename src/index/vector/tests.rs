@@ -14,7 +14,7 @@ use super::*;
 fn test_distance_metric_debug() {
     // Verify DistanceMetric derives work correctly
     let metric = DistanceMetric::Cosine;
-    assert_eq!(format!("{:?}", metric), "Cosine");
+    assert_eq!(format!("{metric:?}"), "Cosine");
     assert_eq!(metric, DistanceMetric::Cosine);
     assert_ne!(metric, DistanceMetric::Euclidean);
 }

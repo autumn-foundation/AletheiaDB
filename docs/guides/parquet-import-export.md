@@ -6,7 +6,7 @@ pipeline, or export the current graph (or its full bi-temporal history) for down
 analysis in DuckDB, pandas/pyarrow, Spark, or any Parquet-aware tool.
 
 The columnar schema is **stable and documented** (below), and the export/import halves
-share it, so an **export → import round-trip reproduces the graph** for scalars,
+share it, so an **export → import round-trip reproduces the current graph** for scalars,
 timestamps, dense-vector embeddings, and — via the auto-expanded `properties_json`
 overflow column — bytes / heterogeneous arrays / sparse vectors / type-conflicting keys.
 
@@ -56,6 +56,38 @@ A SQL null cell yields an **absent** property (not a stored null). All #3211
 abort/skip-and-report semantics, precise `row N:` errors, and per-row `valid_time`
 backfill apply. `ColumnType` values: `String`, `Int`, `Float`, `Bool`, `Timestamp`,
 `Embedding`.
+
+`nodes_from_parquet` and `edges_from_parquet` make one entity from each row, so they
+refuse a history export. To read one, use `history_from_parquet`.
+
+### Import a history export
+
+`history_from_parquet` rebuilds the valid-time history of each entity from the two
+history files (Issue #3990):
+
+```rust
+use std::path::Path;
+
+let nodes = NodeMapping::new(LabelSource::column("label"), "id")
+    .property_same("name", ColumnType::String);
+let edges = EdgeMapping::new(LabelSource::column("edge_type"), "source_key", "target_key")
+    .property_same("since", ColumnType::Int);
+
+let report = db.import().history_from_parquet(
+    "node_history.parquet",
+    nodes,
+    Some((Path::new("edge_history.parquet"), edges)),
+)?;
+```
+
+- The temporal columns have fixed names, so do not set `valid_time_column`.
+- Use `id` as the node key. The edge file refers to it.
+- Pass both files in one call. A retracted node must stay live until its edges are
+  written.
+- Import into an empty database. The slices of an entity commit in separate
+  transactions, so after an error, discard the target and start again.
+- Add unique constraints after the import. Two nodes can have held one value at
+  different times.
 
 ### Export
 
@@ -110,6 +142,12 @@ aletheia import nodes.parquet --format parquet --label Person --key id \
     --edges edges.parquet --edge-label KNOWS --source-key source_key --target-key target_key \
     --edge-property since:int --edge-valid-time-column since_ts
 
+# Import a history export (rebuilds the valid-time history)
+aletheia import mygraph.node_history.parquet --format parquet --mode history \
+    --label-column label --key id --property name:string \
+    --edges mygraph.edge_history.parquet --edge-label-column edge_type \
+    --source-key source_key --target-key target_key --edge-property since:int
+
 # Export the current graph (writes <prefix>.nodes.parquet and <prefix>.edges.parquet)
 aletheia export mygraph --format parquet --mode current
 
@@ -119,6 +157,7 @@ aletheia export mygraph --format parquet --mode history
 ```
 
 `--label` sets a fixed label; use `--label-column COL` to read the label from a column.
+`--edge-label` and `--edge-label-column COL` do the same for edges.
 Repeated `--property name:type` map columns to same-named **node** properties
 (`type` ∈ `string|int|float|bool|timestamp|embedding`); the parallel `--edge-property
 name:type` and `--edge-valid-time-column COL` scope **edge** properties/valid-time
@@ -318,10 +357,45 @@ after the probe instant".
 
 ## Round-trip
 
-Exporting the current state and re-importing into a fresh database reproduces an
-equivalent graph — same node/edge counts and equal property values, including dense
-embeddings by exact bits and overflow-column values (bytes / arrays / sparse vectors)
-auto-expanded from `properties_json`. Point the import's `valid_time_column` at the exported
-`valid_time` column to preserve valid-time so `AS OF VALID_TIME` answers match. See the
-export tests in [`src/api/export/tests.rs`](../../src/api/export/tests.rs) for the
-verified round-trip invariants.
+There are two round trips. Choose by what you must keep.
+
+| | Current state (`--mode current`) | History (`--mode history`) |
+|---|---|---|
+| Live nodes, edges and property values | yes | yes |
+| `AS OF VALID_TIME` at or after an entity's current `valid_time` | yes, with `valid_time_column` | yes |
+| `AS OF VALID_TIME` before that | **no** | yes |
+| Retracted entities | no | yes |
+| `AS OF SYSTEM_TIME` before the import | no | no |
+| Provenance | no | no |
+
+**Current state.** Exporting the current state and re-importing into a fresh database
+reproduces an equivalent graph: same node/edge counts and equal property values,
+including dense embeddings by exact bits and overflow-column values (bytes / arrays /
+sparse vectors) auto-expanded from `properties_json`. The file has one row per entity,
+and its `valid_time` is the start of the **current version**. Point the import's
+`valid_time_column` at it, and an `AS OF VALID_TIME` query at or after that time gives
+the same answer. An earlier query finds nothing in the new database, even if the
+original had an answer: the values from before the last update are not in the file.
+
+**History.** Export with `--mode history` and import with `--mode history` (Rust:
+`history_from_parquet`). At the current transaction time, a query at any valid time then
+gives the same answer as in the original. The import reads the rows whose
+`transaction_to` is null, which are the original's current belief. It does not carry over:
+
+- **Superseded rows.** The new database records its own transaction time, so it cannot
+  answer what the original believed before the export.
+- **Deleted entities.** They have no current belief. The report counts them as
+  `deleted_nodes` and `deleted_edges`.
+- **Edges to a deleted node.** They have no node to attach to. The report lists them in
+  `orphaned_edges`. They do not stop the import.
+- **Provenance.** The `provenance_*` columns stay in the file. Set
+  `ImportConfig::provenance` to stamp the import itself.
+
+A history file from 0.4.0 or older has no `structural` column and lacks the valid-time
+slices (Issue #3989). The import refuses it. Export again with a newer version.
+
+For an exact copy of a database, use [backup and restore](backup-restore.md).
+
+See the tests in [`src/api/export/tests.rs`](../../src/api/export/tests.rs) and
+[`src/api/import/parquet/history/tests.rs`](../../src/api/import/parquet/history/tests.rs)
+for the verified round-trip invariants.

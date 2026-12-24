@@ -403,8 +403,8 @@ fn serialize_key_source(source: &KeyProviderConfig) -> Result<String> {
 }
 
 /// Emit a LOUD warning under either logging configuration, matching the crate's
-/// `observability`-gated logging style (mirrors `log_registry_warning` in
-/// `src/db/snapshot.rs`).
+/// `observability`-gated logging style (mirrors `log_sidecar_warning` in
+/// `src/storage/durable_write.rs`).
 pub(crate) fn log_authority_warning(message: &str) {
     #[cfg(feature = "observability")]
     tracing::warn!("{}", message);
