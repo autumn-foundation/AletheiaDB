@@ -372,7 +372,7 @@ fn test_deserialize_sparse_vector_validates_duplicates() {
         Err(Error::Vector(VectorError::InvalidSparseVector { reason })) => {
             assert!(reason.contains("Duplicate index"));
         }
-        _ => panic!("Expected InvalidSparseVector error, got {:?}", result),
+        _ => panic!("Expected InvalidSparseVector error, got {result:?}"),
     }
 }
 
@@ -399,7 +399,7 @@ fn test_deserialize_sparse_vector_validates_zeros() {
         Err(Error::Vector(VectorError::InvalidSparseVector { reason })) => {
             assert!(reason.contains("zero value"));
         }
-        _ => panic!("Expected InvalidSparseVector error, got {:?}", result),
+        _ => panic!("Expected InvalidSparseVector error, got {result:?}"),
     }
 }
 

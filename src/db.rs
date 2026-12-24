@@ -308,8 +308,8 @@ pub struct AletheiaDB {
     pub(crate) default_durability: DurabilityMode,
     /// Query optimization statistics - cached across queries for effective cost-based optimization
     pub(crate) stats: Arc<Statistics>,
-    /// Index persistence configuration (stored for potential future use)
-    #[allow(dead_code)]
+    /// Index persistence configuration, read again when the worker restarts and
+    /// when the database closes.
     pub(crate) persistence_config: crate::storage::index_persistence::PersistenceConfig,
     /// Snapshot tiers of the temporal vector indexes, with the spill
     /// directory resolved.
@@ -509,6 +509,10 @@ pub struct AletheiaDB {
     /// directory of a deleted tenant (see [`close_dir`]). Declared after every
     /// field that can write to the data directory.
     pub(crate) remove_dir_on_close: close_dir::RemoveDirOnClose,
+    /// The claim on the directories this database writes to (Issue #4030).
+    /// Declared after `remove_dir_on_close`: no other handle opens the
+    /// directory while it is removed.
+    pub(crate) dir_lock: Arc<crate::storage::dir_lock::DirLock>,
     /// Backing tempdir for ephemeral databases created via [`AletheiaDB::new`].
     /// Declared last so it is dropped last (Rust drops struct fields in
     /// declaration order); this guarantees the WAL/persistence file handles
@@ -543,7 +547,11 @@ impl Drop for AletheiaDB {
 
         // Signal shutdown to background persistence thread
         if let Some(ref tracker) = self.persistence_tracker {
-            tracker.signal_shutdown();
+            if self.persistence_config.persist_on_shutdown {
+                tracker.signal_shutdown();
+            } else {
+                tracker.signal_shutdown_without_persist();
+            }
 
             // Wait for the background thread to fully exit and release all resources
             // This ensures the thread drops its Arc references to TieredStorage/RedbColdStorage

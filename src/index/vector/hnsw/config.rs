@@ -156,8 +156,7 @@ impl HnswConfig {
         if dimensions > MAX_VECTOR_DIMENSIONS {
             return Err(Error::Vector(VectorError::InvalidVector {
                 reason: format!(
-                    "dimensions {} exceeds maximum allowed {}",
-                    dimensions, MAX_VECTOR_DIMENSIONS
+                    "dimensions {dimensions} exceeds maximum allowed {MAX_VECTOR_DIMENSIONS}"
                 ),
             }));
         }
@@ -179,7 +178,7 @@ impl HnswConfig {
 
         // Try read quantization (for backward compatibility)
         let quantization = match reader.read_exact(&mut buf_u8) {
-            Ok(_) => Quantization::from_u8(buf_u8[0])?,
+            Ok(()) => Quantization::from_u8(buf_u8[0])?,
             Err(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                 // Old format (v1) didn't have quantization, assume F32 default
                 Quantization::default()

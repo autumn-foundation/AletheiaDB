@@ -288,7 +288,7 @@ fn bench_delta_creation_with_caching(c: &mut Criterion) {
                             let valid_from = (1000 + (i as i64) * 100).into();
                             let tx_time = time::now();
                             let properties = PropertyMapBuilder::new()
-                                .insert("data", format!("version_{}", i))
+                                .insert("data", format!("version_{i}"))
                                 .insert("counter", i as i64)
                                 .build();
 

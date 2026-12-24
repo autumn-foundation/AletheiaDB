@@ -53,8 +53,11 @@
 //! ```
 //!
 //! Env vars: `LEDGER_NODES` (default 5000), `LEDGER_QUERY_ITERS` (default 20),
-//! `LEDGER_ONLY` (`0`..`3`: run one workload statement only).
-//! Baselines and results: `docs/performance/ledger/order-limit.md`.
+//! `LEDGER_ONLY` (`0`..`3`: run one workload statement only), `LEDGER_SET`
+//! (`limit`, the default, or `full`: the same modes over four `ORDER BY`
+//! statements with no `LIMIT`, where the sort orders every row it reads).
+//! Baselines and results: `docs/performance/ledger/order-limit.md` and, for
+//! `LEDGER_SET=full`, `docs/performance/ledger/sort-keys.md`.
 
 use aletheiadb::config::{AletheiaDBConfig, WalConfigBuilder};
 use aletheiadb::core::namespace::{Namespace, NamespaceScope};
@@ -234,6 +237,96 @@ fn statements(probe: usize) -> [String; 4] {
     ]
 }
 
+/// The four `LEDGER_SET=full` statements: `ORDER BY` with no `LIMIT`, so the
+/// sort orders every row that passed the filter. Each has a total order.
+///
+/// 0. every `Person`, oldest first (80 ages, many ties, unique tiebreak);
+/// 1. an unindexed `status` equality, by the unique `email`;
+/// 2. a range filter, by three keys (5 statuses, 80 ages, unique `name`);
+/// 3. one hop from the people of one city, the neighbours oldest first.
+fn full_statements(probe: usize) -> [String; 4] {
+    let city = city_of(probe | 3).unwrap_or_else(|| "city0".to_owned());
+    [
+        "MATCH (n:Person) RETURN n ORDER BY n.age DESC, n.email ASC".to_owned(),
+        format!(
+            "MATCH (n:Person) WHERE n.status = '{}' RETURN n.name, n.email ORDER BY n.email ASC",
+            STATUSES[probe % 2]
+        ),
+        format!(
+            "MATCH (n:Person) WHERE n.age > {} RETURN n \
+             ORDER BY n.status ASC, n.age DESC, n.name ASC",
+            probe % 80
+        ),
+        format!(
+            "MATCH (n:Person)-[:KNOWS]->(f) WHERE n.city = '{city}' RETURN f \
+             ORDER BY f.age DESC, f.email ASC"
+        ),
+    ]
+}
+
+/// Edge-case statements of `LEDGER_SET=full` for the equivalence digest.
+/// Traversals sort by a total order, because neighbour order is not stable
+/// from run to run.
+fn full_edge_statements(probe: usize) -> Vec<String> {
+    let city = city_of(probe | 3).unwrap_or_else(|| "city0".to_owned());
+    let hop = format!("MATCH (n:Person)-[r:KNOWS]->(f) WHERE n.city = '{city}' RETURN f");
+    let mut out: Vec<String> = full_statements(probe).into();
+    out.extend([
+        "MATCH (n:Person) RETURN n ORDER BY n.age ASC".to_owned(),
+        "MATCH (n:Person) RETURN n ORDER BY n.missing ASC, n.age DESC".to_owned(),
+        "MATCH (n:Person) RETURN n ORDER BY n.verified DESC, n.status ASC".to_owned(),
+        "MATCH (n) RETURN n ORDER BY n.age DESC SKIP 7".to_owned(),
+        "MATCH (n:Company) RETURN n.name ORDER BY n.age DESC, n.name ASC".to_owned(),
+        "MATCH (n:Person) RETURN DISTINCT n.status ORDER BY n.status DESC".to_owned(),
+        "MATCH (n:Person) RETURN n.status AS s, count(n) AS k ORDER BY k DESC, s ASC".to_owned(),
+        "MATCH (n:Person) RETURN n ORDER BY confidence(n) DESC, n.email ASC".to_owned(),
+        format!("MATCH (n:Person) WHERE n.email = 'u{probe}@ex.org' RETURN n ORDER BY n.age"),
+        "MATCH (n:Person) WHERE n.email = 'nobody' RETURN n ORDER BY n.age".to_owned(),
+        "MATCH (n:Nope) RETURN n ORDER BY n.age".to_owned(),
+        format!("{hop} ORDER BY r.target DESC, r.id ASC"),
+        format!("{hop} ORDER BY r.type ASC, r.source ASC, r.id DESC"),
+        format!("{hop} ORDER BY f.age ASC, r.missing ASC, r.id ASC"),
+    ]);
+    out
+}
+
+/// Which statements a mode runs (`LEDGER_SET`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Set {
+    Limit,
+    Full,
+}
+
+impl Set {
+    fn from_env() -> Self {
+        match std::env::var("LEDGER_SET").as_deref() {
+            Ok("full") => Set::Full,
+            _ => Set::Limit,
+        }
+    }
+
+    fn statements(self, probe: usize) -> [String; 4] {
+        match self {
+            Set::Limit => statements(probe),
+            Set::Full => full_statements(probe),
+        }
+    }
+
+    fn edge_statements(self, probe: usize) -> Vec<String> {
+        match self {
+            Set::Limit => edge_statements(probe),
+            Set::Full => full_edge_statements(probe),
+        }
+    }
+
+    fn oracle(self, fx: &Fixture, probe: usize) -> [Vec<u64>; 4] {
+        match self {
+            Set::Limit => oracle(fx, probe),
+            Set::Full => full_oracle(fx, probe),
+        }
+    }
+}
+
 /// Edge-case statements for the equivalence digest. Several have ties with
 /// no tiebreaker: their order is the input order, which a stable sort keeps.
 /// One sorts by a key its `RETURN` list leaves out: AQL then ignores that key
@@ -288,11 +381,17 @@ struct Work {
 
 // Not inlined, so `--toggle-collect='*run_queries*'` always finds it.
 #[inline(never)]
-fn run_queries(db: &AletheiaDB, node_count: usize, iters: usize, only: Option<usize>) -> Work {
+fn run_queries(
+    db: &AletheiaDB,
+    set: Set,
+    node_count: usize,
+    iters: usize,
+    only: Option<usize>,
+) -> Work {
     let mut work = Work::default();
     for i in 0..iters {
         let probe = (i * 37 + 3) % node_count;
-        for (k, q) in statements(probe).into_iter().enumerate() {
+        for (k, q) in set.statements(probe).into_iter().enumerate() {
             if only.is_some_and(|o| o != k) {
                 continue;
             }
@@ -382,7 +481,69 @@ fn oracle(fx: &Fixture, probe: usize) -> [Vec<u64>; 4] {
     ]
 }
 
-fn verify(fx: &Fixture, node_count: usize) {
+/// Independent oracle for [`full_statements`]: every live node, filtered in
+/// Rust and sorted by a total order. The one-hop statement returns one row
+/// for each distinct `(source, target)` pair.
+fn full_oracle(fx: &Fixture, probe: usize) -> [Vec<u64>; 4] {
+    struct Row {
+        id: u64,
+        age: f64,
+        email: String,
+        name: String,
+        status: String,
+    }
+    let city = city_of(probe | 3).unwrap_or_else(|| "city0".to_owned());
+    let row = |id: NodeId, p: &PropertyMap| Row {
+        id: id.as_u64(),
+        age: num(p, "age").expect("age"),
+        email: text(p, "email").expect("email"),
+        name: text(p, "name").expect("name"),
+        status: text(p, "status").expect("status"),
+    };
+    let mut sets: [Vec<Row>; 4] = Default::default();
+    for (i, id) in fx.ids.iter().enumerate() {
+        let Ok(n) = fx.db.get_node(*id) else { continue };
+        if label_of(i) != "Person" {
+            continue;
+        }
+        let r = row(*id, &n.properties);
+        if r.status == STATUSES[probe % 2] {
+            sets[1].push(row(*id, &n.properties));
+        }
+        if r.age > (probe % 80) as f64 {
+            sets[2].push(row(*id, &n.properties));
+        }
+        if text(&n.properties, "city").as_deref() == Some(city.as_str()) {
+            let mut targets: Vec<NodeId> = fx
+                .db
+                .get_outgoing_edges(*id)
+                .into_iter()
+                .filter_map(|e| fx.db.get_edge(e).ok())
+                .map(|e| e.target)
+                .collect();
+            targets.sort_unstable();
+            targets.dedup();
+            for t in targets {
+                let n = fx.db.get_node(t).expect("edge target");
+                sets[3].push(row(t, &n.properties));
+            }
+        }
+        sets[0].push(r);
+    }
+    let oldest = |a: &Row, b: &Row| b.age.total_cmp(&a.age).then_with(|| a.email.cmp(&b.email));
+    sets[0].sort_by(oldest);
+    sets[1].sort_by(|a, b| a.email.cmp(&b.email));
+    sets[2].sort_by(|a, b| {
+        a.status
+            .cmp(&b.status)
+            .then_with(|| b.age.total_cmp(&a.age))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    sets[3].sort_by(oldest);
+    sets.map(|rows| rows.iter().map(|r| r.id).collect())
+}
+
+fn verify(fx: &Fixture, set: Set, node_count: usize) {
     let mut checked = 0_usize;
     let mut mismatched = 0_usize;
     let mut rows_total = 0_usize;
@@ -392,7 +553,11 @@ fn verify(fx: &Fixture, node_count: usize) {
         .filter(|p| *p < node_count)
         .collect();
     for &probe in &probes {
-        for (q, want) in statements(probe).iter().zip(oracle(fx, probe).iter()) {
+        for (q, want) in set
+            .statements(probe)
+            .iter()
+            .zip(set.oracle(fx, probe).iter())
+        {
             let got = node_ids_in_order(
                 &fx.db
                     .execute_aql(q)
@@ -422,8 +587,8 @@ fn verify(fx: &Fixture, node_count: usize) {
                     };
                     println!(
                         "MISMATCH {q}\n  aql   ={:?}\n  oracle={:?}",
-                        show(&got),
-                        show(want)
+                        show(&got[..got.len().min(20)]),
+                        show(&want[..want.len().min(20)])
                     );
                 }
             }
@@ -464,7 +629,7 @@ fn row_line(r: &QueryRow) -> String {
     format!("{entity} {cols:?}")
 }
 
-fn dump(fx: &Fixture, node_count: usize) {
+fn dump(fx: &Fixture, set: Set, node_count: usize) {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
     let mut statements_run = 0_usize;
@@ -478,7 +643,7 @@ fn dump(fx: &Fixture, node_count: usize) {
     ];
     let verbose = std::env::var("LEDGER_DUMP_VERBOSE").is_ok();
     for probe in (0..node_count).step_by((node_count / 40).max(1)) {
-        for q in edge_statements(probe) {
+        for q in set.edge_statements(probe) {
             for (name, scope) in &scopes {
                 let res = match scope {
                     None => fx.db.execute_aql(&q),
@@ -523,14 +688,21 @@ fn dump(fx: &Fixture, node_count: usize) {
 }
 
 #[cfg(feature = "cypher")]
-fn explain(fx: &Fixture) {
-    for q in statements(3) {
+fn explain(fx: &Fixture, set: Set) {
+    for q in set.statements(3) {
         for prefix in ["EXPLAIN", "PROFILE"] {
-            let rows = fx
+            let rows = match fx
                 .db
                 .execute_cypher(&format!("{prefix} {q}"))
                 .and_then(|r| r.collect_all())
-                .expect("explain");
+            {
+                Ok(rows) => rows,
+                // Cypher cannot EXPLAIN the two-variable statement of `full`.
+                Err(e) => {
+                    println!("-- {prefix} {q}\n{e}\n");
+                    continue;
+                }
+            };
             for row in rows {
                 if let Some(cols) = &row.columns {
                     for (_, v) in cols {
@@ -543,7 +715,7 @@ fn explain(fx: &Fixture) {
 }
 
 #[cfg(not(feature = "cypher"))]
-fn explain(_fx: &Fixture) {
+fn explain(_fx: &Fixture, _set: Set) {
     println!("explain mode needs --features cypher");
 }
 
@@ -551,16 +723,17 @@ fn main() {
     let node_count = env_usize("LEDGER_NODES", 5_000);
     let iters = env_usize("LEDGER_QUERY_ITERS", 20);
     let mode = std::env::var("LEDGER_MODE").unwrap_or_else(|_| "run".to_owned());
+    let set = Set::from_env();
     let fx = build_fixture(node_count);
     match mode.as_str() {
-        "verify" => verify(&fx, node_count),
-        "dump" => dump(&fx, node_count),
-        "explain" => explain(&fx),
+        "verify" => verify(&fx, set, node_count),
+        "dump" => dump(&fx, set, node_count),
+        "explain" => explain(&fx, set),
         _ => {
             let only = std::env::var("LEDGER_ONLY")
                 .ok()
                 .and_then(|s| s.parse().ok());
-            let work = run_queries(&fx.db, node_count, iters, only);
+            let work = run_queries(&fx.db, set, node_count, iters, only);
             println!("rows={} nodes={node_count} iters={iters}", work.rows);
         }
     }

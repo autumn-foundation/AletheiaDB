@@ -50,10 +50,7 @@ fn test_temporal_edge_lookup_basic() {
                 .build(),
         )
         .unwrap();
-    println!(
-        "Created edge {:?} with since=2020, strength='strong'",
-        edge_id
-    );
+    println!("Created edge {edge_id:?} with since=2020, strength='strong'");
 
     // Get the timestamp of the first version from HistoricalStorage
     let t1 = {
@@ -99,7 +96,7 @@ fn test_temporal_edge_lookup_basic() {
         let historical = db.__test_historical_storage();
         let hist_guard = historical.read();
         if let Some(head_version_id) = hist_guard.get_current_edge_version(edge_id) {
-            println!("Head version: {:?}", head_version_id);
+            println!("Head version: {head_version_id:?}");
             let mut current_id = head_version_id;
             let mut index = 0;
             loop {
@@ -115,12 +112,12 @@ fn test_temporal_edge_lookup_basic() {
                         break;
                     }
                 } else {
-                    println!("Version {:?} not found!", current_id);
+                    println!("Version {current_id:?} not found!");
                     break;
                 }
             }
         } else {
-            println!("No version head found for edge {:?}", edge_id);
+            println!("No version head found for edge {edge_id:?}");
         }
     }
 
@@ -135,7 +132,7 @@ fn test_temporal_edge_lookup_basic() {
         match hist_guard.find_edge_version_at_time(edge_id, t1.0, t1.1) {
             Some(version_id) => {
                 let version = hist_guard.get_edge_version(version_id).unwrap();
-                println!("find_edge_version_at_time returned: {:?}", version_id);
+                println!("find_edge_version_at_time returned: {version_id:?}");
                 println!("Version temporal: {}", version.temporal);
                 println!(
                     "Version is_visible_at(valid={}, tx={})? {}",
@@ -146,7 +143,7 @@ fn test_temporal_edge_lookup_basic() {
 
                 // Reconstruct properties
                 let properties = hist_guard.reconstruct_edge_properties(version_id).unwrap();
-                println!("Historical properties: {:?}", properties);
+                println!("Historical properties: {properties:?}");
 
                 assert_eq!(
                     properties.get("strength").and_then(|v| v.as_str()),
@@ -498,10 +495,7 @@ fn test_temporal_edge_version_chain_integrity() {
             version_count, 11,
             "Should have 11 versions (1 create + 5 x (structural carry-forward + update))"
         );
-        println!(
-            "✓ Edge version chain integrity verified ({} versions)",
-            version_count
-        );
+        println!("✓ Edge version chain integrity verified ({version_count} versions)");
     }
 }
 

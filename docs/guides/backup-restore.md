@@ -239,7 +239,9 @@ Limits:
   concurrent write appears partially.
 - **Restore atomicity**: data is materialized into a temp directory first; only
   once fully written is the DB opened from it. A crash mid-restore leaves `data_dir`
-  untouched (for `restore_to_data_dir`).
+  untouched (for `restore_to_data_dir`). A point-in-time restore replays into
+  `data_dir` itself. If it fails, it removes the `indexes/` and `wal/` it created;
+  if the process is killed, remove them before you retry.
 
 ## Tier Independence
 

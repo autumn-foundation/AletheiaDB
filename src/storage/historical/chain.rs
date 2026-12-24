@@ -4,12 +4,13 @@
 //! Each helper operates on one entity kind's tables, so the node and the
 //! edge paths keep the same rules.
 
+use std::collections::hash_map::Entry;
 use std::hash::Hash;
 use std::sync::Arc;
 
 use quick_cache::sync::Cache;
 
-use crate::core::error::{Result, StorageError};
+use crate::core::error::{Error, Result, StorageError};
 use crate::core::id::VersionId;
 use crate::core::property::PropertyMap;
 use crate::core::temporal::{BiTemporalInterval, TIMESTAMP_MAX, Timestamp};
@@ -83,6 +84,37 @@ pub(super) fn pick_slot<K: Copy + Eq + Hash, V>(
     Ok((slot, count))
 }
 
+/// Refuse `version_id` if `versions` already holds it (Issue #4072).
+///
+/// A second version with one id would replace the first, which can belong to
+/// another entity. Call this before the first change of a write: a later
+/// refusal leaves the previous head closed.
+///
+/// This looks at the hot tier only. A version that moved to cold storage is
+/// not in `versions`.
+///
+/// # Errors
+///
+/// Returns `InconsistentState` if `versions` holds `version_id`.
+pub(super) fn ensure_unused<V>(
+    versions: &FastHashMap<VersionId, V>,
+    version_id: VersionId,
+) -> Result<()> {
+    if versions.contains_key(&version_id) {
+        return Err(reused_version_id(version_id));
+    }
+    Ok(())
+}
+
+/// The error for a version id that is already in use.
+#[cold]
+fn reused_version_id(version_id: VersionId) -> Error {
+    StorageError::InconsistentState {
+        reason: format!("version id {version_id} is already in use by a stored version"),
+    }
+    .into()
+}
+
 /// Mutable views of one entity kind's version tables.
 pub(super) struct ChainTables<'a, K, V> {
     pub(super) versions: &'a mut FastHashMap<VersionId, V>,
@@ -99,13 +131,42 @@ impl<K: Copy + Eq + Hash, V: EntityVersion> ChainTables<'_, K, V> {
     /// Store `version` as the head of entity `id`. Returns `true` if the
     /// version is an anchor.
     ///
-    /// Updates the version counts and the stats counters (Issue #212). Caches
-    /// the properties of every version (Issue #210), so the next delta does
-    /// not reconstruct them. Anchors also go into the anchor cache.
-    pub(super) fn store(&mut self, id: K, version: V, properties: PropertyMap) -> bool {
+    /// Caches the properties of every version (Issue #210), so the next delta
+    /// does not reconstruct them. Anchors also go into the anchor cache.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`insert`](Self::insert).
+    pub(super) fn store(&mut self, id: K, version: V, properties: PropertyMap) -> Result<bool> {
+        let version_id = version.version_id();
+        let is_anchor = self.insert(id, version)?;
+        let properties = Arc::new(properties);
+        self.property_cache
+            .insert(version_id, Arc::clone(&properties));
+        if is_anchor {
+            self.anchor_cache.insert(version_id, properties);
+        }
+        Ok(is_anchor)
+    }
+
+    /// Insert `version` as the head of entity `id`, with no property caching.
+    /// Returns `true` if the version is an anchor.
+    ///
+    /// Updates the version counts and the stats counters (Issue #212).
+    ///
+    /// # Errors
+    ///
+    /// Returns `InconsistentState` if a version with this id is stored
+    /// already. No table and no counter changes then.
+    pub(super) fn insert(&mut self, id: K, version: V) -> Result<bool> {
         let version_id = version.version_id();
         let is_anchor = version.is_anchor();
-        self.versions.insert(version_id, version);
+        match self.versions.entry(version_id) {
+            Entry::Occupied(_) => return Err(reused_version_id(version_id)),
+            Entry::Vacant(slot) => {
+                slot.insert(version);
+            }
+        }
         self.heads.insert(id, version_id);
         *self.counts.entry(id).or_insert(0) += 1;
         if version_id.is_structural() {
@@ -116,13 +177,7 @@ impl<K: Copy + Eq + Hash, V: EntityVersion> ChainTables<'_, K, V> {
         } else {
             *self.delta_count += 1;
         }
-        let properties = Arc::new(properties);
-        self.property_cache
-            .insert(version_id, Arc::clone(&properties));
-        if is_anchor {
-            self.anchor_cache.insert(version_id, properties);
-        }
-        is_anchor
+        Ok(is_anchor)
     }
 }
 

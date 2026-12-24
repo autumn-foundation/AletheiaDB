@@ -146,9 +146,8 @@ fn test_self_loop_capacity_limits() {
     assert!(result.is_err(), "Should reject edge exceeding capacity");
     if let Err(e) = result {
         assert!(
-            format!("{}", e).contains("Capacity exceeded"),
-            "Should be capacity error, got: {}",
-            e
+            format!("{e}").contains("Capacity exceeded"),
+            "Should be capacity error, got: {e}"
         );
     }
 }

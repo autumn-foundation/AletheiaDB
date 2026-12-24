@@ -117,7 +117,7 @@ fn test_concurrent_allocation_unique() {
         let lsns = handle.join().unwrap();
         for lsn in lsns {
             // Each LSN should be unique
-            assert!(all_lsns.insert(lsn.0), "Duplicate LSN detected: {:?}", lsn);
+            assert!(all_lsns.insert(lsn.0), "Duplicate LSN detected: {lsn:?}");
         }
     }
 
@@ -166,9 +166,7 @@ fn test_concurrent_batch_allocation_no_overlap() {
         let (curr_first, _) = all_ranges[i];
         assert!(
             curr_first.0 > prev_last.0,
-            "Overlapping ranges: prev_last={:?}, curr_first={:?}",
-            prev_last,
-            curr_first
+            "Overlapping ranges: prev_last={prev_last:?}, curr_first={curr_first:?}"
         );
     }
 }

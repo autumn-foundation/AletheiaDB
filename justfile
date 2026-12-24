@@ -472,6 +472,11 @@ py-examples:
 onramp-snippets work="":
     python3 scripts/onramp/clean_room_snippets.py {{ if work != "" { "--work " + work } else { "" } }}
 
+# Build the Python wheel, install it in a fresh venv, and run python/README.md's
+# blocks and python/examples/ as written.
+onramp-python work="":
+    python3 scripts/onramp/clean_room_python.py {{ if work != "" { "--work " + work } else { "" } }}
+
 # Semaphore cache audit: for the last <runs> successful PR runs of a workflow,
 # show per job whether the `target` cache was restored, what the save did, its
 # size, the post-job save time and how many crates were compiled anyway.

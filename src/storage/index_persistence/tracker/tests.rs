@@ -64,6 +64,16 @@ fn test_shutdown_signal() {
 
     tracker.signal_shutdown();
     assert!(tracker.is_shutdown());
+    assert!(!tracker.skips_final_persist());
+}
+
+#[test]
+fn test_shutdown_signal_without_persist() {
+    let tracker = PersistenceTracker::new();
+
+    tracker.signal_shutdown_without_persist();
+    assert!(tracker.is_shutdown());
+    assert!(tracker.skips_final_persist());
 }
 
 #[test]

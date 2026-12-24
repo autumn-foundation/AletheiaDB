@@ -36,7 +36,7 @@ fn test_concurrent_write_during_snapshot_creation() {
     let barrier = Arc::new(Barrier::new(2));
     let barrier_clone = barrier.clone();
     let current_clone = current.clone();
-    let historical_clone = historical.clone();
+    let historical_clone = historical;
 
     // Thread 1: Create checkpoint (will call create_snapshot twice)
     let checkpoint_thread = thread::spawn(move || {

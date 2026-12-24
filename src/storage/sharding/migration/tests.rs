@@ -27,13 +27,13 @@ fn test_migration_error_display() {
         expected: 100,
         actual: 200,
     };
-    assert!(format!("{}", err).contains("Checksum"));
+    assert!(format!("{err}").contains("Checksum"));
 
     let err = MigrationError::Cancelled(42);
-    assert!(format!("{}", err).contains("cancelled"));
+    assert!(format!("{err}").contains("cancelled"));
 
     let err = MigrationError::SourceUnavailable(make_shard_id(0));
-    assert!(format!("{}", err).contains("Source"));
+    assert!(format!("{err}").contains("Source"));
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn test_executor_target_unavailable() {
 fn test_executor_successful_migration() {
     let router = Arc::new(DualWriteRouter::new());
     let mut executor: MigrationExecutor<MockShardClient> =
-        MigrationExecutor::new(MigrationConfig::default(), router.clone());
+        MigrationExecutor::new(MigrationConfig::default(), router);
 
     let source_client = Arc::new(MockShardClient::new(make_shard_id(0)));
     let target_client = Arc::new(MockShardClient::new(make_shard_id(1)));
@@ -291,7 +291,7 @@ fn test_routing_token_debug() {
         migration_version: 0,
     };
 
-    let debug = format!("{:?}", token);
+    let debug = format!("{token:?}");
     assert!(debug.contains("label"));
     assert!(debug.contains("Person"));
 }
@@ -354,7 +354,7 @@ fn test_dual_write_router_default() {
 #[test]
 fn test_migration_config_debug() {
     let config = MigrationConfig::default();
-    let debug = format!("{:?}", config);
+    let debug = format!("{config:?}");
     assert!(debug.contains("batch_size"));
     assert!(debug.contains("batch_retries"));
 }
@@ -378,7 +378,7 @@ fn test_executor_stats_default() {
 #[test]
 fn test_migration_error_target_unavailable() {
     let err = MigrationError::TargetUnavailable(make_shard_id(1));
-    let msg = format!("{}", err);
+    let msg = format!("{err}");
     assert!(msg.contains("Target"));
 }
 
@@ -388,7 +388,7 @@ fn test_migration_error_verification_failed() {
         migration_id: 42,
         reason: "test reason".to_string(),
     };
-    let msg = format!("{}", err);
+    let msg = format!("{err}");
     assert!(msg.contains("verification failed"));
 }
 
@@ -398,7 +398,7 @@ fn test_migration_error_batch_rejected() {
         batch_number: 5,
         reason: "network error".to_string(),
     };
-    let msg = format!("{}", err);
+    let msg = format!("{err}");
     assert!(msg.contains("Batch"));
     assert!(msg.contains("5"));
 }
@@ -410,7 +410,7 @@ fn test_migration_error_timeout() {
         phase: MigrationState::Copying,
         elapsed: Duration::from_secs(30),
     };
-    let msg = format!("{}", err);
+    let msg = format!("{err}");
     assert!(msg.contains("timed out"));
 }
 
@@ -421,6 +421,6 @@ fn test_migration_error_invalid_state() {
         expected: MigrationState::DualWrite,
         actual: MigrationState::Completed,
     };
-    let msg = format!("{}", err);
+    let msg = format!("{err}");
     assert!(msg.contains("invalid state"));
 }

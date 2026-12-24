@@ -760,7 +760,7 @@ fn build_scenarios(fx: &Fixture) -> Vec<Scenario> {
             "typical",
             true,
             {
-                let e = emb.clone();
+                let e = emb;
                 move |_| json!({"property_name": "embedding", "embedding": e, "k": 10})
             }
         ),
@@ -1065,7 +1065,7 @@ fn build_scenarios(fx: &Fixture) -> Vec<Scenario> {
             "small",
             false,
             {
-                let e = emb2.clone();
+                let e = emb2;
                 move |_| json!({"property_name": "embedding", "embedding": e, "k": 1})
             }
         ),
@@ -1076,7 +1076,7 @@ fn build_scenarios(fx: &Fixture) -> Vec<Scenario> {
             "large",
             false,
             {
-                let e = emb3.clone();
+                let e = emb3;
                 move |_| json!({"property_name": "embedding", "embedding": e, "k": 50})
             }
         ),

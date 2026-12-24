@@ -255,7 +255,7 @@ fn rotate_rejects_same_key() {
     let db = build_db_index_only(root, &key);
     seed(&db);
     let err = db
-        .rotate_index_keys(KeyProviderConfig::File { path: key.clone() })
+        .rotate_index_keys(KeyProviderConfig::File { path: key })
         .unwrap_err();
     assert!(
         err.to_string().contains("same key") || err.to_string().contains("equals"),
@@ -392,9 +392,7 @@ fn crash_resume_completes_from_state_file() {
     super::write_rotation_state(
         &manager,
         2,
-        &KeyProviderConfig::File {
-            path: new_key.clone(),
-        },
+        &KeyProviderConfig::File { path: new_key },
         super::RotationDirection::Forward,
     )
     .unwrap();
@@ -770,9 +768,7 @@ fn second_rotation_after_reopen_does_not_wedge() {
     db.persist_indexes().unwrap();
 
     let report = db
-        .rotate_index_keys(KeyProviderConfig::File {
-            path: newer_key.clone(),
-        })
+        .rotate_index_keys(KeyProviderConfig::File { path: newer_key })
         .expect("second rotation must not wedge on ForeignKeyVersionFile");
     assert_eq!(
         report.old_version, 2,
@@ -902,9 +898,7 @@ fn rotate_succeeds_when_index_is_sole_encrypted_surface() {
     seed(&db);
     assert!(db.conflicting_encrypted_layers().is_empty());
     let report = db
-        .rotate_index_keys(KeyProviderConfig::File {
-            path: new_key.clone(),
-        })
+        .rotate_index_keys(KeyProviderConfig::File { path: new_key })
         .expect("index-only rotation must be permitted");
     assert_eq!(report.new_version, 2);
     assert!(assert_all_at_version(&indexes_dir, 2) > 0);
@@ -936,9 +930,7 @@ fn rotate_refuses_when_rotation_already_in_progress() {
     .unwrap();
 
     let err = db
-        .rotate_index_keys(KeyProviderConfig::File {
-            path: new_key.clone(),
-        })
+        .rotate_index_keys(KeyProviderConfig::File { path: new_key })
         .unwrap_err();
     assert!(
         err.to_string().contains("already in progress"),
@@ -1014,9 +1006,7 @@ fn breadcrumb_is_present_before_first_v2_file_on_crash() {
     super::write_rotation_state(
         &manager,
         2,
-        &KeyProviderConfig::File {
-            path: new_key.clone(),
-        },
+        &KeyProviderConfig::File { path: new_key },
         super::RotationDirection::Forward,
     )
     .unwrap();
@@ -1123,9 +1113,7 @@ fn interrupted_cancel_resumes_as_cancel() {
     super::write_rotation_state(
         &manager,
         2,
-        &KeyProviderConfig::File {
-            path: new_key.clone(),
-        },
+        &KeyProviderConfig::File { path: new_key },
         super::RotationDirection::Cancel,
     )
     .unwrap();
@@ -1181,9 +1169,7 @@ fn cancel_pending_rotation_rolls_back_and_clears_breadcrumb() {
     super::write_rotation_state(
         &manager,
         2,
-        &KeyProviderConfig::File {
-            path: new_key.clone(),
-        },
+        &KeyProviderConfig::File { path: new_key },
         super::RotationDirection::Forward,
     )
     .unwrap();
@@ -1299,9 +1285,7 @@ fn cancel_pending_rotation_rolls_back_to_the_ledgers_old_generation_not_v1() {
     super::write_rotation_state(
         &manager,
         3,
-        &KeyProviderConfig::File {
-            path: key_b.clone(),
-        },
+        &KeyProviderConfig::File { path: key_b },
         super::RotationDirection::Forward,
     )
     .unwrap();
@@ -1416,8 +1400,7 @@ fn unrollbackable_layers_names_only_rekeyed_non_index_layers() {
     let source = KeyProviderConfig::File {
         path: "/nonexistent/new.key".into(),
     };
-    let base =
-        super::RotationLedger::index_scope(super::RotationDirection::Forward, 2, source.clone());
+    let base = super::RotationLedger::index_scope(super::RotationDirection::Forward, 2, source);
     // An index-scope ledger is fully rollbackable — this is the case the
     // reverse pass covers, so cancelling must stay available for it.
     assert!(base.unrollbackable_layers().is_empty());
@@ -1451,7 +1434,7 @@ fn unrollbackable_layers_names_only_rekeyed_non_index_layers() {
     }
 
     // All three at once are named together, in driver order.
-    let mut all = base.clone();
+    let mut all = base;
     all.wal = LayerStatus::Complete;
     all.cold = LayerStatus::Pending;
     all.subject_keyring = LayerStatus::Pending;
@@ -1668,9 +1651,7 @@ fn resume_refuses_a_cancel_ledger_recording_a_rekeyed_layer() {
         &super::RotationLedger {
             direction: super::RotationDirection::Cancel,
             new_version: 2,
-            new_source: KeyProviderConfig::File {
-                path: new_key.clone(),
-            },
+            new_source: KeyProviderConfig::File { path: new_key },
             index: LayerStatus::Pending,
             checkpoint: LayerStatus::Pending,
             wal: LayerStatus::Complete,
@@ -1826,10 +1807,8 @@ fn rotation_emits_audit_through_configured_logger() {
 
     let db = build_db_index_only_with_enc(root, enc);
     seed(&db);
-    db.rotate_index_keys(KeyProviderConfig::File {
-        path: new_key.clone(),
-    })
-    .unwrap();
+    db.rotate_index_keys(KeyProviderConfig::File { path: new_key })
+        .unwrap();
 
     let log = std::fs::read_to_string(&audit_path).expect("audit log written");
     assert!(
@@ -2044,10 +2023,7 @@ fn disable_ledger_provisions_current_version_not_minus_one() {
 
     // Disable case: pending disable ledger recording current key version 7.
     let disable_dir = root.join("disable_data");
-    let disable_mgr = std::sync::Arc::new(IndexPersistenceManager::with_cipher(
-        disable_dir.clone(),
-        None,
-    ));
+    let disable_mgr = std::sync::Arc::new(IndexPersistenceManager::with_cipher(disable_dir, None));
     let disable_ledger = super::RotationLedger::disable_scope(
         7,
         KeyProviderConfig::File {
@@ -2068,7 +2044,7 @@ fn disable_ledger_provisions_current_version_not_minus_one() {
     // Regression guard: the additive change must NOT alter the Forward path —
     // a forward ledger with `new_version = old + 1` still resolves to `old`.
     let fwd_dir = root.join("forward_data");
-    let fwd_mgr = std::sync::Arc::new(IndexPersistenceManager::with_cipher(fwd_dir.clone(), None));
+    let fwd_mgr = std::sync::Arc::new(IndexPersistenceManager::with_cipher(fwd_dir, None));
     super::write_rotation_state(
         &fwd_mgr,
         6, // new_version = old(5) + 1
@@ -2112,12 +2088,8 @@ fn disable_ledger_is_skipped_by_rotation_resume() {
                 .index_cipher(),
         )),
     ));
-    let ledger = super::RotationLedger::disable_scope(
-        3,
-        KeyProviderConfig::File { path: key.clone() },
-        true,
-        false,
-    );
+    let ledger =
+        super::RotationLedger::disable_scope(3, KeyProviderConfig::File { path: key }, true, false);
     super::write_ledger(&manager, &ledger).unwrap();
 
     // The real rotation resume entry point must SKIP a disable ledger.
@@ -2219,9 +2191,7 @@ fn ledger_v2_write_ordering_breadcrumb_before_keyring_flip() {
     super::write_rotation_state(
         &manager,
         2,
-        &KeyProviderConfig::File {
-            path: new_key.clone(),
-        },
+        &KeyProviderConfig::File { path: new_key },
         super::RotationDirection::Forward,
     )
     .unwrap();
@@ -2311,7 +2281,7 @@ fn rotation_derives_all_four_deks_and_refuses_identical_mek() {
     let db = build_db_index_only(root, &key);
     seed(&db);
     let err = db
-        .rotate_index_keys(KeyProviderConfig::File { path: key.clone() })
+        .rotate_index_keys(KeyProviderConfig::File { path: key })
         .unwrap_err();
     assert!(
         err.to_string().contains("same key") || err.to_string().contains("equals"),
@@ -2386,9 +2356,7 @@ fn crash_resume_completes_from_v2_ledger() {
     super::write_rotation_state(
         &manager,
         2,
-        &KeyProviderConfig::File {
-            path: new_key.clone(),
-        },
+        &KeyProviderConfig::File { path: new_key },
         super::RotationDirection::Forward,
     )
     .unwrap();
@@ -2450,10 +2418,8 @@ fn rotation_emits_no_audit_when_disabled() {
     // file is never created.
     let db = build_db_index_only(root, &old_key);
     seed(&db);
-    db.rotate_index_keys(KeyProviderConfig::File {
-        path: new_key.clone(),
-    })
-    .unwrap();
+    db.rotate_index_keys(KeyProviderConfig::File { path: new_key })
+        .unwrap();
     assert!(
         !audit_path.exists(),
         "no audit file should be written when auditing is disabled"
@@ -2503,9 +2469,7 @@ fn crash_after_full_reencrypt_before_clear_resumes_and_clears() {
     super::write_rotation_state(
         &manager,
         2,
-        &KeyProviderConfig::File {
-            path: new_key.clone(),
-        },
+        &KeyProviderConfig::File { path: new_key },
         super::RotationDirection::Forward,
     )
     .unwrap();
@@ -2610,9 +2574,7 @@ fn resume_with_index_complete_ledger_verifies_and_clears() {
         &super::RotationLedger {
             direction: super::RotationDirection::Forward,
             new_version: 2,
-            new_source: KeyProviderConfig::File {
-                path: new_key.clone(),
-            },
+            new_source: KeyProviderConfig::File { path: new_key },
             index: super::LayerStatus::Complete,
             checkpoint: super::LayerStatus::Complete,
             wal: super::LayerStatus::Skipped,
@@ -2692,9 +2654,7 @@ fn resume_with_lying_index_complete_ledger_fails_closed() {
         &super::RotationLedger {
             direction: super::RotationDirection::Forward,
             new_version: 2,
-            new_source: KeyProviderConfig::File {
-                path: new_key.clone(),
-            },
+            new_source: KeyProviderConfig::File { path: new_key },
             index: super::LayerStatus::Complete,
             checkpoint: super::LayerStatus::Complete,
             wal: super::LayerStatus::Skipped,
@@ -2796,9 +2756,7 @@ fn incomplete_wal_retirement_leaves_ledger_pending_and_no_success() {
     std::fs::write(&stale, &hdr).unwrap();
 
     // (b) Rotation must FAIL (incomplete) — no success report.
-    let result = db.rotate_index_keys(KeyProviderConfig::File {
-        path: new_key.clone(),
-    });
+    let result = db.rotate_index_keys(KeyProviderConfig::File { path: new_key });
     assert!(
         result.is_err(),
         "incomplete WAL retirement must NOT report a success RotationReport"
@@ -2882,10 +2840,7 @@ fn post_checkpoint_write_snapshotted_before_wal_retirement() {
     // writes.
     let algorithm = db.encryption_config.as_ref().unwrap().algorithm;
     let new_wal_dek = super::derive_wal_dek(
-        super::load_mek(&KeyProviderConfig::File {
-            path: new_key.clone(),
-        })
-        .unwrap(),
+        super::load_mek(&KeyProviderConfig::File { path: new_key }).unwrap(),
         crate::encryption::KeyDerivationAlgorithm::HkdfSha256,
     )
     .unwrap();
@@ -2941,7 +2896,7 @@ fn resume_path_persists_before_retiring_survives_second_crash() {
     // ONLY in the (old-generation) active WAL segment at an LSN above L_c; the
     // ledger is PENDING with the WAL in scope.
     //
-    // The crash is simulated with `std::mem::forget` so the db's `Drop`
+    // The crash is simulated with `simulate_crash` so the db's `Drop`
     // (which signals the background persistence thread to run a FINAL
     // shutdown persist_all_indexes) never runs — exactly like a `SIGKILL`.
     // A clean drop here would durably snapshot Carol and mask the bug. ──
@@ -2990,11 +2945,11 @@ fn resume_path_persists_before_retiring_survives_second_crash() {
             checkpoint_lsn,
             "precondition: Carol is NOT yet in the durable index snapshot"
         );
-        std::mem::forget(db); // crash A — skip the clean-shutdown final persist
+        db.simulate_crash(); // crash A — skip the clean-shutdown final persist
     }
 
     // ── Reopen 1 (crash-A recovery): the startup resume path runs. Read the
-    // durable manifest IMMEDIATELY, then crash again (`mem::forget`) so no
+    // durable manifest IMMEDIATELY, then crash again (`simulate_crash`) so no
     // async/shutdown checkpoint captures Carol after resume. The crux
     // invariant: by the time resume has retired any old-generation segment,
     // the durable manifest LSN must already cover Carol. The old
@@ -3018,7 +2973,7 @@ fn resume_path_persists_before_retiring_survives_second_crash() {
                  else a retired segment held un-snapshotted acknowledged writes and a second \
                  crash before the async checkpoint loses them (resume-path data-loss window)"
         );
-        std::mem::forget(db); // crash B — no async/shutdown checkpoint runs
+        db.simulate_crash(); // crash B — no async/shutdown checkpoint runs
     }
 
     // ── Reopen 2 (crash-B recovery, now under the NEW key — the rotation
@@ -3089,7 +3044,7 @@ fn half_rotated_wal_needs_both_generations_installed_before_replay() {
             PropertyMapBuilder::new().insert("name", "Alice").build(),
         )
         .unwrap();
-        let ring = db.wal.wal_keyring().expect("encrypted WAL").clone();
+        let ring = db.wal.wal_keyring().expect("encrypted WAL");
         let cipher = Arc::clone(&new_wal_cipher);
         db.wal
             .seal_active_segment_for_rotation(move || ring.add_generation(2, cipher))
@@ -3104,9 +3059,7 @@ fn half_rotated_wal_needs_both_generations_installed_before_replay() {
             &manager,
             &super::RotationLedger::forward_scope(
                 2,
-                KeyProviderConfig::File {
-                    path: new_key.clone(),
-                },
+                KeyProviderConfig::File { path: new_key },
                 true,
                 false, // cold not in scope
                 false, // subject keyring not in scope
@@ -3238,7 +3191,7 @@ fn ledger_v3_roundtrips_passphrase_config() {
         path: "/keys/mek.aekf".into(),
         passphrase_env: "MEK_PASSPHRASE".to_string(),
     };
-    let ledger = mk_ledger(RotationDirection::Enable, src.clone(), None);
+    let ledger = mk_ledger(RotationDirection::Enable, src, None);
     let got = ledger_roundtrip(&ledger);
     assert_eq!(got, ledger);
 }
@@ -3253,7 +3206,7 @@ fn ledger_v3_roundtrips_file_and_env() {
             variable: "ALETHEIADB_MEK".to_string(),
         },
     ] {
-        let ledger = mk_ledger(RotationDirection::Forward, src.clone(), None);
+        let ledger = mk_ledger(RotationDirection::Forward, src, None);
         assert_eq!(ledger_roundtrip(&ledger), ledger);
     }
 }
@@ -3308,7 +3261,7 @@ fn enable_ledger_pins_and_roundtrips_concrete_algorithm() {
     );
 
     // A rotation (non-enable) ledger carries NO algorithm pin.
-    let rot = mk_ledger(RotationDirection::Forward, src.clone(), None);
+    let rot = mk_ledger(RotationDirection::Forward, src, None);
     assert_eq!(rot.algorithm, None);
     assert!(
         !super::serialize_ledger(&rot)
@@ -3774,7 +3727,7 @@ fn resume_source_key_changed_kcv_mismatch_precise_error() {
     ));
     let keyring = manager.keyring().unwrap();
     keyring.add_generation(2, index_cipher_for_source(&pp_source));
-    let mut ledger = RotationLedger::index_scope(RotationDirection::Forward, 2, pp_source.clone());
+    let mut ledger = RotationLedger::index_scope(RotationDirection::Forward, 2, pp_source);
     ledger.mek_kcv = Some(
         super::compute_mek_kcv(
             &mek_a,
@@ -4393,9 +4346,7 @@ mod subject_keyring_rewrap {
         assert!(!db.crypto_shred.keyring_has_stale_wrapped_entries(2));
 
         let report = db
-            .rotate_index_keys(KeyProviderConfig::File {
-                path: new_key.clone(),
-            })
+            .rotate_index_keys(KeyProviderConfig::File { path: new_key })
             .unwrap();
         assert_eq!(report.new_version, 2);
         assert!(!root.join("data").join("rotation.state").exists());

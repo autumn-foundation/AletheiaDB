@@ -442,7 +442,7 @@ fn test_search_with_filter_hamming() {
         .unwrap();
 
     for (id, _) in &results {
-        assert!(id.as_u64() % 2 == 0);
+        assert_eq!(id.as_u64() % 2, 0);
     }
 }
 
@@ -554,11 +554,10 @@ fn test_load_rejects_corrupted_mapping_crc() {
     match result {
         Ok(_) => panic!("Expected error for corrupted CRC"),
         Err(e) => {
-            let err_str = format!("{:?}", e);
+            let err_str = format!("{e:?}");
             assert!(
                 err_str.contains("CRC") || err_str.contains("corrupted"),
-                "Unexpected error: {}",
-                err_str
+                "Unexpected error: {err_str}"
             );
         }
     }
@@ -594,11 +593,10 @@ fn test_load_rejects_bad_magic_bytes() {
     match result {
         Ok(_) => panic!("Expected error for bad magic bytes"),
         Err(e) => {
-            let err_str = format!("{:?}", e);
+            let err_str = format!("{e:?}");
             assert!(
                 err_str.contains("magic") || err_str.contains("Invalid"),
-                "Unexpected error: {}",
-                err_str
+                "Unexpected error: {err_str}"
             );
         }
     }

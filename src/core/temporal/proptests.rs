@@ -17,7 +17,7 @@ fn valid_timestamp() -> impl Strategy<Value = Timestamp> {
 fn three_ordered_wallclocks() -> impl Strategy<Value = (i64, i64, i64)> {
     (valid_wallclock(), valid_wallclock(), valid_wallclock()).prop_map(|(a, b, c)| {
         let mut vals = [a, b, c];
-        vals.sort();
+        vals.sort_unstable();
         (vals[0], vals[1], vals[2])
     })
 }

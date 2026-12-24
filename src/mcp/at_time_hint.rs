@@ -29,21 +29,21 @@ pub(super) enum EntityKind {
 }
 
 impl EntityKind {
-    const fn noun(self) -> &'static str {
+    pub(super) const fn noun(self) -> &'static str {
         match self {
             Self::Node => "Node",
             Self::Edge => "Edge",
         }
     }
 
-    const fn id_key(self) -> &'static str {
+    pub(super) const fn id_key(self) -> &'static str {
         match self {
             Self::Node => "node_id",
             Self::Edge => "edge_id",
         }
     }
 
-    const fn history_tool(self) -> &'static str {
+    pub(super) const fn history_tool(self) -> &'static str {
         match self {
             Self::Node => "get_node_history",
             Self::Edge => "get_edge_history",

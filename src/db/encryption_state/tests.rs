@@ -78,7 +78,7 @@ fn auto_is_pinned_to_a_concrete_algorithm() {
     let read = read_encryption_state(dir.path()).unwrap().unwrap();
     assert!(matches!(
         read.algorithm,
-        Some(Algorithm::Aes256Gcm) | Some(Algorithm::ChaCha20Poly1305)
+        Some(Algorithm::Aes256Gcm | Algorithm::ChaCha20Poly1305)
     ));
     assert_ne!(read.algorithm, Some(Algorithm::Auto));
 }
@@ -228,7 +228,7 @@ fn secret_backed_source_round_trips_in_v3_authority() {
     };
     let state = EncryptionState {
         enabled: true,
-        key_source: Some(source.clone()),
+        key_source: Some(source),
         algorithm: None,
     };
     write_encryption_state_durable(dir.path(), &state).unwrap();

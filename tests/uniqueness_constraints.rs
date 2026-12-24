@@ -44,7 +44,7 @@ fn constraint_blocks_duplicate_create_node() {
             assert_eq!(label, "Person");
             assert_eq!(property, "email");
         }
-        other => panic!("unexpected variant: {:?}", other),
+        other => panic!("unexpected variant: {other:?}"),
     }
 
     // DB has exactly one Person node
@@ -113,7 +113,7 @@ fn constraint_blocks_duplicate_update_node() {
         ConstraintError::UniqueViolation { property, .. } => {
             assert_eq!(property, "email");
         }
-        other => panic!("unexpected variant: {:?}", other),
+        other => panic!("unexpected variant: {other:?}"),
     }
 
     // alice_id unchanged
@@ -217,7 +217,7 @@ fn enable_fails_when_duplicates_already_exist() {
                 "at least two conflicting node IDs must be reported"
             );
         }
-        other => panic!("unexpected variant: {:?}", other),
+        other => panic!("unexpected variant: {other:?}"),
     }
 
     // Constraint was NOT enabled (no enforcement on subsequent create)
@@ -519,7 +519,7 @@ fn unsupported_key_type_errors_on_enable() {
 
     match err.as_constraint().expect("must be ConstraintError") {
         aletheiadb::core::error::ConstraintError::UnsupportedKeyType { .. } => {}
-        other => panic!("expected UnsupportedKeyType, got {:?}", other),
+        other => panic!("expected UnsupportedKeyType, got {other:?}"),
     }
 }
 
@@ -740,7 +740,7 @@ fn non_string_typed_unique_keys_are_enforced() {
                 // display_string for Bool: "true"
                 assert!(!value.is_empty(), "Bool display string must not be empty");
             }
-            other => panic!("expected UniqueViolation, got {:?}", other),
+            other => panic!("expected UniqueViolation, got {other:?}"),
         }
     }
 
@@ -758,7 +758,7 @@ fn non_string_typed_unique_keys_are_enforced() {
             ConstraintError::UniqueViolation { value, .. } => {
                 assert_eq!(value, "42", "Int display string must be decimal");
             }
-            other => panic!("expected UniqueViolation, got {:?}", other),
+            other => panic!("expected UniqueViolation, got {other:?}"),
         }
     }
 
@@ -776,7 +776,7 @@ fn non_string_typed_unique_keys_are_enforced() {
             ConstraintError::UniqueViolation { value, .. } => {
                 assert!(!value.is_empty(), "Float display string must not be empty");
             }
-            other => panic!("expected UniqueViolation, got {:?}", other),
+            other => panic!("expected UniqueViolation, got {other:?}"),
         }
     }
 
@@ -807,12 +807,11 @@ fn non_string_typed_unique_keys_are_enforced() {
                 // display_string for Bytes: "<bytes:N>"
                 assert!(
                     value.starts_with("<bytes:"),
-                    "Bytes display string must start with '<bytes:': {}",
-                    value
+                    "Bytes display string must start with '<bytes:': {value}"
                 );
                 assert_eq!(node_ids.len(), 2);
             }
-            other => panic!("expected DuplicateOnEnable, got {:?}", other),
+            other => panic!("expected DuplicateOnEnable, got {other:?}"),
         }
     }
 }
@@ -850,7 +849,7 @@ fn enable_constraint_fails_on_array_property_type() {
             assert_eq!(label, "Item");
             assert_eq!(property, "tags");
         }
-        other => panic!("expected UnsupportedKeyType, got {:?}", other),
+        other => panic!("expected UnsupportedKeyType, got {other:?}"),
     }
 }
 

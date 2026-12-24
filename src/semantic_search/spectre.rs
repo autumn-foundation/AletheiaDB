@@ -109,8 +109,7 @@ impl<'a> Spectre<'a> {
             .and_then(|v| v.as_vector())
             .ok_or_else(|| {
                 Error::other(format!(
-                    "Node {} missing vector property '{}'",
-                    node_id, property
+                    "Node {node_id} missing vector property '{property}'"
                 ))
             })?;
 
