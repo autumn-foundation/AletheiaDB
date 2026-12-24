@@ -9,12 +9,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MCP token budgets: re-issuing a request at the `min_viable_bytes` a too-small
+  budget error reports now succeeds. Only the `min_viable_tokens` form was
+  checked, so a `query` could be refused a second time with a minimum 4 bytes
+  higher. (#4093)
+### Changed
+
+- **Breaking (Rust API):** `query::ir::Predicate` has two new variants,
+  `HasLabel` and `HasNodeId`. An exhaustive `match` on it must handle them.
+- AQL refuses an inline `id` that is not a node id, such as `(n {id: 'x'})` or
+  an unbound `$param`. Before, the `id` was ignored and every node matched.
+
+### Fixed
+
+- AQL and single-variable Cypher apply the label of every node in a `MATCH`
+  pattern. `MATCH (a:Person)-[:KNOWS]->(b:Company) RETURN b` returned people
+  too, because only the first node's label was used. This covers middle nodes,
+  variable-length hops and `OPTIONAL MATCH`. AQL also applies the inline
+  properties of later nodes, where `id` is the node id as on the first node
+  (#4116).
+- A label filter that runs after the scan matches. AQL
+  `MATCH (n:Person {id: 0})`, the query builder's `.with_label()` and SQL
+  `KNN('table', ...)` returned no rows (#4121).
 - `RETURN DISTINCT` in multi-variable Cypher `MATCH`, in Cypher `UNWIND` and in
   AQL that returns properties of several variables no longer keeps equal
   numbers of different types apart (#4076). `2` and `2.0` are one value, and so
   are `0` and `-0.0`, as grouping and `count(DISTINCT ...)` already said. The
   first occurrence is the one returned. Lists inside a row or a grouping key
   compare the same way, element by element.
+- Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
+  worker threads instead of starting one per call. With four concurrent
+  callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and
+  one caller waits about half as long. The timeout, the in-flight cap and every
+  response are unchanged. See ADR-0081 (Issue #4104).
+### Fixed
+
+- A Cypher `RETURN` with a vector score alias answers with every item. Through
+  the MCP `query` tool, `RETURN d, vector.cosine(d.embedding, $q) AS score ORDER
+  BY score DESC` gave the score without the node, and `d.n` beside a score was
+  lost on every surface. An item that the row cannot hold (a literal, `id(d)`, a
+  second vector function, a variable that is not the matched node, a repeated
+  column name) is now an error. The public `QueryRow` has a new field,
+  `entity_names`, so code that builds one without a constructor must add it
+  (Issue #4147).
+### Changed
+
+- **Breaking:** `QueryOp::VectorSearch.metric` and
+  `QueryOp::RankBySimilarity.metric` (and their logical-plan forms) are now
+  `Option`: `None` means the metric of the vector index. AQL `RankClause` has a
+  new `metric` field.
+- `rank_by_similarity`, `traverse_and_rank` and AQL `RANK BY SIMILARITY` score
+  with the metric of the vector index. They used cosine on every index. On an
+  index with a Haversine, Hamming, Tanimoto or custom metric they are refused
+  unless the query names a metric.
+
+### Added
+
+- AQL `RANK BY SIMILARITY TO <embedding> USING <metric>`, and
+  `RankBySimilarityBuilder::metric`.
+
+### Fixed
+
+- A vector search that names a metric the index does not have gives the rows of
+  that metric (Issue #4119). AQL `SIMILAR TO ... USING`, SQL `<=>` / `<->` and
+  `find_similar_with_metric` ignored it and returned the index's order. Such a
+  search is now exact: it scans the nodes, and the plan shows
+  `ExactVectorSearch`.
+- A query on the default vector property reads `embedding`. With several vector
+  indexes it read the property that is first in the alphabet.
+### Fixed
+
+- MCP token budgets: the resume call of a cut `list_nodes`, `traverse` or
+  `find_nodes_at_time` page returned rows past the page the caller asked for,
+  because it kept the original `limit`. It now stops where that page stopped
+  (Issue #4094).
+- MCP token budgets: a request with long arguments (a long label or filter
+  value) could be refused as too small a budget although fewer rows would have
+  fit. The cut now counts the resume call at its real size.
+- `aletheia-daemon` refuses an `as_of_valid_time` / `as_of_transaction_time`
+  that a tool does not take on every plain HTTP tool route, writes included.
+  History, lineage, `/changes`, the `at_time` and `diff` routes and others
+  dropped the key and answered as if it was not sent (#4150).
 
 ## [0.5.0] - 2026-12-23
 

@@ -846,16 +846,17 @@ fn verify_without_database_is_refused() {
 
 #[cfg(feature = "parquet")]
 #[test]
-fn parquet_history_import_without_database_is_refused() {
+fn history_import_without_database_is_refused() {
+    // The file is never opened: the guard runs first.
     assert_refused_without_database(&[
         "import",
-        "nodes.parquet",
+        "x.node_history.parquet",
         "--format",
         "parquet",
         "--mode",
         "history",
-        "--label",
-        "Person",
+        "--label-column",
+        "label",
         "--key",
         "id",
     ]);

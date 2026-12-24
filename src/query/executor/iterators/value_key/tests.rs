@@ -33,6 +33,16 @@ fn equivalent_values_share_a_key() {
 }
 
 #[test]
+fn sparse_vectors_compare_by_content() {
+    let sparse = |value: f32| {
+        let v = crate::core::vector::SparseVec::new(vec![1, 3], vec![value, 2.0], 5).unwrap();
+        PropertyValue::SparseVector(Arc::new(v))
+    };
+    assert!(same(&sparse(1.0), &sparse(1.0)));
+    assert!(!same(&sparse(1.0), &sparse(1.5)));
+}
+
+#[test]
 fn different_values_have_different_keys() {
     for (a, b) in [
         (Int(2), Float(2.5)),
