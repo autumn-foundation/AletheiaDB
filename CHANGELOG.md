@@ -7,8 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Breaking sets (experimental, `semantic-reasoning`):
+  `AletheiaDB::breaking_sets(&BreakingSetQuery)` answers "how many premises
+  must be wrong before this conclusion falls below a line, and which ones?".
+  It lists the minimal sets of premises that, discredited together (read at
+  confidence `0.0`), put the conclusion's computed confidence below the
+  threshold, smallest first, within a size and an evaluation budget.
+  Read-only.
 ### Fixed
 
+- The `aletheia` CLI uses the same check as the servers to decide whether a
+  live daemon owns a data directory. On Windows its own copy ran whichever
+  `tasklist` came first in the search order, and read a failed run as "no
+  daemon" (Issue #4061).
+- `Archetype::analyze` (experimental, `semantic-characterization`) no longer
+  panics when a node's vector contains NaN or infinity. It returns
+  `VectorError::InvalidVector`, which names the node and the property. It
+  returns the same error when the sum of the vectors overflows `f32`, which
+  gave wrong scores before (Issue #4111).
 - MCP token budgets: re-issuing a request at the `min_viable_bytes` a too-small
   budget error reports now succeeds. Only the `min_viable_tokens` form was
   checked, so a `query` could be refused a second time with a minimum 4 bytes
