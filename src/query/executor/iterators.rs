@@ -3056,8 +3056,9 @@ impl ResultIterator for SeedRowIterator {
 /// matched/unmatched decision, per openCypher semantics.
 ///
 /// When the first step is a `Scan` the iterator is *standalone* (a leading
-/// `OPTIONAL MATCH` with no prior rows): the sub-pipeline runs exactly once
-/// from its own node scan, and an empty result yields one null row.
+/// `OPTIONAL MATCH` with no prior rows): `input` is the pattern's node scan,
+/// the sub-pipeline runs exactly once over all of its rows, and an empty result
+/// yields one null row.
 ///
 /// A null seed row (from a preceding unmatched optional) traverses to nothing,
 /// so a chained `OPTIONAL MATCH` over it yields another null row -- null
@@ -3068,8 +3069,8 @@ pub struct OptionalApplyIterator {
     current: Arc<CurrentStorage>,
     historical: Arc<RwLock<HistoricalStorage>>,
     /// Optional namespace scope (Issue #3349, PR2). Threaded from the executor so
-    /// the sub-pipeline built per seed row (its `Scan` source leaf and every
-    /// `Traverse` hop) honors the same scope boundary as the outer plan — else a
+    /// the sub-pipeline built per seed row (every `Traverse` hop; the executor
+    /// scopes `input`) honors the same scope boundary as the outer plan — else a
     /// scoped `OPTIONAL MATCH` would leak cross-namespace bindings. `None` ⇒ prior
     /// namespace-agnostic behavior. Unreachable until PR3 wires Cypher/AQL scope
     /// to `OPTIONAL MATCH`, but wired here (defense in depth) so it can never be
@@ -3107,7 +3108,8 @@ impl OptionalApplyIterator {
     /// Create an OptionalApplyIterator whose sub-pipeline honors a namespace
     /// scope (Issue #3349, PR2). `scope` is the outer plan's scope and `resolved`
     /// its once-resolved interned-id form; both are threaded into the per-seed
-    /// sub-pipeline so its source leaf and traversal hops are scope-bounded. A
+    /// sub-pipeline so its traversal hops are scope-bounded. The caller must
+    /// pass an `input` that the scope already bounds. A
     /// `None` / [`ResolvedScope::All`] scope reproduces the namespace-agnostic
     /// behavior of [`new`](Self::new).
     #[must_use]
@@ -3120,7 +3122,7 @@ impl OptionalApplyIterator {
         resolved: ResolvedScope,
     ) -> Self {
         use crate::query::planner::physical::OptionalPhysicalStep;
-        let standalone = matches!(steps.first(), Some(OptionalPhysicalStep::Scan { .. }));
+        let standalone = matches!(steps.first(), Some(OptionalPhysicalStep::Scan));
         Self {
             input,
             steps,
@@ -3143,36 +3145,16 @@ impl OptionalApplyIterator {
             .filter(|s| !matches!(s.as_ref(), NamespaceScope::All))
     }
 
-    /// Build the optional sub-pipeline for one seed row (or, for the
-    /// standalone form, from the leading scan step).
-    fn build_pipeline(&self, seed: Option<QueryRow>) -> Box<dyn ResultIterator> {
+    /// Build the optional sub-pipeline over `source`: one seed row or, for the
+    /// standalone form, the rows of the leading scan.
+    fn build_pipeline(&self, source: Box<dyn ResultIterator>) -> Box<dyn ResultIterator> {
         use crate::query::planner::physical::OptionalPhysicalStep;
 
-        let mut iter: Box<dyn ResultIterator> = match seed {
-            Some(row) => Box::new(SeedRowIterator::new(row)),
-            None => Box::new(EmptyIterator),
-        };
-
+        let mut iter = source;
         for step in &self.steps {
             iter = match step {
-                OptionalPhysicalStep::Scan { label } => {
-                    // Source step (standalone form): replaces the seed input. When
-                    // scoped (Issue #3349, PR2), wrap it in the source-leaf
-                    // namespace filter exactly as the main pipeline does.
-                    let mut scan: Box<dyn ResultIterator> = Box::new(NodeScanIterator::new(
-                        label.clone(),
-                        Arc::clone(&self.current),
-                    ));
-                    if let Some(scope) = self.restricting_scope() {
-                        scan = Box::new(ScopeFilterIterator::new(
-                            scan,
-                            Arc::clone(scope),
-                            self.resolved_scope.clone(),
-                            Arc::clone(&self.current),
-                        ));
-                    }
-                    scan
-                }
+                // `source` is already the scan.
+                OptionalPhysicalStep::Scan => iter,
                 OptionalPhysicalStep::Traverse {
                     direction,
                     label,
@@ -3255,8 +3237,10 @@ impl ResultIterator for OptionalApplyIterator {
             }
 
             if self.standalone {
-                // Leading OPTIONAL MATCH: run the scan pipeline exactly once.
-                self.inner = Some(self.build_pipeline(None));
+                // Leading OPTIONAL MATCH: run the pipeline exactly once, over
+                // the whole scan.
+                let scan = std::mem::replace(&mut self.input, Box::new(EmptyIterator));
+                self.inner = Some(self.build_pipeline(scan));
                 self.inner_matched = false;
                 self.done = true;
                 continue;
@@ -3266,7 +3250,7 @@ impl ResultIterator for OptionalApplyIterator {
             match self.input.next() {
                 Some(Ok(seed)) => {
                     self.current_seed = Some(seed.clone());
-                    self.inner = Some(self.build_pipeline(Some(seed)));
+                    self.inner = Some(self.build_pipeline(Box::new(SeedRowIterator::new(seed))));
                     self.inner_matched = false;
                 }
                 Some(Err(e)) => return Some(Err(e)),
