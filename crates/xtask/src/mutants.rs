@@ -24,12 +24,13 @@ use crate::gha;
 /// mutants would survive otherwise.
 pub const FEATURES: &str = "config-toml,mcp-server,sharding-rpc,sql,cypher,http-server,parquet,semantic-temporal,semantic-characterization,semantic-reasoning,semantic-retrieval-fusion,semantic-search,embeddings";
 
-/// PR mode: mutants per shard job. One mutant costs about 8.5 minutes, so a
-/// shard of 10 plus its baseline fits the 150-minute job limit.
-pub const PR_MUTANTS_PER_SHARD: usize = 10;
+/// PR mode: mutants per shard job. A mutant costs about 10 minutes
+/// to build and up to 5 to test (a missed one runs the whole suite), and the
+/// baseline costs about 28. A shard of 8 fits the 150-minute job limit.
+pub const PR_MUTANTS_PER_SHARD: usize = 8;
 
 /// PR mode: the most shard jobs one PR may start.
-pub const PR_MAX_SHARDS: usize = 20;
+pub const PR_MAX_SHARDS: usize = 25;
 
 /// Weekly mode: round-robin shards the whole mutant set is split into.
 pub const TOTAL_SHARDS: u64 = 96;
