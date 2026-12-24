@@ -113,6 +113,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExactVectorSearch`.
 - A query on the default vector property reads `embedding`. With several vector
   indexes it read the property that is first in the alphabet.
+- The changefeed catch-up loop no longer skips changes that commit while a
+  subscription is being created (#4063). `subscribe_changes` now waits for a
+  commit in progress, so each commit is either visible to `list_changes` or
+  delivered live. This covers the Rust API, MCP `await_changes`, and HTTP
+  `/changes/await` and `/changes/stream`. `await_changes` also returns changes
+  whose commit timestamp is ahead of the wallclock; before, it skipped them or
+  refused its own `resume_token`.
 ### Fixed
 
 - MCP token budgets: the resume call of a cut `list_nodes`, `traverse` or
