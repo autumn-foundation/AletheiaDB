@@ -77,6 +77,12 @@ In short:
   and `python/tests/test_first_use_docs.py` now run every Python block of that
   README and each script in `python/examples/`.
 
+- Stale premises as of a time, and since a checkpoint (experimental,
+  `semantic-temporal`): an entity now counts as live when it was in current
+  state then, as in the audit now. Before, a premise valid from a later time
+  was reported `retracted`, a premise retracted from a later time was reported
+  `revised`, and `stale_premises_since` reported changes that no write caused
+  (#4088).
 - AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
   language design documents. The converter dropped the call, so the query
   returned every matched node instead of the number (4,157 whole nodes for
