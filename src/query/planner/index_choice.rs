@@ -100,8 +100,8 @@ pub(super) fn reselect_scan_conjunct(
     })
 }
 
-/// An `Eq` key a `PropertyScan` can answer: a real property, not an internal
-/// `_` pseudo-key such as `_label`.
+/// An `Eq` key a `PropertyScan` may answer. Keys that start with `_` stay in
+/// the filter, as in `FilterScanFusion`.
 fn fusable(key: &str) -> bool {
     !key.starts_with('_')
 }
