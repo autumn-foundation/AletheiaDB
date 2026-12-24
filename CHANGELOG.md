@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `ORDER BY` on a property that holds several types, such as numbers and a
+  string, now sorts. The comparators called values of different types equal,
+  which is not a total order: under 21 rows the numbers came back out of order,
+  and from 21 rows the sort could panic (`INTERNAL` over MCP and HTTP, a panic
+  in the caller's thread in Rust). AQL, SQL and Cypher now use one openCypher
+  order. Ascending: lists, vectors, byte arrays, strings, booleans, numbers,
+  null. An integer and a float compare by exact value, `NaN` is above every
+  other number, and a stored null sorts with a missing property. `min` and
+  `max` use the same order, so on mixed values they no longer depend on input
+  order. `UNWIND ... ORDER BY` accepts a mixed list instead of refusing it
+  (Issue #4075).
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

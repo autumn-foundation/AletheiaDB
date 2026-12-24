@@ -2146,35 +2146,14 @@ fn compare_order_keys(
     b: &[Option<PropertyValue>],
     ret: &CypherReturn,
 ) -> Ordering {
-    for (idx, item) in ret.order_by.iter().enumerate() {
-        let descending = item.descending;
-        let ord = match (&a[idx], &b[idx]) {
-            (None, None) => Ordering::Equal,
-            // Null placement: last for ascending, first for descending.
-            (None, Some(_)) => {
-                if descending {
-                    Ordering::Less
-                } else {
-                    Ordering::Greater
-                }
-            }
-            (Some(_), None) => {
-                if descending {
-                    Ordering::Greater
-                } else {
-                    Ordering::Less
-                }
-            }
-            (Some(x), Some(y)) => {
-                let base = partial_cmp(x, y).unwrap_or(Ordering::Equal);
-                if descending { base.reverse() } else { base }
-            }
-        };
-        if ord != Ordering::Equal {
-            return ord;
-        }
-    }
-    Ordering::Equal
+    ret.order_by
+        .iter()
+        .zip(a.iter().zip(b))
+        .map(|(item, (a, b))| {
+            PropertyValue::sort_key_order(a.as_ref(), b.as_ref(), item.descending)
+        })
+        .find(|ord| ord.is_ne())
+        .unwrap_or(Ordering::Equal)
 }
 
 /// Compute a stable string identity for a projected row, used for `DISTINCT`
