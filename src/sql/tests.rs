@@ -1473,6 +1473,7 @@ mod integration {
 
 mod phase4_vector {
     use super::*;
+    use crate::query::ir::VariableOp;
     use crate::sql::converter::SqlParameterValue;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -1512,6 +1513,45 @@ mod phase4_vector {
                 .ops
                 .iter()
                 .any(|op| matches!(op, QueryOp::VectorSearch { .. }))
+        );
+    }
+
+    #[test]
+    fn test_match_returns_variables_only_when_the_row_needs_them() {
+        let returns = |sql: &str| {
+            let query = parse_sql(sql).unwrap();
+            query
+                .ops
+                .iter()
+                .any(|op| matches!(op, QueryOp::Variables(VariableOp::Return(_))))
+        };
+        let hop = "SELECT * FROM person AS a MATCH (a)-[:KNOWS]->(b)";
+        // The row already is the last node.
+        assert!(!returns(hop));
+        assert!(!returns(&format!("{hop} MATCH (b)-[:KNOWS]->(c)")));
+        // A fork saves a node on the row, and `Return` takes it off.
+        assert!(returns(&format!("{hop} MATCH (a)-[:KNOWS]->(c)")));
+    }
+
+    #[test]
+    fn test_vector_search_follows_the_scan() {
+        let query = parse_sql(
+            "SELECT * FROM Documents WHERE year > 2000 \
+             ORDER BY embedding <=> '[0.1, 0.2]'::vector LIMIT 5",
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                query.ops.as_slice(),
+                [
+                    QueryOp::ScanNodes { .. },
+                    QueryOp::VectorSearch { .. },
+                    QueryOp::Filter(_),
+                    ..
+                ]
+            ),
+            "{:?}",
+            query.ops
         );
     }
 
