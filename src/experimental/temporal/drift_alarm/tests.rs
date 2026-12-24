@@ -1333,6 +1333,49 @@ fn twelve_week_demo_fires_one_entity_and_one_label_alarm() {
     assert_eq!(label_alarms[0].alarm_id, label_alarm.alarm_id);
 }
 
+/// Characterization of the sidecar load (clone class "registry sidecar
+/// load", shared with the snapshot, namespace, tenant and trust-policy
+/// registries): a missing file starts empty and is not a quarantine; a
+/// future version and an unreadable path are quarantined to `*.corrupt` and
+/// set the quarantine flag that reseeds `next_id`.
+#[cfg(feature = "serde")]
+#[test]
+fn open_sidecar_load_outcomes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("drift_monitors.json");
+    let corrupt = dir.path().join("drift_monitors.json.corrupt");
+
+    let reg = DriftMonitorRegistry::open(Some(path.clone())).expect("open missing");
+    assert!(reg.list().is_empty());
+    assert!(
+        !reg.was_quarantined(),
+        "a missing sidecar is not a quarantine"
+    );
+    assert!(!corrupt.exists());
+
+    let future = format!(
+        r#"{{ "version": {}, "monitors": [] }}"#,
+        PERSIST_FORMAT_VERSION + 1
+    );
+    std::fs::write(&path, future.as_bytes()).expect("write future sidecar");
+    let reg = DriftMonitorRegistry::open(Some(path.clone())).expect("open future");
+    assert!(reg.list().is_empty());
+    assert!(reg.was_quarantined(), "a future version is quarantined");
+    assert!(!path.exists());
+    assert!(corrupt.is_file());
+    std::fs::remove_file(&corrupt).expect("clear quarantine");
+
+    std::fs::create_dir(&path).expect("directory at the sidecar path");
+    let reg = DriftMonitorRegistry::open(Some(path.clone())).expect("open unreadable");
+    assert!(reg.list().is_empty());
+    assert!(
+        reg.was_quarantined(),
+        "an unreadable sidecar is quarantined"
+    );
+    assert!(!path.exists());
+    assert!(corrupt.is_dir());
+}
+
 /// Characterization of the sidecar write (clone class "registry sidecar
 /// write", shared with snapshot, namespace, trust-policy and tenant
 /// registries): a missing parent directory is created, a stale `*.tmp`

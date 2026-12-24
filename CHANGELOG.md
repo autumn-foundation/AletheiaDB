@@ -72,6 +72,12 @@ SemVer it is a minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust
 **Upgrading from 0.4.x?** Read the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md).
 In short:
 
+- Drift monitors (experimental, `semantic-temporal`): a corrupt, unreadable or
+  newer-version `drift_monitors.json` now logs a warning when it is moved
+  aside to `drift_monitors.json.corrupt`, as the snapshot, namespace, tenant
+  and trust-policy registries already did. Before, the monitors vanished with
+  no message.
+
 - `find_similar` (MCP) and `find_similar_scoped` /
   `find_similar_by_embedding_scoped` no longer collect every node of the scope
   before each search; they probe each candidate's namespace in O(1). With no
