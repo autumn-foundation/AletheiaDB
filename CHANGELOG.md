@@ -139,6 +139,12 @@ Known issues, all present in 0.4.0 as well:
   multi-variable harness the friend-of-a-friend read (about 2,000 matched rows
   for `LIMIT 20` at 5,000 nodes) runs 10% fewer instructions at 1,000 nodes,
   15% at 5,000 and 19% at 20,000; the whole workload falls 8%, 12% and 15%.
+- A grouped aggregation (Cypher `RETURN n.city, count(*), avg(n.age)`) no
+  longer builds a new key and copies its text for every row it reads: it looks
+  each row up in its group with one reused key, and resolves the property names
+  once per query. Rows and their order are unchanged. On the Ledger
+  aggregation harness, instructions fall 45% at 1,000 nodes and 47% at 5,000
+  and 20,000, and the queries allocate 76% fewer blocks.
 - A Cypher `MATCH` that returns more than one variable now tests a `WHERE`
   condition on its first node while it scans, and copies only the nodes that
   pass. It used to copy every scanned node first, and to rebuild the literal

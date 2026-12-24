@@ -718,6 +718,11 @@ required-features = ["cypher"]
 name = "ledger_cypher_multivar_workload"
 required-features = ["cypher"]
 
+# Ledger harness: single-variable Cypher aggregation and implicit grouping.
+[[example]]
+name = "ledger_aggregate_workload"
+required-features = ["cypher"]
+
 # Bolt profiling workload for the MCP apply_batch write path.
 [[example]]
 name = "bolt_batch_workload"
