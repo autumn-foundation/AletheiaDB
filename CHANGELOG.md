@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `aletheia` CLI uses the same check as the servers to decide whether a
+  live daemon owns a data directory. On Windows its own copy ran whichever
+  `tasklist` came first in the search order, and read a failed run as "no
+  daemon" (Issue #4061).
 - `Archetype::analyze` (experimental, `semantic-characterization`) no longer
   panics when a node's vector contains NaN or infinity. It returns
   `VectorError::InvalidVector`, which names the node and the property. It
