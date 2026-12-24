@@ -947,7 +947,7 @@ write buffer (`DEFAULT_MAX_OPERATIONS`, 50,000).
 The slot holds one batch. A second oversized batch waits until a drain takes
 the first, bounded by `max_append_block_ms`. A timeout there places nothing
 (`entries_placed` is 0). See
-[ADR-0079](adr/0079-oversized-frames-bypass-the-ring.md).
+[ADR-0082](adr/0082-oversized-frames-bypass-the-ring.md).
 
 **A group-commit commit waits for room without the lock (Issue #3898).** The
 commit holds the membership lock while it places its frame and registers

@@ -1,4 +1,4 @@
-# ADR-0079: A Frame Larger Than One Stripe Bypasses the Ring
+# ADR-0082: A Frame Larger Than One Stripe Bypasses the Ring
 
 **Status:** Accepted
 **Date:** 2026-12-24

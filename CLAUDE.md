@@ -135,7 +135,7 @@ write, they give the outcome to the epoch through `finish_flush`. A failed
 write fails every transaction they drained (Issue #3908).
 
 A frame with more entries than one stripe ring goes whole into the
-oversized-frame slot (`src/storage/wal/oversized.rs`, Issue #4106, ADR-0079).
+oversized-frame slot (`src/storage/wal/oversized.rs`, Issue #4106, ADR-0082).
 `drain_all` takes it with the ring entries. The slot holds one frame; its mutex
 is a leaf lock.
 
