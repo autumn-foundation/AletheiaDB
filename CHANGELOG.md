@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- AQL and SQL `ORDER BY` reads a property that `RETURN` or `SELECT` does not
+  name (Issue #4084). `MATCH (n:P) RETURN n.name ORDER BY n.age DESC LIMIT 10`
+  ignored the sort and returned 10 arbitrary rows; it now returns the names of
+  the 10 oldest, also with `DISTINCT`. In AQL, `ORDER BY` on an alias sorts by
+  the property that `RETURN` gives that alias, not by a property with the same
+  name as the alias.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

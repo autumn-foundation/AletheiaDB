@@ -410,3 +410,73 @@ proptest! {
         }
     }
 }
+
+/// Five nodes in insertion order `5b, 5a, 5c, 3z, 9y`: `name` is the age and
+/// the email, so a row shows both sort keys when `RETURN` names neither.
+fn people() -> AletheiaDB {
+    let db = AletheiaDB::new().expect("db");
+    for (age, email) in [(5, "b"), (5, "a"), (5, "c"), (3, "z"), (9, "y")] {
+        let props = PropertyMapBuilder::new()
+            .insert("name", format!("{age}{email}").as_str())
+            .insert("age", age)
+            .insert("email", email)
+            .build();
+        db.create_node("P", props).expect("node");
+    }
+    db
+}
+
+/// Issue #4084: `RETURN` dropped the property before the sort read it.
+#[test]
+fn order_by_reads_a_property_that_return_does_not_name() {
+    let db = people();
+    let sorted = ["9y", "5a", "5b", "5c", "3z"];
+    for returned in [
+        "n",
+        "n.name",
+        "n.name, n.age",
+        "n.name, n.email",
+        "n.name, n.age, n.email",
+        "DISTINCT n.name",
+        "DISTINCT n.name, n.age",
+    ] {
+        let q = format!("MATCH (n:P) RETURN {returned} ORDER BY n.age DESC, n.email ASC");
+        assert_eq!(names(&db, &q), sorted, "{q}");
+        assert_eq!(names(&db, &format!("{q} LIMIT 2")), sorted[..2], "{q}");
+        assert_eq!(
+            names(&db, &format!("{q} SKIP 1 LIMIT 3")),
+            sorted[1..4],
+            "{q}"
+        );
+    }
+}
+
+#[test]
+fn a_property_read_only_by_order_by_is_not_returned() {
+    let db = people();
+    for row in rows(&db, "MATCH (n:P) RETURN n.name ORDER BY n.age LIMIT 3") {
+        let node = row.entity.as_node().expect("node");
+        assert_eq!(node.properties.len(), 1);
+        assert!(node.get_property("name").is_some());
+    }
+}
+
+/// The alias wins over a property of the node with the same name.
+#[test]
+fn order_by_an_alias_reads_the_returned_property() {
+    let db = people();
+    let by_name = ["3z", "5a", "5b", "5c", "9y"];
+    for alias in ["label", "email"] {
+        let q = format!("MATCH (n:P) RETURN n.name AS {alias} ORDER BY {alias}");
+        assert_eq!(names(&db, &q), by_name, "{q}");
+    }
+}
+
+#[test]
+fn a_hop_sorts_by_a_property_of_the_last_node_that_return_does_not_name() {
+    let db = chain();
+    let q = "MATCH (a:A)-[:E]->(m:M) RETURN m.name ORDER BY m.pos";
+    assert_eq!(names(&db, q), ["m2", "m1", "m1"]);
+    let q = "MATCH (a:A)-[r:E]->(m:M) RETURN m.name ORDER BY r.w";
+    assert_eq!(names(&db, q), ["m1", "m2", "m1"]);
+}

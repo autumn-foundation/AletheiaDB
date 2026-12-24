@@ -356,6 +356,38 @@ fn test_filter_before_project() {
 }
 
 #[test]
+fn test_project_after_sort_and_pagination() {
+    // 🎯 Target: Pipeline order (Project last)
+    // 💣 Risk: Sorting on projected-away properties (Issue #4084)
+    // 🧪 Strategy: Parse a query that sorts by a property RETURN does not name
+
+    for distinct in ["", "DISTINCT "] {
+        let aql = format!(
+            "MATCH (n:P) RETURN {distinct}n.name ORDER BY n.age DESC, n.email SKIP 1 LIMIT 3"
+        );
+        let ast = Parser::parse(&aql).unwrap();
+        let ops = AstConverter::new().convert(&ast).unwrap().ops;
+        let from_sort = ops
+            .iter()
+            .position(|op| matches!(op, QueryOp::Sort { .. }))
+            .expect("Sort op missing");
+        assert!(
+            matches!(
+                &ops[from_sort..],
+                [
+                    QueryOp::Sort { .. },
+                    QueryOp::Sort { .. },
+                    QueryOp::Skip(1),
+                    QueryOp::Limit(3),
+                    QueryOp::Project(_)
+                ]
+            ),
+            "{aql}: {ops:?}"
+        );
+    }
+}
+
+#[test]
 fn test_inline_property_filter_does_not_use_start_node() {
     // 🎯 Target: convert_node_pattern "id" check
     // 💣 Risk: Treating other properties as ID -> StartNode optimization -> Wrong results

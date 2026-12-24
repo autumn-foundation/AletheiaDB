@@ -276,7 +276,7 @@ fn is_row_metadata(name: &str, scope: &EdgeScope) -> bool {
 }
 
 /// The property that `RETURN v.key AS alias` returns as `alias`.
-fn aliased_property<'a>(
+pub(super) fn aliased_property<'a>(
     return_clause: Option<&'a ReturnClause>,
     alias: &str,
 ) -> Option<&'a PropertyAccess> {

@@ -427,6 +427,11 @@ property is a null column.
 
 - `ORDER BY v.x` reads `v`, also when `RETURN` does not name `v`. Keys can be on
   different variables. The first key is the primary one.
+- The rows are sorted and paged before `RETURN` drops the properties it does not
+  name, so `RETURN n.name ORDER BY n.age DESC LIMIT 10` returns the names of the
+  10 oldest. With `DISTINCT` too: it keeps one row for each returned entity, and
+  that entity has one value for each key.
+- `ORDER BY a` reads `v.x` when `RETURN` names `v.x AS a`.
 - `COUNT(v.x)` counts the non-null `x` values of `v`.
 - `RANK BY SIMILARITY` ranks the returned node. When `RETURN` names several
   variables, it ranks the last node of the pattern.
@@ -464,7 +469,7 @@ property is a null column.
 | `RETURN COUNT(*)`, `RETURN COUNT(n)` | `QueryOp::Count` (one row, column `count`) |
 | `RETURN COUNT(n.key)` | `QueryOp::Aggregate` counting non-null `key` values (column `count`) |
 | `RETURN b`, `b` the last node | no operation: the row's entity is `b` |
-| `RETURN b.x`, `b` the last node | `QueryOp::Project(vec!["x"])` |
+| `RETURN b.x`, `b` the last node | `QueryOp::Project(vec!["x"])`, after `Sort`, `Skip` and `Limit` |
 | `RETURN` or `ORDER BY` on another variable | `QueryOp::Variables(...)` (see [Returned Variables](#returned-variables-issue-4001)) |
 
 ### Predicate Mapping

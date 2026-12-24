@@ -144,9 +144,6 @@ impl SqlConverter {
             ops.push(QueryOp::Filter(predicate));
         }
 
-        // Convert SELECT projection
-        self.convert_projection(&select.projection, &mut ops)?;
-
         // Convert ORDER BY. A property-key `ORDER BY` over `FROM edges` is
         // likewise evaluated for real (Issue #3622): the `SortIterator` reads the
         // edge's own properties when its input is `EdgeScan`-rooted.
@@ -192,6 +189,10 @@ impl SqlConverter {
             let n = self.expr_to_usize(limit)?;
             ops.push(QueryOp::Limit(n));
         }
+
+        // Convert SELECT projection. It drops every column it does not name,
+        // so it comes after the sorts that may read them (Issue #4084).
+        self.convert_projection(&select.projection, &mut ops)?;
 
         Ok(Query {
             ops,

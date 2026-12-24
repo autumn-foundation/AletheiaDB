@@ -558,6 +558,28 @@ mod order_by {
             "ORDER BY name DESC must return names in descending order"
         );
     }
+
+    /// Issue #4084: the projection dropped `age` before the sort read it.
+    #[test]
+    fn order_by_reads_a_column_that_select_does_not_name() {
+        let db = setup_person_db();
+        for (sql, expected) in [
+            (
+                "SELECT name FROM nodes ORDER BY age DESC",
+                vec!["Carol", "Alice", "Bob"],
+            ),
+            (
+                "SELECT name FROM nodes ORDER BY age DESC LIMIT 1 OFFSET 1",
+                vec!["Alice"],
+            ),
+        ] {
+            let query = parse_sql(sql).expect("Failed to parse SQL");
+            let results = db.execute_query(query).expect("ORDER BY should execute");
+            let rows = results.collect_all().expect("Failed to collect results");
+            assert_eq!(names(&rows), expected, "{sql}");
+            assert!(ages(&rows).is_empty(), "{sql} returns only the name");
+        }
+    }
 }
 
 // =============================================================================
