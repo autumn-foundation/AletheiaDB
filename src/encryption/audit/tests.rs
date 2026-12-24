@@ -293,7 +293,7 @@ fn audit_level_default_is_key_events() {
 #[test]
 fn audit_event_clone_and_debug() {
     let event = key_loaded();
-    let cloned = event.clone();
+    let cloned = event;
     let debug = format!("{cloned:?}");
     assert!(debug.contains("KeyLoaded"));
 }

@@ -394,6 +394,9 @@ fn gen_leaf() -> impl Strategy<Value = String> {
         (var.clone(), 0usize..7).prop_map(|(v, k)| format!("{v}.name STARTS WITH 'n{k}'")),
         (var.clone(), 0usize..7).prop_map(|(v, k)| format!("{v}.name ENDS WITH '{k}'")),
         var.clone().prop_map(|v| format!("{v}.name CONTAINS 'n'")),
+        (var.clone(), 0usize..7).prop_map(|(v, k)| format!("{v}.name = 'n{k}'")),
+        (var.clone(), 0usize..7, 0usize..7)
+            .prop_map(|(v, j, k)| format!("{v}.name IN ['n{j}', 'n{k}']")),
         Just("r.type = 'R'".to_string()),
         (var.clone(), var.clone()).prop_map(|(x, y)| format!("{x}.v = {y}.v")),
         var.prop_map(|v| format!("{v}.v = r.w")),

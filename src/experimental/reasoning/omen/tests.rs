@@ -75,7 +75,7 @@ fn test_omen_head_on_collision() {
         .unwrap()
         .unwrap();
 
-    println!("Encounter: {:?}", encounter);
+    println!("Encounter: {encounter:?}");
 
     assert!(!encounter.is_past, "Collision should be in future");
     assert!(
@@ -97,7 +97,7 @@ fn test_omen_diverging() {
         .insert_vector("vec", &[0.0, 0.0])
         .build();
     let a = db.create_node("A", pa.clone()).unwrap();
-    let b = db.create_node("B", pa.clone()).unwrap();
+    let b = db.create_node("B", pa).unwrap();
 
     std::thread::sleep(Duration::from_millis(10));
     let t_start = time::now();

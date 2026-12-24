@@ -8,7 +8,7 @@ mod tests {
 
     fn unique_key() -> String {
         let count = COUNTER.fetch_add(1, Ordering::Relaxed);
-        format!("unique_leak_test_key_{}", count)
+        format!("unique_leak_test_key_{count}")
     }
 
     #[test]

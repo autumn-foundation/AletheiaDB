@@ -44,7 +44,7 @@ fn test_custom_metric_panic_resilience() {
     let results = index.search(&[1.0, 0.0, 0.0, 0.0], 5);
 
     // If we survived, test passes.
-    println!("Survived panic! Result: {:?}", results);
+    println!("Survived panic! Result: {results:?}");
 }
 
 #[test]

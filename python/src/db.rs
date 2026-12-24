@@ -407,6 +407,12 @@ impl PyAletheiaDB {
     // ---------- AQL / Cypher ----------
 
     /// Execute a Cypher query and return rows as a list of dicts.
+    ///
+    /// `row["kind"]` says where the payload is: `entity` for `node`, `edge`,
+    /// `node_id` and `edge_id`; `bindings` for `bindings`; `columns` for
+    /// `columns` (computed values such as `count(n)`). `null` is an unmatched
+    /// `OPTIONAL MATCH`. The entity and `bindings` kinds can also have
+    /// `columns` and `score`.
     #[pyo3(signature = (query, params=None))]
     fn execute_cypher(
         &self,

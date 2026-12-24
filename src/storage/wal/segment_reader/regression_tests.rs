@@ -24,8 +24,7 @@ fn test_repro_fuzz_update_edge_panic() {
     // After fix: Returns Error
     assert!(
         result.is_err(),
-        "Should return error for truncated buffer, got {:?}",
-        result
+        "Should return error for truncated buffer, got {result:?}"
     );
 }
 

@@ -350,9 +350,12 @@ fn a_single_violation_report() {
 
 #[test]
 fn open_refuses_a_non_compliant_cnsa2_config() {
+    // A private WAL dir: the default one is shared with parallel tests.
+    let dir = tempfile::tempdir().unwrap();
     let mut config = AletheiaDBConfig::builder()
         .crypto_profile(CryptoProfile::Cnsa2)
         .build();
+    config.wal.wal_dir = dir.path().join("wal");
     config.replication = ReplicationConfig {
         primary_addr: Some("10.0.0.1:7000".to_owned()),
         ..ReplicationConfig::default()
@@ -369,7 +372,10 @@ fn open_refuses_a_non_compliant_cnsa2_config() {
 #[test]
 fn open_refuses_cnsa2_encryption_before_reading_any_key() {
     // The key variable is unset: the profile check must fail first.
+    // A private WAL dir: the default one is shared with parallel tests.
+    let dir = tempfile::tempdir().unwrap();
     let mut config = encrypted(Algorithm::Aes256Gcm, env_key());
+    config.wal.wal_dir = dir.path().join("wal");
     config.crypto_profile = CryptoProfile::Cnsa2;
     match crate::AletheiaDB::with_unified_config(config) {
         Err(crate::core::error::Error::FailedPrecondition(msg)) => {

@@ -28,7 +28,7 @@ pub mod wal {
     /// checksum fails (see `wal_entry_parsing` fuzz regressions below).
     ///
     /// We derive the version from [`segment_reader::newest_plaintext_wal_version`]
-    /// (itself derived from `WAL_VERSION_MAX`) rather than hardcoding a byte, so
+    /// (itself derived from `WAL_VERSION_NEWEST`) rather than hardcoding a byte, so
     /// this harness can never lag a future WAL format bump.
     ///
     /// The wrapper intentionally starts at offset zero. Fuzz targets that need to

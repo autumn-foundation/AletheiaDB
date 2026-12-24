@@ -128,11 +128,7 @@ fn test_chameleon_clustering_orthogonal() {
     let is_x = (c0[0] - 1.0).abs() < 0.2;
     let is_y = (c0[1] - 1.0).abs() < 0.2;
 
-    assert!(
-        is_x || is_y,
-        "Centroid 0 {:?} should be near X or Y axis",
-        c0
-    );
+    assert!(is_x || is_y, "Centroid 0 {c0:?} should be near X or Y axis");
 }
 
 #[test]

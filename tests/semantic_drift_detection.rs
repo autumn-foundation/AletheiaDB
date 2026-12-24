@@ -143,8 +143,7 @@ fn test_semantic_drift_detection_realistic_scenario() -> Result<()> {
         let node_id = NodeId::new(i).unwrap();
         assert!(
             results.iter().any(|(id, _)| *id == node_id),
-            "High drift node {} (drift > 0.5) should be in results with threshold 0.3",
-            i
+            "High drift node {i} (drift > 0.5) should be in results with threshold 0.3"
         );
     }
 
@@ -152,9 +151,7 @@ fn test_semantic_drift_detection_realistic_scenario() -> Result<()> {
     for (node_id, drift) in &results {
         assert!(
             *drift >= 0.3,
-            "Node {:?} has drift {:.3} which is below threshold 0.3",
-            node_id,
-            drift
+            "Node {node_id:?} has drift {drift:.3} which is below threshold 0.3"
         );
     }
 
@@ -254,7 +251,7 @@ fn test_semantic_drift_with_multiple_snapshots() -> Result<()> {
         .map(|(_, d)| d);
     if let Some(&drift) = node_drift {
         // The maximum consecutive drift should be significant
-        assert!(drift > 0.1, "Max drift should be > 0.1, got {}", drift);
+        assert!(drift > 0.1, "Max drift should be > 0.1, got {drift}");
     }
 
     Ok(())

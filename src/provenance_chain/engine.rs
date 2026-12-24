@@ -388,8 +388,9 @@ impl ProvenanceChain {
         }
         match self.sender.try_send(SealMsg::Seal(pending)) {
             Ok(()) => {}
-            Err(TrySendError::Full(SealMsg::Seal(p)))
-            | Err(TrySendError::Disconnected(SealMsg::Seal(p))) => {
+            Err(
+                TrySendError::Full(SealMsg::Seal(p)) | TrySendError::Disconnected(SealMsg::Seal(p)),
+            ) => {
                 let _ = self.sealer.seal_one(p);
             }
             Err(_) => {}

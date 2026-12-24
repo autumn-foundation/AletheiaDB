@@ -139,7 +139,7 @@ impl fmt::Display for DistributedError {
                 write!(f, "No nodes available in the distributed index")
             }
             DistributedError::NodeUnavailable { node_id, reason } => {
-                write!(f, "Node {} is unavailable: {}", node_id, reason)
+                write!(f, "Node {node_id} is unavailable: {reason}")
             }
             DistributedError::AllNodesFailed {
                 failed_count,
@@ -147,19 +147,14 @@ impl fmt::Display for DistributedError {
             } => {
                 write!(
                     f,
-                    "All {} nodes failed during query. Sample error: {}",
-                    failed_count, sample_error
+                    "All {failed_count} nodes failed during query. Sample error: {sample_error}"
                 )
             }
             DistributedError::Timeout {
                 operation,
                 duration,
             } => {
-                write!(
-                    f,
-                    "Operation '{}' timed out after {:?}",
-                    operation, duration
-                )
+                write!(f, "Operation '{operation}' timed out after {duration:?}")
             }
             DistributedError::CircuitOpen { node_id, remaining } => {
                 write!(
@@ -170,7 +165,7 @@ impl fmt::Display for DistributedError {
                 )
             }
             DistributedError::ConfigError(msg) => {
-                write!(f, "Configuration error: {}", msg)
+                write!(f, "Configuration error: {msg}")
             }
         }
     }
@@ -1141,8 +1136,7 @@ impl<C: VectorNodeClient + 'static> VectorIndex for DistributedVectorIndex<C> {
         // Prevent DoS attacks via excessive k values
         if k > MAX_K {
             return Err(Error::Vector(VectorError::IndexError(format!(
-                "k={} exceeds maximum allowed value of {}",
-                k, MAX_K
+                "k={k} exceeds maximum allowed value of {MAX_K}"
             ))));
         }
 
@@ -1183,15 +1177,13 @@ impl<C: VectorNodeClient + 'static> VectorIndex for DistributedVectorIndex<C> {
         // Check if we have enough successful results
         if successful_results.is_empty() {
             return Err(Error::Vector(VectorError::IndexError(format!(
-                "All nodes failed: {}",
-                sample_error
+                "All nodes failed: {sample_error}"
             ))));
         }
 
         if !self.config.allow_partial_results && failed_count > 0 {
             return Err(Error::Vector(VectorError::IndexError(format!(
-                "{} nodes failed during search",
-                failed_count
+                "{failed_count} nodes failed during search"
             ))));
         }
 
@@ -1347,10 +1339,7 @@ impl MockVectorNodeClient {
                 -dist // Negate so higher is better
             }
             DistanceMetric::DotProduct => a.iter().zip(b.iter()).map(|(x, y)| x * y).sum(),
-            other => panic!(
-                "MockVectorNodeClient does not support {:?} distance metric",
-                other
-            ),
+            other => panic!("MockVectorNodeClient does not support {other:?} distance metric"),
         }
     }
 }

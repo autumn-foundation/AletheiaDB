@@ -380,8 +380,9 @@ fn expect_invalid(db: &AletheiaDB, aql: &str) {
     assert!(
         matches!(
             err,
-            Error::Query(QueryError::InvalidParameter { .. })
-                | Error::Query(QueryError::UnsupportedFeature { .. })
+            Error::Query(
+                QueryError::InvalidParameter { .. } | QueryError::UnsupportedFeature { .. }
+            )
         ),
         "expected a structured query error, got {err:?}"
     );

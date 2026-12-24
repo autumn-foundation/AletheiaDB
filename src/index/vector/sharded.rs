@@ -554,7 +554,7 @@ impl ShardedVectorIndex {
                 ))
             })?;
 
-        Ok(base_path.with_file_name(format!("{}.shard_{}", file_name, shard_index)))
+        Ok(base_path.with_file_name(format!("{file_name}.shard_{shard_index}")))
     }
 
     /// Merge search results from multiple shards using a min-heap for efficiency.

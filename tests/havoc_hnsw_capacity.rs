@@ -62,7 +62,7 @@ fn test_havoc_hnsw_capacity_overflow() {
             // Then they serialize on inner.write() and overflow.
             if let Err(e) = index_clone.add(id, &[1.0, 0.0, 0.0, 0.0]) {
                 // We expect it might fail or panic, but if it returns error, log it.
-                eprintln!("Add failed: {}", e);
+                eprintln!("Add failed: {e}");
             }
         }));
     }

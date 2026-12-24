@@ -386,28 +386,23 @@ impl fmt::Display for RebalanceError {
             RebalanceError::InvalidStateTransition { from, migration_id } => {
                 write!(
                     f,
-                    "Invalid state transition from {} for migration {}",
-                    from, migration_id
+                    "Invalid state transition from {from} for migration {migration_id}"
                 )
             }
             RebalanceError::MigrationNotFound(id) => {
-                write!(f, "Migration {} not found", id)
+                write!(f, "Migration {id} not found")
             }
             RebalanceError::TooManyConcurrentMigrations { current, max } => {
-                write!(
-                    f,
-                    "Too many concurrent migrations: {} (max: {})",
-                    current, max
-                )
+                write!(f, "Too many concurrent migrations: {current} (max: {max})")
             }
             RebalanceError::ShardUnavailable(shard_id) => {
-                write!(f, "Shard {} is unavailable", shard_id)
+                write!(f, "Shard {shard_id} is unavailable")
             }
             RebalanceError::Timeout {
                 migration_id,
                 phase,
             } => {
-                write!(f, "Migration {} timed out in {} phase", migration_id, phase)
+                write!(f, "Migration {migration_id} timed out in {phase} phase")
             }
             RebalanceError::VerificationFailed {
                 migration_id,
@@ -415,8 +410,7 @@ impl fmt::Display for RebalanceError {
             } => {
                 write!(
                     f,
-                    "Verification failed for migration {}: {}",
-                    migration_id, reason
+                    "Verification failed for migration {migration_id}: {reason}"
                 )
             }
             RebalanceError::CooldownNotElapsed { remaining } => {

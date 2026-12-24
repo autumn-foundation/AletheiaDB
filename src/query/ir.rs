@@ -245,6 +245,40 @@ pub enum QueryOp {
     /// multi-variable / aggregation row shape); otherwise a pure columns row is
     /// produced.
     ProjectProvenance(ProvenanceProjection),
+
+    /// Keep or read a named `MATCH` variable on each row (Issue #4001). The
+    /// AQL converter emits it only when `RETURN`, `ORDER BY` or `COUNT(v.key)`
+    /// reads a variable other than the last node of the pattern.
+    Variables(VariableOp),
+}
+
+/// One step on the named `MATCH` variables that a row carries (Issue #4001).
+///
+/// A row's entity is the last node a traversal reached. These steps save an
+/// earlier entity under its variable name, and make a saved entity the row's
+/// entity again, so that a clause reads the variable it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VariableOp {
+    /// Save the row's entity under this name. Later hops keep it.
+    Save(String),
+    /// Save the edge of the hop that reached the row under this name.
+    SaveEdge(String),
+    /// Make the entity saved under this name the row's entity.
+    Select(String),
+    /// Replace the saved entities with the items `RETURN` names.
+    Return(Vec<ReturnedItem>),
+}
+
+/// One `RETURN` item: a variable, or a property of one (Issue #4001).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReturnedItem {
+    /// The variable to read.
+    pub variable: String,
+    /// The property to read. `None` returns the whole entity.
+    pub key: Option<String>,
+    /// The name of the item in a row that returns several variables: the
+    /// alias, else `v` or `v.key`.
+    pub output_name: String,
 }
 
 /// A single provenance accessor projected as an output column

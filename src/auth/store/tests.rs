@@ -54,7 +54,7 @@ fn created_keys_are_unique() {
             .create_key(&format!("key-{i}"), Role::Reader)
             .expect("create");
         assert!(keys.insert(key.to_string()), "duplicate key generated");
-        assert!(ids.insert(principal.id.clone()), "duplicate id generated");
+        assert!(ids.insert(principal.id), "duplicate id generated");
     }
 }
 

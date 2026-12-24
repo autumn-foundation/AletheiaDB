@@ -485,7 +485,7 @@ impl CryptoShredState {
                     merged.push(t);
                 }
             }
-            let mut entry = existing.clone();
+            let mut entry = existing;
             entry.designation = merged;
             guard.upsert(entry);
         } else {
@@ -637,7 +637,7 @@ impl CryptoShredState {
                 entity_count,
                 ts,
             )?;
-            let mut updated = existing.clone();
+            let mut updated = existing;
             updated.attestation = Some(attestation.to_record());
             guard.upsert(updated);
             if let Some(path) = self.keyring_path() {

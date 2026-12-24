@@ -75,7 +75,7 @@ fn test_version_metadata_debug() {
     let tx_id = TxId::new(123);
     let timestamp = Timestamp::from(456);
     let metadata = VersionMetadata::new(tx_id, timestamp);
-    let debug_str = format!("{:?}", metadata);
+    let debug_str = format!("{metadata:?}");
 
     assert!(debug_str.contains("VersionMetadata"));
     assert!(debug_str.contains("created_by_tx"));

@@ -49,11 +49,12 @@ fn bench_serialize_create_node(c: &mut Criterion) {
                 // Create operation with varying property counts
                 let mut props = PropertyMapBuilder::new();
                 for i in 0..*prop_count {
-                    let key = format!("prop_{}", i);
+                    let key = format!("prop_{i}");
                     props = props.insert(&key, i as i64);
                 }
 
                 let operation = WalOperation::CreateNode {
+                    version_id: None,
                     node_id: black_box(NodeId::new(1).unwrap()),
                     label: GLOBAL_INTERNER.intern("Person").unwrap(),
                     properties: props.build(),
@@ -83,11 +84,12 @@ fn bench_serialize_create_edge(c: &mut Criterion) {
             b.iter(|| {
                 let mut props = PropertyMapBuilder::new();
                 for i in 0..*prop_count {
-                    let key = format!("prop_{}", i);
+                    let key = format!("prop_{i}");
                     props = props.insert(&key, i as i64);
                 }
 
                 let operation = WalOperation::CreateEdge {
+                    version_id: None,
                     edge_id: black_box(EdgeId::new(1).unwrap()),
                     source: NodeId::new(1).unwrap(),
                     target: NodeId::new(2).unwrap(),
@@ -118,7 +120,7 @@ fn bench_serialize_update_node(c: &mut Criterion) {
             b.iter(|| {
                 let mut props = PropertyMapBuilder::new();
                 for i in 0..*prop_count {
-                    let key = format!("prop_{}", i);
+                    let key = format!("prop_{i}");
                     props = props.insert(&key, i as i64);
                 }
 
@@ -152,6 +154,7 @@ fn bench_serialize_batch(c: &mut Criterion) {
         b.iter(|| {
             for i in 0..1000 {
                 let operation = WalOperation::CreateNode {
+                    version_id: None,
                     node_id: NodeId::new(i).unwrap(),
                     label: GLOBAL_INTERNER.intern("Person").unwrap(),
                     properties: PropertyMapBuilder::new().insert("id", i as i64).build(),
@@ -180,6 +183,7 @@ fn bench_serialize_high_frequency(c: &mut Criterion) {
         b.iter(|| {
             for i in 0..1000 {
                 let operation = WalOperation::CreateNode {
+                    version_id: None,
                     node_id: NodeId::new(i).unwrap(),
                     label: GLOBAL_INTERNER.intern("Test").unwrap(),
                     properties: PropertyMapBuilder::new().build(),

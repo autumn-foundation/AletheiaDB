@@ -240,8 +240,7 @@ impl PropertyMap {
         // Prevent DoS via memory exhaustion from malicious input
         if count > MAX_PROPERTY_MAP_CAPACITY {
             return Err(StorageError::CorruptedData(format!(
-                "PropertyMap count {} exceeds maximum allowed {}",
-                count, MAX_PROPERTY_MAP_CAPACITY
+                "PropertyMap count {count} exceeds maximum allowed {MAX_PROPERTY_MAP_CAPACITY}"
             ))
             .into());
         }
@@ -289,7 +288,7 @@ impl PropertyMap {
                     )
                 })?;
             let key_str = std::str::from_utf8(key_bytes).map_err(|e| {
-                StorageError::CorruptedData(format!("Invalid UTF-8 in property key: {}", e))
+                StorageError::CorruptedData(format!("Invalid UTF-8 in property key: {e}"))
             })?;
             // Intern the key for efficient storage and comparison
             let key = GLOBAL_INTERNER.intern(key_str)?;
@@ -314,9 +313,8 @@ impl PropertyMap {
                 // We enforce strict validation: offset (consumed bytes) must match
                 // the logical size of the constructed map.
                 return Err(StorageError::CorruptedData(format!(
-                    "Duplicate property key found during deserialization: '{}'. \
-                     This indicates corrupted data or invalid serialization format.",
-                    key_str
+                    "Duplicate property key found during deserialization: '{key_str}'. \
+                     This indicates corrupted data or invalid serialization format."
                 ))
                 .into());
             }
@@ -327,9 +325,8 @@ impl PropertyMap {
         // inconsistent size calculations.
         if offset != calculated_size {
             return Err(StorageError::CorruptedData(format!(
-                "PropertyMap deserialization size mismatch: consumed {} bytes but logical size is {}. \
-                 Data corruption suspected.",
-                offset, calculated_size
+                "PropertyMap deserialization size mismatch: consumed {offset} bytes but logical size is {calculated_size}. \
+                 Data corruption suspected."
             ))
             .into());
         }

@@ -68,6 +68,7 @@ fn arb_wal_operation() -> impl Strategy<Value = WalOperation> {
         )
             .prop_map(|(node_id, label, properties, valid_from)| {
                 WalOperation::CreateNode {
+                    version_id: None,
                     node_id,
                     label,
                     properties,

@@ -94,7 +94,7 @@ fn ac1_default_config_yields_no_app_concurrency_layer() {
         "no layer unless the operator opts in"
     );
     // Some(0) is treated as off — a zero-permit budget would wedge everything.
-    let zero = cfg.clone().with_max_concurrent_requests(Some(0));
+    let zero = cfg.with_max_concurrent_requests(Some(0));
     assert!(
         app_concurrency_layer(&zero).is_none(),
         "Some(0) is treated as no budget"
@@ -127,7 +127,7 @@ fn ac5_default_config_yields_no_mcp_session_layer() {
         mcp_session_layer(&cfg).is_none(),
         "no layer unless opted in"
     );
-    let zero = cfg.clone().with_max_mcp_sessions(Some(0));
+    let zero = cfg.with_max_mcp_sessions(Some(0));
     assert!(
         mcp_session_layer(&zero).is_none(),
         "Some(0) is treated as no budget"
@@ -425,11 +425,11 @@ async fn ac4_generous_and_zero_timeouts_pass_fast_requests_through() {
     // Config default is 30s (fast requests unaffected by default).
     assert_eq!(
         config().query_timeout,
-        Duration::from_millis(30_000),
+        Duration::from_secs(30),
         "default per-query timeout is 30s"
     );
 
-    let under_generous = run_with_timeout(Duration::from_millis(30_000), false, async { 7u32 })
+    let under_generous = run_with_timeout(Duration::from_secs(30), false, async { 7u32 })
         .await
         .expect("a fast future completes well within a generous timeout");
     assert_eq!(under_generous, 7);

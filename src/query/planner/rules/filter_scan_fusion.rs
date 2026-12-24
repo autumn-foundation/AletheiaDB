@@ -20,7 +20,7 @@ use crate::core::error::Result;
 use crate::query::ir::Predicate;
 use crate::query::plan::{LogicalOp, LogicalPlan, ScanOp, UnaryOp};
 
-use super::{OptimizationRule, Statistics};
+use super::{OptimizationRule, Statistics, over_new_input, over_new_inputs, with_root};
 
 /// Fuses `Filter(Eq)` + `NodeScan(label)` into a single `PropertyScan`.
 ///
@@ -96,7 +96,7 @@ use super::{OptimizationRule, Statistics};
 pub struct FilterScanFusion;
 
 impl OptimizationRule for FilterScanFusion {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "filter-scan-fusion"
     }
 
@@ -111,71 +111,50 @@ impl OptimizationRule for FilterScanFusion {
             return Ok(None);
         }
 
-        let (new_root, changed) = self.fuse(&plan.root)?;
-
-        if changed {
-            Ok(Some(LogicalPlan {
-                root: new_root,
-                temporal_context: plan.temporal_context.clone(),
-                hints: plan.hints.clone(),
-            }))
-        } else {
-            Ok(None)
-        }
+        Ok(self.fuse(&plan.root).map(|root| with_root(plan, root)))
     }
 }
 
 impl FilterScanFusion {
-    fn fuse(&self, op: &LogicalOp) -> Result<(LogicalOp, bool)> {
+    /// Returns the rewritten tree, or `None` when nothing fuses.
+    fn fuse(&self, op: &LogicalOp) -> Option<LogicalOp> {
         match op {
             // Pattern: Filter(Eq { key, value }) over NodeScan { label: Some(l) }
             // Skip pseudo-keys like "_label" which are internal label filters, not properties.
             LogicalOp::Unary {
-                op: UnaryOp::Filter(Predicate::Eq { key, value }),
+                op: filter @ UnaryOp::Filter(Predicate::Eq { key, value }),
                 input,
             } if !key.starts_with('_') => {
                 // First, recursively optimize the input
-                let (optimized_input, input_changed) = self.fuse(input)?;
+                let new_input = self.fuse(input);
 
                 // Check if the (possibly optimized) input is a labeled NodeScan
                 if let LogicalOp::Scan(ScanOp::NodeScan {
                     label: Some(label), ..
-                }) = &optimized_input
+                }) = new_input.as_ref().unwrap_or(input)
                 {
                     // Fuse into PropertyScan
-                    return Ok((
-                        LogicalOp::Scan(ScanOp::PropertyScan {
-                            label: label.clone(),
-                            key: key.clone(),
-                            value: value.clone(),
-                        }),
-                        true,
-                    ));
+                    return Some(LogicalOp::Scan(ScanOp::PropertyScan {
+                        label: label.clone(),
+                        key: key.clone(),
+                        value: value.clone(),
+                    }));
                 }
 
                 // Can't fuse - keep the filter
-                Ok((
-                    LogicalOp::unary(
-                        UnaryOp::Filter(Predicate::Eq {
-                            key: key.clone(),
-                            value: value.clone(),
-                        }),
-                        optimized_input,
-                    ),
-                    input_changed,
-                ))
+                over_new_input(filter, new_input)
             }
 
             // Pattern: Filter(And([.., Eq { key, value }, ..])) over
             // NodeScan { label: Some(l) }: fuse the first equality conjunct.
             LogicalOp::Unary {
-                op: UnaryOp::Filter(Predicate::And(conjuncts)),
+                op: filter @ UnaryOp::Filter(Predicate::And(conjuncts)),
                 input,
             } => {
-                let (optimized_input, input_changed) = self.fuse(input)?;
+                let new_input = self.fuse(input);
                 if let LogicalOp::Scan(ScanOp::NodeScan {
                     label: Some(label), ..
-                }) = &optimized_input
+                }) = new_input.as_ref().unwrap_or(input)
                     && let Some((pos, key, value)) = first_fusable_eq(conjuncts)
                 {
                     let scan = LogicalOp::Scan(ScanOp::PropertyScan {
@@ -191,35 +170,21 @@ impl FilterScanFusion {
                         1 => LogicalOp::unary(UnaryOp::Filter(rest.swap_remove(0)), scan),
                         _ => LogicalOp::unary(UnaryOp::Filter(Predicate::And(rest)), scan),
                     };
-                    return Ok((fused, true));
+                    return Some(fused);
                 }
-                Ok((
-                    LogicalOp::unary(
-                        UnaryOp::Filter(Predicate::And(conjuncts.clone())),
-                        optimized_input,
-                    ),
-                    input_changed,
-                ))
+                over_new_input(filter, new_input)
             }
 
             // Non-filter unary: recurse
-            LogicalOp::Unary { op, input } => {
-                let (optimized_input, changed) = self.fuse(input)?;
-                Ok((LogicalOp::unary(op.clone(), optimized_input), changed))
-            }
+            LogicalOp::Unary { op, input } => over_new_input(op, self.fuse(input)),
 
             // Binary: recurse both branches
             LogicalOp::Binary { op, left, right } => {
-                let (opt_left, left_changed) = self.fuse(left)?;
-                let (opt_right, right_changed) = self.fuse(right)?;
-                Ok((
-                    LogicalOp::binary(op.clone(), opt_left, opt_right),
-                    left_changed || right_changed,
-                ))
+                over_new_inputs(op, (left, self.fuse(left)), (right, self.fuse(right)))
             }
 
             // Leaf nodes: no change
-            LogicalOp::Scan(_) | LogicalOp::Empty => Ok((op.clone(), false)),
+            LogicalOp::Scan(_) | LogicalOp::Empty => None,
         }
     }
 }

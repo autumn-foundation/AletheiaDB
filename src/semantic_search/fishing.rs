@@ -143,7 +143,7 @@ impl<'a> FishingRod<'a> {
         for (node_id, similarity) in school.iter() {
             let score = similarity * config.vector_weight;
             candidate_scores.insert(*node_id, score);
-            provenance.insert(*node_id, format!("Vector Similarity: {:.4}", similarity));
+            provenance.insert(*node_id, format!("Vector Similarity: {similarity:.4}"));
         }
 
         // Step 2: Spread the Net (Graph Traversal)
@@ -177,8 +177,8 @@ impl<'a> FishingRod<'a> {
 
                 provenance
                     .entry(target)
-                    .and_modify(|p| *p += &format!("\nLinked from Node {}", source))
-                    .or_insert_with(|| format!("Linked from Node {}", source));
+                    .and_modify(|p| *p += &format!("\nLinked from Node {source}"))
+                    .or_insert_with(|| format!("Linked from Node {source}"));
             }
         }
 
@@ -188,7 +188,7 @@ impl<'a> FishingRod<'a> {
 
             // We need to fetch nodes to check timestamps.
             // Collect all candidate IDs
-            let all_candidates: Vec<NodeId> = candidate_scores.keys().cloned().collect();
+            let all_candidates: Vec<NodeId> = candidate_scores.keys().copied().collect();
 
             for node_id in all_candidates {
                 // Not collapsing if to keep it simple and compatible with potentially older rust versions
