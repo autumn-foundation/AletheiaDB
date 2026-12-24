@@ -19,19 +19,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the confidence its record supports. Read-only.
 ### Changed
 
-- **A reopened database takes less memory.** The current state and the history
-  of an entity share one property map again after a restart, as they did when
-  they were written; each had a copy before. A property map of up to 64
+- **A reopened database takes less memory.** A property map of up to 64
   properties is a sorted list with one slot per property, not a hash table
   with a power-of-two number of buckets. The per-entity lists of the temporal
-  indexes start with one slot, and the loaded string table uses the
-  interner's text and not a second copy of it.
+  indexes start with one slot. A start releases the data of each index file
+  as it restores it.
 - **Startup reads the WAL without holding all of it.** With an index snapshot
   on disk and no encryption, an entry below the snapshot LSN is decoded,
   checked and released segment by segment. All of them stayed in memory while
   the snapshot loaded before.
 - `PropertyMapBuilder::build` keeps no unused capacity.
-
+- **AQL temporal joins read a shared entity's history once per query.** An
+  `ALIGN` query rebuilt the history of every participant for every matched
+  row, so a customer with 300 orders was read 300 times, under the history
+  read lock. It is now read once. On the temporal join workload, the queries
+  run 60% fewer instructions and rebuild 82% fewer versions. Results are
+  unchanged.
+- **A restart no longer holds properties and strings twice.** A write gives
+  the current state and the newest version one property map, but a start
+  built one for each from its own file. The string table of the directory
+  also kept its own copy of every interned string. Both now share. On a
+  store of 173,000 nodes and 592,000 edges, a restarted process holds 18%
+  less memory (3,865 to 3,182 MiB).
 - **Point-in-time finds make far fewer allocations.** Every as-of read of a
   node or edge put the version it found in a one-element heap list.
   `TemporalIndexes` now keeps up to two visible versions inline. On the
@@ -90,6 +99,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A label filter that runs after the scan matches. AQL
   `MATCH (n:Person {id: 0})`, the query builder's `.with_label()` and SQL
   `KNN('table', ...)` returned no rows (#4121).
+- Cypher `[:A|B]` follows edges of every listed type in single-variable
+  queries (`RETURN y`, `count(*)`, `OPTIONAL MATCH`, `AS OF`,
+  variable-length). It followed only the first type, so rows were missing and
+  `A|B` and `B|A` gave different answers. `MATCH (n:A:B)` with two different
+  labels now matches no node; it returned every `A`. For code that builds
+  query plans by hand: `QueryOp` has a new `TraverseAnyOf` variant, and the
+  `label: Option<String>` field of the plan-level traversal operators
+  (`UnaryOp::Traverse`, `OptionalStep::Traverse`,
+  `PhysicalOp::IndexedTraversal`, `OptionalPhysicalStep::Traverse`) is now
+  `labels: Vec<String>`, where empty means every edge (Issue #4120).
+- Unique constraints bind after replica promotion (#4059). A promoted replica
+  accepted a duplicate of a replicated value, and could refuse a value that
+  replication had freed. Promotion now rebuilds the reservations from current
+  state and writes the replicated constraint set to the local WAL, so that it
+  also survives a restart. A debug build no longer panics when it promotes a
+  replica that was bootstrapped from a snapshot with a unique constraint.
 - Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
   worker threads instead of starting one per call. With four concurrent
   callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and
@@ -105,6 +130,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   column name) is now an error. The public `QueryRow` has a new field,
   `entity_names`, so code that builds one without a constructor must add it
   (Issue #4147).
+- A Cypher query that starts with `OPTIONAL MATCH` honors `AS OF` and
+  `BETWEEN` (#4148). Its first node was read from the current state, so a
+  question about the past got today's nodes with no error. It now reads the
+  nodes `MATCH` reads, and gives one null row when there are none. `EXPLAIN`
+  shows the node scan under `OptionalApply`. In the Rust API, the physical plan
+  step `OptionalPhysicalStep::Scan` no longer has a `label`: the scan is the
+  `input` of `PhysicalOp::OptionalApply`.
 ### Changed
 
 - **Breaking:** `QueryOp::VectorSearch.metric` and
@@ -143,6 +175,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `find_nodes_at_time` page returned rows past the page the caller asked for,
   because it kept the original `limit`. It now stops where that page stopped
   (Issue #4094).
+- MCP and HTTP `hybrid_query` applies every argument to every combination
+  (Issue #4118). It used to read only the arguments of one entry point and
+  silently ignored the rest:
+  - `top_k` bounds the result in every namespace scope. Without `top_k`, a
+    vector query returns at most 10 rows, as `namespace: "all"` already did.
+  - `query_embedding` ranks a start node or a traversal, and each row has its
+    `similarity_score`.
+  - `filter_label` filters vector searches and traversals.
+  - `vector_property` names the index that is searched.
+  - `valid_time` and `transaction_time`, alone or together, apply to every
+    query. A traversal with both times returned the start node.
+  - The provenance filter runs before `limit` on traversals and label scans.
+  - An argument with no effect is an `INVALID_ARGUMENT`, for example `top_k`
+    without `query_embedding`.
 - MCP token budgets: a request with long arguments (a long label or filter
   value) could be refused as too small a budget although fewer rows would have
   fit. The cut now counts the resume call at its real size.
@@ -150,6 +196,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that a tool does not take on every plain HTTP tool route, writes included.
   History, lineage, `/changes`, the `at_time` and `diff` routes and others
   dropped the key and answered as if it was not sent (#4150).
+- `ORDER BY` on a property that holds several types, such as numbers and a
+  string, now sorts. The comparators called values of different types equal,
+  which is not a total order: under 21 rows the numbers came back out of order,
+  and from 21 rows the sort could panic (`INTERNAL` over MCP and HTTP, a panic
+  in the caller's thread in Rust). AQL, SQL and Cypher now use one openCypher
+  order. Ascending: lists, vectors, byte arrays, strings, booleans, numbers,
+  null. An integer and a float compare by exact value, `NaN` is above every
+  other number, and a stored null sorts with a missing property. `min` and
+  `max` use the same order, so on mixed values they no longer depend on input
+  order. `UNWIND ... ORDER BY` accepts a mixed list instead of refusing it
+  (Issue #4075).
 
 ## [0.5.0] - 2026-12-23
 

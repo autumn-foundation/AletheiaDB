@@ -95,16 +95,6 @@ impl PropertyMap {
         self.inner.contains_key(key)
     }
 
-    /// Take the storage of `other` if both maps hold the same properties.
-    ///
-    /// A restore builds the current state and the history of an entity from
-    /// two files. This makes one table serve both again, as before the restart.
-    pub(crate) fn share_if_equal(&mut self, other: &Self) {
-        if self == other {
-            self.inner = Arc::clone(&other.inner);
-        }
-    }
-
     /// Whether both handles use one table in memory.
     #[cfg(test)]
     pub(crate) fn shares_storage_with(&self, other: &Self) -> bool {

@@ -393,6 +393,14 @@ impl StringInterner {
             .map(|entry| *entry.value())
     }
 
+    /// The interned text of `string`, shared with the interner, if `string`
+    /// has been interned.
+    pub(crate) fn shared(&self, string: &str) -> Option<Arc<str>> {
+        self.string_to_id
+            .get(string)
+            .map(|entry| Arc::clone(entry.key()))
+    }
+
     /// Get the number of interned strings.
     pub fn len(&self) -> usize {
         self.string_to_id.len()
@@ -422,23 +430,32 @@ impl StringInterner {
     /// interning operations to complete to ensure there are no "holes" in the
     /// returned sequence.
     pub fn get_all_strings(&self) -> Vec<String> {
+        self.get_all_shared()
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    /// [`get_all_strings`](Self::get_all_strings) without a copy of the text:
+    /// each string is shared with the interner.
+    pub(crate) fn get_all_shared(&self) -> Vec<Arc<str>> {
         // Use next_id to estimate the required size.
         let max_id = self.next_id.load(Ordering::Relaxed) as usize;
 
-        // Use Option<String> to track which IDs we've actually found.
+        // Use Option to track which IDs we've actually found.
         // Initialize with None to distinguish "not found" from "empty string".
-        let mut strings: Vec<Option<String>> = vec![None; max_id];
+        let mut strings: Vec<Option<Arc<str>>> = vec![None; max_id];
 
         // First pass: collect all (id, string) pairs currently in the map
         for entry in self.id_to_string.iter() {
             let id = entry.key().as_u32() as usize;
 
             if id < strings.len() {
-                strings[id] = Some(entry.value().to_string());
+                strings[id] = Some(Arc::clone(entry.value()));
             } else {
                 // Handle race condition where an ID was added after we read next_id
                 strings.resize(id + 1, None);
-                strings[id] = Some(entry.value().to_string());
+                strings[id] = Some(Arc::clone(entry.value()));
             }
         }
 
@@ -463,7 +480,7 @@ impl StringInterner {
 
                     if let Some(entry) = self.id_to_string.get(&InternedString::from_raw(id as u32))
                     {
-                        *val = Some(entry.value().to_string());
+                        *val = Some(Arc::clone(entry.value()));
                         break;
                     }
 

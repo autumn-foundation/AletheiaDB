@@ -72,6 +72,9 @@ pub use parser::CypherParser;
 mod tests;
 
 #[cfg(test)]
+mod type_alternation_tests;
+
+#[cfg(test)]
 mod where_pushdown_tests;
 
 #[cfg(all(test, feature = "cypher"))]

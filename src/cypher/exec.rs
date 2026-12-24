@@ -35,10 +35,8 @@
 //!   (`UNWIND n.tags`).
 //! - `RETURN` items other than the unwound variable/`*` (properties, functions,
 //!   **aggregates**, arithmetic).
-//! - `ORDER BY` over a non-variable expression or over a heterogeneous /
-//!   non-scalar list.
+//! - `ORDER BY` over a non-variable expression.
 
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -514,7 +512,7 @@ fn execute_unwind(
     // ORDER BY <var>: sort by the unwound value.
     if needs_order {
         let descending = ret.order_by[0].descending;
-        order_rows(&mut projected, descending)?;
+        order_rows(&mut projected, descending);
     }
 
     // SKIP / LIMIT paginate the final rows. An absent LIMIT is an unbounded
@@ -807,113 +805,10 @@ fn distinct_rows(rows: Vec<UnwindRow>) -> Vec<UnwindRow> {
     out
 }
 
-/// Sort projected rows by their unwound value.
-///
-/// Only homogeneous scalar lists (all numeric, all string, or all boolean --
-/// `null`s allowed) are orderable; mixed or non-scalar element types are
-/// rejected. openCypher null placement is honored: nulls last for ascending,
-/// first for descending.
-fn order_rows(rows: &mut Vec<UnwindRow>, descending: bool) -> Result<(), CypherError> {
-    let kind = order_kind(rows)?;
-
-    let (mut nulls, mut non_nulls): (Vec<UnwindRow>, Vec<UnwindRow>) = std::mem::take(rows)
-        .into_iter()
-        .partition(|(value, _)| matches!(value, PropertyValue::Null));
-
-    // Sort directly in the requested direction (a stable sort followed by
-    // `reverse()` would invert the order of equal-key rows).
-    non_nulls.sort_by(|(a, _), (b, _)| {
-        if descending {
-            compare_scalar(b, a, kind)
-        } else {
-            compare_scalar(a, b, kind)
-        }
-    });
-
-    if descending {
-        // nulls first, then descending values.
-        nulls.append(&mut non_nulls);
-        *rows = nulls;
-    } else {
-        // ascending values, then nulls last.
-        non_nulls.append(&mut nulls);
-        *rows = non_nulls;
-    }
-    Ok(())
-}
-
-/// The scalar kind an `ORDER BY` operates over.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OrderKind {
-    Numeric,
-    Text,
-    Boolean,
-}
-
-/// Determine (and validate homogeneity of) the orderable scalar kind of a set
-/// of unwound values, ignoring `null`s.
-fn order_kind(rows: &[UnwindRow]) -> Result<OrderKind, CypherError> {
-    let mut kind: Option<OrderKind> = None;
-    for (value, _) in rows {
-        let this = match value {
-            PropertyValue::Null => continue,
-            PropertyValue::Int(_) | PropertyValue::Float(_) => OrderKind::Numeric,
-            PropertyValue::String(_) => OrderKind::Text,
-            PropertyValue::Bool(_) => OrderKind::Boolean,
-            other => {
-                return Err(CypherError::UnsupportedFeature(format!(
-                    "ORDER BY over an UNWIND list supports only scalar values \
-                     (int/float/string/bool); got {other:?}"
-                )));
-            }
-        };
-        match kind {
-            None => kind = Some(this),
-            Some(existing) if existing == this => {}
-            Some(_) => {
-                return Err(CypherError::UnsupportedFeature(
-                    "ORDER BY over an UNWIND list requires homogeneous scalar \
-                     element types (all numeric, all string, or all boolean)"
-                        .to_string(),
-                ));
-            }
-        }
-    }
-    // An all-null (or empty) set has no meaningful kind; Numeric is a harmless
-    // placeholder since `compare_scalar` is never invoked on nulls.
-    Ok(kind.unwrap_or(OrderKind::Numeric))
-}
-
-/// Compare two non-null scalar [`PropertyValue`]s of the given kind.
-fn compare_scalar(a: &PropertyValue, b: &PropertyValue, kind: OrderKind) -> Ordering {
-    match kind {
-        // Compare same-typed numerics natively: `i64 -> f64` loses precision
-        // above 2^53, collapsing distinct large integers (nanosecond epoch
-        // timestamps, Snowflake IDs) to spurious ties and mis-ordering them.
-        // Only genuinely mixed Int/Float pairs fall back to `f64` coercion.
-        OrderKind::Numeric => match (a, b) {
-            (PropertyValue::Int(x), PropertyValue::Int(y)) => x.cmp(y),
-            (PropertyValue::Float(x), PropertyValue::Float(y)) => x.total_cmp(y),
-            _ => scalar_f64(a).total_cmp(&scalar_f64(b)),
-        },
-        OrderKind::Text => match (a, b) {
-            (PropertyValue::String(x), PropertyValue::String(y)) => x.as_ref().cmp(y.as_ref()),
-            _ => Ordering::Equal,
-        },
-        OrderKind::Boolean => match (a, b) {
-            (PropertyValue::Bool(x), PropertyValue::Bool(y)) => x.cmp(y),
-            _ => Ordering::Equal,
-        },
-    }
-}
-
-/// Interpret a numeric [`PropertyValue`] as `f64` for ordering.
-fn scalar_f64(value: &PropertyValue) -> f64 {
-    match value {
-        PropertyValue::Int(n) => *n as f64,
-        PropertyValue::Float(f) => *f,
-        _ => 0.0,
-    }
+/// Stable-sort projected rows by their unwound value, in openCypher order and
+/// null placement (see [`PropertyValue::sort_key_order`]).
+fn order_rows(rows: &mut [UnwindRow], descending: bool) {
+    rows.sort_by(|(a, _), (b, _)| PropertyValue::sort_key_order(Some(a), Some(b), descending));
 }
 
 /// Returns `true` if `name` is a case-insensitive aggregate function name.

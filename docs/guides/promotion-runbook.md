@@ -135,10 +135,14 @@ println!("applier_stopped={} last_applied_lsn={:?}",
 2. Seeds the local WAL's next LSN to `applied_lsn + 1` (never backwards), so
    a newly-accepted write's LSN can never collide with history this node
    already applied as a replica.
-3. Persists indexes at the promotion point, if index persistence is
+3. Rebuilds the unique-constraint reservations from the replicated state, and
+   writes the replicated constraint set to the local WAL. Each constraint the
+   old primary declared then refuses duplicates here too, now and after a
+   restart. This step scans the nodes of each constrained label.
+4. Persists indexes at the promotion point, if index persistence is
    configured, so a subsequent restart resumes from here rather than
    needing to re-replicate from the (now former) primary.
-4. Flips the role atomic to `Primary`.
+5. Flips the role atomic to `Primary`.
 
 **Idempotent**: promoting an already-primary node succeeds as a no-op
 (`applier_stopped: false`, `last_applied_lsn: None`).

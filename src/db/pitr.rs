@@ -901,16 +901,7 @@ impl AletheiaDB {
 
         // Rebuild the reservation index for declared constraints from the
         // restored current-state nodes.
-        for (label_str, property_str) in db.constraint_registry.list() {
-            if let (Some(label_id), Some(property_id)) = (
-                GLOBAL_INTERNER.get_id(&label_str),
-                GLOBAL_INTERNER.get_id(&property_str),
-            ) {
-                let nodes = db.current.get_nodes_by_label(&label_str);
-                db.constraint_registry
-                    .rebuild_from_nodes(&nodes, label_id, property_id);
-            }
-        }
+        db.rebuild_unique_reservations();
 
         // Reattach the temporal index, add the replayed versions, and reseed the HLC.
         // Reuse the startup seed helper (Issue #3387 closed-tx-end folding lives

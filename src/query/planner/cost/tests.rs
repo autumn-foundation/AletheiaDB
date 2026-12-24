@@ -88,7 +88,7 @@ fn test_traversal_cost() {
             node_ids: vec![NodeId::new(1).unwrap()],
         }),
         direction: crate::query::ir::Direction::Outgoing,
-        label: None,
+        labels: vec![],
         min_depth: 2,
         depth: 2,
         temporal_context: None,
@@ -214,13 +214,13 @@ fn test_optional_apply_cost_empty_input_clamps_cardinality() {
     let stats = test_stats();
 
     // Empty input has cardinality 0; the estimate clamps to 1 row so the
-    // standalone (leading OPTIONAL MATCH) sub-pipeline cost never vanishes.
+    // sub-pipeline cost never vanishes.
     let op = PhysicalOp::OptionalApply {
         input: Box::new(PhysicalOp::Empty),
         steps: vec![],
     };
     let cost = model.estimate(&op, &stats);
-    assert!(cost.cpu > 0.0, "standalone OptionalApply must have cost");
+    assert!(cost.cpu > 0.0, "OptionalApply over no rows must have cost");
 }
 
 #[test]
@@ -237,7 +237,8 @@ fn test_optional_apply_cardinality_left_outer_floor() {
     };
     assert_eq!(model.estimate_cardinality(&op, &stats), 2);
 
-    // Even an empty input yields one (null) row in the standalone form.
+    // The estimate never drops below one row: the standalone form gives one
+    // null row when its scan is empty.
     let standalone = PhysicalOp::OptionalApply {
         input: Box::new(PhysicalOp::Empty),
         steps: vec![],

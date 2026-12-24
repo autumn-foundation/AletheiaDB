@@ -612,6 +612,7 @@ impl EdgeScope {
                     QueryOp::TraverseOut { .. }
                         | QueryOp::TraverseIn { .. }
                         | QueryOp::TraverseBoth { .. }
+                        | QueryOp::TraverseAnyOf { .. }
                 )
             })
             .map(|(index, _)| index)
