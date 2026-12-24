@@ -157,6 +157,14 @@ Highlights:
   imported it, so the API is unchanged; a default build compiles one crate
   fewer, and the Python SDK and fuzz lockfiles each drop one package.
 
+- The `aletheia` CLI's graph verbs (`node`, `edge`, `traverse`, `backup`,
+  `verify`, `import`, `export`, `audit-export`) exit 1 when neither
+  `ALETHEIADB_DATA_DIR` nor `ALETHEIADB_CONFIG` is set, and the error names
+  both variables. They used to run on a throwaway database deleted at exit:
+  `node create` printed an id nothing could read back, `backup` wrote an empty
+  `.albk` with `"ok": true`, and reads said "not found". Scripts that relied
+  on that throwaway database should set `ALETHEIADB_DATA_DIR` to a temporary
+  directory; `aletheia demo` still needs no database.
 - **Strings survive a restart.** Each index directory keeps an append-only
   string table, so index files never resolve to the wrong string.
 - **Post-quantum signatures and CNSA 2.0 hashing.** Audit exports and erasure
