@@ -11,8 +11,6 @@ use sqlparser::ast::{
     Select, SelectItem, SetExpr, Statement, TableFactor, TableWithJoins, Value, ValueWithSpan,
 };
 
-use crate::core::vector::DistanceMetric as RankMetric;
-use crate::index::vector::DistanceMetric;
 use crate::query::builder::Query;
 use crate::query::ir::{
     Predicate, PredicateValue, QueryOp, ScoreComparison, ScoreThreshold, SortKey,
@@ -677,8 +675,9 @@ impl SqlConverter {
         }
     }
 
-    /// The operation that keeps the rows whose `property_key` has a cosine
-    /// similarity of at least `threshold`.
+    /// The operation that keeps the rows whose `property_key` has a similarity
+    /// of at least `threshold`. `SIMILAR_TO` names no metric, so the metric of
+    /// the property's vector index applies.
     pub(super) fn similar_to_op(
         &self,
         property_key: &str,
@@ -689,7 +688,7 @@ impl SqlConverter {
             embedding: self.resolve_embedding(embedding_ref)?,
             top_k: None,
             property_key: Some(property_key.to_string()),
-            metric: RankMetric::Cosine,
+            metric: None,
             threshold: Some(ScoreThreshold {
                 op: ScoreComparison::Ge,
                 value: threshold as f32,
@@ -757,7 +756,7 @@ impl SqlConverter {
                         embedding,
                         top_k: Some(effective_k),
                         property_key: Some(property_key.clone()),
-                        metric: rank_metric(*metric)?,
+                        metric: Some(rank_metric(*metric)?),
                         threshold: None,
                         score_alias: None,
                     };
@@ -782,7 +781,7 @@ impl SqlConverter {
                     QueryOp::VectorSearch {
                         embedding,
                         k: effective_k,
-                        metric: *metric,
+                        metric: Some(*metric),
                         property_key: Some(property_key.clone()),
                     },
                 );
@@ -819,7 +818,7 @@ impl SqlConverter {
                     QueryOp::VectorSearch {
                         embedding,
                         k: *k,
-                        metric: DistanceMetric::Cosine,
+                        metric: None,
                         property_key: Some(property_key.clone()),
                     },
                 );

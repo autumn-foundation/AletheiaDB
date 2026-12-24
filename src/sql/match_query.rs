@@ -21,6 +21,7 @@ use crate::core::vector::DistanceMetric as RankMetric;
 use crate::index::vector::DistanceMetric as IndexMetric;
 use crate::query::builder::Query;
 use crate::query::ir::{QueryOp, ReturnedItem, SortKey, VariableOp};
+use crate::query::metric::exact_metric;
 
 /// One hop of the walk. Hop `k` (from 1) binds node `k`; node 0 is the table.
 struct Hop {
@@ -247,7 +248,7 @@ impl SqlConverter {
                         // The rows that OFFSET skips are ranked rows too.
                         top_k: limit.map(|n| n.saturating_add(offset.unwrap_or(0))),
                         property_key: Some(property_key.clone()),
-                        metric: rank_metric(*metric)?,
+                        metric: Some(rank_metric(*metric)?),
                         threshold: None,
                         score_alias: None,
                     };
@@ -485,14 +486,8 @@ fn unsupported_item(item: &SelectItem) -> SqlError {
 }
 
 pub(super) fn rank_metric(metric: IndexMetric) -> Result<RankMetric, SqlError> {
-    match metric {
-        IndexMetric::Cosine => Ok(RankMetric::Cosine),
-        IndexMetric::Euclidean => Ok(RankMetric::Euclidean),
-        IndexMetric::DotProduct => Ok(RankMetric::DotProduct),
-        other => Err(SqlError::UnsupportedFeature(format!(
-            "ranking a MATCH query by {other:?} distance"
-        ))),
-    }
+    exact_metric(metric)
+        .ok_or_else(|| SqlError::UnsupportedFeature(format!("ranking by {metric:?} distance")))
 }
 
 /// Split `expr` on `AND` into the conditions that must all be true. A

@@ -1625,6 +1625,30 @@ mod phase4_vector {
     }
 
     #[test]
+    fn a_hybrid_rank_keeps_the_metric_of_the_distance_operator() {
+        use crate::core::vector::DistanceMetric;
+
+        for (op, want) in [
+            ("<=>", DistanceMetric::Cosine),
+            ("<->", DistanceMetric::Euclidean),
+        ] {
+            let sql = format!(
+                "SELECT * FROM nodes AS a MATCH (a)-[:KNOWS]->(b) \
+                 ORDER BY b.embedding {op} '[0.1, 0.2]'::vector LIMIT 10"
+            );
+            let query = parse_sql(&sql).unwrap();
+            assert!(
+                query.ops.iter().any(|o| matches!(
+                    o,
+                    QueryOp::RankBySimilarity { metric: Some(m), .. } if *m == want
+                )),
+                "{op}: {:?}",
+                query.ops
+            );
+        }
+    }
+
+    #[test]
     fn test_parse_full_hybrid_temporal_graph_vector() {
         let embedding: Arc<[f32]> = vec![0.1, 0.2, 0.3].into();
         let mut params = HashMap::new();
@@ -1698,7 +1722,7 @@ mod phase4_vector {
         {
             assert_eq!(
                 *metric,
-                crate::index::vector::DistanceMetric::Euclidean,
+                Some(crate::index::vector::DistanceMetric::Euclidean),
                 "Should use Euclidean for <->"
             );
         } else {

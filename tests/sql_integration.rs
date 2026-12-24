@@ -1784,6 +1784,10 @@ mod similar_to_and_aliases {
                  ORDER BY vec <=> '[0.0, 1.0]'::vector LIMIT 2",
                 &["C", "D"],
             ),
+            (
+                "KNN('person', 'vec', $v, 5) WHERE SIMILAR_TO(vec, $v, 0.7)",
+                &["A", "D"],
+            ),
         ] {
             let sql = format!("SELECT * FROM {rest}").replace("$v", NEAR_A);
             assert_eq!(names(&db, &sql), want, "{sql}");

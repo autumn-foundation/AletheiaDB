@@ -95,6 +95,7 @@ pub mod ir;
 pub mod lexer;
 /// Engine-lane per-query resource limits (Issue #3368 engine lane).
 pub mod limits;
+pub(crate) mod metric;
 pub mod parser;
 pub mod plan;
 pub mod planner;
