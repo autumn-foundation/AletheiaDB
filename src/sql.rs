@@ -50,12 +50,19 @@
 //! ## Phase 3: Graph Extensions
 //! - `MATCH (source)-[:EDGE_TYPE*1..3]->(target)` - Path traversal
 //!
+//! In a `MATCH` query, `alias.column` reads the node that the alias names, in
+//! `WHERE`, `ORDER BY` and `SELECT`. The table is the first node of the first
+//! pattern. `*` and a column without an alias read the last node. A later
+//! `MATCH` starts at any node already bound and binds a new one. A `WHERE`
+//! condition reads one node: join conditions on different nodes with `AND`.
+//!
 //! ## Phase 4: Vector Extensions
 //! - `ORDER BY embedding <=> '[0.1, 0.2, ...]'::vector LIMIT 10` - k-NN search
 
 mod converter;
 mod error;
 mod match_parser;
+mod match_query;
 mod parser;
 mod temporal;
 mod temporal_parser;

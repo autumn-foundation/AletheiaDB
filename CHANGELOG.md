@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- SQL `MATCH` queries read the node that each alias names (Issue #4146). In
+  `FROM person AS a MATCH (a)-[:KNOWS]->(b)`, the `a` in `WHERE a.age = 30`,
+  `ORDER BY a.age` and `SELECT a.*` was ignored and the last node was read, so
+  the query returned wrong rows. A second `MATCH (a)-[...]->(c)` now starts
+  from `a`, `ORDER BY a.embedding <=> ...` ranks by `a`, `<->` ranks by
+  Euclidean distance, `OFFSET` counts ranked rows, and `SIMILAR_TO` works in
+  a `MATCH` query, where it matched nothing. `*` and a column without an alias
+  still read the last node. **Behavior change:** an unknown alias, a condition
+  on two nodes joined with `OR` or `NOT`, a pattern that ends at a bound node,
+  a label inside a pattern node, `MATCH` over `FROM edges`, and a `SELECT` item
+  that is not a column (such as `COUNT(*)`) are now errors in a `MATCH` query
+  instead of wrong rows.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

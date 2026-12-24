@@ -42,10 +42,12 @@ pub struct ExtractedVector {
 }
 
 /// A parsed vector operation extracted from SQL.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum VectorOp {
     /// `ORDER BY property <=> vector LIMIT k`
     KnnOrderBy {
+        /// The alias before the property, as in `a.embedding`.
+        alias: Option<String>,
         property_key: String,
         embedding_ref: EmbeddingRef,
         metric: DistanceMetric,
@@ -229,12 +231,16 @@ fn extract_order_by_distance(sql: &mut String, ops: &mut Vec<VectorOp>) -> Resul
     // Extract property name: between "ORDER BY" and the operator.
     let between = sql[order_by_pos + 8..op_pos].trim();
     let property_key = extract_property_from_order_by(between)?;
+    let alias = between
+        .rsplit_once('.')
+        .map(|(alias, _)| alias.trim().to_string());
 
     // Extract vector reference: from after the operator to the next keyword or end.
     let after_op = op_pos + op_len;
     let (embedding_ref, ref_end) = extract_vector_ref_from_sql(sql, after_op)?;
 
     ops.push(VectorOp::KnnOrderBy {
+        alias,
         property_key,
         embedding_ref,
         metric,

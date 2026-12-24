@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use sqlparser::ast::{
     BinaryOperator, Expr, LimitClause, OrderByExpr, OrderByKind, OrderBySort, Query as SqlQuery,
-    SelectItem, SetExpr, Statement, TableFactor, TableWithJoins, Value, ValueWithSpan,
+    Select, SelectItem, SetExpr, Statement, TableFactor, TableWithJoins, Value, ValueWithSpan,
 };
 
 use crate::index::vector::DistanceMetric;
@@ -82,20 +82,22 @@ impl SqlConverter {
         // Parse the cleaned SQL (without temporal, MATCH, or vector clauses)
         let stmt = SqlParser::parse(&extracted_vector.cleaned_sql)?;
 
+        // A MATCH query places each clause at the node it names (Issue #4146).
+        if !extracted_match.patterns.is_empty() {
+            let sql_query = Self::select_query(&stmt)?;
+            let mut query = self.convert_match_query(
+                sql_query,
+                Self::simple_select(sql_query)?,
+                &extracted_match.patterns,
+                &extracted_vector.vector_ops,
+            )?;
+            query.temporal_context = extracted_temporal.to_temporal_context()?;
+            return Ok(query);
+        }
+
         // Convert to Query and add temporal context
         let mut query = self.convert(&stmt)?;
         query.temporal_context = extracted_temporal.to_temporal_context()?;
-
-        // Insert graph traversal ops after source ops (ScanNodes/ScanEdges)
-        // but before filter/projection/sort/limit ops.
-        for pattern in extracted_match.patterns.iter().rev() {
-            let insert_pos = query
-                .ops
-                .iter()
-                .position(|op| !matches!(op, QueryOp::ScanNodes { .. } | QueryOp::ScanEdges { .. }))
-                .unwrap_or(query.ops.len());
-            query.ops.insert(insert_pos, pattern.to_query_op());
-        }
 
         // Resolve and insert vector ops
         for vector_op in &extracted_vector.vector_ops {
@@ -107,25 +109,30 @@ impl SqlConverter {
 
     /// Convert a SQL statement to a Query.
     pub fn convert(&self, stmt: &Statement) -> Result<Query, SqlError> {
+        self.convert_query(Self::select_query(stmt)?)
+    }
+
+    fn select_query(stmt: &Statement) -> Result<&SqlQuery, SqlError> {
         match stmt {
-            Statement::Query(query) => self.convert_query(query),
+            Statement::Query(query) => Ok(query),
             _ => Err(SqlError::UnsupportedFeature(format!(
                 "Only SELECT queries are supported, got: {stmt:?}"
             ))),
         }
     }
 
+    fn simple_select(query: &SqlQuery) -> Result<&Select, SqlError> {
+        match query.body.as_ref() {
+            SetExpr::Select(select) => Ok(select),
+            _ => Err(SqlError::UnsupportedFeature(
+                "Only simple SELECT queries are supported".to_string(),
+            )),
+        }
+    }
+
     /// Convert a SQL SELECT query to a Query.
     fn convert_query(&self, query: &SqlQuery) -> Result<Query, SqlError> {
-        // Handle the body of the query
-        let select = match query.body.as_ref() {
-            SetExpr::Select(select) => select,
-            _ => {
-                return Err(SqlError::UnsupportedFeature(
-                    "Only simple SELECT queries are supported".to_string(),
-                ));
-            }
-        };
+        let select = Self::simple_select(query)?;
 
         let mut ops = Vec::new();
 
@@ -150,25 +157,38 @@ impl SqlConverter {
         // Convert ORDER BY. A property-key `ORDER BY` over `FROM edges` is
         // likewise evaluated for real (Issue #3622): the `SortIterator` reads the
         // edge's own properties when its input is `EdgeScan`-rooted.
-        if let Some(ref order_by) = query.order_by {
-            match &order_by.kind {
-                OrderByKind::Expressions(exprs) => {
-                    for order_by in exprs {
-                        self.convert_order_by(order_by, &mut ops)?;
-                    }
-                }
-                OrderByKind::All(_) => {
-                    return Err(SqlError::UnsupportedFeature(
-                        "ORDER BY ALL is not supported. Use simple column names (e.g., ORDER BY name DESC)".to_string(),
-                    ));
-                }
-            }
+        for order_by in Self::order_by_exprs(query)? {
+            self.convert_order_by(order_by, &mut ops)?;
         }
 
         // Convert OFFSET then LIMIT (OFFSET must come first for correct SQL
         // semantics: skip N rows first, then take M rows from the result).
+        let (offset, limit) = self.convert_limit(query.limit_clause.as_ref())?;
+        ops.extend(offset.map(QueryOp::Skip));
+        ops.extend(limit.map(QueryOp::Limit));
+
+        Ok(Self::query_from_ops(ops))
+    }
+
+    /// The `ORDER BY` expressions, most significant first.
+    pub(super) fn order_by_exprs(query: &SqlQuery) -> Result<&[OrderByExpr], SqlError> {
+        match query.order_by.as_ref().map(|order_by| &order_by.kind) {
+            None => Ok(&[]),
+            Some(OrderByKind::Expressions(exprs)) => Ok(exprs),
+            Some(OrderByKind::All(_)) => Err(SqlError::UnsupportedFeature(
+                "ORDER BY ALL is not supported. Use simple column names (e.g., ORDER BY name DESC)"
+                    .to_string(),
+            )),
+        }
+    }
+
+    /// The `OFFSET` and `LIMIT` of a query.
+    pub(super) fn convert_limit(
+        &self,
+        clause: Option<&LimitClause>,
+    ) -> Result<(Option<usize>, Option<usize>), SqlError> {
         // `LIMIT ALL` parses as an absent limit.
-        let (offset, limit) = match &query.limit_clause {
+        let (offset, limit) = match clause {
             None => (None, None),
             Some(LimitClause::LimitOffset {
                 limit,
@@ -184,16 +204,13 @@ impl SqlConverter {
             }
             Some(LimitClause::OffsetCommaLimit { offset, limit }) => (Some(offset), Some(limit)),
         };
-        if let Some(offset) = offset {
-            let n = self.expr_to_usize(offset)?;
-            ops.push(QueryOp::Skip(n));
-        }
-        if let Some(limit) = limit {
-            let n = self.expr_to_usize(limit)?;
-            ops.push(QueryOp::Limit(n));
-        }
+        let to_usize = |expr: Option<&Expr>| expr.map(|e| self.expr_to_usize(e)).transpose();
+        Ok((to_usize(offset)?, to_usize(limit)?))
+    }
 
-        Ok(Query {
+    /// Wrap `ops` in a query with no temporal context, scope or limits.
+    pub(super) fn query_from_ops(ops: Vec<QueryOp>) -> Query {
+        Query {
             ops,
             // Temporal context is set by convert_sql() after extraction
             temporal_context: None,
@@ -204,11 +221,11 @@ impl SqlConverter {
             // (Issue #3368 is a Rust `QueryBuilder`-only API in v1).
             limits: None,
             time_range_error: None,
-        })
+        }
     }
 
     /// Convert FROM clause to source operations.
-    fn convert_from(
+    pub(super) fn convert_from(
         &self,
         from: &[TableWithJoins],
         ops: &mut Vec<QueryOp>,
@@ -312,7 +329,7 @@ impl SqlConverter {
     /// executor runs the `SortIterator` in edge-property mode for an
     /// `EdgeScan`-rooted stream, so edge rows are sorted by their own properties
     /// (Issue #3622). `ORDER BY score`/`timestamp` are unaffected.
-    fn convert_order_by(
+    pub(super) fn convert_order_by(
         &self,
         order_by: &OrderByExpr,
         ops: &mut Vec<QueryOp>,
@@ -356,7 +373,7 @@ impl SqlConverter {
     }
 
     /// Convert a SQL expression to a predicate.
-    fn convert_expr_to_predicate(&self, expr: &Expr) -> Result<Predicate, SqlError> {
+    pub(super) fn convert_expr_to_predicate(&self, expr: &Expr) -> Result<Predicate, SqlError> {
         match expr {
             Expr::BinaryOp { left, op, right } => self.convert_binary_op(left, op, right),
             Expr::Nested(inner) => self.convert_expr_to_predicate(inner),
@@ -610,7 +627,7 @@ impl SqlConverter {
     // =========================================================================
 
     /// Resolve an `EmbeddingRef` to a concrete `Arc<[f32]>` using bound parameters.
-    fn resolve_embedding(&self, r: &EmbeddingRef) -> Result<Arc<[f32]>, SqlError> {
+    pub(super) fn resolve_embedding(&self, r: &EmbeddingRef) -> Result<Arc<[f32]>, SqlError> {
         match r {
             EmbeddingRef::Literal(v) => Ok(v.clone().into()),
             EmbeddingRef::Parameter(name) => {
@@ -630,25 +647,15 @@ impl SqlConverter {
     }
 
     /// Apply a parsed vector operation to the query ops pipeline.
-    fn apply_vector_op(&self, query: &mut Query, op: &VectorOp) -> Result<(), SqlError> {
+    pub(super) fn apply_vector_op(&self, query: &mut Query, op: &VectorOp) -> Result<(), SqlError> {
         match op {
             VectorOp::KnnOrderBy {
                 property_key,
                 embedding_ref,
                 metric,
+                ..
             } => {
                 let embedding = self.resolve_embedding(embedding_ref)?;
-
-                // Detect whether we have graph traversal ops in the pipeline.
-                // If so, this is a hybrid query: rank traversal results by similarity.
-                let has_traversal = query.ops.iter().any(|op| {
-                    matches!(
-                        op,
-                        QueryOp::TraverseOut { .. }
-                            | QueryOp::TraverseIn { .. }
-                            | QueryOp::TraverseBoth { .. }
-                    )
-                });
 
                 let k = query.ops.iter().find_map(|op| {
                     if let QueryOp::Limit(n) = op {
@@ -658,66 +665,45 @@ impl SqlConverter {
                     }
                 });
 
-                if has_traversal {
-                    // Hybrid mode: rank traversal results by similarity.
-                    // Insert RankBySimilarity before the Limit op.
-                    let pos = query
-                        .ops
-                        .iter()
-                        .position(|op| matches!(op, QueryOp::Limit(_)))
-                        .unwrap_or(query.ops.len());
-                    query.ops.insert(
-                        pos,
-                        QueryOp::RankBySimilarity {
-                            embedding,
-                            top_k: k,
-                            property_key: Some(property_key.clone()),
-                            metric: crate::core::vector::DistanceMetric::Cosine,
-                            threshold: None,
-                            score_alias: None,
-                        },
-                    );
-                } else {
-                    // Standalone k-NN search.
-                    let limit = k.unwrap_or(10);
+                // Standalone k-NN search.
+                let limit = k.unwrap_or(10);
 
-                    // If OFFSET is present, VectorSearch must fetch enough rows so
-                    // that after Skip(offset) we still have `limit` results.
-                    let offset = query.ops.iter().find_map(|op| {
-                        if let QueryOp::Skip(n) = op {
-                            Some(*n)
-                        } else {
-                            None
-                        }
-                    });
-                    let effective_k = limit + offset.unwrap_or(0);
-
-                    // Remove the Limit op since VectorSearch has its own k.
-                    // Keep Skip so offset semantics are preserved.
-                    query.ops.retain(|op| !matches!(op, QueryOp::Limit(_)));
-
-                    // Insert VectorSearch after source ops.
-                    let pos = query
-                        .ops
-                        .iter()
-                        .position(|op| {
-                            !matches!(op, QueryOp::ScanNodes { .. } | QueryOp::ScanEdges { .. })
-                        })
-                        .unwrap_or(query.ops.len());
-                    query.ops.insert(
-                        pos,
-                        QueryOp::VectorSearch {
-                            embedding,
-                            k: effective_k,
-                            metric: *metric,
-                            property_key: Some(property_key.clone()),
-                        },
-                    );
-
-                    // Re-add Limit after Skip so the final row count equals `limit`.
-                    if offset.is_some() {
-                        query.ops.push(QueryOp::Limit(limit));
+                // If OFFSET is present, VectorSearch must fetch enough rows so
+                // that after Skip(offset) we still have `limit` results.
+                let offset = query.ops.iter().find_map(|op| {
+                    if let QueryOp::Skip(n) = op {
+                        Some(*n)
+                    } else {
+                        None
                     }
+                });
+                let effective_k = limit + offset.unwrap_or(0);
+
+                // Remove the Limit op since VectorSearch has its own k.
+                // Keep Skip so offset semantics are preserved.
+                query.ops.retain(|op| !matches!(op, QueryOp::Limit(_)));
+
+                // Insert VectorSearch after source ops.
+                let pos = query
+                    .ops
+                    .iter()
+                    .position(|op| {
+                        !matches!(op, QueryOp::ScanNodes { .. } | QueryOp::ScanEdges { .. })
+                    })
+                    .unwrap_or(query.ops.len());
+                query.ops.insert(
+                    pos,
+                    QueryOp::VectorSearch {
+                        embedding,
+                        k: effective_k,
+                        metric: *metric,
+                        property_key: Some(property_key.clone()),
+                    },
+                );
+
+                // Re-add Limit after Skip so the final row count equals `limit`.
+                if offset.is_some() {
+                    query.ops.push(QueryOp::Limit(limit));
                 }
             }
             VectorOp::KnnFunction {

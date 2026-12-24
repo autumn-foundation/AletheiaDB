@@ -32,11 +32,9 @@ const DEFAULT_MAX_DEPTH: usize = 10;
 /// A parsed graph pattern from a MATCH clause.
 #[derive(Debug, Clone)]
 pub struct GraphPattern {
-    /// Alias of the source node in the pattern (used for binding in future multi-pattern support).
-    #[allow(dead_code)]
+    /// Alias of the node the pattern starts from.
     pub source_alias: String,
-    /// Alias of the target node in the pattern (used for binding in future multi-pattern support).
-    #[allow(dead_code)]
+    /// Alias of the node the pattern ends at.
     pub target_alias: String,
     /// Edge type label (e.g., "KNOWS"), or None for any edge.
     pub edge_type: Option<String>,
