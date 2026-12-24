@@ -9,6 +9,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0] - 2026-12-23
 
+- `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`
+  and closing the database no longer rewrites the index files, which a handle
+  that only reads a throwaway copy of a store pays for on every close. Commits
+  are not at risk: the next open replays them from the WAL. Code that builds
+  `PersistenceConfig` without `..Default::default()` must add the field.
+
+- Decision review (experimental, `semantic-temporal`):
+  `AletheiaDB::review_decision(&DecisionReviewQuery)` answers "was I wrong, or
+  did the world move on?" for a past conclusion. It walks the conclusion's
+  derivation lineage and judges each cited premise at the moment the citing
+  version is about: `holds`, `outdated` (true then, changed since), `mistaken`
+  (corrected later), `overlooked` (the record already said otherwise when the
+  decision was written), `withdrawn` or `unresolved`, with the write that says
+  otherwise. Read-only.
+
+- Source re-rating preview (experimental, `semantic-reasoning`):
+  `AletheiaDB::preview_source_rating(&SourceRatingQuery)` answers "what if
+  every claim from this source had confidence `c`?" before anything is
+  rewritten: the source's facts the trust evaluator reads, and every live
+  conclusion whose computed confidence would move, with its value now and
+  after and its threshold crossing (falling or rising). Read-only.
+
+- Stale premises since a checkpoint (experimental, `semantic-temporal`):
+  `StalePremiseQuery::as_of(t)` runs the stale-premises audit as of a past
+  transaction time, and `AletheiaDB::stale_premises_since(&StalenessSinceQuery)`
+  answers "what went stale while I was away?": each conclusion that is
+  `newly_stale` since the checkpoint, each one that was stale then and is
+  `resolved` now with its fate (`superseded`, `withdrawn` or `refreshed`), and
+  `until`, the checkpoint for the next call. Read-only, cursor-paged.
+
+- Edge builds: a rolling GitHub prerelease tagged `edge`, rebuilt daily from
+  trunk, with the `aletheia` CLI archives and the Python wheels. Never
+  published to crates.io or PyPI (ADR-0075).
+- Trust reach (experimental, `semantic-reasoning`):
+  `AletheiaDB::trust_dependents(&TrustReachQuery)` answers "whose computed
+  confidence reads this fact?". It walks the graph the trust evaluator walks
+  (each reference resolved to its visible head, the head's lineage followed),
+  so it finds a conclusion that cites an old version of a fact later corrected
+  with the root as its justification, which no version-pinned
+  `downstream_lineage` walk reaches. Each dependent comes with its hop depth,
+  a shortest-path predecessor and its visible head; `with_as_of` evaluates at
+  a past transaction time. See ADR-0076.
+- Corroboration audit (experimental, `semantic-reasoning`):
+  `AletheiaDB::corroboration(fact)` and
+  `AletheiaDB::corroboration_audit(&CorroborationQuery)` answer "is the
+  agreement behind this conclusion independent?". Premises whose upstream
+  evidence overlaps form one evidence group; the adjusted confidence counts
+  each group once, so noisy-OR stops reading three summaries of one source as
+  three confirmations (the guide's `0.84` diamond adjusts to `0.6`). Each
+  group names the shared leaf facts. The audit lists every echo, largest
+  inflation first, with `limit` and `min_inflation` bounds.
 This release fixes silent data corruption and closes several security gaps. The
 main fixes: a string property could come back as another string after a restart
 (#4021), two live handles on one directory could lose a committed write (#4030),
