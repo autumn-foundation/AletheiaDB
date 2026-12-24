@@ -7,8 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Verification priority (experimental, `semantic-reasoning`):
+  `AletheiaDB::verification_priority(&VerificationQuery)` ranks the premises
+  of one conclusion by how far re-checking each could move it: the
+  conclusion's computed confidence if the premise is confirmed (confidence
+  `1.0`) and if it is refuted (retracted), the spread between them, and
+  whether the answer decides the side of an optional threshold. Read-only.
+- Breaking sets (experimental, `semantic-reasoning`):
+  `AletheiaDB::breaking_sets(&BreakingSetQuery)` answers "how many premises
+  must be wrong before this conclusion falls below a line, and which ones?".
+  It lists the minimal sets of premises that, discredited together (read at
+  confidence `0.0`), put the conclusion's computed confidence below the
+  threshold, smallest first, within a size and an evaluation budget.
+  Read-only.
+### Fixed
+
+- The `aletheia` CLI uses the same check as the servers to decide whether a
+  live daemon owns a data directory. On Windows its own copy ran whichever
+  `tasklist` came first in the search order, and read a failed run as "no
+  daemon" (Issue #4061).
+- `Archetype::analyze` (experimental, `semantic-characterization`) no longer
+  panics when a node's vector contains NaN or infinity. It returns
+  `VectorError::InvalidVector`, which names the node and the property. It
+  returns the same error when the sum of the vectors overflows `f32`, which
+  gave wrong scores before (Issue #4111).
+- MCP token budgets: re-issuing a request at the `min_viable_bytes` a too-small
+  budget error reports now succeeds. Only the `min_viable_tokens` form was
+  checked, so a `query` could be refused a second time with a minimum 4 bytes
+  higher. (#4093)
 ### Changed
 
+- **Breaking (Rust API):** `query::ir::Predicate` has two new variants,
+  `HasLabel` and `HasNodeId`. An exhaustive `match` on it must handle them.
+- AQL refuses an inline `id` that is not a node id, such as `(n {id: 'x'})` or
+  an unbound `$param`. Before, the `id` was ignored and every node matched.
+
+### Fixed
+
+- AQL and single-variable Cypher apply the label of every node in a `MATCH`
+  pattern. `MATCH (a:Person)-[:KNOWS]->(b:Company) RETURN b` returned people
+  too, because only the first node's label was used. This covers middle nodes,
+  variable-length hops and `OPTIONAL MATCH`. AQL also applies the inline
+  properties of later nodes, where `id` is the node id as on the first node
+  (#4116).
+- A label filter that runs after the scan matches. AQL
+  `MATCH (n:Person {id: 0})`, the query builder's `.with_label()` and SQL
+  `KNN('table', ...)` returned no rows (#4121).
 - Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
   worker threads instead of starting one per call. With four concurrent
   callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and

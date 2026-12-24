@@ -146,6 +146,19 @@ proptest! {
         let want = sorted(hop(&g, label, elabel, true).into_iter().map(|(_, t)| ids[t]).collect());
         prop_assert_eq!(run(&db, &q, "b")?, want, "{}", q);
 
+        // One hop with a label on the target, for each target label.
+        for target in 0u8..2 {
+            let q = format!("MATCH (a:L{label})-[:E{elabel}]->(b:L{target}) RETURN b");
+            let want = sorted(hop(&g, label, elabel, true).into_iter()
+                .filter(|(_, t)| g.nodes[*t].0 == target)
+                .map(|(_, t)| ids[t]).collect());
+            prop_assert_eq!(&run(&db, &q, "b")?, &want, "{}", q);
+            let aql = db.execute_aql(&q).and_then(|r| r.collect_all())
+                .map_err(|e| TestCaseError::fail(format!("AQL {q}: {e}")))?;
+            let aql = sorted(aql.iter().filter_map(|r| row_node(r, "b")).collect());
+            prop_assert_eq!(aql, want, "AQL {}", q);
+        }
+
         // Incoming direction.
         let q = format!("MATCH (a:L{label})<-[:E{elabel}]-(b) RETURN b");
         let want = sorted(hop(&g, label, elabel, false).into_iter().map(|(_, s)| ids[s]).collect());
