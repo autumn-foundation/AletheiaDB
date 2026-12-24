@@ -65,7 +65,7 @@ fn clone_with_capacity_keeps_the_entries_and_reserves() {
     let small = table(0..4);
     for capacity in [0, 4, 40, MAX_SORTED_ENTRIES + 1] {
         let copy = small.clone_with_capacity(capacity);
-        assert!(copy == small);
+        assert_eq!(copy, small);
         assert!(copy.capacity() >= capacity.max(4));
     }
     // A hashed table that shrank fits a sorted copy again.
@@ -75,7 +75,7 @@ fn clone_with_capacity_keeps_the_entries_and_reserves() {
     }
     let copy = hashed.clone_with_capacity(10);
     assert!(matches!(copy, PropertyTable::Sorted(_)));
-    assert!(copy == hashed);
+    assert_eq!(copy, hashed);
 }
 
 proptest! {
