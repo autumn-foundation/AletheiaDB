@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Cypher `[:A|B]` follows edges of every listed type in single-variable
+  queries (`RETURN y`, `count(*)`, `OPTIONAL MATCH`, `AS OF`,
+  variable-length). It followed only the first type, so rows were missing and
+  `A|B` and `B|A` gave different answers. `MATCH (n:A:B)` with two different
+  labels now matches no node; it returned every `A`. For code that builds
+  query plans by hand: `QueryOp` has a new `TraverseAnyOf` variant, and the
+  `label: Option<String>` field of the plan-level traversal operators
+  (`UnaryOp::Traverse`, `OptionalStep::Traverse`,
+  `PhysicalOp::IndexedTraversal`, `OptionalPhysicalStep::Traverse`) is now
+  `labels: Vec<String>`, where empty means every edge (Issue #4120).
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

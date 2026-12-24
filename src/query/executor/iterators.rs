@@ -1562,7 +1562,9 @@ struct FrontierEntry {
 pub struct TraversalIterator {
     input: Box<dyn ResultIterator>,
     direction: Direction,
-    label: Option<String>,
+    /// Edge labels to follow: an edge with any of them matches. Empty means
+    /// every edge. No label is listed twice (see [`Self::new`]).
+    labels: Vec<String>,
     /// Minimum depth (inclusive) at which a reached node is emitted. A node is
     /// bound iff `min_depth <= shortestDepth <= depth` (node-distinct /
     /// shortest-path reachability; see the struct-level docs).
@@ -1629,21 +1631,26 @@ impl TraversalIterator {
     /// This is the core engine for `MATCH (a)-[*]->(b)` operations. It manages
     /// a frontier of visited nodes to prevent infinite loops in cyclic graphs,
     /// and conditionally queries the historical storage if a temporal context is present.
+    ///
+    /// An edge is followed if it has any label in `labels`, or if `labels` is
+    /// empty. A repeated label counts once.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         input: Box<dyn ResultIterator>,
         direction: Direction,
-        label: Option<String>,
+        mut labels: Vec<String>,
         min_depth: usize,
         depth: usize,
         current: Arc<CurrentStorage>,
         historical: Arc<RwLock<HistoricalStorage>>,
         temporal_context: Option<(Timestamp, Timestamp)>,
     ) -> Self {
+        labels.sort_unstable();
+        labels.dedup();
         TraversalIterator {
             input,
             direction,
-            label,
+            labels,
             min_depth,
             depth,
             current,
@@ -1818,7 +1825,7 @@ impl TraversalIterator {
     /// The candidates are the edges in the temporal adjacency index and the
     /// edges in the current adjacency. The index finds an edge that was deleted
     /// after the coordinate. The current adjacency finds an edge that has no
-    /// index entry (no index, or a full node). Both sources filter on the label.
+    /// index entry (no index, or a full node). Both sources filter on the labels.
     /// The edge version that is visible at the coordinate gives the endpoints.
     /// In each direction, edges come in ascending id order.
     fn temporal_neighbors(
@@ -1829,12 +1836,10 @@ impl TraversalIterator {
         out: &mut Vec<(NodeId, EdgeId)>,
     ) {
         // A label that is not interned matches no edge.
-        let label = match self.label.as_deref() {
-            Some(label) => match GLOBAL_INTERNER.get_id(label) {
-                Some(id) => Some((label, id)),
-                None => return,
-            },
-            None => None,
+        let labels = || {
+            self.labels
+                .iter()
+                .filter_map(|label| Some((label.as_str(), GLOBAL_INTERNER.get_id(label)?)))
         };
         // One read lock for all edges of this hop.
         let historical = self.historical.read();
@@ -1850,45 +1855,41 @@ impl TraversalIterator {
             Some((far, edge_id))
         };
         if matches!(self.direction, Direction::Outgoing | Direction::Both) {
-            let mut ids = match label {
-                Some((name, id)) => {
-                    let mut ids = historical
-                        .get_outgoing_edges_with_label_at_time(node_id, id, valid_time, tx_time);
-                    ids.extend(
-                        self.current
-                            .get_outgoing_edges_with_label_iter(node_id, name),
-                    );
-                    ids
-                }
-                None => {
-                    let mut ids =
-                        historical.get_outgoing_edges_at_time(node_id, valid_time, tx_time);
-                    ids.extend(self.current.get_outgoing_edges_iter(node_id));
-                    ids
-                }
-            };
+            let mut ids = Vec::new();
+            if self.labels.is_empty() {
+                ids = historical.get_outgoing_edges_at_time(node_id, valid_time, tx_time);
+                ids.extend(self.current.get_outgoing_edges_iter(node_id));
+            }
+            for (name, id) in labels() {
+                ids.extend(
+                    historical
+                        .get_outgoing_edges_with_label_at_time(node_id, id, valid_time, tx_time),
+                );
+                ids.extend(
+                    self.current
+                        .get_outgoing_edges_with_label_iter(node_id, name),
+                );
+            }
             ids.sort_unstable();
             ids.dedup();
             out.extend(ids.into_iter().filter_map(|id| hop(id, true)));
         }
         if matches!(self.direction, Direction::Incoming | Direction::Both) {
-            let mut ids = match label {
-                Some((name, id)) => {
-                    let mut ids = historical
-                        .get_incoming_edges_with_label_at_time(node_id, id, valid_time, tx_time);
-                    ids.extend(
-                        self.current
-                            .get_incoming_edges_with_label_iter(node_id, name),
-                    );
-                    ids
-                }
-                None => {
-                    let mut ids =
-                        historical.get_incoming_edges_at_time(node_id, valid_time, tx_time);
-                    ids.extend(self.current.get_incoming_edges_iter(node_id));
-                    ids
-                }
-            };
+            let mut ids = Vec::new();
+            if self.labels.is_empty() {
+                ids = historical.get_incoming_edges_at_time(node_id, valid_time, tx_time);
+                ids.extend(self.current.get_incoming_edges_iter(node_id));
+            }
+            for (name, id) in labels() {
+                ids.extend(
+                    historical
+                        .get_incoming_edges_with_label_at_time(node_id, id, valid_time, tx_time),
+                );
+                ids.extend(
+                    self.current
+                        .get_incoming_edges_with_label_iter(node_id, name),
+                );
+            }
             ids.sort_unstable();
             ids.dedup();
             out.extend(ids.into_iter().filter_map(|id| hop(id, false)));
@@ -1904,33 +1905,36 @@ impl TraversalIterator {
         // (Issue #190). Iterators avoid an intermediate Vec (Issue #187).
         let outgoing = |edge_id| current.get_edge_target(edge_id).ok().map(|t| (t, edge_id));
         let incoming = |edge_id| current.get_edge_source(edge_id).ok().map(|s| (s, edge_id));
-        let label = self.label.as_deref();
         if matches!(self.direction, Direction::Outgoing | Direction::Both) {
-            match label {
-                Some(label) => out.extend(
-                    current
-                        .get_outgoing_edges_with_label_iter(node_id, label)
-                        .filter_map(outgoing),
-                ),
-                None => out.extend(
+            if self.labels.is_empty() {
+                out.extend(
                     current
                         .get_outgoing_edges_iter(node_id)
                         .filter_map(outgoing),
-                ),
+                );
+            }
+            for label in &self.labels {
+                out.extend(
+                    current
+                        .get_outgoing_edges_with_label_iter(node_id, label)
+                        .filter_map(outgoing),
+                );
             }
         }
         if matches!(self.direction, Direction::Incoming | Direction::Both) {
-            match label {
-                Some(label) => out.extend(
-                    current
-                        .get_incoming_edges_with_label_iter(node_id, label)
-                        .filter_map(incoming),
-                ),
-                None => out.extend(
+            if self.labels.is_empty() {
+                out.extend(
                     current
                         .get_incoming_edges_iter(node_id)
                         .filter_map(incoming),
-                ),
+                );
+            }
+            for label in &self.labels {
+                out.extend(
+                    current
+                        .get_incoming_edges_with_label_iter(node_id, label)
+                        .filter_map(incoming),
+                );
             }
         }
     }
@@ -3161,7 +3165,7 @@ impl OptionalApplyIterator {
                 }
                 OptionalPhysicalStep::Traverse {
                     direction,
-                    label,
+                    labels,
                     min_depth,
                     depth,
                     temporal_context,
@@ -3169,7 +3173,7 @@ impl OptionalApplyIterator {
                     let mut traversal = TraversalIterator::new(
                         iter,
                         *direction,
-                        label.clone(),
+                        labels.clone(),
                         *min_depth,
                         *depth,
                         Arc::clone(&self.current),

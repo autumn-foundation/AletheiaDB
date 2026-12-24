@@ -70,6 +70,18 @@ pub enum QueryOp {
         depth: TraversalDepth,
     },
 
+    /// Traverse edges that have any one of several labels
+    /// (Cypher `-[:A|B]->`)
+    TraverseAnyOf {
+        /// Traversal direction
+        direction: Direction,
+        /// Edge labels; an edge with any of them is followed. Empty means
+        /// every edge, as `label: None` does on the single-label ops.
+        labels: Vec<String>,
+        /// Traversal depth specification
+        depth: TraversalDepth,
+    },
+
     /// Get edges connected to current nodes
     GetEdges {
         /// Direction to get edges
@@ -152,8 +164,8 @@ pub enum QueryOp {
     /// otherwise a single null-bound row is emitted so the input row is
     /// preserved (openCypher left-outer semantics).
     ///
-    /// Allowed sub-operations are `TraverseOut`/`TraverseIn`/`TraverseBoth`
-    /// and `Filter`. When `Optional` is the *first* operation of a query
+    /// Allowed sub-operations are `TraverseOut`/`TraverseIn`/`TraverseBoth`/
+    /// `TraverseAnyOf` and `Filter`. When `Optional` is the *first* operation of a query
     /// (a leading `OPTIONAL MATCH`), the sub-pipeline must instead begin with
     /// a `ScanNodes` source; if the whole scan pipeline yields nothing, one
     /// null row is emitted.

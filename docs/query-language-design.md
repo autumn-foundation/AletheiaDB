@@ -448,6 +448,7 @@ property is a null column.
 | `-[:REL]->` | `QueryOp::TraverseOut { label: Some("REL"), depth: Exact(1) }` |
 | `<-[:REL]-` | `QueryOp::TraverseIn { ... }` |
 | `-[:REL]-` | `QueryOp::TraverseBoth { ... }` |
+| `-[:A\|B]->` (Cypher only) | `QueryOp::TraverseAnyOf { direction: Outgoing, labels: ["A", "B"], ... }` |
 | `-[:REL*N]-` | `QueryOp::TraverseOut { ..., depth: Exact(N) }` |
 | `-[:REL*M..N]-` | `QueryOp::TraverseOut { ..., depth: Range { min: M, max: N } }` |
 | `SIMILAR TO $emb LIMIT K` | `QueryOp::VectorSearch { ..., k: K }` |

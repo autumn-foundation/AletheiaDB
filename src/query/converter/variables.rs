@@ -302,6 +302,7 @@ fn save_variables(ops: &mut Vec<QueryOp>, scope: &EdgeScope, names: &[NamedVar])
                 QueryOp::TraverseOut { .. }
                     | QueryOp::TraverseIn { .. }
                     | QueryOp::TraverseBoth { .. }
+                    | QueryOp::TraverseAnyOf { .. }
             )
         })
         .map(|(index, _)| index)

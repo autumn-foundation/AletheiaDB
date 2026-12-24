@@ -260,8 +260,9 @@ pub enum UnaryOp {
     Traverse {
         /// Traversal direction
         direction: Direction,
-        /// Optional edge label filter
-        label: Option<String>,
+        /// Edge labels to follow: an edge with any of them matches. Empty
+        /// means every edge.
+        labels: Vec<String>,
         /// Depth specification
         depth: TraversalDepth,
     },
@@ -356,8 +357,9 @@ pub enum OptionalStep {
     Traverse {
         /// Traversal direction.
         direction: Direction,
-        /// Optional edge label filter.
-        label: Option<String>,
+        /// Edge labels to follow: an edge with any of them matches. Empty
+        /// means every edge.
+        labels: Vec<String>,
         /// Depth specification.
         depth: TraversalDepth,
     },
