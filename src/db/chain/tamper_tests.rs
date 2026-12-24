@@ -224,3 +224,70 @@ fn version_source_reports_stored_interval_ends() {
     });
     assert_eq!(seen, Some(StoredIntervalEnds::default()));
 }
+
+/// Store a copy of `like` as a new node that history dates to `commit`, in
+/// history and in current state, so that only the chain can miss it.
+fn forge_node(
+    db: &AletheiaDB,
+    like: crate::core::id::NodeId,
+    commit: crate::core::temporal::Timestamp,
+    id: u64,
+) -> crate::core::id::NodeId {
+    use crate::core::id::{NodeId, VersionId};
+
+    let node_id = NodeId::new(id).unwrap();
+    let version_id = VersionId::new(id).unwrap();
+    let mut hist = db.historical.write();
+    let vid = hist.get_current_node_version(like).unwrap();
+    let mut version = hist.get_node_version(vid).unwrap().clone();
+    version.id = version_id;
+    version.node_id = node_id;
+    version.temporal = BiTemporalInterval::with_valid_time(commit, commit);
+    version.commit_timestamp = commit;
+    hist.insert_restored_node_version(version).unwrap();
+    hist.rebuild_version_chains();
+    let mut node = db.current.get_node(like).unwrap();
+    node.id = node_id;
+    node.current_version = version_id;
+    db.current.insert_node_direct(node, commit).unwrap();
+    node_id
+}
+
+/// The startup scan seals a version up to one second older than the head, and
+/// reports an older one.
+#[test]
+fn a_version_forged_behind_the_head_is_reported() {
+    use crate::core::hlc::HybridTimestamp;
+    use crate::provenance_chain::EntityKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = enabled_db(dir.path());
+    let alice = db.create_node("Person", props("Alice")).unwrap();
+    wait_seq(&db, 1);
+    let chain = db.chain.as_ref().unwrap();
+    let (head, _) = chain.last_sealed_commit().unwrap();
+    let before = |micros: i64| HybridTimestamp::new_unchecked(head - micros, 0);
+
+    let late = forge_node(&db, alice, before(1_000_000), 500);
+    db.rebuild_chain_tail(chain);
+    assert_eq!(chain.head().seq, 2, "inside the window: sealed late");
+    let verdict = db.verify_chain().unwrap();
+    assert!(verdict.passed, "{verdict:?}");
+
+    let old = forge_node(&db, alice, before(1_000_001), 501);
+    db.rebuild_chain_tail(chain);
+    assert_eq!(chain.head().seq, 2, "outside the window: not sealed");
+    let verdict = db.verify_chain().unwrap();
+    assert!(!verdict.passed);
+    assert!(
+        verdict.reason.as_deref().unwrap().contains("never sealed"),
+        "{verdict:?}"
+    );
+    let entity = |id: crate::core::id::NodeId| {
+        db.verify_entity_chain(EntityKind::Node, id.as_u64())
+            .unwrap()
+            .passed
+    };
+    assert!(!entity(old));
+    assert!(entity(late) && entity(alice), "other entities still verify");
+}

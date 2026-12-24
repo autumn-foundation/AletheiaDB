@@ -300,3 +300,50 @@ fn verify_against_anchor_rejects_forged_digest_with_broken_fold() {
             || v.reason.as_deref().unwrap().contains("tampered")
     );
 }
+
+/// A source whose versions carry a stored transaction-time end.
+struct StoredEnd(MapSource, i64);
+
+impl VersionSource for StoredEnd {
+    fn fetch(&self, kind: EntityKind, id: u64, version_id: u64) -> Option<VersionHashInput> {
+        self.0.fetch(kind, id, version_id)
+    }
+
+    fn fetch_stored_ends(&self, _: EntityKind, _: u64, _: u64) -> Option<StoredIntervalEnds> {
+        Some(StoredIntervalEnds {
+            valid_to: None,
+            transaction_to: Some(self.1),
+        })
+    }
+}
+
+#[test]
+fn verify_full_detects_a_stored_end_before_the_start() {
+    let (records, src, genesis) = build_chain(&[(1, 1, "a"), (2, 1, "b")]);
+    let mut src = StoredEnd(src, 100);
+    assert!(verify_full(&records, &src, &genesis).passed, "control");
+    src.1 = 99;
+    let v = verify_full(&records, &src, &genesis);
+    assert!(!v.passed);
+    assert_eq!(v.earliest_broken_seq, Some(1));
+}
+
+#[test]
+fn a_fault_outside_the_leaves_is_placed_by_its_commit_time() {
+    // Records commit at 1001, 1002 and 1003.
+    let (records, src, genesis) = build_chain(&[(1, 1, "a"), (2, 1, "b"), (3, 1, "c")]);
+    let place = |commit_ts| {
+        let v = verify_full(&records, &src, &genesis).failed_outside_leaves(
+            &records,
+            commit_ts,
+            "why".to_string(),
+        );
+        assert!(!v.passed);
+        assert_eq!(v.reason.as_deref(), Some("why"));
+        v.earliest_broken_seq
+    };
+    assert_eq!(place(Some(1002)), Some(2), "that commit");
+    assert_eq!(place(Some(1)), Some(1), "the first one after it");
+    assert_eq!(place(Some(9999)), Some(3), "newer than the head");
+    assert_eq!(place(None), Some(3), "no commit time");
+}

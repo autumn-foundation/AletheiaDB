@@ -544,11 +544,7 @@ impl<'a> Replay<'a> {
         let legacy =
             carry.is_none() && valid.is_current() && (plan.carry_from.is_some() || !open_ended);
         if legacy {
-            for slice in self.open.clone() {
-                if slice == head {
-                    self.close(slice, End::At(commit));
-                }
-            }
+            self.close(head, End::At(commit));
             self.open.push(write_at);
             return Ok(Step {
                 restated: [None, None],
@@ -656,3 +652,6 @@ fn fault(kind: EntityKind, id: u64, version: Option<&Facts>, reason: &str) -> De
         reason: format!("{what} {id}{at}: {reason}"),
     }
 }
+
+#[cfg(test)]
+mod tests;
