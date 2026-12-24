@@ -874,6 +874,11 @@ impl WriteTransaction {
             // atomic load with no sequencer work (no reservation, no ticket). The reservation
             // itself is a lock-free `fetch_add`, so taking it under `current_timestamp` does
             // not violate the write-path lock order.
+            //
+            // A commit with no ticket is never delivered live. That is safe because
+            // `subscribe_changes` registers under this same lock (Issue #4063): a
+            // subscriber absent here cannot exist until this commit is applied and
+            // `list_changes` returns it.
             if let Some(broadcaster) = &self.changefeed
                 && broadcaster.has_subscribers()
             {

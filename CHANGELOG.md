@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The `aletheia` CLI builds again with the `parquet` feature, and `aletheia
+  import --mode history` with no database configured is refused like the other
+  verbs.
+- Source track record (experimental, `semantic-temporal`):
+  `AletheiaDB::source_track_record(&TrackRecordQuery)` answers "how often has
+  this source been right?". Every property value a write set is a claim that
+  later writes leave standing (`holds`), overtake (`outdated`), correct
+  (`mistaken`) or delete (`withdrawn`). Per source: the counts, the mistakes
+  with the write that corrected each, stated confidence against outcome, and
+  the confidence its record supports. Read-only.
+### Changed
+
+- **Point-in-time finds make far fewer allocations.** Every as-of read of a
+  node or edge put the version it found in a one-element heap list.
+  `TemporalIndexes` now keeps up to two visible versions inline. On the
+  point-in-time find workload (`find_nodes_at_time`,
+  `find_nodes_by_property_at`, `schema_as_of`), the reads make 97% fewer
+  allocations and run 16% fewer instructions.
+### Added
+
+- Verification priority (experimental, `semantic-reasoning`):
+  `AletheiaDB::verification_priority(&VerificationQuery)` ranks the premises
+  of one conclusion by how far re-checking each could move it: the
+  conclusion's computed confidence if the premise is confirmed (confidence
+  `1.0`) and if it is refuted (retracted), the spread between them, and
+  whether the answer decides the side of an optional threshold. Read-only.
+- Breaking sets (experimental, `semantic-reasoning`):
+  `AletheiaDB::breaking_sets(&BreakingSetQuery)` answers "how many premises
+  must be wrong before this conclusion falls below a line, and which ones?".
+  It lists the minimal sets of premises that, discredited together (read at
+  confidence `0.0`), put the conclusion's computed confidence below the
+  threshold, smallest first, within a size and an evaluation budget.
+  Read-only.
 ### Fixed
 
 - **Security (provenance hash chain):** `verify_chain` now fails when the files
@@ -72,6 +105,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   column name) is now an error. The public `QueryRow` has a new field,
   `entity_names`, so code that builds one without a constructor must add it
   (Issue #4147).
+- A Cypher query that starts with `OPTIONAL MATCH` honors `AS OF` and
+  `BETWEEN` (#4148). Its first node was read from the current state, so a
+  question about the past got today's nodes with no error. It now reads the
+  nodes `MATCH` reads, and gives one null row when there are none. `EXPLAIN`
+  shows the node scan under `OptionalApply`. In the Rust API, the physical plan
+  step `OptionalPhysicalStep::Scan` no longer has a `label`: the scan is the
+  `input` of `PhysicalOp::OptionalApply`.
 ### Changed
 
 - **Breaking:** `QueryOp::VectorSearch.metric` and
@@ -97,12 +137,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExactVectorSearch`.
 - A query on the default vector property reads `embedding`. With several vector
   indexes it read the property that is first in the alphabet.
+- The changefeed catch-up loop no longer skips changes that commit while a
+  subscription is being created (#4063). `subscribe_changes` now waits for a
+  commit in progress, so each commit is either visible to `list_changes` or
+  delivered live. This covers the Rust API, MCP `await_changes`, and HTTP
+  `/changes/await` and `/changes/stream`. `await_changes` also returns changes
+  whose commit timestamp is ahead of the wallclock; before, it skipped them or
+  refused its own `resume_token`.
 ### Fixed
 
 - MCP token budgets: the resume call of a cut `list_nodes`, `traverse` or
   `find_nodes_at_time` page returned rows past the page the caller asked for,
   because it kept the original `limit`. It now stops where that page stopped
   (Issue #4094).
+- MCP and HTTP `hybrid_query` applies every argument to every combination
+  (Issue #4118). It used to read only the arguments of one entry point and
+  silently ignored the rest:
+  - `top_k` bounds the result in every namespace scope. Without `top_k`, a
+    vector query returns at most 10 rows, as `namespace: "all"` already did.
+  - `query_embedding` ranks a start node or a traversal, and each row has its
+    `similarity_score`.
+  - `filter_label` filters vector searches and traversals.
+  - `vector_property` names the index that is searched.
+  - `valid_time` and `transaction_time`, alone or together, apply to every
+    query. A traversal with both times returned the start node.
+  - The provenance filter runs before `limit` on traversals and label scans.
+  - An argument with no effect is an `INVALID_ARGUMENT`, for example `top_k`
+    without `query_embedding`.
 - MCP token budgets: a request with long arguments (a long label or filter
   value) could be refused as too small a budget although fewer rows would have
   fit. The cut now counts the resume call at its real size.
@@ -110,6 +171,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that a tool does not take on every plain HTTP tool route, writes included.
   History, lineage, `/changes`, the `at_time` and `diff` routes and others
   dropped the key and answered as if it was not sent (#4150).
+- `ORDER BY` on a property that holds several types, such as numbers and a
+  string, now sorts. The comparators called values of different types equal,
+  which is not a total order: under 21 rows the numbers came back out of order,
+  and from 21 rows the sort could panic (`INTERNAL` over MCP and HTTP, a panic
+  in the caller's thread in Rust). AQL, SQL and Cypher now use one openCypher
+  order. Ascending: lists, vectors, byte arrays, strings, booleans, numbers,
+  null. An integer and a float compare by exact value, `NaN` is above every
+  other number, and a stored null sorts with a missing property. `min` and
+  `max` use the same order, so on mixed values they no longer depend on input
+  order. `UNWIND ... ORDER BY` accepts a mixed list instead of refusing it
+  (Issue #4075).
 
 ## [0.5.0] - 2026-12-23
 

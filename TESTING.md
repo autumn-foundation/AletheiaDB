@@ -79,7 +79,16 @@ each simulates, the invariant asserted, and how to run it), see
 Follow these guidelines:
 
 1. **Unit tests** in each module test individual functions in isolation
-2. **Integration tests** in `tests/` directory test complete workflows
+2. **Integration tests** test complete workflows. A new one is a module in
+   `tests/integration/`, declared with `mod name;` in
+   `tests/integration/main.rs`, not a new top-level `tests/*.rs` file: each
+   top-level file is a test binary that links the whole library again
+   (ADR-0071 D2). `tests/module_layout.rs` caps the number of top-level files
+   (`TOP_LEVEL_TEST_FILE_BUDGET`) and fails on a file in `tests/integration/`
+   that `main.rs` does not declare. Run one module with
+   `cargo test --test integration aql_count::`. A test that needs its own
+   process (it calls `set_var`, installs a `#[global_allocator]`, or reads a
+   process-wide counter as an exact value) stays a top-level file for now.
 3. **Property-based tests** use `proptest` for invariant checking
 4. **Benchmarks** in `benches/` measure performance
 
