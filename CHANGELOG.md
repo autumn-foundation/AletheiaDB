@@ -73,6 +73,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A label filter that runs after the scan matches. AQL
   `MATCH (n:Person {id: 0})`, the query builder's `.with_label()` and SQL
   `KNN('table', ...)` returned no rows (#4121).
+- Unique constraints bind after replica promotion (#4059). A promoted replica
+  accepted a duplicate of a replicated value, and could refuse a value that
+  replication had freed. Promotion now rebuilds the reservations from current
+  state and writes the replicated constraint set to the local WAL, so that it
+  also survives a restart. A debug build no longer panics when it promotes a
+  replica that was bootstrapped from a snapshot with a unique constraint.
 - Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
   worker threads instead of starting one per call. With four concurrent
   callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and
