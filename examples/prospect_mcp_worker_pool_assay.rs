@@ -18,15 +18,25 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 const ARMS: [&str; 3] = ["S", "P", "I"];
 
 fn env_usize(key: &str, default: usize) -> usize {
-    std::env::var(key).ok().and_then(|s| s.parse().ok()).unwrap_or(default)
+    std::env::var(key)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default)
 }
 
+#[cfg(unix)]
 fn cpu_us() -> u64 {
     // SAFETY: getrusage writes into a zeroed, correctly sized struct.
     let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
     unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut ru) };
     let tv = |t: libc::timeval| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64;
     tv(ru.ru_utime) + tv(ru.ru_stime)
+}
+
+/// CPU time is a secondary measure; off Unix it reads 0 (wall time is the line).
+#[cfg(not(unix))]
+fn cpu_us() -> u64 {
+    0
 }
 
 fn build(db: &AletheiaDB) -> (Vec<u64>, String) {
@@ -50,7 +60,10 @@ fn build(db: &AletheiaDB) -> (Vec<u64>, String) {
                 .unwrap();
         }
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_micros();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_micros();
     (ids.iter().map(|id| id.as_u64()).collect(), now.to_string())
 }
 
@@ -89,7 +102,11 @@ fn main() {
     let inline = AletheiaMcpServer::new(db).with_query_limits(QueryLimitsConfig::disabled());
     let server = |arm: &str| {
         prospect_pool::set_enabled(arm == "P");
-        if arm == "I" { inline.clone() } else { limited.clone() }
+        if arm == "I" {
+            inline.clone()
+        } else {
+            limited.clone()
+        }
     };
     let mut sink = 0usize;
     let mut all: [Vec<u64>; 3] = Default::default();
@@ -148,7 +165,11 @@ fn main() {
         if w == "w3" {
             let mut v = thr[a].clone();
             v.sort_by(f64::total_cmp);
-            println!("summary\t{w}\t{proc_id}\t{}\tmedian_tput\t{:.0}", ARMS[a], v[v.len() / 2]);
+            println!(
+                "summary\t{w}\t{proc_id}\t{}\tmedian_tput\t{:.0}",
+                ARMS[a],
+                v[v.len() / 2]
+            );
         } else {
             let n = all[a].len();
             println!(
