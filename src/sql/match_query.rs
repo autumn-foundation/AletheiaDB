@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use sqlparser::ast::{
     BinaryOperator, Expr, Query as SqlQuery, Select, SelectItem, SelectItemQualifiedWildcardKind,
-    TableFactor, UnaryOperator,
+    TableFactor, UnaryOperator, Value, ValueWithSpan,
 };
 
 use super::converter::SqlConverter;
@@ -20,9 +20,7 @@ use super::vector_parser::VectorOp;
 use crate::core::vector::DistanceMetric as RankMetric;
 use crate::index::vector::DistanceMetric as IndexMetric;
 use crate::query::builder::Query;
-use crate::query::ir::{
-    QueryOp, ReturnedItem, ScoreComparison, ScoreThreshold, SortKey, VariableOp,
-};
+use crate::query::ir::{QueryOp, ReturnedItem, SortKey, VariableOp};
 
 /// One hop of the walk. Hop `k` (from 1) binds node `k`; node 0 is the table.
 struct Hop {
@@ -264,17 +262,7 @@ impl SqlConverter {
                         Some((alias, key)) => (scope.node(alias.trim())?, key.trim()),
                         None => (scope.last(), property_key.as_str()),
                     };
-                    filters[node].push(QueryOp::RankBySimilarity {
-                        embedding: self.resolve_embedding(embedding_ref)?,
-                        top_k: None,
-                        property_key: Some(key.to_string()),
-                        metric: RankMetric::Cosine,
-                        threshold: Some(ScoreThreshold {
-                            op: ScoreComparison::Ge,
-                            value: *threshold as f32,
-                        }),
-                        score_alias: None,
-                    });
+                    filters[node].push(self.similar_to_op(key, embedding_ref, *threshold)?);
                 }
                 op @ VectorOp::KnnFunction { .. } => searches.push(op.clone()),
             }
@@ -496,7 +484,7 @@ fn unsupported_item(item: &SelectItem) -> SqlError {
     ))
 }
 
-fn rank_metric(metric: IndexMetric) -> Result<RankMetric, SqlError> {
+pub(super) fn rank_metric(metric: IndexMetric) -> Result<RankMetric, SqlError> {
     match metric {
         IndexMetric::Cosine => Ok(RankMetric::Cosine),
         IndexMetric::Euclidean => Ok(RankMetric::Euclidean),
@@ -507,8 +495,10 @@ fn rank_metric(metric: IndexMetric) -> Result<RankMetric, SqlError> {
     }
 }
 
-/// Split `expr` on `AND` into the conditions that must all be true.
-fn split_conjuncts<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+/// Split `expr` on `AND` into the conditions that must all be true. A
+/// literal `TRUE` adds none: `vector_parser` leaves one where it takes
+/// `SIMILAR_TO` out.
+pub(super) fn split_conjuncts<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
     match expr {
         Expr::BinaryOp {
             left,
@@ -519,6 +509,10 @@ fn split_conjuncts<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
             split_conjuncts(right, out);
         }
         Expr::Nested(inner) => split_conjuncts(inner, out),
+        Expr::Value(ValueWithSpan {
+            value: Value::Boolean(true),
+            ..
+        }) => {}
         _ => out.push(expr),
     }
 }

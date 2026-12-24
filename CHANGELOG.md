@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that is not a column (such as `COUNT(*)`) are now errors in a `MATCH` query
   instead of wrong rows.
 
+- SQL queries without `MATCH`: `SIMILAR_TO` and `SELECT column AS alias` return
+  the right rows (Issue #4158). `WHERE SIMILAR_TO(vec, ..., 0.5)` matched
+  nothing. It now tests every row, not the nearest 100, and can be joined with
+  `AND` on either side. `SELECT name AS n` dropped the value. The returned node
+  now keeps the property, under its stored name `name`, and `ORDER BY` can read
+  the alias or a column that `SELECT` does not name. **Behavior change:**
+  `SIMILAR_TO` under `OR` or `NOT`, or over `FROM edges`, is now always an
+  error.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

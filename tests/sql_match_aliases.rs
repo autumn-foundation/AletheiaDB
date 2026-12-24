@@ -277,6 +277,10 @@ fn vector_ranking_reads_the_node_it_names() {
     assert_eq!(ranked("WHERE SIMILAR_TO(b.vec, $q, 0.7)"), ["D"]);
     assert_eq!(ranked("WHERE SIMILAR_TO(vec, $q, 0.7)"), ["D"]);
     assert_eq!(
+        ranked("WHERE a.age = 20 AND SIMILAR_TO(b.vec, $q, 0.5)"),
+        ["C"]
+    );
+    assert_eq!(
         ranked("WHERE a.age = 20 ORDER BY b.vec <=> $q LIMIT 3"),
         ["C"]
     );

@@ -157,7 +157,7 @@ fn extract_knn_function(sql: &mut String, ops: &mut Vec<VectorOp>) -> Result<(),
 
 /// Extract `SIMILAR_TO(property, $embedding, threshold)` from WHERE clause.
 ///
-/// Replaces the SIMILAR_TO call with `1=1` so sqlparser can still parse the WHERE.
+/// Replaces the SIMILAR_TO call with `TRUE` so sqlparser can still parse the WHERE.
 fn extract_similar_to(sql: &mut String, ops: &mut Vec<VectorOp>) -> Result<(), SqlError> {
     // Use the original string directly; find_outside_strings handles case-insensitive
     // matching and returns byte offsets valid for the original string.
@@ -195,11 +195,9 @@ fn extract_similar_to(sql: &mut String, ops: &mut Vec<VectorOp>) -> Result<(), S
         threshold,
     });
 
-    // Replace SIMILAR_TO(...) with TRUE so sqlparser can handle the WHERE clause
+    // The converter drops a TRUE that AND joins to the other conditions, and
+    // refuses one under OR or NOT.
     sql.replace_range(st_pos..=close_paren, "TRUE");
-
-    // Clean up "WHERE TRUE" if it's the only predicate remaining
-    cleanup_where_true(sql);
 
     Ok(())
 }
@@ -259,50 +257,6 @@ fn extract_order_by_distance(sql: &mut String, ops: &mut Vec<VectorOp>) -> Resul
 // =============================================================================
 // Helper Functions
 // =============================================================================
-
-/// If the WHERE clause is now just `WHERE TRUE` (or `WHERE TRUE AND ...` was reduced),
-/// remove the standalone `WHERE TRUE` to avoid confusing the SQL converter.
-fn cleanup_where_true(sql: &mut String) {
-    // Use the original string directly; find_outside_strings handles case-insensitive
-    // matching and returns byte offsets valid for the original string.
-    let Some(where_pos) = find_outside_strings(sql, "WHERE") else {
-        return;
-    };
-
-    // Find the start of the predicate content after WHERE
-    let predicate_start = where_pos + 5; // len("WHERE")
-    let whitespace_len = sql[predicate_start..]
-        .len()
-        .saturating_sub(sql[predicate_start..].trim_start().len());
-    let true_pos = predicate_start + whitespace_len;
-
-    let remainder_upper = sql[true_pos..].to_uppercase();
-    let Some(after_true) = remainder_upper.strip_prefix("TRUE") else {
-        return;
-    };
-
-    let true_end = true_pos + 4; // len("TRUE")
-    let after_true_trimmed = after_true.trim_start();
-
-    if after_true_trimmed.is_empty()
-        || after_true_trimmed.starts_with("ORDER")
-        || after_true_trimmed.starts_with("LIMIT")
-        || after_true_trimmed.starts_with("OFFSET")
-        || after_true_trimmed.starts_with(';')
-    {
-        // Standalone WHERE TRUE — remove "WHERE TRUE" entirely
-        sql.replace_range(where_pos..true_end, "");
-        let trimmed = sql.replace("  ", " ");
-        *sql = trimmed.trim().to_string();
-    } else if after_true_trimmed.starts_with("AND") {
-        // WHERE TRUE AND other → WHERE other
-        // Remove from "TRUE" through "AND " (including trailing space)
-        let and_pos = true_end + (after_true.len() - after_true_trimmed.len());
-        let and_end = and_pos + 3; // len("AND")
-        let after_and_ws = sql[and_end..].len() - sql[and_end..].trim_start().len();
-        sql.replace_range(true_pos..and_end + after_and_ws, "");
-    }
-}
 
 /// Find the last byte position of an ASCII `needle` in `haystack` using
 /// ASCII-case-insensitive comparison.

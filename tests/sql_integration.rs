@@ -1686,3 +1686,166 @@ mod consistency_with_rust_api {
         );
     }
 }
+
+// =============================================================================
+// SIMILAR_TO and column aliases without MATCH (Issue #4158)
+// =============================================================================
+
+mod similar_to_and_aliases {
+    use super::*;
+    use aletheiadb::core::property::PropertyValue;
+    use aletheiadb::index::vector::{DistanceMetric, HnswConfig};
+    use aletheiadb::sql::SqlError;
+
+    const NEAR_A: &str = "'[1.0, 0.0]'::vector";
+
+    fn add(db: &AletheiaDB, label: &str, name: &str, age: i64, vec: [f32; 2]) {
+        let props = PropertyMapBuilder::new()
+            .insert("name", name)
+            .insert("age", age)
+            .insert_vector("vec", &vec)
+            .build();
+        db.create_node(label, props).expect("node");
+    }
+
+    /// Cosine similarity to `[1, 0]`: A and T 1.0, D 0.8, C 0.6, B 0.0. T is
+    /// a `thing`, the rest are `person` nodes.
+    fn vector_db() -> AletheiaDB {
+        let db = AletheiaDB::new().expect("db");
+        db.vector_index("vec")
+            .hnsw(HnswConfig::new(2, DistanceMetric::Cosine))
+            .enable()
+            .expect("vector index");
+        add(&db, "person", "A", 40, [1.0, 0.0]);
+        add(&db, "person", "B", 30, [0.0, 1.0]);
+        add(&db, "person", "C", 20, [0.6, 0.8]);
+        add(&db, "person", "D", 10, [0.8, 0.6]);
+        add(&db, "thing", "T", 50, [1.0, 0.0]);
+        db
+    }
+
+    /// The properties of each returned node, in row order.
+    fn values(db: &AletheiaDB, sql: &str, key: &str) -> Vec<Option<PropertyValue>> {
+        let query = parse_sql(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        db.execute_query(query)
+            .and_then(|rows| rows.collect_nodes())
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+            .iter()
+            .map(|node| node.properties.get(key).cloned())
+            .collect()
+    }
+
+    fn names(db: &AletheiaDB, sql: &str) -> Vec<String> {
+        values(db, sql, "name")
+            .into_iter()
+            .map(|value| match value {
+                Some(PropertyValue::String(ref name)) => name.to_string(),
+                other => panic!("{sql}: name is {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn similar_to_returns_the_rows_that_reach_the_threshold() {
+        let db = vector_db();
+        for (rest, want) in [
+            // The most similar row comes first.
+            (
+                "person WHERE SIMILAR_TO(vec, $v, 0.5)",
+                &["A", "D", "C"][..],
+            ),
+            ("person WHERE SIMILAR_TO(vec, $v, 0.7)", &["A", "D"]),
+            ("person AS p WHERE SIMILAR_TO(p.vec, $v, 0.7)", &["A", "D"]),
+            ("thing WHERE SIMILAR_TO(vec, $v, 0.5)", &["T"]),
+            // Joined with AND, on either side.
+            (
+                "person WHERE SIMILAR_TO(vec, $v, 0.5) AND age < 40",
+                &["D", "C"],
+            ),
+            (
+                "person WHERE age < 40 AND SIMILAR_TO(vec, $v, 0.5) AND age > 10",
+                &["C"],
+            ),
+            (
+                "person WHERE (SIMILAR_TO(vec, $v, 0.5)) AND (age = 20 OR age = 30)",
+                &["C"],
+            ),
+            // Sort and pagination act on the rows that pass.
+            (
+                "person WHERE SIMILAR_TO(vec, $v, 0.5) ORDER BY age",
+                &["D", "C", "A"],
+            ),
+            (
+                "person WHERE SIMILAR_TO(vec, $v, 0.5) LIMIT 1 OFFSET 1",
+                &["D"],
+            ),
+            (
+                "person WHERE SIMILAR_TO(vec, $v, 0.5) \
+                 ORDER BY vec <=> '[0.0, 1.0]'::vector LIMIT 2",
+                &["C", "D"],
+            ),
+        ] {
+            let sql = format!("SELECT * FROM {rest}").replace("$v", NEAR_A);
+            assert_eq!(names(&db, &sql), want, "{sql}");
+        }
+        let sql = format!("SELECT name FROM nodes WHERE SIMILAR_TO(vec, {NEAR_A}, 0.9)");
+        let mut all = names(&db, &sql);
+        all.sort_unstable();
+        assert_eq!(all, ["A", "T"]);
+    }
+
+    #[test]
+    fn similar_to_tests_every_row() {
+        // It used to look at the 100 nearest nodes only.
+        let db = vector_db();
+        for i in 0..150 {
+            add(&db, "person", &format!("P{i}"), 60, [1.0, 0.0]);
+        }
+        let sql = format!("SELECT * FROM person WHERE SIMILAR_TO(vec, {NEAR_A}, 0.5)");
+        assert_eq!(names(&db, &sql).len(), 153);
+        let ranked = format!("{sql} ORDER BY vec <=> {NEAR_A} LIMIT 120 OFFSET 40");
+        assert_eq!(names(&db, &ranked).len(), 113);
+    }
+
+    #[test]
+    fn similar_to_is_refused_where_it_cannot_be_applied() {
+        for rest in [
+            "person WHERE age = 10 OR SIMILAR_TO(vec, $v, 0.5)",
+            "person WHERE SIMILAR_TO(vec, $v, 0.5) OR age = 10",
+            "person WHERE SIMILAR_TO(vec, $v, 0.5) AND age = 10 OR age = 20",
+            "person WHERE NOT SIMILAR_TO(vec, $v, 0.5)",
+            "edges WHERE SIMILAR_TO(vec, $v, 0.5)",
+        ] {
+            let sql = format!("SELECT * FROM {rest}").replace("$v", NEAR_A);
+            match parse_sql(&sql) {
+                Err(SqlError::UnsupportedFeature(message)) => {
+                    assert!(message.contains("SIMILAR_TO"), "{sql}: {message}");
+                }
+                other => panic!("{sql}: expected UnsupportedFeature, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_aliased_column_keeps_its_value() {
+        let db = vector_db();
+        for (sql, want) in [
+            (
+                "SELECT name AS n FROM person ORDER BY n DESC",
+                ["D", "C", "B", "A"],
+            ),
+            (
+                "SELECT p.name AS n FROM person AS p ORDER BY p.name",
+                ["A", "B", "C", "D"],
+            ),
+            // ORDER BY can read a column that SELECT does not return.
+            (
+                "SELECT name AS n FROM person ORDER BY age",
+                ["D", "C", "B", "A"],
+            ),
+        ] {
+            assert_eq!(names(&db, sql), want, "{sql}");
+            assert_eq!(values(&db, sql, "age"), vec![None; 4], "{sql}");
+        }
+    }
+}
