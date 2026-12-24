@@ -1,11 +1,16 @@
 //! Issue #4045 on the daemon: a route whose tool takes no `as_of_*` argument
 //! refuses one, over plain HTTP and over `/mcp`. The routes deserialize into
-//! typed structs, which drop unknown keys, so each must forward these two.
+//! typed structs, which drop unknown keys, so the check runs before them, on
+//! the raw query string and body of every tool route (Issue #4150).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use aletheia_server::build_server_client;
-use aletheiadb::auth::{AuthMode, AuthStore};
+use aletheia_server::{
+    SecurityConfig, all_routes, build_server_client, build_server_client_with_config,
+};
+use aletheiadb::auth::{AuthMode, AuthStore, Role};
+use aletheiadb::mcp::AletheiaMcpServer;
 use aletheiadb::{AletheiaDB, PropertyMapBuilder};
 use autumn_web::test::TestClient;
 use serde_json::{Value, json};
@@ -31,49 +36,143 @@ fn assert_refused(value: &Value, tool: &str, field: &str) {
     );
 }
 
-#[tokio::test]
-async fn get_routes_refuse_as_of() {
-    let c = client();
-    for (path, tool) in [
-        ("/nodes/0", "get_node"),
-        ("/nodes", "list_nodes"),
-        ("/nodes/count", "count_nodes"),
-        ("/edges/0", "get_edge"),
-        ("/edges", "list_edges"),
-        ("/edges/count", "count_edges"),
-        ("/nodes/0/edges/outgoing", "get_outgoing_edges"),
-        ("/nodes/0/edges/incoming", "get_incoming_edges"),
-    ] {
-        for field in AS_OF_KEYS {
-            let r = c.get(&format!("{path}?{field}={PAST}")).send().await;
-            let value = serde_json::from_str(&r.text()).expect("json");
-            assert_refused(&value, tool, field);
-        }
-    }
+/// Send `field` to a route, in the query string or in the JSON body.
+async fn send(c: &TestClient, method: &str, path: &str, field: &str, in_body: bool) -> Value {
+    let body = if in_body {
+        json!({ field: PAST })
+    } else {
+        json!({})
+    };
+    let uri = if in_body {
+        path.to_owned()
+    } else {
+        format!("{path}?{field}={PAST}")
+    };
+    let r = match method {
+        "GET" => c.get(&uri).send().await,
+        "POST" => c.post(&uri).json(&body).send().await,
+        other => panic!("{path}: no test for {other}"),
+    };
+    serde_json::from_str(&r.text()).unwrap_or_else(|e| panic!("{path}: {e}: {}", r.text()))
 }
 
+/// Walks every tool route, so a route added later is covered too: a key that
+/// the tool's schema lists gets past the check, and any other is refused.
 #[tokio::test]
-async fn post_routes_refuse_as_of() {
+async fn every_tool_route_refuses_exactly_the_as_of_keys_it_does_not_take() {
+    let schemas: HashMap<_, _> = AletheiaMcpServer::tool_input_schemas()
+        .into_iter()
+        .collect();
     let c = client();
-    for (path, tool) in [
-        ("/find_similar", "find_similar"),
-        ("/hybrid_query", "hybrid_query"),
-        ("/query", "query"),
-        ("/semantic_search", "semantic_search"),
-        ("/nodes/find_at_time", "find_nodes_at_time"),
-        ("/semantic/path", "semantic_path"),
-        ("/semantic/analogy", "concept_analogy"),
-        ("/semantic/mean", "concept_mean"),
-        ("/semantic/duplicates", "find_duplicate_candidates"),
-        ("/semantic/horizon", "semantic_horizon"),
-        ("/semantic/aspects", "context_aspects"),
-    ] {
+    let (mut refused, mut accepted) = (0, 0);
+    for route in all_routes() {
+        let doc = &route.api_doc;
+        if !doc.mcp_tool {
+            continue;
+        }
+        let tool = doc.operation_id;
+        let params = schemas
+            .get(tool)
+            .unwrap_or_else(|| panic!("{tool} has no schema"))
+            .get("properties");
+        let path = doc
+            .path_params
+            .iter()
+            .fold(doc.path.to_owned(), |path, param| {
+                path.replace(&format!("{{{param}}}"), "0")
+            });
         for field in AS_OF_KEYS {
-            let r = c.post(path).json(&json!({ field: PAST })).send().await;
-            let value = serde_json::from_str(&r.text()).expect("json");
-            assert_refused(&value, tool, field);
+            let takes = params.is_some_and(|p| p.get(field).is_some());
+            for in_body in [false, true] {
+                if in_body && doc.request_body.is_none() {
+                    continue;
+                }
+                let value = send(&c, doc.method, &path, field, in_body).await;
+                if takes {
+                    accepted += 1;
+                    assert_ne!(
+                        value["error"]["details"]["reason"], "as_of_not_supported",
+                        "{tool}: {value}"
+                    );
+                } else {
+                    refused += 1;
+                    assert_refused(&value, tool, field);
+                }
+            }
         }
     }
+    assert!(refused > 100, "only {refused} refusals checked");
+    assert!(accepted >= 4, "only {accepted} accepted keys checked");
+}
+
+/// The refusal comes after authentication and the role check, and a refused
+/// write writes nothing.
+#[tokio::test]
+async fn the_refusal_does_not_bypass_auth() {
+    let db = Arc::new(AletheiaDB::new().expect("db"));
+    let store = Arc::new(AuthStore::new());
+    for (name, role) in [("reader", Role::Reader), ("writer", Role::Writer)] {
+        store
+            .insert_bootstrap_key(name, role, &format!("{name}-key-0123456789abcdef"))
+            .expect("key");
+    }
+    let c = build_server_client(Arc::clone(&db), store, AuthMode::Required);
+    let body = json!({"label": "P", "properties": {}, "as_of_valid_time": PAST});
+
+    for (key, status, code) in [
+        (None, 401, "UNAUTHENTICATED"),
+        (Some("wrong"), 401, "UNAUTHENTICATED"),
+        (
+            Some("reader-key-0123456789abcdef"),
+            403,
+            "PERMISSION_DENIED",
+        ),
+        (Some("writer-key-0123456789abcdef"), 200, "INVALID_ARGUMENT"),
+    ] {
+        let mut request = c.post("/nodes").json(&body);
+        if let Some(key) = key {
+            request = request.header("x-api-key", key);
+        }
+        let r = request.send().await;
+        let value: Value = serde_json::from_str(&r.text()).expect("json");
+        assert_eq!(r.status.as_u16(), status, "{key:?}: {value}");
+        assert_eq!(value["error"]["code"], code, "{key:?}: {value}");
+    }
+    assert_eq!(db.node_count(), 0);
+}
+
+/// The check reads the body, so the route must still see all of it, and the
+/// body cap must still hold.
+#[tokio::test]
+async fn a_checked_body_reaches_the_route_and_keeps_its_cap() {
+    let db = Arc::new(AletheiaDB::new().expect("db"));
+    let cfg = SecurityConfig::new(Arc::new(AuthStore::new()), AuthMode::Anonymous)
+        .with_max_request_body_bytes(1024);
+    let c = build_server_client_with_config(Arc::clone(&db), cfg);
+
+    // Null counts as absent, and a property may have the name.
+    let r = c
+        .post("/nodes")
+        .json(&json!({
+            "label": "P",
+            "properties": {"as_of_valid_time": PAST},
+            "as_of_valid_time": null,
+        }))
+        .send()
+        .await;
+    let value: Value = serde_json::from_str(&r.text()).expect("json");
+    assert!(value.get("error").is_none(), "{value}");
+    assert_eq!(db.node_count(), 1);
+
+    let r = c
+        .post("/nodes")
+        .json(&json!({"label": "P", "properties": {"text": "x".repeat(2048)}}))
+        .send()
+        .await;
+    let value: Value = serde_json::from_str(&r.text()).expect("json");
+    assert_eq!(r.status.as_u16(), 413, "{value}");
+    assert_eq!(value["error"]["code"], "RESOURCE_EXHAUSTED", "{value}");
+    assert_eq!(db.node_count(), 1);
 }
 
 #[tokio::test]
