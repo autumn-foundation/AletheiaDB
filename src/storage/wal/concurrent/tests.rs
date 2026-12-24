@@ -496,8 +496,7 @@ fn bounded_append_paths_report_typed_backpressure_timeout() {
     check(&t, WalDrainer::BackgroundFlusher, 3, 2);
 }
 
-/// Issue #3898: `wait_for_room` refuses a batch larger than the ring,
-/// stops on a closed ring, wakes the drainer before each nap, and returns
+/// Issue #3898: `wait_for_room` stops on a closed ring, wakes the drainer before each nap, and returns
 /// once a drain frees room.
 #[test]
 fn wait_for_room_contract() {
@@ -507,15 +506,6 @@ fn wait_for_room_contract() {
 
     let dir = tempdir().unwrap();
     let wal = wedged_wal(dir.path(), 2, 5_000);
-    let mut deadline = wal.append_deadline();
-    assert!(matches!(
-        wal.wait_for_room(3, &mut deadline, &no_wake),
-        Err(Error::Storage(StorageError::CapacityExceeded {
-            current: 3,
-            limit: 2,
-            ..
-        }))
-    ));
 
     // Full ring: a drainer frees it after some wake-ups.
     wal.append_batch(ops(2)).unwrap();
@@ -563,50 +553,118 @@ fn wait_for_room_contract() {
     assert!(err.to_string().contains("WAL buffer closed"), "{err}");
 }
 
-/// Issue #3800: a batch larger than the ring, with a drainer that cannot
-/// drain during the append, fails at once. It waits for nothing, places
-/// nothing, and takes no LSN.
-#[test]
-fn unfittable_batch_fails_fast_without_residue() {
-    use crate::core::error::WalDrainer;
-    use std::time::{Duration, Instant};
+fn ops(n: usize) -> Vec<WalOperation> {
+    (0..n).map(|_| test_operation()).collect()
+}
 
-    // A 60 s bound: a wait for it would hit the watchdog.
+/// Issue #4106: a batch larger than the ring, with a drainer that cannot
+/// drain during the append, is placed whole. One drain returns all of it, in
+/// LSN order with the ring entries.
+#[test]
+fn oversized_batch_is_placed_whole_and_drained_with_the_ring() {
+    use crate::core::error::WalDrainer;
+
+    for drainer in [WalDrainer::BlockedFlusher, WalDrainer::CallingThread] {
+        let dir = tempdir().unwrap();
+        // A 60 s bound: a wait for it would hit the watchdog.
+        let wal = wedged_wal(dir.path(), 2, 60_000);
+        // A full ring does not matter to an oversized batch.
+        wal.append_batch(ops(2)).unwrap();
+        assert!(wal.has_room_for(3));
+
+        let lsns = match drainer {
+            WalDrainer::CallingThread => {
+                let (lsns, handles) = wal.append_batch_with_handles(ops(3)).unwrap();
+                assert_eq!(handles.len(), 3);
+                lsns
+            }
+            _ => wal.append_batch_drained_by(ops(3), drainer).unwrap(),
+        };
+        assert_eq!(lsns, [LSN(3), LSN(4), LSN(5)], "{drainer:?}");
+        assert_eq!(wal.metrics().total_pending, 5);
+        assert_eq!(wal.total_appends(), 5);
+        assert!(!wal.has_room_for(3), "the slot holds one batch");
+
+        let drained: Vec<u64> = wal.drain_all().iter().map(|e| e.lsn.0).collect();
+        assert_eq!(drained, [1, 2, 3, 4, 5], "{drainer:?}");
+        assert!(wal.has_room_for(3), "the drain frees the slot");
+        assert!(
+            !wal.lsn_gap_is_settled(LSN(1), LSN(6)),
+            "placed LSNs are not holes"
+        );
+    }
+}
+
+/// Issue #4106: a batch of exactly the ring size uses the ring. One more
+/// entry uses the slot.
+#[test]
+fn only_a_batch_over_the_ring_capacity_uses_the_slot() {
+    use crate::core::error::WalDrainer;
     let dir = tempdir().unwrap();
     let wal = wedged_wal(dir.path(), 2, 60_000);
-    let ops = || -> Vec<WalOperation> { (0..3).map(|_| test_operation()).collect() };
+    wal.append_batch_drained_by(ops(2), WalDrainer::BlockedFlusher)
+        .unwrap();
+    assert_eq!(wal.stripe(0).unwrap().pending_count(), 2);
+    wal.append_batch_drained_by(ops(3), WalDrainer::BlockedFlusher)
+        .unwrap();
+    assert_eq!(wal.stripe(0).unwrap().pending_count(), 2);
+    assert_eq!(wal.metrics().total_pending, 5);
+}
 
-    let started = Instant::now();
-    let results = [
-        wal.append_batch_drained_by(ops(), WalDrainer::BlockedFlusher)
-            .map(|_| ()),
-        wal.append_batch_drained_by(ops(), WalDrainer::CallingThread)
-            .map(|_| ()),
-        wal.append_batch_with_handles(ops()).map(|_| ()),
-    ];
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "no wait for the bound"
-    );
-    for result in results {
-        match result {
-            Err(Error::Storage(StorageError::CapacityExceeded {
-                resource,
-                current,
-                limit,
-            })) => {
-                assert_eq!((current, limit), (3, 2));
-                assert!(resource.contains("can never fit"), "{resource}");
-            }
-            other => panic!("expected CapacityExceeded, got: {other:?}"),
+/// Issue #4106: the slot holds one batch, so a second one is backpressure.
+/// It waits for the bound, places nothing, and its LSNs become a hole.
+#[test]
+fn second_oversized_batch_times_out_without_a_prefix() {
+    use crate::core::error::WalDrainer;
+    let dir = tempdir().unwrap();
+    let wal = wedged_wal(dir.path(), 2, 50);
+    wal.append_batch_drained_by(ops(3), WalDrainer::CallingThread)
+        .unwrap();
+    match wal
+        .append_batch_drained_by(ops(4), WalDrainer::CallingThread)
+        .unwrap_err()
+    {
+        Error::Storage(StorageError::WalBackpressureTimeout(t)) => {
+            assert_eq!((t.batch_len, t.entries_placed), (4, 0));
+            assert_eq!(t.drainer, WalDrainer::CallingThread);
+            assert!(t.waited_ms >= 50);
         }
+        other => panic!("expected a backpressure timeout, got: {other:?}"),
     }
-    assert_eq!(
-        wal.current_lsn(),
-        LSN::initial(),
-        "a refused batch takes no LSN"
-    );
-    assert_eq!(wal.drain_all().len(), 0, "a refused batch places nothing");
+    assert!(wal.lsn_gap_is_settled(LSN(4), LSN(8)));
+    assert_eq!(wal.drain_all().len(), 3, "only the first batch is there");
+    wal.append_batch_drained_by(ops(4), WalDrainer::CallingThread)
+        .expect("a retry after a drain succeeds");
+}
+
+/// Issue #4106: a drain lets a waiting oversized batch in, and a close stops
+/// the wait.
+#[test]
+fn waiting_oversized_batch_ends_on_a_drain_or_a_close() {
+    use crate::core::error::WalDrainer;
+    for close in [false, true] {
+        let dir = tempdir().unwrap();
+        let wal = wedged_wal(dir.path(), 2, 60_000);
+        wal.append_batch_drained_by(ops(3), WalDrainer::CallingThread)
+            .unwrap();
+        std::thread::scope(|s| {
+            let waiter = s.spawn(|| wal.append_batch_drained_by(ops(3), WalDrainer::CallingThread));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            if close {
+                wal.close();
+                let err = waiter.join().unwrap().unwrap_err();
+                assert!(err.to_string().contains("WAL buffer closed"), "{err}");
+            } else {
+                assert_eq!(wal.drain_all().len(), 3);
+                waiter.join().unwrap().expect("the drain frees the slot");
+            }
+        });
+        assert_eq!(
+            wal.drain_all().len(),
+            3,
+            "a close keeps the accepted batch for the final drain"
+        );
+    }
 }
 
 /// A closed buffer is not backpressure: it keeps the historical
@@ -627,11 +685,12 @@ fn closed_buffer_stays_wal_error() {
     }
 }
 
-/// A batch larger than the whole ring can hold must fail diagnosably
-/// instead of self-deadlocking: in Synchronous mode the calling thread is
-/// the only drainer, and it does not drain until after the batch returns.
+/// A batch larger than the ring must not self-deadlock: in Synchronous mode
+/// the calling thread is the only drainer, and it does not drain until the
+/// batch returns. The batch goes into the oversized slot (Issue #4106), and
+/// its handles complete with the drained entries.
 #[test]
-fn test_append_batch_with_handles_refuses_an_unfittable_batch() {
+fn test_append_batch_with_handles_accepts_a_batch_larger_than_the_ring() {
     use std::sync::mpsc;
 
     let dir = tempdir().unwrap();
@@ -640,25 +699,23 @@ fn test_append_batch_with_handles_refuses_an_unfittable_batch() {
     let (tx, rx) = mpsc::channel();
     let worker = Arc::clone(&wal);
     thread::spawn(move || {
-        let ops: Vec<WalOperation> = (0..6).map(|_| test_operation()).collect();
-        let _ = tx.send(
-            worker
-                .append_batch_with_handles(ops)
-                .err()
-                .map(|e| e.to_string()),
-        );
+        let _ = tx.send(worker.append_batch_with_handles(ops(6)));
     });
 
-    let outcome = rx.recv_timeout(APPEND_WATCHDOG).expect(
-        "append_batch_with_handles never returned for a batch larger than the ring: it \
-             self-deadlocks (Issue #3798 review round)",
-    );
-    let message =
-        outcome.expect("a 6-op batch cannot fit in a 2-slot ring buffer, yet it succeeded");
-    assert!(
-        message.contains("can never fit") && message.contains("stripe_capacity"),
-        "the error must say the batch can never fit and how to fix it, got: {message}"
-    );
+    let (lsns, handles) = rx
+        .recv_timeout(APPEND_WATCHDOG)
+        .expect("append_batch_with_handles never returned: it self-deadlocks")
+        .expect("a batch larger than the ring must be accepted");
+    assert_eq!(lsns.len(), 6);
+
+    for entry in wal.drain_all() {
+        entry.notify_completion();
+    }
+    for handle in handles {
+        handle
+            .wait_timeout(APPEND_WATCHDOG)
+            .expect("each handle completes with its entry");
+    }
 }
 
 /// The bound detects a STALL, and one stall is armed once no matter how

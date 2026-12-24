@@ -303,8 +303,9 @@ fn parse_holes(bytes: &[u8]) -> Option<Vec<(u64, u64)>> {
 }
 
 /// A band of reserved LSNs. Call [`Self::placed`] after each entry goes into
-/// a ring, in LSN order. When it drops, the LSNs not placed become a hole.
-/// This includes an early return and a panic.
+/// a ring, in LSN order, or [`Self::placed_all`] after all of them are placed.
+/// When it drops, the LSNs not placed become a hole. This includes an early
+/// return and a panic.
 pub(crate) struct LsnReservation<'a> {
     ledger: &'a LsnHoleLedger,
     next: u64,
@@ -325,6 +326,11 @@ impl<'a> LsnReservation<'a> {
     #[inline]
     pub(crate) fn placed(&mut self) {
         self.next += 1;
+    }
+
+    /// All reserved LSNs are now placed.
+    pub(crate) fn placed_all(&mut self) {
+        self.next = self.end;
     }
 }
 

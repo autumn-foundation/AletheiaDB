@@ -217,20 +217,19 @@ fn oversized_entry_takes_no_lsn() {
     assert!(!wal.lsn_gap_is_settled(LSN(2), LSN(3)));
 }
 
-/// A refused batch (fail-fast, before allocation) leaves no hole, and a
-/// successful append leaves none.
+/// A successful append leaves no hole, on the ring path and on the
+/// oversized-batch path (Issue #4106).
 #[test]
-fn successful_and_refused_appends_leave_no_hole() {
+fn successful_appends_leave_no_hole() {
     let dir = tempdir().unwrap();
     let wal = wedged_wal(dir.path(), 2, 50);
     wal.append_batch(vec![test_operation()]).unwrap(); // LSN 1
-    assert!(
-        wal.append_batch_with_handles(vec![test_operation(); 3])
-            .is_err()
-    ); // refused, no LSN
-    assert!(!wal.lsn_gap_is_settled(LSN(1), LSN(2)));
-    assert!(!wal.lsn_gap_is_settled(LSN(2), LSN(3)));
-    assert_eq!(wal.current_lsn(), LSN(2));
+    wal.append_batch_with_handles(vec![test_operation(); 3])
+        .unwrap(); // LSNs 2..=4, larger than the ring
+    for lsn in 1..=4 {
+        assert!(!wal.lsn_gap_is_settled(LSN(lsn), LSN(lsn + 1)), "{lsn}");
+    }
+    assert_eq!(wal.current_lsn(), LSN(5));
 }
 
 /// A seeded start LSN settles nothing: after a promotion or a truncation,

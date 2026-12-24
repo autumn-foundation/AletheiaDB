@@ -1002,36 +1002,48 @@ fn sync_mode_single_entry_timeout_does_not_block_later_appends() {
         .expect("a later append must succeed");
 }
 
-/// A batch larger than a caller-drained ring fails at once and leaves
-/// nothing behind.
+/// Issue #4106: a batch larger than a caller-drained ring is durable when the
+/// append returns.
 #[test]
-fn sync_mode_unfittable_batch_fails_fast() {
+fn sync_mode_batch_larger_than_the_ring_is_durable() {
     let dir = tempdir().unwrap();
     let wal = tiny_sync_wal(dir.path());
 
-    for result in [
-        wal.append_batch_async(ops(1..=6)).map(|_| ()),
-        wal.append_batch(ops(1..=6)).map(|_| ()),
-    ] {
-        assert!(
-            matches!(
-                result,
-                Err(Error::Storage(StorageError::CapacityExceeded {
-                    current: 6,
-                    limit: 4,
-                    ..
-                }))
-            ),
-            "{result:?}"
-        );
-    }
-    wal.append(create_test_operation(7))
+    // `append_batch` flushes. `append_batch_async` leaves that to `commit`.
+    assert_eq!(wal.append_batch(ops(1..=6)).unwrap().len(), 6);
+    assert_eq!(durable_lsns(&wal), (1..=6).collect::<Vec<_>>());
+    wal.append_batch_async(ops(7..=12)).unwrap();
+    assert_eq!(durable_lsns(&wal).len(), 6);
+    wal.commit().unwrap();
+    assert_eq!(durable_lsns(&wal), (1..=12).collect::<Vec<_>>());
+
+    wal.append(create_test_operation(13))
         .expect("a later append must succeed");
-    assert_eq!(
-        durable_lsns(&wal),
-        vec![1],
-        "the refused batches took no LSN"
-    );
+}
+
+/// Issue #4106: in Synchronous mode a batch that waits for the slot and times
+/// out flushes the batch that is in it, so a retry succeeds.
+#[test]
+fn sync_mode_oversized_timeout_frees_the_slot() {
+    let dir = tempdir().unwrap();
+    let wal = tiny_sync_wal(dir.path());
+
+    wal.append_batch_async(ops(1..=6)).unwrap();
+    let t = expect_timeout(wal.append_batch_async(ops(7..=12)));
+    assert_eq!((t.batch_len, t.entries_placed), (6, 0));
+    assert_eq!(durable_lsns(&wal), (1..=6).collect::<Vec<_>>());
+    wal.append_batch(ops(7..=12)).expect("the retry succeeds");
+    assert_eq!(durable_lsns(&wal).len(), 12);
+}
+
+/// Issue #4106: shutdown writes an oversized batch that no flush took yet.
+#[test]
+fn shutdown_writes_a_pending_oversized_batch() {
+    let dir = tempdir().unwrap();
+    let mut wal = tiny_sync_wal(dir.path());
+    wal.append_batch_async(ops(1..=6)).unwrap();
+    wal.shutdown();
+    assert_eq!(durable_lsns(&wal), (1..=6).collect::<Vec<_>>());
 }
 
 /// A GroupCommit WAL with one 4-slot stripe and the default 30 s bound.
@@ -1114,30 +1126,23 @@ fn async_batched_commit_on_full_ring_completes_once_the_flusher_drains() {
     commit.expect("the commit step must succeed");
 }
 
-/// Issue #3800 still holds: on the group-commit commit path the flusher
-/// cannot drain while a frame is placed, so a frame larger than the ring
-/// fails at once.
+/// Issue #4106: a frame larger than the ring commits. The ring is full of raw
+/// entries, and one flush writes them and the frame in LSN order.
 #[test]
-fn group_commit_frame_larger_than_the_ring_fails_fast() {
+fn group_commit_frame_larger_than_the_ring_commits() {
     let dir = tempdir().unwrap();
     let wal = tiny_epoch_wal(dir.path(), ONE_TX_GROUP_COMMIT);
-    let started = std::time::Instant::now();
-    let result = wal.append_frame_and_commit(ops(1..=5));
-    assert!(
-        matches!(
-            result,
-            Err(Error::Storage(StorageError::CapacityExceeded {
-                current: 5,
-                limit: 4,
-                ..
-            }))
-        ),
-        "a 5-entry frame can never fit a 4-slot ring: {result:?}"
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "no wait for the bound"
-    );
+    wal.wal.append_batch(ops(1..=4)).unwrap();
+    let (base, commit) =
+        commit_with_watchdog(&wal, ops(5..=14)).expect("an oversized frame must be accepted");
+    assert_eq!(base, Some(LSN(5)));
+    let epoch = commit
+        .expect("the commit step must succeed")
+        .expect("GroupCommit has epochs");
+    coordinator_of(&wal)
+        .wait_for_flush(epoch)
+        .expect("the frame is durable");
+    assert_eq!(durable_lsns(&wal), (1..=14).collect::<Vec<_>>());
 }
 
 /// A GroupCommit system with one 4-slot stripe, the given bound, and its
@@ -1265,6 +1270,93 @@ fn group_commit_room_wait_times_out_without_residue() {
         .append_frame_and_commit(ops(7..=8))
         .expect("the retry fits once the ring drains");
     commit.expect("the commit step must succeed");
+}
+
+/// Issue #4106 keeps #3805 closed: one drain takes a whole oversized frame, in
+/// the epoch that its commit registers into. A second oversized frame waits
+/// without the membership lock until that drain.
+///
+/// Deterministic: the real flusher is stopped, and this thread drives
+/// the only flush cycles.
+#[test]
+fn group_commit_oversized_frames_stay_whole_in_their_own_epoch() {
+    let dir = tempdir().unwrap();
+    let system = stopped_flusher_system(dir.path(), 10_000);
+    let gc = coordinator_of(&system);
+    let flusher = test_flusher(&system, &gc);
+    let membership = membership_lock_of(&system);
+    let drain = || {
+        let (entries, opened) = flusher.drain_and_open_epoch();
+        let lsns: Vec<u64> = entries.iter().map(|e| e.lsn.0).collect();
+        (lsns, opened.unwrap().unwrap().unwrap())
+    };
+
+    let (_, commit) = system.append_frame_and_commit(ops(1..=6)).unwrap();
+    let first_epoch = commit.unwrap().unwrap();
+
+    thread::scope(|s| {
+        let second = s.spawn(|| system.append_frame_and_commit(ops(7..=12)));
+        assert!(
+            poll_until(|| flusher_was_woken(&system)),
+            "the waiting commit did not wake the flusher"
+        );
+        assert!(!second.is_finished());
+        // The waiter takes the lock only to check for room.
+        assert!(
+            poll_until(|| membership.try_lock().is_ok()),
+            "the waiting commit must not hold the membership lock"
+        );
+
+        let (lsns, drained_epoch) = drain();
+        assert_eq!(lsns, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(drained_epoch, first_epoch);
+        flusher.finish_flush_epoch(drained_epoch, Ok(()));
+
+        let (base, commit) = second.join().unwrap().expect("the drain frees the slot");
+        assert_eq!(base, Some(LSN(7)));
+        let second_epoch = commit.unwrap().unwrap();
+        let (lsns, drained_epoch) = drain();
+        assert_eq!(lsns, [7, 8, 9, 10, 11, 12]);
+        assert_eq!(drained_epoch, second_epoch);
+    });
+}
+
+/// Issue #4106: a commit that waits for the slot and times out places nothing.
+/// So AsyncBatched commits, which do not wait for durability, cannot pile up
+/// frames in memory behind a dead flusher.
+#[test]
+fn group_commit_oversized_frame_times_out_without_residue() {
+    let dir = tempdir().unwrap();
+    let system = stopped_flusher_system(dir.path(), 100);
+    let gc = coordinator_of(&system);
+    let flusher = test_flusher(&system, &gc);
+
+    let (_, commit) = system.append_frame_and_commit(ops(1..=6)).unwrap();
+    commit.unwrap();
+    let t = expect_timeout(system.append_frame_and_commit(ops(7..=12)));
+    assert_eq!((t.batch_len, t.entries_placed), (6, 0));
+    let (entries, _) = flusher.drain_and_open_epoch();
+    assert_eq!(entries.len(), 6);
+    let (_, commit) = system
+        .append_frame_and_commit(ops(7..=12))
+        .expect("the retry succeeds after the drain");
+    commit.expect("the commit step must succeed");
+}
+
+/// Issue #4106: a failed fsync fails the epoch of an oversized frame. The
+/// commit is not acknowledged.
+#[cfg(unix)]
+#[test]
+fn failed_flush_fails_the_epoch_of_an_oversized_frame() {
+    let dir = tempdir().unwrap();
+    let system = stopped_flusher_system(dir.path(), 10_000);
+    let gc = coordinator_of(&system);
+    let (_, commit) = system.append_frame_and_commit(ops(1..=6)).unwrap();
+    let epoch = commit.unwrap().unwrap();
+    system.coordinator.break_fsync();
+    assert!(system.flush().is_err(), "the injected fsync failure");
+    let msg = gc.wait_for_flush(epoch).unwrap_err().to_string();
+    assert!(!msg.to_lowercase().contains("timeout"), "{msg}");
 }
 
 #[test]

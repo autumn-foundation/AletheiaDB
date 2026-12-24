@@ -176,7 +176,7 @@ max_batch_size = 1000
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `num_stripes` | u32 | 16 | Number of concurrent append stripes (must be power of 2) |
-| `stripe_capacity` | usize | 1024 | Ring buffer size per stripe |
+| `stripe_capacity` | usize | 1024 | Ring buffer size per stripe. It does not limit the size of a transaction (Issue #4106) |
 | `write_buffer_size` | usize | 64KB | I/O buffer size in bytes |
 | `segment_size` | u64 | 64MB | WAL segment file size (min: 1MB) |
 | `wal_dir` | PathBuf | "data/wal" | Directory for WAL segments |

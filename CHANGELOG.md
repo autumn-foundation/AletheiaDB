@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A transaction with more than about 1,022 writes commits with the default WAL
+  configuration (#4106). The commit failed with `CapacityExceeded` when the
+  transaction had more WAL entries than one stripe has slots
+  (`stripe_capacity`, default 1,024). The limit is now
+  the 50,000 operations that a transaction accepts. Applies to
+  the `Synchronous`, `GroupCommit` and `AsyncBatched` modes; `Async` was not
+  affected.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

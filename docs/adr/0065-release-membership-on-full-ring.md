@@ -57,7 +57,9 @@ frame, so recovery and its "one frame in one flush" rule do not change.
 
 - A commit on a full ring waits until the flusher drains, not for the bound.
 - A frame larger than one ring still fails at once with `CapacityExceeded`
-  (#3800). It can never be placed whole under the lock.
+  (#3800). It can never be placed whole under the lock. Superseded by
+  [ADR-0079](0079-oversized-frames-bypass-the-ring.md): such a frame now goes
+  into a separate slot.
 - The healthy path adds one room check under the lock: two atomic loads.
 - No public API change.
 - The commit still holds `current_timestamp` while it waits for room. Other

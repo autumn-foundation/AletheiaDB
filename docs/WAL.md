@@ -933,19 +933,28 @@ draining the buffer (Synchronous mode drains on the calling thread, only after
 the append returns)
 ```
 
-**A batch that can never fit fails at once (Issue #3800).** Some drainers
+**A batch larger than one stripe goes in whole (Issue #4106).** Some drainers
 cannot drain while the append waits: the calling thread in `Synchronous` mode,
 and the flusher on the group-commit commit path, which holds the membership
-lock while it places the frame. For these, a batch larger than one stripe ring
-returns `StorageError::CapacityExceeded` before it takes an LSN. It does not
-wait for the bound. A transaction writes its ops plus 2 markers (`BeginTx`,
-`CommitTx`).
+lock while it places the frame. For these, a batch with more entries than the
+ring has slots cannot go through the ring. It goes whole into a separate slot
+(`src/storage/wal/oversized.rs`), and the next drain takes it together with the
+ring entries. A transaction writes its ops plus 2 markers (`BeginTx`,
+`CommitTx`), so with the default `stripe_capacity` this starts at 1,023
+operations. The number of operations in a transaction is limited only by the
+write buffer (`DEFAULT_MAX_OPERATIONS`, 50,000).
+
+The slot holds one batch. A second oversized batch waits until a drain takes
+the first, bounded by `max_append_block_ms`. A timeout there places nothing
+(`entries_placed` is 0). See
+[ADR-0079](adr/0079-oversized-frames-bypass-the-ring.md).
 
 **A group-commit commit waits for room without the lock (Issue #3898).** The
 commit holds the membership lock while it places its frame and registers
 (Issue #3805). The flusher needs the same lock to drain. So the commit:
 
-1. Takes the lock and checks that the ring has room for the whole frame.
+1. Takes the lock and checks that the ring has room for the whole frame (or,
+   for a frame larger than the ring, that the oversized slot is free).
 2. If not, releases the lock, wakes the flusher, and waits for room.
 3. Takes the lock again and checks again.
 4. Places the whole frame and registers, under the lock.
@@ -974,7 +983,6 @@ Setting `max_append_block_ms: 0` restores the legacy unbounded block.
 > |------|-------|------------|
 > | Ring full, flusher healthy | `WalBackpressureTimeout`, `is_transient()` true | `UNAVAILABLE` / 503 + `Retry-After`, `retriable: true` |
 > | Ring full, `is_healthy()` false | `WalBackpressureTimeout`, `is_transient()` false | `INTERNAL` / 500, `retriable: false` |
-> | Batch can never fit (see above) | `CapacityExceeded` | `FAILED_PRECONDITION` / 412, `retriable: false` |
 >
 > `details` carries `stripe`, `waited_ms`, `bound_ms`, `batch_len`,
 > `entries_placed`, `ring_capacity`, `drainer` (`background_flusher`,
@@ -985,8 +993,6 @@ Setting `max_append_block_ms: 0` restores the legacy unbounded block.
 > - On `retriable: true`, retry with backoff. Start with a short delay (for
 >   example 1 s) and increase it.
 > - If retries keep failing in an async mode, check `is_healthy()`.
-> - On `FAILED_PRECONDITION`, do not retry. Split the transaction, or raise
->   `stripe_capacity` to `batch_len` or more.
 > - A raw append (`append_batch`, `append_batch_async`) is not framed. Its
 >   prefix of `entries_placed` entries stays in the WAL and replays. Do not
 >   retry the full batch: append only the rest.

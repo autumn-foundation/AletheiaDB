@@ -55,6 +55,11 @@
 //!    it will block until space is available. This is intentional - async here
 //!    means "no durability wait", not "non-blocking".
 //!
+//! **Frames larger than one stripe**: when nothing can drain the ring during an
+//! append (Synchronous mode, and the group-commit commit path), a batch with
+//! more entries than the ring has slots goes whole into a slot that holds one
+//! such batch. The next drain takes it. See the `oversized` module.
+//!
 //! **Sizing guidance**: With default settings (16 stripes × 1024 capacity), the
 //! WAL can buffer 16,384 entries. At 500K entries/sec with 10ms flush interval,
 //! ~5,000 entries accumulate per interval. The default sizing provides ~3x
@@ -73,6 +78,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::lsn_allocator::LsnAllocator;
 use super::lsn_holes::{LsnHoleLedger, LsnReservation};
+use super::oversized::{OversizedFrameSlot, PutRefused};
 use super::ring_buffer::{
     AppendBlocked, AppendBlockedKind, AppendDeadline, CompletionHandle, PendingEntry,
 };
@@ -205,6 +211,8 @@ pub struct ConcurrentWal {
     lsn_holes: LsnHoleLedger,
     /// Striped append buffers.
     stripes: Vec<WalStripe>,
+    /// Holds a frame that is larger than one stripe ring (Issue #4106).
+    oversized: OversizedFrameSlot,
     /// Number of stripes (cached for fast modulo).
     num_stripes: usize,
     /// Stripe mask for fast modulo (num_stripes - 1).
@@ -280,6 +288,7 @@ impl ConcurrentWal {
             lsn_allocator: LsnAllocator::new(),
             lsn_holes,
             stripes,
+            oversized: OversizedFrameSlot::default(),
             num_stripes,
             stripe_mask,
             total_appends: AtomicU64::new(0),
@@ -491,15 +500,42 @@ impl ConcurrentWal {
         AppendDeadline::from_millis(self.config.max_append_block_ms)
     }
 
+    /// Returns `true` if a batch of `batch_len` entries is too large for the
+    /// ring, so it goes into the oversized-frame slot (Issue #4106).
+    ///
+    /// Only for a drainer that cannot drain during the append. With a free
+    /// background flusher, the ring drains while the batch goes in.
+    fn is_oversized(&self, batch_len: usize, drainer: WalDrainer) -> bool {
+        !drainer.drains_during_append() && batch_len > self.get_stripe().capacity()
+    }
+
+    /// The number of entries of a `batch_len` frame that can go in now, for a
+    /// frame that nothing drains while it is placed.
+    ///
+    /// A frame larger than the ring uses the oversized-frame slot, which is
+    /// free or not.
+    fn free_slots_for(&self, batch_len: usize) -> usize {
+        let stripe = self.get_stripe();
+        if self.is_oversized(batch_len, WalDrainer::BlockedFlusher) {
+            return if self.oversized.len() == 0 {
+                batch_len
+            } else {
+                0
+            };
+        }
+        stripe.capacity().saturating_sub(stripe.pending_count())
+    }
+
     /// Returns `true` if the stripe ring of the calling thread has
-    /// `batch_len` free slots (Issue #3898).
+    /// `batch_len` free slots (Issue #3898). For a frame larger than the
+    /// ring, returns `true` if the oversized-frame slot is free (Issue
+    /// #4106).
     ///
     /// The count is exact only while no drain runs. The group-commit commit
     /// path reads it under the membership lock, which every flusher drain
     /// holds. A wrong count does not cause wrong data: the append then waits.
     pub(crate) fn has_room_for(&self, batch_len: usize) -> bool {
-        let stripe = self.get_stripe();
-        stripe.capacity().saturating_sub(stripe.pending_count()) >= batch_len
+        self.free_slots_for(batch_len) >= batch_len
     }
 
     /// Wait until [`Self::has_room_for`] is `true` (Issue #3898).
@@ -512,8 +548,6 @@ impl ConcurrentWal {
     ///
     /// # Errors
     ///
-    /// - [`StorageError::CapacityExceeded`] if the batch is larger than the
-    ///   ring.
     /// - [`StorageError::WalBackpressureTimeout`] with drainer
     ///   [`WalDrainer::BackgroundFlusher`] and no entries placed, if the
     ///   bound elapses.
@@ -524,9 +558,8 @@ impl ConcurrentWal {
         deadline: &mut AppendDeadline,
         wake: &dyn Fn(),
     ) -> Result<()> {
-        self.check_batch_fits(batch_len, WalDrainer::BlockedFlusher)?;
         let stripe = self.get_stripe();
-        let free = || stripe.capacity().saturating_sub(stripe.pending_count());
+        let free = || self.free_slots_for(batch_len);
         let mut last_free = free();
         let mut nap = std::time::Duration::from_micros(10);
         while !self.has_room_for(batch_len) {
@@ -558,26 +591,57 @@ impl ConcurrentWal {
         Ok(())
     }
 
-    /// Refuse a batch that can never fit its stripe ring (Issue #3800).
+    /// Put a frame larger than the ring into the oversized-frame slot
+    /// (Issue #4106).
     ///
-    /// A drainer that cannot drain during the append frees no slot until the
-    /// call returns. A batch larger than the ring then waits the full bound
-    /// and fails anyway. Fail at once instead: no wait, no prefix, no LSN.
-    fn check_batch_fits(&self, batch_len: usize, drainer: WalDrainer) -> Result<()> {
-        let capacity = self.get_stripe().capacity();
-        if drainer.drains_during_append() || batch_len <= capacity {
-            return Ok(());
+    /// The frame goes in whole or not at all, so a failure leaves no prefix.
+    /// If the slot holds another frame, wait until a drain takes it, bounded
+    /// by [`Self::append_deadline`]. The group-commit commit path checks
+    /// [`Self::has_room_for`] first, so it does not wait here.
+    ///
+    /// # Errors
+    ///
+    /// - [`StorageError::WalBackpressureTimeout`] with no entries placed, if
+    ///   the bound elapses.
+    /// - A `WalError` if the WAL is closed.
+    fn place_oversized(
+        &self,
+        mut frame: Vec<PendingEntry>,
+        reservation: &mut LsnReservation<'_>,
+        drainer: WalDrainer,
+    ) -> Result<()> {
+        let batch_len = frame.len();
+        let mut deadline = self.append_deadline();
+        let mut nap = std::time::Duration::from_micros(10);
+        loop {
+            frame = match self.oversized.try_put(frame) {
+                Ok(()) => {
+                    reservation.placed_all();
+                    self.total_appends
+                        .fetch_add(batch_len as u64, Ordering::Relaxed);
+                    return Ok(());
+                }
+                Err(PutRefused::Closed) => {
+                    return Err(Error::Storage(StorageError::WalError {
+                        reason: "WAL buffer closed".to_string(),
+                    }));
+                }
+                Err(PutRefused::Occupied(frame)) => frame,
+            };
+            if let Some(limit) = deadline.limit()
+                && std::time::Instant::now() >= limit
+            {
+                return Err(self.backpressure_timeout(
+                    self.get_stripe(),
+                    deadline.waited(),
+                    drainer,
+                    batch_len,
+                    0,
+                ));
+            }
+            std::thread::sleep(nap);
+            nap = (nap * 2).min(std::time::Duration::from_millis(1));
         }
-        Err(Error::Storage(StorageError::CapacityExceeded {
-            resource: format!(
-                "WAL batch entries per stripe ring buffer (drainer {}: nothing drains the ring \
-                 during this append, so the batch can never fit; split the batch or raise \
-                 stripe_capacity)",
-                drainer.as_str()
-            ),
-            current: batch_len,
-            limit: capacity,
-        }))
     }
 
     /// Turn a refused blocking append into a caller-facing error (Issue #3798).
@@ -802,9 +866,6 @@ impl ConcurrentWal {
             return Ok(Vec::new());
         }
 
-        // Before LSN allocation: a refused batch leaves no LSN hole.
-        self.check_batch_fits(operations.len(), drainer)?;
-
         let count = operations.len() as u64;
 
         // Defensive check: ensure count > 0 to prevent panic in allocate_batch
@@ -842,6 +903,17 @@ impl ConcurrentWal {
             let lsn = LSN(first_lsn.0 + idx as u64);
             let data = self.serialize_entry(lsn, operation, capacity)?;
             serialized.push((lsn, data));
+        }
+
+        // Nothing drains the ring during this append and the batch is larger
+        // than the ring: hand it over whole (Issue #4106).
+        if self.is_oversized(serialized.len(), drainer) {
+            let (lsns, frame) = serialized
+                .into_iter()
+                .map(|(lsn, data)| (lsn, PendingEntry::new_async(lsn, data)))
+                .unzip();
+            self.place_oversized(frame, &mut reservation, drainer)?;
+            return Ok(lsns);
         }
 
         // Phase 2 (append): every entry serialized successfully, so append
@@ -945,9 +1017,6 @@ impl ConcurrentWal {
             return Ok((Vec::new(), Vec::new()));
         }
 
-        // Before LSN allocation: a refused batch leaves no LSN hole.
-        self.check_batch_fits(operations.len(), WalDrainer::CallingThread)?;
-
         let count = operations.len() as u64;
 
         // Defensive check: ensure count > 0 to prevent panic in allocate_batch
@@ -979,19 +1048,31 @@ impl ConcurrentWal {
             serialized.push((lsn, data));
         }
 
+        // The caller drains only after this method returns, and the batch is
+        // larger than the ring: hand it over whole (Issue #4106).
+        if self.is_oversized(serialized.len(), WalDrainer::CallingThread) {
+            let mut lsns = Vec::with_capacity(serialized.len());
+            let mut handles = Vec::with_capacity(serialized.len());
+            let mut frame = Vec::with_capacity(serialized.len());
+            for (lsn, data) in serialized {
+                let (entry, handle) = PendingEntry::new_sync(lsn, data);
+                lsns.push(lsn);
+                handles.push(handle);
+                frame.push(entry);
+            }
+            self.place_oversized(frame, &mut reservation, WalDrainer::CallingThread)?;
+            return Ok((lsns, handles));
+        }
+
         // Phase 2 (append): every entry serialized successfully, so append
         // them all. A failure here is either a stripe closed mid-batch during
         // teardown or the #3798 bound elapsing on a ring nobody drained, and
         // could leave a partial prefix; that residue is out of scope here and
         // is covered by the WAL transaction-framing work (Issue #3413).
         //
-        // ONE deadline threaded through every entry (see `append_batch`). It
-        // matters most here: this is the handle-returning path, whose only
-        // drainer is the caller itself once this method returns, so a batch
-        // bigger than the ring can never fit and must be refused promptly
-        // rather than parked per entry. `note_progress` cannot rescue that
-        // case -- the entries that fit make progress, and the one that cannot
-        // then stalls for the full bound against a buffer nothing will drain.
+        // ONE deadline threaded through every entry (see `append_batch`). The
+        // batch is no larger than the ring, so an entry waits only if other
+        // entries already fill the ring.
         let mut deadline = self.append_deadline();
         let total_entries = serialized.len();
         let mut lsns = Vec::with_capacity(serialized.len());
@@ -1048,7 +1129,8 @@ impl ConcurrentWal {
         Ok(buffer)
     }
 
-    /// Drain all pending entries from all stripes.
+    /// Drain all pending entries from all stripes and the oversized-frame
+    /// slot.
     ///
     /// This is called by the flush coordinator. Entries are returned
     /// sorted by LSN to ensure correct write order.
@@ -1059,6 +1141,7 @@ impl ConcurrentWal {
         for stripe in &self.stripes {
             all_entries.extend(stripe.drain());
         }
+        all_entries.append(&mut self.oversized.take());
 
         // Sort by LSN to restore global order
         all_entries.sort_by_key(|e| e.lsn);
@@ -1084,6 +1167,7 @@ impl ConcurrentWal {
         for stripe in &self.stripes {
             stripe.close();
         }
+        self.oversized.close();
     }
 
     /// Gracefully shutdown the WAL.
@@ -1226,7 +1310,8 @@ pub struct ConcurrentWalMetrics {
     pub current_lsn: LSN,
     /// Per-stripe metrics.
     pub stripes: Vec<StripeMetrics>,
-    /// Total pending entries across all stripes.
+    /// Total pending entries across all stripes, plus the entries of a frame
+    /// that is larger than one stripe ring.
     pub total_pending: usize,
 }
 
@@ -1234,7 +1319,8 @@ impl ConcurrentWal {
     /// Get aggregate metrics.
     pub fn metrics(&self) -> ConcurrentWalMetrics {
         let stripes = self.stripe_metrics();
-        let total_pending: usize = stripes.iter().map(|s| s.pending_count).sum();
+        let total_pending: usize =
+            stripes.iter().map(|s| s.pending_count).sum::<usize>() + self.oversized.len();
 
         ConcurrentWalMetrics {
             total_appends: self.total_appends(),
