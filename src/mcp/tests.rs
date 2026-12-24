@@ -1710,6 +1710,61 @@ mod changefeed_await_tests {
         assert_eq!(v2["timed_out"], serde_json::json!(true));
     }
 
+    /// Issue #4063: a commit timestamp can be ahead of the wallclock. The
+    /// catch-up must still return it, because no subscription was live for it.
+    #[test]
+    fn catch_up_returns_a_commit_ahead_of_the_wallclock() {
+        let server = create_test_server();
+        let ahead = Timestamp::from(crate::core::temporal::time::now().wallclock() + 2_000_000);
+        server.db().current_timestamp.raise_to(ahead).unwrap();
+        server.db().create_node("Person", props("Alice")).unwrap();
+
+        let mut req = await_req();
+        req.from_token = Some(ChangeCursor::baseline_after(ahead));
+        let value: serde_json::Value = serde_json::from_str(&server.await_changes(req)).unwrap();
+        assert_eq!(value["count"], serde_json::json!(1), "{value}");
+    }
+
+    /// Issue #4063: a chain of `await_changes` calls, each resuming from the
+    /// previous `resume_token`, sees every commit made while it runs.
+    #[test]
+    fn await_chain_under_concurrent_writes_misses_nothing() {
+        const WRITERS: usize = 4;
+        const PER_WRITER: usize = 100;
+
+        let server = create_test_server();
+        let mut resume = ChangeCursor::baseline_after(Timestamp::from(0));
+        let mut seen = std::collections::HashSet::new();
+        std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..WRITERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        for _ in 0..PER_WRITER {
+                            server.db().create_node("W", props("w")).unwrap();
+                        }
+                    })
+                })
+                .collect();
+            loop {
+                let writers_done = writers.iter().all(|w| w.is_finished());
+                let mut req = await_req();
+                req.from_token = Some(resume.clone());
+                req.timeout_ms = Some(20);
+                let value: serde_json::Value =
+                    serde_json::from_str(&server.await_changes(req)).unwrap();
+                assert!(value.get("error").is_none(), "unexpected error: {value}");
+                for change in value["changes"].as_array().unwrap() {
+                    seen.insert(change["entity_id"].to_string());
+                }
+                resume = value["resume_token"].as_str().unwrap().to_string();
+                if writers_done && value["timed_out"] == serde_json::json!(true) {
+                    break;
+                }
+            }
+        });
+        assert_eq!(seen.len(), WRITERS * PER_WRITER);
+    }
+
     #[test]
     fn malformed_from_token_is_invalid_argument() {
         let server = create_test_server();
