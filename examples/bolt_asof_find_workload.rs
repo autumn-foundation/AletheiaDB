@@ -6,17 +6,34 @@
 //! ```text
 //! cargo build --profile bench --example bolt_asof_find_workload
 //! valgrind --tool=callgrind --callgrind-out-file=/tmp/cg.out \
-//!     target/bench/examples/bolt_asof_find_workload
+//!     --toggle-collect='*query_phase*' \
+//!     target/release/examples/bolt_asof_find_workload
 //! callgrind_annotate /tmp/cg.out
+//!
+//! valgrind --tool=dhat --dhat-out-file=/tmp/dhat.out \
+//!     target/release/examples/bolt_asof_find_workload
 //! ```
 //!
 //! Env vars: `BOLT_NODES` (default 2000), `BOLT_UPDATES` (default 2, extra
 //! versions per node), `BOLT_FIND_ITERS` (default 20).
+//!
+//! Recorded numbers (defaults). `Ir` counts `query_phase` only; DHAT query
+//! blocks are the whole run minus a `BOLT_FIND_ITERS=0` run.
+//!
+//! | Revision | Query phase Ir | DHAT total blocks | DHAT query blocks |
+//! |----------|---------------:|------------------:|------------------:|
+//! | baseline (trunk `0f73102`) | 114,526,721 | 245,390 | 123,036 |
+//!
+//! At the baseline, `HistoricalStorage::find_node_version_at_time` is 61.5% of
+//! `Ir`. Each of its 120,000 calls puts one `VersionId` in a heap `Vec`.
 
 use aletheiadb::core::property::PropertyValue;
 use aletheiadb::core::temporal::time;
 use aletheiadb::prelude::*;
 use std::sync::Arc;
+
+/// Updates per setup transaction.
+const WRITES_PER_TX: usize = 500;
 
 fn env_usize(key: &str, default: usize) -> usize {
     std::env::var(key)
@@ -43,19 +60,31 @@ fn main() {
     }
     let checkpoint = time::now();
     for round in 0..updates {
-        db.write(|tx| {
-            for (i, id) in ids.iter().enumerate() {
-                let props = PropertyMapBuilder::new()
-                    .insert("age", ((i + round + 1) % 80) as i64)
-                    .build();
-                tx.update_node(*id, props)?;
-            }
-            Ok::<_, Error>(())
-        })
-        .expect("update round");
+        // One transaction must fit one WAL stripe (1,024 entries, Issue #4106).
+        for (chunk_index, chunk) in ids.chunks(WRITES_PER_TX).enumerate() {
+            let first = chunk_index * WRITES_PER_TX;
+            db.write(|tx| {
+                for (offset, id) in chunk.iter().enumerate() {
+                    let props = PropertyMapBuilder::new()
+                        .insert("age", ((first + offset + round + 1) % 80) as i64)
+                        .build();
+                    tx.update_node(*id, props)?;
+                }
+                Ok::<_, Error>(())
+            })
+            .expect("update round");
+        }
     }
     let now = time::now();
 
+    let sink = query_phase(&db, checkpoint, now, iters);
+    println!("sink={sink} nodes={nodes} updates={updates} iters={iters}");
+}
+
+/// The measured reads, out of line so `--toggle-collect='*query_phase*'`
+/// counts them without the setup writes.
+#[inline(never)]
+fn query_phase(db: &AletheiaDB, checkpoint: Timestamp, now: Timestamp, iters: usize) -> usize {
     let mut sink = 0usize;
     for i in 0..iters {
         let at = if i % 2 == 0 { checkpoint } else { now };
@@ -73,5 +102,5 @@ fn main() {
         let s = db.schema_as_of(at, at).expect("schema");
         sink += s.node_labels.len();
     }
-    println!("sink={sink} nodes={nodes} updates={updates} iters={iters}");
+    sink
 }
