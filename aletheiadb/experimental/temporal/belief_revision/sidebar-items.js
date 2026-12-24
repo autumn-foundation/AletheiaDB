@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["DEFAULT_REVISION_LIMIT","MAX_REVISION_LIMIT"],"enum":["RevisionClass"],"struct":["BeliefRevisionLog","BeliefRevisions","PropertyChange","Revision","RevisionOptions"]};
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_REVIEW_LIMIT","DEFAULT_REVISION_LIMIT","MAX_REVIEW_LIMIT","MAX_REVISION_LIMIT"],"enum":["PremiseVerdict","RevisionClass"],"struct":["BeliefRevisionLog","BeliefRevisions","DecisionReview","DecisionReviewQuery","PremiseFinding","PropertyChange","Revision","RevisionOptions"]};
