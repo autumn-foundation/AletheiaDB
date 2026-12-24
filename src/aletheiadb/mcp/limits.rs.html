@@ -57,7 +57,7 @@
 <a href=#57 id=57 data-nosnippet>57</a>/// documented retriable-timeout retry loop — could pile up unbounded still-
 <a href=#58 id=58 data-nosnippet>58</a>/// running expensive queries and exhaust threads/CPU/memory. This caps the
 <a href=#59 id=59 data-nosnippet>59</a>/// number of live workers; at the cap a new timed query is rejected
-<a href=#60 id=60 data-nosnippet>60</a>/// `UNAVAILABLE` (retriable) instead of spawning. `0` = unbounded.
+<a href=#60 id=60 data-nosnippet>60</a>/// `UNAVAILABLE` (retriable) instead of taking a worker. `0` = unbounded.
 <a href=#61 id=61 data-nosnippet>61</a></span><span class="kw">pub const </span>DEFAULT_MAX_IN_FLIGHT_QUERIES: usize = <span class="number">64</span>;
 <a href=#62 id=62 data-nosnippet>62</a>
 <a href=#63 id=63 data-nosnippet>63</a><span class="doccomment">/// Which per-query resource-limit dimension a value applies to (Issue #3368).
@@ -262,8 +262,8 @@
 <a href=#262 id=262 data-nosnippet>262</a>    ///
 <a href=#263 id=263 data-nosnippet>263</a>    /// This is a server-level (not per-call) bound: it is not part of
 <a href=#264 id=264 data-nosnippet>264</a>    /// [`EffectiveQueryLimits`] and cannot be overridden per request. It only
-<a href=#265 id=265 data-nosnippet>265</a>    /// affects the spawned-worker path taken when a wall-clock timeout is in
-<a href=#266 id=266 data-nosnippet>266</a>    /// force; the inline `timeout_ms == 0` path never spawns and is unguarded.
+<a href=#265 id=265 data-nosnippet>265</a>    /// affects the worker path taken when a wall-clock timeout is in
+<a href=#266 id=266 data-nosnippet>266</a>    /// force; the inline `timeout_ms == 0` path uses no worker and is unguarded.
 <a href=#267 id=267 data-nosnippet>267</a>    </span><span class="kw">pub </span>max_in_flight_queries: usize,
 <a href=#268 id=268 data-nosnippet>268</a>}
 <a href=#269 id=269 data-nosnippet>269</a>

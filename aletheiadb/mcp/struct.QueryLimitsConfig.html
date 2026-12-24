@@ -34,8 +34,8 @@ value that ever applies.</p>
 timeout-race worker thread (Issue #3368 DoS guard; <code>0</code> = unbounded).</p>
 <p>This is a server-level (not per-call) bound: it is not part of
 <a href="struct.EffectiveQueryLimits.html" title="struct aletheiadb::mcp::EffectiveQueryLimits"><code>EffectiveQueryLimits</code></a> and cannot be overridden per request. It only
-affects the spawned-worker path taken when a wall-clock timeout is in
-force; the inline <code>timeout_ms == 0</code> path never spawns and is unguarded.</p>
+affects the worker path taken when a wall-clock timeout is in
+force; the inline <code>timeout_ms == 0</code> path uses no worker and is unguarded.</p>
 </div><h2 id="implementations" class="section-header">Implementations<a href="#implementations" class="anchor">§</a></h2><div id="implementations-list"><details class="toggle implementors-toggle" open><summary><section id="impl-QueryLimitsConfig" class="impl"><a class="src rightside" href="../../src/aletheiadb/mcp/limits.rs.html#270-341">Source</a><a href="#impl-QueryLimitsConfig" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.QueryLimitsConfig.html" title="struct aletheiadb::mcp::QueryLimitsConfig">QueryLimitsConfig</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.disabled" class="method"><a class="src rightside" href="../../src/aletheiadb/mcp/limits.rs.html#274-287">Source</a><h4 class="code-header">pub fn <a href="#method.disabled" class="fn">disabled</a>() -&gt; Self</h4></section></summary><div class="docblock"><p>A config that enforces nothing: every dimension unlimited, overrides
 ignored. Useful for trusted embedded deployments and tests.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="method.effective" class="method"><a class="src rightside" href="../../src/aletheiadb/mcp/limits.rs.html#299-340">Source</a><h4 class="code-header">pub fn <a href="#method.effective" class="fn">effective</a>(
