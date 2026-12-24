@@ -1411,13 +1411,13 @@ fn test_optional_apply_planning_after_scan() {
             match &steps[0] {
                 physical::OptionalPhysicalStep::Traverse {
                     direction,
-                    label,
+                    labels,
                     min_depth,
                     depth,
                     temporal_context,
                 } => {
                     assert_eq!(*direction, Direction::Outgoing);
-                    assert_eq!(label.as_deref(), Some("KNOWS"));
+                    assert_eq!(labels, &["KNOWS"]);
                     assert_eq!(*min_depth, 1);
                     assert_eq!(*depth, 1);
                     assert!(temporal_context.is_none());

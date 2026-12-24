@@ -73,12 +73,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A label filter that runs after the scan matches. AQL
   `MATCH (n:Person {id: 0})`, the query builder's `.with_label()` and SQL
   `KNN('table', ...)` returned no rows (#4121).
-- `RETURN DISTINCT` in multi-variable Cypher `MATCH`, in Cypher `UNWIND` and in
-  AQL that returns properties of several variables no longer keeps equal
-  numbers of different types apart (#4076). `2` and `2.0` are one value, and so
-  are `0` and `-0.0`, as grouping and `count(DISTINCT ...)` already said. The
-  first occurrence is the one returned. Lists inside a row or a grouping key
-  compare the same way, element by element.
+- Cypher `[:A|B]` follows edges of every listed type in single-variable
+  queries (`RETURN y`, `count(*)`, `OPTIONAL MATCH`, `AS OF`,
+  variable-length). It followed only the first type, so rows were missing and
+  `A|B` and `B|A` gave different answers. `MATCH (n:A:B)` with two different
+  labels now matches no node; it returned every `A`. For code that builds
+  query plans by hand: `QueryOp` has a new `TraverseAnyOf` variant, and the
+  `label: Option<String>` field of the plan-level traversal operators
+  (`UnaryOp::Traverse`, `OptionalStep::Traverse`,
+  `PhysicalOp::IndexedTraversal`, `OptionalPhysicalStep::Traverse`) is now
+  `labels: Vec<String>`, where empty means every edge (Issue #4120).
 - Unique constraints bind after replica promotion (#4059). A promoted replica
   accepted a duplicate of a replicated value, and could refuse a value that
   replication had freed. Promotion now rebuilds the reservations from current
@@ -132,6 +136,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExactVectorSearch`.
 - A query on the default vector property reads `embedding`. With several vector
   indexes it read the property that is first in the alphabet.
+- `RETURN DISTINCT` in multi-variable Cypher `MATCH`, in Cypher `UNWIND` and in
+  AQL that returns properties of several variables no longer keeps equal
+  numbers of different types apart (#4076). `2` and `2.0` are one value, and so
+  are `0` and `-0.0`, as grouping and `count(DISTINCT ...)` already said. The
+  first occurrence is the one returned. Lists inside a row or a grouping key
+  compare the same way, element by element.
 - The changefeed catch-up loop no longer skips changes that commit while a
   subscription is being created (#4063). `subscribe_changes` now waits for a
   commit in progress, so each commit is either visible to `list_changes` or
