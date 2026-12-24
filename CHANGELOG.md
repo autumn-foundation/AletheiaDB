@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Breaking:** AQL, SQL and single-pattern Cypher `WHERE` compare an integer
+  and a float by value for `=`, `<>` and `IN`, as openCypher, multi-pattern
+  Cypher and `<=`/`>=` already did (#4068). A stored `30.0` did not match
+  `n.x = 30` and did match `n.x <> 30`. The comparison is exact in every
+  evaluator, ranges included: above 2^53 an integer no longer equals the float
+  it would round to. A property index answers these predicates, and now also
+  holds floats, so `ValueKey` has a new `Float` variant.
+  `find_nodes_by_property` and `list_nodes` keep their type-strict match.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

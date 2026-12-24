@@ -236,7 +236,7 @@ pub struct CurrentIndexes {
     /// [`insert_node`](Self::insert_node) (the opt-in *decision* is in-memory
     /// only; re-enable after restart to backfill). See
     /// [`crate::index::property_index`] for the full design, the `Float`
-    /// exclusion rationale, and the namespace fail-closed contract.
+    /// key rules, and the namespace fail-closed contract.
     ///
     /// # Lock discipline
     ///
@@ -1065,13 +1065,22 @@ impl CurrentIndexes {
         key: InternedString,
         value: &PropertyValue,
     ) -> Vec<NodeId> {
+        self.node_ids_by_label_property_where(label, key, |v| v == value)
+    }
+
+    /// Return ids of nodes with `label` whose `key` property satisfies
+    /// `matches`. Cost and race behavior are those of
+    /// [`node_ids_by_label_property_scan`](Self::node_ids_by_label_property_scan).
+    pub(crate) fn node_ids_by_label_property_where(
+        &self,
+        label: InternedString,
+        key: InternedString,
+        matches: impl Fn(&PropertyValue) -> bool,
+    ) -> Vec<NodeId> {
         self.filter_nodes_by_label(label)
             .filter(|id| {
                 self.with_node(*id, |n| {
-                    n.label == label
-                        && n.properties
-                            .get_by_interned_key(&key)
-                            .is_some_and(|v| v == value)
+                    n.label == label && n.properties.get_by_interned_key(&key).is_some_and(&matches)
                 })
                 .unwrap_or(false)
             })

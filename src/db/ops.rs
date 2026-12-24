@@ -1452,6 +1452,10 @@ impl AletheiaDB {
     ///
     /// Returns the IDs of all nodes with the given label whose specified property
     /// equals the given value.
+    ///
+    /// Equality is [`PropertyValue`]'s `==`, which is type-strict: `Int(30)`
+    /// does not match a stored `Float(30.0)`. `WHERE` in the query languages
+    /// compares numbers by value and does match it.
     #[inline]
     pub fn find_nodes_by_property(
         &self,

@@ -80,5 +80,8 @@ pub use map::{PropertyMap, PropertyMapBuilder};
 /// JSON to property conversion.
 pub(crate) mod json;
 
+/// Exact `Int`/`Float` comparison.
+pub(crate) mod numeric;
+
 #[cfg(test)]
 mod tests;

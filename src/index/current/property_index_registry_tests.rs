@@ -18,7 +18,7 @@ enum Op {
     Remove(u64),
 }
 
-/// Value code: 0 = no property, 1 = float (not indexable), 2 = int, 3 to 5 =
+/// Value code: 0 = no property, 1 = float, 2 = int, 3 to 5 =
 /// a string.
 fn value(code: u8) -> Option<PropertyValue> {
     match code {
@@ -66,7 +66,7 @@ fn check(
         for (k, key) in KEYS.iter().enumerate() {
             let on = enabled.contains(&(l, k));
             prop_assert_eq!(indexes.has_property_index(intern(label), intern(key)), on);
-            for code in 2..6u8 {
+            for code in 1..6u8 {
                 let Some(vk) = value(code).as_ref().and_then(value_key) else {
                     continue;
                 };

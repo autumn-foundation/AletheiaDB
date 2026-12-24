@@ -15,6 +15,7 @@ use crate::core::error::Result;
 use crate::core::graph::Node;
 use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::namespace::{NamespaceScope, ResolvedScope};
+use crate::core::property::numeric::cmp_int_float;
 use crate::core::property::{PropertyKey, PropertyMap, PropertyValue};
 use crate::core::provenance::Provenance;
 use crate::core::vector::DistanceMetric as VectorMetric;
@@ -2797,10 +2798,11 @@ impl FilterIterator {
         })
     }
 
-    /// `=` on a stored value and a literal. Floats compare with exact IEEE 754
-    /// equality, as openCypher, [`PropertyValue`]'s `==`, the fused
-    /// `PropertyScan` and the multi-pattern Cypher evaluator do: `NaN` equals
-    /// nothing and `-0.0 = 0.0`. An absolute tolerance such as `f64::EPSILON`
+    /// `=` on a stored value and a literal. It agrees with
+    /// [`query_eq`](crate::core::property::numeric::query_eq), which the fused
+    /// `PropertyScan` and the multi-pattern Cypher evaluator use: an integer
+    /// and a float compare by exact value (`30 = 30.0`, Issue #4068), and
+    /// floats use IEEE 754 equality, so `NaN` equals nothing and `-0.0 = 0.0`. An absolute tolerance such as `f64::EPSILON`
     /// is wrong at both ends of the range: above 2.0 it is below one ULP, so
     /// it is exact anyway, and near zero it is wider than the values
     /// themselves, so `1e-300 = 2e-300` held.
@@ -2809,6 +2811,10 @@ impl FilterIterator {
             (PropertyValue::Bool(a), PredicateValue::Bool(b)) => a == b,
             (PropertyValue::Int(a), PredicateValue::Int(b)) => a == b,
             (PropertyValue::Float(a), PredicateValue::Float(b)) => a == b,
+            (PropertyValue::Int(i), PredicateValue::Float(f))
+            | (PropertyValue::Float(f), PredicateValue::Int(i)) => {
+                cmp_int_float(*i, *f) == Some(std::cmp::Ordering::Equal)
+            }
             (PropertyValue::String(a), PredicateValue::String(b)) => a.as_ref() == b.as_str(),
             (PropertyValue::Null, PredicateValue::Null) => true,
             _ => false,
@@ -2846,19 +2852,20 @@ fn kleene_or(truths: impl Iterator<Item = Truth>) -> Truth {
 }
 
 /// Order a stored value against a predicate literal for `<`, `<=`, `>`,
-/// `>=`. Integers and floats compare numerically with each other (as the
+/// `>=`. Integers and floats compare by exact value with each other (as the
 /// multi-pattern Cypher evaluator does), strings compare lexicographically,
 /// and `false < true`.
 /// Any other pair, and NaN, is unordered, so every range comparison on it is
 /// null.
-#[allow(clippy::cast_precision_loss)] // i64 -> f64 is the openCypher numeric widening
 fn ordering(prop: &PropertyValue, value: &PredicateValue) -> Option<std::cmp::Ordering> {
     match (prop, value) {
         (PropertyValue::Int(a), PredicateValue::Int(b)) => Some(a.cmp(b)),
         (PropertyValue::Float(a), PredicateValue::Float(b)) => a.partial_cmp(b),
         (PropertyValue::Bool(a), PredicateValue::Bool(b)) => Some(a.cmp(b)),
-        (PropertyValue::Int(a), PredicateValue::Float(b)) => (*a as f64).partial_cmp(b),
-        (PropertyValue::Float(a), PredicateValue::Int(b)) => a.partial_cmp(&(*b as f64)),
+        (PropertyValue::Int(a), PredicateValue::Float(b)) => cmp_int_float(*a, *b),
+        (PropertyValue::Float(a), PredicateValue::Int(b)) => {
+            cmp_int_float(*b, *a).map(std::cmp::Ordering::reverse)
+        }
         (PropertyValue::String(a), PredicateValue::String(b)) => Some(a.as_ref().cmp(b.as_str())),
         _ => None,
     }
@@ -4058,7 +4065,7 @@ pub(crate) fn predicate_to_property_value(pv: &PredicateValue) -> PropertyValue 
 
 /// Iterator for property-based node scans.
 ///
-/// Calls `CurrentStorage::find_nodes_by_property` to get matching node IDs,
+/// Calls `CurrentStorage::find_nodes_by_query_eq` to get matching node IDs,
 /// then resolves each to a full `Node` for the query result.
 pub struct PropertyScanIterator {
     current: Arc<CurrentStorage>,
@@ -4096,7 +4103,7 @@ impl PropertyScanIterator {
             return;
         }
         self.initialized = true;
-        let ids = self.current.find_nodes_by_property(
+        let ids = self.current.find_nodes_by_query_eq(
             &self.label,
             &self.property_key,
             &self.property_value,

@@ -7,6 +7,10 @@
 //! fused label + equality scan, `PropertyValue`'s `==` and multi-pattern
 //! Cypher, which were all exact, so whether a query matched depended on the
 //! plan. Found by battle testing.
+//!
+//! An integer and a float compare by exact numeric value, so a stored `30.0`
+//! is `= 30` in every evaluator, with or without an equality index (Issue
+//! #4068).
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::property::{PropertyMapBuilder, PropertyValue};
@@ -14,11 +18,16 @@ use proptest::prelude::*;
 
 /// One node per value, labelled `p`, with `name` = its index and `x` = value.
 fn db_with(values: &[f64]) -> AletheiaDB {
+    let values: Vec<PropertyValue> = values.iter().map(|v| PropertyValue::Float(*v)).collect();
+    db_with_values(&values)
+}
+
+fn db_with_values(values: &[PropertyValue]) -> AletheiaDB {
     let db = AletheiaDB::new().expect("db");
     for (i, v) in values.iter().enumerate() {
         let props = PropertyMapBuilder::new()
             .insert("name", i.to_string())
-            .insert("x", PropertyValue::Float(*v))
+            .insert("x", v.clone())
             .build();
         db.create_node("p", props).expect("node");
     }
@@ -198,5 +207,184 @@ proptest! {
         prop_assert_eq!(&aql(&db, &format!("MATCH (n:p) WHERE n.x = {b} RETURN n")), &want);
         prop_assert_eq!(&aql(&db, &format!("MATCH (n) WHERE n.x IN [{b}] RETURN n")), &want);
         prop_assert_eq!(&aql(&db, &format!("MATCH (n) WHERE n.x <> {b} RETURN n")), &not_want);
+    }
+}
+
+use PropertyValue::{Float, Int};
+
+/// Issue #4068: `30`, `30.0`, `31`, `30.5` and the string `"30"`.
+fn mixed() -> Vec<PropertyValue> {
+    vec![
+        Int(30),
+        Float(30.0),
+        Int(31),
+        Float(30.5),
+        PropertyValue::from("30"),
+    ]
+}
+
+/// (predicate on `n.x`, matching indexes of [`mixed`]).
+const MIXED_CASES: [(&str, &[usize]); 7] = [
+    ("n.x = 30", &[0, 1]),
+    ("n.x = 30.0", &[0, 1]),
+    ("n.x = 30.5", &[3]),
+    ("n.x IN [30]", &[0, 1]),
+    ("n.x IN [30.0, 31.0]", &[0, 1, 2]),
+    ("n.x <> 30", &[2, 3, 4]),
+    ("n.x >= 30 AND n.x <= 30", &[0, 1]),
+];
+
+#[test]
+fn aql_int_and_float_compare_by_value() {
+    for indexed in [false, true] {
+        let db = db_with_values(&mixed());
+        if indexed {
+            db.property_index("p", "x").enable().expect("index");
+        }
+        for (pred, want) in MIXED_CASES {
+            for pattern in ["(n)", "(n:p)"] {
+                let q = format!("MATCH {pattern} WHERE {pred} RETURN n");
+                assert_eq!(aql(&db, &q), want, "{q} indexed={indexed}");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "cypher")]
+#[test]
+fn cypher_int_and_float_compare_by_value() {
+    let db = db_with_values(&mixed());
+    db.create_node("q", PropertyMapBuilder::new().build())
+        .expect("q");
+    for (pred, want) in MIXED_CASES {
+        for pattern in ["(n)", "(n:p)", "(n:p), (m:q)"] {
+            let q = format!("MATCH {pattern} WHERE {pred} RETURN n");
+            let rows = db
+                .execute_cypher(&q)
+                .and_then(|r| r.collect_all())
+                .unwrap_or_else(|e| panic!("{q}: {e}"));
+            assert_eq!(names(&rows), want, "{q}");
+        }
+    }
+}
+
+#[cfg(feature = "sql")]
+#[test]
+fn sql_int_and_float_compare_by_value() {
+    let db = db_with_values(&mixed());
+    for (pred, want) in [("x = 30", &[0, 1][..]), ("x <> 30", &[2, 3, 4])] {
+        let q = format!("SELECT * FROM nodes WHERE {pred}");
+        let query = aletheiadb::sql::parse_sql(&q).unwrap_or_else(|e| panic!("{q}: {e}"));
+        let rows = db
+            .execute_query(query)
+            .and_then(|r| r.collect_all())
+            .unwrap_or_else(|e| panic!("{q}: {e}"));
+        assert_eq!(names(&rows), want, "{q}");
+    }
+}
+
+/// Above 2^53 not every integer is a float. Widening the integer would make
+/// 2^53 + 1 equal to 2^53.
+#[test]
+fn large_ints_do_not_equal_a_rounded_float() {
+    const P53: i64 = 1 << 53;
+    let db = db_with_values(&[Int(P53), Int(P53 + 1), Float(P53 as f64), Int(i64::MAX)]);
+    for indexed in [false, true] {
+        if indexed {
+            db.property_index("p", "x").enable().expect("index");
+        }
+        for (pred, want) in [
+            (format!("n.x = {P53}"), &[0, 2][..]),
+            (format!("n.x = {}", P53 + 1), &[1]),
+            (format!("n.x = {P53}.0"), &[0, 2]),
+            (format!("n.x >= {}", P53 + 1), &[1, 3]),
+            ("n.x = 9223372036854775808.0".to_string(), &[]),
+        ] {
+            for pattern in ["(n)", "(n:p)"] {
+                let q = format!("MATCH {pattern} WHERE {pred} RETURN n");
+                assert_eq!(aql(&db, &q), want, "{q} indexed={indexed}");
+            }
+        }
+    }
+}
+
+/// The public lookup keeps [`PropertyValue`]'s `==`, which is type-strict,
+/// with and without an index. Only the query languages compare across types.
+#[test]
+fn find_nodes_by_property_stays_type_strict() {
+    let db = db_with_values(&mixed());
+    for indexed in [false, true] {
+        if indexed {
+            db.property_index("p", "x").enable().expect("index");
+        }
+        assert_eq!(db.find_nodes_by_property("p", "x", &Int(30)).len(), 1);
+        assert_eq!(db.find_nodes_by_property("p", "x", &Float(30.0)).len(), 1);
+    }
+}
+
+fn number() -> impl Strategy<Value = PropertyValue> {
+    prop_oneof![
+        (-3i64..3).prop_map(Int),
+        (-6i32..6).prop_map(|h| Float(f64::from(h) / 2.0)),
+        Just(Float(-0.0)),
+        (-2i64..=2).prop_map(|d| Int((1 << 53) + d)),
+        (-2i64..=2).prop_map(|d| Float(((1i64 << 53) + d) as f64)),
+        Just(Int(i64::MAX)),
+        Just(Float(9_223_372_036_854_775_808.0)),
+    ]
+}
+
+/// Exact comparison of the generated numbers: each is a multiple of one half,
+/// so twice its value is an exact `i128`.
+fn doubled(v: &PropertyValue) -> i128 {
+    match v {
+        Int(i) => i128::from(*i) * 2,
+        Float(f) => (*f * 2.0) as i128,
+        other => panic!("not a number: {other:?}"),
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Filter, label scan and index give the exact numeric answer, also after
+    /// updates move a node between the integer and float form of a value.
+    #[test]
+    fn mixed_numbers_compare_exactly_on_every_plan(
+        before in prop::collection::vec(number(), 1..8),
+        after in prop::collection::vec(number(), 8),
+        needle in number(),
+        indexed in any::<bool>(),
+    ) {
+        let db = db_with_values(&before);
+        if indexed {
+            db.property_index("p", "x").enable().expect("index");
+        }
+        // Rewrite every second node.
+        let mut values = before;
+        for i in (0..values.len()).step_by(2) {
+            let id = db.find_nodes_by_property("p", "name", &PropertyValue::from(i.to_string()))[0];
+            let props = PropertyMapBuilder::new().insert("x", after[i].clone()).build();
+            db.update_node_with_valid_time(id, props, None).expect("update");
+            values[i] = after[i].clone();
+        }
+        let lit = match &needle {
+            Int(i) => i.to_string(),
+            Float(f) => format!("{f:?}"),
+            other => panic!("not a number: {other:?}"),
+        };
+        let pick = |keep: &dyn Fn(i128, i128) -> bool| -> Vec<usize> {
+            (0..values.len())
+                .filter(|&i| keep(doubled(&values[i]), doubled(&needle)))
+                .collect()
+        };
+        for pattern in ["(n)", "(n:p)"] {
+            let run = |op: &str| aql(&db, &format!("MATCH {pattern} WHERE n.x {op} RETURN n"));
+            prop_assert_eq!(run(&format!("= {lit}")), pick(&|a, b| a == b));
+            prop_assert_eq!(run(&format!("<> {lit}")), pick(&|a, b| a != b));
+            prop_assert_eq!(run(&format!("IN [{lit}]")), pick(&|a, b| a == b));
+            prop_assert_eq!(run(&format!("<= {lit}")), pick(&|a, b| a <= b));
+            prop_assert_eq!(run(&format!("> {lit}")), pick(&|a, b| a > b));
+        }
     }
 }

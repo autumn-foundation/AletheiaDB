@@ -6,8 +6,8 @@
 //! (`src/storage/current.rs`), and the index must never leak across
 //! namespaces, never return stale entries, and never diverge from current state.
 //!
-//! Indexable value types are `String`, `Int`, `Bool`; `Float` (and other
-//! variants) transparently fall back to the scan.
+//! Indexable values are `String`, `Int`, `Bool`, and `Float` except NaN; any
+//! other value transparently falls back to the scan.
 
 use std::sync::Arc;
 use std::thread;
@@ -291,10 +291,10 @@ fn concurrent_insert_and_lookup() {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Float handling: enabled index falls back to scan; NaN/-0.0 behave like ==
+// 7. Float handling: the index agrees with the scan; NaN/-0.0 behave like ==
 // ---------------------------------------------------------------------------
 #[test]
-fn float_falls_back_to_scan() {
+fn float_index_agrees_with_scan() {
     let db = AletheiaDB::new().expect("db");
 
     let pos_zero = db
@@ -311,7 +311,7 @@ fn float_falls_back_to_scan() {
     let scan_zero = sorted(db.find_nodes_by_property("M", "v", &PropertyValue::Float(0.0)));
     let scan_nan = sorted(db.find_nodes_by_property("M", "v", &PropertyValue::Float(f64::NAN)));
 
-    // Enable the index — Float is not indexable, so lookups still scan.
+    // Enable the index. It holds floats; NaN has no key, so its lookup scans.
     db.property_index("M", "v").enable().expect("enable");
     assert!(db.has_property_index("M", "v"));
 

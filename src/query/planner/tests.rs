@@ -1753,12 +1753,12 @@ fn property_scan_keeps_the_first_equality_without_a_better_index() {
     );
     assert!(text.contains("key=email"), "{text}");
 
-    // A Float literal is not held by the index, so it never takes the scan.
+    // The index holds floats, so an indexed Float literal takes the scan.
     let text = plan_text(
         &planner,
         "MATCH (n:Person) WHERE n.status = 'active' AND n.city = 1.5 RETURN n",
     );
-    assert!(text.contains("key=status"), "{text}");
+    assert!(text.contains("key=city"), "{text}");
 }
 
 #[test]

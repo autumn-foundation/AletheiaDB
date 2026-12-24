@@ -19,23 +19,25 @@
 //!   never consulted for a temporal query.
 //! - **Node-only.** There is no `find_edges_by_property` today; an edge index is
 //!   a clean follow-up via `insert_edge` / `remove_edge`.
-//! - **Indexable value types are `String`, `Int`, `Bool` only.** A lookup whose
-//!   value is any other variant — notably [`PropertyValue::Float`] — transparently
-//!   falls back to the existing scan and returns byte-identical results.
+//! - **Indexable values are `String`, `Int`, `Bool`, and every `Float` except
+//!   NaN.** A lookup for any other value transparently falls back to the
+//!   existing scan and returns byte-identical results.
 //! - **Rebuilt-on-load, never persisted.** The index is a pure function of
 //!   current node state and is reconstructed from the live interner at load, so it
 //!   can never diverge from the WAL / `.albk` and needs no format change. This
 //!   also sidesteps the persisted-interner-id remap hazard (Issues #3490/#3506).
 //!
-//! # Why `Float` is excluded (correctness, not laziness)
+//! # How `Float` is keyed
 //!
-//! [`PropertyValue`]'s equality compares `Float` **bitwise** (`a == b` on `f64`):
-//! `NaN != NaN` and `-0.0 == 0.0`. A hash index keyed on the raw bits would make
-//! `NaN` unfindable and split `-0.0`/`0.0` into separate buckets, so the index
-//! would *disagree* with the scan's `==`. Rather than risk a silent
-//! index-vs-scan divergence, `Float` (and `Bytes`/`Array`/`Vector`/`SparseVector`)
-//! fall back to the scan. A canonicalizing float index with an explicit NaN
-//! policy is a deferred follow-up.
+//! [`PropertyValue`]'s equality is IEEE 754 on `Float`: `NaN != NaN` and
+//! `-0.0 == 0.0`. The key must agree with that, so it is the bit pattern with
+//! `-0.0` stored as `0.0`. Every other pair of equal floats has equal bits. NaN
+//! equals nothing, so it has no key: a stored NaN is in no bucket, and a lookup
+//! for NaN scans and finds nothing.
+//!
+//! `Int(30)` and `Float(30.0)` have different keys, because `==` tells them
+//! apart. The query languages do not (`30 = 30.0`), so a query probes both the
+//! key and its `ValueKey::numeric_twin` (Issue #4068).
 //!
 //! # Namespace fail-closed
 //!
@@ -68,13 +70,14 @@
 //! `snapshot_lock.write()` to exclude all mutators while (re)building the index.
 
 use crate::core::property::PropertyValue;
+use crate::core::property::numeric::{float_to_int, int_to_float};
 use std::sync::Arc;
 
 /// A hashable, totally-comparable projection of the indexable subset of
 /// [`PropertyValue`] used as the value component of a property-index key.
 ///
-/// Only `String`, `Int`, and `Bool` are representable; every other variant maps
-/// to `None` via [`value_key`] and forces a scan fallback. `Str` shares the
+/// Only `String`, `Int`, `Bool`, and non-NaN `Float` are representable; every
+/// other value maps to `None` via [`value_key`] and forces a scan fallback. `Str` shares the
 /// `Arc<str>` of the value, so [`value_key`] does not allocate (Issue #3830).
 /// `Arc<str>` hashes and compares by value, so two distinct `Arc<str>` "Alice"s
 /// key identically.
@@ -84,15 +87,40 @@ pub enum ValueKey {
     Bool(bool),
     /// A 64-bit signed integer property value.
     Int(i64),
+    /// The bits of a float property value. Never NaN, and `-0.0` is stored as
+    /// `0.0`, so equal floats have equal keys.
+    Float(u64),
     /// A UTF-8 string property value (shared, compared by bytes).
     Str(Arc<str>),
 }
 
-/// Project a [`PropertyValue`] onto a [`ValueKey`], or `None` when the variant is
+impl ValueKey {
+    /// The key of the same number in the other numeric type: `Int(30)` and the
+    /// key of `30.0` are twins. `None` if the other type cannot hold the exact
+    /// value (`0.5`, `2^53 + 1`), or if this key is not a number.
+    pub(crate) fn numeric_twin(&self) -> Option<Self> {
+        match self {
+            Self::Int(i) => int_to_float(*i).and_then(float_key),
+            Self::Float(bits) => float_to_int(f64::from_bits(*bits)).map(Self::Int),
+            Self::Bool(_) | Self::Str(_) => None,
+        }
+    }
+}
+
+/// The key of a float, or `None` for NaN.
+#[inline]
+fn float_key(f: f64) -> Option<ValueKey> {
+    if f.is_nan() {
+        return None;
+    }
+    Some(ValueKey::Float(if f == 0.0 { 0 } else { f.to_bits() }))
+}
+
+/// Project a [`PropertyValue`] onto a [`ValueKey`], or `None` when the value is
 /// not indexable (and the caller must fall back to the equality scan).
 ///
-/// Indexable: `Bool`, `Int`, `String`. Non-indexable (returns `None`): `Null`,
-/// `Float` (bitwise/NaN hazard — see the module docs), `Bytes`, `Array`,
+/// Indexable: `Bool`, `Int`, `String`, `Float` other than NaN (see the module
+/// docs). Non-indexable (returns `None`): NaN, `Null`, `Bytes`, `Array`,
 /// `Vector`, `SparseVector`.
 #[inline]
 #[must_use]
@@ -100,10 +128,10 @@ pub fn value_key(value: &PropertyValue) -> Option<ValueKey> {
     match value {
         PropertyValue::Bool(b) => Some(ValueKey::Bool(*b)),
         PropertyValue::Int(i) => Some(ValueKey::Int(*i)),
+        PropertyValue::Float(f) => float_key(*f),
         PropertyValue::String(s) => Some(ValueKey::Str(Arc::clone(s))),
         // Deliberately not indexable — see module docs.
         PropertyValue::Null
-        | PropertyValue::Float(_)
         | PropertyValue::Bytes(_)
         | PropertyValue::Array(_)
         | PropertyValue::Vector(_)
@@ -122,6 +150,10 @@ pub(crate) fn same_value_key(a: Option<&PropertyValue>, b: Option<&PropertyValue
     match (a, b) {
         (Some(PropertyValue::Bool(x)), Some(PropertyValue::Bool(y))) => x == y,
         (Some(PropertyValue::Int(x)), Some(PropertyValue::Int(y))) => x == y,
+        // NaN has no key, so two NaNs agree even though `NaN != NaN`.
+        (Some(PropertyValue::Float(x)), Some(PropertyValue::Float(y))) => {
+            x == y || (x.is_nan() && y.is_nan())
+        }
         (Some(PropertyValue::String(x)), Some(PropertyValue::String(y))) => x == y,
         (a, b) => !a.is_some_and(is_indexable) && !b.is_some_and(is_indexable),
     }
@@ -133,8 +165,8 @@ pub(crate) fn same_value_key(a: Option<&PropertyValue>, b: Option<&PropertyValue
 fn is_indexable(value: &PropertyValue) -> bool {
     match value {
         PropertyValue::Bool(_) | PropertyValue::Int(_) | PropertyValue::String(_) => true,
+        PropertyValue::Float(f) => !f.is_nan(),
         PropertyValue::Null
-        | PropertyValue::Float(_)
         | PropertyValue::Bytes(_)
         | PropertyValue::Array(_)
         | PropertyValue::Vector(_)
