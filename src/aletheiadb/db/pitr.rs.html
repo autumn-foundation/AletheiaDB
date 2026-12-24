@@ -901,129 +901,120 @@
 <a href=#901 id=901 data-nosnippet>901</a>
 <a href=#902 id=902 data-nosnippet>902</a>        <span class="comment">// Rebuild the reservation index for declared constraints from the
 <a href=#903 id=903 data-nosnippet>903</a>        // restored current-state nodes.
-<a href=#904 id=904 data-nosnippet>904</a>        </span><span class="kw">for </span>(label_str, property_str) <span class="kw">in </span>db.constraint_registry.list() {
-<a href=#905 id=905 data-nosnippet>905</a>            <span class="kw">if let </span>(<span class="prelude-val">Some</span>(label_id), <span class="prelude-val">Some</span>(property_id)) = (
-<a href=#906 id=906 data-nosnippet>906</a>                GLOBAL_INTERNER.get_id(<span class="kw-2">&amp;</span>label_str),
-<a href=#907 id=907 data-nosnippet>907</a>                GLOBAL_INTERNER.get_id(<span class="kw-2">&amp;</span>property_str),
-<a href=#908 id=908 data-nosnippet>908</a>            ) {
-<a href=#909 id=909 data-nosnippet>909</a>                <span class="kw">let </span>nodes = db.current.get_nodes_by_label(<span class="kw-2">&amp;</span>label_str);
-<a href=#910 id=910 data-nosnippet>910</a>                db.constraint_registry
-<a href=#911 id=911 data-nosnippet>911</a>                    .rebuild_from_nodes(<span class="kw-2">&amp;</span>nodes, label_id, property_id);
-<a href=#912 id=912 data-nosnippet>912</a>            }
-<a href=#913 id=913 data-nosnippet>913</a>        }
+<a href=#904 id=904 data-nosnippet>904</a>        </span>db.rebuild_unique_reservations();
+<a href=#905 id=905 data-nosnippet>905</a>
+<a href=#906 id=906 data-nosnippet>906</a>        <span class="comment">// Reattach the temporal index, add the replayed versions, and reseed the HLC.
+<a href=#907 id=907 data-nosnippet>907</a>        // Reuse the startup seed helper (Issue #3387 closed-tx-end folding lives
+<a href=#908 id=908 data-nosnippet>908</a>        // there): on a freshly-opened restored DB the recomputed bootstrap value
+<a href=#909 id=909 data-nosnippet>909</a>        // is always &gt;= the value `open()` already seeded (same `now()` floor over
+<a href=#910 id=910 data-nosnippet>910</a>        // a superset of versions), so the helper's unconditional set is identical
+<a href=#911 id=911 data-nosnippet>911</a>        // to the previous `if max_ts &gt; *ct` guard.
+<a href=#912 id=912 data-nosnippet>912</a>        </span><span class="kw">crate</span>::db::config::wire_temporal_indexes(<span class="kw-2">&amp;</span>db);
+<a href=#913 id=913 data-nosnippet>913</a>        <span class="kw">crate</span>::db::config::seed_startup_current_timestamp(<span class="kw-2">&amp;</span>db)<span class="question-mark">?</span>;
 <a href=#914 id=914 data-nosnippet>914</a>
-<a href=#915 id=915 data-nosnippet>915</a>        <span class="comment">// Reattach the temporal index, add the replayed versions, and reseed the HLC.
-<a href=#916 id=916 data-nosnippet>916</a>        // Reuse the startup seed helper (Issue #3387 closed-tx-end folding lives
-<a href=#917 id=917 data-nosnippet>917</a>        // there): on a freshly-opened restored DB the recomputed bootstrap value
-<a href=#918 id=918 data-nosnippet>918</a>        // is always &gt;= the value `open()` already seeded (same `now()` floor over
-<a href=#919 id=919 data-nosnippet>919</a>        // a superset of versions), so the helper's unconditional set is identical
-<a href=#920 id=920 data-nosnippet>920</a>        // to the previous `if max_ts &gt; *ct` guard.
-<a href=#921 id=921 data-nosnippet>921</a>        </span><span class="kw">crate</span>::db::config::wire_temporal_indexes(<span class="kw-2">&amp;</span>db);
-<a href=#922 id=922 data-nosnippet>922</a>        <span class="kw">crate</span>::db::config::seed_startup_current_timestamp(<span class="kw-2">&amp;</span>db)<span class="question-mark">?</span>;
-<a href=#923 id=923 data-nosnippet>923</a>
-<a href=#924 id=924 data-nosnippet>924</a>        <span class="comment">// Record the net constraint declarations in the target WAL so a later
-<a href=#925 id=925 data-nosnippet>925</a>        // reopen recovers them (index snapshots do not carry constraints), then
-<a href=#926 id=926 data-nosnippet>926</a>        // persist the target state so a reopen loads it.
-<a href=#927 id=927 data-nosnippet>927</a>        </span><span class="kw">for </span>(label_str, property_str) <span class="kw">in </span>db.constraint_registry.list() {
-<a href=#928 id=928 data-nosnippet>928</a>            <span class="kw">if let </span>(<span class="prelude-val">Some</span>(label_id), <span class="prelude-val">Some</span>(property_id)) = (
-<a href=#929 id=929 data-nosnippet>929</a>                GLOBAL_INTERNER.get_id(<span class="kw-2">&amp;</span>label_str),
-<a href=#930 id=930 data-nosnippet>930</a>                GLOBAL_INTERNER.get_id(<span class="kw-2">&amp;</span>property_str),
-<a href=#931 id=931 data-nosnippet>931</a>            ) {
-<a href=#932 id=932 data-nosnippet>932</a>                db.wal.append(WalOperation::DeclareUniqueConstraint {
-<a href=#933 id=933 data-nosnippet>933</a>                    label: label_id,
-<a href=#934 id=934 data-nosnippet>934</a>                    property: property_id,
-<a href=#935 id=935 data-nosnippet>935</a>                })<span class="question-mark">?</span>;
-<a href=#936 id=936 data-nosnippet>936</a>            }
-<a href=#937 id=937 data-nosnippet>937</a>        }
-<a href=#938 id=938 data-nosnippet>938</a>        db.wal.flush()<span class="question-mark">?</span>;
-<a href=#939 id=939 data-nosnippet>939</a>
-<a href=#940 id=940 data-nosnippet>940</a>        <span class="comment">// Enable the vector indexes again (Issue #3890), now that the replay
-<a href=#941 id=941 data-nosnippet>941</a>        // is complete. The persist below writes them to disk.
-<a href=#942 id=942 data-nosnippet>942</a>        </span>db.restore_vector_index_configs(vector_indexes);
-<a href=#943 id=943 data-nosnippet>943</a>
-<a href=#944 id=944 data-nosnippet>944</a>        <span class="kw">if let </span>(<span class="prelude-val">Some</span>(manager), <span class="prelude-val">Some</span>(tracker)) = (<span class="kw-2">&amp;</span>db.persistence_manager, <span class="kw-2">&amp;</span>db.persistence_tracker) {
-<a href=#945 id=945 data-nosnippet>945</a>            <span class="kw">crate</span>::storage::index_persistence::operations::persist_all_indexes(
-<a href=#946 id=946 data-nosnippet>946</a>                <span class="kw-2">&amp;</span>db.current,
-<a href=#947 id=947 data-nosnippet>947</a>                <span class="kw-2">&amp;</span>db.historical,
-<a href=#948 id=948 data-nosnippet>948</a>                <span class="kw-2">&amp;</span>db.temporal_indexes,
-<a href=#949 id=949 data-nosnippet>949</a>                <span class="kw-2">&amp;</span>db.wal,
-<a href=#950 id=950 data-nosnippet>950</a>                manager,
-<a href=#951 id=951 data-nosnippet>951</a>                tracker,
-<a href=#952 id=952 data-nosnippet>952</a>            )<span class="question-mark">?</span>;
-<a href=#953 id=953 data-nosnippet>953</a>        }
-<a href=#954 id=954 data-nosnippet>954</a>
-<a href=#955 id=955 data-nosnippet>955</a>        <span class="prelude-val">Ok</span>(db)
-<a href=#956 id=956 data-nosnippet>956</a>    }
-<a href=#957 id=957 data-nosnippet>957</a>
-<a href=#958 id=958 data-nosnippet>958</a>    <span class="doccomment">/// Inspect the achievable PITR window and, for a given `target`, the
-<a href=#959 id=959 data-nosnippet>959</a>    /// resolved stop and the count of transactions that would be discarded —
-<a href=#960 id=960 data-nosnippet>960</a>    /// without materializing or opening anything (the `--dry-run` path).
-<a href=#961 id=961 data-nosnippet>961</a>    ///
-<a href=#962 id=962 data-nosnippet>962</a>    /// # Errors
-<a href=#963 id=963 data-nosnippet>963</a>    ///
-<a href=#964 id=964 data-nosnippet>964</a>    /// - [`BackupError::TargetOutsideWindow`] — `target` is outside the window
-<a href=#965 id=965 data-nosnippet>965</a>    ///   (below the base backup or above the archived WAL tail).
-<a href=#966 id=966 data-nosnippet>966</a>    /// - Artifact/WAL read failures propagate as [`Error`].
-<a href=#967 id=967 data-nosnippet>967</a>    </span><span class="kw">pub fn </span>inspect_pitr(
-<a href=#968 id=968 data-nosnippet>968</a>        albk: <span class="kw-2">&amp;</span>Path,
-<a href=#969 id=969 data-nosnippet>969</a>        wal_archive: <span class="kw-2">&amp;</span>Path,
-<a href=#970 id=970 data-nosnippet>970</a>        target: <span class="prelude-ty">Option</span>&lt;PitrTarget&gt;,
-<a href=#971 id=971 data-nosnippet>971</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;PitrPlan&gt; {
-<a href=#972 id=972 data-nosnippet>972</a>        <span class="kw">let </span>source_lsn = read_artifact(albk).map_err(Error::Backup)<span class="question-mark">?</span>.source_lsn;
-<a href=#973 id=973 data-nosnippet>973</a>        <span class="kw">let </span>all = read_entries_from_dir_with_options(wal_archive, LSN::initial(), <span class="prelude-val">None</span>, <span class="bool-val">true</span>)<span class="question-mark">?</span>;
-<a href=#974 id=974 data-nosnippet>974</a>        <span class="kw">let </span>window = compute_window(<span class="kw-2">&amp;</span>all, source_lsn);
-<a href=#975 id=975 data-nosnippet>975</a>
-<a href=#976 id=976 data-nosnippet>976</a>        <span class="kw">let </span>(resolved_stop, applied, discarded) = <span class="kw">match </span><span class="kw-2">&amp;</span>target {
-<a href=#977 id=977 data-nosnippet>977</a>            <span class="prelude-val">Some</span>(t) =&gt; {
-<a href=#978 id=978 data-nosnippet>978</a>                window.validate(t)<span class="question-mark">?</span>;
-<a href=#979 id=979 data-nosnippet>979</a>                <span class="comment">// Band selection is over the full stream with a `source_lsn`
-<a href=#980 id=980 data-nosnippet>980</a>                // differential floor (F5); parsing whole bands is straddle-safe.
-<a href=#981 id=981 data-nosnippet>981</a>                </span><span class="kw">let </span>f = filter_bands(all, t, source_lsn);
-<a href=#982 id=982 data-nosnippet>982</a>                (f.resolved_stop, f.applied, f.discarded)
-<a href=#983 id=983 data-nosnippet>983</a>            }
-<a href=#984 id=984 data-nosnippet>984</a>            <span class="prelude-val">None </span>=&gt; {
-<a href=#985 id=985 data-nosnippet>985</a>                <span class="comment">// No target: report the full window; a full replay to the tail
-<a href=#986 id=986 data-nosnippet>986</a>                // applies every reachable post-backup transaction, discarding
-<a href=#987 id=987 data-nosnippet>987</a>                // none.
-<a href=#988 id=988 data-nosnippet>988</a>                </span><span class="kw">let </span>total = count_transactions(<span class="kw-2">&amp;</span>all, source_lsn);
-<a href=#989 id=989 data-nosnippet>989</a>                (<span class="prelude-val">Some</span>(window.latest_coord()), total, <span class="number">0</span>)
-<a href=#990 id=990 data-nosnippet>990</a>            }
-<a href=#991 id=991 data-nosnippet>991</a>        };
-<a href=#992 id=992 data-nosnippet>992</a>
-<a href=#993 id=993 data-nosnippet>993</a>        <span class="prelude-val">Ok</span>(PitrPlan {
-<a href=#994 id=994 data-nosnippet>994</a>            earliest: window.earliest_coord(),
-<a href=#995 id=995 data-nosnippet>995</a>            latest: window.latest_coord(),
-<a href=#996 id=996 data-nosnippet>996</a>            resolved_stop,
-<a href=#997 id=997 data-nosnippet>997</a>            transactions_applied: applied,
-<a href=#998 id=998 data-nosnippet>998</a>            transactions_discarded: discarded,
-<a href=#999 id=999 data-nosnippet>999</a>        })
-<a href=#1000 id=1000 data-nosnippet>1000</a>    }
-<a href=#1001 id=1001 data-nosnippet>1001</a>}
-<a href=#1002 id=1002 data-nosnippet>1002</a>
-<a href=#1003 id=1003 data-nosnippet>1003</a><span class="attr">#[cfg(test)]
-<a href=#1004 id=1004 data-nosnippet>1004</a></span><span class="kw">mod </span>band_filter_tests;
-<a href=#1005 id=1005 data-nosnippet>1005</a>
-<a href=#1006 id=1006 data-nosnippet>1006</a><span class="attr">#[cfg(test)]
-<a href=#1007 id=1007 data-nosnippet>1007</a></span><span class="kw">mod </span>cleanup_tests;
-<a href=#1008 id=1008 data-nosnippet>1008</a>
-<a href=#1009 id=1009 data-nosnippet>1009</a><span class="doccomment">/// End-to-end wiring coverage for the version-aware vocabulary guard
-<a href=#1010 id=1010 data-nosnippet>1010</a>/// (Issue #3745). The two unit conjuncts in `band_filter_tests`
-<a href=#1011 id=1011 data-nosnippet>1011</a>/// (`reports_raw_labels_for_pre_v13_segment_only`, living in
-<a href=#1012 id=1012 data-nosnippet>1012</a>/// `segment_reader.rs`, proves the raw-label FLAG; and
-<a href=#1013 id=1013 data-nosnippet>1013</a>/// `vocabulary_guard_predicate_still_flags_out_of_range_raw_label` proves the
-<a href=#1014 id=1014 data-nosnippet>1014</a>/// PREDICATE) verify the two halves in isolation — but neither drives a real
-<a href=#1015 id=1015 data-nosnippet>1015</a>/// ≤v12 raw-label archive through [`AletheiaDB::restore_to_data_dir_at`], so
-<a href=#1016 id=1016 data-nosnippet>1016</a>/// deleting the guard's `if` block would leave both green. This test closes
-<a href=#1017 id=1017 data-nosnippet>1017</a>/// that gap: it constructs a genuine on-disk v11 raw-label WAL archive plus a
-<a href=#1018 id=1018 data-nosnippet>1018</a>/// real base backup and asserts the public restore API actually REFUSES
-<a href=#1019 id=1019 data-nosnippet>1019</a>/// fail-closed, materializing nothing.
-<a href=#1020 id=1020 data-nosnippet>1020</a>///
-<a href=#1021 id=1021 data-nosnippet>1021</a>/// It lives here (a crate-internal `#[cfg(test)]` module) rather than in
-<a href=#1022 id=1022 data-nosnippet>1022</a>/// `tests/pitr.rs` because building the raw-label segment requires the
-<a href=#1023 id=1023 data-nosnippet>1023</a>/// `pub(crate)` WAL wire constants (`WAL_MAGIC`, `WAL_VERSION_DESTRUCTIVE_PROVENANCE`,
-<a href=#1024 id=1024 data-nosnippet>1024</a>/// `OP_CREATE_NODE`) that the external integration crate cannot name; it reuses
-<a href=#1025 id=1025 data-nosnippet>1025</a>/// the exact segment-writer technique proven by
-<a href=#1026 id=1026 data-nosnippet>1026</a>/// `reports_raw_labels_for_pre_v13_segment_only`.
-<a href=#1027 id=1027 data-nosnippet>1027</a></span><span class="attr">#[cfg(test)]
-<a href=#1028 id=1028 data-nosnippet>1028</a></span><span class="kw">mod </span>vocab_guard_e2e_tests;
+<a href=#915 id=915 data-nosnippet>915</a>        <span class="comment">// Record the net constraint declarations in the target WAL so a later
+<a href=#916 id=916 data-nosnippet>916</a>        // reopen recovers them (index snapshots do not carry constraints), then
+<a href=#917 id=917 data-nosnippet>917</a>        // persist the target state so a reopen loads it.
+<a href=#918 id=918 data-nosnippet>918</a>        </span><span class="kw">for </span>(label_str, property_str) <span class="kw">in </span>db.constraint_registry.list() {
+<a href=#919 id=919 data-nosnippet>919</a>            <span class="kw">if let </span>(<span class="prelude-val">Some</span>(label_id), <span class="prelude-val">Some</span>(property_id)) = (
+<a href=#920 id=920 data-nosnippet>920</a>                GLOBAL_INTERNER.get_id(<span class="kw-2">&amp;</span>label_str),
+<a href=#921 id=921 data-nosnippet>921</a>                GLOBAL_INTERNER.get_id(<span class="kw-2">&amp;</span>property_str),
+<a href=#922 id=922 data-nosnippet>922</a>            ) {
+<a href=#923 id=923 data-nosnippet>923</a>                db.wal.append(WalOperation::DeclareUniqueConstraint {
+<a href=#924 id=924 data-nosnippet>924</a>                    label: label_id,
+<a href=#925 id=925 data-nosnippet>925</a>                    property: property_id,
+<a href=#926 id=926 data-nosnippet>926</a>                })<span class="question-mark">?</span>;
+<a href=#927 id=927 data-nosnippet>927</a>            }
+<a href=#928 id=928 data-nosnippet>928</a>        }
+<a href=#929 id=929 data-nosnippet>929</a>        db.wal.flush()<span class="question-mark">?</span>;
+<a href=#930 id=930 data-nosnippet>930</a>
+<a href=#931 id=931 data-nosnippet>931</a>        <span class="comment">// Enable the vector indexes again (Issue #3890), now that the replay
+<a href=#932 id=932 data-nosnippet>932</a>        // is complete. The persist below writes them to disk.
+<a href=#933 id=933 data-nosnippet>933</a>        </span>db.restore_vector_index_configs(vector_indexes);
+<a href=#934 id=934 data-nosnippet>934</a>
+<a href=#935 id=935 data-nosnippet>935</a>        <span class="kw">if let </span>(<span class="prelude-val">Some</span>(manager), <span class="prelude-val">Some</span>(tracker)) = (<span class="kw-2">&amp;</span>db.persistence_manager, <span class="kw-2">&amp;</span>db.persistence_tracker) {
+<a href=#936 id=936 data-nosnippet>936</a>            <span class="kw">crate</span>::storage::index_persistence::operations::persist_all_indexes(
+<a href=#937 id=937 data-nosnippet>937</a>                <span class="kw-2">&amp;</span>db.current,
+<a href=#938 id=938 data-nosnippet>938</a>                <span class="kw-2">&amp;</span>db.historical,
+<a href=#939 id=939 data-nosnippet>939</a>                <span class="kw-2">&amp;</span>db.temporal_indexes,
+<a href=#940 id=940 data-nosnippet>940</a>                <span class="kw-2">&amp;</span>db.wal,
+<a href=#941 id=941 data-nosnippet>941</a>                manager,
+<a href=#942 id=942 data-nosnippet>942</a>                tracker,
+<a href=#943 id=943 data-nosnippet>943</a>            )<span class="question-mark">?</span>;
+<a href=#944 id=944 data-nosnippet>944</a>        }
+<a href=#945 id=945 data-nosnippet>945</a>
+<a href=#946 id=946 data-nosnippet>946</a>        <span class="prelude-val">Ok</span>(db)
+<a href=#947 id=947 data-nosnippet>947</a>    }
+<a href=#948 id=948 data-nosnippet>948</a>
+<a href=#949 id=949 data-nosnippet>949</a>    <span class="doccomment">/// Inspect the achievable PITR window and, for a given `target`, the
+<a href=#950 id=950 data-nosnippet>950</a>    /// resolved stop and the count of transactions that would be discarded —
+<a href=#951 id=951 data-nosnippet>951</a>    /// without materializing or opening anything (the `--dry-run` path).
+<a href=#952 id=952 data-nosnippet>952</a>    ///
+<a href=#953 id=953 data-nosnippet>953</a>    /// # Errors
+<a href=#954 id=954 data-nosnippet>954</a>    ///
+<a href=#955 id=955 data-nosnippet>955</a>    /// - [`BackupError::TargetOutsideWindow`] — `target` is outside the window
+<a href=#956 id=956 data-nosnippet>956</a>    ///   (below the base backup or above the archived WAL tail).
+<a href=#957 id=957 data-nosnippet>957</a>    /// - Artifact/WAL read failures propagate as [`Error`].
+<a href=#958 id=958 data-nosnippet>958</a>    </span><span class="kw">pub fn </span>inspect_pitr(
+<a href=#959 id=959 data-nosnippet>959</a>        albk: <span class="kw-2">&amp;</span>Path,
+<a href=#960 id=960 data-nosnippet>960</a>        wal_archive: <span class="kw-2">&amp;</span>Path,
+<a href=#961 id=961 data-nosnippet>961</a>        target: <span class="prelude-ty">Option</span>&lt;PitrTarget&gt;,
+<a href=#962 id=962 data-nosnippet>962</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;PitrPlan&gt; {
+<a href=#963 id=963 data-nosnippet>963</a>        <span class="kw">let </span>source_lsn = read_artifact(albk).map_err(Error::Backup)<span class="question-mark">?</span>.source_lsn;
+<a href=#964 id=964 data-nosnippet>964</a>        <span class="kw">let </span>all = read_entries_from_dir_with_options(wal_archive, LSN::initial(), <span class="prelude-val">None</span>, <span class="bool-val">true</span>)<span class="question-mark">?</span>;
+<a href=#965 id=965 data-nosnippet>965</a>        <span class="kw">let </span>window = compute_window(<span class="kw-2">&amp;</span>all, source_lsn);
+<a href=#966 id=966 data-nosnippet>966</a>
+<a href=#967 id=967 data-nosnippet>967</a>        <span class="kw">let </span>(resolved_stop, applied, discarded) = <span class="kw">match </span><span class="kw-2">&amp;</span>target {
+<a href=#968 id=968 data-nosnippet>968</a>            <span class="prelude-val">Some</span>(t) =&gt; {
+<a href=#969 id=969 data-nosnippet>969</a>                window.validate(t)<span class="question-mark">?</span>;
+<a href=#970 id=970 data-nosnippet>970</a>                <span class="comment">// Band selection is over the full stream with a `source_lsn`
+<a href=#971 id=971 data-nosnippet>971</a>                // differential floor (F5); parsing whole bands is straddle-safe.
+<a href=#972 id=972 data-nosnippet>972</a>                </span><span class="kw">let </span>f = filter_bands(all, t, source_lsn);
+<a href=#973 id=973 data-nosnippet>973</a>                (f.resolved_stop, f.applied, f.discarded)
+<a href=#974 id=974 data-nosnippet>974</a>            }
+<a href=#975 id=975 data-nosnippet>975</a>            <span class="prelude-val">None </span>=&gt; {
+<a href=#976 id=976 data-nosnippet>976</a>                <span class="comment">// No target: report the full window; a full replay to the tail
+<a href=#977 id=977 data-nosnippet>977</a>                // applies every reachable post-backup transaction, discarding
+<a href=#978 id=978 data-nosnippet>978</a>                // none.
+<a href=#979 id=979 data-nosnippet>979</a>                </span><span class="kw">let </span>total = count_transactions(<span class="kw-2">&amp;</span>all, source_lsn);
+<a href=#980 id=980 data-nosnippet>980</a>                (<span class="prelude-val">Some</span>(window.latest_coord()), total, <span class="number">0</span>)
+<a href=#981 id=981 data-nosnippet>981</a>            }
+<a href=#982 id=982 data-nosnippet>982</a>        };
+<a href=#983 id=983 data-nosnippet>983</a>
+<a href=#984 id=984 data-nosnippet>984</a>        <span class="prelude-val">Ok</span>(PitrPlan {
+<a href=#985 id=985 data-nosnippet>985</a>            earliest: window.earliest_coord(),
+<a href=#986 id=986 data-nosnippet>986</a>            latest: window.latest_coord(),
+<a href=#987 id=987 data-nosnippet>987</a>            resolved_stop,
+<a href=#988 id=988 data-nosnippet>988</a>            transactions_applied: applied,
+<a href=#989 id=989 data-nosnippet>989</a>            transactions_discarded: discarded,
+<a href=#990 id=990 data-nosnippet>990</a>        })
+<a href=#991 id=991 data-nosnippet>991</a>    }
+<a href=#992 id=992 data-nosnippet>992</a>}
+<a href=#993 id=993 data-nosnippet>993</a>
+<a href=#994 id=994 data-nosnippet>994</a><span class="attr">#[cfg(test)]
+<a href=#995 id=995 data-nosnippet>995</a></span><span class="kw">mod </span>band_filter_tests;
+<a href=#996 id=996 data-nosnippet>996</a>
+<a href=#997 id=997 data-nosnippet>997</a><span class="attr">#[cfg(test)]
+<a href=#998 id=998 data-nosnippet>998</a></span><span class="kw">mod </span>cleanup_tests;
+<a href=#999 id=999 data-nosnippet>999</a>
+<a href=#1000 id=1000 data-nosnippet>1000</a><span class="doccomment">/// End-to-end wiring coverage for the version-aware vocabulary guard
+<a href=#1001 id=1001 data-nosnippet>1001</a>/// (Issue #3745). The two unit conjuncts in `band_filter_tests`
+<a href=#1002 id=1002 data-nosnippet>1002</a>/// (`reports_raw_labels_for_pre_v13_segment_only`, living in
+<a href=#1003 id=1003 data-nosnippet>1003</a>/// `segment_reader.rs`, proves the raw-label FLAG; and
+<a href=#1004 id=1004 data-nosnippet>1004</a>/// `vocabulary_guard_predicate_still_flags_out_of_range_raw_label` proves the
+<a href=#1005 id=1005 data-nosnippet>1005</a>/// PREDICATE) verify the two halves in isolation — but neither drives a real
+<a href=#1006 id=1006 data-nosnippet>1006</a>/// ≤v12 raw-label archive through [`AletheiaDB::restore_to_data_dir_at`], so
+<a href=#1007 id=1007 data-nosnippet>1007</a>/// deleting the guard's `if` block would leave both green. This test closes
+<a href=#1008 id=1008 data-nosnippet>1008</a>/// that gap: it constructs a genuine on-disk v11 raw-label WAL archive plus a
+<a href=#1009 id=1009 data-nosnippet>1009</a>/// real base backup and asserts the public restore API actually REFUSES
+<a href=#1010 id=1010 data-nosnippet>1010</a>/// fail-closed, materializing nothing.
+<a href=#1011 id=1011 data-nosnippet>1011</a>///
+<a href=#1012 id=1012 data-nosnippet>1012</a>/// It lives here (a crate-internal `#[cfg(test)]` module) rather than in
+<a href=#1013 id=1013 data-nosnippet>1013</a>/// `tests/pitr.rs` because building the raw-label segment requires the
+<a href=#1014 id=1014 data-nosnippet>1014</a>/// `pub(crate)` WAL wire constants (`WAL_MAGIC`, `WAL_VERSION_DESTRUCTIVE_PROVENANCE`,
+<a href=#1015 id=1015 data-nosnippet>1015</a>/// `OP_CREATE_NODE`) that the external integration crate cannot name; it reuses
+<a href=#1016 id=1016 data-nosnippet>1016</a>/// the exact segment-writer technique proven by
+<a href=#1017 id=1017 data-nosnippet>1017</a>/// `reports_raw_labels_for_pre_v13_segment_only`.
+<a href=#1018 id=1018 data-nosnippet>1018</a></span><span class="attr">#[cfg(test)]
+<a href=#1019 id=1019 data-nosnippet>1019</a></span><span class="kw">mod </span>vocab_guard_e2e_tests;
 </code></pre></div></section></main></body></html>

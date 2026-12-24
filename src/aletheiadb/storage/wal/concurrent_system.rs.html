@@ -1803,502 +1803,514 @@
 <a href=#1803 id=1803 data-nosnippet>1803</a>        <span class="self">self</span>.wal.set_next_lsn(lsn);
 <a href=#1804 id=1804 data-nosnippet>1804</a>    }
 <a href=#1805 id=1805 data-nosnippet>1805</a>
-<a href=#1806 id=1806 data-nosnippet>1806</a>    <span class="doccomment">/// Get total entries appended.
-<a href=#1807 id=1807 data-nosnippet>1807</a>    </span><span class="kw">pub fn </span>total_appends(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
-<a href=#1808 id=1808 data-nosnippet>1808</a>        <span class="self">self</span>.wal.total_appends()
-<a href=#1809 id=1809 data-nosnippet>1809</a>    }
-<a href=#1810 id=1810 data-nosnippet>1810</a>
-<a href=#1811 id=1811 data-nosnippet>1811</a>    <span class="doccomment">/// How many times an append found its stripe full and napped before it
-<a href=#1812 id=1812 data-nosnippet>1812</a>    /// retried (a backpressure work counter).
-<a href=#1813 id=1813 data-nosnippet>1813</a>    </span><span class="kw">pub fn </span>backpressure_naps(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
-<a href=#1814 id=1814 data-nosnippet>1814</a>        <span class="self">self</span>.wal.backpressure_naps()
-<a href=#1815 id=1815 data-nosnippet>1815</a>    }
-<a href=#1816 id=1816 data-nosnippet>1816</a>
-<a href=#1817 id=1817 data-nosnippet>1817</a>    <span class="doccomment">/// The minimum LSN still available to the replication feed (Issue
-<a href=#1818 id=1818 data-nosnippet>1818</a>    /// #3355): `None` when no segment carries metadata AND nothing has been
-<a href=#1819 id=1819 data-nosnippet>1819</a>    /// truncated this process lifetime (a fresh/empty WAL dir), in which
-<a href=#1820 id=1820 data-nosnippet>1820</a>    /// case every LSN is still "available". Truncation-aware: once
-<a href=#1821 id=1821 data-nosnippet>1821</a>    /// `truncate_to_lsn` has removed every sealed segment, this reports the
-<a href=#1822 id=1822 data-nosnippet>1822</a>    /// truncation watermark + 1 rather than `None` (see
-<a href=#1823 id=1823 data-nosnippet>1823</a>    /// [`FlushCoordinator::get_replication_min_lsn`]).
-<a href=#1824 id=1824 data-nosnippet>1824</a>    ///
-<a href=#1825 id=1825 data-nosnippet>1825</a>    /// Used by the replication feed to detect when a requested resume LSN
-<a href=#1826 id=1826 data-nosnippet>1826</a>    /// has fallen behind retention/truncation (`truncate_to_lsn`) and must
-<a href=#1827 id=1827 data-nosnippet>1827</a>    /// report `ResyncRequired` instead of silently skipping a gap.
-<a href=#1828 id=1828 data-nosnippet>1828</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>min_available_lsn(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;LSN&gt; {
-<a href=#1829 id=1829 data-nosnippet>1829</a>        <span class="self">self</span>.coordinator.get_replication_min_lsn()
-<a href=#1830 id=1830 data-nosnippet>1830</a>    }
-<a href=#1831 id=1831 data-nosnippet>1831</a>
-<a href=#1832 id=1832 data-nosnippet>1832</a>    <span class="doccomment">/// Best-known maximum LSN actually written to disk (Issue #3355): see
-<a href=#1833 id=1833 data-nosnippet>1833</a>    /// [`FlushCoordinator::get_max_flushed_lsn`]. Used by the replication
-<a href=#1834 id=1834 data-nosnippet>1834</a>    /// feed to report `primary_flushed_lsn` for lag observability.
-<a href=#1835 id=1835 data-nosnippet>1835</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>max_flushed_lsn(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;LSN&gt; {
-<a href=#1836 id=1836 data-nosnippet>1836</a>        <span class="self">self</span>.coordinator.get_max_flushed_lsn()
-<a href=#1837 id=1837 data-nosnippet>1837</a>    }
-<a href=#1838 id=1838 data-nosnippet>1838</a>
-<a href=#1839 id=1839 data-nosnippet>1839</a>    <span class="doccomment">/// Whether recorded holes cover each LSN in `[start, end)` (Issue #3897).
-<a href=#1840 id=1840 data-nosnippet>1840</a>    /// See [`ConcurrentWal::lsn_gap_is_settled`].
-<a href=#1841 id=1841 data-nosnippet>1841</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>lsn_gap_is_settled(<span class="kw-2">&amp;</span><span class="self">self</span>, start: LSN, end: LSN) -&gt; bool {
-<a href=#1842 id=1842 data-nosnippet>1842</a>        <span class="self">self</span>.wal.lsn_gap_is_settled(start, end)
-<a href=#1843 id=1843 data-nosnippet>1843</a>    }
-<a href=#1844 id=1844 data-nosnippet>1844</a>
-<a href=#1845 id=1845 data-nosnippet>1845</a>    <span class="doccomment">/// Remove recorded LSN holes that end at or below `lsn` (Issue #3897).
-<a href=#1846 id=1846 data-nosnippet>1846</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>forget_lsn_holes_below(<span class="kw-2">&amp;</span><span class="self">self</span>, lsn: LSN) {
-<a href=#1847 id=1847 data-nosnippet>1847</a>        <span class="self">self</span>.wal.forget_lsn_holes_below(lsn);
-<a href=#1848 id=1848 data-nosnippet>1848</a>    }
-<a href=#1849 id=1849 data-nosnippet>1849</a>
-<a href=#1850 id=1850 data-nosnippet>1850</a>    <span class="doccomment">/// Remove all recorded LSN holes, also from disk (Issue #3897).
-<a href=#1851 id=1851 data-nosnippet>1851</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>clear_lsn_holes(<span class="kw-2">&amp;</span><span class="self">self</span>) {
-<a href=#1852 id=1852 data-nosnippet>1852</a>        <span class="self">self</span>.wal.clear_lsn_holes();
-<a href=#1853 id=1853 data-nosnippet>1853</a>    }
-<a href=#1854 id=1854 data-nosnippet>1854</a>
-<a href=#1855 id=1855 data-nosnippet>1855</a>    <span class="doccomment">/// Seal the LSN hole ledger at the current allocator seed (Issue #3897).
-<a href=#1856 id=1856 data-nosnippet>1856</a>    /// See [`ConcurrentWal::seal_lsn_holes`].
-<a href=#1857 id=1857 data-nosnippet>1857</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>seal_lsn_holes(<span class="kw-2">&amp;</span><span class="self">self</span>) {
-<a href=#1858 id=1858 data-nosnippet>1858</a>        <span class="self">self</span>.wal.seal_lsn_holes();
-<a href=#1859 id=1859 data-nosnippet>1859</a>    }
-<a href=#1860 id=1860 data-nosnippet>1860</a>
-<a href=#1861 id=1861 data-nosnippet>1861</a>    <span class="doccomment">/// Get total entries flushed to disk.
-<a href=#1862 id=1862 data-nosnippet>1862</a>    </span><span class="kw">pub fn </span>total_flushed(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
-<a href=#1863 id=1863 data-nosnippet>1863</a>        <span class="self">self</span>.coordinator.total_entries_flushed()
-<a href=#1864 id=1864 data-nosnippet>1864</a>    }
-<a href=#1865 id=1865 data-nosnippet>1865</a>
-<a href=#1866 id=1866 data-nosnippet>1866</a>    <span class="doccomment">/// Get the durability mode.
-<a href=#1867 id=1867 data-nosnippet>1867</a>    </span><span class="kw">pub fn </span>durability_mode(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; DurabilityMode {
-<a href=#1868 id=1868 data-nosnippet>1868</a>        <span class="self">self</span>.durability_mode
-<a href=#1869 id=1869 data-nosnippet>1869</a>    }
-<a href=#1870 id=1870 data-nosnippet>1870</a>
-<a href=#1871 id=1871 data-nosnippet>1871</a>    <span class="doccomment">/// Get the number of consecutive flush errors.
-<a href=#1872 id=1872 data-nosnippet>1872</a>    ///
-<a href=#1873 id=1873 data-nosnippet>1873</a>    /// This can be used for health monitoring. A value &gt; 0 indicates
-<a href=#1874 id=1874 data-nosnippet>1874</a>    /// that the last flush(es) failed. A value &gt;= 3 indicates a critical
-<a href=#1875 id=1875 data-nosnippet>1875</a>    /// condition where data durability may be compromised.
-<a href=#1876 id=1876 data-nosnippet>1876</a>    ///
-<a href=#1877 id=1877 data-nosnippet>1877</a>    /// The counter resets to 0 after a successful flush.
-<a href=#1878 id=1878 data-nosnippet>1878</a>    </span><span class="kw">pub fn </span>consecutive_flush_errors(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
-<a href=#1879 id=1879 data-nosnippet>1879</a>        <span class="self">self</span>.consecutive_flush_errors.load(Ordering::Relaxed)
-<a href=#1880 id=1880 data-nosnippet>1880</a>    }
-<a href=#1881 id=1881 data-nosnippet>1881</a>
-<a href=#1882 id=1882 data-nosnippet>1882</a>    <span class="doccomment">/// Completed background-flusher loop iterations (Issue #3798).
-<a href=#1883 id=1883 data-nosnippet>1883</a>    ///
-<a href=#1884 id=1884 data-nosnippet>1884</a>    /// Strictly increasing while the flush thread is alive and scheduling; a
-<a href=#1885 id=1885 data-nosnippet>1885</a>    /// value that stops advancing is the observable signal that the flusher
-<a href=#1886 id=1886 data-nosnippet>1886</a>    /// died or wedged, and therefore that writers will soon block on full ring
-<a href=#1887 id=1887 data-nosnippet>1887</a>    /// buffers. Always `0` for durability modes that run no flush thread
-<a href=#1888 id=1888 data-nosnippet>1888</a>    /// (e.g. [`DurabilityMode::Synchronous`]).
-<a href=#1889 id=1889 data-nosnippet>1889</a>    </span><span class="kw">pub fn </span>flush_heartbeat(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
-<a href=#1890 id=1890 data-nosnippet>1890</a>        <span class="self">self</span>.flush_heartbeat.load(Ordering::Relaxed)
-<a href=#1891 id=1891 data-nosnippet>1891</a>    }
-<a href=#1892 id=1892 data-nosnippet>1892</a>
-<a href=#1893 id=1893 data-nosnippet>1893</a>    <span class="doccomment">/// Non-poison flush-cycle errors the background flusher survived
-<a href=#1894 id=1894 data-nosnippet>1894</a>    /// (Issue #3798).
+<a href=#1806 id=1806 data-nosnippet>1806</a>    <span class="doccomment">/// Move the next LSN to allocate past `lsn - 1` on a promoted replica.
+<a href=#1807 id=1807 data-nosnippet>1807</a>    ///
+<a href=#1808 id=1808 data-nosnippet>1808</a>    /// Unlike [`Self::set_next_lsn`], this can run after an append: a
+<a href=#1809 id=1809 data-nosnippet>1809</a>    /// bootstrap from a snapshot logs the snapshot's constraint declarations
+<a href=#1810 id=1810 data-nosnippet>1810</a>    /// in the same process (Issue #4059). It never moves the allocator
+<a href=#1811 id=1811 data-nosnippet>1811</a>    /// backwards, so it cannot cause a duplicate LSN. The caller must make sure
+<a href=#1812 id=1812 data-nosnippet>1812</a>    /// that no append runs at the same time.
+<a href=#1813 id=1813 data-nosnippet>1813</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#1814 id=1814 data-nosnippet>1814</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>raise_next_lsn(<span class="kw-2">&amp;</span><span class="self">self</span>, lsn: LSN) {
+<a href=#1815 id=1815 data-nosnippet>1815</a>        <span class="self">self</span>.wal.set_next_lsn(lsn);
+<a href=#1816 id=1816 data-nosnippet>1816</a>    }
+<a href=#1817 id=1817 data-nosnippet>1817</a>
+<a href=#1818 id=1818 data-nosnippet>1818</a>    <span class="doccomment">/// Get total entries appended.
+<a href=#1819 id=1819 data-nosnippet>1819</a>    </span><span class="kw">pub fn </span>total_appends(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
+<a href=#1820 id=1820 data-nosnippet>1820</a>        <span class="self">self</span>.wal.total_appends()
+<a href=#1821 id=1821 data-nosnippet>1821</a>    }
+<a href=#1822 id=1822 data-nosnippet>1822</a>
+<a href=#1823 id=1823 data-nosnippet>1823</a>    <span class="doccomment">/// How many times an append found its stripe full and napped before it
+<a href=#1824 id=1824 data-nosnippet>1824</a>    /// retried (a backpressure work counter).
+<a href=#1825 id=1825 data-nosnippet>1825</a>    </span><span class="kw">pub fn </span>backpressure_naps(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
+<a href=#1826 id=1826 data-nosnippet>1826</a>        <span class="self">self</span>.wal.backpressure_naps()
+<a href=#1827 id=1827 data-nosnippet>1827</a>    }
+<a href=#1828 id=1828 data-nosnippet>1828</a>
+<a href=#1829 id=1829 data-nosnippet>1829</a>    <span class="doccomment">/// The minimum LSN still available to the replication feed (Issue
+<a href=#1830 id=1830 data-nosnippet>1830</a>    /// #3355): `None` when no segment carries metadata AND nothing has been
+<a href=#1831 id=1831 data-nosnippet>1831</a>    /// truncated this process lifetime (a fresh/empty WAL dir), in which
+<a href=#1832 id=1832 data-nosnippet>1832</a>    /// case every LSN is still "available". Truncation-aware: once
+<a href=#1833 id=1833 data-nosnippet>1833</a>    /// `truncate_to_lsn` has removed every sealed segment, this reports the
+<a href=#1834 id=1834 data-nosnippet>1834</a>    /// truncation watermark + 1 rather than `None` (see
+<a href=#1835 id=1835 data-nosnippet>1835</a>    /// [`FlushCoordinator::get_replication_min_lsn`]).
+<a href=#1836 id=1836 data-nosnippet>1836</a>    ///
+<a href=#1837 id=1837 data-nosnippet>1837</a>    /// Used by the replication feed to detect when a requested resume LSN
+<a href=#1838 id=1838 data-nosnippet>1838</a>    /// has fallen behind retention/truncation (`truncate_to_lsn`) and must
+<a href=#1839 id=1839 data-nosnippet>1839</a>    /// report `ResyncRequired` instead of silently skipping a gap.
+<a href=#1840 id=1840 data-nosnippet>1840</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>min_available_lsn(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;LSN&gt; {
+<a href=#1841 id=1841 data-nosnippet>1841</a>        <span class="self">self</span>.coordinator.get_replication_min_lsn()
+<a href=#1842 id=1842 data-nosnippet>1842</a>    }
+<a href=#1843 id=1843 data-nosnippet>1843</a>
+<a href=#1844 id=1844 data-nosnippet>1844</a>    <span class="doccomment">/// Best-known maximum LSN actually written to disk (Issue #3355): see
+<a href=#1845 id=1845 data-nosnippet>1845</a>    /// [`FlushCoordinator::get_max_flushed_lsn`]. Used by the replication
+<a href=#1846 id=1846 data-nosnippet>1846</a>    /// feed to report `primary_flushed_lsn` for lag observability.
+<a href=#1847 id=1847 data-nosnippet>1847</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>max_flushed_lsn(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;LSN&gt; {
+<a href=#1848 id=1848 data-nosnippet>1848</a>        <span class="self">self</span>.coordinator.get_max_flushed_lsn()
+<a href=#1849 id=1849 data-nosnippet>1849</a>    }
+<a href=#1850 id=1850 data-nosnippet>1850</a>
+<a href=#1851 id=1851 data-nosnippet>1851</a>    <span class="doccomment">/// Whether recorded holes cover each LSN in `[start, end)` (Issue #3897).
+<a href=#1852 id=1852 data-nosnippet>1852</a>    /// See [`ConcurrentWal::lsn_gap_is_settled`].
+<a href=#1853 id=1853 data-nosnippet>1853</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>lsn_gap_is_settled(<span class="kw-2">&amp;</span><span class="self">self</span>, start: LSN, end: LSN) -&gt; bool {
+<a href=#1854 id=1854 data-nosnippet>1854</a>        <span class="self">self</span>.wal.lsn_gap_is_settled(start, end)
+<a href=#1855 id=1855 data-nosnippet>1855</a>    }
+<a href=#1856 id=1856 data-nosnippet>1856</a>
+<a href=#1857 id=1857 data-nosnippet>1857</a>    <span class="doccomment">/// Remove recorded LSN holes that end at or below `lsn` (Issue #3897).
+<a href=#1858 id=1858 data-nosnippet>1858</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>forget_lsn_holes_below(<span class="kw-2">&amp;</span><span class="self">self</span>, lsn: LSN) {
+<a href=#1859 id=1859 data-nosnippet>1859</a>        <span class="self">self</span>.wal.forget_lsn_holes_below(lsn);
+<a href=#1860 id=1860 data-nosnippet>1860</a>    }
+<a href=#1861 id=1861 data-nosnippet>1861</a>
+<a href=#1862 id=1862 data-nosnippet>1862</a>    <span class="doccomment">/// Remove all recorded LSN holes, also from disk (Issue #3897).
+<a href=#1863 id=1863 data-nosnippet>1863</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>clear_lsn_holes(<span class="kw-2">&amp;</span><span class="self">self</span>) {
+<a href=#1864 id=1864 data-nosnippet>1864</a>        <span class="self">self</span>.wal.clear_lsn_holes();
+<a href=#1865 id=1865 data-nosnippet>1865</a>    }
+<a href=#1866 id=1866 data-nosnippet>1866</a>
+<a href=#1867 id=1867 data-nosnippet>1867</a>    <span class="doccomment">/// Seal the LSN hole ledger at the current allocator seed (Issue #3897).
+<a href=#1868 id=1868 data-nosnippet>1868</a>    /// See [`ConcurrentWal::seal_lsn_holes`].
+<a href=#1869 id=1869 data-nosnippet>1869</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>seal_lsn_holes(<span class="kw-2">&amp;</span><span class="self">self</span>) {
+<a href=#1870 id=1870 data-nosnippet>1870</a>        <span class="self">self</span>.wal.seal_lsn_holes();
+<a href=#1871 id=1871 data-nosnippet>1871</a>    }
+<a href=#1872 id=1872 data-nosnippet>1872</a>
+<a href=#1873 id=1873 data-nosnippet>1873</a>    <span class="doccomment">/// Get total entries flushed to disk.
+<a href=#1874 id=1874 data-nosnippet>1874</a>    </span><span class="kw">pub fn </span>total_flushed(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
+<a href=#1875 id=1875 data-nosnippet>1875</a>        <span class="self">self</span>.coordinator.total_entries_flushed()
+<a href=#1876 id=1876 data-nosnippet>1876</a>    }
+<a href=#1877 id=1877 data-nosnippet>1877</a>
+<a href=#1878 id=1878 data-nosnippet>1878</a>    <span class="doccomment">/// Get the durability mode.
+<a href=#1879 id=1879 data-nosnippet>1879</a>    </span><span class="kw">pub fn </span>durability_mode(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; DurabilityMode {
+<a href=#1880 id=1880 data-nosnippet>1880</a>        <span class="self">self</span>.durability_mode
+<a href=#1881 id=1881 data-nosnippet>1881</a>    }
+<a href=#1882 id=1882 data-nosnippet>1882</a>
+<a href=#1883 id=1883 data-nosnippet>1883</a>    <span class="doccomment">/// Get the number of consecutive flush errors.
+<a href=#1884 id=1884 data-nosnippet>1884</a>    ///
+<a href=#1885 id=1885 data-nosnippet>1885</a>    /// This can be used for health monitoring. A value &gt; 0 indicates
+<a href=#1886 id=1886 data-nosnippet>1886</a>    /// that the last flush(es) failed. A value &gt;= 3 indicates a critical
+<a href=#1887 id=1887 data-nosnippet>1887</a>    /// condition where data durability may be compromised.
+<a href=#1888 id=1888 data-nosnippet>1888</a>    ///
+<a href=#1889 id=1889 data-nosnippet>1889</a>    /// The counter resets to 0 after a successful flush.
+<a href=#1890 id=1890 data-nosnippet>1890</a>    </span><span class="kw">pub fn </span>consecutive_flush_errors(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
+<a href=#1891 id=1891 data-nosnippet>1891</a>        <span class="self">self</span>.consecutive_flush_errors.load(Ordering::Relaxed)
+<a href=#1892 id=1892 data-nosnippet>1892</a>    }
+<a href=#1893 id=1893 data-nosnippet>1893</a>
+<a href=#1894 id=1894 data-nosnippet>1894</a>    <span class="doccomment">/// Completed background-flusher loop iterations (Issue #3798).
 <a href=#1895 id=1895 data-nosnippet>1895</a>    ///
-<a href=#1896 id=1896 data-nosnippet>1896</a>    /// Unlike [`Self::consecutive_flush_errors`] this never resets: it counts,
-<a href=#1897 id=1897 data-nosnippet>1897</a>    /// over the process lifetime, how many times a cycle was skipped instead
-<a href=#1898 id=1898 data-nosnippet>1898</a>    /// of taking down the flush thread.
-<a href=#1899 id=1899 data-nosnippet>1899</a>    </span><span class="kw">pub fn </span>flush_cycle_errors(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
-<a href=#1900 id=1900 data-nosnippet>1900</a>        <span class="self">self</span>.flush_cycle_errors.load(Ordering::Relaxed)
-<a href=#1901 id=1901 data-nosnippet>1901</a>    }
-<a href=#1902 id=1902 data-nosnippet>1902</a>
-<a href=#1903 id=1903 data-nosnippet>1903</a>    <span class="doccomment">/// Foreground writer-lock acquisitions that timed out (Issue #3804).
-<a href=#1904 id=1904 data-nosnippet>1904</a>    ///
-<a href=#1905 id=1905 data-nosnippet>1905</a>    /// Non-zero means a holder kept the segment writer lock longer than
-<a href=#1906 id=1906 data-nosnippet>1906</a>    /// `acquire_timeout_ms`, for example in an fsync on a hung volume.
-<a href=#1907 id=1907 data-nosnippet>1907</a>    </span><span class="kw">pub fn </span>writer_acquire_timeouts(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
-<a href=#1908 id=1908 data-nosnippet>1908</a>        <span class="self">self</span>.coordinator.writer_acquire_timeouts()
-<a href=#1909 id=1909 data-nosnippet>1909</a>    }
-<a href=#1910 id=1910 data-nosnippet>1910</a>
-<a href=#1911 id=1911 data-nosnippet>1911</a>    <span class="doccomment">/// Test only: the flush coordinator, for the fsync stall hook.
-<a href=#1912 id=1912 data-nosnippet>1912</a>    </span><span class="attr">#[cfg(test)]
-<a href=#1913 id=1913 data-nosnippet>1913</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>coordinator_for_test(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>FlushCoordinator {
-<a href=#1914 id=1914 data-nosnippet>1914</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.coordinator
-<a href=#1915 id=1915 data-nosnippet>1915</a>    }
-<a href=#1916 id=1916 data-nosnippet>1916</a>
-<a href=#1917 id=1917 data-nosnippet>1917</a>    <span class="doccomment">/// Override the heartbeat staleness threshold (micros; `0` = use the
-<a href=#1918 id=1918 data-nosnippet>1918</a>    /// computed one). Test-only, so liveness assertions need not wait seconds.
-<a href=#1919 id=1919 data-nosnippet>1919</a>    </span><span class="attr">#[cfg(test)]
-<a href=#1920 id=1920 data-nosnippet>1920</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>set_health_staleness_override_micros(<span class="kw-2">&amp;</span><span class="self">self</span>, micros: u64) {
-<a href=#1921 id=1921 data-nosnippet>1921</a>        <span class="self">self</span>.health_staleness_override_micros
-<a href=#1922 id=1922 data-nosnippet>1922</a>            .store(micros, Ordering::Relaxed);
-<a href=#1923 id=1923 data-nosnippet>1923</a>    }
-<a href=#1924 id=1924 data-nosnippet>1924</a>
-<a href=#1925 id=1925 data-nosnippet>1925</a>    <span class="doccomment">/// Whether the background flusher's heartbeat has gone stale
-<a href=#1926 id=1926 data-nosnippet>1926</a>    /// (Issue #3798).
-<a href=#1927 id=1927 data-nosnippet>1927</a>    ///
-<a href=#1928 id=1928 data-nosnippet>1928</a>    /// Two deliberate non-alarms:
-<a href=#1929 id=1929 data-nosnippet>1929</a>    ///
-<a href=#1930 id=1930 data-nosnippet>1930</a>    /// - **No flush thread** (e.g. [`DurabilityMode::Synchronous`]): there is
-<a href=#1931 id=1931 data-nosnippet>1931</a>    ///   no heartbeat that *could* advance, because the write path flushes
-<a href=#1932 id=1932 data-nosnippet>1932</a>    ///   inline. Such a WAL is never stale.
-<a href=#1933 id=1933 data-nosnippet>1933</a>    /// - **Startup**: `last_beat_micros` is seeded at construction time, so a
-<a href=#1934 id=1934 data-nosnippet>1934</a>    ///   system that has not completed its first cycle yet still gets a full
-<a href=#1935 id=1935 data-nosnippet>1935</a>    ///   staleness window of grace instead of tripping instantly.
-<a href=#1936 id=1936 data-nosnippet>1936</a>    ///
-<a href=#1937 id=1937 data-nosnippet>1937</a>    /// Both ends of the comparison come from [`monotonic_micros`], so a clock
-<a href=#1938 id=1938 data-nosnippet>1938</a>    /// step or a suspend/resume can neither invent staleness nor hide it.
-<a href=#1939 id=1939 data-nosnippet>1939</a>    </span><span class="kw">fn </span>heartbeat_stale(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#1940 id=1940 data-nosnippet>1940</a>        <span class="kw">if </span><span class="self">self</span>.flush_thread.is_none() {
-<a href=#1941 id=1941 data-nosnippet>1941</a>            <span class="kw">return </span><span class="bool-val">false</span>;
-<a href=#1942 id=1942 data-nosnippet>1942</a>        }
-<a href=#1943 id=1943 data-nosnippet>1943</a>
-<a href=#1944 id=1944 data-nosnippet>1944</a>        <span class="kw">let </span>threshold_micros = <span class="kw">match </span><span class="self">self
-<a href=#1945 id=1945 data-nosnippet>1945</a>            </span>.health_staleness_override_micros
-<a href=#1946 id=1946 data-nosnippet>1946</a>            .load(Ordering::Relaxed)
-<a href=#1947 id=1947 data-nosnippet>1947</a>        {
-<a href=#1948 id=1948 data-nosnippet>1948</a>            <span class="number">0 </span>=&gt; heartbeat_staleness_threshold(<span class="self">self</span>.flush_interval).as_micros() <span class="kw">as </span>u64,
-<a href=#1949 id=1949 data-nosnippet>1949</a>            overridden =&gt; overridden,
-<a href=#1950 id=1950 data-nosnippet>1950</a>        };
-<a href=#1951 id=1951 data-nosnippet>1951</a>
-<a href=#1952 id=1952 data-nosnippet>1952</a>        <span class="kw">let </span>last_beat = <span class="self">self</span>.last_beat_micros.load(Ordering::Relaxed);
-<a href=#1953 id=1953 data-nosnippet>1953</a>        monotonic_micros().saturating_sub(last_beat) &gt; threshold_micros
-<a href=#1954 id=1954 data-nosnippet>1954</a>    }
+<a href=#1896 id=1896 data-nosnippet>1896</a>    /// Strictly increasing while the flush thread is alive and scheduling; a
+<a href=#1897 id=1897 data-nosnippet>1897</a>    /// value that stops advancing is the observable signal that the flusher
+<a href=#1898 id=1898 data-nosnippet>1898</a>    /// died or wedged, and therefore that writers will soon block on full ring
+<a href=#1899 id=1899 data-nosnippet>1899</a>    /// buffers. Always `0` for durability modes that run no flush thread
+<a href=#1900 id=1900 data-nosnippet>1900</a>    /// (e.g. [`DurabilityMode::Synchronous`]).
+<a href=#1901 id=1901 data-nosnippet>1901</a>    </span><span class="kw">pub fn </span>flush_heartbeat(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
+<a href=#1902 id=1902 data-nosnippet>1902</a>        <span class="self">self</span>.flush_heartbeat.load(Ordering::Relaxed)
+<a href=#1903 id=1903 data-nosnippet>1903</a>    }
+<a href=#1904 id=1904 data-nosnippet>1904</a>
+<a href=#1905 id=1905 data-nosnippet>1905</a>    <span class="doccomment">/// Non-poison flush-cycle errors the background flusher survived
+<a href=#1906 id=1906 data-nosnippet>1906</a>    /// (Issue #3798).
+<a href=#1907 id=1907 data-nosnippet>1907</a>    ///
+<a href=#1908 id=1908 data-nosnippet>1908</a>    /// Unlike [`Self::consecutive_flush_errors`] this never resets: it counts,
+<a href=#1909 id=1909 data-nosnippet>1909</a>    /// over the process lifetime, how many times a cycle was skipped instead
+<a href=#1910 id=1910 data-nosnippet>1910</a>    /// of taking down the flush thread.
+<a href=#1911 id=1911 data-nosnippet>1911</a>    </span><span class="kw">pub fn </span>flush_cycle_errors(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
+<a href=#1912 id=1912 data-nosnippet>1912</a>        <span class="self">self</span>.flush_cycle_errors.load(Ordering::Relaxed)
+<a href=#1913 id=1913 data-nosnippet>1913</a>    }
+<a href=#1914 id=1914 data-nosnippet>1914</a>
+<a href=#1915 id=1915 data-nosnippet>1915</a>    <span class="doccomment">/// Foreground writer-lock acquisitions that timed out (Issue #3804).
+<a href=#1916 id=1916 data-nosnippet>1916</a>    ///
+<a href=#1917 id=1917 data-nosnippet>1917</a>    /// Non-zero means a holder kept the segment writer lock longer than
+<a href=#1918 id=1918 data-nosnippet>1918</a>    /// `acquire_timeout_ms`, for example in an fsync on a hung volume.
+<a href=#1919 id=1919 data-nosnippet>1919</a>    </span><span class="kw">pub fn </span>writer_acquire_timeouts(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
+<a href=#1920 id=1920 data-nosnippet>1920</a>        <span class="self">self</span>.coordinator.writer_acquire_timeouts()
+<a href=#1921 id=1921 data-nosnippet>1921</a>    }
+<a href=#1922 id=1922 data-nosnippet>1922</a>
+<a href=#1923 id=1923 data-nosnippet>1923</a>    <span class="doccomment">/// Test only: the flush coordinator, for the fsync stall hook.
+<a href=#1924 id=1924 data-nosnippet>1924</a>    </span><span class="attr">#[cfg(test)]
+<a href=#1925 id=1925 data-nosnippet>1925</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>coordinator_for_test(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>FlushCoordinator {
+<a href=#1926 id=1926 data-nosnippet>1926</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.coordinator
+<a href=#1927 id=1927 data-nosnippet>1927</a>    }
+<a href=#1928 id=1928 data-nosnippet>1928</a>
+<a href=#1929 id=1929 data-nosnippet>1929</a>    <span class="doccomment">/// Override the heartbeat staleness threshold (micros; `0` = use the
+<a href=#1930 id=1930 data-nosnippet>1930</a>    /// computed one). Test-only, so liveness assertions need not wait seconds.
+<a href=#1931 id=1931 data-nosnippet>1931</a>    </span><span class="attr">#[cfg(test)]
+<a href=#1932 id=1932 data-nosnippet>1932</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>set_health_staleness_override_micros(<span class="kw-2">&amp;</span><span class="self">self</span>, micros: u64) {
+<a href=#1933 id=1933 data-nosnippet>1933</a>        <span class="self">self</span>.health_staleness_override_micros
+<a href=#1934 id=1934 data-nosnippet>1934</a>            .store(micros, Ordering::Relaxed);
+<a href=#1935 id=1935 data-nosnippet>1935</a>    }
+<a href=#1936 id=1936 data-nosnippet>1936</a>
+<a href=#1937 id=1937 data-nosnippet>1937</a>    <span class="doccomment">/// Whether the background flusher's heartbeat has gone stale
+<a href=#1938 id=1938 data-nosnippet>1938</a>    /// (Issue #3798).
+<a href=#1939 id=1939 data-nosnippet>1939</a>    ///
+<a href=#1940 id=1940 data-nosnippet>1940</a>    /// Two deliberate non-alarms:
+<a href=#1941 id=1941 data-nosnippet>1941</a>    ///
+<a href=#1942 id=1942 data-nosnippet>1942</a>    /// - **No flush thread** (e.g. [`DurabilityMode::Synchronous`]): there is
+<a href=#1943 id=1943 data-nosnippet>1943</a>    ///   no heartbeat that *could* advance, because the write path flushes
+<a href=#1944 id=1944 data-nosnippet>1944</a>    ///   inline. Such a WAL is never stale.
+<a href=#1945 id=1945 data-nosnippet>1945</a>    /// - **Startup**: `last_beat_micros` is seeded at construction time, so a
+<a href=#1946 id=1946 data-nosnippet>1946</a>    ///   system that has not completed its first cycle yet still gets a full
+<a href=#1947 id=1947 data-nosnippet>1947</a>    ///   staleness window of grace instead of tripping instantly.
+<a href=#1948 id=1948 data-nosnippet>1948</a>    ///
+<a href=#1949 id=1949 data-nosnippet>1949</a>    /// Both ends of the comparison come from [`monotonic_micros`], so a clock
+<a href=#1950 id=1950 data-nosnippet>1950</a>    /// step or a suspend/resume can neither invent staleness nor hide it.
+<a href=#1951 id=1951 data-nosnippet>1951</a>    </span><span class="kw">fn </span>heartbeat_stale(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#1952 id=1952 data-nosnippet>1952</a>        <span class="kw">if </span><span class="self">self</span>.flush_thread.is_none() {
+<a href=#1953 id=1953 data-nosnippet>1953</a>            <span class="kw">return </span><span class="bool-val">false</span>;
+<a href=#1954 id=1954 data-nosnippet>1954</a>        }
 <a href=#1955 id=1955 data-nosnippet>1955</a>
-<a href=#1956 id=1956 data-nosnippet>1956</a>    <span class="doccomment">/// Check if the WAL is healthy.
-<a href=#1957 id=1957 data-nosnippet>1957</a>    ///
-<a href=#1958 id=1958 data-nosnippet>1958</a>    /// Returns `true` when the last flush succeeded **and** the background
-<a href=#1959 id=1959 data-nosnippet>1959</a>    /// flusher is still publishing its heartbeat. A frozen heartbeat
-<a href=#1960 id=1960 data-nosnippet>1960</a>    /// (Issue #3798) is reported as unhealthy even though no flush has
-<a href=#1961 id=1961 data-nosnippet>1961</a>    /// errored: a flusher that died or wedged raises no error at all, it just
-<a href=#1962 id=1962 data-nosnippet>1962</a>    /// stops draining, and the first visible symptom would otherwise be
-<a href=#1963 id=1963 data-nosnippet>1963</a>    /// writers blocking on full ring buffers.
-<a href=#1964 id=1964 data-nosnippet>1964</a>    </span><span class="kw">pub fn </span>is_healthy(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#1965 id=1965 data-nosnippet>1965</a>        <span class="self">self</span>.consecutive_flush_errors() == <span class="number">0 </span>&amp;&amp; !<span class="self">self</span>.heartbeat_stale()
+<a href=#1956 id=1956 data-nosnippet>1956</a>        <span class="kw">let </span>threshold_micros = <span class="kw">match </span><span class="self">self
+<a href=#1957 id=1957 data-nosnippet>1957</a>            </span>.health_staleness_override_micros
+<a href=#1958 id=1958 data-nosnippet>1958</a>            .load(Ordering::Relaxed)
+<a href=#1959 id=1959 data-nosnippet>1959</a>        {
+<a href=#1960 id=1960 data-nosnippet>1960</a>            <span class="number">0 </span>=&gt; heartbeat_staleness_threshold(<span class="self">self</span>.flush_interval).as_micros() <span class="kw">as </span>u64,
+<a href=#1961 id=1961 data-nosnippet>1961</a>            overridden =&gt; overridden,
+<a href=#1962 id=1962 data-nosnippet>1962</a>        };
+<a href=#1963 id=1963 data-nosnippet>1963</a>
+<a href=#1964 id=1964 data-nosnippet>1964</a>        <span class="kw">let </span>last_beat = <span class="self">self</span>.last_beat_micros.load(Ordering::Relaxed);
+<a href=#1965 id=1965 data-nosnippet>1965</a>        monotonic_micros().saturating_sub(last_beat) &gt; threshold_micros
 <a href=#1966 id=1966 data-nosnippet>1966</a>    }
 <a href=#1967 id=1967 data-nosnippet>1967</a>
-<a href=#1968 id=1968 data-nosnippet>1968</a>    <span class="doccomment">/// Get the WAL directory path.
-<a href=#1969 id=1969 data-nosnippet>1969</a>    </span><span class="kw">pub fn </span>wal_dir(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>std::path::Path {
-<a href=#1970 id=1970 data-nosnippet>1970</a>        <span class="self">self</span>.coordinator.wal_dir()
-<a href=#1971 id=1971 data-nosnippet>1971</a>    }
-<a href=#1972 id=1972 data-nosnippet>1972</a>
-<a href=#1973 id=1973 data-nosnippet>1973</a>    <span class="doccomment">/// The bound on blocking appends currently in force, in milliseconds
-<a href=#1974 id=1974 data-nosnippet>1974</a>    /// (`0` = unbounded, Issue #3798).
-<a href=#1975 id=1975 data-nosnippet>1975</a>    ///
-<a href=#1976 id=1976 data-nosnippet>1976</a>    /// Exposed so an operator -- or a configuration test -- can confirm which
-<a href=#1977 id=1977 data-nosnippet>1977</a>    /// value actually reached the WAL rather than inferring it from the config
-<a href=#1978 id=1978 data-nosnippet>1978</a>    /// that was handed in.
-<a href=#1979 id=1979 data-nosnippet>1979</a>    </span><span class="kw">pub fn </span>max_append_block_ms(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
-<a href=#1980 id=1980 data-nosnippet>1980</a>        <span class="self">self</span>.wal.config().max_append_block_ms
-<a href=#1981 id=1981 data-nosnippet>1981</a>    }
-<a href=#1982 id=1982 data-nosnippet>1982</a>
-<a href=#1983 id=1983 data-nosnippet>1983</a>    <span class="doccomment">/// Whether this WAL is encrypted at rest (a WAL cipher is configured).
-<a href=#1984 id=1984 data-nosnippet>1984</a>    ///
-<a href=#1985 id=1985 data-nosnippet>1985</a>    /// Used by the index key-rotation cross-layer guard (Issue #488): an
-<a href=#1986 id=1986 data-nosnippet>1986</a>    /// index-only key rotation to a new MEK must refuse while any *other* layer
-<a href=#1987 id=1987 data-nosnippet>1987</a>    /// (WAL/checkpoint/cold) is still encrypted under the current MEK, because
-<a href=#1988 id=1988 data-nosnippet>1988</a>    /// switching the key provider afterward would render those un-rotated files
-<a href=#1989 id=1989 data-nosnippet>1989</a>    /// undecryptable. Never exposes the cipher or any key material.
-<a href=#1990 id=1990 data-nosnippet>1990</a>    </span><span class="attr">#[must_use]
-<a href=#1991 id=1991 data-nosnippet>1991</a>    #[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#1992 id=1992 data-nosnippet>1992</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>is_encrypted(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#1993 id=1993 data-nosnippet>1993</a>        <span class="self">self</span>.wal_keyring.load().is_some()
-<a href=#1994 id=1994 data-nosnippet>1994</a>    }
-<a href=#1995 id=1995 data-nosnippet>1995</a>
-<a href=#1996 id=1996 data-nosnippet>1996</a>    <span class="doccomment">/// The WAL DEK keyring, if this WAL is encrypted (Issues #3617, #3616).
-<a href=#1997 id=1997 data-nosnippet>1997</a>    ///
-<a href=#1998 id=1998 data-nosnippet>1998</a>    /// Exposed so the full-MEK rotation driver can advance the WAL DEK generation
-<a href=#1999 id=1999 data-nosnippet>1999</a>    /// before force-rolling the active segment. Returns a clone of the shared
-<a href=#2000 id=2000 data-nosnippet>2000</a>    /// keyring handle (a cheap `Arc` clone that shares the same inner
-<a href=#2001 id=2001 data-nosnippet>2001</a>    /// generations), so a caller's `add_generation` is observed by every holder.
-<a href=#2002 id=2002 data-nosnippet>2002</a>    /// Never returns key material directly — only the redacting-`Debug` handle.
-<a href=#2003 id=2003 data-nosnippet>2003</a>    </span><span class="attr">#[must_use]
-<a href=#2004 id=2004 data-nosnippet>2004</a>    #[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#2005 id=2005 data-nosnippet>2005</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>wal_keyring(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::encryption::wal_encryption::WalKeyring&gt; {
-<a href=#2006 id=2006 data-nosnippet>2006</a>        <span class="self">self</span>.wal_keyring.load_full().map(|k| (<span class="kw-2">*</span>k).clone())
-<a href=#2007 id=2007 data-nosnippet>2007</a>    }
-<a href=#2008 id=2008 data-nosnippet>2008</a>
-<a href=#2009 id=2009 data-nosnippet>2009</a>    <span class="doccomment">/// Install a WAL DEK keyring at runtime, flipping a live plaintext WAL to
-<a href=#2010 id=2010 data-nosnippet>2010</a>    /// encrypted (Issue #3616 PR2). This is the structural seam the plaintext →
-<a href=#2011 id=2011 data-nosnippet>2011</a>    /// encrypted enable engine drives.
-<a href=#2012 id=2012 data-nosnippet>2012</a>    ///
-<a href=#2013 id=2013 data-nosnippet>2013</a>    /// # Transition
-<a href=#2014 id=2014 data-nosnippet>2014</a>    ///
-<a href=#2015 id=2015 data-nosnippet>2015</a>    /// Only the `None` → `Some` transition is supported here. Installing when a
-<a href=#2016 id=2016 data-nosnippet>2016</a>    /// keyring is already present is **rejected** with a structured error (never
-<a href=#2017 id=2017 data-nosnippet>2017</a>    /// a silent replace, so no data is lost): rotation (`Some` → `Some'`) is the
-<a href=#2018 id=2018 data-nosnippet>2018</a>    /// job of the keyring's own [`add_generation`], not this seam.
-<a href=#2019 id=2019 data-nosnippet>2019</a>    ///
-<a href=#2020 id=2020 data-nosnippet>2020</a>    /// # Crash-consistency / concurrency
-<a href=#2021 id=2021 data-nosnippet>2021</a>    ///
-<a href=#2022 id=2022 data-nosnippet>2022</a>    /// You cannot append encrypted (v18) frames into an already-open plaintext
-<a href=#2023 id=2023 data-nosnippet>2023</a>    /// (v13) segment, so the install runs as the `advance` closure inside the
-<a href=#2024 id=2024 data-nosnippet>2024</a>    /// existing seal→reopen hand-off ([`Self::seal_active_segment_for_rotation`]):
-<a href=#2025 id=2025 data-nosnippet>2025</a>    /// it drains + fsyncs in-flight ring-buffer entries into the current plaintext
-<a href=#2026 id=2026 data-nosnippet>2026</a>    /// segment, seals it, stores the keyring into the shared presence cell, then
-<a href=#2027 id=2027 data-nosnippet>2027</a>    /// opens a fresh segment which is now written in the encrypted keyversioned
-<a href=#2028 id=2028 data-nosnippet>2028</a>    /// format. Because the store happens **between** seal and reopen while holding
-<a href=#2029 id=2029 data-nosnippet>2029</a>    /// the coordinator `writer` mutex, no `flush()` can interleave: every segment's
-<a href=#2030 id=2030 data-nosnippet>2030</a>    /// header and frames use one consistent keyring state, and every acknowledged
-<a href=#2031 id=2031 data-nosnippet>2031</a>    /// append is preserved across the flip.
-<a href=#2032 id=2032 data-nosnippet>2032</a>    ///
-<a href=#2033 id=2033 data-nosnippet>2033</a>    /// The store closure obeys the same lock-order contract as a rotation
-<a href=#2034 id=2034 data-nosnippet>2034</a>    /// `advance`: it only mutates the in-memory presence cell and must not acquire
-<a href=#2035 id=2035 data-nosnippet>2035</a>    /// any lock ordered after `wal` (no cold flush, no `historical`,
-<a href=#2036 id=2036 data-nosnippet>2036</a>    /// no `current_timestamp`).
-<a href=#2037 id=2037 data-nosnippet>2037</a>    ///
-<a href=#2038 id=2038 data-nosnippet>2038</a>    /// [`add_generation`]: crate::encryption::wal_encryption::WalKeyring::add_generation
-<a href=#2039 id=2039 data-nosnippet>2039</a>    </span><span class="comment">// PR2 (#3616) ships this structural install seam; its production consumer is
-<a href=#2040 id=2040 data-nosnippet>2040</a>    // the plaintext → encrypted enable engine (#3616 PR3), which drives it from
-<a href=#2041 id=2041 data-nosnippet>2041</a>    // `enable_encryption` and the startup `install_pending_enable_wal_keyring` hook.
-<a href=#2042 id=2042 data-nosnippet>2042</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#2043 id=2043 data-nosnippet>2043</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>install_wal_keyring(
-<a href=#2044 id=2044 data-nosnippet>2044</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#2045 id=2045 data-nosnippet>2045</a>        keyring: <span class="kw">crate</span>::encryption::wal_encryption::WalKeyring,
-<a href=#2046 id=2046 data-nosnippet>2046</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#2047 id=2047 data-nosnippet>2047</a>        <span class="comment">// Serialize the ENTIRE install — presence check, seal, store, reopen —
-<a href=#2048 id=2048 data-nosnippet>2048</a>        // under a dedicated leaf mutex. Without it, the presence check below runs
-<a href=#2049 id=2049 data-nosnippet>2049</a>        // outside the coordinator `writer` mutex while the store happens inside the
-<a href=#2050 id=2050 data-nosnippet>2050</a>        // seal→reopen hand-off, so two concurrent installers could both observe
-<a href=#2051 id=2051 data-nosnippet>2051</a>        // `None`, both pass the check, and both run seal→store→reopen — the second
-<a href=#2052 id=2052 data-nosnippet>2052</a>        // silently replacing the first keyring and producing an undecryptable
-<a href=#2053 id=2053 data-nosnippet>2053</a>        // segment. Holding this guard for the whole body makes a second concurrent
-<a href=#2054 id=2054 data-nosnippet>2054</a>        // installer block here, then observe `Some`, and take the rejection path.
-<a href=#2055 id=2055 data-nosnippet>2055</a>        </span><span class="kw">let </span>_install_guard = <span class="self">self</span>.install_lock.lock().unwrap_or_else(|e| e.into_inner());
-<a href=#2056 id=2056 data-nosnippet>2056</a>
-<a href=#2057 id=2057 data-nosnippet>2057</a>        <span class="comment">// Reject a double-install: presence is a one-way None → Some transition.
-<a href=#2058 id=2058 data-nosnippet>2058</a>        // Checked (under the install lock) before the seal so an already-encrypted
-<a href=#2059 id=2059 data-nosnippet>2059</a>        // WAL is never re-rolled.
-<a href=#2060 id=2060 data-nosnippet>2060</a>        </span><span class="kw">if </span><span class="self">self</span>.wal_keyring.load().is_some() {
-<a href=#2061 id=2061 data-nosnippet>2061</a>            <span class="comment">// A DISTINGUISHABLE precondition variant (not a generic `WalError`) so
-<a href=#2062 id=2062 data-nosnippet>2062</a>            // the enable engine's `map_wal_install_err` maps ONLY this to
-<a href=#2063 id=2063 data-nosnippet>2063</a>            // FAILED_PRECONDITION and leaves genuine WAL I/O / seal faults as
-<a href=#2064 id=2064 data-nosnippet>2064</a>            // INTERNAL (Issue #3616 PR3). MCP classifies it as FAILED_PRECONDITION.
-<a href=#2065 id=2065 data-nosnippet>2065</a>            </span><span class="kw">return </span><span class="prelude-val">Err</span>(Error::Storage(StorageError::WalKeyringAlreadyInstalled {
-<a href=#2066 id=2066 data-nosnippet>2066</a>                reason: <span class="string">"a WAL keyring is already installed; runtime install only \
-<a href=#2067 id=2067 data-nosnippet>2067</a>                         supports the plaintext → encrypted (None → Some) transition \
-<a href=#2068 id=2068 data-nosnippet>2068</a>                         (key rotation is a separate operation)"
-<a href=#2069 id=2069 data-nosnippet>2069</a>                    </span>.to_string(),
-<a href=#2070 id=2070 data-nosnippet>2070</a>            }));
-<a href=#2071 id=2071 data-nosnippet>2071</a>        }
-<a href=#2072 id=2072 data-nosnippet>2072</a>
-<a href=#2073 id=2073 data-nosnippet>2073</a>        <span class="kw">let </span>cell = Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.wal_keyring);
-<a href=#2074 id=2074 data-nosnippet>2074</a>        <span class="kw">let </span>new_keyring = Arc::new(keyring);
-<a href=#2075 id=2075 data-nosnippet>2075</a>        <span class="comment">// Store into the shared cell strictly between sealing the plaintext
-<a href=#2076 id=2076 data-nosnippet>2076</a>        // segment and opening the fresh (now encrypted) one, under the writer
-<a href=#2077 id=2077 data-nosnippet>2077</a>        // mutex — the atomic hand-off point.
-<a href=#2078 id=2078 data-nosnippet>2078</a>        </span><span class="self">self</span>.seal_active_segment_for_rotation(<span class="kw">move </span>|| {
-<a href=#2079 id=2079 data-nosnippet>2079</a>            cell.store(<span class="prelude-val">Some</span>(new_keyring));
-<a href=#2080 id=2080 data-nosnippet>2080</a>        })
-<a href=#2081 id=2081 data-nosnippet>2081</a>    }
-<a href=#2082 id=2082 data-nosnippet>2082</a>
-<a href=#2083 id=2083 data-nosnippet>2083</a>    <span class="doccomment">/// Uninstall the WAL DEK keyring at runtime, flipping a live encrypted WAL
-<a href=#2084 id=2084 data-nosnippet>2084</a>    /// back to plaintext (Issue #3616 PR4). This is the structural seam the
-<a href=#2085 id=2085 data-nosnippet>2085</a>    /// encrypted → plaintext DISABLE engine drives — the exact inverse of
-<a href=#2086 id=2086 data-nosnippet>2086</a>    /// [`Self::install_wal_keyring`].
-<a href=#2087 id=2087 data-nosnippet>2087</a>    ///
-<a href=#2088 id=2088 data-nosnippet>2088</a>    /// # Transition
-<a href=#2089 id=2089 data-nosnippet>2089</a>    ///
-<a href=#2090 id=2090 data-nosnippet>2090</a>    /// Only the `Some` → `None` transition is supported here. Uninstalling when
-<a href=#2091 id=2091 data-nosnippet>2091</a>    /// NO keyring is present is **rejected** with a structured error (never a
-<a href=#2092 id=2092 data-nosnippet>2092</a>    /// silent no-op or a spurious segment roll): a caller cannot disable
-<a href=#2093 id=2093 data-nosnippet>2093</a>    /// encryption on an already-plaintext WAL.
-<a href=#2094 id=2094 data-nosnippet>2094</a>    ///
-<a href=#2095 id=2095 data-nosnippet>2095</a>    /// # Crash-consistency / concurrency
-<a href=#2096 id=2096 data-nosnippet>2096</a>    ///
-<a href=#2097 id=2097 data-nosnippet>2097</a>    /// Symmetric to install: you cannot append plaintext (v13) frames into an
-<a href=#2098 id=2098 data-nosnippet>2098</a>    /// already-open encrypted (v18) segment, so the uninstall runs as the
-<a href=#2099 id=2099 data-nosnippet>2099</a>    /// `advance` closure inside the same seal→reopen hand-off
-<a href=#2100 id=2100 data-nosnippet>2100</a>    /// ([`Self::seal_active_segment_for_rotation`]): it drains + fsyncs in-flight
-<a href=#2101 id=2101 data-nosnippet>2101</a>    /// ring-buffer entries into the current encrypted segment, seals it, stores
-<a href=#2102 id=2102 data-nosnippet>2102</a>    /// `None` into the shared presence cell, then opens a fresh segment which is
-<a href=#2103 id=2103 data-nosnippet>2103</a>    /// now written in the plaintext string-label format. Because the store
-<a href=#2104 id=2104 data-nosnippet>2104</a>    /// happens **between** seal and reopen while holding the coordinator `writer`
-<a href=#2105 id=2105 data-nosnippet>2105</a>    /// mutex, no `flush()` can interleave: every segment's header and frames use
-<a href=#2106 id=2106 data-nosnippet>2106</a>    /// one consistent keyring state, and every acknowledged append is preserved
-<a href=#2107 id=2107 data-nosnippet>2107</a>    /// across the flip.
+<a href=#1968 id=1968 data-nosnippet>1968</a>    <span class="doccomment">/// Check if the WAL is healthy.
+<a href=#1969 id=1969 data-nosnippet>1969</a>    ///
+<a href=#1970 id=1970 data-nosnippet>1970</a>    /// Returns `true` when the last flush succeeded **and** the background
+<a href=#1971 id=1971 data-nosnippet>1971</a>    /// flusher is still publishing its heartbeat. A frozen heartbeat
+<a href=#1972 id=1972 data-nosnippet>1972</a>    /// (Issue #3798) is reported as unhealthy even though no flush has
+<a href=#1973 id=1973 data-nosnippet>1973</a>    /// errored: a flusher that died or wedged raises no error at all, it just
+<a href=#1974 id=1974 data-nosnippet>1974</a>    /// stops draining, and the first visible symptom would otherwise be
+<a href=#1975 id=1975 data-nosnippet>1975</a>    /// writers blocking on full ring buffers.
+<a href=#1976 id=1976 data-nosnippet>1976</a>    </span><span class="kw">pub fn </span>is_healthy(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#1977 id=1977 data-nosnippet>1977</a>        <span class="self">self</span>.consecutive_flush_errors() == <span class="number">0 </span>&amp;&amp; !<span class="self">self</span>.heartbeat_stale()
+<a href=#1978 id=1978 data-nosnippet>1978</a>    }
+<a href=#1979 id=1979 data-nosnippet>1979</a>
+<a href=#1980 id=1980 data-nosnippet>1980</a>    <span class="doccomment">/// Get the WAL directory path.
+<a href=#1981 id=1981 data-nosnippet>1981</a>    </span><span class="kw">pub fn </span>wal_dir(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>std::path::Path {
+<a href=#1982 id=1982 data-nosnippet>1982</a>        <span class="self">self</span>.coordinator.wal_dir()
+<a href=#1983 id=1983 data-nosnippet>1983</a>    }
+<a href=#1984 id=1984 data-nosnippet>1984</a>
+<a href=#1985 id=1985 data-nosnippet>1985</a>    <span class="doccomment">/// The bound on blocking appends currently in force, in milliseconds
+<a href=#1986 id=1986 data-nosnippet>1986</a>    /// (`0` = unbounded, Issue #3798).
+<a href=#1987 id=1987 data-nosnippet>1987</a>    ///
+<a href=#1988 id=1988 data-nosnippet>1988</a>    /// Exposed so an operator -- or a configuration test -- can confirm which
+<a href=#1989 id=1989 data-nosnippet>1989</a>    /// value actually reached the WAL rather than inferring it from the config
+<a href=#1990 id=1990 data-nosnippet>1990</a>    /// that was handed in.
+<a href=#1991 id=1991 data-nosnippet>1991</a>    </span><span class="kw">pub fn </span>max_append_block_ms(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; u64 {
+<a href=#1992 id=1992 data-nosnippet>1992</a>        <span class="self">self</span>.wal.config().max_append_block_ms
+<a href=#1993 id=1993 data-nosnippet>1993</a>    }
+<a href=#1994 id=1994 data-nosnippet>1994</a>
+<a href=#1995 id=1995 data-nosnippet>1995</a>    <span class="doccomment">/// Whether this WAL is encrypted at rest (a WAL cipher is configured).
+<a href=#1996 id=1996 data-nosnippet>1996</a>    ///
+<a href=#1997 id=1997 data-nosnippet>1997</a>    /// Used by the index key-rotation cross-layer guard (Issue #488): an
+<a href=#1998 id=1998 data-nosnippet>1998</a>    /// index-only key rotation to a new MEK must refuse while any *other* layer
+<a href=#1999 id=1999 data-nosnippet>1999</a>    /// (WAL/checkpoint/cold) is still encrypted under the current MEK, because
+<a href=#2000 id=2000 data-nosnippet>2000</a>    /// switching the key provider afterward would render those un-rotated files
+<a href=#2001 id=2001 data-nosnippet>2001</a>    /// undecryptable. Never exposes the cipher or any key material.
+<a href=#2002 id=2002 data-nosnippet>2002</a>    </span><span class="attr">#[must_use]
+<a href=#2003 id=2003 data-nosnippet>2003</a>    #[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#2004 id=2004 data-nosnippet>2004</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>is_encrypted(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#2005 id=2005 data-nosnippet>2005</a>        <span class="self">self</span>.wal_keyring.load().is_some()
+<a href=#2006 id=2006 data-nosnippet>2006</a>    }
+<a href=#2007 id=2007 data-nosnippet>2007</a>
+<a href=#2008 id=2008 data-nosnippet>2008</a>    <span class="doccomment">/// The WAL DEK keyring, if this WAL is encrypted (Issues #3617, #3616).
+<a href=#2009 id=2009 data-nosnippet>2009</a>    ///
+<a href=#2010 id=2010 data-nosnippet>2010</a>    /// Exposed so the full-MEK rotation driver can advance the WAL DEK generation
+<a href=#2011 id=2011 data-nosnippet>2011</a>    /// before force-rolling the active segment. Returns a clone of the shared
+<a href=#2012 id=2012 data-nosnippet>2012</a>    /// keyring handle (a cheap `Arc` clone that shares the same inner
+<a href=#2013 id=2013 data-nosnippet>2013</a>    /// generations), so a caller's `add_generation` is observed by every holder.
+<a href=#2014 id=2014 data-nosnippet>2014</a>    /// Never returns key material directly — only the redacting-`Debug` handle.
+<a href=#2015 id=2015 data-nosnippet>2015</a>    </span><span class="attr">#[must_use]
+<a href=#2016 id=2016 data-nosnippet>2016</a>    #[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#2017 id=2017 data-nosnippet>2017</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>wal_keyring(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::encryption::wal_encryption::WalKeyring&gt; {
+<a href=#2018 id=2018 data-nosnippet>2018</a>        <span class="self">self</span>.wal_keyring.load_full().map(|k| (<span class="kw-2">*</span>k).clone())
+<a href=#2019 id=2019 data-nosnippet>2019</a>    }
+<a href=#2020 id=2020 data-nosnippet>2020</a>
+<a href=#2021 id=2021 data-nosnippet>2021</a>    <span class="doccomment">/// Install a WAL DEK keyring at runtime, flipping a live plaintext WAL to
+<a href=#2022 id=2022 data-nosnippet>2022</a>    /// encrypted (Issue #3616 PR2). This is the structural seam the plaintext →
+<a href=#2023 id=2023 data-nosnippet>2023</a>    /// encrypted enable engine drives.
+<a href=#2024 id=2024 data-nosnippet>2024</a>    ///
+<a href=#2025 id=2025 data-nosnippet>2025</a>    /// # Transition
+<a href=#2026 id=2026 data-nosnippet>2026</a>    ///
+<a href=#2027 id=2027 data-nosnippet>2027</a>    /// Only the `None` → `Some` transition is supported here. Installing when a
+<a href=#2028 id=2028 data-nosnippet>2028</a>    /// keyring is already present is **rejected** with a structured error (never
+<a href=#2029 id=2029 data-nosnippet>2029</a>    /// a silent replace, so no data is lost): rotation (`Some` → `Some'`) is the
+<a href=#2030 id=2030 data-nosnippet>2030</a>    /// job of the keyring's own [`add_generation`], not this seam.
+<a href=#2031 id=2031 data-nosnippet>2031</a>    ///
+<a href=#2032 id=2032 data-nosnippet>2032</a>    /// # Crash-consistency / concurrency
+<a href=#2033 id=2033 data-nosnippet>2033</a>    ///
+<a href=#2034 id=2034 data-nosnippet>2034</a>    /// You cannot append encrypted (v18) frames into an already-open plaintext
+<a href=#2035 id=2035 data-nosnippet>2035</a>    /// (v13) segment, so the install runs as the `advance` closure inside the
+<a href=#2036 id=2036 data-nosnippet>2036</a>    /// existing seal→reopen hand-off ([`Self::seal_active_segment_for_rotation`]):
+<a href=#2037 id=2037 data-nosnippet>2037</a>    /// it drains + fsyncs in-flight ring-buffer entries into the current plaintext
+<a href=#2038 id=2038 data-nosnippet>2038</a>    /// segment, seals it, stores the keyring into the shared presence cell, then
+<a href=#2039 id=2039 data-nosnippet>2039</a>    /// opens a fresh segment which is now written in the encrypted keyversioned
+<a href=#2040 id=2040 data-nosnippet>2040</a>    /// format. Because the store happens **between** seal and reopen while holding
+<a href=#2041 id=2041 data-nosnippet>2041</a>    /// the coordinator `writer` mutex, no `flush()` can interleave: every segment's
+<a href=#2042 id=2042 data-nosnippet>2042</a>    /// header and frames use one consistent keyring state, and every acknowledged
+<a href=#2043 id=2043 data-nosnippet>2043</a>    /// append is preserved across the flip.
+<a href=#2044 id=2044 data-nosnippet>2044</a>    ///
+<a href=#2045 id=2045 data-nosnippet>2045</a>    /// The store closure obeys the same lock-order contract as a rotation
+<a href=#2046 id=2046 data-nosnippet>2046</a>    /// `advance`: it only mutates the in-memory presence cell and must not acquire
+<a href=#2047 id=2047 data-nosnippet>2047</a>    /// any lock ordered after `wal` (no cold flush, no `historical`,
+<a href=#2048 id=2048 data-nosnippet>2048</a>    /// no `current_timestamp`).
+<a href=#2049 id=2049 data-nosnippet>2049</a>    ///
+<a href=#2050 id=2050 data-nosnippet>2050</a>    /// [`add_generation`]: crate::encryption::wal_encryption::WalKeyring::add_generation
+<a href=#2051 id=2051 data-nosnippet>2051</a>    </span><span class="comment">// PR2 (#3616) ships this structural install seam; its production consumer is
+<a href=#2052 id=2052 data-nosnippet>2052</a>    // the plaintext → encrypted enable engine (#3616 PR3), which drives it from
+<a href=#2053 id=2053 data-nosnippet>2053</a>    // `enable_encryption` and the startup `install_pending_enable_wal_keyring` hook.
+<a href=#2054 id=2054 data-nosnippet>2054</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#2055 id=2055 data-nosnippet>2055</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>install_wal_keyring(
+<a href=#2056 id=2056 data-nosnippet>2056</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#2057 id=2057 data-nosnippet>2057</a>        keyring: <span class="kw">crate</span>::encryption::wal_encryption::WalKeyring,
+<a href=#2058 id=2058 data-nosnippet>2058</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#2059 id=2059 data-nosnippet>2059</a>        <span class="comment">// Serialize the ENTIRE install — presence check, seal, store, reopen —
+<a href=#2060 id=2060 data-nosnippet>2060</a>        // under a dedicated leaf mutex. Without it, the presence check below runs
+<a href=#2061 id=2061 data-nosnippet>2061</a>        // outside the coordinator `writer` mutex while the store happens inside the
+<a href=#2062 id=2062 data-nosnippet>2062</a>        // seal→reopen hand-off, so two concurrent installers could both observe
+<a href=#2063 id=2063 data-nosnippet>2063</a>        // `None`, both pass the check, and both run seal→store→reopen — the second
+<a href=#2064 id=2064 data-nosnippet>2064</a>        // silently replacing the first keyring and producing an undecryptable
+<a href=#2065 id=2065 data-nosnippet>2065</a>        // segment. Holding this guard for the whole body makes a second concurrent
+<a href=#2066 id=2066 data-nosnippet>2066</a>        // installer block here, then observe `Some`, and take the rejection path.
+<a href=#2067 id=2067 data-nosnippet>2067</a>        </span><span class="kw">let </span>_install_guard = <span class="self">self</span>.install_lock.lock().unwrap_or_else(|e| e.into_inner());
+<a href=#2068 id=2068 data-nosnippet>2068</a>
+<a href=#2069 id=2069 data-nosnippet>2069</a>        <span class="comment">// Reject a double-install: presence is a one-way None → Some transition.
+<a href=#2070 id=2070 data-nosnippet>2070</a>        // Checked (under the install lock) before the seal so an already-encrypted
+<a href=#2071 id=2071 data-nosnippet>2071</a>        // WAL is never re-rolled.
+<a href=#2072 id=2072 data-nosnippet>2072</a>        </span><span class="kw">if </span><span class="self">self</span>.wal_keyring.load().is_some() {
+<a href=#2073 id=2073 data-nosnippet>2073</a>            <span class="comment">// A DISTINGUISHABLE precondition variant (not a generic `WalError`) so
+<a href=#2074 id=2074 data-nosnippet>2074</a>            // the enable engine's `map_wal_install_err` maps ONLY this to
+<a href=#2075 id=2075 data-nosnippet>2075</a>            // FAILED_PRECONDITION and leaves genuine WAL I/O / seal faults as
+<a href=#2076 id=2076 data-nosnippet>2076</a>            // INTERNAL (Issue #3616 PR3). MCP classifies it as FAILED_PRECONDITION.
+<a href=#2077 id=2077 data-nosnippet>2077</a>            </span><span class="kw">return </span><span class="prelude-val">Err</span>(Error::Storage(StorageError::WalKeyringAlreadyInstalled {
+<a href=#2078 id=2078 data-nosnippet>2078</a>                reason: <span class="string">"a WAL keyring is already installed; runtime install only \
+<a href=#2079 id=2079 data-nosnippet>2079</a>                         supports the plaintext → encrypted (None → Some) transition \
+<a href=#2080 id=2080 data-nosnippet>2080</a>                         (key rotation is a separate operation)"
+<a href=#2081 id=2081 data-nosnippet>2081</a>                    </span>.to_string(),
+<a href=#2082 id=2082 data-nosnippet>2082</a>            }));
+<a href=#2083 id=2083 data-nosnippet>2083</a>        }
+<a href=#2084 id=2084 data-nosnippet>2084</a>
+<a href=#2085 id=2085 data-nosnippet>2085</a>        <span class="kw">let </span>cell = Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.wal_keyring);
+<a href=#2086 id=2086 data-nosnippet>2086</a>        <span class="kw">let </span>new_keyring = Arc::new(keyring);
+<a href=#2087 id=2087 data-nosnippet>2087</a>        <span class="comment">// Store into the shared cell strictly between sealing the plaintext
+<a href=#2088 id=2088 data-nosnippet>2088</a>        // segment and opening the fresh (now encrypted) one, under the writer
+<a href=#2089 id=2089 data-nosnippet>2089</a>        // mutex — the atomic hand-off point.
+<a href=#2090 id=2090 data-nosnippet>2090</a>        </span><span class="self">self</span>.seal_active_segment_for_rotation(<span class="kw">move </span>|| {
+<a href=#2091 id=2091 data-nosnippet>2091</a>            cell.store(<span class="prelude-val">Some</span>(new_keyring));
+<a href=#2092 id=2092 data-nosnippet>2092</a>        })
+<a href=#2093 id=2093 data-nosnippet>2093</a>    }
+<a href=#2094 id=2094 data-nosnippet>2094</a>
+<a href=#2095 id=2095 data-nosnippet>2095</a>    <span class="doccomment">/// Uninstall the WAL DEK keyring at runtime, flipping a live encrypted WAL
+<a href=#2096 id=2096 data-nosnippet>2096</a>    /// back to plaintext (Issue #3616 PR4). This is the structural seam the
+<a href=#2097 id=2097 data-nosnippet>2097</a>    /// encrypted → plaintext DISABLE engine drives — the exact inverse of
+<a href=#2098 id=2098 data-nosnippet>2098</a>    /// [`Self::install_wal_keyring`].
+<a href=#2099 id=2099 data-nosnippet>2099</a>    ///
+<a href=#2100 id=2100 data-nosnippet>2100</a>    /// # Transition
+<a href=#2101 id=2101 data-nosnippet>2101</a>    ///
+<a href=#2102 id=2102 data-nosnippet>2102</a>    /// Only the `Some` → `None` transition is supported here. Uninstalling when
+<a href=#2103 id=2103 data-nosnippet>2103</a>    /// NO keyring is present is **rejected** with a structured error (never a
+<a href=#2104 id=2104 data-nosnippet>2104</a>    /// silent no-op or a spurious segment roll): a caller cannot disable
+<a href=#2105 id=2105 data-nosnippet>2105</a>    /// encryption on an already-plaintext WAL.
+<a href=#2106 id=2106 data-nosnippet>2106</a>    ///
+<a href=#2107 id=2107 data-nosnippet>2107</a>    /// # Crash-consistency / concurrency
 <a href=#2108 id=2108 data-nosnippet>2108</a>    ///
-<a href=#2109 id=2109 data-nosnippet>2109</a>    /// # Read capability after uninstall
-<a href=#2110 id=2110 data-nosnippet>2110</a>    ///
-<a href=#2111 id=2111 data-nosnippet>2111</a>    /// Dropping the keyring removes read-decrypt capability from the live cell,
-<a href=#2112 id=2112 data-nosnippet>2112</a>    /// so [`Self::read_from`] (which snapshots the cell) can no longer decode the
-<a href=#2113 id=2113 data-nosnippet>2113</a>    /// pre-uninstall encrypted segments still on disk. This is expected and
-<a href=#2114 id=2114 data-nosnippet>2114</a>    /// mirrors the enable engine's inverse concern (its retired plaintext
-<a href=#2115 id=2115 data-nosnippet>2115</a>    /// segments must be *deleted* for security): the DISABLE driver captures a
-<a href=#2116 id=2116 data-nosnippet>2116</a>    /// plaintext index snapshot of all pre-uninstall state, then RETIRES those
-<a href=#2117 id=2117 data-nosnippet>2117</a>    /// encrypted segments, so a reopen reconstructs from the plaintext snapshot
-<a href=#2118 id=2118 data-nosnippet>2118</a>    /// and replays only the fresh plaintext segment. The retire is a separate
-<a href=#2119 id=2119 data-nosnippet>2119</a>    /// driver step (mirroring [`install_wal_keyring`]'s retire being separate),
-<a href=#2120 id=2120 data-nosnippet>2120</a>    /// not part of this seam.
-<a href=#2121 id=2121 data-nosnippet>2121</a>    ///
-<a href=#2122 id=2122 data-nosnippet>2122</a>    /// The store closure obeys the same lock-order contract as a rotation
-<a href=#2123 id=2123 data-nosnippet>2123</a>    /// `advance`: it only mutates the in-memory presence cell and must not
-<a href=#2124 id=2124 data-nosnippet>2124</a>    /// acquire any lock ordered after `wal`.
-<a href=#2125 id=2125 data-nosnippet>2125</a>    ///
-<a href=#2126 id=2126 data-nosnippet>2126</a>    /// [`install_wal_keyring`]: Self::install_wal_keyring
-<a href=#2127 id=2127 data-nosnippet>2127</a>    </span><span class="comment">// PR4 (#3616) ships this structural uninstall seam; its production consumer is
-<a href=#2128 id=2128 data-nosnippet>2128</a>    // the encrypted → plaintext disable engine (#3616 PR4), which drives it from
-<a href=#2129 id=2129 data-nosnippet>2129</a>    // `disable_encryption` and the startup disable-resume hook.
-<a href=#2130 id=2130 data-nosnippet>2130</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#2131 id=2131 data-nosnippet>2131</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>uninstall_wal_keyring(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#2132 id=2132 data-nosnippet>2132</a>        <span class="comment">// Serialize the ENTIRE uninstall — presence check, seal, store, reopen —
-<a href=#2133 id=2133 data-nosnippet>2133</a>        // under the same dedicated leaf mutex install uses. Without it, two
-<a href=#2134 id=2134 data-nosnippet>2134</a>        // concurrent uninstallers could both observe `Some`, both pass the check,
-<a href=#2135 id=2135 data-nosnippet>2135</a>        // and both run seal→store→reopen — the second sealing an already-plaintext
-<a href=#2136 id=2136 data-nosnippet>2136</a>        // segment spuriously. Holding this guard for the whole body makes a second
-<a href=#2137 id=2137 data-nosnippet>2137</a>        // concurrent uninstaller block here, then observe `None`, and take the
-<a href=#2138 id=2138 data-nosnippet>2138</a>        // rejection path. It also serializes install against uninstall (both take
-<a href=#2139 id=2139 data-nosnippet>2139</a>        // this same leaf), so the presence transition is never torn.
-<a href=#2140 id=2140 data-nosnippet>2140</a>        </span><span class="kw">let </span>_install_guard = <span class="self">self</span>.install_lock.lock().unwrap_or_else(|e| e.into_inner());
-<a href=#2141 id=2141 data-nosnippet>2141</a>
-<a href=#2142 id=2142 data-nosnippet>2142</a>        <span class="comment">// Reject when there is nothing to uninstall: presence must be `Some` for
-<a href=#2143 id=2143 data-nosnippet>2143</a>        // this one-way Some → None transition. Checked (under the install lock)
-<a href=#2144 id=2144 data-nosnippet>2144</a>        // before the seal so an already-plaintext WAL is never re-rolled.
-<a href=#2145 id=2145 data-nosnippet>2145</a>        </span><span class="kw">if </span><span class="self">self</span>.wal_keyring.load().is_none() {
-<a href=#2146 id=2146 data-nosnippet>2146</a>            <span class="comment">// A DISTINGUISHABLE precondition variant (not a generic `WalError`) so
-<a href=#2147 id=2147 data-nosnippet>2147</a>            // the disable engine maps ONLY this to FAILED_PRECONDITION and leaves
-<a href=#2148 id=2148 data-nosnippet>2148</a>            // genuine WAL I/O / seal faults as INTERNAL (Issue #3616 PR4). MCP
-<a href=#2149 id=2149 data-nosnippet>2149</a>            // classifies it as FAILED_PRECONDITION.
-<a href=#2150 id=2150 data-nosnippet>2150</a>            </span><span class="kw">return </span><span class="prelude-val">Err</span>(Error::Storage(StorageError::WalKeyringNotInstalled {
-<a href=#2151 id=2151 data-nosnippet>2151</a>                reason: <span class="string">"no WAL keyring is installed; runtime uninstall only supports the \
-<a href=#2152 id=2152 data-nosnippet>2152</a>                         encrypted → plaintext (Some → None) transition (a plaintext WAL is \
-<a href=#2153 id=2153 data-nosnippet>2153</a>                         already un-encrypted)"
-<a href=#2154 id=2154 data-nosnippet>2154</a>                    </span>.to_string(),
-<a href=#2155 id=2155 data-nosnippet>2155</a>            }));
-<a href=#2156 id=2156 data-nosnippet>2156</a>        }
-<a href=#2157 id=2157 data-nosnippet>2157</a>
-<a href=#2158 id=2158 data-nosnippet>2158</a>        <span class="kw">let </span>cell = Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.wal_keyring);
-<a href=#2159 id=2159 data-nosnippet>2159</a>        <span class="comment">// Store `None` into the shared cell strictly between sealing the encrypted
-<a href=#2160 id=2160 data-nosnippet>2160</a>        // segment and opening the fresh (now plaintext) one, under the writer
-<a href=#2161 id=2161 data-nosnippet>2161</a>        // mutex — the atomic hand-off point, the exact inverse of install.
-<a href=#2162 id=2162 data-nosnippet>2162</a>        </span><span class="self">self</span>.seal_active_segment_for_rotation(<span class="kw">move </span>|| {
-<a href=#2163 id=2163 data-nosnippet>2163</a>            cell.store(<span class="prelude-val">None</span>);
-<a href=#2164 id=2164 data-nosnippet>2164</a>        })
-<a href=#2165 id=2165 data-nosnippet>2165</a>    }
-<a href=#2166 id=2166 data-nosnippet>2166</a>
-<a href=#2167 id=2167 data-nosnippet>2167</a>    <span class="doccomment">/// Whether every on-disk WAL segment is stamped with `key_version` — the
-<a href=#2168 id=2168 data-nosnippet>2168</a>    /// rotation driver's "old generation fully retired" signal (Issue #3617).
-<a href=#2169 id=2169 data-nosnippet>2169</a>    /// See [`FlushCoordinator::all_segments_use_key_version`].
-<a href=#2170 id=2170 data-nosnippet>2170</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#2171 id=2171 data-nosnippet>2171</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>all_segments_use_key_version(<span class="kw-2">&amp;</span><span class="self">self</span>, key_version: u32) -&gt; bool {
-<a href=#2172 id=2172 data-nosnippet>2172</a>        <span class="self">self</span>.coordinator.all_segments_use_key_version(key_version)
-<a href=#2173 id=2173 data-nosnippet>2173</a>    }
-<a href=#2174 id=2174 data-nosnippet>2174</a>
-<a href=#2175 id=2175 data-nosnippet>2175</a>    <span class="doccomment">/// Retire (delete) every sealed old-generation WAL segment, keeping only
-<a href=#2176 id=2176 data-nosnippet>2176</a>    /// segments stamped `keep_key_version` and the active segment (Issue #3617).
-<a href=#2177 id=2177 data-nosnippet>2177</a>    /// See [`FlushCoordinator::retire_old_generation_segments`].
-<a href=#2178 id=2178 data-nosnippet>2178</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#2179 id=2179 data-nosnippet>2179</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>retire_old_generation_segments(<span class="kw-2">&amp;</span><span class="self">self</span>, keep_key_version: u32) -&gt; <span class="prelude-ty">Result</span>&lt;usize&gt; {
-<a href=#2180 id=2180 data-nosnippet>2180</a>        <span class="self">self</span>.coordinator
-<a href=#2181 id=2181 data-nosnippet>2181</a>            .retire_old_generation_segments(keep_key_version)
-<a href=#2182 id=2182 data-nosnippet>2182</a>    }
-<a href=#2183 id=2183 data-nosnippet>2183</a>
-<a href=#2184 id=2184 data-nosnippet>2184</a>    <span class="doccomment">/// Force-roll the active WAL segment for a full-MEK key rotation (Issue
-<a href=#2185 id=2185 data-nosnippet>2185</a>    /// #3617): drain and durably flush every in-flight ring-buffer entry into
-<a href=#2186 id=2186 data-nosnippet>2186</a>    /// the CURRENT (old-generation) segment, then atomically seal it, run
-<a href=#2187 id=2187 data-nosnippet>2187</a>    /// `advance` (which flips the WAL keyring to the new generation), and open a
-<a href=#2188 id=2188 data-nosnippet>2188</a>    /// fresh segment stamped with — and encrypting under — the new generation.
-<a href=#2189 id=2189 data-nosnippet>2189</a>    ///
-<a href=#2190 id=2190 data-nosnippet>2190</a>    /// # Quiesce / correctness
-<a href=#2191 id=2191 data-nosnippet>2191</a>    ///
-<a href=#2192 id=2192 data-nosnippet>2192</a>    /// Appends land in the lock-free ring buffer BEFORE any flush. One bounded
-<a href=#2193 id=2193 data-nosnippet>2193</a>    /// acquisition of the segment writer lock covers the drain, the flush (with
-<a href=#2194 id=2194 data-nosnippet>2194</a>    /// fsync) into the old segment, the seal, `advance`, and the reopen
-<a href=#2195 id=2195 data-nosnippet>2195</a>    /// (Issue #3804). Every flush also holds this lock while it reads the write
-<a href=#2196 id=2196 data-nosnippet>2196</a>    /// cipher and writes the segment header — so the (segment header
-<a href=#2197 id=2197 data-nosnippet>2197</a>    /// generation, frame-encrypting generation) pair is always consistent and a
-<a href=#2198 id=2198 data-nosnippet>2198</a>    /// batch can never straddle two generations. Any append racing the roll is
-<a href=#2199 id=2199 data-nosnippet>2199</a>    /// picked up by the next flush and written to the segment that is current
-<a href=#2200 id=2200 data-nosnippet>2200</a>    /// then. `advance` runs while holding only the segment writer lock, so it
-<a href=#2201 id=2201 data-nosnippet>2201</a>    /// must not acquire any lock ordered after `wal` (no cold flush inside it).
-<a href=#2202 id=2202 data-nosnippet>2202</a>    ///
-<a href=#2203 id=2203 data-nosnippet>2203</a>    /// # Errors
-<a href=#2204 id=2204 data-nosnippet>2204</a>    ///
-<a href=#2205 id=2205 data-nosnippet>2205</a>    /// Fails when the segment writer lock is not free within
-<a href=#2206 id=2206 data-nosnippet>2206</a>    /// `acquire_timeout_ms`. Then nothing is drained and `advance` does not run.
-<a href=#2207 id=2207 data-nosnippet>2207</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
-<a href=#2208 id=2208 data-nosnippet>2208</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>seal_active_segment_for_rotation&lt;F: FnOnce()&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>, advance: F) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#2209 id=2209 data-nosnippet>2209</a>        <span class="comment">// One bounded acquisition of the segment writer lock (Issue #3804):
-<a href=#2210 id=2210 data-nosnippet>2210</a>        // 1. drain + flush all pending entries into the old segment, with
-<a href=#2211 id=2211 data-nosnippet>2211</a>        //    fsync, so nothing acknowledged is left only in the ring buffer;
-<a href=#2212 id=2212 data-nosnippet>2212</a>        // 2. seal old + flip keyring + open new.
-<a href=#2213 id=2213 data-nosnippet>2213</a>        // On a timeout nothing is drained and `advance` does not run.
-<a href=#2214 id=2214 data-nosnippet>2214</a>        //
-<a href=#2215 id=2215 data-nosnippet>2215</a>        // A seal or reopen failure fails the epoch. Entries that reached disk
-<a href=#2216 id=2216 data-nosnippet>2216</a>        // may then report an error. This is safe: no lost entry is reported
-<a href=#2217 id=2217 data-nosnippet>2217</a>        // as durable (Issue #3908).
-<a href=#2218 id=2218 data-nosnippet>2218</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>opened = <span class="prelude-val">None</span>;
-<a href=#2219 id=2219 data-nosnippet>2219</a>        <span class="kw">let </span>result = <span class="self">self
-<a href=#2220 id=2220 data-nosnippet>2220</a>            </span>.coordinator
-<a href=#2221 id=2221 data-nosnippet>2221</a>            .rotate_drained(|| <span class="self">self</span>.drain_ring_and_open_epoch(<span class="kw-2">&amp;mut </span>opened), advance);
-<a href=#2222 id=2222 data-nosnippet>2222</a>        <span class="self">self</span>.deliver_drain_outcome(opened, <span class="kw-2">&amp;</span>result);
-<a href=#2223 id=2223 data-nosnippet>2223</a>        result
-<a href=#2224 id=2224 data-nosnippet>2224</a>    }
-<a href=#2225 id=2225 data-nosnippet>2225</a>
-<a href=#2226 id=2226 data-nosnippet>2226</a>    <span class="doccomment">/// Read WAL entries from disk, starting from the specified LSN.
-<a href=#2227 id=2227 data-nosnippet>2227</a>    ///
-<a href=#2228 id=2228 data-nosnippet>2228</a>    /// This reads all segment files in the WAL directory and returns entries
-<a href=#2229 id=2229 data-nosnippet>2229</a>    /// with LSN &gt;= start_lsn. Used for recovery.
-<a href=#2230 id=2230 data-nosnippet>2230</a>    ///
-<a href=#2231 id=2231 data-nosnippet>2231</a>    /// Honors the configured crash-torn-tail recovery policy (Issue #3433): by
-<a href=#2232 id=2232 data-nosnippet>2232</a>    /// default an undecodable trailing entry in the final segment stops replay
-<a href=#2233 id=2233 data-nosnippet>2233</a>    /// there (keeping the intact prefix); with `tolerate_torn_tail = false` any
-<a href=#2234 id=2234 data-nosnippet>2234</a>    /// parse failure hard-errors.
-<a href=#2235 id=2235 data-nosnippet>2235</a>    </span><span class="kw">pub fn </span>read_from(<span class="kw-2">&amp;</span><span class="self">self</span>, start_lsn: LSN) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">super</span>::WalEntry&gt;&gt; {
-<a href=#2236 id=2236 data-nosnippet>2236</a>        <span class="comment">// Thread the configured WAL cipher (if any) into the reader: encrypted
-<a href=#2237 id=2237 data-nosnippet>2237</a>        // segments cannot be decoded without it, so an encryption-at-rest
-<a href=#2238 id=2238 data-nosnippet>2238</a>        // database replaying its WAL tail after a crash must decrypt here.
-<a href=#2239 id=2239 data-nosnippet>2239</a>        // Passing `None` (no encryption) preserves plaintext behavior exactly.
-<a href=#2240 id=2240 data-nosnippet>2240</a>        // Snapshot the shared presence cell for the duration of the read. Holding
-<a href=#2241 id=2241 data-nosnippet>2241</a>        // the guard keeps the loaded keyring alive while the reader borrows it.
-<a href=#2242 id=2242 data-nosnippet>2242</a>        </span><span class="kw">let </span>keyring_guard = <span class="self">self</span>.wal_keyring.load();
-<a href=#2243 id=2243 data-nosnippet>2243</a>        <span class="kw">crate</span>::storage::wal::segment_reader::read_entries_from_dir_with_keyring(
-<a href=#2244 id=2244 data-nosnippet>2244</a>            <span class="self">self</span>.wal_dir(),
-<a href=#2245 id=2245 data-nosnippet>2245</a>            start_lsn,
-<a href=#2246 id=2246 data-nosnippet>2246</a>            keyring_guard.as_ref().map(|k| k.as_ref()),
-<a href=#2247 id=2247 data-nosnippet>2247</a>            <span class="self">self</span>.tolerate_torn_tail,
-<a href=#2248 id=2248 data-nosnippet>2248</a>        )
-<a href=#2249 id=2249 data-nosnippet>2249</a>    }
-<a href=#2250 id=2250 data-nosnippet>2250</a>
-<a href=#2251 id=2251 data-nosnippet>2251</a>    <span class="doccomment">/// Shutdown the WAL system gracefully.
-<a href=#2252 id=2252 data-nosnippet>2252</a>    ///
-<a href=#2253 id=2253 data-nosnippet>2253</a>    /// This signals the background thread to stop, waits for it to finish,
-<a href=#2254 id=2254 data-nosnippet>2254</a>    /// and performs a final flush of all pending entries.
-<a href=#2255 id=2255 data-nosnippet>2255</a>    </span><span class="kw">pub fn </span>shutdown(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
-<a href=#2256 id=2256 data-nosnippet>2256</a>        <span class="comment">// Gracefully shutdown the WAL.
-<a href=#2257 id=2257 data-nosnippet>2257</a>        // This stops accepting new writes, lets in-flight batches finish while
-<a href=#2258 id=2258 data-nosnippet>2258</a>        // they make progress, closes the ring buffers (unblocking any parked
-<a href=#2259 id=2259 data-nosnippet>2259</a>        // appenders via the `Closed` path), and waits for the rest with a
-<a href=#2260 id=2260 data-nosnippet>2260</a>        // bounded deadline (Issue #3801).
-<a href=#2261 id=2261 data-nosnippet>2261</a>        </span><span class="kw">match </span><span class="self">self</span>.wal.shutdown_graceful() {
-<a href=#2262 id=2262 data-nosnippet>2262</a>            <span class="kw">super</span>::concurrent::ShutdownOutcome::Completed =&gt; {}
-<a href=#2263 id=2263 data-nosnippet>2263</a>            <span class="kw">super</span>::concurrent::ShutdownOutcome::TimedOut { active_batches } =&gt; {
-<a href=#2264 id=2264 data-nosnippet>2264</a>                <span class="comment">// Buffers are closed; the timed-out appenders will exit via
-<a href=#2265 id=2265 data-nosnippet>2265</a>                // `Closed`. Log and continue — stalling shutdown forever is
-<a href=#2266 id=2266 data-nosnippet>2266</a>                // the bug #3801 fixes.
-<a href=#2267 id=2267 data-nosnippet>2267</a>                </span><span class="kw">super</span>::log_wal_diagnostic(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
-<a href=#2268 id=2268 data-nosnippet>2268</a>                    <span class="string">"WAL shutdown timed out with {active_batches} appenders still \
-<a href=#2269 id=2269 data-nosnippet>2269</a>                     in flight; buffers are closed, they will exit via the \
-<a href=#2270 id=2270 data-nosnippet>2270</a>                     Closed path"
-<a href=#2271 id=2271 data-nosnippet>2271</a>                </span>));
-<a href=#2272 id=2272 data-nosnippet>2272</a>            }
-<a href=#2273 id=2273 data-nosnippet>2273</a>        }
-<a href=#2274 id=2274 data-nosnippet>2274</a>
-<a href=#2275 id=2275 data-nosnippet>2275</a>        <span class="comment">// Signal shutdown
-<a href=#2276 id=2276 data-nosnippet>2276</a>        </span><span class="self">self</span>.shutdown_signal.store(<span class="bool-val">true</span>, Ordering::Relaxed);
-<a href=#2277 id=2277 data-nosnippet>2277</a>
-<a href=#2278 id=2278 data-nosnippet>2278</a>        <span class="comment">// Wake up flush thread so it can see the shutdown signal
-<a href=#2279 id=2279 data-nosnippet>2279</a>        </span><span class="self">self</span>.flush_notifier.notify();
-<a href=#2280 id=2280 data-nosnippet>2280</a>
-<a href=#2281 id=2281 data-nosnippet>2281</a>        <span class="comment">// Wait for flush thread to finish
-<a href=#2282 id=2282 data-nosnippet>2282</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(handle) = <span class="self">self</span>.flush_thread.take() {
-<a href=#2283 id=2283 data-nosnippet>2283</a>            <span class="kw">let _ </span>= handle.join();
-<a href=#2284 id=2284 data-nosnippet>2284</a>        } <span class="kw">else if </span><span class="macro">matches!</span>(<span class="self">self</span>.durability_mode, DurabilityMode::Synchronous) {
-<a href=#2285 id=2285 data-nosnippet>2285</a>            <span class="comment">// No flush thread: write what a timed-out caller left in the ring
-<a href=#2286 id=2286 data-nosnippet>2286</a>            // buffer (Issue #3804). The wait is bounded by `acquire_timeout_ms`.
-<a href=#2287 id=2287 data-nosnippet>2287</a>            </span><span class="kw">if let </span><span class="prelude-val">Err</span>(e) = <span class="self">self</span>.flush() {
-<a href=#2288 id=2288 data-nosnippet>2288</a>                <span class="kw">super</span>::log_wal_diagnostic(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
-<a href=#2289 id=2289 data-nosnippet>2289</a>                    <span class="string">"WAL shutdown could not flush buffered entries: {e}"
-<a href=#2290 id=2290 data-nosnippet>2290</a>                </span>));
-<a href=#2291 id=2291 data-nosnippet>2291</a>            }
-<a href=#2292 id=2292 data-nosnippet>2292</a>        }
-<a href=#2293 id=2293 data-nosnippet>2293</a>    }
-<a href=#2294 id=2294 data-nosnippet>2294</a>}
-<a href=#2295 id=2295 data-nosnippet>2295</a>
-<a href=#2296 id=2296 data-nosnippet>2296</a><span class="kw">impl </span>Drop <span class="kw">for </span>ConcurrentWalSystem {
-<a href=#2297 id=2297 data-nosnippet>2297</a>    <span class="kw">fn </span>drop(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
-<a href=#2298 id=2298 data-nosnippet>2298</a>        <span class="self">self</span>.shutdown();
-<a href=#2299 id=2299 data-nosnippet>2299</a>    }
-<a href=#2300 id=2300 data-nosnippet>2300</a>}
-<a href=#2301 id=2301 data-nosnippet>2301</a>
-<a href=#2302 id=2302 data-nosnippet>2302</a><span class="attr">#[cfg(test)]
-<a href=#2303 id=2303 data-nosnippet>2303</a></span><span class="kw">mod </span>tests;
+<a href=#2109 id=2109 data-nosnippet>2109</a>    /// Symmetric to install: you cannot append plaintext (v13) frames into an
+<a href=#2110 id=2110 data-nosnippet>2110</a>    /// already-open encrypted (v18) segment, so the uninstall runs as the
+<a href=#2111 id=2111 data-nosnippet>2111</a>    /// `advance` closure inside the same seal→reopen hand-off
+<a href=#2112 id=2112 data-nosnippet>2112</a>    /// ([`Self::seal_active_segment_for_rotation`]): it drains + fsyncs in-flight
+<a href=#2113 id=2113 data-nosnippet>2113</a>    /// ring-buffer entries into the current encrypted segment, seals it, stores
+<a href=#2114 id=2114 data-nosnippet>2114</a>    /// `None` into the shared presence cell, then opens a fresh segment which is
+<a href=#2115 id=2115 data-nosnippet>2115</a>    /// now written in the plaintext string-label format. Because the store
+<a href=#2116 id=2116 data-nosnippet>2116</a>    /// happens **between** seal and reopen while holding the coordinator `writer`
+<a href=#2117 id=2117 data-nosnippet>2117</a>    /// mutex, no `flush()` can interleave: every segment's header and frames use
+<a href=#2118 id=2118 data-nosnippet>2118</a>    /// one consistent keyring state, and every acknowledged append is preserved
+<a href=#2119 id=2119 data-nosnippet>2119</a>    /// across the flip.
+<a href=#2120 id=2120 data-nosnippet>2120</a>    ///
+<a href=#2121 id=2121 data-nosnippet>2121</a>    /// # Read capability after uninstall
+<a href=#2122 id=2122 data-nosnippet>2122</a>    ///
+<a href=#2123 id=2123 data-nosnippet>2123</a>    /// Dropping the keyring removes read-decrypt capability from the live cell,
+<a href=#2124 id=2124 data-nosnippet>2124</a>    /// so [`Self::read_from`] (which snapshots the cell) can no longer decode the
+<a href=#2125 id=2125 data-nosnippet>2125</a>    /// pre-uninstall encrypted segments still on disk. This is expected and
+<a href=#2126 id=2126 data-nosnippet>2126</a>    /// mirrors the enable engine's inverse concern (its retired plaintext
+<a href=#2127 id=2127 data-nosnippet>2127</a>    /// segments must be *deleted* for security): the DISABLE driver captures a
+<a href=#2128 id=2128 data-nosnippet>2128</a>    /// plaintext index snapshot of all pre-uninstall state, then RETIRES those
+<a href=#2129 id=2129 data-nosnippet>2129</a>    /// encrypted segments, so a reopen reconstructs from the plaintext snapshot
+<a href=#2130 id=2130 data-nosnippet>2130</a>    /// and replays only the fresh plaintext segment. The retire is a separate
+<a href=#2131 id=2131 data-nosnippet>2131</a>    /// driver step (mirroring [`install_wal_keyring`]'s retire being separate),
+<a href=#2132 id=2132 data-nosnippet>2132</a>    /// not part of this seam.
+<a href=#2133 id=2133 data-nosnippet>2133</a>    ///
+<a href=#2134 id=2134 data-nosnippet>2134</a>    /// The store closure obeys the same lock-order contract as a rotation
+<a href=#2135 id=2135 data-nosnippet>2135</a>    /// `advance`: it only mutates the in-memory presence cell and must not
+<a href=#2136 id=2136 data-nosnippet>2136</a>    /// acquire any lock ordered after `wal`.
+<a href=#2137 id=2137 data-nosnippet>2137</a>    ///
+<a href=#2138 id=2138 data-nosnippet>2138</a>    /// [`install_wal_keyring`]: Self::install_wal_keyring
+<a href=#2139 id=2139 data-nosnippet>2139</a>    </span><span class="comment">// PR4 (#3616) ships this structural uninstall seam; its production consumer is
+<a href=#2140 id=2140 data-nosnippet>2140</a>    // the encrypted → plaintext disable engine (#3616 PR4), which drives it from
+<a href=#2141 id=2141 data-nosnippet>2141</a>    // `disable_encryption` and the startup disable-resume hook.
+<a href=#2142 id=2142 data-nosnippet>2142</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#2143 id=2143 data-nosnippet>2143</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>uninstall_wal_keyring(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#2144 id=2144 data-nosnippet>2144</a>        <span class="comment">// Serialize the ENTIRE uninstall — presence check, seal, store, reopen —
+<a href=#2145 id=2145 data-nosnippet>2145</a>        // under the same dedicated leaf mutex install uses. Without it, two
+<a href=#2146 id=2146 data-nosnippet>2146</a>        // concurrent uninstallers could both observe `Some`, both pass the check,
+<a href=#2147 id=2147 data-nosnippet>2147</a>        // and both run seal→store→reopen — the second sealing an already-plaintext
+<a href=#2148 id=2148 data-nosnippet>2148</a>        // segment spuriously. Holding this guard for the whole body makes a second
+<a href=#2149 id=2149 data-nosnippet>2149</a>        // concurrent uninstaller block here, then observe `None`, and take the
+<a href=#2150 id=2150 data-nosnippet>2150</a>        // rejection path. It also serializes install against uninstall (both take
+<a href=#2151 id=2151 data-nosnippet>2151</a>        // this same leaf), so the presence transition is never torn.
+<a href=#2152 id=2152 data-nosnippet>2152</a>        </span><span class="kw">let </span>_install_guard = <span class="self">self</span>.install_lock.lock().unwrap_or_else(|e| e.into_inner());
+<a href=#2153 id=2153 data-nosnippet>2153</a>
+<a href=#2154 id=2154 data-nosnippet>2154</a>        <span class="comment">// Reject when there is nothing to uninstall: presence must be `Some` for
+<a href=#2155 id=2155 data-nosnippet>2155</a>        // this one-way Some → None transition. Checked (under the install lock)
+<a href=#2156 id=2156 data-nosnippet>2156</a>        // before the seal so an already-plaintext WAL is never re-rolled.
+<a href=#2157 id=2157 data-nosnippet>2157</a>        </span><span class="kw">if </span><span class="self">self</span>.wal_keyring.load().is_none() {
+<a href=#2158 id=2158 data-nosnippet>2158</a>            <span class="comment">// A DISTINGUISHABLE precondition variant (not a generic `WalError`) so
+<a href=#2159 id=2159 data-nosnippet>2159</a>            // the disable engine maps ONLY this to FAILED_PRECONDITION and leaves
+<a href=#2160 id=2160 data-nosnippet>2160</a>            // genuine WAL I/O / seal faults as INTERNAL (Issue #3616 PR4). MCP
+<a href=#2161 id=2161 data-nosnippet>2161</a>            // classifies it as FAILED_PRECONDITION.
+<a href=#2162 id=2162 data-nosnippet>2162</a>            </span><span class="kw">return </span><span class="prelude-val">Err</span>(Error::Storage(StorageError::WalKeyringNotInstalled {
+<a href=#2163 id=2163 data-nosnippet>2163</a>                reason: <span class="string">"no WAL keyring is installed; runtime uninstall only supports the \
+<a href=#2164 id=2164 data-nosnippet>2164</a>                         encrypted → plaintext (Some → None) transition (a plaintext WAL is \
+<a href=#2165 id=2165 data-nosnippet>2165</a>                         already un-encrypted)"
+<a href=#2166 id=2166 data-nosnippet>2166</a>                    </span>.to_string(),
+<a href=#2167 id=2167 data-nosnippet>2167</a>            }));
+<a href=#2168 id=2168 data-nosnippet>2168</a>        }
+<a href=#2169 id=2169 data-nosnippet>2169</a>
+<a href=#2170 id=2170 data-nosnippet>2170</a>        <span class="kw">let </span>cell = Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.wal_keyring);
+<a href=#2171 id=2171 data-nosnippet>2171</a>        <span class="comment">// Store `None` into the shared cell strictly between sealing the encrypted
+<a href=#2172 id=2172 data-nosnippet>2172</a>        // segment and opening the fresh (now plaintext) one, under the writer
+<a href=#2173 id=2173 data-nosnippet>2173</a>        // mutex — the atomic hand-off point, the exact inverse of install.
+<a href=#2174 id=2174 data-nosnippet>2174</a>        </span><span class="self">self</span>.seal_active_segment_for_rotation(<span class="kw">move </span>|| {
+<a href=#2175 id=2175 data-nosnippet>2175</a>            cell.store(<span class="prelude-val">None</span>);
+<a href=#2176 id=2176 data-nosnippet>2176</a>        })
+<a href=#2177 id=2177 data-nosnippet>2177</a>    }
+<a href=#2178 id=2178 data-nosnippet>2178</a>
+<a href=#2179 id=2179 data-nosnippet>2179</a>    <span class="doccomment">/// Whether every on-disk WAL segment is stamped with `key_version` — the
+<a href=#2180 id=2180 data-nosnippet>2180</a>    /// rotation driver's "old generation fully retired" signal (Issue #3617).
+<a href=#2181 id=2181 data-nosnippet>2181</a>    /// See [`FlushCoordinator::all_segments_use_key_version`].
+<a href=#2182 id=2182 data-nosnippet>2182</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#2183 id=2183 data-nosnippet>2183</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>all_segments_use_key_version(<span class="kw-2">&amp;</span><span class="self">self</span>, key_version: u32) -&gt; bool {
+<a href=#2184 id=2184 data-nosnippet>2184</a>        <span class="self">self</span>.coordinator.all_segments_use_key_version(key_version)
+<a href=#2185 id=2185 data-nosnippet>2185</a>    }
+<a href=#2186 id=2186 data-nosnippet>2186</a>
+<a href=#2187 id=2187 data-nosnippet>2187</a>    <span class="doccomment">/// Retire (delete) every sealed old-generation WAL segment, keeping only
+<a href=#2188 id=2188 data-nosnippet>2188</a>    /// segments stamped `keep_key_version` and the active segment (Issue #3617).
+<a href=#2189 id=2189 data-nosnippet>2189</a>    /// See [`FlushCoordinator::retire_old_generation_segments`].
+<a href=#2190 id=2190 data-nosnippet>2190</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#2191 id=2191 data-nosnippet>2191</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>retire_old_generation_segments(<span class="kw-2">&amp;</span><span class="self">self</span>, keep_key_version: u32) -&gt; <span class="prelude-ty">Result</span>&lt;usize&gt; {
+<a href=#2192 id=2192 data-nosnippet>2192</a>        <span class="self">self</span>.coordinator
+<a href=#2193 id=2193 data-nosnippet>2193</a>            .retire_old_generation_segments(keep_key_version)
+<a href=#2194 id=2194 data-nosnippet>2194</a>    }
+<a href=#2195 id=2195 data-nosnippet>2195</a>
+<a href=#2196 id=2196 data-nosnippet>2196</a>    <span class="doccomment">/// Force-roll the active WAL segment for a full-MEK key rotation (Issue
+<a href=#2197 id=2197 data-nosnippet>2197</a>    /// #3617): drain and durably flush every in-flight ring-buffer entry into
+<a href=#2198 id=2198 data-nosnippet>2198</a>    /// the CURRENT (old-generation) segment, then atomically seal it, run
+<a href=#2199 id=2199 data-nosnippet>2199</a>    /// `advance` (which flips the WAL keyring to the new generation), and open a
+<a href=#2200 id=2200 data-nosnippet>2200</a>    /// fresh segment stamped with — and encrypting under — the new generation.
+<a href=#2201 id=2201 data-nosnippet>2201</a>    ///
+<a href=#2202 id=2202 data-nosnippet>2202</a>    /// # Quiesce / correctness
+<a href=#2203 id=2203 data-nosnippet>2203</a>    ///
+<a href=#2204 id=2204 data-nosnippet>2204</a>    /// Appends land in the lock-free ring buffer BEFORE any flush. One bounded
+<a href=#2205 id=2205 data-nosnippet>2205</a>    /// acquisition of the segment writer lock covers the drain, the flush (with
+<a href=#2206 id=2206 data-nosnippet>2206</a>    /// fsync) into the old segment, the seal, `advance`, and the reopen
+<a href=#2207 id=2207 data-nosnippet>2207</a>    /// (Issue #3804). Every flush also holds this lock while it reads the write
+<a href=#2208 id=2208 data-nosnippet>2208</a>    /// cipher and writes the segment header — so the (segment header
+<a href=#2209 id=2209 data-nosnippet>2209</a>    /// generation, frame-encrypting generation) pair is always consistent and a
+<a href=#2210 id=2210 data-nosnippet>2210</a>    /// batch can never straddle two generations. Any append racing the roll is
+<a href=#2211 id=2211 data-nosnippet>2211</a>    /// picked up by the next flush and written to the segment that is current
+<a href=#2212 id=2212 data-nosnippet>2212</a>    /// then. `advance` runs while holding only the segment writer lock, so it
+<a href=#2213 id=2213 data-nosnippet>2213</a>    /// must not acquire any lock ordered after `wal` (no cold flush inside it).
+<a href=#2214 id=2214 data-nosnippet>2214</a>    ///
+<a href=#2215 id=2215 data-nosnippet>2215</a>    /// # Errors
+<a href=#2216 id=2216 data-nosnippet>2216</a>    ///
+<a href=#2217 id=2217 data-nosnippet>2217</a>    /// Fails when the segment writer lock is not free within
+<a href=#2218 id=2218 data-nosnippet>2218</a>    /// `acquire_timeout_ms`. Then nothing is drained and `advance` does not run.
+<a href=#2219 id=2219 data-nosnippet>2219</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#2220 id=2220 data-nosnippet>2220</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>seal_active_segment_for_rotation&lt;F: FnOnce()&gt;(<span class="kw-2">&amp;</span><span class="self">self</span>, advance: F) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#2221 id=2221 data-nosnippet>2221</a>        <span class="comment">// One bounded acquisition of the segment writer lock (Issue #3804):
+<a href=#2222 id=2222 data-nosnippet>2222</a>        // 1. drain + flush all pending entries into the old segment, with
+<a href=#2223 id=2223 data-nosnippet>2223</a>        //    fsync, so nothing acknowledged is left only in the ring buffer;
+<a href=#2224 id=2224 data-nosnippet>2224</a>        // 2. seal old + flip keyring + open new.
+<a href=#2225 id=2225 data-nosnippet>2225</a>        // On a timeout nothing is drained and `advance` does not run.
+<a href=#2226 id=2226 data-nosnippet>2226</a>        //
+<a href=#2227 id=2227 data-nosnippet>2227</a>        // A seal or reopen failure fails the epoch. Entries that reached disk
+<a href=#2228 id=2228 data-nosnippet>2228</a>        // may then report an error. This is safe: no lost entry is reported
+<a href=#2229 id=2229 data-nosnippet>2229</a>        // as durable (Issue #3908).
+<a href=#2230 id=2230 data-nosnippet>2230</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>opened = <span class="prelude-val">None</span>;
+<a href=#2231 id=2231 data-nosnippet>2231</a>        <span class="kw">let </span>result = <span class="self">self
+<a href=#2232 id=2232 data-nosnippet>2232</a>            </span>.coordinator
+<a href=#2233 id=2233 data-nosnippet>2233</a>            .rotate_drained(|| <span class="self">self</span>.drain_ring_and_open_epoch(<span class="kw-2">&amp;mut </span>opened), advance);
+<a href=#2234 id=2234 data-nosnippet>2234</a>        <span class="self">self</span>.deliver_drain_outcome(opened, <span class="kw-2">&amp;</span>result);
+<a href=#2235 id=2235 data-nosnippet>2235</a>        result
+<a href=#2236 id=2236 data-nosnippet>2236</a>    }
+<a href=#2237 id=2237 data-nosnippet>2237</a>
+<a href=#2238 id=2238 data-nosnippet>2238</a>    <span class="doccomment">/// Read WAL entries from disk, starting from the specified LSN.
+<a href=#2239 id=2239 data-nosnippet>2239</a>    ///
+<a href=#2240 id=2240 data-nosnippet>2240</a>    /// This reads all segment files in the WAL directory and returns entries
+<a href=#2241 id=2241 data-nosnippet>2241</a>    /// with LSN &gt;= start_lsn. Used for recovery.
+<a href=#2242 id=2242 data-nosnippet>2242</a>    ///
+<a href=#2243 id=2243 data-nosnippet>2243</a>    /// Honors the configured crash-torn-tail recovery policy (Issue #3433): by
+<a href=#2244 id=2244 data-nosnippet>2244</a>    /// default an undecodable trailing entry in the final segment stops replay
+<a href=#2245 id=2245 data-nosnippet>2245</a>    /// there (keeping the intact prefix); with `tolerate_torn_tail = false` any
+<a href=#2246 id=2246 data-nosnippet>2246</a>    /// parse failure hard-errors.
+<a href=#2247 id=2247 data-nosnippet>2247</a>    </span><span class="kw">pub fn </span>read_from(<span class="kw-2">&amp;</span><span class="self">self</span>, start_lsn: LSN) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;<span class="kw">super</span>::WalEntry&gt;&gt; {
+<a href=#2248 id=2248 data-nosnippet>2248</a>        <span class="comment">// Thread the configured WAL cipher (if any) into the reader: encrypted
+<a href=#2249 id=2249 data-nosnippet>2249</a>        // segments cannot be decoded without it, so an encryption-at-rest
+<a href=#2250 id=2250 data-nosnippet>2250</a>        // database replaying its WAL tail after a crash must decrypt here.
+<a href=#2251 id=2251 data-nosnippet>2251</a>        // Passing `None` (no encryption) preserves plaintext behavior exactly.
+<a href=#2252 id=2252 data-nosnippet>2252</a>        // Snapshot the shared presence cell for the duration of the read. Holding
+<a href=#2253 id=2253 data-nosnippet>2253</a>        // the guard keeps the loaded keyring alive while the reader borrows it.
+<a href=#2254 id=2254 data-nosnippet>2254</a>        </span><span class="kw">let </span>keyring_guard = <span class="self">self</span>.wal_keyring.load();
+<a href=#2255 id=2255 data-nosnippet>2255</a>        <span class="kw">crate</span>::storage::wal::segment_reader::read_entries_from_dir_with_keyring(
+<a href=#2256 id=2256 data-nosnippet>2256</a>            <span class="self">self</span>.wal_dir(),
+<a href=#2257 id=2257 data-nosnippet>2257</a>            start_lsn,
+<a href=#2258 id=2258 data-nosnippet>2258</a>            keyring_guard.as_ref().map(|k| k.as_ref()),
+<a href=#2259 id=2259 data-nosnippet>2259</a>            <span class="self">self</span>.tolerate_torn_tail,
+<a href=#2260 id=2260 data-nosnippet>2260</a>        )
+<a href=#2261 id=2261 data-nosnippet>2261</a>    }
+<a href=#2262 id=2262 data-nosnippet>2262</a>
+<a href=#2263 id=2263 data-nosnippet>2263</a>    <span class="doccomment">/// Shutdown the WAL system gracefully.
+<a href=#2264 id=2264 data-nosnippet>2264</a>    ///
+<a href=#2265 id=2265 data-nosnippet>2265</a>    /// This signals the background thread to stop, waits for it to finish,
+<a href=#2266 id=2266 data-nosnippet>2266</a>    /// and performs a final flush of all pending entries.
+<a href=#2267 id=2267 data-nosnippet>2267</a>    </span><span class="kw">pub fn </span>shutdown(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#2268 id=2268 data-nosnippet>2268</a>        <span class="comment">// Gracefully shutdown the WAL.
+<a href=#2269 id=2269 data-nosnippet>2269</a>        // This stops accepting new writes, lets in-flight batches finish while
+<a href=#2270 id=2270 data-nosnippet>2270</a>        // they make progress, closes the ring buffers (unblocking any parked
+<a href=#2271 id=2271 data-nosnippet>2271</a>        // appenders via the `Closed` path), and waits for the rest with a
+<a href=#2272 id=2272 data-nosnippet>2272</a>        // bounded deadline (Issue #3801).
+<a href=#2273 id=2273 data-nosnippet>2273</a>        </span><span class="kw">match </span><span class="self">self</span>.wal.shutdown_graceful() {
+<a href=#2274 id=2274 data-nosnippet>2274</a>            <span class="kw">super</span>::concurrent::ShutdownOutcome::Completed =&gt; {}
+<a href=#2275 id=2275 data-nosnippet>2275</a>            <span class="kw">super</span>::concurrent::ShutdownOutcome::TimedOut { active_batches } =&gt; {
+<a href=#2276 id=2276 data-nosnippet>2276</a>                <span class="comment">// Buffers are closed; the timed-out appenders will exit via
+<a href=#2277 id=2277 data-nosnippet>2277</a>                // `Closed`. Log and continue — stalling shutdown forever is
+<a href=#2278 id=2278 data-nosnippet>2278</a>                // the bug #3801 fixes.
+<a href=#2279 id=2279 data-nosnippet>2279</a>                </span><span class="kw">super</span>::log_wal_diagnostic(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
+<a href=#2280 id=2280 data-nosnippet>2280</a>                    <span class="string">"WAL shutdown timed out with {active_batches} appenders still \
+<a href=#2281 id=2281 data-nosnippet>2281</a>                     in flight; buffers are closed, they will exit via the \
+<a href=#2282 id=2282 data-nosnippet>2282</a>                     Closed path"
+<a href=#2283 id=2283 data-nosnippet>2283</a>                </span>));
+<a href=#2284 id=2284 data-nosnippet>2284</a>            }
+<a href=#2285 id=2285 data-nosnippet>2285</a>        }
+<a href=#2286 id=2286 data-nosnippet>2286</a>
+<a href=#2287 id=2287 data-nosnippet>2287</a>        <span class="comment">// Signal shutdown
+<a href=#2288 id=2288 data-nosnippet>2288</a>        </span><span class="self">self</span>.shutdown_signal.store(<span class="bool-val">true</span>, Ordering::Relaxed);
+<a href=#2289 id=2289 data-nosnippet>2289</a>
+<a href=#2290 id=2290 data-nosnippet>2290</a>        <span class="comment">// Wake up flush thread so it can see the shutdown signal
+<a href=#2291 id=2291 data-nosnippet>2291</a>        </span><span class="self">self</span>.flush_notifier.notify();
+<a href=#2292 id=2292 data-nosnippet>2292</a>
+<a href=#2293 id=2293 data-nosnippet>2293</a>        <span class="comment">// Wait for flush thread to finish
+<a href=#2294 id=2294 data-nosnippet>2294</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(handle) = <span class="self">self</span>.flush_thread.take() {
+<a href=#2295 id=2295 data-nosnippet>2295</a>            <span class="kw">let _ </span>= handle.join();
+<a href=#2296 id=2296 data-nosnippet>2296</a>        } <span class="kw">else if </span><span class="macro">matches!</span>(<span class="self">self</span>.durability_mode, DurabilityMode::Synchronous) {
+<a href=#2297 id=2297 data-nosnippet>2297</a>            <span class="comment">// No flush thread: write what a timed-out caller left in the ring
+<a href=#2298 id=2298 data-nosnippet>2298</a>            // buffer (Issue #3804). The wait is bounded by `acquire_timeout_ms`.
+<a href=#2299 id=2299 data-nosnippet>2299</a>            </span><span class="kw">if let </span><span class="prelude-val">Err</span>(e) = <span class="self">self</span>.flush() {
+<a href=#2300 id=2300 data-nosnippet>2300</a>                <span class="kw">super</span>::log_wal_diagnostic(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
+<a href=#2301 id=2301 data-nosnippet>2301</a>                    <span class="string">"WAL shutdown could not flush buffered entries: {e}"
+<a href=#2302 id=2302 data-nosnippet>2302</a>                </span>));
+<a href=#2303 id=2303 data-nosnippet>2303</a>            }
+<a href=#2304 id=2304 data-nosnippet>2304</a>        }
+<a href=#2305 id=2305 data-nosnippet>2305</a>    }
+<a href=#2306 id=2306 data-nosnippet>2306</a>}
+<a href=#2307 id=2307 data-nosnippet>2307</a>
+<a href=#2308 id=2308 data-nosnippet>2308</a><span class="kw">impl </span>Drop <span class="kw">for </span>ConcurrentWalSystem {
+<a href=#2309 id=2309 data-nosnippet>2309</a>    <span class="kw">fn </span>drop(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#2310 id=2310 data-nosnippet>2310</a>        <span class="self">self</span>.shutdown();
+<a href=#2311 id=2311 data-nosnippet>2311</a>    }
+<a href=#2312 id=2312 data-nosnippet>2312</a>}
+<a href=#2313 id=2313 data-nosnippet>2313</a>
+<a href=#2314 id=2314 data-nosnippet>2314</a><span class="attr">#[cfg(test)]
+<a href=#2315 id=2315 data-nosnippet>2315</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
