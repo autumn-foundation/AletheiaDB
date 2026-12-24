@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `aletheia-daemon` refuses an `as_of_valid_time` / `as_of_transaction_time`
+  that a tool does not take on every plain HTTP tool route, writes included.
+  History, lineage, `/changes`, the `at_time` and `diff` routes and others
+  dropped the key and answered as if it was not sent (#4150).
 - A vector search that names a metric the index does not have gives the rows of
   that metric (Issue #4119). AQL `SIMILAR TO ... USING`, SQL `<=>` / `<->` and
   `find_similar_with_metric` ignored it and returned the index's order. Such a
