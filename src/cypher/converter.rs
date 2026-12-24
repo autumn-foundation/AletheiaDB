@@ -46,9 +46,10 @@ use crate::query::converter::{
     ProvenanceLoweringError, lower_provenance_comparison, provenance_field_name,
 };
 use crate::query::ir::{
-    AggregateArg, AggregateFunc, AggregateGroupKey, AggregateSpec, Predicate, PredicateValue,
-    ProvenanceCmp, ProvenanceField, ProvenanceOperand, ProvenancePredicate, ProvenanceProjection,
-    ProvenanceProjectionItem, QueryOp, ScoreComparison, ScoreThreshold, SortKey, TraversalDepth,
+    AggregateArg, AggregateFunc, AggregateGroupKey, AggregateSpec, Direction, Predicate,
+    PredicateValue, ProvenanceCmp, ProvenanceField, ProvenanceOperand, ProvenancePredicate,
+    ProvenanceProjection, ProvenanceProjectionItem, QueryOp, ReturnedItem, ScoreComparison,
+    ScoreThreshold, SortKey, TraversalDepth, VariableOp,
 };
 use crate::query::plan::{QueryHints, TemporalContext};
 
@@ -485,6 +486,18 @@ impl CypherConverter {
                     self.build_provenance_projection(&return_clause, &pattern, aggregated)?
                 {
                     ops.push(op);
+                } else if ops.iter().any(|op| {
+                    matches!(
+                        op,
+                        QueryOp::RankBySimilarity {
+                            score_alias: Some(_),
+                            ..
+                        }
+                    )
+                }) {
+                    // The rank put the score in a column, so the row must also
+                    // say what the other items are (Issue #4147).
+                    ops.push(Self::scored_return(&return_clause, current_var.as_deref())?);
                 }
 
                 // Lower the namespace read-scope clause (Issue #3349) onto the
@@ -613,7 +626,8 @@ impl CypherConverter {
     /// 1. `ScanNodes { label: Some("Person") }` for node `a`
     /// 2. Filter ops for node `a`'s inline properties (if any)
     /// 3. `TraverseOut { label: Some("KNOWS"), depth: Exact(1) }` for the rel
-    /// 4. Filter ops for node `b`'s inline properties
+    /// 4. `FilterLabel("Person")` and Filter ops for node `b`'s label and
+    ///    inline properties
     fn convert_pattern(
         &self,
         pattern: &CypherPattern,
@@ -626,9 +640,18 @@ impl CypherConverter {
                 CypherPatternElement::Node(node) => {
                     if first_node {
                         // The first node in the pattern produces a ScanNodes op.
-                        let label = node.labels.first().cloned();
-                        ops.push(QueryOp::ScanNodes { label });
+                        let label = node.labels.first();
+                        ops.push(QueryOp::ScanNodes {
+                            label: label.cloned(),
+                        });
+                        // `(n:A:B)` needs every label, and a node has exactly
+                        // one, so two different labels match no node.
+                        if node.labels.iter().any(|other| Some(other) != label) {
+                            ops.push(QueryOp::Filter(Predicate::False));
+                        }
                         first_node = false;
+                    } else {
+                        Self::convert_node_labels(node, ops);
                     }
                     // Emit filters for inline property constraints on any node.
                     self.convert_node_properties(node, ops)?;
@@ -659,10 +682,9 @@ impl CypherConverter {
     /// rows are therefore **rejected** with
     /// [`CypherError::UnsupportedFeature`] rather than answered wrongly:
     ///
-    /// - A **label** on the first node cannot be honored (there is no label
-    ///   predicate to lower it to), and silently dropping it would turn
-    ///   `MATCH (a:Person) OPTIONAL MATCH (b:City) RETURN b` into a query
-    ///   that returns `a`.
+    /// - A **label** on the first node usually introduces a new scan, as in
+    ///   `MATCH (a:Person) OPTIONAL MATCH (b:City) RETURN b`. The pipeline
+    ///   has no such scan, and would test the label on `a` instead.
     /// - A first-node **variable that does not name the positionally-current
     ///   binding** (`current_var`, the last node of the previous
     ///   MATCH/OPTIONAL MATCH or a `WITH` projection) would silently bind to
@@ -720,6 +742,8 @@ impl CypherConverter {
             match element {
                 CypherPatternElement::Node(node) => {
                     // No ScanNodes: the seed row is the pattern's entry point.
+                    // The first node has no label (refused above).
+                    Self::convert_node_labels(node, ops);
                     self.convert_node_properties(node, ops)?;
                 }
                 CypherPatternElement::Relationship(rel) => {
@@ -1067,6 +1091,12 @@ impl CypherConverter {
         Ok(())
     }
 
+    /// Emit a `FilterLabel` op for each label of a node that a traversal
+    /// reached. The node must have all of them.
+    fn convert_node_labels(node: &CypherNodePattern, ops: &mut Vec<QueryOp>) {
+        ops.extend(node.labels.iter().cloned().map(QueryOp::FilterLabel));
+    }
+
     /// Emit `Filter` ops for a node pattern's inline property constraints.
     fn convert_node_properties(
         &self,
@@ -1083,7 +1113,8 @@ impl CypherConverter {
         Ok(())
     }
 
-    /// Convert a relationship pattern into a traversal op.
+    /// Convert a relationship pattern into a traversal op. Several types
+    /// (`-[:A|B]->`) lower to [`QueryOp::TraverseAnyOf`].
     ///
     /// Refuses inline relationship properties (`-[:TYPE {since: 2020}]->`):
     /// they constrain the edge, which a post-traversal `Filter` cannot test.
@@ -1092,13 +1123,29 @@ impl CypherConverter {
         rel: &CypherRelPattern,
         ops: &mut Vec<QueryOp>,
     ) -> Result<(), CypherError> {
-        let label = rel.rel_types.first().cloned();
         let depth = self.convert_depth(&rel.depth);
+        // `[:A|B]` and `[:B|A]` name the same set, so both lower to one plan.
+        let mut labels = rel.rel_types.clone();
+        labels.sort_unstable();
+        labels.dedup();
 
-        let op = match rel.direction {
-            CypherDirection::Outgoing => QueryOp::TraverseOut { label, depth },
-            CypherDirection::Incoming => QueryOp::TraverseIn { label, depth },
-            CypherDirection::Both => QueryOp::TraverseBoth { label, depth },
+        let op = if labels.len() > 1 {
+            QueryOp::TraverseAnyOf {
+                direction: match rel.direction {
+                    CypherDirection::Outgoing => Direction::Outgoing,
+                    CypherDirection::Incoming => Direction::Incoming,
+                    CypherDirection::Both => Direction::Both,
+                },
+                labels,
+                depth,
+            }
+        } else {
+            let label = labels.pop();
+            match rel.direction {
+                CypherDirection::Outgoing => QueryOp::TraverseOut { label, depth },
+                CypherDirection::Incoming => QueryOp::TraverseIn { label, depth },
+                CypherDirection::Both => QueryOp::TraverseBoth { label, depth },
+            }
         };
 
         // Inline relationship properties (`-[:TYPE {key: val}]->`) constrain
@@ -2014,7 +2061,7 @@ impl CypherConverter {
                 embedding,
                 top_k: return_clause.limit,
                 property_key: Some(property_key),
-                metric,
+                metric: Some(metric),
                 threshold: None,
                 score_alias,
             });
@@ -2036,7 +2083,7 @@ impl CypherConverter {
                 embedding,
                 top_k: return_clause.limit,
                 property_key: Some(property_key),
-                metric,
+                metric: Some(metric),
                 threshold: None,
                 score_alias: Some(alias.clone()),
             });
@@ -2044,6 +2091,94 @@ impl CypherConverter {
         }
 
         Ok(false)
+    }
+
+    /// Name the `RETURN` items beside an aliased vector score (Issue #4147).
+    ///
+    /// The row carries one entity, `current_var`. An item on another variable,
+    /// or one the row cannot hold, is refused: a dropped item would look like
+    /// an answer.
+    fn scored_return(
+        return_clause: &CypherReturn,
+        current_var: Option<&str>,
+    ) -> Result<QueryOp, CypherError> {
+        let on_row = |variable: &str| {
+            if current_var == Some(variable) {
+                return Ok(());
+            }
+            Err(CypherError::UnsupportedFeature(format!(
+                "RETURN with a vector score alias can read only the last node the query \
+                 matched, and variable '{variable}' is not that node"
+            )))
+        };
+        let mut items = Vec::with_capacity(return_clause.items.len());
+        let mut score_at = 0;
+        let mut names = HashSet::new();
+        for item in &return_clause.items {
+            let (variable, key, output_name) = match item {
+                CypherReturnItem::Variable(name)
+                | CypherReturnItem::Expression {
+                    expr: CypherExpr::Variable(name),
+                    alias: None,
+                } => (name, None, name.clone()),
+                CypherReturnItem::Expression {
+                    expr: CypherExpr::Variable(name),
+                    alias: Some(alias),
+                } => (name, None, alias.clone()),
+                CypherReturnItem::Expression {
+                    expr: CypherExpr::Property { variable, property },
+                    alias,
+                } => {
+                    let name = alias
+                        .clone()
+                        .unwrap_or_else(|| format!("{variable}.{property}"));
+                    (variable, Some(property.clone()), name)
+                }
+                // `try_emit_vector_rank` accepts one aliased vector function,
+                // so this is the score itself.
+                CypherReturnItem::Expression {
+                    expr: CypherExpr::FunctionCall { name, args, .. },
+                    alias: Some(alias),
+                } if is_vector_function(name) => {
+                    if let Some(CypherExpr::Property { variable, .. }) = args.first() {
+                        on_row(variable)?;
+                    }
+                    score_at = items.len();
+                    Self::claim_column(&mut names, alias.clone())?;
+                    continue;
+                }
+                CypherReturnItem::Star | CypherReturnItem::Expression { .. } => {
+                    return Err(CypherError::UnsupportedFeature(
+                        "RETURN can hold only the matched node, its properties and its \
+                         provenance beside a vector score alias"
+                            .to_string(),
+                    ));
+                }
+            };
+            on_row(variable)?;
+            Self::claim_column(&mut names, output_name.clone())?;
+            items.push(ReturnedItem {
+                variable: variable.clone(),
+                key,
+                output_name,
+            });
+        }
+        Ok(QueryOp::Variables(VariableOp::ReturnScored {
+            items,
+            score_at,
+        }))
+    }
+
+    /// Refuse a second `RETURN` item with the same name: a row has one value
+    /// for each name, so one of the two would be lost.
+    fn claim_column(names: &mut HashSet<String>, name: String) -> Result<(), CypherError> {
+        if names.contains(&name) {
+            return Err(CypherError::SemanticError(format!(
+                "RETURN has more than one column named '{name}'; use AS to rename one"
+            )));
+        }
+        names.insert(name);
+        Ok(())
     }
 
     /// Every `RETURN` item of the form `vector.fn(...) AS <alias>`, as
@@ -2308,7 +2443,7 @@ impl CypherConverter {
             embedding,
             top_k: None,
             property_key: Some(property_key),
-            metric: vector_metric_for(func_name),
+            metric: Some(vector_metric_for(func_name)),
             threshold: Some(ScoreThreshold {
                 op: threshold_op,
                 value,

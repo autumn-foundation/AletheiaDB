@@ -19,12 +19,14 @@ use crate::core::property::{PropertyKey, PropertyMap, PropertyValue};
 use crate::core::provenance::Provenance;
 use crate::core::vector::DistanceMetric as VectorMetric;
 use crate::core::{EdgeId, NodeId, Timestamp};
+use crate::index::vector::temporal::search::index_score;
 use crate::query::ir::{
     AggregateArg, AggregateFunc, AggregateGroupKey, AggregateSpec, Direction, Predicate,
     PredicateValue, ProvenanceField, ProvenancePredicate, ProvenanceProjection, ScoreThreshold,
     SortKey, TemporalWindowSpec, WindowAggArg, WindowAggFunc,
 };
 use crate::query::ir::{AlignNodeSource, TemporalAlignSpec};
+use crate::query::metric::to_index_metric;
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 use std::cell::RefCell;
@@ -1562,7 +1564,9 @@ struct FrontierEntry {
 pub struct TraversalIterator {
     input: Box<dyn ResultIterator>,
     direction: Direction,
-    label: Option<String>,
+    /// Edge labels to follow: an edge with any of them matches. Empty means
+    /// every edge. No label is listed twice (see [`Self::new`]).
+    labels: Vec<String>,
     /// Minimum depth (inclusive) at which a reached node is emitted. A node is
     /// bound iff `min_depth <= shortestDepth <= depth` (node-distinct /
     /// shortest-path reachability; see the struct-level docs).
@@ -1629,21 +1633,26 @@ impl TraversalIterator {
     /// This is the core engine for `MATCH (a)-[*]->(b)` operations. It manages
     /// a frontier of visited nodes to prevent infinite loops in cyclic graphs,
     /// and conditionally queries the historical storage if a temporal context is present.
+    ///
+    /// An edge is followed if it has any label in `labels`, or if `labels` is
+    /// empty. A repeated label counts once.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         input: Box<dyn ResultIterator>,
         direction: Direction,
-        label: Option<String>,
+        mut labels: Vec<String>,
         min_depth: usize,
         depth: usize,
         current: Arc<CurrentStorage>,
         historical: Arc<RwLock<HistoricalStorage>>,
         temporal_context: Option<(Timestamp, Timestamp)>,
     ) -> Self {
+        labels.sort_unstable();
+        labels.dedup();
         TraversalIterator {
             input,
             direction,
-            label,
+            labels,
             min_depth,
             depth,
             current,
@@ -1818,7 +1827,7 @@ impl TraversalIterator {
     /// The candidates are the edges in the temporal adjacency index and the
     /// edges in the current adjacency. The index finds an edge that was deleted
     /// after the coordinate. The current adjacency finds an edge that has no
-    /// index entry (no index, or a full node). Both sources filter on the label.
+    /// index entry (no index, or a full node). Both sources filter on the labels.
     /// The edge version that is visible at the coordinate gives the endpoints.
     /// In each direction, edges come in ascending id order.
     fn temporal_neighbors(
@@ -1829,12 +1838,10 @@ impl TraversalIterator {
         out: &mut Vec<(NodeId, EdgeId)>,
     ) {
         // A label that is not interned matches no edge.
-        let label = match self.label.as_deref() {
-            Some(label) => match GLOBAL_INTERNER.get_id(label) {
-                Some(id) => Some((label, id)),
-                None => return,
-            },
-            None => None,
+        let labels = || {
+            self.labels
+                .iter()
+                .filter_map(|label| Some((label.as_str(), GLOBAL_INTERNER.get_id(label)?)))
         };
         // One read lock for all edges of this hop.
         let historical = self.historical.read();
@@ -1850,45 +1857,41 @@ impl TraversalIterator {
             Some((far, edge_id))
         };
         if matches!(self.direction, Direction::Outgoing | Direction::Both) {
-            let mut ids = match label {
-                Some((name, id)) => {
-                    let mut ids = historical
-                        .get_outgoing_edges_with_label_at_time(node_id, id, valid_time, tx_time);
-                    ids.extend(
-                        self.current
-                            .get_outgoing_edges_with_label_iter(node_id, name),
-                    );
-                    ids
-                }
-                None => {
-                    let mut ids =
-                        historical.get_outgoing_edges_at_time(node_id, valid_time, tx_time);
-                    ids.extend(self.current.get_outgoing_edges_iter(node_id));
-                    ids
-                }
-            };
+            let mut ids = Vec::new();
+            if self.labels.is_empty() {
+                ids = historical.get_outgoing_edges_at_time(node_id, valid_time, tx_time);
+                ids.extend(self.current.get_outgoing_edges_iter(node_id));
+            }
+            for (name, id) in labels() {
+                ids.extend(
+                    historical
+                        .get_outgoing_edges_with_label_at_time(node_id, id, valid_time, tx_time),
+                );
+                ids.extend(
+                    self.current
+                        .get_outgoing_edges_with_label_iter(node_id, name),
+                );
+            }
             ids.sort_unstable();
             ids.dedup();
             out.extend(ids.into_iter().filter_map(|id| hop(id, true)));
         }
         if matches!(self.direction, Direction::Incoming | Direction::Both) {
-            let mut ids = match label {
-                Some((name, id)) => {
-                    let mut ids = historical
-                        .get_incoming_edges_with_label_at_time(node_id, id, valid_time, tx_time);
-                    ids.extend(
-                        self.current
-                            .get_incoming_edges_with_label_iter(node_id, name),
-                    );
-                    ids
-                }
-                None => {
-                    let mut ids =
-                        historical.get_incoming_edges_at_time(node_id, valid_time, tx_time);
-                    ids.extend(self.current.get_incoming_edges_iter(node_id));
-                    ids
-                }
-            };
+            let mut ids = Vec::new();
+            if self.labels.is_empty() {
+                ids = historical.get_incoming_edges_at_time(node_id, valid_time, tx_time);
+                ids.extend(self.current.get_incoming_edges_iter(node_id));
+            }
+            for (name, id) in labels() {
+                ids.extend(
+                    historical
+                        .get_incoming_edges_with_label_at_time(node_id, id, valid_time, tx_time),
+                );
+                ids.extend(
+                    self.current
+                        .get_incoming_edges_with_label_iter(node_id, name),
+                );
+            }
             ids.sort_unstable();
             ids.dedup();
             out.extend(ids.into_iter().filter_map(|id| hop(id, false)));
@@ -1904,33 +1907,36 @@ impl TraversalIterator {
         // (Issue #190). Iterators avoid an intermediate Vec (Issue #187).
         let outgoing = |edge_id| current.get_edge_target(edge_id).ok().map(|t| (t, edge_id));
         let incoming = |edge_id| current.get_edge_source(edge_id).ok().map(|s| (s, edge_id));
-        let label = self.label.as_deref();
         if matches!(self.direction, Direction::Outgoing | Direction::Both) {
-            match label {
-                Some(label) => out.extend(
-                    current
-                        .get_outgoing_edges_with_label_iter(node_id, label)
-                        .filter_map(outgoing),
-                ),
-                None => out.extend(
+            if self.labels.is_empty() {
+                out.extend(
                     current
                         .get_outgoing_edges_iter(node_id)
                         .filter_map(outgoing),
-                ),
+                );
+            }
+            for label in &self.labels {
+                out.extend(
+                    current
+                        .get_outgoing_edges_with_label_iter(node_id, label)
+                        .filter_map(outgoing),
+                );
             }
         }
         if matches!(self.direction, Direction::Incoming | Direction::Both) {
-            match label {
-                Some(label) => out.extend(
-                    current
-                        .get_incoming_edges_with_label_iter(node_id, label)
-                        .filter_map(incoming),
-                ),
-                None => out.extend(
+            if self.labels.is_empty() {
+                out.extend(
                     current
                         .get_incoming_edges_iter(node_id)
                         .filter_map(incoming),
-                ),
+                );
+            }
+            for label in &self.labels {
+                out.extend(
+                    current
+                        .get_incoming_edges_with_label_iter(node_id, label)
+                        .filter_map(incoming),
+                );
             }
         }
     }
@@ -2299,7 +2305,11 @@ impl ResolvedKeys {
                 }
             }
             Predicate::Not(inner) | Predicate::EdgeScoped(inner) => self.collect(inner),
-            Predicate::True | Predicate::False | Predicate::Provenance(_) => {}
+            Predicate::True
+            | Predicate::False
+            | Predicate::HasLabel(_)
+            | Predicate::HasNodeId(_)
+            | Predicate::Provenance(_) => {}
         }
     }
 
@@ -2531,6 +2541,8 @@ impl FilterIterator {
             Predicate::Provenance(p) => Some(Self::eval_provenance_leaf(p, prov_cache, || {
                 self.resolve_node_provenance(node)
             })),
+            Predicate::HasLabel(label) => Some(node.has_label_str(label)),
+            Predicate::HasNodeId(id) => Some(node.id == *id),
             Predicate::And(preds) => kleene_and(
                 preds
                     .iter()
@@ -2593,7 +2605,7 @@ impl FilterIterator {
     /// Evaluate the property/structural leaves of a predicate against a bare
     /// [`PropertyMap`], shared by the node and edge (Issue #3622) paths. Returns
     /// `Some(truth)` for a property leaf, `None` for a leaf that needs entity
-    /// context (provenance) or a logical combinator, which the caller handles
+    /// context (a label, an id, provenance) or a logical combinator, which the caller handles
     /// with the appropriate entity-aware resolver.
     ///
     /// A missing property is null, so every comparison on it is null.
@@ -2632,9 +2644,11 @@ impl FilterIterator {
                 Some(prop) => self.value_leaf_truth(predicate, prop),
                 None => None,
             },
-            // Provenance / logical combinators / edge-scoped wrappers need
-            // entity context (resolved by the caller).
-            Predicate::Provenance(_)
+            // Labels, ids, provenance, logical combinators and edge-scoped
+            // wrappers need entity context (resolved by the caller).
+            Predicate::HasLabel(_)
+            | Predicate::HasNodeId(_)
+            | Predicate::Provenance(_)
             | Predicate::And(_)
             | Predicate::Or(_)
             | Predicate::Not(_)
@@ -2718,6 +2732,8 @@ impl FilterIterator {
             Predicate::Provenance(p) => Some(Self::eval_provenance_leaf(p, prov_cache, || {
                 self.resolve_edge_provenance(edge)
             })),
+            Predicate::HasLabel(label) => Some(edge.has_label_str(label)),
+            Predicate::HasNodeId(_) => Some(false),
             Predicate::And(preds) => {
                 kleene_and(preds.iter().map(|p| self.edge_truth(p, edge, prov_cache)))
             }
@@ -2910,6 +2926,8 @@ impl FilterIterator {
             | Predicate::Contains { .. }
             | Predicate::StartsWith { .. }
             | Predicate::EndsWith { .. } => false,
+            // A null binding has no label and no id.
+            Predicate::HasLabel(_) | Predicate::HasNodeId(_) => false,
             // A null OPTIONAL MATCH binding carries no traversed edge either, so
             // an edge-scoped leaf is not-true (Issue #3622).
             Predicate::EdgeScoped(_) => false,
@@ -3042,8 +3060,9 @@ impl ResultIterator for SeedRowIterator {
 /// matched/unmatched decision, per openCypher semantics.
 ///
 /// When the first step is a `Scan` the iterator is *standalone* (a leading
-/// `OPTIONAL MATCH` with no prior rows): the sub-pipeline runs exactly once
-/// from its own node scan, and an empty result yields one null row.
+/// `OPTIONAL MATCH` with no prior rows): `input` is the pattern's node scan,
+/// the sub-pipeline runs exactly once over all of its rows, and an empty result
+/// yields one null row.
 ///
 /// A null seed row (from a preceding unmatched optional) traverses to nothing,
 /// so a chained `OPTIONAL MATCH` over it yields another null row -- null
@@ -3054,8 +3073,8 @@ pub struct OptionalApplyIterator {
     current: Arc<CurrentStorage>,
     historical: Arc<RwLock<HistoricalStorage>>,
     /// Optional namespace scope (Issue #3349, PR2). Threaded from the executor so
-    /// the sub-pipeline built per seed row (its `Scan` source leaf and every
-    /// `Traverse` hop) honors the same scope boundary as the outer plan — else a
+    /// the sub-pipeline built per seed row (every `Traverse` hop; the executor
+    /// scopes `input`) honors the same scope boundary as the outer plan — else a
     /// scoped `OPTIONAL MATCH` would leak cross-namespace bindings. `None` ⇒ prior
     /// namespace-agnostic behavior. Unreachable until PR3 wires Cypher/AQL scope
     /// to `OPTIONAL MATCH`, but wired here (defense in depth) so it can never be
@@ -3093,7 +3112,8 @@ impl OptionalApplyIterator {
     /// Create an OptionalApplyIterator whose sub-pipeline honors a namespace
     /// scope (Issue #3349, PR2). `scope` is the outer plan's scope and `resolved`
     /// its once-resolved interned-id form; both are threaded into the per-seed
-    /// sub-pipeline so its source leaf and traversal hops are scope-bounded. A
+    /// sub-pipeline so its traversal hops are scope-bounded. The caller must
+    /// pass an `input` that the scope already bounds. A
     /// `None` / [`ResolvedScope::All`] scope reproduces the namespace-agnostic
     /// behavior of [`new`](Self::new).
     #[must_use]
@@ -3106,7 +3126,7 @@ impl OptionalApplyIterator {
         resolved: ResolvedScope,
     ) -> Self {
         use crate::query::planner::physical::OptionalPhysicalStep;
-        let standalone = matches!(steps.first(), Some(OptionalPhysicalStep::Scan { .. }));
+        let standalone = matches!(steps.first(), Some(OptionalPhysicalStep::Scan));
         Self {
             input,
             steps,
@@ -3129,39 +3149,19 @@ impl OptionalApplyIterator {
             .filter(|s| !matches!(s.as_ref(), NamespaceScope::All))
     }
 
-    /// Build the optional sub-pipeline for one seed row (or, for the
-    /// standalone form, from the leading scan step).
-    fn build_pipeline(&self, seed: Option<QueryRow>) -> Box<dyn ResultIterator> {
+    /// Build the optional sub-pipeline over `source`: one seed row or, for the
+    /// standalone form, the rows of the leading scan.
+    fn build_pipeline(&self, source: Box<dyn ResultIterator>) -> Box<dyn ResultIterator> {
         use crate::query::planner::physical::OptionalPhysicalStep;
 
-        let mut iter: Box<dyn ResultIterator> = match seed {
-            Some(row) => Box::new(SeedRowIterator::new(row)),
-            None => Box::new(EmptyIterator),
-        };
-
+        let mut iter = source;
         for step in &self.steps {
             iter = match step {
-                OptionalPhysicalStep::Scan { label } => {
-                    // Source step (standalone form): replaces the seed input. When
-                    // scoped (Issue #3349, PR2), wrap it in the source-leaf
-                    // namespace filter exactly as the main pipeline does.
-                    let mut scan: Box<dyn ResultIterator> = Box::new(NodeScanIterator::new(
-                        label.clone(),
-                        Arc::clone(&self.current),
-                    ));
-                    if let Some(scope) = self.restricting_scope() {
-                        scan = Box::new(ScopeFilterIterator::new(
-                            scan,
-                            Arc::clone(scope),
-                            self.resolved_scope.clone(),
-                            Arc::clone(&self.current),
-                        ));
-                    }
-                    scan
-                }
+                // `source` is already the scan.
+                OptionalPhysicalStep::Scan => iter,
                 OptionalPhysicalStep::Traverse {
                     direction,
-                    label,
+                    labels,
                     min_depth,
                     depth,
                     temporal_context,
@@ -3169,7 +3169,7 @@ impl OptionalApplyIterator {
                     let mut traversal = TraversalIterator::new(
                         iter,
                         *direction,
-                        label.clone(),
+                        labels.clone(),
                         *min_depth,
                         *depth,
                         Arc::clone(&self.current),
@@ -3241,8 +3241,10 @@ impl ResultIterator for OptionalApplyIterator {
             }
 
             if self.standalone {
-                // Leading OPTIONAL MATCH: run the scan pipeline exactly once.
-                self.inner = Some(self.build_pipeline(None));
+                // Leading OPTIONAL MATCH: run the pipeline exactly once, over
+                // the whole scan.
+                let scan = std::mem::replace(&mut self.input, Box::new(EmptyIterator));
+                self.inner = Some(self.build_pipeline(scan));
                 self.inner_matched = false;
                 self.done = true;
                 continue;
@@ -3252,7 +3254,7 @@ impl ResultIterator for OptionalApplyIterator {
             match self.input.next() {
                 Some(Ok(seed)) => {
                     self.current_seed = Some(seed.clone());
-                    self.inner = Some(self.build_pipeline(Some(seed)));
+                    self.inner = Some(self.build_pipeline(Box::new(SeedRowIterator::new(seed))));
                     self.inner_matched = false;
                 }
                 Some(Err(e)) => return Some(Err(e)),
@@ -3312,8 +3314,11 @@ pub struct VectorRerankIterator {
     _current: Arc<CurrentStorage>,
     /// Vector property name, or None if no vector index is configured
     vector_property: Option<String>,
-    /// Metric used to score each candidate row (Cosine reproduces the historical default).
+    /// Metric used to score each candidate row.
     metric: VectorMetric,
+    /// Score on the scale the vector index uses, and skip a vector the index
+    /// would not hold (see [`Self::exact_search`]).
+    index_scores: bool,
     /// Optional similarity-score threshold; rows failing it are dropped.
     threshold: Option<ScoreThreshold>,
     /// When set, the computed score is also materialized as an output column
@@ -3375,9 +3380,37 @@ impl VectorRerankIterator {
             _current: current,
             vector_property,
             metric,
+            index_scores: false,
             threshold,
             score_alias,
         }
+    }
+
+    /// Exact k-NN over `input`: the rows and scores that a vector index with
+    /// `metric` on `property_key` would give, computed row by row.
+    ///
+    /// A vector whose dimension differs from `embedding` is skipped, because
+    /// an index does not hold it.
+    pub(crate) fn exact_search(
+        input: Box<dyn ResultIterator>,
+        embedding: Arc<[f32]>,
+        k: usize,
+        current: Arc<CurrentStorage>,
+        property_key: String,
+        metric: VectorMetric,
+    ) -> Self {
+        let mut iter = Self::with_options(
+            input,
+            embedding,
+            k,
+            current,
+            Some(property_key),
+            metric,
+            None,
+            None,
+        );
+        iter.index_scores = true;
+        iter
     }
 
     /// Compute the similarity score for a query row if it has a vector property.
@@ -3396,9 +3429,16 @@ impl VectorRerankIterator {
         let Some(PropertyValue::Vector(vec)) = node.properties.get(vector_property) else {
             return Ok(None);
         };
-        // A length mismatch is a genuine dimension error (clear message from the
-        // underlying vector op); propagate it instead of swallowing it.
-        let similarity = self.metric.compute_similarity(&self.embedding, vec)?;
+        let similarity = if self.index_scores {
+            if vec.len() != self.embedding.len() {
+                return Ok(None);
+            }
+            index_score(to_index_metric(self.metric), &self.embedding, vec)
+        } else {
+            // A length mismatch is a genuine dimension error (clear message from the
+            // underlying vector op); propagate it instead of swallowing it.
+            self.metric.compute_similarity(&self.embedding, vec)?
+        };
         // Reject NaN/Inf values - these indicate invalid input (e.g., zero-length vectors)
         if !similarity.is_finite() {
             #[cfg(feature = "observability")]
@@ -3492,10 +3532,7 @@ impl ResultIterator for VectorRerankIterator {
             // Materialize the score as a named output column when the query
             // aliased the vector function (Cypher `vector.cosine(...) AS score`),
             // preserving the row's entity (unlike aggregation's Null-entity rows).
-            // NOTE (cross-lane follow-up): the MCP serializer (`query_row_to_json`
-            // in src/mcp/server.rs) currently ignores `QueryRow.columns`, so this
-            // aliased score is NOT yet surfaced through the MCP `query` tool --
-            // same gap as aggregation columns (#558). Lane-4 follow-up.
+            // `VariableOp::ReturnScored` then names the other `RETURN` items.
             if let Some(alias) = score_alias {
                 let col = (alias, PropertyValue::Float(f64::from(item.score)));
                 match row.columns {
@@ -4141,26 +4178,6 @@ fn property_as_f64(value: &PropertyValue) -> Option<f64> {
     }
 }
 
-/// Total order over comparable scalar property values (numbers compared
-/// numerically, strings lexicographically, bools by value). Non-comparable or
-/// mixed pairs compare `Equal` so they retain input order.
-fn compare_property(a: &PropertyValue, b: &PropertyValue) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    match (a, b) {
-        (PropertyValue::Int(x), PropertyValue::Int(y)) => x.cmp(y),
-        (
-            PropertyValue::Int(_) | PropertyValue::Float(_),
-            PropertyValue::Int(_) | PropertyValue::Float(_),
-        ) => match (property_as_f64(a), property_as_f64(b)) {
-            (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-            _ => Ordering::Equal,
-        },
-        (PropertyValue::String(x), PropertyValue::String(y)) => x.as_ref().cmp(y.as_ref()),
-        (PropertyValue::Bool(x), PropertyValue::Bool(y)) => x.cmp(y),
-        _ => Ordering::Equal,
-    }
-}
-
 /// A hashable, `Eq` projection of a scalar property value used both for
 /// grouping keys and for `DISTINCT` deduplication of aggregate arguments.
 /// Floats are keyed by their bit pattern (total order); non-scalar values fall
@@ -4295,7 +4312,7 @@ impl AggAccumulator {
             AggregateFunc::Min => {
                 let replace = match &self.min {
                     None => true,
-                    Some(m) => compare_property(v, m) == std::cmp::Ordering::Less,
+                    Some(m) => v.total_order(m) == std::cmp::Ordering::Less,
                 };
                 if replace {
                     self.min = Some(v.clone());
@@ -4304,7 +4321,7 @@ impl AggAccumulator {
             AggregateFunc::Max => {
                 let replace = match &self.max {
                     None => true,
-                    Some(m) => compare_property(v, m) == std::cmp::Ordering::Greater,
+                    Some(m) => v.total_order(m) == std::cmp::Ordering::Greater,
                 };
                 if replace {
                     self.max = Some(v.clone());
@@ -4548,11 +4565,11 @@ impl WindowAcc {
                 _ => {}
             }
             match &self.min {
-                Some(m) if compare_property(v, m) != std::cmp::Ordering::Less => {}
+                Some(m) if v.total_order(m) != std::cmp::Ordering::Less => {}
                 _ => self.min = Some(v.clone()),
             }
             match &self.max {
-                Some(m) if compare_property(v, m) != std::cmp::Ordering::Greater => {}
+                Some(m) if v.total_order(m) != std::cmp::Ordering::Greater => {}
                 _ => self.max = Some(v.clone()),
             }
         }
@@ -5435,16 +5452,18 @@ impl SortValue<'_> {
         }
     }
 
-    /// Order two values of the same key. Properties take openCypher null
-    /// placement (see [`SortIterator::cmp_optional`]).
+    /// Order two values of the same key. Properties take openCypher order and
+    /// null placement (see [`PropertyValue::sort_key_order`]). A NaN score
+    /// orders as no score.
     fn compare(&self, other: &SortValue<'_>, descending: bool) -> std::cmp::Ordering {
         use std::cmp::Ordering;
         let ord = match (self, other) {
             (SortValue::Property(a), SortValue::Property(b)) => {
-                return SortIterator::cmp_optional(a.as_deref(), b.as_deref(), descending);
+                return PropertyValue::sort_key_order(a.as_deref(), b.as_deref(), descending);
             }
             (SortValue::Score(a), SortValue::Score(b)) => {
-                a.partial_cmp(b).unwrap_or(Ordering::Equal)
+                let (a, b) = (a.filter(|s| !s.is_nan()), b.filter(|s| !s.is_nan()));
+                a.partial_cmp(&b).unwrap_or(Ordering::Equal)
             }
             (SortValue::Timestamp(a), SortValue::Timestamp(b)) => a.cmp(b),
             // One key reads one kind of value on every row.
@@ -5764,37 +5783,6 @@ impl SortIterator {
             SortKey::Timestamp => SortValue::Timestamp(row.timestamp.map(|t| t.wallclock())),
         }
     }
-
-    /// Compare two nullable values with openCypher null placement (nulls last
-    /// for ASC, first for DESC), applying `descending` to present-present pairs.
-    fn cmp_optional(
-        x: Option<&PropertyValue>,
-        y: Option<&PropertyValue>,
-        descending: bool,
-    ) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
-        match (x, y) {
-            (Some(x), Some(y)) => {
-                let ord = compare_property(x, y);
-                if descending { ord.reverse() } else { ord }
-            }
-            (Some(_), None) => {
-                if descending {
-                    Ordering::Greater
-                } else {
-                    Ordering::Less
-                }
-            }
-            (None, Some(_)) => {
-                if descending {
-                    Ordering::Less
-                } else {
-                    Ordering::Greater
-                }
-            }
-            (None, None) => Ordering::Equal,
-        }
-    }
 }
 
 impl ResultIterator for SortIterator {
@@ -5891,6 +5879,7 @@ impl ProvenanceProjectIterator {
             columns: Some(columns),
             bindings,
             edge: row.edge,
+            entity_names: Vec::new(),
         }
     }
 }

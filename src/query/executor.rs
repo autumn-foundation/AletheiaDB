@@ -413,6 +413,7 @@ impl QueryExecutor {
             PhysicalOp::IndexedTraversal { input, .. }
             | PhysicalOp::Filter { input, .. }
             | PhysicalOp::VectorRerank { input, .. }
+            | PhysicalOp::ExactVectorSearch { input, .. }
             | PhysicalOp::Limit { input, .. }
             | PhysicalOp::Project { input, .. }
             | PhysicalOp::OptionalApply { input, .. }
@@ -451,22 +452,29 @@ impl QueryExecutor {
     /// polls only when a row leaves the plan, so an operator that pulls many
     /// input rows per output row (or none) would otherwise run past the
     /// deadline. Operators that emit at least one row per input row
-    /// (`Project`, `ProjectProvenance`, `Variables`, `OptionalApply`) return to
-    /// the guard often enough and stay unwrapped. `Filter` polls in its own
-    /// loop (see `build_pipe`). With no deadline nothing is wrapped.
+    /// (`Project`, `ProjectProvenance`, `Variables`, `OptionalApply` over seed
+    /// rows) return to the guard often enough and stay unwrapped. `Filter`
+    /// polls in its own loop (see `build_pipe`). With no deadline nothing is
+    /// wrapped.
     fn poll_deadline_between(
         &self,
         op: &PhysicalOp,
         input: Box<dyn ResultIterator>,
     ) -> Box<dyn ResultIterator> {
-        if matches!(
-            op,
+        use crate::query::planner::physical::OptionalPhysicalStep;
+
+        let returns_often = match op {
             PhysicalOp::Project { .. }
-                | PhysicalOp::ProjectProvenance { .. }
-                | PhysicalOp::Variables { .. }
-                | PhysicalOp::OptionalApply { .. }
-                | PhysicalOp::Filter { .. }
-        ) {
+            | PhysicalOp::ProjectProvenance { .. }
+            | PhysicalOp::Variables { .. }
+            | PhysicalOp::Filter { .. } => true,
+            // The standalone form can drop every row of its scan.
+            PhysicalOp::OptionalApply { steps, .. } => {
+                !matches!(steps.first(), Some(OptionalPhysicalStep::Scan))
+            }
+            _ => false,
+        };
+        if returns_often {
             return input;
         }
         match self.deadline_poll() {
@@ -729,6 +737,20 @@ impl QueryExecutor {
                 *threshold,
                 score_alias.clone(),
             )),
+            PhysicalOp::ExactVectorSearch {
+                embedding,
+                k,
+                property_key,
+                metric,
+                ..
+            } => Box::new(iterators::VectorRerankIterator::exact_search(
+                input_iter,
+                embedding.clone(),
+                *k,
+                Arc::clone(&self.current),
+                property_key.clone(),
+                *metric,
+            )),
             PhysicalOp::Limit { count, offset, .. } => {
                 Box::new(iterators::LimitIterator::new(input_iter, *offset, *count))
             }
@@ -793,7 +815,7 @@ impl QueryExecutor {
     ) -> Result<Box<dyn ResultIterator>> {
         let PhysicalOp::IndexedTraversal {
             direction,
-            label,
+            labels,
             min_depth,
             depth,
             temporal_context,
@@ -805,7 +827,7 @@ impl QueryExecutor {
         let mut traversal = iterators::TraversalIterator::new(
             input_iter,
             *direction,
-            label.clone(),
+            labels.clone(),
             *min_depth,
             *depth,
             Arc::clone(&self.current),
@@ -826,8 +848,8 @@ impl QueryExecutor {
     /// Build an `OptionalApply` (OPTIONAL MATCH) over its built input.
     ///
     /// With a restricting namespace scope (Issue #3349, PR2), the
-    /// sub-pipeline's source and hops are scope-bounded, as in the main
-    /// pipeline. The unscoped path uses the plain constructor.
+    /// sub-pipeline's hops are scope-bounded, as in the main pipeline. The
+    /// scope already bounds `input_iter`. The unscoped path uses the plain constructor.
     fn build_optional_apply(
         &self,
         input_iter: Box<dyn ResultIterator>,
@@ -1041,7 +1063,8 @@ fn subtree_yields_edges(op: &PhysicalOp) -> bool {
         | PhysicalOp::Limit { input, .. }
         | PhysicalOp::Project { input, .. }
         | PhysicalOp::Distinct { input, .. }
-        | PhysicalOp::VectorRerank { input, .. } => subtree_yields_edges(input),
+        | PhysicalOp::VectorRerank { input, .. }
+        | PhysicalOp::ExactVectorSearch { input, .. } => subtree_yields_edges(input),
         _ => false,
     }
 }
@@ -1087,6 +1110,7 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
         | PhysicalOp::Count { input, .. }
         | PhysicalOp::Aggregate { input, .. }
         | PhysicalOp::VectorRerank { input, .. }
+        | PhysicalOp::ExactVectorSearch { input, .. }
         | PhysicalOp::TemporalTrack { input, .. }
         | PhysicalOp::TemporalWindowAggregate { input, .. }
         | PhysicalOp::Materialize { input, .. }
@@ -1154,6 +1178,7 @@ fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
         | PhysicalOp::Count { input, .. }
         | PhysicalOp::Aggregate { input, .. }
         | PhysicalOp::VectorRerank { input, .. }
+        | PhysicalOp::ExactVectorSearch { input, .. }
         | PhysicalOp::TemporalTrack { input, .. }
         | PhysicalOp::TemporalWindowAggregate { input, .. }
         | PhysicalOp::TemporalAlign { input, .. }

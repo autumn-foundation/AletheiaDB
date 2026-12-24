@@ -9,7 +9,7 @@ use crate::core::temporal::time;
 use crate::experimental::reasoning::trust_propagation::{MissingConfidencePolicy, TrustPolicy};
 use proptest::prelude::*;
 
-const EPS: f64 = 1e-12;
+pub(super) const EPS: f64 = 1e-12;
 
 fn opts(confidence: f64) -> WriteRequestOptions {
     WriteRequestOptions::new().with_provenance(
@@ -21,7 +21,7 @@ fn opts(confidence: f64) -> WriteRequestOptions {
 }
 
 /// A fact with a declared confidence, derived from `sources`.
-fn mk(db: &AletheiaDB, confidence: f64, sources: &[LineageRef]) -> LineageRef {
+pub(super) fn mk(db: &AletheiaDB, confidence: f64, sources: &[LineageRef]) -> LineageRef {
     let (node_id, version) = db
         .create_node_with_options_and_lineage("Fact", PropertyMap::new(), opts(confidence), sources)
         .unwrap();
@@ -29,7 +29,7 @@ fn mk(db: &AletheiaDB, confidence: f64, sources: &[LineageRef]) -> LineageRef {
 }
 
 /// A fact written with no confidence at all.
-fn mk_unsure(db: &AletheiaDB, sources: &[LineageRef]) -> LineageRef {
+pub(super) fn mk_unsure(db: &AletheiaDB, sources: &[LineageRef]) -> LineageRef {
     let (node_id, version) = db
         .create_node_with_options_and_lineage(
             "Fact",
@@ -41,14 +41,14 @@ fn mk_unsure(db: &AletheiaDB, sources: &[LineageRef]) -> LineageRef {
     LineageRef::new(node_id, version)
 }
 
-fn node(reference: LineageRef) -> NodeId {
+pub(super) fn node(reference: LineageRef) -> NodeId {
     match reference.entity {
         EntityId::Node(id) => id,
         EntityId::Edge(_) => panic!("fixture creates nodes only"),
     }
 }
 
-fn noisy_or_db() -> AletheiaDB {
+pub(super) fn noisy_or_db() -> AletheiaDB {
     let db = AletheiaDB::new().unwrap();
     db.set_trust_policy(TrustPolicy::noisy_or(MissingConfidencePolicy::Zero))
         .unwrap();
@@ -69,7 +69,7 @@ fn group_members(found: &Corroboration) -> Vec<Vec<EntityId>> {
         .collect()
 }
 
-fn close(a: f64, b: f64) -> bool {
+pub(super) fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
 }
 
@@ -506,7 +506,7 @@ proptest! {
 // ---- end to end ----
 
 /// A random acyclic store: fact `i` cites a subset of facts `0..i`.
-fn dag_strategy() -> impl Strategy<Value = Vec<(f64, Vec<usize>)>> {
+pub(super) fn dag_strategy() -> impl Strategy<Value = Vec<(f64, Vec<usize>)>> {
     prop::collection::vec(
         (
             0.05f64..0.95,

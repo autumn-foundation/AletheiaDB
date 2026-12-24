@@ -162,6 +162,11 @@ let missed = db.list_changes(&query)?.changes;
 The union of **(live-delivered ∪ resume-pull)** equals exactly the #3216 pull over the whole
 window — **no event is ever missed.**
 
+Subscribing while writers commit is part of that guarantee. `subscribe_changes` waits for a
+commit that is in progress, so when it returns, every commit is on one side of the
+subscription: already visible to `list_changes`, or delivered live. **Subscribe first, then
+pull.** A pull made before the subscribe can miss a commit that lands between the two.
+
 ### Duplicates on resume, and the dedup key
 
 Because a resume re-pulls from a cursor at or before some already-seen events, **duplicate
