@@ -289,10 +289,10 @@ fn too_deep_value_still_fails_after_key_was_seen() {
         ProjectIterator::new(Box::new(V(rows.into_iter())), vec!["proj_deep".to_string()]);
     let want = reference(&plain, &["proj_deep".to_string()]).unwrap();
     let first = project.next().unwrap().unwrap();
-    assert!(*first.entity.as_node().unwrap() == want);
+    assert_eq!(*first.entity.as_node().unwrap(), want);
     assert!(project.next().unwrap().is_err());
     assert!(project.next().unwrap().is_err());
     let last = project.next().unwrap().unwrap();
-    assert!(*last.entity.as_node().unwrap() == want);
+    assert_eq!(*last.entity.as_node().unwrap(), want);
     assert!(project.next().is_none());
 }

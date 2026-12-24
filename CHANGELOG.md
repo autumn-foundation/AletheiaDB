@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A read tool no longer adds its caller-supplied label to the process-global
+  string interner. `list_nodes` with a label filter (MCP, the daemon's
+  `GET /nodes` and `/mcp`) interned the label, and so did the vector search
+  label filter (`find_similar_*_with_label`). The interner never evicts, so a
+  reader could fill it — blocking every writer's next new label with
+  `FAILED_PRECONDITION` and wasting memory until restart. These read paths now
+  resolve the label with `get_id` (a label no node carries matches nothing),
+  like every other read, and never intern.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

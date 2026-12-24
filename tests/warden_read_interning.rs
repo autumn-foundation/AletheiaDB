@@ -17,11 +17,12 @@
 
 use std::sync::Arc;
 
+use aletheiadb::AletheiaDB;
 use aletheiadb::auth::{AuthMode, AuthStore, Role, SecretString};
+use aletheiadb::config::{AletheiaDBConfig, WalConfigBuilder};
 use aletheiadb::core::GLOBAL_INTERNER;
 use aletheiadb::mcp::{AletheiaMcpServer, McpAuthConfig};
 use aletheiadb::storage::index_persistence::PersistenceConfig;
-use aletheiadb::{AletheiaDB, AletheiaDBConfig};
 use serde_json::{Value, json};
 
 const READER_TOKEN: &str = "reader-token-warden-interning-01";
@@ -48,6 +49,11 @@ fn call(server: &AletheiaMcpServer, tool: &str, args: Value) -> Value {
 fn a_reader_cannot_use_up_the_interner_and_block_writes() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = AletheiaDBConfig::builder()
+        .wal(
+            WalConfigBuilder::new()
+                .wal_dir(dir.path().join("wal"))
+                .build(),
+        )
         .persistence(PersistenceConfig {
             enabled: true,
             data_dir: dir.path().to_path_buf(),
@@ -98,4 +104,34 @@ fn a_reader_cannot_use_up_the_interner_and_block_writes() {
     // The scoped listing still finds what is there.
     let found = call(&reader, "list_nodes", json!({ "label": "Invoice" }));
     assert_eq!(found["count"], json!(1), "{found}");
+}
+
+/// Regression for the sibling intern-on-read site: the vector search label
+/// filter (`find_similar_by_embedding_with_label`, a read on the public Rust
+/// API) must resolve its label with `get_id`, not intern it.
+#[test]
+fn vector_search_label_filter_does_not_intern() {
+    use aletheiadb::SimilarityQuery;
+    use aletheiadb::index::vector::{DistanceMetric, HnswConfig};
+
+    let db = AletheiaDB::new().expect("db");
+    db.enable_vector_index("embedding", HnswConfig::new(3, DistanceMetric::Cosine))
+        .expect("index");
+
+    let before = GLOBAL_INTERNER.len();
+    // A label no node carries: the search must return nothing without interning.
+    let hits = db
+        .similarity_search(
+            SimilarityQuery::from_embedding(vec![1.0_f32, 0.0, 0.0])
+                .with_label("warden-vector-absent-label")
+                .k(10),
+        )
+        .expect("search");
+    assert!(hits.is_empty(), "absent label must match nothing: {hits:?}");
+    assert_eq!(
+        GLOBAL_INTERNER.len(),
+        before,
+        "a vector search with an absent label filter interned it"
+    );
+    assert!(!GLOBAL_INTERNER.contains("warden-vector-absent-label"));
 }
