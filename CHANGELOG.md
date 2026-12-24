@@ -21,6 +21,52 @@ SemVer it is a minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust
 **Upgrading from 0.4.x?** Read the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md).
 In short:
 
+- The Python README's Quickstart runs as written. Its time-travel line asked for
+  a date before the node existed and raised `NodeNotFound`. `just onramp-python`
+  and `python/tests/test_first_use_docs.py` now run every Python block of that
+  README and each script in `python/examples/`.
+
+- AQL `RETURN COUNT(*)` answers one row with a `count` column, as the query
+  language design documents. The converter dropped the call, so the query
+  returned every matched node instead of the number (4,157 whole nodes for
+  "how many people are there" on a 5,000-node graph). `COUNT(n)` counts the
+  matched rows too, and `COUNT(n.key)` counts the rows whose node stores a
+  non-null `key`. `COUNT` of a literal, of an undeclared variable or of a
+  relationship property is now an error instead of a list of rows.
+- A retracted node no longer keeps its unique-constraint value reserved.
+  Creating a new node with that value failed with `CONSTRAINT_VIOLATION`
+  naming the retracted node until the process restarted (Issue #4081).
+- **Security (multi-tenancy):** deleting a durable tenant now deletes its data.
+  `TenantManager::delete_tenant` used to remove the tenant directory while the
+  tenant's database was still open, and the database's final index persist
+  wrote the deleted tenant's indexes back. A tenant created later under the
+  same id read the deleted tenant's nodes. The directory is now removed when
+  the database closes. Until then `create_tenant` / `restore_tenant` with that
+  id answer `AlreadyExists`, and a directory left at an unregistered id's path
+  is moved to `tenants/.orphaned-{id}-{micros}` instead of being opened.
+- `lineage_upstream` / `lineage_downstream` (MCP and `aletheia-daemon`
+  `POST /lineage/*`) now cap `limit` and `offset` at 10,000 each, like every
+  other paginated read tool. Before, any value walked and serialized a fact's
+  whole derivation closure in one call.
+- MCP node and edge bodies (`create_*`, `update_*`, `get_*`, `get_*_at_time`,
+  `list_nodes` and every other tool that returns a node or edge) now carry
+  `version_id`, the fact version the body shows, so a client can pass it
+  straight to `derived_from` as the derivation-lineage guide describes
+  (#4043). Before, only `get_*_history` and `batch_write` returned it. A
+  structural version (ADR-0061) reports the write it restates; Rust callers
+  get the same mapping from `AletheiaDB::node_fact_version` /
+  `edge_fact_version`.
+- The first `AletheiaDB::open` of a new path no longer prints
+  `Warning: Failed to load manifest: Missing required index file: manifest.idx`
+  to stderr. A directory with no index files yet is a first run, not a fault;
+  `IndexPersistenceError::is_not_found()` now covers `MissingIndex`. The
+  README's first program printed it on every first run.
+- `preview_retraction` and `confidence_tripwire` (experimental,
+  `semantic-reasoning`) no longer miss a conclusion that cites an older version
+  of an intermediate fact whose newer version derives from the retracted or
+  changed fact (#4042). Both now take their candidates from trust reach. The
+  preview also stops counting, as `unchanged`, facts the evaluator never reads
+  the target for, and `MAX_DOWNSTREAM_PER_VERSION` is gone from both modules.
 - A 0.4.0 data directory opens in place, but **0.4.0 cannot open it again after
   0.5.0 has written to it**: new WAL segments have version 17. Copy the
   directory first. Primary and replicas can be upgraded in any order.
