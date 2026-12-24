@@ -148,7 +148,7 @@ use crate::api::transaction::WriteOps;
 use crate::core::changefeed::ChangeCursor;
 use crate::core::changefeed_subscription::{ChangeFilter, RecvError, Subscription};
 use crate::core::property::json::{json_to_property_map, json_to_property_value};
-use crate::core::temporal::time;
+use crate::core::temporal::{TIMESTAMP_MAX, time};
 use crate::core::{
     ChangeFeedQuery, ChangeType, EdgeId, GLOBAL_INTERNER, NodeId, PropertyMap, PropertyValue,
     Provenance, ProvenanceFilter, Timestamp, VersionId,
@@ -6627,9 +6627,9 @@ impl AletheiaMcpServer {
             .unwrap_or(DEFAULT_RESULT_LIMIT)
             .clamp(1, MAX_RESULT_LIMIT);
 
-        // Subscribe FIRST so the frontier is captured before the catch-up read:
-        // any change committed after this point is buffered in the subscription,
-        // so the catch-up→block handoff is gap-free. Clone the filter into the
+        // Subscribe FIRST. When this returns, every commit is either visible to
+        // the catch-up read below or will be buffered in the subscription, so
+        // the catch-up→block handoff is gap-free (Issue #4063). Clone the filter into the
         // subscription so the handler retains a copy to post-filter the catch-up
         // page with (the blocking leg is filtered by the subscription itself, so
         // the catch-up leg must apply the SAME predicate — Fix 1).
@@ -6673,7 +6673,10 @@ impl AletheiaMcpServer {
             })?;
             let query = ChangeFeedQuery {
                 tx_from: Timestamp::from(decoded.tx_wallclock),
-                tx_to: time::now(),
+                // Not `time::now()`: a commit timestamp can be at or ahead of
+                // the wallclock, and a commit left out here is not in `sub`
+                // either (Issue #4063).
+                tx_to: TIMESTAMP_MAX,
                 valid_from: None,
                 valid_to: None,
                 label: None,
@@ -6996,8 +6999,6 @@ impl AletheiaMcpServer {
     // Helper methods for converting internal types to response types
 
     fn version_info_to_response(&self, info: &crate::query::VersionInfo) -> serde_json::Value {
-        use crate::core::temporal::TIMESTAMP_MAX;
-
         let properties = self.property_map_to_json(&info.properties, true);
 
         let valid_to = {
