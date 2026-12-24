@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::AletheiaMcpServer;
 use crate::db::AletheiaDB;
+use crate::index::vector::{DistanceMetric, HnswConfig};
 
 const BEFORE: &str = "2010-01-01T00:00:00Z";
 const AFTER: &str = "2021-01-01T00:00:00Z";
@@ -199,6 +200,27 @@ fn a_traversal_ranks_with_the_metric_of_the_index() {
     // Cosine would put `near` first.
     let v = f.neighbours(json!({"query_embedding": [1.0, 0.0], "top_k": 1}));
     assert_eq!(order(&v), ["long"], "{v}");
+}
+
+#[test]
+fn a_traversal_refuses_a_metric_that_only_the_index_computes() {
+    let hamming = HnswConfig::new(2, DistanceMetric::Hamming);
+    let custom = HnswConfig::new(2, DistanceMetric::Cosine).with_custom_metric("l1", |a, b| {
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum()
+    });
+    for (config, expected) in [
+        (hamming, "FAILED_PRECONDITION"),
+        (custom, "INVALID_ARGUMENT"),
+    ] {
+        let f = fixture();
+        f.db.enable_vector_index("other", config).expect("index");
+        let args = json!({
+            "start_node_id": f.hub, "traverse_edge": "HAS",
+            "query_embedding": [1.0, 0.0], "vector_property": "other",
+        });
+        let (code, message) = error_code(&f.server, args);
+        assert_eq!(code, expected, "{message}");
+    }
 }
 
 #[test]
