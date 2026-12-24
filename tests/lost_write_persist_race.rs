@@ -27,7 +27,7 @@
 //! durable-but-unapplied seam (holding `current_timestamp`) BLOCKS a racing
 //! persist / a second commit until it releases the clock, and nothing is lost or
 //! duplicated across a crash. The one-shot `race_seam` parks exactly one commit
-//! there; crash is simulated with `std::mem::forget(db)` (Drop never runs, so no
+//! there; crash is simulated with `db.simulate_crash()` (Drop never runs, so no
 //! shutdown persist), exactly like a process kill after the WAL fsync.
 
 use aletheiadb::api::transaction::write::race_seam;
@@ -228,7 +228,7 @@ fn test_a_parked_commit_blocks_racing_persist_no_loss() {
 
         // Hard crash: no Drop, no shutdown persist.
         let db = Arc::try_unwrap(db).unwrap_or_else(|_| panic!("db still shared at crash"));
-        std::mem::forget(db);
+        db.simulate_crash();
         (prelude_ids, victim)
     };
 
@@ -310,7 +310,7 @@ fn test_b_second_commit_serializes_behind_parked_commit_no_dup() {
         db.persist_indexes().expect("persist after both commits");
 
         let db = Arc::try_unwrap(db).unwrap_or_else(|_| panic!("db still shared at crash"));
-        std::mem::forget(db);
+        db.simulate_crash();
         (a, b)
     };
 

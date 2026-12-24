@@ -10,7 +10,7 @@ fn random_mek() -> Zeroizing<[u8; 32]> {
 #[test]
 fn derive_dek_deterministic() {
     let mek = random_mek();
-    let kd = KeyDerivation::new(mek.clone(), KeyDerivationAlgorithm::HkdfSha256);
+    let kd = KeyDerivation::new(mek, KeyDerivationAlgorithm::HkdfSha256);
 
     let dek1 = kd.derive_dek("wal").unwrap();
     let dek2 = kd.derive_dek("wal").unwrap();

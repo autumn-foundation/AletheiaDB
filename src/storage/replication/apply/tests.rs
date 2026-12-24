@@ -9,6 +9,7 @@ fn ts(v: i64) -> Timestamp {
 
 fn create_node_op(id: u64) -> WalOperation {
     WalOperation::CreateNode {
+        version_id: None,
         node_id: crate::core::NodeId::new(id).unwrap(),
         label: GLOBAL_INTERNER.intern("ApplyTest").unwrap(),
         properties: PropertyMap::new(),
@@ -173,6 +174,7 @@ fn max_applied_timestamp_none_for_empty() {
 
 fn create_edge_op(id: u64, source: u64, target: u64) -> WalOperation {
     WalOperation::CreateEdge {
+        version_id: None,
         edge_id: crate::core::id::EdgeId::new(id).unwrap(),
         source: crate::core::NodeId::new(source).unwrap(),
         target: crate::core::NodeId::new(target).unwrap(),
@@ -409,4 +411,57 @@ fn apply_replica_batch_skips_band_aborted_in_same_batch() {
             .is_err(),
         "an aborted band must not be applied"
     );
+}
+
+/// Issue #4024: a batch updates a node that an earlier batch indexed. The
+/// rebuild after the batch must close the older version in the index too, not
+/// only in storage.
+#[test]
+fn apply_replica_batch_closes_a_version_indexed_by_an_earlier_batch() {
+    let (_dir, handles) = test_handles();
+    handles
+        .historical
+        .write()
+        .set_temporal_indexes(Arc::clone(&handles.temporal_indexes));
+    let node_id = crate::core::NodeId::new(1).unwrap();
+    let commit = |tx_id: u64, lsn: u64, op: WalOperation, at: i64| {
+        vec![
+            framed(lsn, WalOperation::BeginTx { tx_id }, ts(at)),
+            framed(lsn + 1, op, ts(at)),
+            framed(
+                lsn + 2,
+                WalOperation::CommitTx {
+                    tx_id,
+                    entry_count: 1,
+                    commit_timestamp: ts(at),
+                },
+                ts(at),
+            ),
+        ]
+    };
+    let update = WalOperation::UpdateNode {
+        node_id,
+        version_id: crate::core::VersionId::new(1).unwrap(),
+        label: GLOBAL_INTERNER.intern("ApplyTest").unwrap(),
+        properties: PropertyMap::new(),
+        valid_from: ts(200),
+        provenance: None,
+    };
+
+    let mut first = commit(1, 1, create_node_op(1), 100);
+    apply_replica_batch(&handles, &mut first).expect("apply must succeed");
+    let hits = |valid: i64, tx: i64| {
+        handles
+            .temporal_indexes
+            .find_node_version_at_point(node_id, ts(valid), ts(tx))
+    };
+    let created = hits(150, 150);
+    assert_eq!(created.len(), 1);
+
+    let mut second = commit(2, 4, update, 200);
+    apply_replica_batch(&handles, &mut second).expect("apply must succeed");
+    assert_eq!(hits(150, 150), created, "the past does not change");
+    let current = hits(250, 250);
+    assert_eq!(current.len(), 1, "only the new version is current");
+    assert_ne!(current, created);
 }

@@ -36,8 +36,7 @@ fn test_large_intersection_correctness() {
     assert_eq!(
         results.len(),
         num_versions,
-        "Should find all {} overlapping versions",
-        num_versions
+        "Should find all {num_versions} overlapping versions"
     );
 
     // Verify all version IDs are present
@@ -45,8 +44,7 @@ fn test_large_intersection_correctness() {
         let version_id = VersionId::new(i as u64).unwrap();
         assert!(
             results.contains(&version_id),
-            "Result should contain version {:?}",
-            version_id
+            "Result should contain version {version_id:?}"
         );
     }
 }
@@ -92,8 +90,7 @@ fn test_batch_insert_reject_existing() {
     let err = result.unwrap_err();
     assert!(
         err.to_string().contains("already exists"),
-        "Error should indicate version already exists, got: {}",
-        err
+        "Error should indicate version already exists, got: {err}"
     );
 }
 
@@ -298,7 +295,7 @@ fn test_timerange_deserialize_malformed_inputs() {
     if let Err(e) = err_inverted {
         // HybridTimestamp Display format is "wallclock.logical"
         // So we expect "200.0" and "100.0"
-        assert!(format!("{}", e).contains("start 200.0 > end 100.0"));
+        assert!(format!("{e}").contains("start 200.0 > end 100.0"));
     } else {
         panic!("Expected error for inverted range");
     }

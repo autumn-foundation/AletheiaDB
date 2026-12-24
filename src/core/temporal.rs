@@ -142,8 +142,7 @@ impl TimeRange {
             return Err(TemporalError::InvalidTimestamp {
                 timestamp: start,
                 reason: format!(
-                    "Start timestamp exceeds MAX_VALID_TIMESTAMP ({})",
-                    MAX_VALID_TIMESTAMP
+                    "Start timestamp exceeds MAX_VALID_TIMESTAMP ({MAX_VALID_TIMESTAMP})"
                 ),
             });
         }
@@ -152,8 +151,7 @@ impl TimeRange {
             return Err(TemporalError::InvalidTimestamp {
                 timestamp: end,
                 reason: format!(
-                    "End timestamp exceeds MAX_VALID_TIMESTAMP ({})",
-                    MAX_VALID_TIMESTAMP
+                    "End timestamp exceeds MAX_VALID_TIMESTAMP ({MAX_VALID_TIMESTAMP})"
                 ),
             });
         }
@@ -168,10 +166,7 @@ impl TimeRange {
     #[inline]
     pub fn from(start: Timestamp) -> Self {
         if start.wallclock() > MAX_VALID_TIMESTAMP && start != TIMESTAMP_MAX {
-            panic!(
-                "Start timestamp exceeds MAX_VALID_TIMESTAMP ({})",
-                MAX_VALID_TIMESTAMP
-            );
+            panic!("Start timestamp exceeds MAX_VALID_TIMESTAMP ({MAX_VALID_TIMESTAMP})");
         }
         TimeRange {
             start,
@@ -192,10 +187,7 @@ impl TimeRange {
     #[inline]
     pub fn at(timestamp: Timestamp) -> Self {
         if timestamp.wallclock() > MAX_VALID_TIMESTAMP && timestamp != TIMESTAMP_MAX {
-            panic!(
-                "Timestamp exceeds MAX_VALID_TIMESTAMP ({})",
-                MAX_VALID_TIMESTAMP
-            );
+            panic!("Timestamp exceeds MAX_VALID_TIMESTAMP ({MAX_VALID_TIMESTAMP})");
         }
         TimeRange {
             start: timestamp,
@@ -291,8 +283,7 @@ impl TimeRange {
             return Err(TemporalError::InvalidTimestamp {
                 timestamp: end,
                 reason: format!(
-                    "End timestamp exceeds MAX_VALID_TIMESTAMP ({})",
-                    MAX_VALID_TIMESTAMP
+                    "End timestamp exceeds MAX_VALID_TIMESTAMP ({MAX_VALID_TIMESTAMP})"
                 ),
             });
         }
@@ -356,8 +347,7 @@ impl TimeRange {
 
         if start > end {
             return Err(StorageError::CorruptedData(format!(
-                "Deserialized TimeRange invalid: start {} > end {}",
-                start, end
+                "Deserialized TimeRange invalid: start {start} > end {end}"
             )));
         }
 

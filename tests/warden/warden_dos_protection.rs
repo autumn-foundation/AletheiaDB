@@ -19,8 +19,7 @@ fn test_property_map_allocation_limit() {
     let err = result.unwrap_err().to_string();
     assert!(
         err.contains("exceeds maximum allowed"),
-        "Expected error about maximum capacity, got: {}",
-        err
+        "Expected error about maximum capacity, got: {err}"
     );
 }
 
@@ -45,7 +44,6 @@ fn test_sparse_vector_allocation_limit() {
     let err = result.unwrap_err().to_string();
     assert!(
         err.contains("exceeds maximum allowed"),
-        "Expected error about maximum capacity, got: {}",
-        err
+        "Expected error about maximum capacity, got: {err}"
     );
 }

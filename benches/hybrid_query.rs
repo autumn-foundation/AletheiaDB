@@ -323,7 +323,7 @@ fn bench_traverse_and_rank_basic(c: &mut Criterion) {
             }
 
             group.bench_function(
-                BenchmarkId::new(format!("{}/{}", scale_name, topo_name), node_count),
+                BenchmarkId::new(format!("{scale_name}/{topo_name}"), node_count),
                 |b| {
                     b.iter(|| {
                         let results = traverse_and_rank(
@@ -445,7 +445,7 @@ fn bench_find_similar_as_of(c: &mut Criterion) {
         ] {
             group.bench_with_input(
                 BenchmarkId::new(
-                    format!("{}snapshots_{}", snapshot_count, query_depth_name),
+                    format!("{snapshot_count}snapshots_{query_depth_name}"),
                     snapshot_count,
                 ),
                 &(snapshot_count, query_depth_pct),

@@ -32,9 +32,7 @@ fn test_topology_convergence() {
     // (Probabilistic, but with 50 iterations and high spring strength, highly likely)
     assert!(
         d12 < d13,
-        "Connected nodes (dist={}) should be closer than unconnected (dist={})",
-        d12,
-        d13
+        "Connected nodes (dist={d12}) should be closer than unconnected (dist={d13})"
     );
 }
 
@@ -202,9 +200,7 @@ fn test_semantic_gravity() {
 
     assert!(
         d12 < d13,
-        "Semantically similar nodes (dist={}) should be closer than others (dist={})",
-        d12,
-        d13
+        "Semantically similar nodes (dist={d12}) should be closer than others (dist={d13})"
     );
 }
 
@@ -268,10 +264,7 @@ fn test_visual_output() {
     let range_y = max_y - min_y;
 
     println!("\nKaleidoscope Layout:");
-    println!(
-        "Bounds: X[{:.1}, {:.1}] Y[{:.1}, {:.1}]",
-        min_x, max_x, min_y, max_y
-    );
+    println!("Bounds: X[{min_x:.1}, {max_x:.1}] Y[{min_y:.1}, {max_y:.1}]");
 
     for (id, p) in pos {
         // Map to grid
@@ -293,7 +286,7 @@ fn test_visual_output() {
     println!("+{}+", "-".repeat(w));
     for row in grid {
         let s: String = row.into_iter().collect();
-        println!("|{}|", s);
+        println!("|{s}|");
     }
     println!("+{}+", "-".repeat(w));
     println!("Legend: * = Center, o = Satellite, # = Cluster 2");

@@ -235,7 +235,7 @@ fn test_property_map_iteration() {
         .insert("c", 3i64)
         .build();
 
-    let keys: Vec<_> = map.keys().cloned().collect();
+    let keys: Vec<_> = map.keys().copied().collect();
     assert_eq!(keys.len(), 3);
     assert!(keys.contains(&GLOBAL_INTERNER.intern("a").unwrap()));
     assert!(keys.contains(&GLOBAL_INTERNER.intern("b").unwrap()));
@@ -277,7 +277,7 @@ fn test_property_value_display() {
     assert_eq!(format!("{}", PropertyValue::string("hello")), "\"hello\"");
 
     let arr = PropertyValue::array(vec![PropertyValue::Int(1), PropertyValue::Int(2)]);
-    assert_eq!(format!("{}", arr), "[1, 2]");
+    assert_eq!(format!("{arr}"), "[1, 2]");
 }
 
 #[test]
@@ -323,16 +323,16 @@ fn test_vector_from_slice() {
 #[test]
 fn test_vector_display() {
     let vec_prop = PropertyValue::vector([1.0f32, 2.0, 3.0]);
-    assert_eq!(format!("{}", vec_prop), "<vector[3]>");
+    assert_eq!(format!("{vec_prop}"), "<vector[3]>");
 
     // Test with common embedding dimensions
     let embedding_384 = vec![0.0f32; 384];
     let vec_prop = PropertyValue::vector(&embedding_384);
-    assert_eq!(format!("{}", vec_prop), "<vector[384]>");
+    assert_eq!(format!("{vec_prop}"), "<vector[384]>");
 
     let embedding_1536 = vec![0.0f32; 1536];
     let vec_prop = PropertyValue::vector(&embedding_1536);
-    assert_eq!(format!("{}", vec_prop), "<vector[1536]>");
+    assert_eq!(format!("{vec_prop}"), "<vector[1536]>");
 }
 
 #[test]
@@ -361,7 +361,7 @@ fn test_vector_empty() {
     let vec_prop = PropertyValue::vector(&empty);
 
     assert_eq!(vec_prop.as_vector(), Some(&[][..]));
-    assert_eq!(format!("{}", vec_prop), "<vector[0]>");
+    assert_eq!(format!("{vec_prop}"), "<vector[0]>");
 }
 
 #[test]
@@ -841,8 +841,8 @@ fn test_property_key_interning_serialization_round_trip() {
     );
 
     // Verify keys are interned (same ID as original)
-    let original_keys: Vec<_> = map.keys().cloned().collect();
-    let deserialized_keys: Vec<_> = deserialized.keys().cloned().collect();
+    let original_keys: Vec<_> = map.keys().copied().collect();
+    let deserialized_keys: Vec<_> = deserialized.keys().copied().collect();
 
     assert_eq!(original_keys.len(), deserialized_keys.len());
     for key in &original_keys {
@@ -869,7 +869,7 @@ fn test_property_key_memory_efficiency() {
     let maps: Vec<_> = (0..100)
         .map(|i| {
             PropertyMapBuilder::new()
-                .insert("test_mem_name", format!("Person{}", i))
+                .insert("test_mem_name", format!("Person{i}"))
                 .insert("test_mem_age", i as i64)
                 .insert("test_mem_id", i as i64)
                 .build()
@@ -878,9 +878,9 @@ fn test_property_key_memory_efficiency() {
 
     // Verify all maps use the same interned key IDs (order may vary)
     use std::collections::HashSet;
-    let first_keys: HashSet<_> = maps[0].keys().cloned().collect();
+    let first_keys: HashSet<_> = maps[0].keys().copied().collect();
     for map in &maps[1..] {
-        let map_keys: HashSet<_> = map.keys().cloned().collect();
+        let map_keys: HashSet<_> = map.keys().copied().collect();
         assert_eq!(
             first_keys, map_keys,
             "All maps should share the same interned key IDs"
@@ -898,11 +898,7 @@ fn test_property_key_memory_efficiency() {
                 .resolve_with(*key, |s| s == *key_str)
                 .unwrap_or(false)
         });
-        assert!(
-            exists,
-            "Key '{}' should exist in the property maps",
-            key_str
-        );
+        assert!(exists, "Key '{key_str}' should exist in the property maps");
     }
 }
 
@@ -1079,7 +1075,7 @@ fn test_sparse_vector_display() {
     let sparse = SparseVec::new(vec![0, 2], vec![1.0, 2.0], 10).unwrap();
     let prop = PropertyValue::sparse_vector(sparse);
 
-    let display = format!("{}", prop);
+    let display = format!("{prop}");
     assert_eq!(display, "<sparse_vector[dim=10, nnz=2]>");
 }
 
@@ -1432,9 +1428,7 @@ fn test_property_map_estimated_heap_size_with_values() {
         large_string.len() + (100 * std::mem::size_of::<(PropertyKey, PropertyValue)>());
     assert!(
         string_size >= min_expected_size,
-        "string_size {} < min_expected {}",
-        string_size,
-        min_expected_size
+        "string_size {string_size} < min_expected {min_expected_size}"
     );
 }
 
@@ -1462,9 +1456,7 @@ fn test_property_map_estimated_heap_size_with_vector() {
         expected_delta + (100 * std::mem::size_of::<(PropertyKey, PropertyValue)>());
     assert!(
         vector_size >= min_expected_size,
-        "vector_size {} < min_expected {}",
-        vector_size,
-        min_expected_size
+        "vector_size {vector_size} < min_expected {min_expected_size}"
     );
 }
 
@@ -1557,7 +1549,7 @@ fn test_concurrent_property_map_creation() {
                 builder = builder.insert("shared_key_2", 42i64);
 
                 // Insert unique keys (stress concurrent writes/interning)
-                let unique_key = format!("unique_key_{}", i);
+                let unique_key = format!("unique_key_{i}");
                 builder = builder.insert(&unique_key, i as i64);
 
                 let map = builder.build();
@@ -1770,7 +1762,7 @@ fn test_property_map_debug_sorting() {
         .insert("c", 3)
         .build();
 
-    let debug_str = format!("{:?}", map);
+    let debug_str = format!("{map:?}");
     // Should sort keys alphabetically: a, b, c
     // The output format is standard debug map: {"key": value, ...}
     // We look for "a": ... "b": ... "c": ... in that order
@@ -1801,7 +1793,7 @@ fn test_property_map_debug_fallback() {
         cached_size: 0, // Not used for Debug
     };
 
-    let debug_str = format!("{:?}", prop_map);
+    let debug_str = format!("{prop_map:?}");
     // Fallback format for unknown key: InternedString(4294967295)
     assert!(
         debug_str.contains("InternedString(4294967295)"),
@@ -1826,7 +1818,7 @@ mod sentry_tests {
         // Depth: MAX_RECURSION_DEPTH + 1
         let mut value = PropertyValue::Int(42);
         // Nest it MAX_RECURSION_DEPTH + 1 times
-        for _ in 0..MAX_RECURSION_DEPTH + 1 {
+        for _ in 0..=MAX_RECURSION_DEPTH {
             value = PropertyValue::Array(Arc::new(vec![value]));
         }
 
@@ -1853,7 +1845,7 @@ mod sentry_tests {
     #[test]
     fn test_property_map_builder_try_insert_returns_error_on_deep_recursion() {
         let mut value = PropertyValue::Int(42);
-        for _ in 0..MAX_RECURSION_DEPTH + 1 {
+        for _ in 0..=MAX_RECURSION_DEPTH {
             value = PropertyValue::Array(Arc::new(vec![value]));
         }
 
@@ -1862,11 +1854,10 @@ mod sentry_tests {
 
         assert!(result.is_err(), "Expected error, got Ok");
         let err = result.err().unwrap();
-        let err_msg = format!("{}", err);
+        let err_msg = format!("{err}");
         assert!(
             err_msg.contains("recursion depth limit exceeded"),
-            "Unexpected error message: {}",
-            err_msg
+            "Unexpected error message: {err_msg}"
         );
     }
 
@@ -1877,7 +1868,7 @@ mod sentry_tests {
     #[test]
     fn test_property_map_builder_try_remove_returns_error_on_deep_recursion() {
         let mut value = PropertyValue::Int(42);
-        for _ in 0..MAX_RECURSION_DEPTH + 1 {
+        for _ in 0..=MAX_RECURSION_DEPTH {
             value = PropertyValue::Array(Arc::new(vec![value]));
         }
 
@@ -1891,11 +1882,10 @@ mod sentry_tests {
 
         assert!(result.is_err(), "Expected error, got Ok");
         let err = result.err().unwrap();
-        let err_msg = format!("{}", err);
+        let err_msg = format!("{err}");
         assert!(
             err_msg.contains("recursion depth limit exceeded"),
-            "Unexpected error message: {}",
-            err_msg
+            "Unexpected error message: {err_msg}"
         );
     }
 
@@ -1906,7 +1896,7 @@ mod sentry_tests {
     #[test]
     fn test_property_map_builder_try_remove_by_key_returns_error_on_deep_recursion() {
         let mut value = PropertyValue::Int(42);
-        for _ in 0..MAX_RECURSION_DEPTH + 1 {
+        for _ in 0..=MAX_RECURSION_DEPTH {
             value = PropertyValue::Array(Arc::new(vec![value]));
         }
 
@@ -1920,11 +1910,10 @@ mod sentry_tests {
 
         assert!(result.is_err(), "Expected error, got Ok");
         let err = result.err().unwrap();
-        let err_msg = format!("{}", err);
+        let err_msg = format!("{err}");
         assert!(
             err_msg.contains("recursion depth limit exceeded"),
-            "Unexpected error message: {}",
-            err_msg
+            "Unexpected error message: {err_msg}"
         );
     }
 
@@ -1935,7 +1924,7 @@ mod sentry_tests {
     #[test]
     fn test_property_map_builder_try_insert_by_key_returns_error_on_deep_recursion() {
         let mut value = PropertyValue::Int(42);
-        for _ in 0..MAX_RECURSION_DEPTH + 1 {
+        for _ in 0..=MAX_RECURSION_DEPTH {
             value = PropertyValue::Array(Arc::new(vec![value]));
         }
 
@@ -1946,11 +1935,10 @@ mod sentry_tests {
 
         assert!(result.is_err(), "Expected error, got Ok");
         let err = result.err().unwrap();
-        let err_msg = format!("{}", err);
+        let err_msg = format!("{err}");
         assert!(
             err_msg.contains("recursion depth limit exceeded"),
-            "Unexpected error message: {}",
-            err_msg
+            "Unexpected error message: {err_msg}"
         );
     }
 
@@ -1961,7 +1949,7 @@ mod sentry_tests {
     #[test]
     fn test_property_value_estimated_heap_size_penalty() {
         let mut value = PropertyValue::Int(42);
-        for _ in 0..MAX_RECURSION_DEPTH + 1 {
+        for _ in 0..=MAX_RECURSION_DEPTH {
             value = PropertyValue::Array(Arc::new(vec![value]));
         }
 
@@ -1998,13 +1986,12 @@ mod sentry_tests {
 
         assert!(result.is_err());
         let err = result.unwrap_err();
-        let err_msg = format!("{}", err);
+        let err_msg = format!("{err}");
 
         // Should be StorageError::CorruptedData wrapping the utf8 error
         assert!(
             err_msg.contains("Invalid UTF-8") || err_msg.contains("Corrupted data"),
-            "Unexpected error message: {}",
-            err_msg
+            "Unexpected error message: {err_msg}"
         );
     }
 
@@ -2079,7 +2066,7 @@ mod sentry_tests {
     #[should_panic(expected = "recursion depth limit exceeded")]
     fn test_property_map_builder_insert_panic_message() {
         let mut value = PropertyValue::Int(42);
-        for _ in 0..MAX_RECURSION_DEPTH + 1 {
+        for _ in 0..=MAX_RECURSION_DEPTH {
             value = PropertyValue::Array(Arc::new(vec![value]));
         }
         PropertyMapBuilder::new().insert("deep", value);
@@ -2102,8 +2089,7 @@ mod sentry_tests {
             Err(crate::core::error::Error::Storage(StorageError::CorruptedData(msg))) => {
                 assert!(
                     msg.contains("exceeds maximum allowed"),
-                    "Unexpected error message: {}",
-                    msg
+                    "Unexpected error message: {msg}"
                 );
             }
             _ => panic!("Expected CorruptedData error"),
@@ -2127,7 +2113,7 @@ mod sentry_tests {
         let before_size = map_before.serialized_size();
 
         // Use clone() to keep map_before for comparison
-        let builder = map_before.clone().builder().remove("remove_me");
+        let builder = map_before.builder().remove("remove_me");
         let map_after = builder.build();
 
         assert_eq!(map_after.len(), 1);
@@ -2179,8 +2165,7 @@ mod sentry_tests {
             Err(crate::core::error::Error::Storage(StorageError::CorruptedData(msg))) => {
                 assert!(
                     msg.contains("Insufficient buffer size"),
-                    "Unexpected error message: {}",
-                    msg
+                    "Unexpected error message: {msg}"
                 );
             }
             _ => panic!("Expected CorruptedData error"),
@@ -2207,8 +2192,7 @@ mod sentry_tests {
         let err = result.unwrap_err();
         assert!(
             err.to_string().contains("Insufficient buffer size"),
-            "Should pass max check and fail on buffer size: {}",
-            err
+            "Should pass max check and fail on buffer size: {err}"
         );
 
         // If we provide count = MAX + 1, it MUST return "exceeds maximum allowed"
@@ -2222,8 +2206,7 @@ mod sentry_tests {
         let err_overflow = result_overflow.unwrap_err();
         assert!(
             err_overflow.to_string().contains("exceeds maximum allowed"),
-            "Should fail max check: {}",
-            err_overflow
+            "Should fail max check: {err_overflow}"
         );
     }
 
@@ -2346,7 +2329,7 @@ mod sentry_tests {
                     // Each thread inserts the same set of keys, forcing contention on interning
                     let mut builder = PropertyMapBuilder::new();
                     for i in 0..NUM_KEYS {
-                        let key = format!("concurrent_stress_key_{}", i);
+                        let key = format!("concurrent_stress_key_{i}");
                         // Also mix in some thread-specific values to ensure no data corruption
                         builder = builder.insert(&key, (t_id * 1000 + i) as i64);
                     }
@@ -2355,7 +2338,7 @@ mod sentry_tests {
                     // Verify the map
                     assert_eq!(map.len(), NUM_KEYS);
                     for i in 0..NUM_KEYS {
-                        let key = format!("concurrent_stress_key_{}", i);
+                        let key = format!("concurrent_stress_key_{i}");
                         assert_eq!(
                             map.get(&key).and_then(|v: &PropertyValue| v.as_int()),
                             Some((t_id * 1000 + i) as i64)
@@ -2437,8 +2420,7 @@ mod sentry_tests {
         let result = PropertyValue::deserialize(&bytes);
         assert!(
             result.is_ok(),
-            "Should succeed at exactly MAX_RECURSION_DEPTH ({})",
-            MAX_RECURSION_DEPTH
+            "Should succeed at exactly MAX_RECURSION_DEPTH ({MAX_RECURSION_DEPTH})"
         );
 
         // Test exactly ONE OVER the limit (should fail)
@@ -2459,8 +2441,7 @@ mod sentry_tests {
         let err = result_over.unwrap_err();
         assert!(
             err.to_string().contains("recursion depth limit exceeded"),
-            "Error should be specific: {}",
-            err
+            "Error should be specific: {err}"
         );
     }
 
@@ -2560,7 +2541,7 @@ mod sentry_tests {
                     "Error should mention duplicate key"
                 );
             }
-            _ => panic!("Expected CorruptedData error, got {:?}", result),
+            _ => panic!("Expected CorruptedData error, got {result:?}"),
         }
     }
 

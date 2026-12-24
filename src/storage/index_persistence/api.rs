@@ -43,6 +43,18 @@ pub struct PersistenceConfig {
     pub load_on_startup: bool,
     /// Whether to use memory-mapped loading
     pub use_mmap: bool,
+    /// Whether closing the database persists every index one last time.
+    /// Defaults to `true`.
+    ///
+    /// Turn it off for a handle that only reads, such as one over a throwaway
+    /// copy of a store: the final persist rewrites the whole index set even
+    /// when nothing changed since open. Commits are not at risk, because the
+    /// next open replays them from the WAL, but that open is slower.
+    ///
+    /// This covers only the persist on close. The worker still persists on
+    /// [`policies`](Self::policies) while the database is open, and
+    /// [`persist_indexes`](crate::AletheiaDB::persist_indexes) still writes.
+    pub persist_on_shutdown: bool,
     /// Maximum number of unique strings the process-global interner may hold.
     ///
     /// This bounds memory against a DoS via unbounded unique labels / property
@@ -103,6 +115,7 @@ impl Default for PersistenceConfig {
             policies: PersistencePolicies::default(),
             load_on_startup: true,
             use_mmap: true,
+            persist_on_shutdown: true,
             max_interned_strings: Self::DEFAULT_MAX_INTERNED_STRINGS,
         }
     }

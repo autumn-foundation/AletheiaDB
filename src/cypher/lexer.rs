@@ -249,7 +249,7 @@ pub struct CypherLexer<'a> {
     position: usize,
 }
 
-impl<'a> CypherLexer<'a> {
+impl CypherLexer<'_> {
     /// Tokenize the complete input, returning a vector that always ends with
     /// [`TokenKind::Eof`].
     pub fn tokenize(input: &str) -> Result<Vec<Token>, CypherError> {
@@ -478,7 +478,7 @@ impl<'a> CypherLexer<'a> {
 
     fn read_greater_than(&mut self, start: usize) -> Result<Token, CypherError> {
         self.advance(); // consume '>'
-        if let Some('=') = self.peek_char() {
+        if self.peek_char() == Some('=') {
             self.advance();
             Ok(Token::new(TokenKind::Ge, ">=", start))
         } else {
@@ -492,7 +492,7 @@ impl<'a> CypherLexer<'a> {
 
     fn read_bang(&mut self, start: usize) -> Result<Token, CypherError> {
         self.advance(); // consume '!'
-        if let Some('=') = self.peek_char() {
+        if self.peek_char() == Some('=') {
             self.advance();
             Ok(Token::new(TokenKind::Ne, "!=", start))
         } else {

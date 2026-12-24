@@ -68,8 +68,7 @@ fn test_stripe_append_sync_blocking_waits_when_full() {
     // We expect duration ~300ms.
     assert!(
         duration >= Duration::from_millis(50),
-        "Operation completed too fast ({:?}), suggesting it didn't block (or race condition occurred)",
-        duration
+        "Operation completed too fast ({duration:?}), suggesting it didn't block (or race condition occurred)"
     );
 
     // 7. Verify total items conservation
@@ -81,9 +80,7 @@ fn test_stripe_append_sync_blocking_waits_when_full() {
     assert_eq!(
         drained_count + pending_count,
         3,
-        "Total items should be 3. Drained: {}, Pending: {}",
-        drained_count,
-        pending_count
+        "Total items should be 3. Drained: {drained_count}, Pending: {pending_count}"
     );
 
     // Verify total appends recorded by stripe
@@ -133,8 +130,7 @@ fn test_stripe_append_blocking_waits_when_full() {
     // 6. Verify blocking duration
     assert!(
         duration >= Duration::from_millis(50),
-        "Operation completed too fast ({:?}), suggesting it didn't block (or race condition occurred)",
-        duration
+        "Operation completed too fast ({duration:?}), suggesting it didn't block (or race condition occurred)"
     );
 
     // 7. Verify total items
@@ -144,8 +140,6 @@ fn test_stripe_append_blocking_waits_when_full() {
     assert_eq!(
         drained_count + pending_count,
         3,
-        "Total items should be 3. Drained: {}, Pending: {}",
-        drained_count,
-        pending_count
+        "Total items should be 3. Drained: {drained_count}, Pending: {pending_count}"
     );
 }
