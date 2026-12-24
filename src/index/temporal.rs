@@ -264,6 +264,10 @@ pub type TimelineVersionMetadataIndex = u32;
 /// 16 * 4 bytes = 64 bytes, fits well on stack.
 pub type IndexVec = SmallVec<[TimelineVersionMetadataIndex; 16]>;
 
+/// The versions visible at one bi-temporal point. Usually none or one, so they
+/// stay inline: every as-of read of an entity makes one of these.
+type VisibleVersions = SmallVec<[VersionId; 2]>;
+
 /// Consolidated version metadata storage.
 ///
 /// Stores version information in a single authoritative location,
@@ -1522,6 +1526,7 @@ impl TemporalIndexes {
         transaction_time: Timestamp,
     ) -> Vec<VersionId> {
         self.find_version_at_point_impl(EntityId::Node(node_id), valid_time, transaction_time)
+            .into_vec()
     }
 
     /// Find edge versions visible at a specific bi-temporal point.
@@ -1554,20 +1559,19 @@ impl TemporalIndexes {
         transaction_time: Timestamp,
     ) -> Vec<VersionId> {
         self.find_version_at_point_impl(EntityId::Edge(edge_id), valid_time, transaction_time)
+            .into_vec()
     }
 
     /// Find node versions visible at a specific bi-temporal point (iterator version).
     ///
-    /// Returns an iterator over matching `VersionId`s. The iterator is backed by an
-    /// eagerly-allocated `Vec` (required by DashMap's guard-based access patterns),
-    /// but exposes an iterator API so callers can use `.next()`, `.take()`, or `.find()`
-    /// without paying the cost of cloning into a second collection.
+    /// Returns an owned iterator over matching `VersionId`s. The matches are found
+    /// eagerly, so the iterator holds no index lock.
     ///
     /// # Performance Notes (Issue #197)
     ///
-    /// For typical bi-temporal databases where K=1-2, only a small Vec is allocated.
-    /// Prefer this API over the Vec-returning variant when only the first result is needed,
-    /// as no additional collection is required by the caller.
+    /// Up to two matches are held inline, so the usual lookup (K=1-2) makes no heap
+    /// allocation. The Vec-returning variant allocates whenever there is a match:
+    /// prefer this one when only the first result is needed.
     ///
     /// # Arguments
     ///
@@ -1589,21 +1593,20 @@ impl TemporalIndexes {
         valid_time: Timestamp,
         transaction_time: Timestamp,
     ) -> impl Iterator<Item = VersionId> + '_ {
-        self.find_version_at_point_iter_impl(EntityId::Node(node_id), valid_time, transaction_time)
+        self.find_version_at_point_impl(EntityId::Node(node_id), valid_time, transaction_time)
+            .into_iter()
     }
 
     /// Find edge versions visible at a specific bi-temporal point (iterator version).
     ///
-    /// Returns an iterator over matching `VersionId`s. The iterator is backed by an
-    /// eagerly-allocated `Vec` (required by DashMap's guard-based access patterns),
-    /// but exposes an iterator API so callers can use `.next()`, `.take()`, or `.find()`
-    /// without paying the cost of cloning into a second collection.
+    /// Returns an owned iterator over matching `VersionId`s. The matches are found
+    /// eagerly, so the iterator holds no index lock.
     ///
     /// # Performance Notes (Issue #197)
     ///
-    /// For typical bi-temporal databases where K=1-2, only a small Vec is allocated.
-    /// Prefer this API over the Vec-returning variant when only the first result is needed,
-    /// as no additional collection is required by the caller.
+    /// Up to two matches are held inline, so the usual lookup (K=1-2) makes no heap
+    /// allocation. The Vec-returning variant allocates whenever there is a match:
+    /// prefer this one when only the first result is needed.
     ///
     /// # Arguments
     ///
@@ -1616,50 +1619,22 @@ impl TemporalIndexes {
         valid_time: Timestamp,
         transaction_time: Timestamp,
     ) -> impl Iterator<Item = VersionId> + '_ {
-        self.find_version_at_point_iter_impl(EntityId::Edge(edge_id), valid_time, transaction_time)
-    }
-
-    /// Internal iterator implementation for bi-temporal point queries.
-    ///
-    /// Shared logic for both node and edge lookups to avoid code duplication.
-    ///
-    /// # Implementation Strategy
-    ///
-    /// Due to Rust's borrowing rules with DashMap guards, this method collects
-    /// results eagerly and returns an owned iterator. While not zero-allocation,
-    /// it provides a consistent iterator-based API and allows future optimizations.
-    ///
-    /// The Vec-based `find_version_at_point` can be implemented in terms of this
-    /// method as `.collect()`, maintaining DRY principles.
-    ///
-    /// # Current Limitations
-    ///
-    /// This implementation still allocates a `Vec<VersionId>` internally due to
-    /// DashMap's guard-based access patterns. Future optimizations might use
-    /// different concurrent data structures to enable true lazy iteration.
-    fn find_version_at_point_iter_impl(
-        &self,
-        entity_id: EntityId,
-        valid_time: Timestamp,
-        transaction_time: Timestamp,
-    ) -> impl Iterator<Item = VersionId> {
-        // Delegate to Vec-based implementation and return owned iterator
-        // This is semantically equivalent but provides iterator-based API
-        self.find_version_at_point_impl(entity_id, valid_time, transaction_time)
+        self.find_version_at_point_impl(EntityId::Edge(edge_id), valid_time, transaction_time)
             .into_iter()
     }
 
     /// Internal implementation for bi-temporal point queries.
     ///
     /// Shared logic for both node and edge lookups to avoid code duplication.
+    /// The result is owned, so the DashMap guard is dropped on return.
     fn find_version_at_point_impl(
         &self,
         entity_id: EntityId,
         valid_time: Timestamp,
         transaction_time: Timestamp,
-    ) -> Vec<VersionId> {
+    ) -> VisibleVersions {
         let Some(timelines) = self.index.get(&entity_id) else {
-            return Vec::new();
+            return VisibleVersions::new();
         };
 
         // Fast path: walk the valid-time hits and test each one's
@@ -1667,17 +1642,17 @@ impl TemporalIndexes {
         // (ADR-0061) every superseded version keeps an open transaction-time
         // interval, so the transaction-time point query returns O(versions)
         // hits; this path never collects them.
-        let mut hits = IndexVec::new();
-        for idx in timelines.valid.find_indices_at_point_iter(valid_time) {
-            if timelines.tx.entry_contains_point(idx, transaction_time) {
-                hits.push(idx);
-                if hits.len() > 1 {
-                    break;
-                }
-            }
-        }
-        if hits.len() <= 1 {
-            return timelines.resolve_version_ids(&hits);
+        let mut hits = timelines
+            .valid
+            .find_indices_at_point_iter(valid_time)
+            .filter(|&idx| timelines.tx.entry_contains_point(idx, transaction_time));
+        let Some(only_hit) = hits.next() else {
+            return VisibleVersions::new();
+        };
+        if hits.next().is_none() {
+            let mut visible = VisibleVersions::new();
+            visible.push(timelines.resolve_version_id(only_hit));
+            return visible;
         }
 
         // More than one version visible at the point: fall back to the full
@@ -1691,7 +1666,9 @@ impl TemporalIndexes {
         let intersected_indices = Self::intersect_metadata_indices(&valid_indices, &tx_indices);
 
         // Resolve intersected indices to VersionIds
-        timelines.resolve_version_ids(&intersected_indices)
+        timelines
+            .resolve_version_ids_iter(&intersected_indices)
+            .collect()
     }
 
     /// Efficiently intersect two sets of metadata indices.
