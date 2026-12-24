@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["MAX_VALID_ID"],"enum":["EntityId"],"struct":["EdgeId","IdGenerator","NodeId","TxId","TxIdGenerator","VersionId"]};
+window.SIDEBAR_ITEMS = {"constant":["MAX_VALID_ID","STRUCTURAL_VERSION_TAG"],"enum":["EntityId"],"fn":["strip_structural_tag"],"struct":["EdgeId","IdGenerator","NodeId","TxId","TxIdGenerator","VersionId"]};

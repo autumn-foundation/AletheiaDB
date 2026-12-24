@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["GroupCommitConfig","GroupCommitCoordinator"]};
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_ACQUIRE_TIMEOUT_MS"],"struct":["GroupCommitConfig","GroupCommitCoordinator"]};

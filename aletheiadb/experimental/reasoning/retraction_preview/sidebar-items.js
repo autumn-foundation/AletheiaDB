@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["falls_below"],"struct":["ConclusionImpact","RatedFact","RatingImpact","RetractionPreview","RetractionPreviewQuery","SourceRatingPreview","SourceRatingQuery"]};

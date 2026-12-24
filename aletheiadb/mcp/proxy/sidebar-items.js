@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DAEMON_URL_ENV","DAEMON_URL_FLAG","DEFAULT_CONNECT_TIMEOUT","DEFAULT_REQUEST_TIMEOUT","MAX_FRAME_BYTES","MAX_IN_FLIGHT_FRAMES","MAX_RESPONSE_BYTES"],"enum":["ProxyError"],"fn":["run_stdio_proxy"],"struct":["DaemonClientConfig"]};

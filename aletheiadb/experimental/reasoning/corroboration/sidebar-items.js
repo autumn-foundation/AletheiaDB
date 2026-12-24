@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_CORROBORATION_LIMIT","MAX_CORROBORATION_LIMIT"],"fn":["adjusted_confidence","evidence_groups","strongest"],"struct":["Corroboration","CorroborationAudit","CorroborationQuery","EvidenceGroup","PremiseSupport"]};

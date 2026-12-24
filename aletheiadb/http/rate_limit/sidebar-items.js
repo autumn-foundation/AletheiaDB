@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["RATE_LIMIT_BURST_ENV","RATE_LIMIT_RPS_ENV"],"fn":["rate_limit_from_env"],"struct":["NativeRateLimitLayer","RateLimitPrincipalLayer","RateLimitPrincipalService"]};

@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["CompactionScheduler","FrozenAdjacencyView","IncrementalAdjacencyIndex","IncrementalConfig","MergedAdjacencyGuard","Tombstone"]};
+window.SIDEBAR_ITEMS = {"struct":["AdjacencyLayerStats","CompactionScheduler","FrozenAdjacencyView","IncrementalAdjacencyIndex","IncrementalConfig","MergedAdjacencyGuard","Tombstone"]};

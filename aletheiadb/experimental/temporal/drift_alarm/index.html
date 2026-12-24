@@ -1,0 +1,101 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Temporal semantic drift alarms: watch embedding evolution against declared thresholds and surface “this concept changed meaning” as durable, bi-temporal, changefeed-delivered alarm events — Issue #3367. Temporal semantic drift alarms — the database watches its own embedding evolution and fires durable, queryable alarms when meaning moves (Issue #3367)."><title>aletheiadb::experimental::temporal::drift_alarm - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module drift_alarm</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../../aletheiadb/index.html">aletheiadb</a><span class="version">0.5.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module drift_<wbr>alarm</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#falsifiable-firing-rule-documented-exactly" title="Falsifiable firing rule (documented exactly)">Falsifiable firing rule (documented exactly)</a></li><li><a href="#alarms-are-first-class-bi-temporal-graph-nodes" title="Alarms are first-class bi-temporal graph nodes">Alarms are first-class bi-temporal graph nodes</a></li><li><a href="#write-path-safety-zero-hook" title="Write-path safety (zero hook)">Write-path safety (zero hook)</a></li><li><a href="#worked-example" title="Worked example">Worked example</a></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#enums" title="Enums">Enums</a></li><li><a href="#constants" title="Constants">Constants</a></li><li><a href="#functions" title="Functions">Functions</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In aletheiadb::<wbr>experimental::<wbr>temporal</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../../index.html">aletheiadb</a>::<wbr><a href="../../index.html">experimental</a>::<wbr><a href="../index.html">temporal</a></div><h1>Module <span>drift_<wbr>alarm</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../../src/aletheiadb/experimental/temporal/drift_alarm.rs.html#1-1957">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Temporal semantic drift alarms: watch embedding evolution against declared
+thresholds and surface “this concept changed meaning” as durable,
+bi-temporal, changefeed-delivered alarm events — Issue #3367.
+Temporal semantic drift alarms — the database watches its own embedding
+evolution and fires durable, queryable alarms when meaning moves (Issue #3367).</p>
+<p>AletheiaDB is the only engine that keeps <em>time-versioned embeddings</em>
+(temporal vector indexes, <code>src/index/vector/temporal/</code>). A vector database
+overwrites the previous vector on update; a temporal database has no vector
+distance semantics. Only an engine holding embedding <em>history</em> can detect
+that a concept’s meaning has drifted. This module turns that latent asset
+into an active capability: declarative <strong>drift monitors</strong> watch an embedding
+property against a threshold + time window, and materialize <strong>drift alarms</strong>
+when the current embedding has moved too far from its past self.</p>
+<h2 id="falsifiable-firing-rule-documented-exactly"><a class="doc-anchor" href="#falsifiable-firing-rule-documented-exactly">§</a>Falsifiable firing rule (documented exactly)</h2>
+<p><strong>Per-entity.</strong> For entity <code>E</code> and monitor <code>M</code> with metric <code>d_M</code>, threshold
+<code>θ</code>, and window <code>w</code>, let <code>e_now = embedding(E, now)</code> be <code>E</code>’s <strong>current</strong>
+embedding and <code>e_past = embedding(E, now − w)</code> the embedding <strong>on record as
+of transaction-time <code>now − w</code></strong> (read at the current valid coordinate). An
+alarm fires <strong>iff</strong>:</p>
+<ol>
+<li>both <code>e_now</code> and <code>e_past</code> exist, <strong>and</strong></li>
+<li><code>d_M(e_now, e_past) &gt; θ</code> (strict <code>&gt;</code>; exactly-at-threshold does <strong>not</strong>
+fire), <strong>and</strong></li>
+<li>no unresolved alarm for <code>(M, E)</code> already exists (suppress until resolved).</li>
+</ol>
+<p><code>e_now</code> is missing when <code>E</code> has no current embedding (never had one, or the
+property was removed) — a since-dropped embedding never fires. <code>e_past</code> is
+missing when <code>E</code> had no embedding on record at <code>now − w</code> (created after that
+instant, or the property was absent then). Either missing endpoint means the
+entity does <strong>not</strong> fire. The comparison is the literal
+<code>d_M(embedding(E, now), embedding(E, now − w))</code>; the anchor is reconstructed
+at the exact coordinate <code>now − w</code>, so <code>window</code> keeps its declared meaning
+(how far back the past endpoint sits) rather than degrading to an
+“earliest-write-within-the-window” heuristic. The past anchor is on the
+<strong>transaction-time</strong> axis (see [<code>evaluate_monitor</code>]): the engine’s
+system-time-versioned storage cannot recall a superseded embedding along
+valid time at <code>tx = now</code>, so transaction-time as-of <code>now − w</code> is the
+faithful “what was the embedding <code>w</code> ago”.</p>
+<p><strong>Label-centroid.</strong> For a label-targeted monitor,
+<code>centroid(t) =</code> the component-wise arithmetic mean of the property vector,
+at time <code>t</code>, over every entity carrying <code>M.label</code> that <em>has</em> the vector at
+<code>t</code> — iterated in ascending node-id order, skipping entities missing the
+vector. For [<code>DriftMetric::Cosine</code>] the mean is <strong>not</strong> renormalized
+(documented). The monitor fires iff
+<code>d_M(centroid(now), centroid(now − w)) &gt; θ</code> and no unresolved label alarm
+for <code>M</code> exists. This detects population-level meaning shift even when no
+single entity crosses <code>θ</code>.</p>
+<p>The chosen metric must be consistent with the property’s vector-index metric;
+a mismatch is rejected at monitor creation with a <code>#3234</code> <code>INVALID_ARGUMENT</code>.</p>
+<h2 id="alarms-are-first-class-bi-temporal-graph-nodes"><a class="doc-anchor" href="#alarms-are-first-class-bi-temporal-graph-nodes">§</a>Alarms are first-class bi-temporal graph nodes</h2>
+<p>A fired alarm is materialized as a graph node under the reserved label
+[<code>DRIFT_ALARM_LABEL</code>]. This buys, for free, everything AC4/AC5 demand:
+durability (WAL), <code>AS OF</code> stability (append-only bi-temporal versions),
+changefeed delivery (#3216 emits a <code>Created</code> record), and “resolve = a
+recorded update, never a delete”. Alarm history is therefore temporally
+honest by construction: a later write never retroactively deletes an alarm,
+and the alarm log for a past period is stable under <code>AS OF</code> inspection.</p>
+<h2 id="write-path-safety-zero-hook"><a class="doc-anchor" href="#write-path-safety-zero-hook">§</a>Write-path safety (zero hook)</h2>
+<p>Evaluation never touches the commit path. The [<code>DriftAlarmEngine</code>] subscribes
+to the existing changefeed (delivered <em>outside</em> every write-path lock) and
+evaluates on a background thread; a saturated evaluation queue <strong>sheds</strong> work
+(observable via [<code>DriftAlarmEngine::shed_count</code>]) rather than back-pressuring
+commits. Scheduled monitors are driven by a background ticker. With the
+<code>semantic-temporal</code> feature off, this entire module — and every
+<code>AletheiaDB</code> accessor below — is compiled out, so there is zero write-path
+overhead.</p>
+<h2 id="worked-example"><a class="doc-anchor" href="#worked-example">§</a>Worked example</h2>
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>std::time::Duration;
+<span class="kw">use </span>aletheiadb::AletheiaDB;
+<span class="kw">use </span>aletheiadb::index::vector::temporal::DriftMetric;
+<span class="kw">use </span>aletheiadb::experimental::temporal::drift_alarm::{
+    DriftMonitorSpec, DriftTarget, EvalMode, DriftAlarmFilter,
+};
+
+<span class="kw">let </span>db = AletheiaDB::new()<span class="question-mark">?</span>;
+<span class="kw">let </span>monitor = db.create_drift_monitor(DriftMonitorSpec {
+    property_key: <span class="string">"embedding"</span>.to_string(),
+    label: <span class="prelude-val">Some</span>(<span class="string">"Product"</span>.to_string()),
+    entities: <span class="prelude-val">None</span>,
+    metric: DriftMetric::Cosine,
+    threshold: <span class="number">0.25</span>,
+    window: Duration::from_secs(<span class="number">7 </span>* <span class="number">24 </span>* <span class="number">3600</span>),
+    target: DriftTarget::PerEntity,
+    mode: EvalMode::OnWrite,
+})<span class="question-mark">?</span>;
+<span class="comment">// ... embeddings drift over time ...
+</span><span class="kw">let </span>alarms = db.query_drift_alarms(<span class="kw-2">&amp;</span>DriftAlarmFilter::for_monitor(monitor.id))<span class="question-mark">?</span>;
+<span class="kw">for </span>a <span class="kw">in </span><span class="kw-2">&amp;</span>alarms {
+    <span class="macro">println!</span>(<span class="string">"entity {:?} drifted {} &gt; {}"</span>, a.entity, a.measured_distance, a.threshold);
+}</code></pre></div></div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.DriftAlarm.html" title="struct aletheiadb::experimental::temporal::drift_alarm::DriftAlarm">Drift<wbr>Alarm</a></dt><dd>A durable, first-class drift alarm record.</dd><dt><a class="struct" href="struct.DriftAlarmEngine.html" title="struct aletheiadb::experimental::temporal::drift_alarm::DriftAlarmEngine">Drift<wbr>Alarm<wbr>Engine</a></dt><dd>Background evaluator: subscribes to the changefeed for on-write monitors,
+ticks scheduled monitors, and persists fired alarms — all off the write
+path, shedding on queue saturation.</dd><dt><a class="struct" href="struct.DriftAlarmFilter.html" title="struct aletheiadb::experimental::temporal::drift_alarm::DriftAlarmFilter">Drift<wbr>Alarm<wbr>Filter</a></dt><dd>Filter for <a href="../../../db/struct.AletheiaDB.html#method.query_drift_alarms" title="method aletheiadb::db::AletheiaDB::query_drift_alarms"><code>AletheiaDB::query_drift_alarms</code></a>.</dd><dt><a class="struct" href="struct.DriftFiring.html" title="struct aletheiadb::experimental::temporal::drift_alarm::DriftFiring">Drift<wbr>Firing</a></dt><dd>An intended firing produced by the pure evaluation core, <em>before</em> it is
+persisted as a <a href="struct.DriftAlarm.html" title="struct aletheiadb::experimental::temporal::drift_alarm::DriftAlarm"><code>DriftAlarm</code></a> node.</dd><dt><a class="struct" href="struct.DriftMonitor.html" title="struct aletheiadb::experimental::temporal::drift_alarm::DriftMonitor">Drift<wbr>Monitor</a></dt><dd>A registered drift monitor (its spec plus assigned id and creation time).</dd><dt><a class="struct" href="struct.DriftMonitorSpec.html" title="struct aletheiadb::experimental::temporal::drift_alarm::DriftMonitorSpec">Drift<wbr>Monitor<wbr>Spec</a></dt><dd>Declarative definition of a drift monitor.</dd><dt><a class="struct" href="struct.MonitorId.html" title="struct aletheiadb::experimental::temporal::drift_alarm::MonitorId">Monitor<wbr>Id</a></dt><dd>Stable identifier for a declared drift monitor.</dd></dl><h2 id="enums" class="section-header">Enums<a href="#enums" class="anchor">§</a></h2><dl class="item-table"><dt><a class="enum" href="enum.DriftTarget.html" title="enum aletheiadb::experimental::temporal::drift_alarm::DriftTarget">Drift<wbr>Target</a></dt><dd>What a monitor watches: individual entities, or the label’s centroid.</dd><dt><a class="enum" href="enum.EvalMode.html" title="enum aletheiadb::experimental::temporal::drift_alarm::EvalMode">Eval<wbr>Mode</a></dt><dd>When a monitor is evaluated.</dd></dl><h2 id="constants" class="section-header">Constants<a href="#constants" class="anchor">§</a></h2><dl class="item-table"><dt><a class="constant" href="constant.DEFAULT_ALARM_QUERY_LIMIT.html" title="constant aletheiadb::experimental::temporal::drift_alarm::DEFAULT_ALARM_QUERY_LIMIT">DEFAULT_<wbr>ALARM_<wbr>QUERY_<wbr>LIMIT</a></dt><dd>Default number of alarms returned by <a href="../../../db/struct.AletheiaDB.html#method.query_drift_alarms" title="method aletheiadb::db::AletheiaDB::query_drift_alarms"><code>AletheiaDB::query_drift_alarms</code></a> when
+<a href="struct.DriftAlarmFilter.html#structfield.limit" title="field aletheiadb::experimental::temporal::drift_alarm::DriftAlarmFilter::limit"><code>DriftAlarmFilter::limit</code></a> is left at its default.</dd><dt><a class="constant" href="constant.DEFAULT_EVAL_QUEUE_CAPACITY.html" title="constant aletheiadb::experimental::temporal::drift_alarm::DEFAULT_EVAL_QUEUE_CAPACITY">DEFAULT_<wbr>EVAL_<wbr>QUEUE_<wbr>CAPACITY</a></dt><dd>Default capacity of the bounded evaluation queue that the engine sheds from
+on saturation. Deliberately small: the queue is a shock absorber for bursts,
+not a work backlog — a saturated queue <strong>sheds</strong> (increments
+<a href="struct.DriftAlarmEngine.html#method.shed_count" title="method aletheiadb::experimental::temporal::drift_alarm::DriftAlarmEngine::shed_count"><code>DriftAlarmEngine::shed_count</code></a>) rather than back-pressuring the changefeed
+producer / commit path (AC6). Evaluation is idempotent and re-driven by the
+next matching change or scheduled tick, so a shed task loses no correctness.</dd><dt><a class="constant" href="constant.DRIFT_ALARM_LABEL.html" title="constant aletheiadb::experimental::temporal::drift_alarm::DRIFT_ALARM_LABEL">DRIFT_<wbr>ALARM_<wbr>LABEL</a></dt><dd>Reserved node label under which fired drift alarms are materialized as
+first-class bi-temporal graph nodes.</dd><dt><a class="constant" href="constant.MAX_ALARM_QUERY_LIMIT.html" title="constant aletheiadb::experimental::temporal::drift_alarm::MAX_ALARM_QUERY_LIMIT">MAX_<wbr>ALARM_<wbr>QUERY_<wbr>LIMIT</a></dt><dd>Maximum number of alarms returnable in a single query; larger limits clamp.</dd></dl><h2 id="functions" class="section-header">Functions<a href="#functions" class="anchor">§</a></h2><dl class="item-table"><dt><a class="fn" href="fn.centroid.html" title="fn aletheiadb::experimental::temporal::drift_alarm::centroid">centroid</a></dt><dd>Deterministic component-wise arithmetic mean over <code>vectors</code>.</dd><dt><a class="fn" href="fn.decide_entity_firing.html" title="fn aletheiadb::experimental::temporal::drift_alarm::decide_entity_firing">decide_<wbr>entity_<wbr>firing</a></dt><dd>Pure per-entity firing decision for one <code>(now, past)</code> embedding pair.</dd><dt><a class="fn" href="fn.evaluate_monitor.html" title="fn aletheiadb::experimental::temporal::drift_alarm::evaluate_monitor">evaluate_<wbr>monitor</a></dt><dd>Evaluate a monitor against the database as of <code>now</code>, producing the set of
+intended firings (pre-persistence). Deterministic given the stored history.</dd><dt><a class="fn" href="fn.metric_distance.html" title="fn aletheiadb::experimental::temporal::drift_alarm::metric_distance">metric_<wbr>distance</a></dt><dd>Distance between two embeddings under <code>metric</code>.</dd></dl></section></div></main></body></html>

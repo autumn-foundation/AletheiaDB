@@ -1,0 +1,77 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Premise attestation: lineage + provenance hash chain. Premise attestation: is the evidence behind this conclusion untampered?"><title>aletheiadb::experimental::reasoning::premise_attestation - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module premise_attestation</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../../aletheiadb/index.html">aletheiadb</a><span class="version">0.5.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module premise_<wbr>attestation</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#rule" title="Rule">Rule</a></li><li><a href="#cost-and-safety" title="Cost and safety">Cost and safety</a></li><li><a href="#example" title="Example">Example</a></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#enums" title="Enums">Enums</a></li><li><a href="#functions" title="Functions">Functions</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In aletheiadb::<wbr>experimental::<wbr>reasoning</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../../index.html">aletheiadb</a>::<wbr><a href="../../index.html">experimental</a>::<wbr><a href="../index.html">reasoning</a></div><h1>Module <span>premise_<wbr>attestation</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../../src/aletheiadb/experimental/reasoning/premise_attestation.rs.html#1-448">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Premise attestation: lineage + provenance hash chain.
+Premise attestation: is the evidence behind this conclusion untampered?</p>
+<p>Two subsystems each answer half of “can I trust where this came from?”:</p>
+<ul>
+<li>derivation lineage ([<code>AletheiaDB::upstream_lineage</code>], Issue #3371) names
+every fact version a conclusion was derived from, transitively;</li>
+<li>the provenance hash chain ([<code>AletheiaDB::verify_entity_chain</code>],
+Issue #3351) proves that the stored history of one entity still matches
+what was sealed when it was committed.</li>
+</ul>
+<p>Neither says whether <em>the evidence for one conclusion</em> is intact.
+[<code>AletheiaDB::attest_premises</code>] joins them: it walks the conclusion’s
+upstream closure and, for the conclusion and every premise version, asks
+the chain two questions: is this exact version sealed, and does the
+entity’s sealed history still recompute? It returns one verdict plus the
+chain head the answer is relative to, so the caller can anchor it
+externally and later prove the chain still extends it
+([<code>AletheiaDB::verify_chain_against</code>]).</p>
+<p>An LLM that cites a conclusion can cite the attestation with it: “this rests
+on 7 facts, all sealed at or before chain head 1042, none altered since”.</p>
+<h2 id="rule"><a class="doc-anchor" href="#rule">§</a>Rule</h2>
+<ol>
+<li>The attested facts are the root version (depth 0) followed by its
+upstream lineage closure under <code>query.options</code> (breadth-first).</li>
+<li>Each fact’s [<code>SealStatus</code>]: <a href="SealStatus::Sealed"><code>Sealed</code></a> when the
+chain holds a leaf for that exact version;
+<a href="SealStatus::PredatesChain"><code>PredatesChain</code></a> when it was committed before
+the chain’s genesis; otherwise <a href="SealStatus::Pending"><code>Pending</code></a> (the
+background sealer has not reached it yet).</li>
+<li>Each distinct entity is verified once with the chain’s entity-scoped
+check, which recomputes every sealed version of that entity.</li>
+<li>The verdict ([<code>verdict_of</code>]): <a href="AttestationVerdict::Tampered"><code>Tampered</code></a>
+if any entity’s check fails; else
+<a href="AttestationVerdict::Intact"><code>Intact</code></a> if every fact is sealed and
+verified and the closure was not truncated; else
+<a href="AttestationVerdict::Incomplete"><code>Incomplete</code></a>.</li>
+<li>The chain head is read last, so every reported sealed <code>seq</code> is at most
+<code>chain_head.seq</code>.</li>
+</ol>
+<h2 id="cost-and-safety"><a class="doc-anchor" href="#cost-and-safety">§</a>Cost and safety</h2>
+<p>Read-only: no write, no stored state, no new lock. One upstream closure,
+one <code>historical</code> read guard to read commit times (released before any chain
+call), and one entity-scoped chain check per distinct entity, each
+O(versions of that entity). Gated behind <code>semantic-reasoning</code>. Requires the
+provenance hash chain to be enabled (<code>ChainConfig::enabled</code>).</p>
+<p>Plan: <code>docs/plans/2026-12-12-premise-attestation.md</code>.</p>
+<h2 id="example"><a class="doc-anchor" href="#example">§</a>Example</h2>
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>aletheiadb::AletheiaDB;
+<span class="kw">use </span>aletheiadb::config::{AletheiaDBConfig, WalConfigBuilder};
+<span class="kw">use </span>aletheiadb::core::property::PropertyMap;
+<span class="kw">use </span>aletheiadb::experimental::reasoning::premise_attestation::PremiseAttestationQuery;
+<span class="kw">use </span>aletheiadb::provenance_chain::ChainConfig;
+<span class="kw">use </span>aletheiadb::storage::index_persistence::PersistenceConfig;
+
+<span class="kw">let </span>dir = tempfile::tempdir()<span class="question-mark">?</span>;
+<span class="kw">let </span>config = AletheiaDBConfig::builder()
+    .wal(WalConfigBuilder::new().wal_dir(dir.path().join(<span class="string">"wal"</span>)).build())
+    .persistence(PersistenceConfig {
+        enabled: <span class="bool-val">true</span>,
+        data_dir: dir.path().join(<span class="string">"indexes"</span>),
+        ..Default::default()
+    })
+    .chain(ChainConfig::enabled())
+    .build();
+<span class="kw">let </span>db = AletheiaDB::with_unified_config(config)<span class="question-mark">?</span>;
+<span class="kw">let </span>report = db.create_node(<span class="string">"Report"</span>, PropertyMap::new())<span class="question-mark">?</span>;
+<span class="kw">let </span>root = db.node_lineage_ref(report).ok_or(<span class="string">"no live version"</span>)<span class="question-mark">?</span>;
+<span class="kw">let </span>attestation = db.attest_premises(<span class="kw-2">&amp;</span>PremiseAttestationQuery::new(root))<span class="question-mark">?</span>;
+<span class="macro">println!</span>(
+    <span class="string">"{:?} over {} premises, relative to chain head {}"</span>,
+    attestation.verdict,
+    attestation.premises.len(),
+    attestation.chain_head.seq
+);</code></pre></div></div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.AttestedFact.html" title="struct aletheiadb::experimental::reasoning::premise_attestation::AttestedFact">Attested<wbr>Fact</a></dt><dd>One attested fact version: the conclusion (depth 0) or a premise.</dd><dt><a class="struct" href="struct.PremiseAttestation.html" title="struct aletheiadb::experimental::reasoning::premise_attestation::PremiseAttestation">Premise<wbr>Attestation</a></dt><dd>The answer to <a href="../../../db/struct.AletheiaDB.html#method.attest_premises" title="method aletheiadb::db::AletheiaDB::attest_premises"><code>AletheiaDB::attest_premises</code></a>.</dd><dt><a class="struct" href="struct.PremiseAttestationQuery.html" title="struct aletheiadb::experimental::reasoning::premise_attestation::PremiseAttestationQuery">Premise<wbr>Attestation<wbr>Query</a></dt><dd>What to attest: a conclusion’s version and how far upstream to look.</dd></dl><h2 id="enums" class="section-header">Enums<a href="#enums" class="anchor">§</a></h2><dl class="item-table"><dt><a class="enum" href="enum.AttestationVerdict.html" title="enum aletheiadb::experimental::reasoning::premise_attestation::AttestationVerdict">Attestation<wbr>Verdict</a></dt><dd>The overall answer of an attestation.</dd><dt><a class="enum" href="enum.IntegrityCheck.html" title="enum aletheiadb::experimental::reasoning::premise_attestation::IntegrityCheck">Integrity<wbr>Check</a></dt><dd>The outcome of the chain’s entity-scoped check for one fact’s entity.</dd><dt><a class="enum" href="enum.SealStatus.html" title="enum aletheiadb::experimental::reasoning::premise_attestation::SealStatus">Seal<wbr>Status</a></dt><dd>Whether one fact version is bound into the provenance hash chain.</dd></dl><h2 id="functions" class="section-header">Functions<a href="#functions" class="anchor">§</a></h2><dl class="item-table"><dt><a class="fn" href="fn.seal_status.html" title="fn aletheiadb::experimental::reasoning::premise_attestation::seal_status">seal_<wbr>status</a></dt><dd>The seal status of a version, given whether the chain holds its leaf, its
+commit wallclock, and the chain’s genesis wallclock (both microseconds).</dd><dt><a class="fn" href="fn.verdict_of.html" title="fn aletheiadb::experimental::reasoning::premise_attestation::verdict_of">verdict_<wbr>of</a></dt><dd>The verdict over a set of attested facts: <code>Tampered</code> if any check broke,
+else <code>Intact</code> if every fact is vouched for and the closure is whole, else
+<code>Incomplete</code>.</dd></dl></section></div></main></body></html>

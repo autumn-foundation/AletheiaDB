@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_MAX_REPLAY_VERSIONS"],"enum":["CounterfactualError"],"struct":["CounterfactualConfig","CounterfactualHandle","CounterfactualView","DivergenceReport","ExclusionPredicate"]};

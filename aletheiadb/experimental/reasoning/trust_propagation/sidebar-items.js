@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_MAX_DEPTH","DEFAULT_MAX_NODES"],"enum":["ComputedConfidenceFilterError","ConfidenceSource","MissingConfidencePolicy","TrustCombinator"],"struct":["ComputedConfidence","ComputedConfidenceFilter","TrustBreakdown","TrustOptions","TrustPolicy","TrustPolicyView"]};

@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["DEFAULT_RING_BUFFER_CAPACITY"],"struct":["BackpressureConfig","CompletionHandle","CompletionNotifier","PendingEntry","WalRingBuffer"]};
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_RING_BUFFER_CAPACITY"],"enum":["AppendBlockedKind"],"struct":["AppendBlocked","AppendDeadline","BackpressureConfig","CompletionHandle","CompletionNotifier","PendingEntry","WalRingBuffer"]};

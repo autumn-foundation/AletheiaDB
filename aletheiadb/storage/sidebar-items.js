@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["backup","checkpoint","compression","current","historical","index_persistence","migration","redb_cold_storage","sharding","snapshot","tiered_storage","wal","wal_reader"]};
+window.SIDEBAR_ITEMS = {"mod":["backup","checkpoint","compression","current","historical","index_persistence","migration","redb_cold_storage","replication","sharding","snapshot","tiered_storage","wal","wal_reader"]};

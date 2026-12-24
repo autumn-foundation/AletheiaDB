@@ -1,0 +1,82 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="TCP wire transport for asynchronous replication (Issue #3355, Slice C)."><title>aletheiadb::storage::replication::tcp - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module tcp</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../../aletheiadb/index.html">aletheiadb</a><span class="version">0.5.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module tcp</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#wire-protocol" title="Wire protocol">Wire protocol</a></li><li><a href="#two-feed-backends" title="Two feed backends">Two feed backends</a></li><li><a href="#concurrency--lifecycle" title="Concurrency / lifecycle">Concurrency / lifecycle</a></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#constants" title="Constants">Constants</a></li><li><a href="#types" title="Type Aliases">Type Aliases</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In aletheiadb::<wbr>storage::<wbr>replication</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../../index.html">aletheiadb</a>::<wbr><a href="../../index.html">storage</a>::<wbr><a href="../index.html">replication</a></div><h1>Module <span>tcp</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../../src/aletheiadb/storage/replication/tcp.rs.html#1-1379">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>TCP wire transport for asynchronous replication (Issue #3355, Slice C).</p>
+<p>Everything above this module (feed, source trait, applier) is transport
+agnostic; this module is the one concrete “real network” implementation:
+<a href="struct.ReplicationServer.html" title="struct aletheiadb::storage::replication::tcp::ReplicationServer"><code>ReplicationServer</code></a> (primary side, serves <a href="../feed/struct.ReplicationFeed.html" title="struct aletheiadb::storage::replication::feed::ReplicationFeed"><code>crate::storage::replication::feed::ReplicationFeed</code></a>
+requests over <code>std::net::TcpStream</code> connections) and <a href="struct.TcpSource.html" title="struct aletheiadb::storage::replication::tcp::TcpSource"><code>TcpSource</code></a>
+(replica side, implements <a href="../source/trait.ReplicationSource.html" title="trait aletheiadb::storage::replication::source::ReplicationSource"><code>ReplicationSource</code></a> by driving the same wire
+protocol as a client).</p>
+<h2 id="wire-protocol"><a class="doc-anchor" href="#wire-protocol">§</a>Wire protocol</h2>
+<p>Every message is a length-prefixed frame:</p>
+<div class="example-wrap"><pre class="language-text"><code>[u32 LE payload_len][u8 msg_type][payload; payload_len bytes]</code></pre></div>
+<p><code>payload_len</code> is capped at <a href="constant.MAX_FRAME_SIZE.html" title="constant aletheiadb::storage::replication::tcp::MAX_FRAME_SIZE"><code>MAX_FRAME_SIZE</code></a> on both sides – a frame
+claiming to be larger is a protocol error and the connection is closed.
+Control payloads (handshake, fetch requests, resync/snapshot headers) are
+<code>serde_json</code>. The one payload that is NOT plain JSON is [<code>MSG_ENTRIES</code>]:
+a JSON header (see [<code>EntriesHeaderMsg</code>]) followed by <code>count</code>
+length-prefixed binary WAL entries, each serialized with the existing WAL
+entry codec (<code>crate::storage::wal::serialization::serialize_operation_into</code>
+/ <code>crate::storage::wal::segment_reader::parse_entry_at</code>) in the layout that
+the agreed protocol version selects ([<code>wire_wal_version</code>]) – reusing the exact bytes the WAL
+itself persists, so there is no second serialization format to keep in
+sync.</p>
+<p>Message sequence:</p>
+<ul>
+<li>C→S [<code>MSG_HELLO</code>] <code>{token, protocol_version}</code> → S→C [<code>MSG_HELLO_ACK</code>]
+<code>{protocol_version}</code> or [<code>MSG_AUTH_FAILED</code>] (token mismatch; connection
+closed immediately after). The token comparison is constant-time (SHA-256
+digest + <a href="https://docs.rs/subtle/2.6.0/subtle/trait.ConstantTimeEq.html" title="trait subtle::ConstantTimeEq"><code>subtle::ConstantTimeEq</code></a>), mirroring <code>src/auth/store.rs</code>’s
+API-key verification. The token itself is never logged.</li>
+<li>C→S [<code>MSG_FETCH_ENTRIES</code>] <code>{from_lsn, max_entries}</code> → S→C [<code>MSG_ENTRIES</code>]
+(see above) or [<code>MSG_RESYNC_REQUIRED</code>] <code>{min_available_lsn}</code>.</li>
+<li>C→S [<code>MSG_FETCH_SNAPSHOT</code>] (empty payload) → S→C [<code>MSG_SNAPSHOT_HEADER</code>]
+<code>{len, source_lsn}</code> followed by exactly <code>len</code> <strong>raw, unframed</strong> bytes of
+a <code>.albk</code> backup artifact (streamed in fixed 1 MiB chunks so the whole
+file is never buffered in memory), or [<code>MSG_SNAPSHOT_UNAVAILABLE</code>] (see
+below).</li>
+</ul>
+<h2 id="two-feed-backends"><a class="doc-anchor" href="#two-feed-backends">§</a>Two feed backends</h2>
+<p><a href="struct.ReplicationServer.html#method.start" title="associated function aletheiadb::storage::replication::tcp::ReplicationServer::start"><code>ReplicationServer::start</code></a> – the primary, fully-functional entry point
+– takes a real <code>Arc&lt;AletheiaDB&gt;</code> and serves both <code>FetchEntries</code> and
+<code>FetchSnapshot</code> via a full <a href="../feed/struct.ReplicationFeed.html" title="struct aletheiadb::storage::replication::feed::ReplicationFeed"><code>ReplicationFeed</code></a>.</p>
+<p><code>AletheiaDB::with_unified_config</code>’s config-driven auto-wiring
+(<code>replication.listen_addr</code>) is a different situation: it runs <em>while</em>
+the database is still a bare, not-yet-<code>Arc</code>-wrapped local value being
+constructed – there is no legal way to hand a background thread an
+<code>Arc&lt;AletheiaDB&gt;</code> pointing at an object that hasn’t been placed in an
+<code>Arc</code> yet (and never will be, if the caller drops the returned value
+instead of wrapping it). Rather than not auto-start the server at all,
+that path uses [<code>FeedBackend::EntriesOnly</code>]: <code>FetchEntries</code> is served
+directly from the <code>Arc&lt;ConcurrentWalSystem&gt;</code> the database already owns
+(see [<code>crate::storage::replication::feed::fetch_entries_from_wal</code>]), which
+needs no self-reference at all. <code>FetchSnapshot</code> genuinely needs the full
+database (<code>AletheiaDB::backup</code> snapshots current + historical + WAL
+state consistently), so on this backend it replies
+[<code>MSG_SNAPSHOT_UNAVAILABLE</code>] with a remediation message pointing the
+operator at <a href="struct.ReplicationServer.html#method.start" title="associated function aletheiadb::storage::replication::tcp::ReplicationServer::start"><code>ReplicationServer::start</code></a> (called with a real
+<code>Arc&lt;AletheiaDB&gt;</code> once the caller has one) for bootstrap support. This
+keeps the auto-wired path honest (never silently hangs/fails a bootstrap
+attempt) while still making the common “primary configured to accept
+replica connections” (AC1) case fully automatic and zero-touch for
+streaming.</p>
+<h2 id="concurrency--lifecycle"><a class="doc-anchor" href="#concurrency--lifecycle">§</a>Concurrency / lifecycle</h2>
+<p>Follows this repo’s background-thread idiom (<code>FlushThread</code>,
+<a href="../applier/index.html" title="mod aletheiadb::storage::replication::applier"><code>crate::storage::replication::applier</code></a>): an accept-loop thread polls a
+non-blocking <a href="https://doc.rust-lang.org/1.100.1/std/net/tcp/struct.TcpListener.html" title="struct std::net::tcp::TcpListener"><code>std::net::TcpListener</code></a> so it notices
+<a href="struct.ReplicationServerHandle.html#method.shutdown" title="method aletheiadb::storage::replication::tcp::ReplicationServerHandle::shutdown"><code>ReplicationServerHandle::shutdown</code></a> promptly and releases the listening
+port for a subsequent rebind (needed for reconnect/resume tests). Each
+accepted connection is handled on its own spawned thread (capped at
+<a href="constant.MAX_CONCURRENT_CONNECTIONS.html" title="constant aletheiadb::storage::replication::tcp::MAX_CONCURRENT_CONNECTIONS"><code>MAX_CONCURRENT_CONNECTIONS</code></a>; connections beyond the cap are refused
+immediately with no response) and is registered in a shared table so
+<a href="struct.ReplicationServerHandle.html#method.shutdown" title="method aletheiadb::storage::replication::tcp::ReplicationServerHandle::shutdown"><code>ReplicationServerHandle::shutdown</code></a>/<code>Drop</code> can force-close every live
+socket (<code>TcpStream::shutdown</code>), unblocking any in-flight read/write on
+both this end and the peer’s immediately – this is what makes “stop the
+server mid-stream” actually observable to a connected <a href="struct.TcpSource.html" title="struct aletheiadb::storage::replication::tcp::TcpSource"><code>TcpSource</code></a>
+instead of leaving a stale connection quietly still serving requests.</p>
+</div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.ReplicationServer.html" title="struct aletheiadb::storage::replication::tcp::ReplicationServer">Replication<wbr>Server</a></dt><dd>Primary-side TCP replication server: accepts <a href="struct.TcpSource.html" title="struct aletheiadb::storage::replication::tcp::TcpSource"><code>TcpSource</code></a> connections and
+serves <a href="../feed/struct.ReplicationFeed.html" title="struct aletheiadb::storage::replication::feed::ReplicationFeed"><code>crate::storage::replication::feed::ReplicationFeed</code></a> requests
+over the wire protocol documented at the module level.</dd><dt><a class="struct" href="struct.ReplicationServerHandle.html" title="struct aletheiadb::storage::replication::tcp::ReplicationServerHandle">Replication<wbr>Server<wbr>Handle</a></dt><dd>Handle to a running <a href="struct.ReplicationServer.html" title="struct aletheiadb::storage::replication::tcp::ReplicationServer"><code>ReplicationServer</code></a>’s background accept-loop thread.</dd><dt><a class="struct" href="struct.TcpSource.html" title="struct aletheiadb::storage::replication::tcp::TcpSource">TcpSource</a></dt><dd>Replica-side <a href="../source/trait.ReplicationSource.html" title="trait aletheiadb::storage::replication::source::ReplicationSource"><code>ReplicationSource</code></a> over a TCP connection to a
+<a href="struct.ReplicationServer.html" title="struct aletheiadb::storage::replication::tcp::ReplicationServer"><code>ReplicationServer</code></a>.</dd></dl><h2 id="constants" class="section-header">Constants<a href="#constants" class="anchor">§</a></h2><dl class="item-table"><dt><a class="constant" href="constant.MAX_CONCURRENT_CONNECTIONS.html" title="constant aletheiadb::storage::replication::tcp::MAX_CONCURRENT_CONNECTIONS">MAX_<wbr>CONCURRENT_<wbr>CONNECTIONS</a></dt><dd>Maximum concurrently-served connections per <a href="struct.ReplicationServer.html" title="struct aletheiadb::storage::replication::tcp::ReplicationServer"><code>ReplicationServer</code></a>.
+Connections beyond this are refused (socket dropped, no response).</dd><dt><a class="constant" href="constant.MAX_FRAME_SIZE.html" title="constant aletheiadb::storage::replication::tcp::MAX_FRAME_SIZE">MAX_<wbr>FRAME_<wbr>SIZE</a></dt><dd>Maximum accepted frame payload size (sanity cap against a malformed or
+hostile peer claiming an enormous length prefix).</dd><dt><a class="constant" href="constant.PROTOCOL_VERSION.html" title="constant aletheiadb::storage::replication::tcp::PROTOCOL_VERSION">PROTOCOL_<wbr>VERSION</a></dt><dd>Protocol handshake version. Bump on any wire-incompatible change.</dd></dl><h2 id="types" class="section-header">Type Aliases<a href="#types" class="anchor">§</a></h2><dl class="item-table"><dt><a class="type" href="type.ClientTls.html" title="type aletheiadb::storage::replication::tcp::ClientTls">Client<wbr>Tls</a></dt><dd>TLS settings for a <a href="struct.TcpSource.html" title="struct aletheiadb::storage::replication::tcp::TcpSource"><code>TcpSource</code></a>: the client config and the name to
+verify in the primary’s certificate.</dd><dt><a class="type" href="type.ServerTls.html" title="type aletheiadb::storage::replication::tcp::ServerTls">Server<wbr>Tls</a></dt><dd>TLS settings for a <a href="struct.ReplicationServer.html" title="struct aletheiadb::storage::replication::tcp::ReplicationServer"><code>ReplicationServer</code></a>. Without the <code>pq-tls</code> feature
+there is no TLS, and this type has no values.</dd></dl></section></div></main></body></html>

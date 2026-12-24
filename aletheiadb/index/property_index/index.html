@@ -1,0 +1,61 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Secondary equality index for `find_nodes_by_property` (opt-in, node-only)."><title>aletheiadb::index::property_index - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module property_index</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../aletheiadb/index.html">aletheiadb</a><span class="version">0.5.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module property_<wbr>index</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#what-this-is" title="What this is">What this is</a></li><li><a href="#deliberate-scope-boundaries" title="Deliberate scope boundaries">Deliberate scope boundaries</a></li><li><a href="#why-float-is-excluded-correctness-not-laziness" title="Why `Float` is excluded (correctness, not laziness)">Why <code>Float</code> is excluded (correctness, not laziness)</a></li><li><a href="#namespace-fail-closed" title="Namespace fail-closed">Namespace fail-closed</a></li><li><a href="#lock-discipline" title="Lock discipline">Lock discipline</a></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#enums" title="Enums">Enums</a></li><li><a href="#functions" title="Functions">Functions</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In aletheiadb::<wbr>index</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../index.html">aletheiadb</a>::<wbr><a href="../index.html">index</a></div><h1>Module <span>property_<wbr>index</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../src/aletheiadb/index/property_index.rs.html#1-156">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Secondary equality index for <code>find_nodes_by_property</code> (opt-in, node-only).</p>
+<h2 id="what-this-is"><a class="doc-anchor" href="#what-this-is">§</a>What this is</h2>
+<p>An <strong>opt-in, node-only, current-state, rebuilt-on-load</strong> secondary index that
+replaces the O(nodes-per-label) equality scan in
+<a href="../../storage/current/struct.CurrentStorage.html#method.find_nodes_by_property" title="method aletheiadb::storage::current::CurrentStorage::find_nodes_by_property"><code>CurrentStorage::find_nodes_by_property</code></a>
+with an O(matches) map probe. It mirrors the namespace membership index
+(Issue #3349) and the vector index (Issue #389): a derived DashMap living on
+<a href="../current/struct.CurrentIndexes.html" title="struct aletheiadb::index::current::CurrentIndexes"><code>CurrentIndexes</code></a>, maintained inside
+the <code>insert_node</code> / <code>remove_node</code> choke points so every write path — create,
+update, delete, cascade, retract, WAL replay, index-persistence load — keeps
+it consistent for free.</p>
+<h2 id="deliberate-scope-boundaries"><a class="doc-anchor" href="#deliberate-scope-boundaries">§</a>Deliberate scope boundaries</h2>
+<ul>
+<li><strong>Current-state only.</strong> Point-in-time / historical reads
+(<code>find_nodes_by_property_at</code>) keep using the historical scan; this index is
+never consulted for a temporal query.</li>
+<li><strong>Node-only.</strong> There is no <code>find_edges_by_property</code> today; an edge index is
+a clean follow-up via <code>insert_edge</code> / <code>remove_edge</code>.</li>
+<li><strong>Indexable value types are <code>String</code>, <code>Int</code>, <code>Bool</code> only.</strong> A lookup whose
+value is any other variant — notably <a href="../../core/property/value/enum.PropertyValue.html#variant.Float" title="variant aletheiadb::core::property::value::PropertyValue::Float"><code>PropertyValue::Float</code></a> — transparently
+falls back to the existing scan and returns byte-identical results.</li>
+<li><strong>Rebuilt-on-load, never persisted.</strong> The index is a pure function of
+current node state and is reconstructed from the live interner at load, so it
+can never diverge from the WAL / <code>.albk</code> and needs no format change. This
+also sidesteps the persisted-interner-id remap hazard (Issues #3490/#3506).</li>
+</ul>
+<h2 id="why-float-is-excluded-correctness-not-laziness"><a class="doc-anchor" href="#why-float-is-excluded-correctness-not-laziness">§</a>Why <code>Float</code> is excluded (correctness, not laziness)</h2>
+<p><a href="../../core/property/value/enum.PropertyValue.html" title="enum aletheiadb::core::property::value::PropertyValue"><code>PropertyValue</code></a>’s equality compares <code>Float</code> <strong>bitwise</strong> (<code>a == b</code> on <code>f64</code>):
+<code>NaN != NaN</code> and <code>-0.0 == 0.0</code>. A hash index keyed on the raw bits would make
+<code>NaN</code> unfindable and split <code>-0.0</code>/<code>0.0</code> into separate buckets, so the index
+would <em>disagree</em> with the scan’s <code>==</code>. Rather than risk a silent
+index-vs-scan divergence, <code>Float</code> (and <code>Bytes</code>/<code>Array</code>/<code>Vector</code>/<code>SparseVector</code>)
+fall back to the scan. A canonicalizing float index with an explicit NaN
+policy is a deferred follow-up.</p>
+<h2 id="namespace-fail-closed"><a class="doc-anchor" href="#namespace-fail-closed">§</a>Namespace fail-closed</h2>
+<p>The index key intentionally does <strong>not</strong> fold in the namespace. Scoped reads
+stay fail-closed by reusing the existing O(1) <code>node_in_namespace_id</code> retain
+over the (now tiny) index hit set — exactly the post-filter the scan-based
+scoped path already ran, but over O(matches) instead of O(N).</p>
+<h2 id="lock-discipline"><a class="doc-anchor" href="#lock-discipline">§</a>Lock discipline</h2>
+<p>Like <code>ns_nodes</code>, the backing maps are a <strong>leaf</strong> in the lock-acquisition order:
+sharded <code>DashMap</code>s mutated only inside <code>insert_node</code> / <code>remove_node</code>, never
+calling back into <code>historical</code>, <code>wal</code>, or <code>current_timestamp</code>.</p>
+<p><code>DashMap::iter()</code> allocates one guard for each shard. For this reason, each
+value bucket is a plain <code>HashSet</code> under the outer shard lock, not a
+<code>DashSet</code>. An indexed read allocates only its result <code>Vec</code> (Issue #3821).
+A remove takes the outer shard write lock, so removes from buckets in one
+shard occur one at a time.</p>
+<p>The registry of enabled pairs is an <code>ArcSwap</code>. Only enable and disable
+change it, through <code>rcu</code> (Issue #3830).</p>
+<p>The index’s write-write correctness relies on an <strong>external per-node
+serialization invariant</strong> it does not itself enforce: <code>insert_node</code> reads a
+node’s prior <code>(label, properties)</code> and then overwrites it, so two writes to
+the <em>same</em> node must not interleave. The commit path guarantees this — every
+mutator holds <code>snapshot_lock.read()</code> and same-node writes are serialized by
+the <code>historical.write()</code> commit guard — and <code>enable</code>/<code>disable</code> take
+<code>snapshot_lock.write()</code> to exclude all mutators while (re)building the index.</p>
+</div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.PropertyIndexInfo.html" title="struct aletheiadb::index::property_index::PropertyIndexInfo">Property<wbr>Index<wbr>Info</a></dt><dd>Public descriptor of one enabled property index, returned by
+<a href="../../db/struct.AletheiaDB.html#method.list_property_indexes" title="method aletheiadb::db::AletheiaDB::list_property_indexes"><code>AletheiaDB::list_property_indexes</code></a>.</dd></dl><h2 id="enums" class="section-header">Enums<a href="#enums" class="anchor">§</a></h2><dl class="item-table"><dt><a class="enum" href="enum.ValueKey.html" title="enum aletheiadb::index::property_index::ValueKey">Value<wbr>Key</a></dt><dd>A hashable, totally-comparable projection of the indexable subset of
+<a href="../../core/property/value/enum.PropertyValue.html" title="enum aletheiadb::core::property::value::PropertyValue"><code>PropertyValue</code></a> used as the value component of a property-index key.</dd></dl><h2 id="functions" class="section-header">Functions<a href="#functions" class="anchor">§</a></h2><dl class="item-table"><dt><a class="fn" href="fn.value_key.html" title="fn aletheiadb::index::property_index::value_key">value_<wbr>key</a></dt><dd>Project a <a href="../../core/property/value/enum.PropertyValue.html" title="enum aletheiadb::core::property::value::PropertyValue"><code>PropertyValue</code></a> onto a <a href="enum.ValueKey.html" title="enum aletheiadb::index::property_index::ValueKey"><code>ValueKey</code></a>, or <code>None</code> when the variant is
+not indexable (and the caller must fall back to the equality scan).</dd></dl></section></div></main></body></html>

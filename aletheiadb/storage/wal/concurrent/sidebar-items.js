@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["DEFAULT_NUM_STRIPES","DEFAULT_STRIPE_CAPACITY"],"struct":["ConcurrentWal","ConcurrentWalConfig","ConcurrentWalMetrics"]};
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_MAX_APPEND_BLOCK_MS","DEFAULT_NUM_STRIPES","DEFAULT_STRIPE_CAPACITY"],"enum":["ShutdownOutcome"],"struct":["ConcurrentWal","ConcurrentWalConfig","ConcurrentWalMetrics"]};

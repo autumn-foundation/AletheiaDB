@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_STALE_PREMISE_LIMIT","MAX_STALE_PREMISE_LIMIT"],"enum":["PremiseProblem","Resolution","StalenessChange"],"fn":["diff_staleness","find_stale_conclusions"],"struct":["StaleConclusion","StalePremise","StalePremiseQuery","StalePremiseReport","StalenessDelta","StalenessSinceQuery"]};

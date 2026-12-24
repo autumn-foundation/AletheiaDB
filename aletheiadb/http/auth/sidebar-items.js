@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["validate_auth_startup"],"struct":["AuthContext","AuthState"]};
+window.SIDEBAR_ITEMS = {"fn":["extract_credential_headers","validate_auth_startup"],"struct":["AuthContext","AuthState"]};

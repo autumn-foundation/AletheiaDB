@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["ariadne","aura","belief_revision","chronos","echo","kairos","mnemosyne","sherlock","temporal_diff","temporal_narrative"]};
+window.SIDEBAR_ITEMS = {"mod":["ariadne","aura","belief_revision","chronos","contradiction_genealogy","counterfactual","drift_alarm","drift_lineage","echo","half_life","hidden_premises","kairos","mnemosyne","sherlock","stale_premises","temporal_diff","temporal_narrative"]};

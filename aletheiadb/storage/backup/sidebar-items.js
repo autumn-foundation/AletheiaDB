@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"constant":["BACKUP_FORMAT_VERSION","BACKUP_MAGIC"],"enum":["BackupError"],"struct":["BackupSummary"]};
+window.SIDEBAR_ITEMS = {"constant":["BACKUP_FORMAT_VERSION","BACKUP_MAGIC","ENCRYPTED_BACKUP_FORMAT_VERSION"],"enum":["BackupError"],"struct":["BackupSummary"]};

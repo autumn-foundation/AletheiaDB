@@ -1,0 +1,53 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Trust propagation: computed confidence over derivation lineage (Issue #3382). Database-level trust propagation: computed confidence over lineage (Issue #3382)."><title>aletheiadb::db::trust - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module trust</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../aletheiadb/index.html">aletheiadb</a><span class="version">0.5.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module trust</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#reactive-at-now-stable-as-of" title="Reactive-at-now, stable-as-of">Reactive-at-now, stable-as-of</a></li><li><a href="#leaf--status-rules" title="Leaf &#38; status rules">Leaf &amp; status rules</a></li><li><a href="#valid-time-aware-terminality-issue-3382-follow-up" title="Valid-time-aware terminality (Issue #3382 follow-up)">Valid-time-aware terminality (Issue #3382 follow-up)</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In aletheiadb::<wbr>db</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../index.html">aletheiadb</a>::<wbr><a href="../index.html">db</a></div><h1>Module <span>trust</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../src/aletheiadb/db/trust.rs.html#1-1328">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Trust propagation: computed confidence over derivation lineage (Issue #3382).
+Database-level trust propagation: computed confidence over lineage (Issue #3382).</p>
+<p>Wires the <a href="crate::experimental::reasoning::trust_propagation::TrustRegistry"><code>TrustRegistry</code></a>
+into a lazy, read-time evaluator that walks a fact’s derivation lineage
+(Issue #3371) and combines its upstream confidences under the active
+[<code>TrustPolicy</code>]. Computed confidence is <strong>never stored</strong>: every read
+recomputes from current state, so a superseding write or an Issue #3230
+retraction of an upstream fact flows downstream for free (AC4), and asking
+<code>AS OF</code> transaction time <code>T</code> replays confidences as recorded at <code>T</code> (AC5).</p>
+<h2 id="reactive-at-now-stable-as-of"><a class="doc-anchor" href="#reactive-at-now-stable-as-of">§</a>Reactive-at-now, stable-as-of</h2>
+<p><a href="../struct.AletheiaDB.html#method.resolve_ref" title="method aletheiadb::db::AletheiaDB::resolve_ref"><code>resolve_ref</code></a> resolves each version-pinned lineage
+reference to the <strong>visible</strong> version at the evaluation transaction time
+(the latest version whose transaction-time start <code>&lt;= tt</code>) and reads that
+version’s provenance confidence. With <code>tt = now</code> the visible version is the
+current head, so an upstream update is reflected immediately; with <code>tt = T</code>
+the visible version is the head as recorded at <code>T</code>, so a historical read is
+revision-stable.</p>
+<h2 id="leaf--status-rules"><a class="doc-anchor" href="#leaf--status-rules">§</a>Leaf &amp; status rules</h2>
+<ul>
+<li>A fact with <strong>no visible lineage</strong> is a leaf: its computed confidence is
+its declared confidence (<code>computed == declared</code>), or the per-label
+[<code>MissingConfidencePolicy</code>] value when the writer asserted none (always
+flagged, AC6).</li>
+<li>A <strong>retracted</strong> (valid interval ended as of now) or <strong>absent</strong> (deleted /
+dangling) upstream contributes <code>0.0</code> and <strong>dominates</strong>: the node combine
+step explicitly checks each direct child’s terminal status and forces its
+own value to <code>0.0</code> under BOTH combinators (never relying on <code>0.0</code> being a
+noisy-OR identity term, which would let a live sibling absorb it — Group 1
+fix). The two are distinct [<code>ConfidenceSource</code>] variants (review-fix #2).</li>
+</ul>
+<h2 id="valid-time-aware-terminality-issue-3382-follow-up"><a class="doc-anchor" href="#valid-time-aware-terminality-issue-3382-follow-up">§</a>Valid-time-aware terminality (Issue #3382 follow-up)</h2>
+<p>Terminality is keyed on an explicit <strong>valid-time evaluation coordinate</strong>,
+independent of the transaction-time <code>AS OF</code> scope (valid time and
+transaction time are orthogonal axes): a fact whose valid interval has
+<em>ended</em> at the coordinate (<code>valid_to &lt;= valid_now</code>) is <a href="ConfidenceSource::Retracted"><code>Retracted</code></a>, while a
+fact retracted <strong>effective-after</strong> the coordinate or holding a
+naturally-bounded interval that <strong>contains</strong> the coordinate is still <strong>live</strong>
+and contributes its confidence. The coordinate flows through the whole
+recursive lineage closure, so every upstream fact is judged terminal-or-not
+at the same valid time.</p>
+<p>The coordinate is supplied by
+<a href="../struct.AletheiaDB.html#method.computed_confidence_as_of_bitemporal" title="method aletheiadb::db::AletheiaDB::computed_confidence_as_of_bitemporal"><code>computed_confidence_as_of_bitemporal</code></a>
+and by <a href="../../experimental/reasoning/trust_propagation/struct.TrustOptions.html#structfield.as_of_valid_time" title="field aletheiadb::experimental::reasoning::trust_propagation::TrustOptions::as_of_valid_time"><code>TrustOptions::as_of_valid_time</code></a>. When it is omitted it defaults to
+wallclock <code>time::now()</code>, which reproduces the prior behavior <strong>exactly</strong>:
+<a href="../struct.AletheiaDB.html#method.computed_confidence" title="method aletheiadb::db::AletheiaDB::computed_confidence"><code>computed_confidence</code></a> evaluates at
+<code>(now, now)</code> and
+<a href="../struct.AletheiaDB.html#method.computed_confidence_as_of" title="method aletheiadb::db::AletheiaDB::computed_confidence_as_of"><code>computed_confidence_as_of</code></a>
+evaluates valid time at <code>now</code> while scoping transaction time to <code>tt</code>.</p>
+<p>A version that merely <strong>predates</strong> the as-of <code>tt</code> (not yet recorded at <code>T</code>)
+is Absent and contributes <code>0.0</code>, but is NOT a retraction and does not flag
+<code>has_retracted_inputs</code> (adversarial #7) — this tx-time carve-out is
+unaffected by the valid-time coordinate.</p>
+</div></details></section></div></main></body></html>

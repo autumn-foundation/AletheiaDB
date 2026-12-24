@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["alchemy","chimera","dreamer","hindsight","luna","metaphor","muse","omen","oracle","prophet","synergy"]};
+window.SIDEBAR_ITEMS = {"mod":["alchemy","chimera","confidence_tripwire","corroboration","dreamer","hindsight","luna","metaphor","muse","omen","oracle","premise_attestation","prophet","retraction_preview","synergy","trust_propagation","trust_reach"]};

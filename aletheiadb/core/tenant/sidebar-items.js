@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MAX_TENANT_ID_LEN"],"enum":["QuotaDimension","TenantError"],"struct":["TenantId","TenantInfo","TenantQuota","TenantUsage"]};

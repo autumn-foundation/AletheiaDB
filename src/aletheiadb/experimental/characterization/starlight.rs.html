@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/experimental/characterization/starlight.rs`."><title>starlight.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-17e0aaed.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.97.1 (8bab26f4f 2026-07-14)" data-channel="1.97.1" data-search-js="search-fd9372ac.js" data-stringdex-js="stringdex-2da4960a.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../src-files.js"></script><script defer src="../../../../static.files/main-fcd733ba.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-f7c3ffd8.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">aletheiadb/experimental/characterization/</div>starlight.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Starlight: Semantic Graph to JSON Exporter.
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/experimental/characterization/starlight.rs`."><title>starlight.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../src-files.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">aletheiadb/experimental/characterization/</div>starlight.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Starlight: Semantic Graph to JSON Exporter.
 <a href=#2 id=2 data-nosnippet>2</a>//!
 <a href=#3 id=3 data-nosnippet>3</a>//! "Light up the graph."
 <a href=#4 id=4 data-nosnippet>4</a>//!
@@ -134,49 +134,5 @@
 <a href=#134 id=134 data-nosnippet>134</a>}
 <a href=#135 id=135 data-nosnippet>135</a>
 <a href=#136 id=136 data-nosnippet>136</a><span class="attr">#[cfg(all(test, feature = <span class="string">"semantic-characterization"</span>))]
-<a href=#137 id=137 data-nosnippet>137</a></span><span class="kw">mod </span>tests {
-<a href=#138 id=138 data-nosnippet>138</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#139 id=139 data-nosnippet>139</a>    <span class="kw">use </span><span class="kw">crate</span>::PropertyMapBuilder;
-<a href=#140 id=140 data-nosnippet>140</a>    <span class="kw">use </span><span class="kw">crate</span>::WriteOps;
-<a href=#141 id=141 data-nosnippet>141</a>
-<a href=#142 id=142 data-nosnippet>142</a>    <span class="attr">#[test]
-<a href=#143 id=143 data-nosnippet>143</a>    </span><span class="kw">fn </span>test_starlight_json_export() {
-<a href=#144 id=144 data-nosnippet>144</a>        <span class="kw">let </span>db = AletheiaDB::new().unwrap();
-<a href=#145 id=145 data-nosnippet>145</a>
-<a href=#146 id=146 data-nosnippet>146</a>        <span class="kw">let </span><span class="kw-2">mut </span>node_a = NodeId::new(<span class="number">1</span>).unwrap();
-<a href=#147 id=147 data-nosnippet>147</a>        <span class="kw">let </span><span class="kw-2">mut </span>node_b = NodeId::new(<span class="number">2</span>).unwrap();
-<a href=#148 id=148 data-nosnippet>148</a>
-<a href=#149 id=149 data-nosnippet>149</a>        db.write(|tx| {
-<a href=#150 id=150 data-nosnippet>150</a>            <span class="comment">// Node A: Alice
-<a href=#151 id=151 data-nosnippet>151</a>            </span><span class="kw">let </span>props_a = PropertyMapBuilder::new().insert(<span class="string">"name"</span>, <span class="string">"Alice"</span>).build();
-<a href=#152 id=152 data-nosnippet>152</a>            node_a = tx.create_node(<span class="string">"Person"</span>, props_a).unwrap();
-<a href=#153 id=153 data-nosnippet>153</a>
-<a href=#154 id=154 data-nosnippet>154</a>            <span class="comment">// Node B: Bob
-<a href=#155 id=155 data-nosnippet>155</a>            </span><span class="kw">let </span>props_b = PropertyMapBuilder::new().insert(<span class="string">"name"</span>, <span class="string">"Bob"</span>).build();
-<a href=#156 id=156 data-nosnippet>156</a>            node_b = tx.create_node(<span class="string">"Person"</span>, props_b).unwrap();
-<a href=#157 id=157 data-nosnippet>157</a>
-<a href=#158 id=158 data-nosnippet>158</a>            <span class="comment">// Edge A -&gt; B
-<a href=#159 id=159 data-nosnippet>159</a>            </span>tx.create_edge(node_a, node_b, <span class="string">"KNOWS"</span>, Default::default())
-<a href=#160 id=160 data-nosnippet>160</a>                .unwrap();
-<a href=#161 id=161 data-nosnippet>161</a>            <span class="prelude-val">Ok</span>::&lt;(), <span class="kw">crate</span>::core::error::Error&gt;(())
-<a href=#162 id=162 data-nosnippet>162</a>        })
-<a href=#163 id=163 data-nosnippet>163</a>        .unwrap();
-<a href=#164 id=164 data-nosnippet>164</a>
-<a href=#165 id=165 data-nosnippet>165</a>        <span class="kw">let </span>starlight = Starlight::new(<span class="kw-2">&amp;</span>db);
-<a href=#166 id=166 data-nosnippet>166</a>        <span class="kw">let </span>json_str = starlight.export_ego_graph(node_a, <span class="number">1</span>, <span class="prelude-val">None</span>).unwrap();
-<a href=#167 id=167 data-nosnippet>167</a>
-<a href=#168 id=168 data-nosnippet>168</a>        <span class="kw">let </span>parsed: serde_json::Value = serde_json::from_str(<span class="kw-2">&amp;</span>json_str).unwrap();
-<a href=#169 id=169 data-nosnippet>169</a>
-<a href=#170 id=170 data-nosnippet>170</a>        <span class="macro">assert!</span>(parsed.get(<span class="string">"nodes"</span>).is_some());
-<a href=#171 id=171 data-nosnippet>171</a>        <span class="macro">assert!</span>(parsed.get(<span class="string">"links"</span>).is_some());
-<a href=#172 id=172 data-nosnippet>172</a>
-<a href=#173 id=173 data-nosnippet>173</a>        <span class="kw">let </span>nodes = parsed[<span class="string">"nodes"</span>].as_array().unwrap();
-<a href=#174 id=174 data-nosnippet>174</a>        <span class="macro">assert_eq!</span>(nodes.len(), <span class="number">2</span>);
-<a href=#175 id=175 data-nosnippet>175</a>
-<a href=#176 id=176 data-nosnippet>176</a>        <span class="kw">let </span>links = parsed[<span class="string">"links"</span>].as_array().unwrap();
-<a href=#177 id=177 data-nosnippet>177</a>        <span class="macro">assert_eq!</span>(links.len(), <span class="number">1</span>);
-<a href=#178 id=178 data-nosnippet>178</a>        <span class="macro">assert_eq!</span>(links[<span class="number">0</span>][<span class="string">"source"</span>], node_a.as_u64());
-<a href=#179 id=179 data-nosnippet>179</a>        <span class="macro">assert_eq!</span>(links[<span class="number">0</span>][<span class="string">"target"</span>], node_b.as_u64());
-<a href=#180 id=180 data-nosnippet>180</a>    }
-<a href=#181 id=181 data-nosnippet>181</a>}
+<a href=#137 id=137 data-nosnippet>137</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

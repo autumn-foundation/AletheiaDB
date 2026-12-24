@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Group commit coordination for batched WAL flushes."><title>aletheiadb::storage::wal::group_commit - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-17e0aaed.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.97.1 (8bab26f4f 2026-07-14)" data-channel="1.97.1" data-search-js="search-fd9372ac.js" data-stringdex-js="stringdex-2da4960a.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../../../static.files/main-fcd733ba.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-f7c3ffd8.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module group_commit</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../../aletheiadb/index.html">aletheiadb</a><span class="version">0.3.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module group_<wbr>commit</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#error-handling-strategy" title="Error Handling Strategy">Error Handling Strategy</a><ul><li><a href="#for-callers" title="For Callers">For Callers</a></li><li><a href="#rationale" title="Rationale">Rationale</a></li></ul></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In aletheiadb::<wbr>storage::<wbr>wal</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../../index.html">aletheiadb</a>::<wbr><a href="../../index.html">storage</a>::<wbr><a href="../index.html">wal</a></div><h1>Module <span>group_<wbr>commit</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../../src/aletheiadb/storage/wal/group_commit.rs.html#1-989">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Group commit coordination for batched WAL flushes.</p>
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Group commit coordination for batched WAL flushes."><title>aletheiadb::storage::wal::group_commit - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module group_commit</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../../aletheiadb/index.html">aletheiadb</a><span class="version">0.5.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module group_<wbr>commit</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#error-handling-strategy" title="Error Handling Strategy">Error Handling Strategy</a><ul><li><a href="#for-callers" title="For Callers">For Callers</a></li><li><a href="#rationale" title="Rationale">Rationale</a></li></ul></li><li><a href="#lock-acquisition-hardening-and-the-3798-audit" title="Lock-acquisition hardening and the #3798 audit">Lock-acquisition hardening and the #3798 audit</a><ul><li><a href="#the-committed-call-site-audit" title="The committed call-site audit">The committed call-site audit</a></li><li><a href="#the-two-confirmed-mechanisms-the-audit-found-instead" title="The two confirmed mechanisms the audit found instead">The two confirmed mechanisms the audit found instead</a></li><li><a href="#lock-leaf-contract" title="Lock-leaf contract">Lock-leaf contract</a></li><li><a href="#acquire-deadline-rationale" title="Acquire-deadline rationale">Acquire-deadline rationale</a></li><li><a href="#durability-disclosure" title="Durability disclosure">Durability disclosure</a></li><li><a href="#escalation-flag" title="Escalation flag">Escalation flag</a></li></ul></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#constants" title="Constants">Constants</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In aletheiadb::<wbr>storage::<wbr>wal</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../../index.html">aletheiadb</a>::<wbr><a href="../../index.html">storage</a>::<wbr><a href="../index.html">wal</a></div><h1>Module <span>group_<wbr>commit</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../../src/aletheiadb/storage/wal/group_commit.rs.html#1-1520">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Group commit coordination for batched WAL flushes.</p>
 <p>This module provides <a href="struct.GroupCommitCoordinator.html" title="struct aletheiadb::storage::wal::group_commit::GroupCommitCoordinator"><code>GroupCommitCoordinator</code></a>, which manages the epoch-based
 waiting mechanism for <a href="../durability/enum.DurabilityMode.html#variant.GroupCommit" title="variant aletheiadb::storage::wal::durability::DurabilityMode::GroupCommit"><code>GroupCommit</code></a> mode.</p>
 <h2 id="error-handling-strategy"><a class="doc-anchor" href="#error-handling-strategy">§</a>Error Handling Strategy</h2>
@@ -22,4 +22,131 @@ are:</p>
 </ol>
 <p>The flush thread uses <code>.expect()</code> to panic on lock poisoning because silent
 degradation is worse than fail-fast behavior for background infrastructure.</p>
-</div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.GroupCommitConfig.html" title="struct aletheiadb::storage::wal::group_commit::GroupCommitConfig">Group<wbr>Commit<wbr>Config</a></dt><dd>Configuration for group commit behavior.</dd><dt><a class="struct" href="struct.GroupCommitCoordinator.html" title="struct aletheiadb::storage::wal::group_commit::GroupCommitCoordinator">Group<wbr>Commit<wbr>Coordinator</a></dt><dd>Coordinates group commit batching and waiting.</dd></dl></section></div></main></body></html>
+<h2 id="lock-acquisition-hardening-and-the-3798-audit"><a class="doc-anchor" href="#lock-acquisition-hardening-and-the-3798-audit">§</a>Lock-acquisition hardening and the #3798 audit</h2>
+<p>Issue #3798 reported a multi-hour, zero-CPU stall with several threads
+parked in <code>std::sync::Mutex::lock</code>, and named <strong>re-entrant acquisition of
+this coordinator’s state mutex</strong> as the leading hypothesis. That hypothesis
+is <strong>falsified</strong> — see the call-site audit below. The hardening in this
+module exists for a different reason: the reported stall could not be
+attributed from the available evidence, so every acquisition now converts
+<em>any</em> future stall of this class into a structured, forensic error instead
+of a silent, permanent park.</p>
+<h3 id="the-committed-call-site-audit"><a class="doc-anchor" href="#the-committed-call-site-audit">§</a>The committed call-site audit</h3>
+<ul>
+<li>All <strong>eight</strong> acquisitions of the state mutex written in this file route
+through the single <code>lock_state</code> chokepoint: <code>register_transaction</code>,
+<code>wait_for_flush</code>, <code>start_flush</code>, <code>finish_flush</code>, <code>current_batch_size</code>,
+<code>current_epoch</code>, <code>flushed_epoch</code>, <code>should_flush</code>. There is no other
+<code>state.lock()</code> anywhere in the crate. The one acquisition that is <em>not</em>
+written here — and therefore not routed through <code>lock_state</code> — is the
+re-lock <code>Condvar::wait_timeout</code> performs internally on wakeup; see the
+lock-leaf contract below.</li>
+<li><strong>No critical section calls another coordinator method.</strong> <code>mark_flushed</code>
+is <code>start_flush</code> <em>then</em> <code>finish_flush</code>: the first guard dies at that
+method’s return, so the two acquisitions are strictly sequential, never
+nested.</li>
+<li>The <strong>only external callers</strong> of the coordinator are
+<code>src/api/transaction/write.rs</code> (<code>wait_for_flush</code>) and
+<code>src/storage/wal/concurrent_system.rs</code> (<code>register_transaction</code> from
+<code>commit</code>, plus <code>current_batch_size</code>, <code>start_flush</code> and <code>finish_flush</code>
+from the background flusher) — each a complete call that returns before
+the next begins. The background flusher drives
+<code>start_flush</code> / <code>finish_flush</code> <strong>directly</strong> rather than through
+<code>mark_flushed</code>, precisely so a refused <code>finish_flush</code> can be told apart
+from a refused <code>start_flush</code> and retried (Issue #3798). <code>mark_flushed</code>
+consequently has <strong>no production caller</strong> any more; it is retained as
+test and back-compatibility API, and its two acquisitions are still
+sequential, so it changes nothing in this audit.</li>
+<li>The guard type (<code>StateGuard</code>) <strong>never escapes this module</strong>, and its
+<code>Deref</code> target <code>GroupCommitState</code> keeps every field private, so no
+caller — internal or downstream — can hold the guard across a call back
+into the coordinator.</li>
+</ul>
+<p>Re-entrant acquisition was therefore <strong>impossible in the audited source</strong>.
+Relatedly, flush-thread death leaves this mutex <em>unlocked and unpoisoned</em>,
+so it cannot be the primitive threads were parked on.</p>
+<h3 id="the-two-confirmed-mechanisms-the-audit-found-instead"><a class="doc-anchor" href="#the-two-confirmed-mechanisms-the-audit-found-instead">§</a>The two confirmed mechanisms the audit found instead</h3>
+<ol>
+<li><strong>Unbounded ring-buffer append under a held commit-path lock.</strong>
+<code>WalRingBuffer::append_blocking</code> (<code>src/storage/wal/ring_buffer.rs</code>)
+looped with no deadline while the buffer was full and not closed, and is
+reached from the commit path (<code>src/api/transaction/write/wal.rs</code> →
+<code>concurrent.rs</code> → <code>stripe.rs</code>). If the background flusher stops
+draining, the stripes fill and that loop never ends.
+<strong>Fixed:</strong> the append is now bounded by
+<code>ConcurrentWalSystemConfig::max_append_block_ms</code> and fails with a
+typed <code>StorageError::WalBackpressureTimeout</code> (Issue #3800), and
+the flusher publishes a heartbeat that
+<code>ConcurrentWalSystem::is_healthy</code> consults.</li>
+<li><strong>Every-committer amplification via the commit-path <code>current_timestamp</code>
+mutex</strong>, held across append + durability wait + apply
+(<code>src/api/transaction/write.rs</code>). Any single indefinite block
+underneath it becomes an untimed, zero-CPU convoy of every other
+committing thread. <strong>Mitigation deferred:</strong> that hold is deliberate and
+documented at the site. When a step before the apply is published fails,
+the commit path now writes an <code>AbortTx</code> record (Issue #3799). It writes
+the record after it releases the commit clock. Shortening the hold itself is
+an open follow-up with no issue yet. Out of scope here.</li>
+</ol>
+<h3 id="lock-leaf-contract"><a class="doc-anchor" href="#lock-leaf-contract">§</a>Lock-leaf contract</h3>
+<p>The state mutex is a <strong>leaf</strong>: while it is held this module acquires
+nothing else — no file I/O, no second lock, no channel operation, no
+callback or foreign trait impl. The only blocking construct inside a
+critical section is <code>Condvar::wait_timeout</code> on the coordinator’s <em>own</em>
+<code>flush_complete</code>, which releases the mutex while parked. <code>lock_state</code>
+itself only ever <em>sleeps</em> (it never takes another lock), so this mutex
+never participates in a lock cycle of its own.</p>
+<p>Two qualifications the audit is careful about:</p>
+<ul>
+<li><strong>The acquisition bound does not cover the condvar re-lock.</strong>
+<code>Condvar::wait_timeout</code> re-acquires the mutex <em>internally</em> on wakeup,
+before handing the guard back to <code>wait_for_flush</code>. That is an unbounded
+<code>std</code> re-lock: it does not pass through <code>lock_state</code> and is therefore not
+subject to <code>acquire_timeout_ms</code>. How long a waiter stays in the loop is
+still bounded by the loop’s own <code>deadline</code>, but the individual re-lock
+inside <code>wait_timeout</code> is untimed. It is the one acquisition of this mutex
+the bound does not cover.</li>
+<li><strong>This mutex is a leaf; its callers are not.</strong> The commit-path call sites
+in <code>src/api/transaction/write.rs</code> call <code>register_transaction</code> /
+<code>wait_for_flush</code> <strong>while holding the <code>current_timestamp</code> commit lock</strong>, so
+a thread blocked here does hold something every other committer needs —
+that is exactly the #3798 amplifier described above. The leaf property is
+a claim about this module’s own critical sections, not about the commit
+path that enters them.</li>
+</ul>
+<p>Any future change that breaks this contract reintroduces exactly the
+deadlock class the audit ruled out.</p>
+<h3 id="acquire-deadline-rationale"><a class="doc-anchor" href="#acquire-deadline-rationale">§</a>Acquire-deadline rationale</h3>
+<p><a href="struct.GroupCommitConfig.html#structfield.acquire_timeout_ms" title="field aletheiadb::storage::wal::group_commit::GroupCommitConfig::acquire_timeout_ms"><code>GroupCommitConfig::acquire_timeout_ms</code></a> bounds acquisition of the state
+mutex. Its default (120_000) is deliberately <strong>strictly greater</strong> than the
+<code>timeout_max_ms</code> default (60_000) so a stuck <em>flusher</em> is always reported
+by the <code>wait_for_flush</code> deadlock detector first, and this bound only ever
+fires for a genuinely stuck <em>mutex</em>. It is <strong>deadlock detection, NOT a
+performance SLA</strong> — the same contract <code>timeout_max_ms</code> carries. Setting it
+to <code>0</code> disables the bound and restores legacy unbounded <code>Mutex::lock</code>.</p>
+<h3 id="durability-disclosure"><a class="doc-anchor" href="#durability-disclosure">§</a>Durability disclosure</h3>
+<p>An acquisition timeout at a <strong>commit-path</strong> site (<code>register_transaction</code>,
+<code>wait_for_flush</code>) says so in its message: the frame can already be
+appended, so it can still become durable and replay at recovery.</p>
+<p>The transaction commit path adds the final outcome (Issue #3799, ADR-0062):</p>
+<ul>
+<li><code>register_transaction</code> failed: the commit path writes an <code>AbortTx</code>
+record. If the record is durable, recovery does not replay the
+transaction. If not, the durability status is UNKNOWN.</li>
+<li><code>wait_for_flush</code> failed: the writes are already visible, so the commit
+path writes no record. The durability status is UNKNOWN.</li>
+</ul>
+<p>If a crash occurs after the frame is durable and before the abort record
+is durable, the outcome stays unknown. Observation sites wrote nothing and
+make no durability claim.</p>
+<h3 id="escalation-flag"><a class="doc-anchor" href="#escalation-flag">§</a>Escalation flag</h3>
+<p>Setting <code>ALETHEIADB_WAL_REENTRANCY_PANIC=1</code> makes a detected re-entrant
+acquisition <strong>panic</strong> instead of returning an error. It is intended for CI,
+where a latent lock-order bug should be un-ignorable rather than a handled
+<code>Result</code>. The environment is read once per process, but the resulting
+policy is stored <strong>per coordinator</strong> (at construction), so the flag and the
+tests that exercise re-entrancy coexist: each test pins the behavior it
+means to assert on its own coordinator instead of inheriting the job’s
+environment.</p>
+</div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.GroupCommitConfig.html" title="struct aletheiadb::storage::wal::group_commit::GroupCommitConfig">Group<wbr>Commit<wbr>Config</a></dt><dd>Configuration for group commit behavior.</dd><dt><a class="struct" href="struct.GroupCommitCoordinator.html" title="struct aletheiadb::storage::wal::group_commit::GroupCommitCoordinator">Group<wbr>Commit<wbr>Coordinator</a></dt><dd>Coordinates group commit batching and waiting.</dd></dl><h2 id="constants" class="section-header">Constants<a href="#constants" class="anchor">§</a></h2><dl class="item-table"><dt><a class="constant" href="constant.DEFAULT_ACQUIRE_TIMEOUT_MS.html" title="constant aletheiadb::storage::wal::group_commit::DEFAULT_ACQUIRE_TIMEOUT_MS">DEFAULT_<wbr>ACQUIRE_<wbr>TIMEOUT_<wbr>MS</a></dt><dd>Default bound on acquiring the group-commit state mutex (Issue #3798):
+two minutes.</dd></dl></section></div></main></body></html>

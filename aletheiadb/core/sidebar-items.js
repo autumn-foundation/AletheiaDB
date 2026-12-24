@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["changefeed","changefeed_subscription","constraint","error","graph","hasher","hex","history","hlc","id","interning","lineage","namespace","observer","property","provenance","temporal","vector","version"]};
+window.SIDEBAR_ITEMS = {"mod":["changefeed","changefeed_subscription","commit_clock","constraint","error","error_code","graph","hasher","hex","history","hlc","id","interning","lineage","namespace","observer","property","provenance","temporal","tenant","vector","version","write_admission"]};

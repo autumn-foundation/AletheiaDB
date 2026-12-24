@@ -1,0 +1,141 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Knowledge half-life analytics: survival analysis over fact volatility — per-cohort half-lives, per-fact freshness, staleness inventories (Issue #3377). Knowledge half-life analytics — survival analysis over fact volatility (Issue #3377)."><title>aletheiadb::experimental::temporal::half_life - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module half_life</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../../aletheiadb/index.html">aletheiadb</a><span class="version">0.5.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module half_<wbr>life</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#the-estimator--kaplanmeier-deterministic-censoring-aware" title="The estimator — Kaplan–Meier (deterministic, censoring-aware)">The estimator — Kaplan–Meier (deterministic, censoring-aware)</a></li><li><a href="#what-one-observation-is-the-operational-definition-ac2" title="What one observation is (the operational definition, AC2)">What one observation is (the operational definition, AC2)</a></li><li><a href="#bounding--coverage-caveats-ac7--ac8" title="Bounding &#38; coverage caveats (AC7 / AC8)">Bounding &amp; coverage caveats (AC7 / AC8)</a></li><li><a href="#performance--complexity-v1-caveats" title="Performance &#38; complexity (v1 caveats)">Performance &amp; complexity (v1 caveats)</a></li><li><a href="#feature-gate" title="Feature gate">Feature gate</a></li><li><a href="#status" title="Status">Status</a></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#enums" title="Enums">Enums</a></li><li><a href="#constants" title="Constants">Constants</a></li><li><a href="#functions" title="Functions">Functions</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In aletheiadb::<wbr>experimental::<wbr>temporal</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../../index.html">aletheiadb</a>::<wbr><a href="../../index.html">experimental</a>::<wbr><a href="../index.html">temporal</a></div><h1>Module <span>half_<wbr>life</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../../src/aletheiadb/experimental/temporal/half_life.rs.html#1-1436">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Knowledge half-life analytics: survival analysis over fact volatility —
+per-cohort half-lives, per-fact freshness, staleness inventories (Issue #3377).
+Knowledge half-life analytics — survival analysis over fact volatility (Issue #3377).</p>
+<p>Every knowledge base silently decays. A person’s <code>email</code> changes every couple
+of years; a company’s <code>stock_price</code> changes hourly; a country’s <code>capital</code>
+almost never. AletheiaDB is the only engine that records the raw material to
+measure that decay: every fact’s full supersession history across valid and
+transaction time. <strong>Knowledge half-life analytics</strong> performs <em>survival
+analysis</em> over that history — per node label, per edge type, per property —
+to answer <em>how long does a fact of this kind survive before it is
+superseded?</em> From that one measurement fall out three read-only products:</p>
+<ul>
+<li><strong>Volatility statistics</strong> ([<code>VolatilityStats</code>] via [<code>AletheiaDB::knowledge_half_life</code>]):
+the median survival time (“half-life”), a dispersion measure, and
+observation/event/censored counts for a cohort.</li>
+<li><strong>Freshness scores</strong> ([<code>FreshnessScore</code>] via [<code>AletheiaDB::fact_freshness</code>]):
+a single fact’s age expressed in cohort half-lives plus an estimated
+survival probability — “this <code>email</code> was recorded 3.2 half-lives ago; treat
+as probably stale”.</li>
+<li><strong>Staleness inventories</strong> ([<code>StalenessPage</code>] via [<code>AletheiaDB::staleness_inventory</code>]):
+the operator’s re-verification worklist — facts in a scope exceeding a
+caller-supplied age threshold, paginated.</li>
+</ul>
+<p>It is a <strong>pure read</strong> over already-stored history: no writes, no
+storage-format change, no write-path hook. Its result is fully determined by
+<code>(cohort, options, as-of transaction time)</code>, so the same history in yields
+the same statistics out (Issue #3377 AC2 reproducibility).</p>
+<h2 id="the-estimator--kaplanmeier-deterministic-censoring-aware"><a class="doc-anchor" href="#the-estimator--kaplanmeier-deterministic-censoring-aware">§</a>The estimator — Kaplan–Meier (deterministic, censoring-aware)</h2>
+<p>A fact still current at analysis time has <em>not yet</em> been superseded; treating
+its current age as a completed lifespan would bias every half-life downward.
+The <a href="https://en.wikipedia.org/wiki/Kaplan%E2%80%93Meier_estimator">Kaplan–Meier</a> non-parametric estimator is the standard tool that
+stays unbiased under such <strong>right-censoring</strong>, so it is the committed
+estimator (Issue #3377’s “recover planted half-lives within ±10% under 30%
+censoring” success metric effectively mandates it — a naive mean/median of
+completed lifespans fails it). The half-life is the KM <strong>median</strong>: the
+smallest <code>t</code> at which the survival curve <code>Ŝ(t) ≤ 0.5</code>.</p>
+<h2 id="what-one-observation-is-the-operational-definition-ac2"><a class="doc-anchor" href="#what-one-observation-is-the-operational-definition-ac2">§</a>What one <em>observation</em> is (the operational definition, AC2)</h2>
+<p>One observation is one <strong>lifespan</strong> of a fact version: the valid-time
+duration a version was the live assertion before a <em>terminating event</em>. The
+event oracle is reused verbatim from the belief-revision audit (Issue #3362,
+<a href="../belief_revision/enum.RevisionClass.html" title="enum aletheiadb::experimental::temporal::belief_revision::RevisionClass"><code>RevisionClass</code></a>):</p>
+<ul>
+<li>A <a href="../belief_revision/enum.RevisionClass.html#variant.WorldChange" title="variant aletheiadb::experimental::temporal::belief_revision::RevisionClass::WorldChange"><code>WorldChange</code></a> or
+<a href="../belief_revision/enum.RevisionClass.html#variant.Retraction" title="variant aletheiadb::experimental::temporal::belief_revision::RevisionClass::Retraction"><code>Retraction</code></a> <strong>terminates</strong>
+a lifespan — the fact genuinely changed in the world, or was retracted /
+deleted (Issue #3230). The lifespan is a completed <strong>event</strong> observation.</li>
+<li>A <a href="../belief_revision/enum.RevisionClass.html#variant.Correction" title="variant aletheiadb::experimental::temporal::belief_revision::RevisionClass::Correction"><code>Correction</code></a> or
+<a href="../belief_revision/enum.RevisionClass.html#variant.Reaffirmation" title="variant aletheiadb::experimental::temporal::belief_revision::RevisionClass::Reaffirmation"><code>Reaffirmation</code></a>
+does <strong>not</strong> terminate a lifespan — it rewrites the record of the same
+valid period (correction-of-record), so version churn from corrections is
+<em>not</em> counted as change-in-world (AC2).</li>
+<li>An <strong>open</strong> valid interval (<code>valid_to == ∞</code>, i.e.
+<a href="../../../core/temporal/struct.TimeRange.html#method.duration_micros" title="method aletheiadb::core::temporal::TimeRange::duration_micros"><code>TimeRange::duration_micros</code></a>
+returns <code>None</code>) means the fact is still alive at analysis time — a
+<strong>right-censored</strong> observation, not a completed lifespan.</li>
+</ul>
+<p>Property cohorts ([<code>Cohort::NodeProperty</code>]) terminate a lifespan only when
+<em>that property’s</em> value changes across a terminating transition (a
+per-property refinement of #3362’s entity-level classification).</p>
+<h2 id="bounding--coverage-caveats-ac7--ac8"><a class="doc-anchor" href="#bounding--coverage-caveats-ac7--ac8">§</a>Bounding &amp; coverage caveats (AC7 / AC8)</h2>
+<p>Cohort scans are bounded by the established
+<a href="../../../storage/historical/index.html" title="mod aletheiadb::storage::historical"><code>max_schema_as_of_entities</code></a> cap (default
+50,000, lowest ids kept); a truncated scan sets <code>sampled: true</code>. The
+effective cap is <code>min(options.max_entities, max_schema_as_of_entities)</code>, read
+from historical-storage configuration at scan time (Issue #3377 Fix-B M3), so
+lowering the storage cap lowers the half-life scan cap in lockstep.
+Statistics reflect <strong>available history</strong> — the hot tier plus restored
+history; versions migrated to the cold tier follow the Issue #3238
+coverage-caveat model. The response discloses the window it saw.</p>
+<h2 id="performance--complexity-v1-caveats"><a class="doc-anchor" href="#performance--complexity-v1-caveats">§</a>Performance &amp; complexity (v1 caveats)</h2>
+<p>A cohort’s <code>(VolatilityStats, KmCurve)</code> is memoized in a gated, in-memory,
+recomputable [<code>CohortStatsCache</code>] keyed on the full determinant
+<code>(cohort, as_of, min_events, max_entities)</code> and reused until a committed
+write advances the WAL append count (for an <code>as_of == None</code> query); an
+<code>as_of == Some(_)</code> past-snapshot entry is immutable and cached indefinitely.
+This makes a <strong>warm</strong> <a href="AletheiaDB::fact_freshness"><code>fact_freshness</code></a> O(1) in
+the cohort size (one entity-history read plus a hash lookup). The cache is
+<strong>off the write path</strong> — there is no write-time hook, so a write pays
+nothing; invalidation is a cheap O(1) generation comparison on read.</p>
+<p>Two known super-linear costs remain on a <strong>cold</strong> scan and are deliberately
+left as documented v1 limitations (a lean history accessor that fixes them
+would touch the core <code>historical</code>/<code>temporal</code> reconstruction paths broadly —
+out of scope for this performance pass):</p>
+<ul>
+<li><strong>O(k²) per entity in versions-per-entity.</strong> A cohort scan reconstructs
+each member’s full history via <code>get_node_history</code> / <code>get_edge_history</code>,
+which for a k-version entity applies anchor+delta reconstruction O(k) per
+version → O(k²) total. The <code>max_entities</code> cap bounds the <em>entity count</em>,
+not the versions-per-entity, so a cohort whose versions concentrate in a
+few hot entities (a <code>stock_price</code>-style fact) can dominate the scan. The
+cap + cache are the v1 mitigation; a per-entity version budget and a lean
+<code>(label, interval, one-key)</code> accessor are tracked follow-ups.</li>
+<li><strong>Full <code>PropertyMap</code> cloned per version.</strong> <code>get_*_history</code> clones every
+reconstructed version’s whole property map (including any embedding
+vectors), though the estimator needs only the label, the valid interval,
+and — for a property cohort — one key’s value. For embedding-carrying
+entities this is the dominant allocation cost. Same mitigation and same
+follow-up as above.</li>
+</ul>
+<h2 id="feature-gate"><a class="doc-anchor" href="#feature-gate">§</a>Feature gate</h2>
+<p>Experimental — gated by <code>features = ["semantic-temporal"]</code> (or the <code>nova</code>
+umbrella) per ADR-0050. The entire module and its [<code>AletheiaDB</code>] accessors
+compile out when the flag is off, so there is zero cost (and no write-path
+hook) in a build without it.</p>
+<h2 id="status"><a class="doc-anchor" href="#status">§</a>Status</h2>
+<p><strong>Stage B landed (Issue #3377).</strong> The pure Kaplan–Meier estimator, the
+bounded cohort scan, and the three [<code>AletheiaDB</code>] accessors
+(<a href="AletheiaDB::knowledge_half_life"><code>knowledge_half_life</code></a>,
+<a href="AletheiaDB::fact_freshness"><code>fact_freshness</code></a>,
+<a href="AletheiaDB::staleness_inventory"><code>staleness_inventory</code></a>) are implemented and
+green. The correctness/validation hardening pass (Fix-A) folded in the
+property-removal lifespan fix, the <code>insufficient_data</code> freshness fix, as-of
+clock pinning for reproducibility, threshold/option validation, and the AC8
+[<code>CoverageScope</code>] disclosure.</p>
+<p><strong>Fix-B landed (performance).</strong> The [<code>CohortStatsCache</code>] is now wired as a
+gated field on [<code>AletheiaDB</code>] and all three accessors route through it (a
+single scan + one Kaplan–Meier pass per determinant, no double-KM), the scan
+cap is config-driven (M3), and a benchmark (<code>benches/half_life.rs</code>) measures
+cohort throughput and warm freshness latency against the SM3 targets. The
+O(k²)/PropertyMap-clone cold-scan costs are documented above as v1
+limitations (mitigated by the cap + cache; a lean history accessor is a
+tracked follow-up).</p>
+</div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.CohortStatsCache.html" title="struct aletheiadb::experimental::temporal::half_life::CohortStatsCache">Cohort<wbr>Stats<wbr>Cache</a></dt><dd>An in-memory, recomputable cache of per-cohort <a href="struct.VolatilityStats.html" title="struct aletheiadb::experimental::temporal::half_life::VolatilityStats"><code>VolatilityStats</code></a> plus the
+KM curve backing the sub-millisecond freshness path (Issue #3377 performance
+metric).</dd><dt><a class="struct" href="struct.CoverageScope.html" title="struct aletheiadb::experimental::temporal::half_life::CoverageScope">Coverage<wbr>Scope</a></dt><dd>Which storage tiers a cohort scan actually covered (Issue #3377 AC8).</dd><dt><a class="struct" href="struct.FreshnessScore.html" title="struct aletheiadb::experimental::temporal::half_life::FreshnessScore">Freshness<wbr>Score</a></dt><dd>The freshness of a single fact relative to its cohort’s survival statistics
+(Issue #3377 AC4).</dd><dt><a class="struct" href="struct.HalfLifeOptions.html" title="struct aletheiadb::experimental::temporal::half_life::HalfLifeOptions">Half<wbr>Life<wbr>Options</a></dt><dd>Options controlling a volatility analysis / cohort scan.</dd><dt><a class="struct" href="struct.KmCurve.html" title="struct aletheiadb::experimental::temporal::half_life::KmCurve">KmCurve</a></dt><dd>A Kaplan–Meier survival curve: a right-continuous step function represented
+as <code>(t_micros, S(t))</code> points at the event times, in ascending time order.</dd><dt><a class="struct" href="struct.Observation.html" title="struct aletheiadb::experimental::temporal::half_life::Observation">Observation</a></dt><dd>One survival observation: a lifespan measured in microseconds and whether it
+is a completed event or a right-censored (still-alive) observation.</dd><dt><a class="struct" href="struct.StalenessEntry.html" title="struct aletheiadb::experimental::temporal::half_life::StalenessEntry">Staleness<wbr>Entry</a></dt><dd>One entry in a staleness inventory: a fact exceeding the threshold.</dd><dt><a class="struct" href="struct.StalenessPage.html" title="struct aletheiadb::experimental::temporal::half_life::StalenessPage">Staleness<wbr>Page</a></dt><dd>A paginated page of a staleness inventory (Issue #3377 AC5), following the
+established offset/limit MCP list conventions.</dd><dt><a class="struct" href="struct.VolatilityStats.html" title="struct aletheiadb::experimental::temporal::half_life::VolatilityStats">Volatility<wbr>Stats</a></dt><dd>The survival statistics of a cohort (Issue #3377 AC1).</dd></dl><h2 id="enums" class="section-header">Enums<a href="#enums" class="anchor">§</a></h2><dl class="item-table"><dt><a class="enum" href="enum.Cohort.html" title="enum aletheiadb::experimental::temporal::half_life::Cohort">Cohort</a></dt><dd>A group of facts whose survival is analyzed together (Issue #3377 AC1).</dd><dt><a class="enum" href="enum.StalenessThreshold.html" title="enum aletheiadb::experimental::temporal::half_life::StalenessThreshold">Staleness<wbr>Threshold</a></dt><dd>A staleness threshold for a <a href="../../../db/struct.AletheiaDB.html#method.staleness_inventory" title="method aletheiadb::db::AletheiaDB::staleness_inventory"><code>staleness_inventory</code></a>
+query (Issue #3377 AC5) — absolute or in cohort half-lives.</dd></dl><h2 id="constants" class="section-header">Constants<a href="#constants" class="anchor">§</a></h2><dl class="item-table"><dt><a class="constant" href="constant.DEFAULT_MAX_ENTITIES.html" title="constant aletheiadb::experimental::temporal::half_life::DEFAULT_MAX_ENTITIES">DEFAULT_<wbr>MAX_<wbr>ENTITIES</a></dt><dd>The default value of <a href="struct.HalfLifeOptions.html#structfield.max_entities" title="field aletheiadb::experimental::temporal::half_life::HalfLifeOptions::max_entities"><code>HalfLifeOptions::max_entities</code></a>, matching the
+established <code>max_schema_as_of_entities</code> default (Issue #3377 AC7).</dd><dt><a class="constant" href="constant.DEFAULT_STALENESS_LIMIT.html" title="constant aletheiadb::experimental::temporal::half_life::DEFAULT_STALENESS_LIMIT">DEFAULT_<wbr>STALENESS_<wbr>LIMIT</a></dt><dd>The default page size for a <a href="../../../db/struct.AletheiaDB.html#method.staleness_inventory" title="method aletheiadb::db::AletheiaDB::staleness_inventory"><code>staleness_inventory</code></a>
+query when the caller passes no explicit limit.</dd><dt><a class="constant" href="constant.MIN_EVENTS_FOR_ESTIMATE.html" title="constant aletheiadb::experimental::temporal::half_life::MIN_EVENTS_FOR_ESTIMATE">MIN_<wbr>EVENTS_<wbr>FOR_<wbr>ESTIMATE</a></dt><dd>The minimum number of <strong>observations</strong> (events <em>plus</em> right-censored) a
+cohort must have before a half-life is estimated at all. Below this floor the
+analysis returns <a href="struct.VolatilityStats.html" title="struct aletheiadb::experimental::temporal::half_life::VolatilityStats"><code>VolatilityStats</code></a> with <code>insufficient_data == true</code> and no
+half-life — never a spurious number (Issue #3377 AC3).</dd></dl><h2 id="functions" class="section-header">Functions<a href="#functions" class="anchor">§</a></h2><dl class="item-table"><dt><a class="fn" href="fn.kaplan_meier.html" title="fn aletheiadb::experimental::temporal::half_life::kaplan_meier">kaplan_<wbr>meier</a></dt><dd>Compute the Kaplan–Meier survival curve from a set of observations.</dd><dt><a class="fn" href="fn.summarize.html" title="fn aletheiadb::experimental::temporal::half_life::summarize">summarize</a></dt><dd>Assemble cohort <a href="struct.VolatilityStats.html" title="struct aletheiadb::experimental::temporal::half_life::VolatilityStats"><code>VolatilityStats</code></a> from a set of observations (pure).</dd><dt><a class="fn" href="fn.summarize_with_curve.html" title="fn aletheiadb::experimental::temporal::half_life::summarize_with_curve">summarize_<wbr>with_<wbr>curve</a></dt><dd><a href="fn.summarize.html" title="fn aletheiadb::experimental::temporal::half_life::summarize"><code>summarize</code></a> plus the Kaplan–Meier curve it derived the half-life/IQR from,
+computing the KM pass <strong>exactly once</strong> (Issue #3377 Fix-B: the accessors
+previously ran <code>summarize</code> — which computes KM internally — and then a second
+<code>kaplan_meier</code> on the same observations for the freshness/staleness survival
+estimate). The curve is empty for an <code>insufficient_data</code> cohort (no estimate
+is defensible below the floor), mirroring the freshness sufficiency gate.</dd><dt><a class="fn" href="fn.survival_probability.html" title="fn aletheiadb::experimental::temporal::half_life::survival_probability">survival_<wbr>probability</a></dt><dd>The estimated survival probability of a fact of <code>age</code> given its cohort’s
+statistics (the freshness fallback, AC4).</dd></dl></section></div></main></body></html>

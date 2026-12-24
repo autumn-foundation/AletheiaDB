@@ -1,0 +1,77 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Retraction preview: lineage + trust propagation, before the write. Retraction preview: which live conclusions lose trust, and by how much, if a fact is retracted."><title>aletheiadb::experimental::reasoning::retraction_preview - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module retraction_preview</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../../aletheiadb/index.html">aletheiadb</a><span class="version">0.5.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module retraction_<wbr>preview</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#rule" title="Rule">Rule</a></li><li><a href="#cost-and-safety" title="Cost and safety">Cost and safety</a></li><li><a href="#source-re-rating-preview" title="Source re-rating preview">Source re-rating preview</a></li><li><a href="#example" title="Example">Example</a></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#functions" title="Functions">Functions</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In aletheiadb::<wbr>experimental::<wbr>reasoning</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../../index.html">aletheiadb</a>::<wbr><a href="../../index.html">experimental</a>::<wbr><a href="../index.html">reasoning</a></div><h1>Module <span>retraction_<wbr>preview</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../../src/aletheiadb/experimental/reasoning/retraction_preview.rs.html#1-487">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Retraction preview: lineage + trust propagation, before the write.
+Retraction preview: which live conclusions lose trust, and by how much, if
+a fact is retracted.</p>
+<p>Two read APIs answer the retraction question only in part:</p>
+<ul>
+<li>derivation lineage ([<code>AletheiaDB::downstream_lineage</code>], Issue #3371)
+names every fact derived from a fact, the blast radius;</li>
+<li>trust propagation ([<code>AletheiaDB::computed_confidence</code>], Issue #3382)
+computes a derived fact’s confidence from its upstream evidence, and a
+retracted input forces its direct dependents to <code>0.0</code>.</li>
+</ul>
+<p>The confidence tripwire and stale premises report what moved <em>after</em> a
+write. [<code>AletheiaDB::preview_retraction</code>] answers before it: for every live
+conclusion downstream of the targets, its computed confidence now and the
+value it would have once the targets are retracted. Under weakest-link a
+summary drops to zero; under noisy-OR a conclusion two hops away with
+independent evidence keeps part of its trust. The preview says which.</p>
+<h2 id="rule"><a class="doc-anchor" href="#rule">§</a>Rule</h2>
+<ol>
+<li>Candidates are the trust dependents of the targets
+([<code>AletheiaDB::trust_dependents</code>]): every live fact whose computed
+confidence reads a target, directly or through other facts, following
+each reference to its visible head as the evaluator does. A conclusion
+that cites an old version of a target, or of an intermediate that was
+corrected with a target as its justification (Issue #4042), is one.</li>
+<li><code>before</code> is the candidate head’s computed confidence now.</li>
+<li><code>after</code> is the same evaluation with each target treated as a recorded
+retraction: <code>0.0</code>, dominating its direct dependents under both
+combinators. It runs through the scalar evaluator in <code>src/db/trust.rs</code>
+itself, so it is exactly the value <code>computed_confidence</code> reports once
+the targets are retracted (at valid time now).</li>
+<li>A candidate is reported iff <code>after &lt; before</code>, largest drop first.</li>
+</ol>
+<h2 id="cost-and-safety"><a class="doc-anchor" href="#cost-and-safety">§</a>Cost and safety</h2>
+<p>Read-only: no write, no new lock, no stored state. One pass over the
+lineage records to build the trust-reach graph and two memoized trust
+evaluations per candidate, under one <code>historical</code> read guard each. Gated
+behind <code>semantic-reasoning</code>.</p>
+<p>Plan: <code>docs/plans/2026-12-11-retraction-preview.md</code>.</p>
+<h2 id="source-re-rating-preview"><a class="doc-anchor" href="#source-re-rating-preview">§</a>Source re-rating preview</h2>
+<p>A retraction is the extreme answer to “this evidence is wrong”. The usual
+one is softer: an agent learns that a source (a scraper, a tool, a model,
+a person) is less reliable than it thought, or more.
+[<code>AletheiaDB::preview_source_rating</code>] answers “what if every claim from
+this source had confidence <code>c</code>?” before anything is rewritten:</p>
+<ol>
+<li>The <strong>rated facts</strong> are the facts some lineage record cites whose
+visible head is a live leaf with provenance source <code>source</code>. These are
+the only declared confidences of that source the trust evaluator
+reads: a derived fact’s own declared confidence is never read, a
+retracted fact scores <code>0.0</code> whatever it declared, and an uncited fact
+feeds no conclusion.</li>
+<li>Candidates are the trust dependents of the rated facts, as above.</li>
+<li><code>before</code> is the candidate head’s computed confidence now; <code>after</code> is
+the same scalar evaluation with each rated head’s declared confidence
+replaced by <code>c</code>. That is exactly what <code>computed_confidence</code> reports
+once each rated fact is updated to confidence <code>c</code>.</li>
+<li>A candidate is reported iff <code>after != before</code>, largest change first,
+with its threshold crossing (falling or rising) when a line is set.</li>
+</ol>
+<p>Plan: <code>docs/plans/2026-12-20-source-rating-preview.md</code>.</p>
+<h2 id="example"><a class="doc-anchor" href="#example">§</a>Example</h2>
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>aletheiadb::AletheiaDB;
+<span class="kw">use </span>aletheiadb::core::id::EntityId;
+<span class="kw">use </span>aletheiadb::core::property::PropertyMap;
+<span class="kw">use </span>aletheiadb::experimental::reasoning::retraction_preview::RetractionPreviewQuery;
+
+<span class="kw">let </span>db = AletheiaDB::new()<span class="question-mark">?</span>;
+<span class="kw">let </span>source = db.create_node(<span class="string">"Report"</span>, PropertyMap::new())<span class="question-mark">?</span>;
+<span class="kw">let </span>query = RetractionPreviewQuery::new([EntityId::Node(source)]).with_threshold(<span class="number">0.5</span>);
+<span class="kw">let </span>preview = db.preview_retraction(<span class="kw-2">&amp;</span>query)<span class="question-mark">?</span>;
+<span class="kw">for </span>impact <span class="kw">in </span><span class="kw-2">&amp;</span>preview.impacts {
+    <span class="macro">println!</span>(
+        <span class="string">"{:?}: {} -&gt; {} (crosses 0.5: {})"</span>,
+        impact.fact, impact.before, impact.after, impact.crosses_threshold
+    );
+}</code></pre></div></div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.ConclusionImpact.html" title="struct aletheiadb::experimental::reasoning::retraction_preview::ConclusionImpact">Conclusion<wbr>Impact</a></dt><dd>One live conclusion whose computed confidence would fall.</dd><dt><a class="struct" href="struct.RatedFact.html" title="struct aletheiadb::experimental::reasoning::retraction_preview::RatedFact">Rated<wbr>Fact</a></dt><dd>One fact from the source whose declared confidence the preview replaces.</dd><dt><a class="struct" href="struct.RatingImpact.html" title="struct aletheiadb::experimental::reasoning::retraction_preview::RatingImpact">Rating<wbr>Impact</a></dt><dd>One live conclusion whose computed confidence would move.</dd><dt><a class="struct" href="struct.RetractionPreview.html" title="struct aletheiadb::experimental::reasoning::retraction_preview::RetractionPreview">Retraction<wbr>Preview</a></dt><dd>The answer to <a href="../../../db/struct.AletheiaDB.html#method.preview_retraction" title="method aletheiadb::db::AletheiaDB::preview_retraction"><code>AletheiaDB::preview_retraction</code></a>.</dd><dt><a class="struct" href="struct.RetractionPreviewQuery.html" title="struct aletheiadb::experimental::reasoning::retraction_preview::RetractionPreviewQuery">Retraction<wbr>Preview<wbr>Query</a></dt><dd>What to preview: the facts to retract and how far to look.</dd><dt><a class="struct" href="struct.SourceRatingPreview.html" title="struct aletheiadb::experimental::reasoning::retraction_preview::SourceRatingPreview">Source<wbr>Rating<wbr>Preview</a></dt><dd>The answer to <a href="../../../db/struct.AletheiaDB.html#method.preview_source_rating" title="method aletheiadb::db::AletheiaDB::preview_source_rating"><code>AletheiaDB::preview_source_rating</code></a>.</dd><dt><a class="struct" href="struct.SourceRatingQuery.html" title="struct aletheiadb::experimental::reasoning::retraction_preview::SourceRatingQuery">Source<wbr>Rating<wbr>Query</a></dt><dd>What to preview: one source re-rated to one confidence.</dd></dl><h2 id="functions" class="section-header">Functions<a href="#functions" class="anchor">§</a></h2><dl class="item-table"><dt><a class="fn" href="fn.falls_below.html" title="fn aletheiadb::experimental::reasoning::retraction_preview::falls_below">falls_<wbr>below</a></dt><dd><code>before &gt;= threshold &gt; after</code>, the tripwire’s falling rule.</dd></dl></section></div></main></body></html>

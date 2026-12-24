@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["MemoryStats","SnapshotInfo"]};
+window.SIDEBAR_ITEMS = {"struct":["MemoryStats","SnapshotInfo","SnapshotTierStats"]};

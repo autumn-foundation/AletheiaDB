@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["adjacency","current","incremental_adjacency","temporal","temporal_adjacency","vector"]};
+window.SIDEBAR_ITEMS = {"mod":["adjacency","adjacency_maintenance","current","incremental_adjacency","property_index","temporal","temporal_adjacency","vector"]};

@@ -1,0 +1,99 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="The commit clock: HLC frontier with a lock-free snapshot-read path."><title>aletheiadb::core::commit_clock - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module commit_clock</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../aletheiadb/index.html">aletheiadb</a><span class="version">0.5.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module commit_<wbr>clock</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#what-this-replaces" title="What this replaces">What this replaces</a></li><li><a href="#why-one-atomic-is-not-enough" title="Why one atomic is not enough">Why one atomic is not enough</a></li><li><a href="#the-read-protocol" title="The read protocol">The read protocol</a></li><li><a href="#aborts" title="Aborts">Aborts</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In aletheiadb::<wbr>core</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../index.html">aletheiadb</a>::<wbr><a href="../index.html">core</a></div><h1>Module <span>commit_<wbr>clock</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../src/aletheiadb/core/commit_clock.rs.html#1-483">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>The commit clock: HLC frontier with a lock-free snapshot-read path.</p>
+<h2 id="what-this-replaces"><a class="doc-anchor" href="#what-this-replaces">§</a>What this replaces</h2>
+<p>The commit clock used to be a bare <code>Mutex&lt;Timestamp&gt;</code> serving two unrelated
+jobs at once:</p>
+<ol>
+<li>
+<p><strong>Writer serialization.</strong> A committer holds it from commit-stamp
+assignment all the way through WAL append, durability, apply, and
+finalize (Issue #3413). That is load-bearing: running the precondition
+guards under the same held lock that spans apply is what guarantees a
+guard which passed pre-WAL is still valid at apply time, so a transaction
+rejected at runtime can never leave a durable frame for crash recovery to
+reapply.</p>
+</li>
+<li>
+<p><strong>Snapshot reservation.</strong> Every <code>read_transaction()</code> locked the same
+mutex to read the frontier, compute a strictly-greater stamp, and write
+it back.</p>
+</li>
+</ol>
+<p>Job 2 does not need a mutex, and paying for one made every snapshot read
+contend on the exact cache line the writers own. This type keeps job 1 on a
+mutex (unchanged) and makes job 2 lock-free.</p>
+<h2 id="why-one-atomic-is-not-enough"><a class="doc-anchor" href="#why-one-atomic-is-not-enough">§</a>Why one atomic is not enough</h2>
+<p>The obvious refactor – swap the frontier for an atomic and let readers CAS
+it – is wrong, and the reason is worth stating because it is not obvious.</p>
+<p>A committer assigns its stamp <code>C</code> at the <em>start</em> of the commit and applies
+its writes at the <em>end</em>. Today a reader cannot observe that window because
+it blocks on the very mutex the committer is holding. Make the reader
+lock-free against a single frontier and it can now be handed a snapshot
+<code>S &gt; C</code> while <code>C</code>’s writes are still not in storage. MVCC visibility is
+<code>commit_ts &lt; snapshot_ts</code>, so the reader would consider <code>C</code> visible and then
+fail to find it – a snapshot-isolation violation, and exactly the class of
+bug the held mutex was accidentally preventing.</p>
+<p>So the allocation frontier carries an explicit <strong>in-flight bit</strong>:</p>
+<ul>
+<li>bits 0..96 hold the packed timestamp – the highest stamp handed out to
+anyone, whether assigned to a commit or reserved by a reader;</li>
+<li>bit 127 is set from the moment a committer assigns its stamp until the
+moment its writes are visible in storage;</li>
+<li>bit 126 marks the timestamp as a reader’s reservation rather than a commit
+stamp, which is what lets a later reader share it instead of installing its
+own.</li>
+</ul>
+<p>Both live in one 128-bit cell, which is the point: a reader’s decision
+(“is a commit in flight?”) and its reservation are then a single atomic
+step, and no interleaving can slip between them. Splitting them across two
+cells looks equivalent and is not – whichever order the committer writes
+them in, there is a window where a reader reads a stale flag against a fresh
+frontier and reserves straight past an unapplied commit.</p>
+<p>A separate <code>applied</code> frontier is also tracked, but only as an observable:
+nothing in the read protocol consults it.</p>
+<h2 id="the-read-protocol"><a class="doc-anchor" href="#the-read-protocol">§</a>The read protocol</h2><div class="example-wrap"><pre class="language-text"><code>loop {
+    let state = frontier.load();
+    if state.in_flight() {
+        return state.timestamp();     // park exactly ON the commit stamp:
+    }                                 // strict &lt; keeps it invisible
+    if state.reserved() &amp;&amp; state.timestamp() &gt;= now {
+        return state.timestamp();     // share a live reservation: NO write
+    }
+    let s = max(now, state.timestamp() + 1 logical);
+    if frontier.compare_exchange(state, s | RESERVED).is_ok() { return s }
+}</code></pre></div>
+<p>The middle branch is what keeps this cheap. Replacing the reader’s mutex with
+a CAS did not help at all on its own – an atomic read-modify-write on one
+shared word serializes on that cache line much as a lock does. So most reads
+must not write. A reservation is already strictly greater than every applied
+commit and no future commit can land on it, so a later reader can simply
+return it. Only the first reader after a commit, or the first after the
+wallclock ticks past the standing reservation, pays for a CAS.</p>
+<p>Sharing bounds staleness to the resolution of the clock: a shared snapshot is
+refreshed as soon as <code>now</code> moves past it. That matters – an indefinitely
+frozen snapshot would keep a fact whose valid time starts later (Issue #3221)
+from ever coming into view on an idle database.</p>
+<p>Parking is safe because committers are serialized: if a commit is in flight,
+every commit ordered before it has already applied, so a snapshot at exactly
+its stamp sees all of them and not it.</p>
+<p>Reserving is safe because of the CAS, not the load: a committer that slipped
+in after the load is caught when the exchange fails, and the reader retries
+into the parking branch.</p>
+<p>An earlier version of this type inferred “in flight” from <code>frontier != applied</code> instead of a bit. That is memory-safe and preserves isolation, but
+it cannot tell a committer apart from another reader’s reservation, so a
+single read would park every subsequent read on one stamp until the next
+commit came along. Correct, and quietly wrong: with the snapshot frozen, a
+fact whose valid time starts later (Issue #3221) would never come into view
+on an idle database. The bit distinguishes the two cases.</p>
+<p>Reservation itself is load-bearing and predates this type. Without it a
+commit landing in the same wallclock tick as a read would recompute an
+identical stamp <code>S</code>, closing a superseded version’s transaction interval at
+exactly <code>[C1, S)</code>; the half-open upper bound then excludes <code>S</code> and the
+historical fallback misses the version. Reserving <code>S</code> sorts every later
+commit strictly after this read.</p>
+<h2 id="aborts"><a class="doc-anchor" href="#aborts">§</a>Aborts</h2>
+<p>A committer that assigns <code>C</code> and then aborts must clear the in-flight bit or
+every later read would park on <code>C</code> forever. [<code>CommitClockGuard</code>]’s <code>Drop</code>
+does that, so an abort needs no handling at the call site. The stamp <code>C</code>
+itself is simply burned: the frontier stays there and the next commit sorts
+after it.</p>
+</div></details></section></div></main></body></html>

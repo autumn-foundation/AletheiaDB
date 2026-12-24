@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["AttestationRecord","ErasureAttestation"]};
+window.SIDEBAR_ITEMS = {"fn":["root_digest"],"struct":["AttestationRecord","ErasureAttestation"]};

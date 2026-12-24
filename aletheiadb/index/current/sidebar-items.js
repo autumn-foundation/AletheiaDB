@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["CurrentIndexes"]};
+window.SIDEBAR_ITEMS = {"struct":["AdjacencyIndexStats","CurrentIndexes"],"type":["ExportedCsr","ExportedCsrPair"]};

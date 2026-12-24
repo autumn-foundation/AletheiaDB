@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["AttestationVerdict","IntegrityCheck","SealStatus"],"fn":["seal_status","verdict_of"],"struct":["AttestedFact","PremiseAttestation","PremiseAttestationQuery"]};

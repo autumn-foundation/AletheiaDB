@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["build_auth_store","main","parse_secret_env"]};
+window.SIDEBAR_ITEMS = {"fn":["build_auth_store","main","parse_secret_env","run_daemon_client"]};

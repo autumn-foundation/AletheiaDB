@@ -1,0 +1,95 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Background adjacency maintenance (ADR-0026 Phase 5/6, Issue #3810)."><title>aletheiadb::index::adjacency_maintenance - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module adjacency_maintenance</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../aletheiadb/index.html">aletheiadb</a><span class="version">0.5.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module adjacency_<wbr>maintenance</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#why-this-exists" title="Why this exists">Why this exists</a></li><li><a href="#what-this-module-does" title="What this module does">What this module does</a></li><li><a href="#policy" title="Policy">Policy</a></li><li><a href="#holds-and-recovery-issue-3850" title="Holds and recovery (Issue #3850)">Holds and recovery (Issue #3850)</a></li><li><a href="#caveats" title="Caveats">Caveats</a></li><li><a href="#not-enabled-everywhere" title="Not enabled everywhere">Not enabled everywhere</a></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#constants" title="Constants">Constants</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In aletheiadb::<wbr>index</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../index.html">aletheiadb</a>::<wbr><a href="../index.html">index</a></div><h1>Module <span>adjacency_<wbr>maintenance</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../src/aletheiadb/index/adjacency_maintenance.rs.html#1-799">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Background adjacency maintenance (ADR-0026 Phase 5/6, Issue #3810).</p>
+<h2 id="why-this-exists"><a class="doc-anchor" href="#why-this-exists">§</a>Why this exists</h2>
+<p><a href="../incremental_adjacency/struct.IncrementalAdjacencyIndex.html" title="struct aletheiadb::index::incremental_adjacency::IncrementalAdjacencyIndex"><code>IncrementalAdjacencyIndex</code></a> is a two-tier (LSM-shaped) structure: an
+immutable frozen CSR plus a mutable delta buffer and a tombstone set. Its
+documented ~8-14ns read fast path
+(<a href="../incremental_adjacency/struct.IncrementalAdjacencyIndex.html#method.frozen_view" title="method aletheiadb::index::incremental_adjacency::IncrementalAdjacencyIndex::frozen_view"><code>IncrementalAdjacencyIndex::frozen_view</code></a>) is only available when the
+delta buffer <strong>and</strong> the tombstone set are <em>globally empty</em> – a state only
+<code>compact()</code> can produce.</p>
+<p>ADR-0026 Phase 5 shipped a per-index [<code>CompactionScheduler</code>], but nothing
+outside the tests ever started one: <code>CurrentStorage::new()</code> – the single
+constructor behind both <code>AletheiaDB::new()</code> and <code>AletheiaDB::open()</code> – built
+its indexes without a scheduler. Compaction therefore never ran in a real
+database, for any graph size, for the life of the process, and every
+<code>get_outgoing_edges</code>/<code>get_incoming_edges</code> call permanently paid the merged
+(delta) path: a <code>DashMap</code> hash lookup, iterator machinery, and a
+tombstone-emptiness branch the frozen path skips entirely (Issue #3810
+measured 100% of 129,000 adjacency reads on the slow path).</p>
+<h2 id="what-this-module-does"><a class="doc-anchor" href="#what-this-module-does">§</a>What this module does</h2>
+<p>One <strong>process-wide</strong> worker thread services every registered adjacency index
+through <a href="https://doc.rust-lang.org/1.100.1/alloc/sync/struct.Weak.html" title="struct alloc::sync::Weak"><code>Weak</code></a> references. That shape is deliberate:</p>
+<ul>
+<li><strong>One thread per process, not two per database.</strong> A database owns two
+adjacency indexes (outgoing + incoming); the test suite alone constructs
+hundreds of ephemeral databases. Registering into a shared worker keeps
+that at one thread total.</li>
+<li><strong>No shutdown obligation.</strong> Registrations are <code>Weak</code>, so dropping a
+database deregisters its indexes with no <code>Drop</code> impl, no join, and no
+teardown cost. (Contrast [<code>CompactionScheduler</code>], whose
+<code>shutdown_background_compaction</code> takes <code>&amp;mut self</code> and must be called by
+hand.)</li>
+<li><strong>Zero hot-path cost.</strong> All policy – quiescence detection, rate limiting,
+thresholds – runs on the worker. Neither the read path nor the write path
+gains a single instruction; in particular no per-read atomic RMW, which
+would undo the multi-threaded read scaling work in #3811.</li>
+</ul>
+<h2 id="policy"><a class="doc-anchor" href="#policy">§</a>Policy</h2>
+<p>Per tick, for each live index:</p>
+<ol>
+<li><code>pending = delta_edges + tombstones</code>. Nothing pending -&gt; nothing to do.</li>
+<li><strong>Write quiescence</strong>: <code>pending</code> unchanged across <code>quiet_ticks</code> consecutive
+ticks means no write landed in that window (both counters are monotonic
+between compactions, so equality <em>is</em> absence of writes – no new
+write-path counter is needed). A quiescent index is compacted, which is
+what actually unlocks the read fast path: draining the delta <em>during</em> a
+write burst does not, because the very next insert re-disables it.</li>
+<li><strong>Size thresholds</strong>: <a href="../incremental_adjacency/struct.IncrementalAdjacencyIndex.html#method.should_compact" title="method aletheiadb::index::incremental_adjacency::IncrementalAdjacencyIndex::should_compact"><code>IncrementalAdjacencyIndex::should_compact</code></a> still
+applies, bounding delta growth under a write burst that never goes quiet.</li>
+<li><strong>Amortization floor</strong>: a quiescent index is compacted only when
+<code>pending &gt;= frozen_edges / quiescent_amortization</code>, so merging a single
+edge never buys a full rebuild of a multi-million-edge CSR. The floor is
+vacuous for the small graphs Issue #3810 is about (<code>frozen</code> is still 0 on
+the first compaction).</li>
+<li><strong>Rate limit</strong>: after a compaction an index is ineligible until
+<code>max(min_compaction_interval, cost * (100 - duty_cycle_percent) / duty_cycle_percent)</code> has elapsed, where <code>cost</code> is how long that compaction
+actually took. This is a self-tuning duty-cycle budget: compaction may
+consume at most <code>duty_cycle_percent</code> of one core’s wall time per index, so
+a large graph (where a rebuild is expensive) is compacted proportionally
+less often and a write/read-interleaved workload can never be driven into
+the O(E log E) rebuild cliff ADR-0026 exists to avoid.</li>
+</ol>
+<p>Rule 2 is also what closes the “threshold bootstrap gap” called out in Issue
+#3810: <code>should_compact()</code>’s ratio branch (<code>frozen &gt; 0 &amp;&amp; delta &gt;= frozen * ratio</code>) is dead on a fresh index because <code>frozen</code> starts at 0, so a graph
+below the 10,000-edge absolute threshold could never trigger compaction on
+size alone. Quiescence is size-independent, so a 600-edge graph reaches the
+frozen fast path just as a 6,000,000-edge one does.</p>
+<h2 id="holds-and-recovery-issue-3850"><a class="doc-anchor" href="#holds-and-recovery-issue-3850">§</a>Holds and recovery (Issue #3850)</h2>
+<p>While a <a href="struct.MaintenanceHold.html" title="struct aletheiadb::index::adjacency_maintenance::MaintenanceHold"><code>MaintenanceHold</code></a> exists, the worker does not sample its index.
+<code>open()</code> holds both indexes while it replays the WAL. After replay it calls
+<code>settle</code> (one compaction on the calling thread, with the worker’s rules for
+a quiet index) and releases the hold. Thus the worker does not compact a
+half-replayed index, and the work of <code>open()</code> does not change with timing.</p>
+<h2 id="caveats"><a class="doc-anchor" href="#caveats">§</a>Caveats</h2>
+<ul>
+<li><strong><code>fork()</code></strong>: the worker and its registry are process-global, so a forked
+child inherits the registrations but not the thread – maintenance simply
+stops there (and a fork taken while the registry lock was held would
+deadlock the child’s first database construction). Embedders that fork
+after constructing a database should disable maintenance in the child, or
+fork first.</li>
+<li><strong>Long-held adjacency guards</strong>: retiring merged delta entries takes the
+same shard locks a live <code>MergedAdjacencyGuard</code> holds, so an iterator held
+across arbitrary code delays this worker – for every database in the
+process, since there is only one. Guards are meant to be short-lived.</li>
+<li><strong>Write-only databases</strong> pay the compaction budget for a read fast path
+nobody uses. A read-demand signal was considered and rejected for v1: the
+cheap forms still touch the read path, which this module deliberately
+keeps free of policy.</li>
+</ul>
+<h2 id="not-enabled-everywhere"><a class="doc-anchor" href="#not-enabled-everywhere">§</a>Not enabled everywhere</h2>
+<p>Registration is a no-op on <code>wasm32</code> (no threads) and under Miri (which has
+no reason to interpret a background poller). Both fall back to exactly the
+pre-#3810 behavior: correct reads via the merged path, and explicit
+<code>compact_adjacency()</code> still available.</p>
+</div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.AdjacencyMaintenanceConfig.html" title="struct aletheiadb::index::adjacency_maintenance::AdjacencyMaintenanceConfig">Adjacency<wbr>Maintenance<wbr>Config</a></dt><dd>Configuration for background adjacency maintenance (Issue #3810).</dd><dt><a class="struct" href="struct.MaintenanceHold.html" title="struct aletheiadb::index::adjacency_maintenance::MaintenanceHold">Maintenance<wbr>Hold</a></dt><dd>Stops new background compactions of one adjacency index while this value
+exists (Issue #3850).</dd></dl><h2 id="constants" class="section-header">Constants<a href="#constants" class="anchor">§</a></h2><dl class="item-table"><dt><a class="constant" href="constant.MAINTENANCE_ENV_VAR.html" title="constant aletheiadb::index::adjacency_maintenance::MAINTENANCE_ENV_VAR">MAINTENANCE_<wbr>ENV_<wbr>VAR</a></dt><dd>Environment kill switch for background maintenance.</dd></dl></section></div></main></body></html>

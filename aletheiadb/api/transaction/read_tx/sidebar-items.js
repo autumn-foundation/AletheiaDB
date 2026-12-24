@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["ReadTransaction"]};
+window.SIDEBAR_ITEMS = {"struct":["ReadHandles","ReadTransaction"]};

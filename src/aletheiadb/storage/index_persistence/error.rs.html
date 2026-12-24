@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/storage/index_persistence/error.rs`."><title>error.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-17e0aaed.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.97.1 (8bab26f4f 2026-07-14)" data-channel="1.97.1" data-search-js="search-fd9372ac.js" data-stringdex-js="stringdex-2da4960a.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../src-files.js"></script><script defer src="../../../../static.files/main-fcd733ba.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-f7c3ffd8.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">aletheiadb/storage/index_persistence/</div>error.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Error types for index persistence operations.
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/storage/index_persistence/error.rs`."><title>error.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../src-files.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">aletheiadb/storage/index_persistence/</div>error.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Error types for index persistence operations.
 <a href=#2 id=2 data-nosnippet>2</a>
 <a href=#3 id=3 data-nosnippet>3</a></span><span class="kw">use </span>std::path::PathBuf;
 <a href=#4 id=4 data-nosnippet>4</a><span class="kw">use </span>thiserror::Error;
@@ -92,43 +92,49 @@
 <a href=#92 id=92 data-nosnippet>92</a>
 <a href=#93 id=93 data-nosnippet>93</a><span class="kw">impl </span>IndexPersistenceError {
 <a href=#94 id=94 data-nosnippet>94</a>    <span class="doccomment">/// Check if this error is due to a file not being found.
-<a href=#95 id=95 data-nosnippet>95</a>    </span><span class="kw">pub fn </span>is_not_found(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#96 id=96 data-nosnippet>96</a>        <span class="macro">matches!</span>(
-<a href=#97 id=97 data-nosnippet>97</a>            <span class="self">self</span>,
-<a href=#98 id=98 data-nosnippet>98</a>            IndexPersistenceError::Io(e) <span class="kw">if </span>e.kind() == std::io::ErrorKind::NotFound
-<a href=#99 id=99 data-nosnippet>99</a>        )
-<a href=#100 id=100 data-nosnippet>100</a>    }
-<a href=#101 id=101 data-nosnippet>101</a>
-<a href=#102 id=102 data-nosnippet>102</a>    <span class="doccomment">/// Convert this persistence error into a core [`Error`](crate::core::error::Error)
-<a href=#103 id=103 data-nosnippet>103</a>    /// for the write/persist path, PRESERVING a structured interner-capacity
-<a href=#104 id=104 data-nosnippet>104</a>    /// signal (configurable interner cap).
-<a href=#105 id=105 data-nosnippet>105</a>    ///
-<a href=#106 id=106 data-nosnippet>106</a>    /// [`IndexPersistenceError::InternerCapacityExceeded`] becomes a typed
-<a href=#107 id=107 data-nosnippet>107</a>    /// [`StorageError::CapacityExceeded`](crate::core::error::StorageError::CapacityExceeded)
-<a href=#108 id=108 data-nosnippet>108</a>    /// so the background-persist worker classifies it as *deterministic* (suspend
-<a href=#109 id=109 data-nosnippet>109</a>    /// until restart) by matching the variant — never by scraping Display text.
-<a href=#110 id=110 data-nosnippet>110</a>    /// Every other variant is wrapped as a `PersistenceError(String)` carrying
-<a href=#111 id=111 data-nosnippet>111</a>    /// `context` (a transient I/O failure, a not-yet-supported property kind),
-<a href=#112 id=112 data-nosnippet>112</a>    /// exactly as before, so those stay on the normal retry cadence.
-<a href=#113 id=113 data-nosnippet>113</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>into_persist_storage_error(
-<a href=#114 id=114 data-nosnippet>114</a>        <span class="self">self</span>,
-<a href=#115 id=115 data-nosnippet>115</a>        context: <span class="kw-2">&amp;</span>str,
-<a href=#116 id=116 data-nosnippet>116</a>    ) -&gt; <span class="kw">crate</span>::core::error::StorageError {
-<a href=#117 id=117 data-nosnippet>117</a>        <span class="kw">match </span><span class="self">self </span>{
-<a href=#118 id=118 data-nosnippet>118</a>            IndexPersistenceError::InternerCapacityExceeded { current, limit } =&gt; {
-<a href=#119 id=119 data-nosnippet>119</a>                <span class="kw">crate</span>::core::error::StorageError::CapacityExceeded {
-<a href=#120 id=120 data-nosnippet>120</a>                    resource: <span class="string">"string interner"</span>.to_string(),
-<a href=#121 id=121 data-nosnippet>121</a>                    current,
-<a href=#122 id=122 data-nosnippet>122</a>                    limit,
-<a href=#123 id=123 data-nosnippet>123</a>                }
-<a href=#124 id=124 data-nosnippet>124</a>            }
-<a href=#125 id=125 data-nosnippet>125</a>            other =&gt; {
-<a href=#126 id=126 data-nosnippet>126</a>                <span class="kw">crate</span>::core::error::StorageError::PersistenceError(<span class="macro">format!</span>(<span class="string">"{context}: {other}"</span>))
-<a href=#127 id=127 data-nosnippet>127</a>            }
-<a href=#128 id=128 data-nosnippet>128</a>        }
-<a href=#129 id=129 data-nosnippet>129</a>    }
-<a href=#130 id=130 data-nosnippet>130</a>}
-<a href=#131 id=131 data-nosnippet>131</a>
-<a href=#132 id=132 data-nosnippet>132</a><span class="doccomment">/// Result type for index persistence operations.
-<a href=#133 id=133 data-nosnippet>133</a></span><span class="kw">pub type </span><span class="prelude-ty">Result</span>&lt;T&gt; = std::result::Result&lt;T, IndexPersistenceError&gt;;
+<a href=#95 id=95 data-nosnippet>95</a>    ///
+<a href=#96 id=96 data-nosnippet>96</a>    /// True for an I/O `NotFound` and for [`Self::MissingIndex`], which the
+<a href=#97 id=97 data-nosnippet>97</a>    /// loader returns when a directory has no index files yet (the first open
+<a href=#98 id=98 data-nosnippet>98</a>    /// of a new path). Startup treats both as "nothing to load", not a fault.
+<a href=#99 id=99 data-nosnippet>99</a>    </span><span class="kw">pub fn </span>is_not_found(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#100 id=100 data-nosnippet>100</a>        <span class="kw">match </span><span class="self">self </span>{
+<a href=#101 id=101 data-nosnippet>101</a>            IndexPersistenceError::Io(e) =&gt; e.kind() == std::io::ErrorKind::NotFound,
+<a href=#102 id=102 data-nosnippet>102</a>            IndexPersistenceError::MissingIndex { .. } =&gt; <span class="bool-val">true</span>,
+<a href=#103 id=103 data-nosnippet>103</a>            <span class="kw">_ </span>=&gt; <span class="bool-val">false</span>,
+<a href=#104 id=104 data-nosnippet>104</a>        }
+<a href=#105 id=105 data-nosnippet>105</a>    }
+<a href=#106 id=106 data-nosnippet>106</a>
+<a href=#107 id=107 data-nosnippet>107</a>    <span class="doccomment">/// Convert this persistence error into a core [`Error`](crate::core::error::Error)
+<a href=#108 id=108 data-nosnippet>108</a>    /// for the write/persist path, PRESERVING a structured interner-capacity
+<a href=#109 id=109 data-nosnippet>109</a>    /// signal (configurable interner cap).
+<a href=#110 id=110 data-nosnippet>110</a>    ///
+<a href=#111 id=111 data-nosnippet>111</a>    /// [`IndexPersistenceError::InternerCapacityExceeded`] becomes a typed
+<a href=#112 id=112 data-nosnippet>112</a>    /// [`StorageError::CapacityExceeded`](crate::core::error::StorageError::CapacityExceeded)
+<a href=#113 id=113 data-nosnippet>113</a>    /// so the background-persist worker classifies it as *deterministic* (suspend
+<a href=#114 id=114 data-nosnippet>114</a>    /// until restart) by matching the variant — never by scraping Display text.
+<a href=#115 id=115 data-nosnippet>115</a>    /// Every other variant is wrapped as a `PersistenceError(String)` carrying
+<a href=#116 id=116 data-nosnippet>116</a>    /// `context` (a transient I/O failure, a not-yet-supported property kind),
+<a href=#117 id=117 data-nosnippet>117</a>    /// exactly as before, so those stay on the normal retry cadence.
+<a href=#118 id=118 data-nosnippet>118</a>    </span><span class="attr">#[cfg(not(target_arch = <span class="string">"wasm32"</span>))]
+<a href=#119 id=119 data-nosnippet>119</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>into_persist_storage_error(
+<a href=#120 id=120 data-nosnippet>120</a>        <span class="self">self</span>,
+<a href=#121 id=121 data-nosnippet>121</a>        context: <span class="kw-2">&amp;</span>str,
+<a href=#122 id=122 data-nosnippet>122</a>    ) -&gt; <span class="kw">crate</span>::core::error::StorageError {
+<a href=#123 id=123 data-nosnippet>123</a>        <span class="kw">match </span><span class="self">self </span>{
+<a href=#124 id=124 data-nosnippet>124</a>            IndexPersistenceError::InternerCapacityExceeded { current, limit } =&gt; {
+<a href=#125 id=125 data-nosnippet>125</a>                <span class="kw">crate</span>::core::error::StorageError::CapacityExceeded {
+<a href=#126 id=126 data-nosnippet>126</a>                    resource: <span class="string">"string interner"</span>.to_string(),
+<a href=#127 id=127 data-nosnippet>127</a>                    current,
+<a href=#128 id=128 data-nosnippet>128</a>                    limit,
+<a href=#129 id=129 data-nosnippet>129</a>                }
+<a href=#130 id=130 data-nosnippet>130</a>            }
+<a href=#131 id=131 data-nosnippet>131</a>            other =&gt; {
+<a href=#132 id=132 data-nosnippet>132</a>                <span class="kw">crate</span>::core::error::StorageError::PersistenceError(<span class="macro">format!</span>(<span class="string">"{context}: {other}"</span>))
+<a href=#133 id=133 data-nosnippet>133</a>            }
+<a href=#134 id=134 data-nosnippet>134</a>        }
+<a href=#135 id=135 data-nosnippet>135</a>    }
+<a href=#136 id=136 data-nosnippet>136</a>}
+<a href=#137 id=137 data-nosnippet>137</a>
+<a href=#138 id=138 data-nosnippet>138</a><span class="doccomment">/// Result type for index persistence operations.
+<a href=#139 id=139 data-nosnippet>139</a></span><span class="kw">pub type </span><span class="prelude-ty">Result</span>&lt;T&gt; = std::result::Result&lt;T, IndexPersistenceError&gt;;
 </code></pre></div></section></main></body></html>

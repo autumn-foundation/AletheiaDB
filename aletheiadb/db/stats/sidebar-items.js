@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["ChangefeedStats","ColdStorageDetails","ColdStorageTierStats","CurrentStateStats","DatabaseStats","HistoricalDepthStats","LastVerifiedStats","PrincipalSubscriptionStat","ProvenanceChainStats","TierAccessStats","WalStateStats"]};
+window.SIDEBAR_ITEMS = {"struct":["ChangefeedStats","ColdStorageDetails","ColdStorageTierStats","CurrentStateStats","DatabaseStats","HistoricalDepthStats","LastVerifiedStats","PrincipalSubscriptionStat","ProvenanceChainStats","ReplicaProgressStats","ReplicationStats","TierAccessStats","WalStateStats"]};

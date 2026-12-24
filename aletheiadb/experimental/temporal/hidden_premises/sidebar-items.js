@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_HIDDEN_PREMISE_LIMIT","MAX_HIDDEN_PREMISE_LIMIT"],"fn":["find_hidden_premises"],"struct":["HiddenConclusion","HiddenPremise","HiddenPremiseQuery","HiddenPremiseReport"]};

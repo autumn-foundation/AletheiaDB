@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/encryption/config.rs`."><title>config.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-17e0aaed.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.97.1 (8bab26f4f 2026-07-14)" data-channel="1.97.1" data-search-js="search-fd9372ac.js" data-stringdex-js="stringdex-2da4960a.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-fcd733ba.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-f7c3ffd8.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">aletheiadb/encryption/</div>config.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Encryption-at-rest configuration.
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/encryption/config.rs`."><title>config.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">aletheiadb/encryption/</div>config.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Encryption-at-rest configuration.
 <a href=#2 id=2 data-nosnippet>2</a>//!
 <a href=#3 id=3 data-nosnippet>3</a>//! [`EncryptionConfig`] lives in the encryption module but is wired into the
 <a href=#4 id=4 data-nosnippet>4</a>//! top-level [`AletheiaDBConfig`](crate::config::AletheiaDBConfig) so that all
@@ -394,197 +394,50 @@
 <a href=#394 id=394 data-nosnippet>394</a>    </span><span class="kw">pub </span>key_provider: KeyProviderConfig,
 <a href=#395 id=395 data-nosnippet>395</a>    <span class="doccomment">/// Audit-logging configuration (Issue #489). Disabled by default.
 <a href=#396 id=396 data-nosnippet>396</a>    </span><span class="kw">pub </span>audit: AuditConfig,
-<a href=#397 id=397 data-nosnippet>397</a>}
-<a href=#398 id=398 data-nosnippet>398</a>
-<a href=#399 id=399 data-nosnippet>399</a><span class="kw">impl </span>EncryptionConfig {
-<a href=#400 id=400 data-nosnippet>400</a>    <span class="doccomment">/// Return the default disabled configuration.
-<a href=#401 id=401 data-nosnippet>401</a>    </span><span class="attr">#[must_use]
-<a href=#402 id=402 data-nosnippet>402</a>    </span><span class="kw">pub fn </span>disabled() -&gt; <span class="self">Self </span>{
-<a href=#403 id=403 data-nosnippet>403</a>        <span class="self">Self</span>::default()
-<a href=#404 id=404 data-nosnippet>404</a>    }
-<a href=#405 id=405 data-nosnippet>405</a>
-<a href=#406 id=406 data-nosnippet>406</a>    <span class="doccomment">/// Create an enabled configuration that reads the MEK from a file.
-<a href=#407 id=407 data-nosnippet>407</a>    </span><span class="attr">#[must_use]
-<a href=#408 id=408 data-nosnippet>408</a>    </span><span class="kw">pub fn </span>file_based(path: <span class="kw">impl </span>Into&lt;PathBuf&gt;) -&gt; <span class="self">Self </span>{
-<a href=#409 id=409 data-nosnippet>409</a>        <span class="self">Self </span>{
-<a href=#410 id=410 data-nosnippet>410</a>            enabled: <span class="bool-val">true</span>,
-<a href=#411 id=411 data-nosnippet>411</a>            algorithm: Algorithm::default(),
-<a href=#412 id=412 data-nosnippet>412</a>            key_provider: KeyProviderConfig::File { path: path.into() },
-<a href=#413 id=413 data-nosnippet>413</a>            audit: AuditConfig::default(),
-<a href=#414 id=414 data-nosnippet>414</a>        }
-<a href=#415 id=415 data-nosnippet>415</a>    }
-<a href=#416 id=416 data-nosnippet>416</a>
-<a href=#417 id=417 data-nosnippet>417</a>    <span class="doccomment">/// Create an enabled configuration that reads the MEK from an environment variable.
-<a href=#418 id=418 data-nosnippet>418</a>    </span><span class="attr">#[must_use]
-<a href=#419 id=419 data-nosnippet>419</a>    </span><span class="kw">pub fn </span>env_based(var_name: <span class="kw">impl </span>Into&lt;String&gt;) -&gt; <span class="self">Self </span>{
-<a href=#420 id=420 data-nosnippet>420</a>        <span class="self">Self </span>{
-<a href=#421 id=421 data-nosnippet>421</a>            enabled: <span class="bool-val">true</span>,
-<a href=#422 id=422 data-nosnippet>422</a>            algorithm: Algorithm::default(),
-<a href=#423 id=423 data-nosnippet>423</a>            key_provider: KeyProviderConfig::Env {
-<a href=#424 id=424 data-nosnippet>424</a>                variable: var_name.into(),
-<a href=#425 id=425 data-nosnippet>425</a>            },
-<a href=#426 id=426 data-nosnippet>426</a>            audit: AuditConfig::default(),
-<a href=#427 id=427 data-nosnippet>427</a>        }
-<a href=#428 id=428 data-nosnippet>428</a>    }
-<a href=#429 id=429 data-nosnippet>429</a>}
-<a href=#430 id=430 data-nosnippet>430</a>
-<a href=#431 id=431 data-nosnippet>431</a><span class="attr">#[cfg(test)]
-<a href=#432 id=432 data-nosnippet>432</a></span><span class="kw">mod </span>tests {
-<a href=#433 id=433 data-nosnippet>433</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#434 id=434 data-nosnippet>434</a>
-<a href=#435 id=435 data-nosnippet>435</a>    <span class="attr">#[test]
-<a href=#436 id=436 data-nosnippet>436</a>    </span><span class="kw">fn </span>default_is_disabled() {
-<a href=#437 id=437 data-nosnippet>437</a>        <span class="kw">let </span>config = EncryptionConfig::default();
-<a href=#438 id=438 data-nosnippet>438</a>        <span class="macro">assert!</span>(!config.enabled);
-<a href=#439 id=439 data-nosnippet>439</a>        <span class="macro">assert_eq!</span>(config.algorithm, Algorithm::Auto);
-<a href=#440 id=440 data-nosnippet>440</a>        <span class="macro">assert_eq!</span>(
-<a href=#441 id=441 data-nosnippet>441</a>            config.key_provider,
-<a href=#442 id=442 data-nosnippet>442</a>            KeyProviderConfig::Env {
-<a href=#443 id=443 data-nosnippet>443</a>                variable: <span class="string">"ALETHEIADB_MEK"</span>.to_string()
-<a href=#444 id=444 data-nosnippet>444</a>            }
-<a href=#445 id=445 data-nosnippet>445</a>        );
-<a href=#446 id=446 data-nosnippet>446</a>    }
-<a href=#447 id=447 data-nosnippet>447</a>
-<a href=#448 id=448 data-nosnippet>448</a>    <span class="attr">#[test]
-<a href=#449 id=449 data-nosnippet>449</a>    </span><span class="kw">fn </span>disabled_matches_default() {
-<a href=#450 id=450 data-nosnippet>450</a>        <span class="macro">assert_eq!</span>(EncryptionConfig::disabled(), EncryptionConfig::default());
-<a href=#451 id=451 data-nosnippet>451</a>    }
-<a href=#452 id=452 data-nosnippet>452</a>
-<a href=#453 id=453 data-nosnippet>453</a>    <span class="attr">#[test]
-<a href=#454 id=454 data-nosnippet>454</a>    </span><span class="kw">fn </span>file_based_is_enabled() {
-<a href=#455 id=455 data-nosnippet>455</a>        <span class="kw">let </span>config = EncryptionConfig::file_based(<span class="string">"/tmp/my.key"</span>);
-<a href=#456 id=456 data-nosnippet>456</a>        <span class="macro">assert!</span>(config.enabled);
-<a href=#457 id=457 data-nosnippet>457</a>        <span class="macro">assert_eq!</span>(config.algorithm, Algorithm::Auto);
-<a href=#458 id=458 data-nosnippet>458</a>        <span class="macro">assert_eq!</span>(
-<a href=#459 id=459 data-nosnippet>459</a>            config.key_provider,
-<a href=#460 id=460 data-nosnippet>460</a>            KeyProviderConfig::File {
-<a href=#461 id=461 data-nosnippet>461</a>                path: PathBuf::from(<span class="string">"/tmp/my.key"</span>)
-<a href=#462 id=462 data-nosnippet>462</a>            }
-<a href=#463 id=463 data-nosnippet>463</a>        );
-<a href=#464 id=464 data-nosnippet>464</a>    }
-<a href=#465 id=465 data-nosnippet>465</a>
-<a href=#466 id=466 data-nosnippet>466</a>    <span class="attr">#[test]
-<a href=#467 id=467 data-nosnippet>467</a>    </span><span class="kw">fn </span>env_based_is_enabled() {
-<a href=#468 id=468 data-nosnippet>468</a>        <span class="kw">let </span>config = EncryptionConfig::env_based(<span class="string">"MY_CUSTOM_KEY"</span>);
-<a href=#469 id=469 data-nosnippet>469</a>        <span class="macro">assert!</span>(config.enabled);
-<a href=#470 id=470 data-nosnippet>470</a>        <span class="macro">assert_eq!</span>(config.algorithm, Algorithm::Auto);
-<a href=#471 id=471 data-nosnippet>471</a>        <span class="macro">assert_eq!</span>(
-<a href=#472 id=472 data-nosnippet>472</a>            config.key_provider,
-<a href=#473 id=473 data-nosnippet>473</a>            KeyProviderConfig::Env {
-<a href=#474 id=474 data-nosnippet>474</a>                variable: <span class="string">"MY_CUSTOM_KEY"</span>.to_string()
-<a href=#475 id=475 data-nosnippet>475</a>            }
-<a href=#476 id=476 data-nosnippet>476</a>        );
-<a href=#477 id=477 data-nosnippet>477</a>    }
-<a href=#478 id=478 data-nosnippet>478</a>
-<a href=#479 id=479 data-nosnippet>479</a>    <span class="attr">#[test]
-<a href=#480 id=480 data-nosnippet>480</a>    </span><span class="kw">fn </span>audit_disabled_by_default() {
-<a href=#481 id=481 data-nosnippet>481</a>        <span class="kw">let </span>config = EncryptionConfig::default();
-<a href=#482 id=482 data-nosnippet>482</a>        <span class="macro">assert!</span>(!config.audit.enabled);
-<a href=#483 id=483 data-nosnippet>483</a>        <span class="macro">assert_eq!</span>(config.audit.level, AuditLevel::KeyEvents);
-<a href=#484 id=484 data-nosnippet>484</a>        <span class="macro">assert_eq!</span>(config.audit.destination, AuditDestination::Stdout);
-<a href=#485 id=485 data-nosnippet>485</a>        <span class="macro">assert!</span>(config.audit.file_path.is_none());
-<a href=#486 id=486 data-nosnippet>486</a>        <span class="macro">assert!</span>(config.audit.rotation.is_none());
-<a href=#487 id=487 data-nosnippet>487</a>        <span class="macro">assert!</span>(config.audit.retention_days.is_none());
-<a href=#488 id=488 data-nosnippet>488</a>    }
-<a href=#489 id=489 data-nosnippet>489</a>
-<a href=#490 id=490 data-nosnippet>490</a>    <span class="attr">#[cfg(feature = <span class="string">"config-toml"</span>)]
-<a href=#491 id=491 data-nosnippet>491</a>    #[test]
-<a href=#492 id=492 data-nosnippet>492</a>    </span><span class="kw">fn </span>audit_config_round_trips_via_toml() {
-<a href=#493 id=493 data-nosnippet>493</a>        <span class="kw">let </span>toml_str = <span class="string">r#"
-<a href=#494 id=494 data-nosnippet>494</a>enabled = true
-<a href=#495 id=495 data-nosnippet>495</a>
-<a href=#496 id=496 data-nosnippet>496</a>[audit]
-<a href=#497 id=497 data-nosnippet>497</a>enabled = true
-<a href=#498 id=498 data-nosnippet>498</a>level = "all_operations"
-<a href=#499 id=499 data-nosnippet>499</a>destination = "file"
-<a href=#500 id=500 data-nosnippet>500</a>file_path = "logs/encryption-audit.log"
-<a href=#501 id=501 data-nosnippet>501</a>rotation = "daily"
-<a href=#502 id=502 data-nosnippet>502</a>retention_days = 90
-<a href=#503 id=503 data-nosnippet>503</a>"#</span>;
-<a href=#504 id=504 data-nosnippet>504</a>
-<a href=#505 id=505 data-nosnippet>505</a>        <span class="kw">let </span>parsed: EncryptionConfig = toml::from_str(toml_str).expect(<span class="string">"parse encryption config"</span>);
-<a href=#506 id=506 data-nosnippet>506</a>        <span class="macro">assert!</span>(parsed.enabled);
-<a href=#507 id=507 data-nosnippet>507</a>        <span class="macro">assert!</span>(parsed.audit.enabled);
-<a href=#508 id=508 data-nosnippet>508</a>        <span class="macro">assert_eq!</span>(parsed.audit.level, AuditLevel::AllOperations);
-<a href=#509 id=509 data-nosnippet>509</a>        <span class="macro">assert_eq!</span>(parsed.audit.destination, AuditDestination::File);
-<a href=#510 id=510 data-nosnippet>510</a>        <span class="macro">assert_eq!</span>(
-<a href=#511 id=511 data-nosnippet>511</a>            parsed.audit.file_path,
-<a href=#512 id=512 data-nosnippet>512</a>            <span class="prelude-val">Some</span>(PathBuf::from(<span class="string">"logs/encryption-audit.log"</span>))
-<a href=#513 id=513 data-nosnippet>513</a>        );
-<a href=#514 id=514 data-nosnippet>514</a>        <span class="macro">assert_eq!</span>(parsed.audit.rotation.as_deref(), <span class="prelude-val">Some</span>(<span class="string">"daily"</span>));
-<a href=#515 id=515 data-nosnippet>515</a>        <span class="macro">assert_eq!</span>(parsed.audit.retention_days, <span class="prelude-val">Some</span>(<span class="number">90</span>));
-<a href=#516 id=516 data-nosnippet>516</a>
-<a href=#517 id=517 data-nosnippet>517</a>        <span class="comment">// Round-trip: re-serialize and re-parse yields an equal config.
-<a href=#518 id=518 data-nosnippet>518</a>        </span><span class="kw">let </span>serialized = toml::to_string(<span class="kw-2">&amp;</span>parsed).expect(<span class="string">"serialize"</span>);
-<a href=#519 id=519 data-nosnippet>519</a>        <span class="kw">let </span>reparsed: EncryptionConfig = toml::from_str(<span class="kw-2">&amp;</span>serialized).expect(<span class="string">"reparse"</span>);
-<a href=#520 id=520 data-nosnippet>520</a>        <span class="macro">assert_eq!</span>(parsed, reparsed);
-<a href=#521 id=521 data-nosnippet>521</a>    }
-<a href=#522 id=522 data-nosnippet>522</a>
-<a href=#523 id=523 data-nosnippet>523</a>    <span class="attr">#[cfg(feature = <span class="string">"config-toml"</span>)]
-<a href=#524 id=524 data-nosnippet>524</a>    #[test]
-<a href=#525 id=525 data-nosnippet>525</a>    </span><span class="kw">fn </span>audit_level_serde_snake_case() {
-<a href=#526 id=526 data-nosnippet>526</a>        <span class="macro">assert_eq!</span>(
-<a href=#527 id=527 data-nosnippet>527</a>            toml::from_str::&lt;EncryptionConfig&gt;(<span class="string">"[audit]\nlevel = \"key_events\"\n"</span>)
-<a href=#528 id=528 data-nosnippet>528</a>                .unwrap()
-<a href=#529 id=529 data-nosnippet>529</a>                .audit
-<a href=#530 id=530 data-nosnippet>530</a>                .level,
-<a href=#531 id=531 data-nosnippet>531</a>            AuditLevel::KeyEvents
-<a href=#532 id=532 data-nosnippet>532</a>        );
-<a href=#533 id=533 data-nosnippet>533</a>        <span class="macro">assert_eq!</span>(
-<a href=#534 id=534 data-nosnippet>534</a>            toml::from_str::&lt;EncryptionConfig&gt;(<span class="string">"[audit]\nlevel = \"none\"\n"</span>)
-<a href=#535 id=535 data-nosnippet>535</a>                .unwrap()
-<a href=#536 id=536 data-nosnippet>536</a>                .audit
-<a href=#537 id=537 data-nosnippet>537</a>                .level,
-<a href=#538 id=538 data-nosnippet>538</a>            AuditLevel::None
-<a href=#539 id=539 data-nosnippet>539</a>        );
-<a href=#540 id=540 data-nosnippet>540</a>    }
-<a href=#541 id=541 data-nosnippet>541</a>
-<a href=#542 id=542 data-nosnippet>542</a>    <span class="attr">#[test]
-<a href=#543 id=543 data-nosnippet>543</a>    </span><span class="kw">fn </span>key_provider_config_debug_does_not_leak_blob() {
-<a href=#544 id=544 data-nosnippet>544</a>        <span class="comment">// The KMS wrapped-key ciphertext blob must never appear in Debug output,
-<a href=#545 id=545 data-nosnippet>545</a>        // for the enum itself or the enclosing EncryptionConfig.
-<a href=#546 id=546 data-nosnippet>546</a>        </span><span class="kw">let </span>blob = <span class="string">"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5"</span>; <span class="comment">// arbitrary base64
-<a href=#547 id=547 data-nosnippet>547</a>        </span><span class="kw">let </span>cfg = KeyProviderConfig::Kms {
-<a href=#548 id=548 data-nosnippet>548</a>            key_id: <span class="string">"alias/prod"</span>.to_string(),
-<a href=#549 id=549 data-nosnippet>549</a>            encrypted_data_key: blob.to_string(),
-<a href=#550 id=550 data-nosnippet>550</a>            region: <span class="prelude-val">Some</span>(<span class="string">"us-east-1"</span>.to_string()),
-<a href=#551 id=551 data-nosnippet>551</a>            endpoint_url: <span class="prelude-val">None</span>,
-<a href=#552 id=552 data-nosnippet>552</a>        };
-<a href=#553 id=553 data-nosnippet>553</a>
-<a href=#554 id=554 data-nosnippet>554</a>        <span class="kw">let </span>dbg = <span class="macro">format!</span>(<span class="string">"{cfg:?}"</span>);
-<a href=#555 id=555 data-nosnippet>555</a>        <span class="macro">assert!</span>(
-<a href=#556 id=556 data-nosnippet>556</a>            !dbg.contains(blob),
-<a href=#557 id=557 data-nosnippet>557</a>            <span class="string">"KeyProviderConfig Debug leaked the wrapped-key blob: {dbg}"
-<a href=#558 id=558 data-nosnippet>558</a>        </span>);
-<a href=#559 id=559 data-nosnippet>559</a>        <span class="macro">assert!</span>(dbg.contains(<span class="string">"redacted"</span>), <span class="string">"expected redaction marker: {dbg}"</span>);
-<a href=#560 id=560 data-nosnippet>560</a>        <span class="comment">// Non-secret fields stay visible for diagnostics.
-<a href=#561 id=561 data-nosnippet>561</a>        </span><span class="macro">assert!</span>(dbg.contains(<span class="string">"alias/prod"</span>));
-<a href=#562 id=562 data-nosnippet>562</a>        <span class="macro">assert!</span>(dbg.contains(<span class="string">"us-east-1"</span>));
-<a href=#563 id=563 data-nosnippet>563</a>
-<a href=#564 id=564 data-nosnippet>564</a>        <span class="comment">// The blob must also not leak through the enclosing EncryptionConfig's
-<a href=#565 id=565 data-nosnippet>565</a>        // (derived) Debug, which delegates to the manual impl above.
-<a href=#566 id=566 data-nosnippet>566</a>        </span><span class="kw">let </span>enclosing = EncryptionConfig {
-<a href=#567 id=567 data-nosnippet>567</a>            enabled: <span class="bool-val">true</span>,
-<a href=#568 id=568 data-nosnippet>568</a>            algorithm: Algorithm::default(),
-<a href=#569 id=569 data-nosnippet>569</a>            key_provider: cfg,
-<a href=#570 id=570 data-nosnippet>570</a>            audit: AuditConfig::default(),
-<a href=#571 id=571 data-nosnippet>571</a>        };
-<a href=#572 id=572 data-nosnippet>572</a>        <span class="kw">let </span>enc_dbg = <span class="macro">format!</span>(<span class="string">"{enclosing:?}"</span>);
-<a href=#573 id=573 data-nosnippet>573</a>        <span class="macro">assert!</span>(
-<a href=#574 id=574 data-nosnippet>574</a>            !enc_dbg.contains(blob),
-<a href=#575 id=575 data-nosnippet>575</a>            <span class="string">"EncryptionConfig Debug leaked the wrapped-key blob: {enc_dbg}"
-<a href=#576 id=576 data-nosnippet>576</a>        </span>);
-<a href=#577 id=577 data-nosnippet>577</a>        <span class="macro">assert!</span>(enc_dbg.contains(<span class="string">"redacted"</span>));
-<a href=#578 id=578 data-nosnippet>578</a>    }
-<a href=#579 id=579 data-nosnippet>579</a>
-<a href=#580 id=580 data-nosnippet>580</a>    <span class="attr">#[cfg(feature = <span class="string">"config-toml"</span>)]
-<a href=#581 id=581 data-nosnippet>581</a>    #[test]
-<a href=#582 id=582 data-nosnippet>582</a>    </span><span class="kw">fn </span>encryption_config_without_audit_block_defaults_disabled() {
-<a href=#583 id=583 data-nosnippet>583</a>        <span class="comment">// A config with no [audit] block must leave auditing disabled -- zero
-<a href=#584 id=584 data-nosnippet>584</a>        // behavior change for existing configs.
-<a href=#585 id=585 data-nosnippet>585</a>        </span><span class="kw">let </span>parsed: EncryptionConfig =
-<a href=#586 id=586 data-nosnippet>586</a>            toml::from_str(<span class="string">"enabled = false\n"</span>).expect(<span class="string">"parse without audit block"</span>);
-<a href=#587 id=587 data-nosnippet>587</a>        <span class="macro">assert!</span>(!parsed.audit.enabled);
-<a href=#588 id=588 data-nosnippet>588</a>    }
-<a href=#589 id=589 data-nosnippet>589</a>}
+<a href=#397 id=397 data-nosnippet>397</a>    <span class="doccomment">/// The KDF this database derives its DEKs with (ADR-0073 Phase 3).
+<a href=#398 id=398 data-nosnippet>398</a>    ///
+<a href=#399 id=399 data-nosnippet>399</a>    /// Not read from TOML: open sets it from the database's `encryption.kdf`
+<a href=#400 id=400 data-nosnippet>400</a>    /// record, or from the crypto profile for a new database, before any key
+<a href=#401 id=401 data-nosnippet>401</a>    /// is derived. A config built in code keeps HKDF-SHA256, the KDF of every
+<a href=#402 id=402 data-nosnippet>402</a>    /// database before Phase 3.
+<a href=#403 id=403 data-nosnippet>403</a>    </span><span class="attr">#[cfg_attr(feature = <span class="string">"serde"</span>, serde(skip))]
+<a href=#404 id=404 data-nosnippet>404</a>    </span><span class="kw">pub </span>key_derivation: <span class="kw">crate</span>::encryption::KeyDerivationAlgorithm,
+<a href=#405 id=405 data-nosnippet>405</a>}
+<a href=#406 id=406 data-nosnippet>406</a>
+<a href=#407 id=407 data-nosnippet>407</a><span class="kw">impl </span>EncryptionConfig {
+<a href=#408 id=408 data-nosnippet>408</a>    <span class="doccomment">/// Return the default disabled configuration.
+<a href=#409 id=409 data-nosnippet>409</a>    </span><span class="attr">#[must_use]
+<a href=#410 id=410 data-nosnippet>410</a>    </span><span class="kw">pub fn </span>disabled() -&gt; <span class="self">Self </span>{
+<a href=#411 id=411 data-nosnippet>411</a>        <span class="self">Self</span>::default()
+<a href=#412 id=412 data-nosnippet>412</a>    }
+<a href=#413 id=413 data-nosnippet>413</a>
+<a href=#414 id=414 data-nosnippet>414</a>    <span class="doccomment">/// Create an enabled configuration that reads the MEK from a file.
+<a href=#415 id=415 data-nosnippet>415</a>    </span><span class="attr">#[must_use]
+<a href=#416 id=416 data-nosnippet>416</a>    </span><span class="kw">pub fn </span>file_based(path: <span class="kw">impl </span>Into&lt;PathBuf&gt;) -&gt; <span class="self">Self </span>{
+<a href=#417 id=417 data-nosnippet>417</a>        <span class="self">Self </span>{
+<a href=#418 id=418 data-nosnippet>418</a>            enabled: <span class="bool-val">true</span>,
+<a href=#419 id=419 data-nosnippet>419</a>            algorithm: Algorithm::default(),
+<a href=#420 id=420 data-nosnippet>420</a>            key_provider: KeyProviderConfig::File { path: path.into() },
+<a href=#421 id=421 data-nosnippet>421</a>            audit: AuditConfig::default(),
+<a href=#422 id=422 data-nosnippet>422</a>            key_derivation: <span class="kw">crate</span>::encryption::KeyDerivationAlgorithm::default(),
+<a href=#423 id=423 data-nosnippet>423</a>        }
+<a href=#424 id=424 data-nosnippet>424</a>    }
+<a href=#425 id=425 data-nosnippet>425</a>
+<a href=#426 id=426 data-nosnippet>426</a>    <span class="doccomment">/// Create an enabled configuration that reads the MEK from an environment variable.
+<a href=#427 id=427 data-nosnippet>427</a>    </span><span class="attr">#[must_use]
+<a href=#428 id=428 data-nosnippet>428</a>    </span><span class="kw">pub fn </span>env_based(var_name: <span class="kw">impl </span>Into&lt;String&gt;) -&gt; <span class="self">Self </span>{
+<a href=#429 id=429 data-nosnippet>429</a>        <span class="self">Self </span>{
+<a href=#430 id=430 data-nosnippet>430</a>            enabled: <span class="bool-val">true</span>,
+<a href=#431 id=431 data-nosnippet>431</a>            algorithm: Algorithm::default(),
+<a href=#432 id=432 data-nosnippet>432</a>            key_provider: KeyProviderConfig::Env {
+<a href=#433 id=433 data-nosnippet>433</a>                variable: var_name.into(),
+<a href=#434 id=434 data-nosnippet>434</a>            },
+<a href=#435 id=435 data-nosnippet>435</a>            audit: AuditConfig::default(),
+<a href=#436 id=436 data-nosnippet>436</a>            key_derivation: <span class="kw">crate</span>::encryption::KeyDerivationAlgorithm::default(),
+<a href=#437 id=437 data-nosnippet>437</a>        }
+<a href=#438 id=438 data-nosnippet>438</a>    }
+<a href=#439 id=439 data-nosnippet>439</a>}
+<a href=#440 id=440 data-nosnippet>440</a>
+<a href=#441 id=441 data-nosnippet>441</a><span class="attr">#[cfg(test)]
+<a href=#442 id=442 data-nosnippet>442</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

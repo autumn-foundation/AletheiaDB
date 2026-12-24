@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["DeduplicationPolicy"],"struct":["IndexTemporalExtent","TemporalIndexConfig","TemporalIndexes","TimelineVersionMetadata"],"type":["IndexVec","TimelineVersionMetadataIndex"]};
+window.SIDEBAR_ITEMS = {"constant":["INDEX_VERSIONS_PER_LOGICAL_VERSION"],"enum":["DeduplicationPolicy"],"struct":["IndexTemporalExtent","TemporalIndexConfig","TemporalIndexes","TimelineVersionMetadata"],"type":["IndexVec","TimelineVersionMetadataIndex"]};

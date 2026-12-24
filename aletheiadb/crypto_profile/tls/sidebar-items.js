@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["SUPPORTED_GROUPS"],"enum":["TlsError"],"fn":["add_roots_from_file","client_config","crypto_provider","load_certificates","load_private_key","mozilla_roots","negotiated_group","server_config"]};

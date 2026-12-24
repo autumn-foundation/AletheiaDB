@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/storage/index_persistence/vector.rs`."><title>vector.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-17e0aaed.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.97.1 (8bab26f4f 2026-07-14)" data-channel="1.97.1" data-search-js="search-fd9372ac.js" data-stringdex-js="stringdex-2da4960a.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../src-files.js"></script><script defer src="../../../../static.files/main-fcd733ba.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-f7c3ffd8.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">aletheiadb/storage/index_persistence/</div>vector.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Vector index persistence.
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/storage/index_persistence/vector.rs`."><title>vector.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../src-files.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">aletheiadb/storage/index_persistence/</div>vector.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Vector index persistence.
 <a href=#2 id=2 data-nosnippet>2</a>//!
 <a href=#3 id=3 data-nosnippet>3</a>//! Vector indexes use a hybrid approach:
 <a href=#4 id=4 data-nosnippet>4</a>//! - usearch native format for the HNSW index itself
@@ -326,390 +326,214 @@
 <a href=#326 id=326 data-nosnippet>326</a>    }
 <a href=#327 id=327 data-nosnippet>327</a>}
 <a href=#328 id=328 data-nosnippet>328</a>
-<a href=#329 id=329 data-nosnippet>329</a><span class="kw">impl </span>Drop <span class="kw">for </span>TempFileGuard {
-<a href=#330 id=330 data-nosnippet>330</a>    <span class="kw">fn </span>drop(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
-<a href=#331 id=331 data-nosnippet>331</a>        <span class="kw">for </span>path <span class="kw">in </span><span class="kw-2">&amp;</span><span class="self">self</span>.paths {
-<a href=#332 id=332 data-nosnippet>332</a>            <span class="comment">// Best-effort: a missing temp file (never created / already gone)
-<a href=#333 id=333 data-nosnippet>333</a>            // is fine; we deliberately ignore errors so cleanup never panics.
-<a href=#334 id=334 data-nosnippet>334</a>            </span><span class="kw">let _ </span>= std::fs::remove_file(path);
-<a href=#335 id=335 data-nosnippet>335</a>        }
-<a href=#336 id=336 data-nosnippet>336</a>    }
-<a href=#337 id=337 data-nosnippet>337</a>}
-<a href=#338 id=338 data-nosnippet>338</a>
-<a href=#339 id=339 data-nosnippet>339</a><span class="doccomment">/// Build a unique temporary sibling path for the native usearch shuffle,
-<a href=#340 id=340 data-nosnippet>340</a>/// living in the SAME directory as `real_path` so the subsequent
-<a href=#341 id=341 data-nosnippet>341</a>/// `atomic_write` rename stays on one filesystem. The `.usearch` extension is
-<a href=#342 id=342 data-nosnippet>342</a>/// kept so usearch's own `path.with_extension("usearch.mappings")` sidecar
-<a href=#343 id=343 data-nosnippet>343</a>/// naming stays consistent between the save and load temp bases.
-<a href=#344 id=344 data-nosnippet>344</a></span><span class="kw">fn </span>native_temp_base(real_path: <span class="kw-2">&amp;</span>Path) -&gt; PathBuf {
-<a href=#345 id=345 data-nosnippet>345</a>    <span class="kw">use </span>rand::Rng;
-<a href=#346 id=346 data-nosnippet>346</a>    <span class="kw">let </span>suffix: u64 = rand::thread_rng().r#gen();
-<a href=#347 id=347 data-nosnippet>347</a>    <span class="kw">let </span>dir = real_path.parent().unwrap_or_else(|| Path::new(<span class="string">"."</span>));
-<a href=#348 id=348 data-nosnippet>348</a>    dir.join(<span class="macro">format!</span>(<span class="string">".aeix-usearch-tmp-{suffix}.usearch"</span>))
-<a href=#349 id=349 data-nosnippet>349</a>}
-<a href=#350 id=350 data-nosnippet>350</a>
-<a href=#351 id=351 data-nosnippet>351</a><span class="doccomment">/// Whole-file-encrypt the plaintext bytes at `src`, stamping `key_version` into
-<a href=#352 id=352 data-nosnippet>352</a>/// the `[AEIX header]`, and atomically write the ciphertext blob to `dst`
-<a href=#353 id=353 data-nosnippet>353</a>/// (Issue #488 key rotation; the native usearch write path).
-<a href=#354 id=354 data-nosnippet>354</a></span><span class="kw">fn </span>encrypt_file_whole_versioned(
-<a href=#355 id=355 data-nosnippet>355</a>    src: <span class="kw-2">&amp;</span>Path,
-<a href=#356 id=356 data-nosnippet>356</a>    dst: <span class="kw-2">&amp;</span>Path,
-<a href=#357 id=357 data-nosnippet>357</a>    cipher: <span class="kw-2">&amp;</span>Arc&lt;<span class="kw">dyn </span>Cipher&gt;,
-<a href=#358 id=358 data-nosnippet>358</a>    key_version: u32,
-<a href=#359 id=359 data-nosnippet>359</a>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#360 id=360 data-nosnippet>360</a>    <span class="kw">let </span>plaintext = std::fs::read(src)<span class="question-mark">?</span>;
-<a href=#361 id=361 data-nosnippet>361</a>    <span class="kw">let </span>encrypted = <span class="kw">super</span>::common::encrypt_index_bytes_versioned(<span class="kw-2">&amp;</span>plaintext, cipher, key_version)<span class="question-mark">?</span>;
-<a href=#362 id=362 data-nosnippet>362</a>    <span class="kw">super</span>::atomic_write(dst, <span class="kw-2">&amp;</span>encrypted)
-<a href=#363 id=363 data-nosnippet>363</a>}
-<a href=#364 id=364 data-nosnippet>364</a>
-<a href=#365 id=365 data-nosnippet>365</a><span class="doccomment">/// Read `src`, transparently decrypting if it carries the `AEIX` header (a
-<a href=#366 id=366 data-nosnippet>366</a>/// legacy plaintext file is copied through unchanged, covering the upgrade /
-<a href=#367 id=367 data-nosnippet>367</a>/// torn-write case) via an [`IndexKeyring`](super::common::IndexKeyring) that
-<a href=#368 id=368 data-nosnippet>368</a>/// dispatches on the header `key_version`, and atomically write the plaintext to
-<a href=#369 id=369 data-nosnippet>369</a>/// `dst` (Issue #488 key rotation; the native usearch read path).
-<a href=#370 id=370 data-nosnippet>370</a></span><span class="kw">fn </span>decrypt_file_to_with_keyring(
-<a href=#371 id=371 data-nosnippet>371</a>    src: <span class="kw-2">&amp;</span>Path,
-<a href=#372 id=372 data-nosnippet>372</a>    dst: <span class="kw-2">&amp;</span>Path,
-<a href=#373 id=373 data-nosnippet>373</a>    max_size: u64,
-<a href=#374 id=374 data-nosnippet>374</a>    context: <span class="kw-2">&amp;</span>str,
-<a href=#375 id=375 data-nosnippet>375</a>    keyring: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="kw">super</span>::common::IndexKeyring&gt;,
-<a href=#376 id=376 data-nosnippet>376</a>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#377 id=377 data-nosnippet>377</a>    <span class="kw">let </span>plaintext = <span class="kw">super</span>::common::read_index_file_with_keyring(src, max_size, context, keyring)<span class="question-mark">?</span>;
-<a href=#378 id=378 data-nosnippet>378</a>    <span class="kw">super</span>::atomic_write(dst, <span class="kw-2">&amp;</span>plaintext)
-<a href=#379 id=379 data-nosnippet>379</a>}
-<a href=#380 id=380 data-nosnippet>380</a>
-<a href=#381 id=381 data-nosnippet>381</a><span class="doccomment">/// Save the native HNSW index, encrypting both files with the current
-<a href=#382 id=382 data-nosnippet>382</a>/// generation of an [`IndexKeyring`](super::common::IndexKeyring) and stamping
-<a href=#383 id=383 data-nosnippet>383</a>/// its `key_version` (Issue #488 key rotation). A `None`/empty keyring writes
-<a href=#384 id=384 data-nosnippet>384</a>/// plaintext (identical to `index.save`).
-<a href=#385 id=385 data-nosnippet>385</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>save_hnsw_index_with_keyring(
-<a href=#386 id=386 data-nosnippet>386</a>    index: <span class="kw-2">&amp;</span><span class="kw">crate</span>::index::vector::HnswIndex,
-<a href=#387 id=387 data-nosnippet>387</a>    real_path: <span class="kw-2">&amp;</span>Path,
-<a href=#388 id=388 data-nosnippet>388</a>    keyring: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="kw">super</span>::common::IndexKeyring&gt;,
-<a href=#389 id=389 data-nosnippet>389</a>) -&gt; <span class="kw">crate</span>::core::error::Result&lt;()&gt; {
-<a href=#390 id=390 data-nosnippet>390</a>    <span class="kw">use </span><span class="kw">crate</span>::index::vector::VectorIndex;
+<a href=#329 id=329 data-nosnippet>329</a><span class="doccomment">/// Attempts to delete one temp file before the guard gives up.
+<a href=#330 id=330 data-nosnippet>330</a></span><span class="kw">const </span>TEMP_REMOVE_ATTEMPTS: u32 = <span class="number">10</span>;
+<a href=#331 id=331 data-nosnippet>331</a>
+<a href=#332 id=332 data-nosnippet>332</a><span class="kw">impl </span>Drop <span class="kw">for </span>TempFileGuard {
+<a href=#333 id=333 data-nosnippet>333</a>    <span class="kw">fn </span>drop(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#334 id=334 data-nosnippet>334</a>        <span class="kw">for </span>path <span class="kw">in </span><span class="kw-2">&amp;</span><span class="self">self</span>.paths {
+<a href=#335 id=335 data-nosnippet>335</a>            remove_temp_file(path);
+<a href=#336 id=336 data-nosnippet>336</a>        }
+<a href=#337 id=337 data-nosnippet>337</a>    }
+<a href=#338 id=338 data-nosnippet>338</a>}
+<a href=#339 id=339 data-nosnippet>339</a>
+<a href=#340 id=340 data-nosnippet>340</a><span class="doccomment">/// Best-effort removal of one temp file; never panics. A missing file (never
+<a href=#341 id=341 data-nosnippet>341</a>/// created or already gone) is done. Any other error is retried with a short
+<a href=#342 id=342 data-nosnippet>342</a>/// backoff, because on Windows a delete fails while another process (an
+<a href=#343 id=343 data-nosnippet>343</a>/// antivirus or search indexer scanning the freshly written plaintext) still
+<a href=#344 id=344 data-nosnippet>344</a>/// holds a handle, and a plaintext temp file must not stay on disk.
+<a href=#345 id=345 data-nosnippet>345</a></span><span class="kw">fn </span>remove_temp_file(path: <span class="kw-2">&amp;</span>Path) {
+<a href=#346 id=346 data-nosnippet>346</a>    <span class="kw">let </span>outcome = remove_with_retry(
+<a href=#347 id=347 data-nosnippet>347</a>        TEMP_REMOVE_ATTEMPTS,
+<a href=#348 id=348 data-nosnippet>348</a>        || std::fs::remove_file(path),
+<a href=#349 id=349 data-nosnippet>349</a>        std::thread::sleep,
+<a href=#350 id=350 data-nosnippet>350</a>    );
+<a href=#351 id=351 data-nosnippet>351</a>    <span class="kw">if let </span>TempRemoval::GaveUp(e) = outcome {
+<a href=#352 id=352 data-nosnippet>352</a>        <span class="macro">eprintln!</span>(
+<a href=#353 id=353 data-nosnippet>353</a>            <span class="string">"Warning: could not remove index temp file {}: {e}"</span>,
+<a href=#354 id=354 data-nosnippet>354</a>            path.display()
+<a href=#355 id=355 data-nosnippet>355</a>        );
+<a href=#356 id=356 data-nosnippet>356</a>    }
+<a href=#357 id=357 data-nosnippet>357</a>}
+<a href=#358 id=358 data-nosnippet>358</a>
+<a href=#359 id=359 data-nosnippet>359</a><span class="doccomment">/// How [`remove_with_retry`] ended.
+<a href=#360 id=360 data-nosnippet>360</a></span><span class="attr">#[derive(Debug)]
+<a href=#361 id=361 data-nosnippet>361</a></span><span class="kw">enum </span>TempRemoval {
+<a href=#362 id=362 data-nosnippet>362</a>    <span class="doccomment">/// The file was deleted.
+<a href=#363 id=363 data-nosnippet>363</a>    </span>Removed,
+<a href=#364 id=364 data-nosnippet>364</a>    <span class="doccomment">/// The file did not exist.
+<a href=#365 id=365 data-nosnippet>365</a>    </span>Missing,
+<a href=#366 id=366 data-nosnippet>366</a>    <span class="doccomment">/// Every attempt failed; the last error.
+<a href=#367 id=367 data-nosnippet>367</a>    </span>GaveUp(std::io::Error),
+<a href=#368 id=368 data-nosnippet>368</a>}
+<a href=#369 id=369 data-nosnippet>369</a>
+<a href=#370 id=370 data-nosnippet>370</a><span class="doccomment">/// Calls `remove` up to `attempts` times, sleeping `10 ms * attempt` between
+<a href=#371 id=371 data-nosnippet>371</a>/// failed attempts. `NotFound` ends the loop at once. `remove` and `sleep` are
+<a href=#372 id=372 data-nosnippet>372</a>/// parameters so tests can count attempts and backoff without a real disk.
+<a href=#373 id=373 data-nosnippet>373</a></span><span class="kw">fn </span>remove_with_retry(
+<a href=#374 id=374 data-nosnippet>374</a>    attempts: u32,
+<a href=#375 id=375 data-nosnippet>375</a>    <span class="kw-2">mut </span>remove: <span class="kw">impl </span>FnMut() -&gt; std::io::Result&lt;()&gt;,
+<a href=#376 id=376 data-nosnippet>376</a>    <span class="kw-2">mut </span>sleep: <span class="kw">impl </span>FnMut(std::time::Duration),
+<a href=#377 id=377 data-nosnippet>377</a>) -&gt; TempRemoval {
+<a href=#378 id=378 data-nosnippet>378</a>    <span class="kw">let </span><span class="kw-2">mut </span>attempt = <span class="number">1</span>;
+<a href=#379 id=379 data-nosnippet>379</a>    <span class="kw">loop </span>{
+<a href=#380 id=380 data-nosnippet>380</a>        <span class="kw">match </span>remove() {
+<a href=#381 id=381 data-nosnippet>381</a>            <span class="prelude-val">Ok</span>(()) =&gt; <span class="kw">return </span>TempRemoval::Removed,
+<a href=#382 id=382 data-nosnippet>382</a>            <span class="prelude-val">Err</span>(e) <span class="kw">if </span>e.kind() == std::io::ErrorKind::NotFound =&gt; <span class="kw">return </span>TempRemoval::Missing,
+<a href=#383 id=383 data-nosnippet>383</a>            <span class="prelude-val">Err</span>(e) <span class="kw">if </span>attempt &gt;= attempts =&gt; <span class="kw">return </span>TempRemoval::GaveUp(e),
+<a href=#384 id=384 data-nosnippet>384</a>            <span class="prelude-val">Err</span>(<span class="kw">_</span>) =&gt; {
+<a href=#385 id=385 data-nosnippet>385</a>                sleep(std::time::Duration::from_millis(<span class="number">10 </span>* u64::from(attempt)));
+<a href=#386 id=386 data-nosnippet>386</a>                attempt += <span class="number">1</span>;
+<a href=#387 id=387 data-nosnippet>387</a>            }
+<a href=#388 id=388 data-nosnippet>388</a>        }
+<a href=#389 id=389 data-nosnippet>389</a>    }
+<a href=#390 id=390 data-nosnippet>390</a>}
 <a href=#391 id=391 data-nosnippet>391</a>
-<a href=#392 id=392 data-nosnippet>392</a>    <span class="kw">let </span><span class="prelude-val">Some</span>((cipher, key_version)) = keyring.and_then(<span class="kw">super</span>::common::IndexKeyring::current) <span class="kw">else </span>{
-<a href=#393 id=393 data-nosnippet>393</a>        <span class="kw">return </span>index.save(real_path);
-<a href=#394 id=394 data-nosnippet>394</a>    };
-<a href=#395 id=395 data-nosnippet>395</a>
-<a href=#396 id=396 data-nosnippet>396</a>    <span class="kw">let </span>temp_base = native_temp_base(real_path);
-<a href=#397 id=397 data-nosnippet>397</a>    <span class="kw">let </span>temp_mappings = temp_base.with_extension(<span class="string">"usearch.mappings"</span>);
-<a href=#398 id=398 data-nosnippet>398</a>    <span class="kw">let </span>_guard = TempFileGuard::new(<span class="macro">vec!</span>[temp_base.clone(), temp_mappings.clone()]);
-<a href=#399 id=399 data-nosnippet>399</a>
-<a href=#400 id=400 data-nosnippet>400</a>    index.save(<span class="kw-2">&amp;</span>temp_base)<span class="question-mark">?</span>;
-<a href=#401 id=401 data-nosnippet>401</a>
-<a href=#402 id=402 data-nosnippet>402</a>    <span class="kw">let </span>real_mappings = real_path.with_extension(<span class="string">"usearch.mappings"</span>);
-<a href=#403 id=403 data-nosnippet>403</a>    encrypt_file_whole_versioned(<span class="kw-2">&amp;</span>temp_base, real_path, <span class="kw-2">&amp;</span>cipher, key_version)
-<a href=#404 id=404 data-nosnippet>404</a>        .map_err(native_enc_err)<span class="question-mark">?</span>;
-<a href=#405 id=405 data-nosnippet>405</a>    encrypt_file_whole_versioned(<span class="kw-2">&amp;</span>temp_mappings, <span class="kw-2">&amp;</span>real_mappings, <span class="kw-2">&amp;</span>cipher, key_version)
-<a href=#406 id=406 data-nosnippet>406</a>        .map_err(native_enc_err)<span class="question-mark">?</span>;
-<a href=#407 id=407 data-nosnippet>407</a>    <span class="prelude-val">Ok</span>(())
-<a href=#408 id=408 data-nosnippet>408</a>}
-<a href=#409 id=409 data-nosnippet>409</a>
-<a href=#410 id=410 data-nosnippet>410</a><span class="doccomment">/// Load the native HNSW index, transparently decrypting `current.usearch` and
-<a href=#411 id=411 data-nosnippet>411</a>/// its sidecar first if they carry the `AEIX` header (Issue #481).
-<a href=#412 id=412 data-nosnippet>412</a>///
-<a href=#413 id=413 data-nosnippet>413</a>/// A legacy plaintext file (no header) is handed straight to usearch with no
-<a href=#414 id=414 data-nosnippet>414</a>/// temp shuffle, so the plaintext path is unchanged.
-<a href=#415 id=415 data-nosnippet>415</a>/// Load the native HNSW index, decrypting via an
-<a href=#416 id=416 data-nosnippet>416</a>/// [`IndexKeyring`](super::common::IndexKeyring) that dispatches on the header
-<a href=#417 id=417 data-nosnippet>417</a>/// `key_version` (Issue #488 key rotation). A legacy plaintext file loads
-<a href=#418 id=418 data-nosnippet>418</a>/// directly.
-<a href=#419 id=419 data-nosnippet>419</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>load_hnsw_index_with_keyring(
-<a href=#420 id=420 data-nosnippet>420</a>    real_path: <span class="kw-2">&amp;</span>Path,
-<a href=#421 id=421 data-nosnippet>421</a>    config: <span class="kw">crate</span>::index::vector::HnswConfig,
-<a href=#422 id=422 data-nosnippet>422</a>    keyring: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="kw">super</span>::common::IndexKeyring&gt;,
-<a href=#423 id=423 data-nosnippet>423</a>) -&gt; <span class="kw">crate</span>::core::error::Result&lt;<span class="kw">crate</span>::index::vector::HnswIndex&gt; {
-<a href=#424 id=424 data-nosnippet>424</a>    <span class="kw">use </span><span class="kw">crate</span>::index::vector::HnswIndex;
-<a href=#425 id=425 data-nosnippet>425</a>
-<a href=#426 id=426 data-nosnippet>426</a>    <span class="kw">if </span>!native_file_is_encrypted(real_path) {
-<a href=#427 id=427 data-nosnippet>427</a>        <span class="kw">return </span>HnswIndex::load(real_path, config);
-<a href=#428 id=428 data-nosnippet>428</a>    }
-<a href=#429 id=429 data-nosnippet>429</a>
-<a href=#430 id=430 data-nosnippet>430</a>    <span class="kw">if </span>keyring.is_none() {
-<a href=#431 id=431 data-nosnippet>431</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">crate</span>::core::error::Error::Vector(
-<a href=#432 id=432 data-nosnippet>432</a>            <span class="kw">crate</span>::core::error::VectorError::IndexError(
-<a href=#433 id=433 data-nosnippet>433</a>                <span class="string">"usearch index is encrypted but no encryption key is configured"</span>.to_string(),
-<a href=#434 id=434 data-nosnippet>434</a>            ),
-<a href=#435 id=435 data-nosnippet>435</a>        ));
-<a href=#436 id=436 data-nosnippet>436</a>    }
-<a href=#437 id=437 data-nosnippet>437</a>
-<a href=#438 id=438 data-nosnippet>438</a>    <span class="kw">let </span>temp_base = native_temp_base(real_path);
-<a href=#439 id=439 data-nosnippet>439</a>    <span class="kw">let </span>temp_mappings = temp_base.with_extension(<span class="string">"usearch.mappings"</span>);
-<a href=#440 id=440 data-nosnippet>440</a>    <span class="kw">let </span>real_mappings = real_path.with_extension(<span class="string">"usearch.mappings"</span>);
-<a href=#441 id=441 data-nosnippet>441</a>    <span class="kw">let </span>_guard = TempFileGuard::new(<span class="macro">vec!</span>[temp_base.clone(), temp_mappings.clone()]);
-<a href=#442 id=442 data-nosnippet>442</a>
-<a href=#443 id=443 data-nosnippet>443</a>    decrypt_file_to_with_keyring(
-<a href=#444 id=444 data-nosnippet>444</a>        real_path,
-<a href=#445 id=445 data-nosnippet>445</a>        <span class="kw-2">&amp;</span>temp_base,
-<a href=#446 id=446 data-nosnippet>446</a>        <span class="kw">super</span>::MAX_MMAP_FILE_SIZE,
-<a href=#447 id=447 data-nosnippet>447</a>        <span class="string">"usearch index"</span>,
-<a href=#448 id=448 data-nosnippet>448</a>        keyring,
-<a href=#449 id=449 data-nosnippet>449</a>    )
-<a href=#450 id=450 data-nosnippet>450</a>    .map_err(native_enc_err)<span class="question-mark">?</span>;
-<a href=#451 id=451 data-nosnippet>451</a>    decrypt_file_to_with_keyring(
-<a href=#452 id=452 data-nosnippet>452</a>        <span class="kw-2">&amp;</span>real_mappings,
-<a href=#453 id=453 data-nosnippet>453</a>        <span class="kw-2">&amp;</span>temp_mappings,
-<a href=#454 id=454 data-nosnippet>454</a>        <span class="kw">super</span>::MAX_VECTOR_INDEX_FILE_SIZE,
-<a href=#455 id=455 data-nosnippet>455</a>        <span class="string">"usearch mappings"</span>,
-<a href=#456 id=456 data-nosnippet>456</a>        keyring,
-<a href=#457 id=457 data-nosnippet>457</a>    )
-<a href=#458 id=458 data-nosnippet>458</a>    .map_err(native_enc_err)<span class="question-mark">?</span>;
-<a href=#459 id=459 data-nosnippet>459</a>
-<a href=#460 id=460 data-nosnippet>460</a>    HnswIndex::load(<span class="kw-2">&amp;</span>temp_base, config)
+<a href=#392 id=392 data-nosnippet>392</a><span class="doccomment">/// Build a unique temporary sibling path for the native usearch shuffle,
+<a href=#393 id=393 data-nosnippet>393</a>/// living in the SAME directory as `real_path` so the subsequent
+<a href=#394 id=394 data-nosnippet>394</a>/// `atomic_write` rename stays on one filesystem. The `.usearch` extension is
+<a href=#395 id=395 data-nosnippet>395</a>/// kept so usearch's own `path.with_extension("usearch.mappings")` sidecar
+<a href=#396 id=396 data-nosnippet>396</a>/// naming stays consistent between the save and load temp bases.
+<a href=#397 id=397 data-nosnippet>397</a></span><span class="kw">fn </span>native_temp_base(real_path: <span class="kw-2">&amp;</span>Path) -&gt; PathBuf {
+<a href=#398 id=398 data-nosnippet>398</a>    <span class="kw">use </span>rand::Rng;
+<a href=#399 id=399 data-nosnippet>399</a>    <span class="kw">let </span>suffix: u64 = rand::rng().random();
+<a href=#400 id=400 data-nosnippet>400</a>    <span class="kw">let </span>dir = real_path.parent().unwrap_or_else(|| Path::new(<span class="string">"."</span>));
+<a href=#401 id=401 data-nosnippet>401</a>    dir.join(<span class="macro">format!</span>(<span class="string">".aeix-usearch-tmp-{suffix}.usearch"</span>))
+<a href=#402 id=402 data-nosnippet>402</a>}
+<a href=#403 id=403 data-nosnippet>403</a>
+<a href=#404 id=404 data-nosnippet>404</a><span class="doccomment">/// Whole-file-encrypt the plaintext bytes at `src`, stamping `key_version` into
+<a href=#405 id=405 data-nosnippet>405</a>/// the `[AEIX header]`, and atomically write the ciphertext blob to `dst`
+<a href=#406 id=406 data-nosnippet>406</a>/// (Issue #488 key rotation; the native usearch write path).
+<a href=#407 id=407 data-nosnippet>407</a></span><span class="kw">fn </span>encrypt_file_whole_versioned(
+<a href=#408 id=408 data-nosnippet>408</a>    src: <span class="kw-2">&amp;</span>Path,
+<a href=#409 id=409 data-nosnippet>409</a>    dst: <span class="kw-2">&amp;</span>Path,
+<a href=#410 id=410 data-nosnippet>410</a>    cipher: <span class="kw-2">&amp;</span>Arc&lt;<span class="kw">dyn </span>Cipher&gt;,
+<a href=#411 id=411 data-nosnippet>411</a>    key_version: u32,
+<a href=#412 id=412 data-nosnippet>412</a>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#413 id=413 data-nosnippet>413</a>    <span class="kw">let </span>plaintext = std::fs::read(src)<span class="question-mark">?</span>;
+<a href=#414 id=414 data-nosnippet>414</a>    <span class="kw">let </span>encrypted = <span class="kw">super</span>::common::encrypt_index_bytes_versioned(<span class="kw-2">&amp;</span>plaintext, cipher, key_version)<span class="question-mark">?</span>;
+<a href=#415 id=415 data-nosnippet>415</a>    <span class="kw">super</span>::atomic_write(dst, <span class="kw-2">&amp;</span>encrypted)
+<a href=#416 id=416 data-nosnippet>416</a>}
+<a href=#417 id=417 data-nosnippet>417</a>
+<a href=#418 id=418 data-nosnippet>418</a><span class="doccomment">/// Read `src`, transparently decrypting if it carries the `AEIX` header (a
+<a href=#419 id=419 data-nosnippet>419</a>/// legacy plaintext file is copied through unchanged, covering the upgrade /
+<a href=#420 id=420 data-nosnippet>420</a>/// torn-write case) via an [`IndexKeyring`](super::common::IndexKeyring) that
+<a href=#421 id=421 data-nosnippet>421</a>/// dispatches on the header `key_version`, and atomically write the plaintext to
+<a href=#422 id=422 data-nosnippet>422</a>/// `dst` (Issue #488 key rotation; the native usearch read path).
+<a href=#423 id=423 data-nosnippet>423</a></span><span class="kw">fn </span>decrypt_file_to_with_keyring(
+<a href=#424 id=424 data-nosnippet>424</a>    src: <span class="kw-2">&amp;</span>Path,
+<a href=#425 id=425 data-nosnippet>425</a>    dst: <span class="kw-2">&amp;</span>Path,
+<a href=#426 id=426 data-nosnippet>426</a>    max_size: u64,
+<a href=#427 id=427 data-nosnippet>427</a>    context: <span class="kw-2">&amp;</span>str,
+<a href=#428 id=428 data-nosnippet>428</a>    keyring: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="kw">super</span>::common::IndexKeyring&gt;,
+<a href=#429 id=429 data-nosnippet>429</a>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#430 id=430 data-nosnippet>430</a>    <span class="kw">let </span>plaintext = <span class="kw">super</span>::common::read_index_file_with_keyring(src, max_size, context, keyring)<span class="question-mark">?</span>;
+<a href=#431 id=431 data-nosnippet>431</a>    <span class="kw">super</span>::atomic_write(dst, <span class="kw-2">&amp;</span>plaintext)
+<a href=#432 id=432 data-nosnippet>432</a>}
+<a href=#433 id=433 data-nosnippet>433</a>
+<a href=#434 id=434 data-nosnippet>434</a><span class="doccomment">/// Save the native HNSW index, encrypting both files with the current
+<a href=#435 id=435 data-nosnippet>435</a>/// generation of an [`IndexKeyring`](super::common::IndexKeyring) and stamping
+<a href=#436 id=436 data-nosnippet>436</a>/// its `key_version` (Issue #488 key rotation). A `None`/empty keyring writes
+<a href=#437 id=437 data-nosnippet>437</a>/// plaintext (identical to `index.save`).
+<a href=#438 id=438 data-nosnippet>438</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>save_hnsw_index_with_keyring(
+<a href=#439 id=439 data-nosnippet>439</a>    index: <span class="kw-2">&amp;</span><span class="kw">crate</span>::index::vector::HnswIndex,
+<a href=#440 id=440 data-nosnippet>440</a>    real_path: <span class="kw-2">&amp;</span>Path,
+<a href=#441 id=441 data-nosnippet>441</a>    keyring: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="kw">super</span>::common::IndexKeyring&gt;,
+<a href=#442 id=442 data-nosnippet>442</a>) -&gt; <span class="kw">crate</span>::core::error::Result&lt;()&gt; {
+<a href=#443 id=443 data-nosnippet>443</a>    <span class="kw">use </span><span class="kw">crate</span>::index::vector::VectorIndex;
+<a href=#444 id=444 data-nosnippet>444</a>
+<a href=#445 id=445 data-nosnippet>445</a>    <span class="kw">let </span><span class="prelude-val">Some</span>((cipher, key_version)) = keyring.and_then(<span class="kw">super</span>::common::IndexKeyring::current) <span class="kw">else </span>{
+<a href=#446 id=446 data-nosnippet>446</a>        <span class="kw">return </span>index.save(real_path);
+<a href=#447 id=447 data-nosnippet>447</a>    };
+<a href=#448 id=448 data-nosnippet>448</a>
+<a href=#449 id=449 data-nosnippet>449</a>    <span class="kw">let </span>temp_base = native_temp_base(real_path);
+<a href=#450 id=450 data-nosnippet>450</a>    <span class="kw">let </span>temp_mappings = temp_base.with_extension(<span class="string">"usearch.mappings"</span>);
+<a href=#451 id=451 data-nosnippet>451</a>    <span class="kw">let </span>_guard = TempFileGuard::new(<span class="macro">vec!</span>[temp_base.clone(), temp_mappings.clone()]);
+<a href=#452 id=452 data-nosnippet>452</a>
+<a href=#453 id=453 data-nosnippet>453</a>    index.save(<span class="kw-2">&amp;</span>temp_base)<span class="question-mark">?</span>;
+<a href=#454 id=454 data-nosnippet>454</a>
+<a href=#455 id=455 data-nosnippet>455</a>    <span class="kw">let </span>real_mappings = real_path.with_extension(<span class="string">"usearch.mappings"</span>);
+<a href=#456 id=456 data-nosnippet>456</a>    encrypt_file_whole_versioned(<span class="kw-2">&amp;</span>temp_base, real_path, <span class="kw-2">&amp;</span>cipher, key_version)
+<a href=#457 id=457 data-nosnippet>457</a>        .map_err(native_enc_err)<span class="question-mark">?</span>;
+<a href=#458 id=458 data-nosnippet>458</a>    encrypt_file_whole_versioned(<span class="kw-2">&amp;</span>temp_mappings, <span class="kw-2">&amp;</span>real_mappings, <span class="kw-2">&amp;</span>cipher, key_version)
+<a href=#459 id=459 data-nosnippet>459</a>        .map_err(native_enc_err)<span class="question-mark">?</span>;
+<a href=#460 id=460 data-nosnippet>460</a>    <span class="prelude-val">Ok</span>(())
 <a href=#461 id=461 data-nosnippet>461</a>}
 <a href=#462 id=462 data-nosnippet>462</a>
-<a href=#463 id=463 data-nosnippet>463</a><span class="doccomment">/// Sniff the first bytes of `path` for the `AEIX` encrypted-index header
-<a href=#464 id=464 data-nosnippet>464</a>/// without reading the whole (potentially huge) native index file.
-<a href=#465 id=465 data-nosnippet>465</a></span><span class="kw">fn </span>native_file_is_encrypted(path: <span class="kw-2">&amp;</span>Path) -&gt; bool {
-<a href=#466 id=466 data-nosnippet>466</a>    <span class="kw">use </span>std::io::Read;
-<a href=#467 id=467 data-nosnippet>467</a>    <span class="kw">let </span><span class="kw-2">mut </span>header = [<span class="number">0u8</span>; <span class="kw">super</span>::common::ENC_HEADER_LEN];
-<a href=#468 id=468 data-nosnippet>468</a>    <span class="kw">match </span>std::fs::File::open(path).and_then(|<span class="kw-2">mut </span>f| f.read_exact(<span class="kw-2">&amp;mut </span>header)) {
-<a href=#469 id=469 data-nosnippet>469</a>        <span class="prelude-val">Ok</span>(()) =&gt; <span class="kw">super</span>::common::is_encrypted_index(<span class="kw-2">&amp;</span>header),
-<a href=#470 id=470 data-nosnippet>470</a>        <span class="prelude-val">Err</span>(<span class="kw">_</span>) =&gt; <span class="bool-val">false</span>,
-<a href=#471 id=471 data-nosnippet>471</a>    }
-<a href=#472 id=472 data-nosnippet>472</a>}
-<a href=#473 id=473 data-nosnippet>473</a>
-<a href=#474 id=474 data-nosnippet>474</a><span class="doccomment">/// Map an index-persistence error from the native encrypt/decrypt shuffle into
-<a href=#475 id=475 data-nosnippet>475</a>/// the vector-index error channel used by `HnswIndex::save`/`load`. The message
-<a href=#476 id=476 data-nosnippet>476</a>/// never contains key material (it is derived from `IndexPersistenceError`,
-<a href=#477 id=477 data-nosnippet>477</a>/// which carries only paths and cipher-opaque failure strings).
-<a href=#478 id=478 data-nosnippet>478</a></span><span class="kw">fn </span>native_enc_err(e: IndexPersistenceError) -&gt; <span class="kw">crate</span>::core::error::Error {
-<a href=#479 id=479 data-nosnippet>479</a>    <span class="kw">crate</span>::core::error::Error::Vector(<span class="kw">crate</span>::core::error::VectorError::IndexError(<span class="macro">format!</span>(
-<a href=#480 id=480 data-nosnippet>480</a>        <span class="string">"native usearch index encryption/decryption failed: {e}"
-<a href=#481 id=481 data-nosnippet>481</a>    </span>)))
-<a href=#482 id=482 data-nosnippet>482</a>}
-<a href=#483 id=483 data-nosnippet>483</a>
-<a href=#484 id=484 data-nosnippet>484</a><span class="attr">#[cfg(test)]
-<a href=#485 id=485 data-nosnippet>485</a></span><span class="kw">mod </span>tests {
-<a href=#486 id=486 data-nosnippet>486</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#487 id=487 data-nosnippet>487</a>    <span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::formats::{PersistedSnapshotType, VectorMapping};
-<a href=#488 id=488 data-nosnippet>488</a>    <span class="kw">use </span>tempfile::tempdir;
-<a href=#489 id=489 data-nosnippet>489</a>
-<a href=#490 id=490 data-nosnippet>490</a>    <span class="attr">#[test]
-<a href=#491 id=491 data-nosnippet>491</a>    </span><span class="kw">fn </span>test_vector_meta_round_trip() {
-<a href=#492 id=492 data-nosnippet>492</a>        <span class="kw">let </span>dir = tempdir().unwrap();
-<a href=#493 id=493 data-nosnippet>493</a>        <span class="kw">let </span>path = dir.path().join(<span class="string">"meta.idx"</span>);
-<a href=#494 id=494 data-nosnippet>494</a>
-<a href=#495 id=495 data-nosnippet>495</a>        <span class="kw">let </span>config = PersistedHnswConfig {
-<a href=#496 id=496 data-nosnippet>496</a>            m: <span class="number">16</span>,
-<a href=#497 id=497 data-nosnippet>497</a>            ef_construction: <span class="number">128</span>,
-<a href=#498 id=498 data-nosnippet>498</a>            ef_search: <span class="number">64</span>,
-<a href=#499 id=499 data-nosnippet>499</a>        };
-<a href=#500 id=500 data-nosnippet>500</a>        <span class="kw">let </span>meta = new_vector_meta(<span class="string">"embedding"</span>, <span class="number">384</span>, <span class="number">0</span>, config);
-<a href=#501 id=501 data-nosnippet>501</a>
-<a href=#502 id=502 data-nosnippet>502</a>        save_vector_meta(<span class="kw-2">&amp;</span>meta, <span class="kw-2">&amp;</span>path).unwrap();
-<a href=#503 id=503 data-nosnippet>503</a>        <span class="kw">let </span>loaded = load_vector_meta(<span class="kw-2">&amp;</span>path).unwrap();
-<a href=#504 id=504 data-nosnippet>504</a>
-<a href=#505 id=505 data-nosnippet>505</a>        <span class="macro">assert_eq!</span>(loaded.property_name, <span class="string">"embedding"</span>);
-<a href=#506 id=506 data-nosnippet>506</a>        <span class="macro">assert_eq!</span>(loaded.dimensions, <span class="number">384</span>);
-<a href=#507 id=507 data-nosnippet>507</a>        <span class="macro">assert_eq!</span>(loaded.hnsw_config.m, <span class="number">16</span>);
-<a href=#508 id=508 data-nosnippet>508</a>    }
-<a href=#509 id=509 data-nosnippet>509</a>
-<a href=#510 id=510 data-nosnippet>510</a>    <span class="attr">#[test]
-<a href=#511 id=511 data-nosnippet>511</a>    </span><span class="kw">fn </span>test_vector_mappings_round_trip() {
-<a href=#512 id=512 data-nosnippet>512</a>        <span class="kw">let </span>dir = tempdir().unwrap();
-<a href=#513 id=513 data-nosnippet>513</a>        <span class="kw">let </span>path = dir.path().join(<span class="string">"mappings.idx"</span>);
-<a href=#514 id=514 data-nosnippet>514</a>
-<a href=#515 id=515 data-nosnippet>515</a>        <span class="kw">let </span><span class="kw-2">mut </span>mappings = new_vector_mappings();
-<a href=#516 id=516 data-nosnippet>516</a>        mappings.count = <span class="number">3</span>;
-<a href=#517 id=517 data-nosnippet>517</a>        mappings.mappings.push(VectorMapping {
-<a href=#518 id=518 data-nosnippet>518</a>            node_id: <span class="number">1</span>,
-<a href=#519 id=519 data-nosnippet>519</a>            usearch_key: <span class="number">100</span>,
-<a href=#520 id=520 data-nosnippet>520</a>        });
-<a href=#521 id=521 data-nosnippet>521</a>        mappings.mappings.push(VectorMapping {
-<a href=#522 id=522 data-nosnippet>522</a>            node_id: <span class="number">2</span>,
-<a href=#523 id=523 data-nosnippet>523</a>            usearch_key: <span class="number">101</span>,
-<a href=#524 id=524 data-nosnippet>524</a>        });
-<a href=#525 id=525 data-nosnippet>525</a>        mappings.mappings.push(VectorMapping {
-<a href=#526 id=526 data-nosnippet>526</a>            node_id: <span class="number">3</span>,
-<a href=#527 id=527 data-nosnippet>527</a>            usearch_key: <span class="number">102</span>,
-<a href=#528 id=528 data-nosnippet>528</a>        });
-<a href=#529 id=529 data-nosnippet>529</a>        mappings.deleted_ids.push(<span class="number">99</span>);
-<a href=#530 id=530 data-nosnippet>530</a>
-<a href=#531 id=531 data-nosnippet>531</a>        save_vector_mappings(<span class="kw-2">&amp;</span>mappings, <span class="kw-2">&amp;</span>path).unwrap();
-<a href=#532 id=532 data-nosnippet>532</a>        <span class="kw">let </span>loaded = load_vector_mappings(<span class="kw-2">&amp;</span>path).unwrap();
-<a href=#533 id=533 data-nosnippet>533</a>
-<a href=#534 id=534 data-nosnippet>534</a>        <span class="macro">assert_eq!</span>(loaded.count, <span class="number">3</span>);
-<a href=#535 id=535 data-nosnippet>535</a>        <span class="macro">assert_eq!</span>(loaded.mappings.len(), <span class="number">3</span>);
-<a href=#536 id=536 data-nosnippet>536</a>        <span class="macro">assert_eq!</span>(loaded.deleted_ids, <span class="macro">vec!</span>[<span class="number">99</span>]);
-<a href=#537 id=537 data-nosnippet>537</a>    }
-<a href=#538 id=538 data-nosnippet>538</a>
-<a href=#539 id=539 data-nosnippet>539</a>    <span class="comment">// ── Encryption-at-rest tests (Issue #481) ────────────────────────
-<a href=#540 id=540 data-nosnippet>540</a>
-<a href=#541 id=541 data-nosnippet>541</a>    </span><span class="kw">fn </span>enc_test_cipher() -&gt; Arc&lt;<span class="kw">dyn </span>Cipher&gt; {
-<a href=#542 id=542 data-nosnippet>542</a>        <span class="kw">use </span><span class="kw">crate</span>::encryption::Aes256GcmCipher;
-<a href=#543 id=543 data-nosnippet>543</a>        <span class="kw">use </span>zeroize::Zeroizing;
-<a href=#544 id=544 data-nosnippet>544</a>        <span class="kw">let </span><span class="kw-2">mut </span>key = Zeroizing::new([<span class="number">0u8</span>; <span class="number">32</span>]);
-<a href=#545 id=545 data-nosnippet>545</a>        key[<span class="number">3</span>] = <span class="number">0x9C</span>;
-<a href=#546 id=546 data-nosnippet>546</a>        Arc::new(Aes256GcmCipher::new(<span class="kw-2">&amp;</span>key))
-<a href=#547 id=547 data-nosnippet>547</a>    }
-<a href=#548 id=548 data-nosnippet>548</a>
-<a href=#549 id=549 data-nosnippet>549</a>    <span class="attr">#[test]
-<a href=#550 id=550 data-nosnippet>550</a>    </span><span class="kw">fn </span>test_vector_meta_encrypted_round_trip() {
-<a href=#551 id=551 data-nosnippet>551</a>        <span class="kw">let </span>dir = tempdir().unwrap();
-<a href=#552 id=552 data-nosnippet>552</a>        <span class="kw">let </span>path = dir.path().join(<span class="string">"meta.idx"</span>);
-<a href=#553 id=553 data-nosnippet>553</a>        <span class="kw">let </span>cipher = enc_test_cipher();
-<a href=#554 id=554 data-nosnippet>554</a>
-<a href=#555 id=555 data-nosnippet>555</a>        <span class="kw">let </span>config = PersistedHnswConfig {
-<a href=#556 id=556 data-nosnippet>556</a>            m: <span class="number">16</span>,
-<a href=#557 id=557 data-nosnippet>557</a>            ef_construction: <span class="number">128</span>,
-<a href=#558 id=558 data-nosnippet>558</a>            ef_search: <span class="number">64</span>,
-<a href=#559 id=559 data-nosnippet>559</a>        };
-<a href=#560 id=560 data-nosnippet>560</a>        <span class="kw">let </span>meta = new_vector_meta(<span class="string">"embedding"</span>, <span class="number">384</span>, <span class="number">0</span>, config);
-<a href=#561 id=561 data-nosnippet>561</a>
-<a href=#562 id=562 data-nosnippet>562</a>        save_vector_meta_with_cipher(<span class="kw-2">&amp;</span>meta, <span class="kw-2">&amp;</span>path, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>cipher)).unwrap();
-<a href=#563 id=563 data-nosnippet>563</a>        <span class="macro">assert!</span>(<span class="kw">super</span>::<span class="kw">super</span>::common::is_encrypted_index(
-<a href=#564 id=564 data-nosnippet>564</a>            <span class="kw-2">&amp;</span>std::fs::read(<span class="kw-2">&amp;</span>path).unwrap()
-<a href=#565 id=565 data-nosnippet>565</a>        ));
-<a href=#566 id=566 data-nosnippet>566</a>
-<a href=#567 id=567 data-nosnippet>567</a>        <span class="kw">let </span>loaded = load_vector_meta_with_cipher(<span class="kw-2">&amp;</span>path, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>cipher)).unwrap();
-<a href=#568 id=568 data-nosnippet>568</a>        <span class="macro">assert_eq!</span>(loaded.property_name, <span class="string">"embedding"</span>);
-<a href=#569 id=569 data-nosnippet>569</a>        <span class="macro">assert_eq!</span>(loaded.dimensions, <span class="number">384</span>);
-<a href=#570 id=570 data-nosnippet>570</a>
-<a href=#571 id=571 data-nosnippet>571</a>        <span class="comment">// Fails closed without a cipher; legacy plaintext still loads with one.
-<a href=#572 id=572 data-nosnippet>572</a>        </span><span class="macro">assert!</span>(load_vector_meta_with_cipher(<span class="kw-2">&amp;</span>path, <span class="prelude-val">None</span>).is_err());
-<a href=#573 id=573 data-nosnippet>573</a>        save_vector_meta(<span class="kw-2">&amp;</span>meta, <span class="kw-2">&amp;</span>path).unwrap();
-<a href=#574 id=574 data-nosnippet>574</a>        <span class="macro">assert_eq!</span>(
-<a href=#575 id=575 data-nosnippet>575</a>            load_vector_meta_with_cipher(<span class="kw-2">&amp;</span>path, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>cipher))
-<a href=#576 id=576 data-nosnippet>576</a>                .unwrap()
-<a href=#577 id=577 data-nosnippet>577</a>                .dimensions,
-<a href=#578 id=578 data-nosnippet>578</a>            <span class="number">384
-<a href=#579 id=579 data-nosnippet>579</a>        </span>);
-<a href=#580 id=580 data-nosnippet>580</a>    }
-<a href=#581 id=581 data-nosnippet>581</a>
-<a href=#582 id=582 data-nosnippet>582</a>    <span class="attr">#[test]
-<a href=#583 id=583 data-nosnippet>583</a>    </span><span class="kw">fn </span>test_vector_mappings_encrypted_round_trip() {
-<a href=#584 id=584 data-nosnippet>584</a>        <span class="kw">let </span>dir = tempdir().unwrap();
-<a href=#585 id=585 data-nosnippet>585</a>        <span class="kw">let </span>path = dir.path().join(<span class="string">"mappings.idx"</span>);
-<a href=#586 id=586 data-nosnippet>586</a>        <span class="kw">let </span>cipher = enc_test_cipher();
-<a href=#587 id=587 data-nosnippet>587</a>
-<a href=#588 id=588 data-nosnippet>588</a>        <span class="kw">let </span><span class="kw-2">mut </span>mappings = new_vector_mappings();
-<a href=#589 id=589 data-nosnippet>589</a>        mappings.count = <span class="number">1</span>;
-<a href=#590 id=590 data-nosnippet>590</a>        mappings.mappings.push(VectorMapping {
-<a href=#591 id=591 data-nosnippet>591</a>            node_id: <span class="number">5</span>,
-<a href=#592 id=592 data-nosnippet>592</a>            usearch_key: <span class="number">500</span>,
-<a href=#593 id=593 data-nosnippet>593</a>        });
-<a href=#594 id=594 data-nosnippet>594</a>
-<a href=#595 id=595 data-nosnippet>595</a>        save_vector_mappings_with_cipher(<span class="kw-2">&amp;</span>mappings, <span class="kw-2">&amp;</span>path, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>cipher)).unwrap();
-<a href=#596 id=596 data-nosnippet>596</a>        <span class="macro">assert!</span>(<span class="kw">super</span>::<span class="kw">super</span>::common::is_encrypted_index(
-<a href=#597 id=597 data-nosnippet>597</a>            <span class="kw-2">&amp;</span>std::fs::read(<span class="kw-2">&amp;</span>path).unwrap()
-<a href=#598 id=598 data-nosnippet>598</a>        ));
-<a href=#599 id=599 data-nosnippet>599</a>
-<a href=#600 id=600 data-nosnippet>600</a>        <span class="kw">let </span>loaded = load_vector_mappings_with_cipher(<span class="kw-2">&amp;</span>path, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>cipher)).unwrap();
-<a href=#601 id=601 data-nosnippet>601</a>        <span class="macro">assert_eq!</span>(loaded.count, <span class="number">1</span>);
-<a href=#602 id=602 data-nosnippet>602</a>        <span class="macro">assert_eq!</span>(loaded.mappings[<span class="number">0</span>].usearch_key, <span class="number">500</span>);
-<a href=#603 id=603 data-nosnippet>603</a>    }
-<a href=#604 id=604 data-nosnippet>604</a>
-<a href=#605 id=605 data-nosnippet>605</a>    <span class="attr">#[test]
-<a href=#606 id=606 data-nosnippet>606</a>    </span><span class="kw">fn </span>test_snapshot_meta_round_trip() {
-<a href=#607 id=607 data-nosnippet>607</a>        <span class="kw">let </span>dir = tempdir().unwrap();
-<a href=#608 id=608 data-nosnippet>608</a>        <span class="kw">let </span>path = dir.path().join(<span class="string">"snapshot.meta"</span>);
-<a href=#609 id=609 data-nosnippet>609</a>
-<a href=#610 id=610 data-nosnippet>610</a>        <span class="kw">let </span>meta = VectorSnapshotMeta {
-<a href=#611 id=611 data-nosnippet>611</a>            snapshot_id: <span class="number">42</span>,
-<a href=#612 id=612 data-nosnippet>612</a>            snapshot_type: PersistedSnapshotType::Full,
-<a href=#613 id=613 data-nosnippet>613</a>            timestamp: <span class="number">1234567890</span>,
-<a href=#614 id=614 data-nosnippet>614</a>            vector_count: <span class="number">1000</span>,
-<a href=#615 id=615 data-nosnippet>615</a>            config: PersistedHnswConfig {
-<a href=#616 id=616 data-nosnippet>616</a>                m: <span class="number">16</span>,
-<a href=#617 id=617 data-nosnippet>617</a>                ef_construction: <span class="number">128</span>,
-<a href=#618 id=618 data-nosnippet>618</a>                ef_search: <span class="number">64</span>,
-<a href=#619 id=619 data-nosnippet>619</a>            },
-<a href=#620 id=620 data-nosnippet>620</a>            base_snapshot_id: <span class="prelude-val">None</span>,
-<a href=#621 id=621 data-nosnippet>621</a>        };
-<a href=#622 id=622 data-nosnippet>622</a>
-<a href=#623 id=623 data-nosnippet>623</a>        save_snapshot_meta(<span class="kw-2">&amp;</span>meta, <span class="kw-2">&amp;</span>path).unwrap();
-<a href=#624 id=624 data-nosnippet>624</a>        <span class="kw">let </span>loaded = load_snapshot_meta(<span class="kw-2">&amp;</span>path).unwrap();
-<a href=#625 id=625 data-nosnippet>625</a>
-<a href=#626 id=626 data-nosnippet>626</a>        <span class="macro">assert_eq!</span>(loaded.snapshot_id, <span class="number">42</span>);
-<a href=#627 id=627 data-nosnippet>627</a>        <span class="macro">assert_eq!</span>(loaded.vector_count, <span class="number">1000</span>);
-<a href=#628 id=628 data-nosnippet>628</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(loaded.snapshot_type, PersistedSnapshotType::Full));
-<a href=#629 id=629 data-nosnippet>629</a>    }
-<a href=#630 id=630 data-nosnippet>630</a>
-<a href=#631 id=631 data-nosnippet>631</a>    <span class="doccomment">/// `true` if any plaintext native-usearch temp file was leaked into `dir`.
-<a href=#632 id=632 data-nosnippet>632</a>    </span><span class="kw">fn </span>any_aeix_temp_present(dir: <span class="kw-2">&amp;</span>Path) -&gt; bool {
-<a href=#633 id=633 data-nosnippet>633</a>        std::fs::read_dir(dir).unwrap().flatten().any(|e| {
-<a href=#634 id=634 data-nosnippet>634</a>            e.file_name()
-<a href=#635 id=635 data-nosnippet>635</a>                .to_string_lossy()
-<a href=#636 id=636 data-nosnippet>636</a>                .starts_with(<span class="string">".aeix-usearch-tmp"</span>)
-<a href=#637 id=637 data-nosnippet>637</a>        })
-<a href=#638 id=638 data-nosnippet>638</a>    }
-<a href=#639 id=639 data-nosnippet>639</a>
-<a href=#640 id=640 data-nosnippet>640</a>    <span class="attr">#[test]
-<a href=#641 id=641 data-nosnippet>641</a>    </span><span class="kw">fn </span>test_native_usearch_encrypted_round_trip_and_fail_closed() {
-<a href=#642 id=642 data-nosnippet>642</a>        <span class="kw">use </span><span class="kw">crate</span>::core::id::NodeId;
-<a href=#643 id=643 data-nosnippet>643</a>        <span class="kw">use </span><span class="kw">crate</span>::index::vector::{DistanceMetric, HnswConfig, HnswIndex, VectorIndex};
-<a href=#644 id=644 data-nosnippet>644</a>
-<a href=#645 id=645 data-nosnippet>645</a>        <span class="kw">let </span>dir = tempdir().unwrap();
-<a href=#646 id=646 data-nosnippet>646</a>        <span class="kw">let </span>path = dir.path().join(<span class="string">"current.usearch"</span>);
-<a href=#647 id=647 data-nosnippet>647</a>        <span class="kw">let </span>cipher = enc_test_cipher();
-<a href=#648 id=648 data-nosnippet>648</a>
-<a href=#649 id=649 data-nosnippet>649</a>        <span class="kw">let </span>config = HnswConfig::new(<span class="number">4</span>, DistanceMetric::Cosine);
-<a href=#650 id=650 data-nosnippet>650</a>        <span class="kw">let </span>index = HnswIndex::new(config.clone()).unwrap();
-<a href=#651 id=651 data-nosnippet>651</a>        index
-<a href=#652 id=652 data-nosnippet>652</a>            .add(NodeId::new(<span class="number">1</span>).unwrap(), <span class="kw-2">&amp;</span>[<span class="number">1.0</span>, <span class="number">0.0</span>, <span class="number">0.0</span>, <span class="number">0.0</span>])
-<a href=#653 id=653 data-nosnippet>653</a>            .unwrap();
-<a href=#654 id=654 data-nosnippet>654</a>        index
-<a href=#655 id=655 data-nosnippet>655</a>            .add(NodeId::new(<span class="number">2</span>).unwrap(), <span class="kw-2">&amp;</span>[<span class="number">0.0</span>, <span class="number">1.0</span>, <span class="number">0.0</span>, <span class="number">0.0</span>])
-<a href=#656 id=656 data-nosnippet>656</a>            .unwrap();
-<a href=#657 id=657 data-nosnippet>657</a>
-<a href=#658 id=658 data-nosnippet>658</a>        <span class="kw">let </span>ring = <span class="kw">super</span>::<span class="kw">super</span>::common::IndexKeyring::single(cipher.clone());
-<a href=#659 id=659 data-nosnippet>659</a>        save_hnsw_index_with_keyring(<span class="kw-2">&amp;</span>index, <span class="kw-2">&amp;</span>path, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>ring)).unwrap();
-<a href=#660 id=660 data-nosnippet>660</a>
-<a href=#661 id=661 data-nosnippet>661</a>        <span class="comment">// Both the native index file and its mappings sidecar are encrypted at
-<a href=#662 id=662 data-nosnippet>662</a>        // rest (carry the AEIX header).
-<a href=#663 id=663 data-nosnippet>663</a>        </span><span class="macro">assert!</span>(
-<a href=#664 id=664 data-nosnippet>664</a>            native_file_is_encrypted(<span class="kw-2">&amp;</span>path),
-<a href=#665 id=665 data-nosnippet>665</a>            <span class="string">"native index not encrypted on disk"
-<a href=#666 id=666 data-nosnippet>666</a>        </span>);
-<a href=#667 id=667 data-nosnippet>667</a>        <span class="kw">let </span>sidecar = path.with_extension(<span class="string">"usearch.mappings"</span>);
-<a href=#668 id=668 data-nosnippet>668</a>        <span class="macro">assert!</span>(
-<a href=#669 id=669 data-nosnippet>669</a>            native_file_is_encrypted(<span class="kw-2">&amp;</span>sidecar),
-<a href=#670 id=670 data-nosnippet>670</a>            <span class="string">"mappings sidecar not encrypted on disk"
-<a href=#671 id=671 data-nosnippet>671</a>        </span>);
-<a href=#672 id=672 data-nosnippet>672</a>        <span class="comment">// No decrypted-plaintext temp files leaked after save.
-<a href=#673 id=673 data-nosnippet>673</a>        </span><span class="macro">assert!</span>(
-<a href=#674 id=674 data-nosnippet>674</a>            !any_aeix_temp_present(dir.path()),
-<a href=#675 id=675 data-nosnippet>675</a>            <span class="string">"plaintext temp file leaked after save"
-<a href=#676 id=676 data-nosnippet>676</a>        </span>);
-<a href=#677 id=677 data-nosnippet>677</a>
-<a href=#678 id=678 data-nosnippet>678</a>        <span class="comment">// Correct key =&gt; decrypts to a temp file, loads, and the vectors survive.
-<a href=#679 id=679 data-nosnippet>679</a>        </span><span class="kw">let </span>loaded = load_hnsw_index_with_keyring(<span class="kw-2">&amp;</span>path, config.clone(), <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>ring)).unwrap();
-<a href=#680 id=680 data-nosnippet>680</a>        <span class="macro">assert_eq!</span>(loaded.len(), <span class="number">2</span>);
-<a href=#681 id=681 data-nosnippet>681</a>        <span class="macro">assert!</span>(
-<a href=#682 id=682 data-nosnippet>682</a>            !any_aeix_temp_present(dir.path()),
-<a href=#683 id=683 data-nosnippet>683</a>            <span class="string">"plaintext temp file leaked after load"
-<a href=#684 id=684 data-nosnippet>684</a>        </span>);
-<a href=#685 id=685 data-nosnippet>685</a>
-<a href=#686 id=686 data-nosnippet>686</a>        <span class="comment">// Fails closed: encrypted on disk but no cipher supplied. The error
-<a href=#687 id=687 data-nosnippet>687</a>        // message names the missing key and leaks no plaintext / no temp file.
-<a href=#688 id=688 data-nosnippet>688</a>        </span><span class="kw">let </span>err = load_hnsw_index_with_keyring(<span class="kw-2">&amp;</span>path, config.clone(), <span class="prelude-val">None</span>).unwrap_err();
-<a href=#689 id=689 data-nosnippet>689</a>        <span class="macro">assert!</span>(
-<a href=#690 id=690 data-nosnippet>690</a>            <span class="macro">format!</span>(<span class="string">"{err}"</span>).contains(<span class="string">"no encryption key"</span>),
-<a href=#691 id=691 data-nosnippet>691</a>            <span class="string">"expected fail-closed missing-key error, got: {err}"
-<a href=#692 id=692 data-nosnippet>692</a>        </span>);
-<a href=#693 id=693 data-nosnippet>693</a>        <span class="macro">assert!</span>(
-<a href=#694 id=694 data-nosnippet>694</a>            !any_aeix_temp_present(dir.path()),
-<a href=#695 id=695 data-nosnippet>695</a>            <span class="string">"temp leaked on fail-closed load"
-<a href=#696 id=696 data-nosnippet>696</a>        </span>);
-<a href=#697 id=697 data-nosnippet>697</a>
-<a href=#698 id=698 data-nosnippet>698</a>        <span class="comment">// Wrong key =&gt; authentication failure, never the original data, and the
-<a href=#699 id=699 data-nosnippet>699</a>        // decrypted-plaintext temp files are cleaned up on the error path.
-<a href=#700 id=700 data-nosnippet>700</a>        </span><span class="kw">let </span>wrong = {
-<a href=#701 id=701 data-nosnippet>701</a>            <span class="kw">use </span><span class="kw">crate</span>::encryption::Aes256GcmCipher;
-<a href=#702 id=702 data-nosnippet>702</a>            <span class="kw">use </span>zeroize::Zeroizing;
-<a href=#703 id=703 data-nosnippet>703</a>            <span class="kw">let </span><span class="kw-2">mut </span>k = Zeroizing::new([<span class="number">0u8</span>; <span class="number">32</span>]);
-<a href=#704 id=704 data-nosnippet>704</a>            k[<span class="number">7</span>] = <span class="number">0x5A</span>;
-<a href=#705 id=705 data-nosnippet>705</a>            Arc::new(Aes256GcmCipher::new(<span class="kw-2">&amp;</span>k)) <span class="kw">as </span>Arc&lt;<span class="kw">dyn </span>Cipher&gt;
-<a href=#706 id=706 data-nosnippet>706</a>        };
-<a href=#707 id=707 data-nosnippet>707</a>        <span class="kw">let </span>wrong_ring = <span class="kw">super</span>::<span class="kw">super</span>::common::IndexKeyring::single(wrong);
-<a href=#708 id=708 data-nosnippet>708</a>        <span class="macro">assert!</span>(load_hnsw_index_with_keyring(<span class="kw-2">&amp;</span>path, config, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>wrong_ring)).is_err());
-<a href=#709 id=709 data-nosnippet>709</a>        <span class="macro">assert!</span>(
-<a href=#710 id=710 data-nosnippet>710</a>            !any_aeix_temp_present(dir.path()),
-<a href=#711 id=711 data-nosnippet>711</a>            <span class="string">"temp leaked on wrong-key load"
-<a href=#712 id=712 data-nosnippet>712</a>        </span>);
-<a href=#713 id=713 data-nosnippet>713</a>    }
-<a href=#714 id=714 data-nosnippet>714</a>}
+<a href=#463 id=463 data-nosnippet>463</a><span class="doccomment">/// Load the native HNSW index, transparently decrypting `current.usearch` and
+<a href=#464 id=464 data-nosnippet>464</a>/// its sidecar first if they carry the `AEIX` header (Issue #481).
+<a href=#465 id=465 data-nosnippet>465</a>///
+<a href=#466 id=466 data-nosnippet>466</a>/// A legacy plaintext file (no header) is handed straight to usearch with no
+<a href=#467 id=467 data-nosnippet>467</a>/// temp shuffle, so the plaintext path is unchanged.
+<a href=#468 id=468 data-nosnippet>468</a>/// Load the native HNSW index, decrypting via an
+<a href=#469 id=469 data-nosnippet>469</a>/// [`IndexKeyring`](super::common::IndexKeyring) that dispatches on the header
+<a href=#470 id=470 data-nosnippet>470</a>/// `key_version` (Issue #488 key rotation). A legacy plaintext file loads
+<a href=#471 id=471 data-nosnippet>471</a>/// directly.
+<a href=#472 id=472 data-nosnippet>472</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>load_hnsw_index_with_keyring(
+<a href=#473 id=473 data-nosnippet>473</a>    real_path: <span class="kw-2">&amp;</span>Path,
+<a href=#474 id=474 data-nosnippet>474</a>    config: <span class="kw">crate</span>::index::vector::HnswConfig,
+<a href=#475 id=475 data-nosnippet>475</a>    keyring: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span><span class="kw">super</span>::common::IndexKeyring&gt;,
+<a href=#476 id=476 data-nosnippet>476</a>) -&gt; <span class="kw">crate</span>::core::error::Result&lt;<span class="kw">crate</span>::index::vector::HnswIndex&gt; {
+<a href=#477 id=477 data-nosnippet>477</a>    <span class="kw">use </span><span class="kw">crate</span>::index::vector::HnswIndex;
+<a href=#478 id=478 data-nosnippet>478</a>
+<a href=#479 id=479 data-nosnippet>479</a>    <span class="kw">if </span>!native_file_is_encrypted(real_path) {
+<a href=#480 id=480 data-nosnippet>480</a>        <span class="kw">return </span>HnswIndex::load(real_path, config);
+<a href=#481 id=481 data-nosnippet>481</a>    }
+<a href=#482 id=482 data-nosnippet>482</a>
+<a href=#483 id=483 data-nosnippet>483</a>    <span class="kw">if </span>keyring.is_none() {
+<a href=#484 id=484 data-nosnippet>484</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">crate</span>::core::error::Error::Vector(
+<a href=#485 id=485 data-nosnippet>485</a>            <span class="kw">crate</span>::core::error::VectorError::IndexError(
+<a href=#486 id=486 data-nosnippet>486</a>                <span class="string">"usearch index is encrypted but no encryption key is configured"</span>.to_string(),
+<a href=#487 id=487 data-nosnippet>487</a>            ),
+<a href=#488 id=488 data-nosnippet>488</a>        ));
+<a href=#489 id=489 data-nosnippet>489</a>    }
+<a href=#490 id=490 data-nosnippet>490</a>
+<a href=#491 id=491 data-nosnippet>491</a>    <span class="kw">let </span>temp_base = native_temp_base(real_path);
+<a href=#492 id=492 data-nosnippet>492</a>    <span class="kw">let </span>temp_mappings = temp_base.with_extension(<span class="string">"usearch.mappings"</span>);
+<a href=#493 id=493 data-nosnippet>493</a>    <span class="kw">let </span>real_mappings = real_path.with_extension(<span class="string">"usearch.mappings"</span>);
+<a href=#494 id=494 data-nosnippet>494</a>    <span class="kw">let </span>_guard = TempFileGuard::new(<span class="macro">vec!</span>[temp_base.clone(), temp_mappings.clone()]);
+<a href=#495 id=495 data-nosnippet>495</a>
+<a href=#496 id=496 data-nosnippet>496</a>    decrypt_file_to_with_keyring(
+<a href=#497 id=497 data-nosnippet>497</a>        real_path,
+<a href=#498 id=498 data-nosnippet>498</a>        <span class="kw-2">&amp;</span>temp_base,
+<a href=#499 id=499 data-nosnippet>499</a>        <span class="kw">super</span>::MAX_MMAP_FILE_SIZE,
+<a href=#500 id=500 data-nosnippet>500</a>        <span class="string">"usearch index"</span>,
+<a href=#501 id=501 data-nosnippet>501</a>        keyring,
+<a href=#502 id=502 data-nosnippet>502</a>    )
+<a href=#503 id=503 data-nosnippet>503</a>    .map_err(native_enc_err)<span class="question-mark">?</span>;
+<a href=#504 id=504 data-nosnippet>504</a>    decrypt_file_to_with_keyring(
+<a href=#505 id=505 data-nosnippet>505</a>        <span class="kw-2">&amp;</span>real_mappings,
+<a href=#506 id=506 data-nosnippet>506</a>        <span class="kw-2">&amp;</span>temp_mappings,
+<a href=#507 id=507 data-nosnippet>507</a>        <span class="kw">super</span>::MAX_VECTOR_INDEX_FILE_SIZE,
+<a href=#508 id=508 data-nosnippet>508</a>        <span class="string">"usearch mappings"</span>,
+<a href=#509 id=509 data-nosnippet>509</a>        keyring,
+<a href=#510 id=510 data-nosnippet>510</a>    )
+<a href=#511 id=511 data-nosnippet>511</a>    .map_err(native_enc_err)<span class="question-mark">?</span>;
+<a href=#512 id=512 data-nosnippet>512</a>
+<a href=#513 id=513 data-nosnippet>513</a>    HnswIndex::load(<span class="kw-2">&amp;</span>temp_base, config)
+<a href=#514 id=514 data-nosnippet>514</a>}
+<a href=#515 id=515 data-nosnippet>515</a>
+<a href=#516 id=516 data-nosnippet>516</a><span class="doccomment">/// Sniff the first bytes of `path` for the `AEIX` encrypted-index header
+<a href=#517 id=517 data-nosnippet>517</a>/// without reading the whole (potentially huge) native index file.
+<a href=#518 id=518 data-nosnippet>518</a></span><span class="kw">fn </span>native_file_is_encrypted(path: <span class="kw-2">&amp;</span>Path) -&gt; bool {
+<a href=#519 id=519 data-nosnippet>519</a>    <span class="kw">use </span>std::io::Read;
+<a href=#520 id=520 data-nosnippet>520</a>    <span class="kw">let </span><span class="kw-2">mut </span>header = [<span class="number">0u8</span>; <span class="kw">super</span>::common::ENC_HEADER_LEN];
+<a href=#521 id=521 data-nosnippet>521</a>    <span class="kw">match </span>std::fs::File::open(path).and_then(|<span class="kw-2">mut </span>f| f.read_exact(<span class="kw-2">&amp;mut </span>header)) {
+<a href=#522 id=522 data-nosnippet>522</a>        <span class="prelude-val">Ok</span>(()) =&gt; <span class="kw">super</span>::common::is_encrypted_index(<span class="kw-2">&amp;</span>header),
+<a href=#523 id=523 data-nosnippet>523</a>        <span class="prelude-val">Err</span>(<span class="kw">_</span>) =&gt; <span class="bool-val">false</span>,
+<a href=#524 id=524 data-nosnippet>524</a>    }
+<a href=#525 id=525 data-nosnippet>525</a>}
+<a href=#526 id=526 data-nosnippet>526</a>
+<a href=#527 id=527 data-nosnippet>527</a><span class="doccomment">/// Map an index-persistence error from the native encrypt/decrypt shuffle into
+<a href=#528 id=528 data-nosnippet>528</a>/// the vector-index error channel used by `HnswIndex::save`/`load`. The message
+<a href=#529 id=529 data-nosnippet>529</a>/// never contains key material (it is derived from `IndexPersistenceError`,
+<a href=#530 id=530 data-nosnippet>530</a>/// which carries only paths and cipher-opaque failure strings).
+<a href=#531 id=531 data-nosnippet>531</a></span><span class="kw">fn </span>native_enc_err(e: IndexPersistenceError) -&gt; <span class="kw">crate</span>::core::error::Error {
+<a href=#532 id=532 data-nosnippet>532</a>    <span class="kw">crate</span>::core::error::Error::Vector(<span class="kw">crate</span>::core::error::VectorError::IndexError(<span class="macro">format!</span>(
+<a href=#533 id=533 data-nosnippet>533</a>        <span class="string">"native usearch index encryption/decryption failed: {e}"
+<a href=#534 id=534 data-nosnippet>534</a>    </span>)))
+<a href=#535 id=535 data-nosnippet>535</a>}
+<a href=#536 id=536 data-nosnippet>536</a>
+<a href=#537 id=537 data-nosnippet>537</a><span class="attr">#[cfg(test)]
+<a href=#538 id=538 data-nosnippet>538</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

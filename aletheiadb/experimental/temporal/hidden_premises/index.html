@@ -1,0 +1,52 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Hidden premises: live conclusions a namespace scope can see whose upstream lineage reaches facts outside that scope (derivation lineage x namespaces). Hidden premises: which conclusions a scope can see rest on facts it cannot."><title>aletheiadb::experimental::temporal::hidden_premises - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module hidden_premises</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../../../aletheiadb/index.html">aletheiadb</a><span class="version">0.5.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module hidden_<wbr>premises</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#rule" title="Rule">Rule</a></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#constants" title="Constants">Constants</a></li><li><a href="#functions" title="Functions">Functions</a></li></ul></section><div id="rustdoc-modnav"><h2><a href="../index.html">In aletheiadb::<wbr>experimental::<wbr>temporal</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../../../index.html">aletheiadb</a>::<wbr><a href="../../index.html">experimental</a>::<wbr><a href="../index.html">temporal</a></div><h1>Module <span>hidden_<wbr>premises</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../../../src/aletheiadb/experimental/temporal/hidden_premises.rs.html#1-335">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Hidden premises: live conclusions a namespace scope can see whose upstream
+lineage reaches facts outside that scope (derivation lineage x namespaces).
+Hidden premises: which conclusions a scope can see rest on facts it cannot.</p>
+<p><a href="../../../db/namespace_query/index.html" title="mod aletheiadb::db::namespace_query">Namespaces</a> let several agents share one
+database: a scoped read sees only entities whose namespace is in its scope.
+<a href="../../../db/lineage/index.html" title="mod aletheiadb::db::lineage">Derivation lineage</a> records, per conclusion, the exact
+fact versions it was computed from, and it ignores namespaces: a conclusion
+in <code>shared</code> may be derived from a note in <code>agent:planner</code>’s private scratch.
+An agent scoped to <code>shared</code> then sees the conclusion but can never read, or
+check, what it rests on.</p>
+<p>This module joins the two into one audit. For a reader scope <code>S</code> it lists
+every conclusion in force that <code>S</code> can see whose upstream lineage closure
+reaches a fact outside <code>S</code>, with each hidden premise, its namespace and its
+hop depth. The same call answers two questions:</p>
+<ul>
+<li><em>“Can agent X audit everything it sees?”</em>: scope <code>shared + agent:X</code>.</li>
+<li><em>“Did a private note get promoted into the shared knowledge base?”</em>:
+scope <code>shared</code>.</li>
+</ul>
+<h2 id="rule"><a class="doc-anchor" href="#rule">§</a>Rule</h2>
+<ul>
+<li>A <em>conclusion in force</em> is a lineage record whose derived version is fresh,
+exactly as in <a href="../stale_premises/index.html" title="mod aletheiadb::experimental::temporal::stale_premises"><code>stale_premises</code></a>: its entity is live
+and no non-structural version was written after it.</li>
+<li>It is <em>audited</em> when its entity’s namespace is in <code>S</code>.</li>
+<li>Its closure is the transitive upstream lineage of the derived version over
+every recorded lineage record (no depth bound; lineage is acyclic because a
+source is always written before what is derived from it). Each reached
+version has its minimum hop depth.</li>
+<li>A closure entry is <em>hidden</em> when its entity’s namespace is not in <code>S</code>. The
+walk continues through hidden entries, so a visible fact behind a hidden
+one counts as visible and a hidden fact behind a visible one is still
+found.</li>
+<li>A conclusion is reported when its closure has at least one hidden entry.</li>
+</ul>
+<p>A namespace is immutable for the life of an entity, so it is read from the
+pinned version in history; a deleted premise still has one. If it cannot be
+derived (a delta whose reconstruction fails), the entity resolves to the
+reserved fail-closed sentinel, which no user scope contains, so it reports
+as hidden rather than visible.</p>
+<p>Conclusions are ordered by derived version, ascending; hidden premises by
+depth, then version.</p>
+<p>Read-only: one copy of the lineage records, then one <code>historical</code> read guard
+(current-storage membership checks under it, as <code>upstream_lineage</code> does).
+No write, no new lock, no on-disk state. Compiled only with
+<code>semantic-temporal</code>.</p>
+<p>Namespaces are a visibility axis, not a security boundary: the report names
+out-of-scope entities and their namespaces, so it is an operator’s audit, not
+a read to hand to the scoped agent itself.</p>
+<p>Plan: <code>docs/plans/2026-12-13-hidden-premises.md</code>.</p>
+</div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.HiddenConclusion.html" title="struct aletheiadb::experimental::temporal::hidden_premises::HiddenConclusion">Hidden<wbr>Conclusion</a></dt><dd>A conclusion in force, visible in the scope, that rests on hidden facts.</dd><dt><a class="struct" href="struct.HiddenPremise.html" title="struct aletheiadb::experimental::temporal::hidden_premises::HiddenPremise">Hidden<wbr>Premise</a></dt><dd>One fact in a conclusion’s upstream closure that the scope cannot see.</dd><dt><a class="struct" href="struct.HiddenPremiseQuery.html" title="struct aletheiadb::experimental::temporal::hidden_premises::HiddenPremiseQuery">Hidden<wbr>Premise<wbr>Query</a></dt><dd>Bounds for <a href="../../../db/struct.AletheiaDB.html#method.hidden_premises" title="method aletheiadb::db::AletheiaDB::hidden_premises"><code>AletheiaDB::hidden_premises</code></a>.</dd><dt><a class="struct" href="struct.HiddenPremiseReport.html" title="struct aletheiadb::experimental::temporal::hidden_premises::HiddenPremiseReport">Hidden<wbr>Premise<wbr>Report</a></dt><dd>Result of <a href="../../../db/struct.AletheiaDB.html#method.hidden_premises" title="method aletheiadb::db::AletheiaDB::hidden_premises"><code>AletheiaDB::hidden_premises</code></a>.</dd></dl><h2 id="constants" class="section-header">Constants<a href="#constants" class="anchor">§</a></h2><dl class="item-table"><dt><a class="constant" href="constant.DEFAULT_HIDDEN_PREMISE_LIMIT.html" title="constant aletheiadb::experimental::temporal::hidden_premises::DEFAULT_HIDDEN_PREMISE_LIMIT">DEFAULT_<wbr>HIDDEN_<wbr>PREMISE_<wbr>LIMIT</a></dt><dd>Page size when the caller sets none.</dd><dt><a class="constant" href="constant.MAX_HIDDEN_PREMISE_LIMIT.html" title="constant aletheiadb::experimental::temporal::hidden_premises::MAX_HIDDEN_PREMISE_LIMIT">MAX_<wbr>HIDDEN_<wbr>PREMISE_<wbr>LIMIT</a></dt><dd>Largest page a caller may ask for.</dd></dl><h2 id="functions" class="section-header">Functions<a href="#functions" class="anchor">§</a></h2><dl class="item-table"><dt><a class="fn" href="fn.find_hidden_premises.html" title="fn aletheiadb::experimental::temporal::hidden_premises::find_hidden_premises">find_<wbr>hidden_<wbr>premises</a></dt><dd>Every audited conclusion among <code>records</code> with a hidden premise, ordered by
+derived version, and the number of conclusions audited.</dd></dl></section></div></main></body></html>

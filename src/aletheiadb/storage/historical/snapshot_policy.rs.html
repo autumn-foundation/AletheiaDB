@@ -1,4 +1,4 @@
-<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/storage/historical/snapshot_policy.rs`."><title>snapshot_policy.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-17e0aaed.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.97.1 (8bab26f4f 2026-07-14)" data-channel="1.97.1" data-search-js="search-fd9372ac.js" data-stringdex-js="stringdex-2da4960a.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../src-files.js"></script><script defer src="../../../../static.files/main-fcd733ba.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-f7c3ffd8.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">aletheiadb/storage/historical/</div>snapshot_policy.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Per-entity temporal vector snapshot policy (Issue #383).
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/storage/historical/snapshot_policy.rs`."><title>snapshot_policy.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../src-files.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">aletheiadb/storage/historical/</div>snapshot_policy.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Per-entity temporal vector snapshot policy (Issue #383).
 <a href=#2 id=2 data-nosnippet>2</a>//!
 <a href=#3 id=3 data-nosnippet>3</a>//! The pre-anchor hook machinery (Issue #3525) fires a hook **before** every
 <a href=#4 id=4 data-nosnippet>4</a>//! anchor is stored so an external index (e.g. a temporal vector index) can
@@ -136,54 +136,5 @@
 <a href=#136 id=136 data-nosnippet>136</a>}
 <a href=#137 id=137 data-nosnippet>137</a>
 <a href=#138 id=138 data-nosnippet>138</a><span class="attr">#[cfg(test)]
-<a href=#139 id=139 data-nosnippet>139</a></span><span class="kw">mod </span>tests {
-<a href=#140 id=140 data-nosnippet>140</a>    <span class="kw">use super</span>::<span class="kw-2">*</span>;
-<a href=#141 id=141 data-nosnippet>141</a>    <span class="kw">use </span><span class="kw">crate</span>::core::id::NodeId;
-<a href=#142 id=142 data-nosnippet>142</a>
-<a href=#143 id=143 data-nosnippet>143</a>    <span class="kw">fn </span>nid(v: u64) -&gt; NodeId {
-<a href=#144 id=144 data-nosnippet>144</a>        NodeId::new(v).unwrap()
-<a href=#145 id=145 data-nosnippet>145</a>    }
-<a href=#146 id=146 data-nosnippet>146</a>
-<a href=#147 id=147 data-nosnippet>147</a>    <span class="attr">#[test]
-<a href=#148 id=148 data-nosnippet>148</a>    </span><span class="kw">fn </span>default_policy_is_snapshot_backward_compat() {
-<a href=#149 id=149 data-nosnippet>149</a>        <span class="kw">let </span>reg: SnapshotPolicyRegistry&lt;NodeId&gt; = SnapshotPolicyRegistry::default();
-<a href=#150 id=150 data-nosnippet>150</a>        <span class="comment">// No overrides, default default =&gt; Snapshot for every entity.
-<a href=#151 id=151 data-nosnippet>151</a>        </span><span class="macro">assert_eq!</span>(reg.resolve(nid(<span class="number">1</span>)), SnapshotPolicy::Snapshot);
-<a href=#152 id=152 data-nosnippet>152</a>        <span class="macro">assert!</span>(reg.resolve(nid(<span class="number">999</span>)).should_snapshot());
-<a href=#153 id=153 data-nosnippet>153</a>        <span class="macro">assert_eq!</span>(reg.override_count(), <span class="number">0</span>);
-<a href=#154 id=154 data-nosnippet>154</a>    }
-<a href=#155 id=155 data-nosnippet>155</a>
-<a href=#156 id=156 data-nosnippet>156</a>    <span class="attr">#[test]
-<a href=#157 id=157 data-nosnippet>157</a>    </span><span class="kw">fn </span>override_beats_default() {
-<a href=#158 id=158 data-nosnippet>158</a>        <span class="kw">let </span><span class="kw-2">mut </span>reg: SnapshotPolicyRegistry&lt;NodeId&gt; = SnapshotPolicyRegistry::default();
-<a href=#159 id=159 data-nosnippet>159</a>        reg.set(nid(<span class="number">1</span>), SnapshotPolicy::Skip);
-<a href=#160 id=160 data-nosnippet>160</a>        <span class="macro">assert_eq!</span>(reg.resolve(nid(<span class="number">1</span>)), SnapshotPolicy::Skip);
-<a href=#161 id=161 data-nosnippet>161</a>        <span class="macro">assert!</span>(!reg.resolve(nid(<span class="number">1</span>)).should_snapshot());
-<a href=#162 id=162 data-nosnippet>162</a>        <span class="comment">// Other entities still follow the default.
-<a href=#163 id=163 data-nosnippet>163</a>        </span><span class="macro">assert_eq!</span>(reg.resolve(nid(<span class="number">2</span>)), SnapshotPolicy::Snapshot);
-<a href=#164 id=164 data-nosnippet>164</a>        <span class="macro">assert_eq!</span>(reg.override_count(), <span class="number">1</span>);
-<a href=#165 id=165 data-nosnippet>165</a>    }
-<a href=#166 id=166 data-nosnippet>166</a>
-<a href=#167 id=167 data-nosnippet>167</a>    <span class="attr">#[test]
-<a href=#168 id=168 data-nosnippet>168</a>    </span><span class="kw">fn </span>set_default_flips_fallthrough_but_not_overrides() {
-<a href=#169 id=169 data-nosnippet>169</a>        <span class="kw">let </span><span class="kw-2">mut </span>reg: SnapshotPolicyRegistry&lt;NodeId&gt; = SnapshotPolicyRegistry::default();
-<a href=#170 id=170 data-nosnippet>170</a>        reg.set(nid(<span class="number">1</span>), SnapshotPolicy::Snapshot); <span class="comment">// explicit opt-in
-<a href=#171 id=171 data-nosnippet>171</a>        </span>reg.set_default(SnapshotPolicy::Skip);
-<a href=#172 id=172 data-nosnippet>172</a>        <span class="macro">assert_eq!</span>(reg.default_policy(), SnapshotPolicy::Skip);
-<a href=#173 id=173 data-nosnippet>173</a>        <span class="comment">// Opted-in entity keeps Snapshot; everything else follows the new default.
-<a href=#174 id=174 data-nosnippet>174</a>        </span><span class="macro">assert_eq!</span>(reg.resolve(nid(<span class="number">1</span>)), SnapshotPolicy::Snapshot);
-<a href=#175 id=175 data-nosnippet>175</a>        <span class="macro">assert_eq!</span>(reg.resolve(nid(<span class="number">2</span>)), SnapshotPolicy::Skip);
-<a href=#176 id=176 data-nosnippet>176</a>    }
-<a href=#177 id=177 data-nosnippet>177</a>
-<a href=#178 id=178 data-nosnippet>178</a>    <span class="attr">#[test]
-<a href=#179 id=179 data-nosnippet>179</a>    </span><span class="kw">fn </span>clear_reverts_to_default() {
-<a href=#180 id=180 data-nosnippet>180</a>        <span class="kw">let </span><span class="kw-2">mut </span>reg: SnapshotPolicyRegistry&lt;NodeId&gt; = SnapshotPolicyRegistry::default();
-<a href=#181 id=181 data-nosnippet>181</a>        reg.set(nid(<span class="number">1</span>), SnapshotPolicy::Skip);
-<a href=#182 id=182 data-nosnippet>182</a>        <span class="macro">assert_eq!</span>(reg.clear(nid(<span class="number">1</span>)), <span class="prelude-val">Some</span>(SnapshotPolicy::Skip));
-<a href=#183 id=183 data-nosnippet>183</a>        <span class="macro">assert_eq!</span>(reg.resolve(nid(<span class="number">1</span>)), SnapshotPolicy::Snapshot);
-<a href=#184 id=184 data-nosnippet>184</a>        <span class="comment">// Clearing an absent key is a no-op.
-<a href=#185 id=185 data-nosnippet>185</a>        </span><span class="macro">assert_eq!</span>(reg.clear(nid(<span class="number">1</span>)), <span class="prelude-val">None</span>);
-<a href=#186 id=186 data-nosnippet>186</a>        <span class="macro">assert_eq!</span>(reg.override_count(), <span class="number">0</span>);
-<a href=#187 id=187 data-nosnippet>187</a>    }
-<a href=#188 id=188 data-nosnippet>188</a>}
+<a href=#139 id=139 data-nosnippet>139</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["LimitDimension"],"fn":["estimate_row_bytes"],"struct":["EngineQueryLimitsConfig","LimitCounters","LimitCountersSnapshot","LimitOverrideError","QueryLimitsOverride","QueryResourceLimits"]};

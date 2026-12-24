@@ -1,0 +1,351 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/storage/replication/apply.rs`."><title>apply.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../src-files.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">aletheiadb/storage/replication/</div>apply.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Live-apply wrapper for the replica applier (Issue #3355, Slice B).
+<a href=#2 id=2 data-nosnippet>2</a>//!
+<a href=#3 id=3 data-nosnippet>3</a>//! Models the two existing callers of
+<a href=#4 id=4 data-nosnippet>4</a>//! [`crate::storage::recovery::replay_entries_into_storage_with_constraints`]
+<a href=#5 id=5 data-nosnippet>5</a>//! -- startup replay (`src/db/config.rs`) and PITR's `finish_pitr_replay`
+<a href=#6 id=6 data-nosnippet>6</a>//! (`src/db/pitr.rs`) -- but against a RUNNING replica database instead of one
+<a href=#7 id=7 data-nosnippet>7</a>//! being constructed. `finish_pitr_replay` is the fullest bookkeeping
+<a href=#8 id=8 data-nosnippet>8</a>//! reference: historical write-scoped replay, id-generator `ensure_at_least`
+<a href=#9 id=9 data-nosnippet>9</a>//! advancement, temporal-index rebuild, and an HLC-continuity seed.
+<a href=#10 id=10 data-nosnippet>10</a>//!
+<a href=#11 id=11 data-nosnippet>11</a>//! # Frame-boundary semantics (why this exists, not just a thin wrapper)
+<a href=#12 id=12 data-nosnippet>12</a>//!
+<a href=#13 id=13 data-nosnippet>13</a>//! [`crate::storage::recovery::resolve_transaction_frames`] (private to the
+<a href=#14 id=14 data-nosnippet>14</a>//! recovery module) discards a trailing OPEN `[BeginTx .. CommitTx]` band --
+<a href=#15 id=15 data-nosnippet>15</a>//! correct for crash recovery (an uncommitted tail never happened), but on a
+<a href=#16 id=16 data-nosnippet>16</a>//! replica the same trailing band typically means "not yet arrived": the next
+<a href=#17 id=17 data-nosnippet>17</a>//! poll may well fetch its `CommitTx`. If we simply fed every fetched entry
+<a href=#18 id=18 data-nosnippet>18</a>//! into the recovery replay function we would have no way to tell which
+<a href=#19 id=19 data-nosnippet>19</a>//! *prefix* of the batch it actually applied, so we could never correctly
+<a href=#20 id=20 data-nosnippet>20</a>//! advance `applied_lsn` (the coordinate the next `fetch_entries` call resumes
+<a href=#21 id=21 data-nosnippet>21</a>//! from) -- advancing it past an incomplete frame would let a subsequent
+<a href=#22 id=22 data-nosnippet>22</a>//! `AS OF` read observe a half-applied transaction, exactly the failure mode
+<a href=#23 id=23 data-nosnippet>23</a>//! AC3 forbids.
+<a href=#24 id=24 data-nosnippet>24</a>//!
+<a href=#25 id=25 data-nosnippet>25</a>//! So this module first finds the longest **complete**-frame prefix of the
+<a href=#26 id=26 data-nosnippet>26</a>//! fetched batch itself ([`last_complete_frame_boundary`], mirroring
+<a href=#27 id=27 data-nosnippet>27</a>//! `resolve_transaction_frames`'s own acceptance checks: tx_id match,
+<a href=#28 id=28 data-nosnippet>28</a>//! entry_count match, LSN contiguity, and band brackets), truncates the batch
+<a href=#29 id=29 data-nosnippet>29</a>//! to that boundary, and only THEN hands the truncated (guaranteed-complete)
+<a href=#30 id=30 data-nosnippet>30</a>//! slice to the shared recovery replay engine. `applied_lsn` becomes the LSN
+<a href=#31 id=31 data-nosnippet>31</a>//! of that boundary entry. Any unframed control op or legacy (unframed) data
+<a href=#32 id=32 data-nosnippet>32</a>//! op is immediately complete on its own, matching the recovery resolver's
+<a href=#33 id=33 data-nosnippet>33</a>//! immediate-apply path.
+<a href=#34 id=34 data-nosnippet>34</a>
+<a href=#35 id=35 data-nosnippet>35</a></span><span class="kw">use </span>std::sync::Arc;
+<a href=#36 id=36 data-nosnippet>36</a>
+<a href=#37 id=37 data-nosnippet>37</a><span class="kw">use </span>parking_lot::RwLock;
+<a href=#38 id=38 data-nosnippet>38</a>
+<a href=#39 id=39 data-nosnippet>39</a><span class="kw">use </span><span class="kw">crate</span>::core::constraint::ConstraintRegistry;
+<a href=#40 id=40 data-nosnippet>40</a><span class="kw">use </span><span class="kw">crate</span>::core::error::Result;
+<a href=#41 id=41 data-nosnippet>41</a><span class="kw">use </span><span class="kw">crate</span>::core::id::IdGenerator;
+<a href=#42 id=42 data-nosnippet>42</a><span class="kw">use </span><span class="kw">crate</span>::core::temporal::Timestamp;
+<a href=#43 id=43 data-nosnippet>43</a><span class="kw">use </span><span class="kw">crate</span>::index::temporal::TemporalIndexes;
+<a href=#44 id=44 data-nosnippet>44</a><span class="kw">use </span><span class="kw">crate</span>::storage::current::CurrentStorage;
+<a href=#45 id=45 data-nosnippet>45</a><span class="kw">use </span><span class="kw">crate</span>::storage::historical::HistoricalStorage;
+<a href=#46 id=46 data-nosnippet>46</a><span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::IndexPersistenceManager;
+<a href=#47 id=47 data-nosnippet>47</a><span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::tracker::PersistenceTracker;
+<a href=#48 id=48 data-nosnippet>48</a><span class="kw">use </span><span class="kw">crate</span>::storage::wal::concurrent_system::ConcurrentWalSystem;
+<a href=#49 id=49 data-nosnippet>49</a><span class="kw">use </span><span class="kw">crate</span>::storage::wal::{LSN, WalEntry, WalOperation};
+<a href=#50 id=50 data-nosnippet>50</a>
+<a href=#51 id=51 data-nosnippet>51</a><span class="doccomment">/// Arc-cloned storage handles the replica applier background thread needs, in
+<a href=#52 id=52 data-nosnippet>52</a>/// order to apply fetched entries without holding a `&amp;AletheiaDB` across the
+<a href=#53 id=53 data-nosnippet>53</a>/// thread boundary.
+<a href=#54 id=54 data-nosnippet>54</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>ReplicaStorageHandles {
+<a href=#55 id=55 data-nosnippet>55</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) current: Arc&lt;CurrentStorage&gt;,
+<a href=#56 id=56 data-nosnippet>56</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) historical: Arc&lt;RwLock&lt;HistoricalStorage&gt;&gt;,
+<a href=#57 id=57 data-nosnippet>57</a>    <span class="attr">#[allow(dead_code)]
+<a href=#58 id=58 data-nosnippet>58</a>    </span><span class="comment">// Wired via `historical` today; retained for parity with the db's field set.
+<a href=#59 id=59 data-nosnippet>59</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) temporal_indexes: Arc&lt;TemporalIndexes&gt;,
+<a href=#60 id=60 data-nosnippet>60</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) wal: Arc&lt;ConcurrentWalSystem&gt;,
+<a href=#61 id=61 data-nosnippet>61</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) node_id_gen: Arc&lt;IdGenerator&gt;,
+<a href=#62 id=62 data-nosnippet>62</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) edge_id_gen: Arc&lt;IdGenerator&gt;,
+<a href=#63 id=63 data-nosnippet>63</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) version_id_gen: Arc&lt;IdGenerator&gt;,
+<a href=#64 id=64 data-nosnippet>64</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) constraint_registry: Arc&lt;ConstraintRegistry&gt;,
+<a href=#65 id=65 data-nosnippet>65</a>    <span class="kw">pub</span>(<span class="kw">crate</span>) current_timestamp: Arc&lt;<span class="kw">crate</span>::core::commit_clock::CommitClock&gt;,
+<a href=#66 id=66 data-nosnippet>66</a>    <span class="doccomment">/// Index persistence, when configured on the replica database.
+<a href=#67 id=67 data-nosnippet>67</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) persistence: <span class="prelude-ty">Option</span>&lt;(Arc&lt;IndexPersistenceManager&gt;, Arc&lt;PersistenceTracker&gt;)&gt;,
+<a href=#68 id=68 data-nosnippet>68</a>}
+<a href=#69 id=69 data-nosnippet>69</a>
+<a href=#70 id=70 data-nosnippet>70</a><span class="doccomment">/// Outcome of successfully applying a batch: the new applied position.
+<a href=#71 id=71 data-nosnippet>71</a></span><span class="attr">#[derive(Debug, Clone, Copy)]
+<a href=#72 id=72 data-nosnippet>72</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>AppliedBatch {
+<a href=#73 id=73 data-nosnippet>73</a>    <span class="doccomment">/// The LSN of the last entry actually applied (the frame boundary).
+<a href=#74 id=74 data-nosnippet>74</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) lsn: u64,
+<a href=#75 id=75 data-nosnippet>75</a>    <span class="doccomment">/// Wallclock (micros) of the latest applied transaction's commit
+<a href=#76 id=76 data-nosnippet>76</a>    /// timestamp, used for lag observability.
+<a href=#77 id=77 data-nosnippet>77</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) wallclock_micros: i64,
+<a href=#78 id=78 data-nosnippet>78</a>    <span class="doccomment">/// Number of raw WAL entries applied (for periodic-persist accounting).
+<a href=#79 id=79 data-nosnippet>79</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) entries_applied: u64,
+<a href=#80 id=80 data-nosnippet>80</a>}
+<a href=#81 id=81 data-nosnippet>81</a>
+<a href=#82 id=82 data-nosnippet>82</a><span class="doccomment">/// Apply the longest complete-frame prefix of `pending` to the replica's
+<a href=#83 id=83 data-nosnippet>83</a>/// storage, DRAINING exactly that prefix out of `pending` and leaving any
+<a href=#84 id=84 data-nosnippet>84</a>/// trailing incomplete frame in place. Returns `Ok(None)` when no entry in
+<a href=#85 id=85 data-nosnippet>85</a>/// `pending` completes a frame yet (nothing to apply -- `pending` is left
+<a href=#86 id=86 data-nosnippet>86</a>/// untouched so the caller can append more entries fetched from the next
+<a href=#87 id=87 data-nosnippet>87</a>/// poll and retry).
+<a href=#88 id=88 data-nosnippet>88</a>///
+<a href=#89 id=89 data-nosnippet>89</a>/// # Why `pending` accumulates ACROSS polls, not just within one fetch
+<a href=#90 id=90 data-nosnippet>90</a>///
+<a href=#91 id=91 data-nosnippet>91</a>/// A transport may legitimately return small batches per call (bandwidth
+<a href=#92 id=92 data-nosnippet>92</a>/// caps, a slow/throttled link, or -- as exercised by the torn-frame test --
+<a href=#93 id=93 data-nosnippet>93</a>/// a pathological source that always caps at 1 entry). If a multi-op
+<a href=#94 id=94 data-nosnippet>94</a>/// transaction's `[BeginTx .. data ops .. CommitTx]` band is longer than a
+<a href=#95 id=95 data-nosnippet>95</a>/// single fetch's batch, the applier would never see the whole band in any
+<a href=#96 id=96 data-nosnippet>96</a>/// ONE fetch and would stall forever re-requesting the same incomplete
+<a href=#97 id=97 data-nosnippet>97</a>/// prefix. Accumulating unapplied entries in `pending` across polls (while
+<a href=#98 id=98 data-nosnippet>98</a>/// only ever requesting the NEXT unseen LSN from the source) guarantees
+<a href=#99 id=99 data-nosnippet>99</a>/// eventual convergence regardless of how small the transport's batches are.
+<a href=#100 id=100 data-nosnippet>100</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>apply_replica_batch(
+<a href=#101 id=101 data-nosnippet>101</a>    handles: <span class="kw-2">&amp;</span>ReplicaStorageHandles,
+<a href=#102 id=102 data-nosnippet>102</a>    pending: <span class="kw-2">&amp;mut </span>Vec&lt;WalEntry&gt;,
+<a href=#103 id=103 data-nosnippet>103</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;AppliedBatch&gt;&gt; {
+<a href=#104 id=104 data-nosnippet>104</a>    <span class="kw">let </span><span class="prelude-val">Some</span>(boundary_idx) = last_complete_frame_boundary(pending) <span class="kw">else </span>{
+<a href=#105 id=105 data-nosnippet>105</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#106 id=106 data-nosnippet>106</a>    };
+<a href=#107 id=107 data-nosnippet>107</a>
+<a href=#108 id=108 data-nosnippet>108</a>    <span class="kw">let </span>entries_applied = (boundary_idx + <span class="number">1</span>) <span class="kw">as </span>u64;
+<a href=#109 id=109 data-nosnippet>109</a>    <span class="kw">let </span>boundary_lsn = pending[boundary_idx].lsn.<span class="number">0</span>;
+<a href=#110 id=110 data-nosnippet>110</a>    <span class="kw">let </span>max_ts = max_applied_timestamp(<span class="kw-2">&amp;</span>pending[..=boundary_idx]);
+<a href=#111 id=111 data-nosnippet>111</a>
+<a href=#112 id=112 data-nosnippet>112</a>    <span class="comment">// Replay a CLONE of the complete prefix and only drain it out of
+<a href=#113 id=113 data-nosnippet>113</a>    // `pending` after replay succeeds. Draining first (the original shape)
+<a href=#114 id=114 data-nosnippet>114</a>    // corrupted the applier's bookkeeping on a replay error: the entries
+<a href=#115 id=115 data-nosnippet>115</a>    // were gone but `last_applied` had not advanced, so the next poll (then
+<a href=#116 id=116 data-nosnippet>116</a>    // `from_lsn = last_applied + 1 + pending.len()`) re-requested the wrong
+<a href=#117 id=117 data-nosnippet>117</a>    // band and the dropped frames were skipped or double-buffered. With
+<a href=#118 id=118 data-nosnippet>118</a>    // drain-on-success, an errored batch stays in `pending` and is retried
+<a href=#119 id=119 data-nosnippet>119</a>    // verbatim next poll: a transient error heals (replay is idempotent per
+<a href=#120 id=120 data-nosnippet>120</a>    // the #3419 guards, so re-applying a half-applied frame is safe), and a
+<a href=#121 id=121 data-nosnippet>121</a>    // deterministic one stalls VISIBLY via `progress.set_error` rather than
+<a href=#122 id=122 data-nosnippet>122</a>    // corrupting the stream. The clone is bounded by one apply batch.
+<a href=#123 id=123 data-nosnippet>123</a>    </span><span class="kw">let </span>truncated: Vec&lt;WalEntry&gt; = pending[..=boundary_idx].to_vec();
+<a href=#124 id=124 data-nosnippet>124</a>
+<a href=#125 id=125 data-nosnippet>125</a>    <span class="comment">// Issue #3799: an abort record whose band an earlier batch applied cannot
+<a href=#126 id=126 data-nosnippet>126</a>    // be undone here. Say so loudly: this replica now holds a transaction
+<a href=#127 id=127 data-nosnippet>127</a>    // that the primary drops at its next restart. Re-bootstrap to repair it.
+<a href=#128 id=128 data-nosnippet>128</a>    </span><span class="kw">for </span>begin_lsn <span class="kw">in </span>already_applied_aborts(<span class="kw-2">&amp;</span>truncated) {
+<a href=#129 id=129 data-nosnippet>129</a>        <span class="kw">crate</span>::storage::wal::log_wal_diagnostic(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
+<a href=#130 id=130 data-nosnippet>130</a>            <span class="string">"replica keeps an aborted transaction (WAL frame at LSN {}): its band was applied \
+<a href=#131 id=131 data-nosnippet>131</a>             before the abort record arrived. Re-bootstrap this replica to drop it (Issue #3799)."</span>,
+<a href=#132 id=132 data-nosnippet>132</a>            begin_lsn.<span class="number">0
+<a href=#133 id=133 data-nosnippet>133</a>        </span>));
+<a href=#134 id=134 data-nosnippet>134</a>    }
+<a href=#135 id=135 data-nosnippet>135</a>
+<a href=#136 id=136 data-nosnippet>136</a>    <span class="kw">let </span>initial_version_id = handles.version_id_gen.current();
+<a href=#137 id=137 data-nosnippet>137</a>    {
+<a href=#138 id=138 data-nosnippet>138</a>        <span class="kw">let </span><span class="kw-2">mut </span>hist = handles.historical.write();
+<a href=#139 id=139 data-nosnippet>139</a>        <span class="comment">// Issue #3788: whole-frame SUBMISSION (the boundary search above) is
+<a href=#140 id=140 data-nosnippet>140</a>        // not reader ISOLATION during apply. The replay below walks the frame
+<a href=#141 id=141 data-nosnippet>141</a>        // operation by operation, and current-state reads take no lock, so
+<a href=#142 id=142 data-nosnippet>142</a>        // without this gate a concurrent `get_node`/`get_edge` could observe
+<a href=#143 id=143 data-nosnippet>143</a>        // one node of a two-node commit. The publish window makes every
+<a href=#144 id=144 data-nosnippet>144</a>        // current-state mutation in this batch land atomically from a gated
+<a href=#145 id=145 data-nosnippet>145</a>        // reader's point of view: they see the batch entirely or not at all.
+<a href=#146 id=146 data-nosnippet>146</a>        //
+<a href=#147 id=147 data-nosnippet>147</a>        // Lock order: taken strictly INSIDE `historical.write()`, and no gated
+<a href=#148 id=148 data-nosnippet>148</a>        // reader ever acquires `historical`, so this adds no cycle. The gate is
+<a href=#149 id=149 data-nosnippet>149</a>        // re-entrant for this thread, which matters because the replay engine's
+<a href=#150 id=150 data-nosnippet>150</a>        // #3419 idempotency guards read current state from inside the window.
+<a href=#151 id=151 data-nosnippet>151</a>        </span><span class="kw">let </span>_publish = handles.current.begin_apply_publish();
+<a href=#152 id=152 data-nosnippet>152</a>        <span class="comment">// Detach the live temporal indexes before replaying, so the
+<a href=#153 id=153 data-nosnippet>153</a>        // "close previous version" hooks `replay_entries_into_storage_with_constraints`
+<a href=#154 id=154 data-nosnippet>154</a>        // triggers are no-ops during this pass, as in startup replay (whose
+<a href=#155 id=155 data-nosnippet>155</a>        // temporal indexes are not wired yet) and PITR's `finish_pitr_replay`
+<a href=#156 id=156 data-nosnippet>156</a>        // (which detaches them the same way).
+<a href=#157 id=157 data-nosnippet>157</a>        // Without this, a batch containing 2+ versions of the SAME entity
+<a href=#158 id=158 data-nosnippet>158</a>        // (e.g. a create immediately followed by its own update, landing in
+<a href=#159 id=159 data-nosnippet>159</a>        // one fetch) hits a temporal-index inconsistency: the predecessor
+<a href=#160 id=160 data-nosnippet>160</a>        // version was created moments earlier in this very replay pass and
+<a href=#161 id=161 data-nosnippet>161</a>        // has not been indexed yet (indexing only happens via the rebuild
+<a href=#162 id=162 data-nosnippet>162</a>        // below). See `HistoricalStorage::take_temporal_indexes` for the
+<a href=#163 id=163 data-nosnippet>163</a>        // full rationale (Issue #3355, Slice D chaos test).
+<a href=#164 id=164 data-nosnippet>164</a>        </span><span class="kw">let </span>saved_indexes = hist.take_temporal_indexes();
+<a href=#165 id=165 data-nosnippet>165</a>        <span class="kw">let </span>replay_result = <span class="kw">crate</span>::storage::recovery::replay_entries_into_storage_with_constraints(
+<a href=#166 id=166 data-nosnippet>166</a>            <span class="kw-2">&amp;</span>handles.wal,
+<a href=#167 id=167 data-nosnippet>167</a>            truncated,
+<a href=#168 id=168 data-nosnippet>168</a>            <span class="kw-2">&amp;</span>handles.current,
+<a href=#169 id=169 data-nosnippet>169</a>            <span class="kw-2">&amp;mut </span>hist,
+<a href=#170 id=170 data-nosnippet>170</a>            initial_version_id,
+<a href=#171 id=171 data-nosnippet>171</a>            <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>handles.constraint_registry),
+<a href=#172 id=172 data-nosnippet>172</a>        );
+<a href=#173 id=173 data-nosnippet>173</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(indexes) = saved_indexes {
+<a href=#174 id=174 data-nosnippet>174</a>            hist.set_temporal_indexes(indexes);
+<a href=#175 id=175 data-nosnippet>175</a>        }
+<a href=#176 id=176 data-nosnippet>176</a>        <span class="kw">let </span>(_final_lsn, max_node_id, max_edge_id, next_version_id) = replay_result<span class="question-mark">?</span>;
+<a href=#177 id=177 data-nosnippet>177</a>        drop(hist);
+<a href=#178 id=178 data-nosnippet>178</a>
+<a href=#179 id=179 data-nosnippet>179</a>        <span class="comment">// Replay succeeded: NOW drain the applied prefix out of `pending`.
+<a href=#180 id=180 data-nosnippet>180</a>        </span>pending.drain(..=boundary_idx);
+<a href=#181 id=181 data-nosnippet>181</a>
+<a href=#182 id=182 data-nosnippet>182</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(m) = max_node_id {
+<a href=#183 id=183 data-nosnippet>183</a>            handles.node_id_gen.ensure_at_least(m + <span class="number">1</span>);
+<a href=#184 id=184 data-nosnippet>184</a>        }
+<a href=#185 id=185 data-nosnippet>185</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(m) = max_edge_id {
+<a href=#186 id=186 data-nosnippet>186</a>            handles.edge_id_gen.ensure_at_least(m + <span class="number">1</span>);
+<a href=#187 id=187 data-nosnippet>187</a>        }
+<a href=#188 id=188 data-nosnippet>188</a>        handles.version_id_gen.ensure_at_least(next_version_id);
+<a href=#189 id=189 data-nosnippet>189</a>    }
+<a href=#190 id=190 data-nosnippet>190</a>
+<a href=#191 id=191 data-nosnippet>191</a>    <span class="comment">// Keep the temporal index consistent with the newly-applied versions so
+<a href=#192 id=192 data-nosnippet>192</a>    // point-in-time reads against the replica see them immediately. A full
+<a href=#193 id=193 data-nosnippet>193</a>    // rebuild per batch is O(total versions), not just the delta just
+<a href=#194 id=194 data-nosnippet>194</a>    // applied -- acceptable for now (mirrors PITR's `finish_pitr_replay`
+<a href=#195 id=195 data-nosnippet>195</a>    // exactly), but an incremental per-version wire-in would scale better for
+<a href=#196 id=196 data-nosnippet>196</a>    // a replica with deep history and a busy primary; left as a perf
+<a href=#197 id=197 data-nosnippet>197</a>    // follow-up for Slice C/D.
+<a href=#198 id=198 data-nosnippet>198</a>    </span>handles
+<a href=#199 id=199 data-nosnippet>199</a>        .historical
+<a href=#200 id=200 data-nosnippet>200</a>        .write()
+<a href=#201 id=201 data-nosnippet>201</a>        .rebuild_temporal_index_from_versions();
+<a href=#202 id=202 data-nosnippet>202</a>
+<a href=#203 id=203 data-nosnippet>203</a>    <span class="comment">// HLC continuity (mirrors `seed_startup_current_timestamp`): never let a
+<a href=#204 id=204 data-nosnippet>204</a>    // post-promotion write's timestamp regress behind replicated history.
+<a href=#205 id=205 data-nosnippet>205</a>    </span><span class="kw">if let </span><span class="prelude-val">Some</span>(ts) = max_ts {
+<a href=#206 id=206 data-nosnippet>206</a>        <span class="comment">// Raises the visibility frontier as well as the allocation frontier:
+<a href=#207 id=207 data-nosnippet>207</a>        // this runs after the batch is applied, so the replicated history it
+<a href=#208 id=208 data-nosnippet>208</a>        // covers is already readable.
+<a href=#209 id=209 data-nosnippet>209</a>        </span><span class="kw">let _ </span>= handles.current_timestamp.raise_to(ts);
+<a href=#210 id=210 data-nosnippet>210</a>    }
+<a href=#211 id=211 data-nosnippet>211</a>
+<a href=#212 id=212 data-nosnippet>212</a>    <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(AppliedBatch {
+<a href=#213 id=213 data-nosnippet>213</a>        lsn: boundary_lsn,
+<a href=#214 id=214 data-nosnippet>214</a>        wallclock_micros: max_ts.map_or(<span class="number">0</span>, |t| t.wallclock()),
+<a href=#215 id=215 data-nosnippet>215</a>        entries_applied,
+<a href=#216 id=216 data-nosnippet>216</a>    }))
+<a href=#217 id=217 data-nosnippet>217</a>}
+<a href=#218 id=218 data-nosnippet>218</a>
+<a href=#219 id=219 data-nosnippet>219</a><span class="doccomment">/// Find the index of the last entry in `entries` that completes a frame:
+<a href=#220 id=220 data-nosnippet>220</a>/// either a legacy/unframed entry (immediate-apply), a self-committing
+<a href=#221 id=221 data-nosnippet>221</a>/// control op, or a `CommitTx` whose `[BeginTx .. CommitTx]` band is valid
+<a href=#222 id=222 data-nosnippet>222</a>/// (matching `tx_id`, `entry_count`, LSN contiguity, and band brackets --
+<a href=#223 id=223 data-nosnippet>223</a>/// mirroring `crate::storage::recovery::resolve_transaction_frames`'s own
+<a href=#224 id=224 data-nosnippet>224</a>/// acceptance checks). Returns `None` when no such entry exists (the batch is
+<a href=#225 id=225 data-nosnippet>225</a>/// empty, or contains only an as-yet-uncommitted open frame).
+<a href=#226 id=226 data-nosnippet>226</a></span><span class="kw">fn </span>last_complete_frame_boundary(entries: <span class="kw-2">&amp;</span>[WalEntry]) -&gt; <span class="prelude-ty">Option</span>&lt;usize&gt; {
+<a href=#227 id=227 data-nosnippet>227</a>    <span class="kw">let </span><span class="kw-2">mut </span>last_complete: <span class="prelude-ty">Option</span>&lt;usize&gt; = <span class="prelude-val">None</span>;
+<a href=#228 id=228 data-nosnippet>228</a>    <span class="kw">let </span><span class="kw-2">mut </span>open: <span class="prelude-ty">Option</span>&lt;(u64, LSN)&gt; = <span class="prelude-val">None</span>;
+<a href=#229 id=229 data-nosnippet>229</a>    <span class="kw">let </span><span class="kw-2">mut </span>pending_count: usize = <span class="number">0</span>;
+<a href=#230 id=230 data-nosnippet>230</a>    <span class="kw">let </span><span class="kw-2">mut </span>pending_first: <span class="prelude-ty">Option</span>&lt;LSN&gt; = <span class="prelude-val">None</span>;
+<a href=#231 id=231 data-nosnippet>231</a>    <span class="kw">let </span><span class="kw-2">mut </span>pending_last: <span class="prelude-ty">Option</span>&lt;LSN&gt; = <span class="prelude-val">None</span>;
+<a href=#232 id=232 data-nosnippet>232</a>    <span class="kw">let </span><span class="kw-2">mut </span>pending_contiguous = <span class="bool-val">true</span>;
+<a href=#233 id=233 data-nosnippet>233</a>
+<a href=#234 id=234 data-nosnippet>234</a>    <span class="kw">for </span>(idx, entry) <span class="kw">in </span>entries.iter().enumerate() {
+<a href=#235 id=235 data-nosnippet>235</a>        <span class="kw">if </span>!entry.framed {
+<a href=#236 id=236 data-nosnippet>236</a>            <span class="comment">// Legacy (pre-framing) entries apply immediately, same as the
+<a href=#237 id=237 data-nosnippet>237</a>            // recovery resolver.
+<a href=#238 id=238 data-nosnippet>238</a>            </span>last_complete = <span class="prelude-val">Some</span>(idx);
+<a href=#239 id=239 data-nosnippet>239</a>            <span class="kw">continue</span>;
+<a href=#240 id=240 data-nosnippet>240</a>        }
+<a href=#241 id=241 data-nosnippet>241</a>
+<a href=#242 id=242 data-nosnippet>242</a>        <span class="kw">match </span><span class="kw-2">&amp;</span>entry.operation {
+<a href=#243 id=243 data-nosnippet>243</a>            WalOperation::BeginTx { tx_id } =&gt; {
+<a href=#244 id=244 data-nosnippet>244</a>                open = <span class="prelude-val">Some</span>((<span class="kw-2">*</span>tx_id, entry.lsn));
+<a href=#245 id=245 data-nosnippet>245</a>                pending_count = <span class="number">0</span>;
+<a href=#246 id=246 data-nosnippet>246</a>                pending_first = <span class="prelude-val">None</span>;
+<a href=#247 id=247 data-nosnippet>247</a>                pending_last = <span class="prelude-val">None</span>;
+<a href=#248 id=248 data-nosnippet>248</a>                pending_contiguous = <span class="bool-val">true</span>;
+<a href=#249 id=249 data-nosnippet>249</a>            }
+<a href=#250 id=250 data-nosnippet>250</a>            WalOperation::CommitTx {
+<a href=#251 id=251 data-nosnippet>251</a>                tx_id, entry_count, ..
+<a href=#252 id=252 data-nosnippet>252</a>            } =&gt; {
+<a href=#253 id=253 data-nosnippet>253</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>((open_id, begin_lsn)) = open {
+<a href=#254 id=254 data-nosnippet>254</a>                    <span class="kw">let </span>brackets_ok = pending_first == <span class="prelude-val">Some</span>(LSN(begin_lsn.<span class="number">0</span>.wrapping_add(<span class="number">1</span>)))
+<a href=#255 id=255 data-nosnippet>255</a>                        &amp;&amp; pending_last.map(|l| l.<span class="number">0</span>.wrapping_add(<span class="number">1</span>)) == <span class="prelude-val">Some</span>(entry.lsn.<span class="number">0</span>);
+<a href=#256 id=256 data-nosnippet>256</a>                    <span class="kw">let </span>valid = open_id == <span class="kw-2">*</span>tx_id
+<a href=#257 id=257 data-nosnippet>257</a>                        &amp;&amp; pending_count == <span class="kw-2">*</span>entry_count <span class="kw">as </span>usize
+<a href=#258 id=258 data-nosnippet>258</a>                        &amp;&amp; pending_contiguous
+<a href=#259 id=259 data-nosnippet>259</a>                        &amp;&amp; brackets_ok;
+<a href=#260 id=260 data-nosnippet>260</a>                    <span class="kw">if </span>valid {
+<a href=#261 id=261 data-nosnippet>261</a>                        last_complete = <span class="prelude-val">Some</span>(idx);
+<a href=#262 id=262 data-nosnippet>262</a>                    }
+<a href=#263 id=263 data-nosnippet>263</a>                }
+<a href=#264 id=264 data-nosnippet>264</a>                open = <span class="prelude-val">None</span>;
+<a href=#265 id=265 data-nosnippet>265</a>                pending_count = <span class="number">0</span>;
+<a href=#266 id=266 data-nosnippet>266</a>                pending_first = <span class="prelude-val">None</span>;
+<a href=#267 id=267 data-nosnippet>267</a>                pending_last = <span class="prelude-val">None</span>;
+<a href=#268 id=268 data-nosnippet>268</a>                pending_contiguous = <span class="bool-val">true</span>;
+<a href=#269 id=269 data-nosnippet>269</a>            }
+<a href=#270 id=270 data-nosnippet>270</a>            <span class="comment">// Issue #3799: an abort record is also a complete boundary. The
+<a href=#271 id=271 data-nosnippet>271</a>            // replay resolver drops its band when both are in one batch.
+<a href=#272 id=272 data-nosnippet>272</a>            </span>WalOperation::Checkpoint { .. }
+<a href=#273 id=273 data-nosnippet>273</a>            | WalOperation::DeclareUniqueConstraint { .. }
+<a href=#274 id=274 data-nosnippet>274</a>            | WalOperation::DropUniqueConstraint { .. }
+<a href=#275 id=275 data-nosnippet>275</a>            | WalOperation::AbortTx { .. } =&gt; {
+<a href=#276 id=276 data-nosnippet>276</a>                <span class="comment">// Self-committing control op: discards any torn open frame
+<a href=#277 id=277 data-nosnippet>277</a>                // (defensive, mirrors the recovery resolver) and applies.
+<a href=#278 id=278 data-nosnippet>278</a>                </span>open = <span class="prelude-val">None</span>;
+<a href=#279 id=279 data-nosnippet>279</a>                pending_count = <span class="number">0</span>;
+<a href=#280 id=280 data-nosnippet>280</a>                pending_first = <span class="prelude-val">None</span>;
+<a href=#281 id=281 data-nosnippet>281</a>                pending_last = <span class="prelude-val">None</span>;
+<a href=#282 id=282 data-nosnippet>282</a>                pending_contiguous = <span class="bool-val">true</span>;
+<a href=#283 id=283 data-nosnippet>283</a>                last_complete = <span class="prelude-val">Some</span>(idx);
+<a href=#284 id=284 data-nosnippet>284</a>            }
+<a href=#285 id=285 data-nosnippet>285</a>            <span class="kw">_ </span>=&gt; {
+<a href=#286 id=286 data-nosnippet>286</a>                <span class="kw">if </span>open.is_some() {
+<a href=#287 id=287 data-nosnippet>287</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(last) = pending_last
+<a href=#288 id=288 data-nosnippet>288</a>                        &amp;&amp; entry.lsn.<span class="number">0 </span>!= last.<span class="number">0</span>.wrapping_add(<span class="number">1</span>)
+<a href=#289 id=289 data-nosnippet>289</a>                    {
+<a href=#290 id=290 data-nosnippet>290</a>                        pending_contiguous = <span class="bool-val">false</span>;
+<a href=#291 id=291 data-nosnippet>291</a>                    }
+<a href=#292 id=292 data-nosnippet>292</a>                    pending_count += <span class="number">1</span>;
+<a href=#293 id=293 data-nosnippet>293</a>                    <span class="kw">if </span>pending_first.is_none() {
+<a href=#294 id=294 data-nosnippet>294</a>                        pending_first = <span class="prelude-val">Some</span>(entry.lsn);
+<a href=#295 id=295 data-nosnippet>295</a>                    }
+<a href=#296 id=296 data-nosnippet>296</a>                    pending_last = <span class="prelude-val">Some</span>(entry.lsn);
+<a href=#297 id=297 data-nosnippet>297</a>                } <span class="kw">else </span>{
+<a href=#298 id=298 data-nosnippet>298</a>                    <span class="comment">// Framed data op with no open frame: the recovery
+<a href=#299 id=299 data-nosnippet>299</a>                    // resolver's documented immediate-apply landmine case
+<a href=#300 id=300 data-nosnippet>300</a>                    // (raw append into a v7+ segment). Immediately complete.
+<a href=#301 id=301 data-nosnippet>301</a>                    </span>last_complete = <span class="prelude-val">Some</span>(idx);
+<a href=#302 id=302 data-nosnippet>302</a>                }
+<a href=#303 id=303 data-nosnippet>303</a>            }
+<a href=#304 id=304 data-nosnippet>304</a>        }
+<a href=#305 id=305 data-nosnippet>305</a>    }
+<a href=#306 id=306 data-nosnippet>306</a>
+<a href=#307 id=307 data-nosnippet>307</a>    last_complete
+<a href=#308 id=308 data-nosnippet>308</a>}
+<a href=#309 id=309 data-nosnippet>309</a>
+<a href=#310 id=310 data-nosnippet>310</a><span class="doccomment">/// The `begin_lsn` of each abort record in `applied` whose band is not in
+<a href=#311 id=311 data-nosnippet>311</a>/// `applied` (Issue #3799). An earlier batch applied that band, and the replica
+<a href=#312 id=312 data-nosnippet>312</a>/// cannot undo it.
+<a href=#313 id=313 data-nosnippet>313</a></span><span class="kw">fn </span>already_applied_aborts(applied: <span class="kw-2">&amp;</span>[WalEntry]) -&gt; Vec&lt;LSN&gt; {
+<a href=#314 id=314 data-nosnippet>314</a>    applied
+<a href=#315 id=315 data-nosnippet>315</a>        .iter()
+<a href=#316 id=316 data-nosnippet>316</a>        .filter_map(|e| <span class="kw">match </span>e.operation {
+<a href=#317 id=317 data-nosnippet>317</a>            WalOperation::AbortTx { begin_lsn, .. } =&gt; <span class="prelude-val">Some</span>(begin_lsn),
+<a href=#318 id=318 data-nosnippet>318</a>            <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#319 id=319 data-nosnippet>319</a>        })
+<a href=#320 id=320 data-nosnippet>320</a>        .filter(|begin| {
+<a href=#321 id=321 data-nosnippet>321</a>            !applied
+<a href=#322 id=322 data-nosnippet>322</a>                .iter()
+<a href=#323 id=323 data-nosnippet>323</a>                .any(|e| e.lsn == <span class="kw-2">*</span>begin &amp;&amp; <span class="macro">matches!</span>(e.operation, WalOperation::BeginTx { .. }))
+<a href=#324 id=324 data-nosnippet>324</a>        })
+<a href=#325 id=325 data-nosnippet>325</a>        .collect()
+<a href=#326 id=326 data-nosnippet>326</a>}
+<a href=#327 id=327 data-nosnippet>327</a>
+<a href=#328 id=328 data-nosnippet>328</a><span class="doccomment">/// The maximum transaction-commit timestamp among `applied` (a slice already
+<a href=#329 id=329 data-nosnippet>329</a>/// known to end at a complete frame boundary). Used to seed HLC continuity so
+<a href=#330 id=330 data-nosnippet>330</a>/// a promoted replica never issues a new write timestamped behind history it
+<a href=#331 id=331 data-nosnippet>331</a>/// just replicated.
+<a href=#332 id=332 data-nosnippet>332</a></span><span class="kw">fn </span>max_applied_timestamp(applied: <span class="kw-2">&amp;</span>[WalEntry]) -&gt; <span class="prelude-ty">Option</span>&lt;Timestamp&gt; {
+<a href=#333 id=333 data-nosnippet>333</a>    <span class="kw">let </span><span class="kw-2">mut </span>max_ts: <span class="prelude-ty">Option</span>&lt;Timestamp&gt; = <span class="prelude-val">None</span>;
+<a href=#334 id=334 data-nosnippet>334</a>    <span class="kw">for </span>entry <span class="kw">in </span>applied {
+<a href=#335 id=335 data-nosnippet>335</a>        <span class="kw">let </span>candidate = <span class="kw">match </span><span class="kw-2">&amp;</span>entry.operation {
+<a href=#336 id=336 data-nosnippet>336</a>            WalOperation::CommitTx {
+<a href=#337 id=337 data-nosnippet>337</a>                commit_timestamp, ..
+<a href=#338 id=338 data-nosnippet>338</a>            } =&gt; <span class="kw-2">*</span>commit_timestamp,
+<a href=#339 id=339 data-nosnippet>339</a>            WalOperation::BeginTx { .. } | WalOperation::AbortTx { .. } =&gt; <span class="kw">continue</span>,
+<a href=#340 id=340 data-nosnippet>340</a>            <span class="kw">_ </span>=&gt; entry.timestamp,
+<a href=#341 id=341 data-nosnippet>341</a>        };
+<a href=#342 id=342 data-nosnippet>342</a>        <span class="kw">if </span>max_ts.is_none_or(|m| candidate &gt; m) {
+<a href=#343 id=343 data-nosnippet>343</a>            max_ts = <span class="prelude-val">Some</span>(candidate);
+<a href=#344 id=344 data-nosnippet>344</a>        }
+<a href=#345 id=345 data-nosnippet>345</a>    }
+<a href=#346 id=346 data-nosnippet>346</a>    max_ts
+<a href=#347 id=347 data-nosnippet>347</a>}
+<a href=#348 id=348 data-nosnippet>348</a>
+<a href=#349 id=349 data-nosnippet>349</a><span class="attr">#[cfg(test)]
+<a href=#350 id=350 data-nosnippet>350</a></span><span class="kw">mod </span>tests;
+</code></pre></div></section></main></body></html>

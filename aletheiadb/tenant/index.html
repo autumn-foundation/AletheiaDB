@@ -1,0 +1,69 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Multi-tenant isolation runtime (Issue #3365)."><title>aletheiadb::tenant - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module tenant</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../aletheiadb/index.html">aletheiadb</a><span class="version">0.5.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module tenant</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#v1-caveat-the-string-interner-is-process-global" title="v1 caveat: the string interner is process-global">v1 caveat: the string interner is process-global</a></li><li><a href="#quotas" title="Quotas">Quotas</a></li><li><a href="#every-write-path-is-enforced" title="Every write path is enforced">Every write path is enforced</a></li><li><a href="#single-tenant-default" title="Single-tenant default">Single-tenant default</a></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li></ul></section><div id="rustdoc-modnav"><h2 class="in-crate"><a href="../index.html">In crate aletheiadb</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">aletheiadb</a></div><h1>Module <span>tenant</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/aletheiadb/tenant.rs.html#1-927">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Multi-tenant isolation runtime (Issue #3365).</p>
+<p>A <a href="struct.TenantManager.html" title="struct aletheiadb::tenant::TenantManager"><code>TenantManager</code></a> serves many isolated logical databases from <strong>one
+process</strong>. Each tenant is a <em>fully separate</em> <a href="../db/struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB"><code>AletheiaDB</code></a> instance: its own
+nodes, edges, bi-temporal history, vector indexes, constraints, schema, WAL,
+and (for a durable deployment) its own on-disk directory. Because the
+instances share no storage, no locks, and no ID space, the core isolation
+guarantees fall out <strong>by construction</strong> rather than from per-query filtering:</p>
+<ul>
+<li><strong>Hard data isolation</strong> — no query surface can return another tenant’s data
+under any parameterization, because a tenant handle only ever touches its
+own <a href="../db/struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB"><code>AletheiaDB</code></a>. Traversal, k-NN, <code>AS OF</code> reads, changefeed, and every
+error message are scoped to a single instance.</li>
+<li><strong>Temporal invariants compose</strong> — each tenant’s valid/tx-time semantics,
+WAL durability, and crash recovery are exactly a single-tenant database’s,
+because that is literally what each tenant is. One tenant can be backed
+up / restored (<code>.albk</code>, Issue #3217) independently of the others.</li>
+<li><strong>Blast-radius containment</strong> — one tenant hitting a quota, erroring, or
+being deleted touches only its own map entry and directory; every other
+tenant is a separate <code>Arc&lt;AletheiaDB&gt;</code> with a separate lock graph, so a
+saturating writer in one tenant does not stall another’s reads.</li>
+<li><strong>ID / business-key collision is harmless</strong> — two tenants may both have a
+node id <code>1</code> named “Alice” with no interference.</li>
+</ul>
+<h3 id="v1-caveat-the-string-interner-is-process-global"><a class="doc-anchor" href="#v1-caveat-the-string-interner-is-process-global">§</a>v1 caveat: the string interner is process-global</h3>
+<p>One thing is <em>not</em> per-tenant: the string interner
+(<a href="../core/interning/static.GLOBAL_INTERNER.html" title="static aletheiadb::core::interning::GLOBAL_INTERNER"><code>GLOBAL_INTERNER</code></a>) that maps labels,
+edge-types, and property <strong>keys</strong> to ids is shared across every <code>AletheiaDB</code>
+in the process. Saving a tenant’s indexes (and taking its backup) also
+interns its string property <em>values</em>. No read surface enumerates the
+interner, and a tenant’s storage only ever references ids it interned
+itself. A tenant’s <code>.albk</code> backup (<a href="struct.TenantHandle.html#method.backup" title="method aletheiadb::tenant::TenantHandle::backup"><code>TenantHandle::backup</code></a>) carries only
+the strings that tenant’s data references; every other position of its
+string table is empty. A durable tenant’s own index and checkpoint files
+under <code>{root}/tenants/{id}</code> still hold the whole table, so they are
+operator-only files: do not hand them to a tenant.
+But the interner’s capacity is a <em>shared</em> resource: a tenant writing an
+unbounded number of <em>distinct</em> labels/keys could exhaust the process-wide cap
+and make other tenants’ schema-introducing writes fail, and interner ids are
+not reclaimed when a tenant is deleted. Per-tenant interners (which would also
+remove the shared cap) are a deliberate follow-up; size the cap for the
+expected tenant count in the meantime. The count/byte quotas here bound
+per-tenant node/edge/storage growth, not distinct-vocabulary cardinality.</p>
+<h2 id="quotas"><a class="doc-anchor" href="#quotas">§</a>Quotas</h2>
+<p>Each tenant carries a <a href="../core/tenant/struct.TenantQuota.html" title="struct aletheiadb::core::tenant::TenantQuota"><code>TenantQuota</code></a> (adjustable after creation). Writes that
+would exceed a quota are rejected with a structured
+<a href="../core/tenant/enum.TenantError.html#variant.QuotaExceeded" title="variant aletheiadb::core::tenant::TenantError::QuotaExceeded"><code>TenantError::QuotaExceeded</code></a> (→ <code>RESOURCE_EXHAUSTED</code>) <strong>before</strong> the write
+is applied — never a partial write. Node- and edge-count limits are enforced
+<strong>precisely</strong> via an atomic reservation of each commit’s net growth, taken
+before the write is logged and released on failure, so concurrent writers
+can never race past the cap. The two byte
+dimensions (vector-index memory, total storage) are enforced <strong>best-effort</strong>
+against O(1) estimators (see <a href="struct.TenantHandle.html#method.usage" title="method aletheiadb::tenant::TenantHandle::usage"><code>TenantHandle::usage</code></a>); exact byte accounting
+is a documented v1 follow-up.</p>
+<h2 id="every-write-path-is-enforced"><a class="doc-anchor" href="#every-write-path-is-enforced">§</a>Every write path is enforced</h2>
+<p>The quota is enforced at commit: each tenant database carries its tenant’s
+ledger as its <a href="../core/write_admission/trait.WriteAdmission.html" title="trait aletheiadb::core::write_admission::WriteAdmission"><code>WriteAdmission</code></a>,
+and every transaction it commits reserves its net node/edge growth there
+before anything is logged. So the quota binds the same way through
+<a href="struct.TenantHandle.html" title="struct aletheiadb::tenant::TenantHandle"><code>TenantHandle</code></a>’s <code>create_*</code> / <code>delete_*</code> methods, through
+<a href="struct.TenantHandle.html#method.db" title="method aletheiadb::tenant::TenantHandle::db"><code>TenantHandle::db</code></a>, and through the tenant-scoped MCP server
+(<a href="struct.TenantHandle.html#method.mcp_server" title="method aletheiadb::tenant::TenantHandle::mcp_server"><code>TenantHandle::mcp_server</code></a>) and any other surface built on the tenant’s
+database. Before this, only the handle’s methods checked the quota, and an
+agent on the tenant’s MCP server could write past it without limit.</p>
+<h2 id="single-tenant-default"><a class="doc-anchor" href="#single-tenant-default">§</a>Single-tenant default</h2>
+<p><code>AletheiaDB::new()</code> / <code>open()</code> are untouched and carry zero tenant overhead. A
+deployment that never constructs a <a href="struct.TenantManager.html" title="struct aletheiadb::tenant::TenantManager"><code>TenantManager</code></a> preserves 100% of current
+behavior with zero configuration.</p>
+</div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.TenantHandle.html" title="struct aletheiadb::tenant::TenantHandle">Tenant<wbr>Handle</a></dt><dd>A cheap, cloneable handle bound to exactly one tenant (Issue #3365).</dd><dt><a class="struct" href="struct.TenantManager.html" title="struct aletheiadb::tenant::TenantManager">Tenant<wbr>Manager</a></dt><dd>The multi-tenant runtime: create, list, look up, and drop isolated tenants,
+each a fully separate <a href="../db/struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB"><code>AletheiaDB</code></a> (Issue #3365).</dd></dl></section></div></main></body></html>

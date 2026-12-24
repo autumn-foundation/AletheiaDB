@@ -1,0 +1,36 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Pin the autumn-web framework settings that are unsafe for an AletheiaDB server, whatever the active profile, operator TOML, or `AUTUMN_*` env vars say."><title>harden_autumn_config in aletheiadb::http - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="aletheiadb" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="sidebar-items.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc fn"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">harden_autumn_config</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../aletheiadb/index.html">aletheiadb</a><span class="version">0.5.0</span></h2></div><div class="sidebar-elems"><div id="rustdoc-modnav"><h2><a href="index.html">In aletheiadb::<wbr>http</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">aletheiadb</a>::<wbr><a href="index.html">http</a></div><h1>Function <span class="fn">harden_<wbr>autumn_<wbr>config</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/aletheiadb/http/server.rs.html#384-401">Source</a> </span></div><pre class="rust item-decl"><code>pub fn harden_autumn_config(config: &amp;mut AutumnConfig)</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Pin the autumn-web framework settings that are unsafe for an AletheiaDB
+server, whatever the active profile, operator TOML, or <code>AUTUMN_*</code> env vars
+say.</p>
+<p>Both HTTP servers call this from their config loader: the legacy
+<code>aletheiadb</code> server (<code>HardenedConfigLoader</code>) and the <code>aletheia-server</code>
+daemon. They link the same autumn-web, so the list lives in one place.</p>
+<p>autumn mounts its framework routes outside our auth extractors, and its
+<code>dev</code> profile (which the daemon gets unless <code>AUTUMN_ENV</code> is set, and which a
+debug build of the legacy server gets) is tuned for a local web app. Pins:</p>
+<ul>
+<li><code>actuator.sensitive = false</code>: never serve <code>/actuator/env</code>,
+<code>/actuator/configprops</code>, <code>PUT /actuator/loggers/{name}</code>,
+<code>/actuator/tasks</code>, or <code>/actuator/jobs</code>. <code>[actuator]</code> has no <code>AUTUMN_*</code>
+env mapping, so a loader is the only way to turn it off.</li>
+<li><code>actuator.prometheus = false</code>: since autumn 0.6 the
+<code>/actuator/prometheus</code> scrape endpoint is on by default and independent
+of <code>sensitive</code>. It would bypass AletheiaDB auth. The daemon serves its own
+Metrics-class <code>/metrics</code>.</li>
+<li><code>dev.inspector_capacity = 0</code>: the <code>dev</code> profile mounts an unauthenticated
+request inspector at <code>/_autumn/inspect</code> that records the method, path,
+and status of every request. Zero capacity records nothing.</li>
+<li><code>security.csrf.enabled = false</code>: autumn’s <code>prod</code> profile enables CSRF
+(right for session-cookie browser forms). AletheiaDB’s surfaces are
+bearer-token JSON APIs with no sessions or forms, so a cross-site POST
+has nothing to impersonate and CSRF only breaks legitimate POSTs. A
+future session-backed dashboard should enable CSRF on its own routes.</li>
+<li><code>server.shutdown_timeout_secs &gt;= MIN_SHUTDOWN_TIMEOUT_SECS</code>: since
+autumn 0.11 the drain watchdog calls <code>process::exit(1)</code> if requests are
+still in flight at this deadline, and the <code>dev</code> profile sets it to 1s. A
+slow query during SIGTERM would then kill the process before the index
+flush. A larger operator value is kept.</li>
+<li><code>server.http</code> header-read timeout, keep-alive timeout, header-size cap,
+HTTP/2 stream cap, and connection cap default to autumn’s <code>prod</code> values
+(slow-client / slowloris bounds) when unset. Operator values are kept.</li>
+</ul>
+</div></details></section></div></main></body></html>

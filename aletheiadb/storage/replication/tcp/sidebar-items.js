@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MAX_CONCURRENT_CONNECTIONS","MAX_FRAME_SIZE","PROTOCOL_VERSION"],"struct":["ReplicationServer","ReplicationServerHandle","TcpSource"],"type":["ClientTls","ServerTls"]};

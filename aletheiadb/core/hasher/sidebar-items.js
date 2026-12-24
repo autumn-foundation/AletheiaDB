@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"struct":["IdentityHasher"]};
+window.SIDEBAR_ITEMS = {"struct":["IdHasher","IdentityHasher"],"type":["IdHashBuilder"]};

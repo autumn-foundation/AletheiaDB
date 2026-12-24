@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["LOCK_FILE_NAME"],"fn":["already_owned_message","live_owner","owner_of","pid_is_alive","tasklist_reports_pid"],"struct":["DaemonLock"]};
