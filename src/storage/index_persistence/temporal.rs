@@ -47,9 +47,10 @@ use super::formats::{
     EdgeVersionEntry, NodeVersionEntry, PersistedProvenance, PersistedVersionType,
     TemporalIndexData, legacy_v1::TemporalIndexDataV1,
 };
-use super::graph::{persist_property_map, restore_property_map};
+use super::graph::{persist_property_map, restore_or_share_property_map, restore_property_map};
 use super::{MANIFEST_VERSION, TEMPORAL_MAGIC};
 use crate::encryption::cipher::Cipher;
+use crate::storage::current::CurrentStorage;
 
 /// Convert an in-memory [`Provenance`] into its persisted representation.
 pub(crate) fn persist_provenance(provenance: Option<&Provenance>) -> Option<PersistedProvenance> {
@@ -370,6 +371,15 @@ pub fn convert_edge_version(version: &EdgeVersion) -> Result<EdgeVersionEntry> {
 ///
 /// Returns an error if property restoration fails (e.g., corrupted interned strings).
 pub fn restore_node_version(entry: &NodeVersionEntry) -> Result<NodeVersion> {
+    restore_node_version_sharing(entry, None)
+}
+
+/// [`restore_node_version`], with an anchor that shares the properties of
+/// `current` when they are the same.
+fn restore_node_version_sharing(
+    entry: &NodeVersionEntry,
+    current: Option<&CurrentStorage>,
+) -> Result<NodeVersion> {
     let label = resolve_label_or_error(entry.label_idx, "node")?;
     let node_id = NodeId::new(entry.node_id).map_err(|e| {
         IndexPersistenceError::Serialization(format!("Invalid node ID {}: {}", entry.node_id, e))
@@ -428,7 +438,11 @@ pub fn restore_node_version(entry: &NodeVersionEntry) -> Result<NodeVersion> {
     // Restore version data based on type
     let data = match &entry.version_type {
         PersistedVersionType::Anchor => {
-            let properties = restore_property_map(&entry.properties)?;
+            let live = current.and_then(|current| {
+                let node = current.get_node(node_id).ok()?;
+                (node.current_version == version_id).then_some(node.properties)
+            });
+            let properties = restore_or_share_property_map(&entry.properties, live.as_ref())?;
             let mut version_data = VersionData::anchor(properties);
             if let Some(snapshot_id) = entry.vector_snapshot_id {
                 version_data.set_vector_snapshot_id(snapshot_id as usize);
@@ -523,6 +537,15 @@ fn restore_version_link(
 ///
 /// Returns an error if property restoration fails (e.g., corrupted interned strings).
 pub fn restore_edge_version(entry: &EdgeVersionEntry) -> Result<EdgeVersion> {
+    restore_edge_version_sharing(entry, None)
+}
+
+/// [`restore_edge_version`], with an anchor that shares the properties of
+/// `current` when they are the same.
+fn restore_edge_version_sharing(
+    entry: &EdgeVersionEntry,
+    current: Option<&CurrentStorage>,
+) -> Result<EdgeVersion> {
     let label = resolve_label_or_error(entry.label_idx, "edge")?;
     let edge_id = EdgeId::new(entry.edge_id).map_err(|e| {
         IndexPersistenceError::Serialization(format!("Invalid edge ID {}: {}", entry.edge_id, e))
@@ -595,7 +618,11 @@ pub fn restore_edge_version(entry: &EdgeVersionEntry) -> Result<EdgeVersion> {
     // Restore version data based on type
     let data = match &entry.version_type {
         PersistedVersionType::Anchor => {
-            let properties = restore_property_map(&entry.properties)?;
+            let live = current.and_then(|current| {
+                let edge = current.get_edge(edge_id).ok()?;
+                (edge.current_version == version_id).then_some(edge.properties)
+            });
+            let properties = restore_or_share_property_map(&entry.properties, live.as_ref())?;
             VersionData::anchor(properties)
         }
         PersistedVersionType::Delta { removed_keys, .. } => {
@@ -660,12 +687,29 @@ pub fn restore_into_historical_storage(
     data: &TemporalIndexData,
     historical: &mut crate::storage::historical::HistoricalStorage,
 ) -> Result<()> {
+    restore_history_sharing(data, historical, None)
+}
+
+/// [`restore_into_historical_storage`], sharing property maps with `current`.
+///
+/// Restore the current state first. The newest version of a live record then
+/// holds the map of the record, as it does after the write that made both.
+/// Without this, each restart would hold those properties twice.
+///
+/// # Errors
+///
+/// Returns an error if version restoration or insertion fails.
+pub(crate) fn restore_history_sharing(
+    data: &TemporalIndexData,
+    historical: &mut crate::storage::historical::HistoricalStorage,
+    current: Option<&CurrentStorage>,
+) -> Result<()> {
     // Pre-allocate capacity for better performance during bulk restoration
     historical.reserve_restoration_capacity(data.node_versions.len(), data.edge_versions.len());
 
     // Restore node versions
     for entry in &data.node_versions {
-        let version = restore_node_version(entry)?;
+        let version = restore_node_version_sharing(entry, current)?;
         historical
             .insert_restored_node_version(version)
             .map_err(|e| {
@@ -675,7 +719,7 @@ pub fn restore_into_historical_storage(
 
     // Restore edge versions
     for entry in &data.edge_versions {
-        let version = restore_edge_version(entry)?;
+        let version = restore_edge_version_sharing(entry, current)?;
         historical
             .insert_restored_edge_version(version)
             .map_err(|e| {

@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the confidence its record supports. Read-only.
 ### Changed
 
+- **A restart no longer holds properties and strings twice.** A write gives
+  the current state and the newest version one property map, but a start
+  built one for each from its own file. The string table of the directory
+  also kept its own copy of every interned string. Both now share. On a
+  store of 173,000 nodes and 592,000 edges, a restarted process holds 18%
+  less memory (3,865 to 3,182 MiB).
 - **Point-in-time finds make far fewer allocations.** Every as-of read of a
   node or edge put the version it found in a one-element heap list.
   `TemporalIndexes` now keeps up to two visible versions inline. On the

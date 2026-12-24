@@ -273,3 +273,94 @@ fn test_vector_at_size_limit_allowed() {
         panic!("Expected vector property");
     }
 }
+
+fn sample_map() -> PropertyMap {
+    PropertyMapBuilder::new()
+        .insert("share_null", PropertyValue::Null)
+        .insert("share_bool", true)
+        .insert("share_int", 7i64)
+        .insert("share_float", 0.0f64)
+        .insert("share_string", "shared text")
+        .insert(
+            "share_bytes",
+            PropertyValue::Bytes(Arc::from([1u8, 2].as_slice())),
+        )
+        .insert_vector("share_vector", &[0.0, f32::NAN])
+        .build()
+}
+
+/// The same properties share one map. A `NaN` is the same value here, as its
+/// bits are.
+#[test]
+fn a_restore_shares_a_live_map_with_the_same_properties() {
+    let live = sample_map();
+    let persisted = persist_property_map(&live).unwrap();
+    let restored = restore_or_share_property_map(&persisted, Some(&live)).unwrap();
+    assert!(Arc::ptr_eq(&restored.inner, &live.inner));
+
+    let alone = restore_or_share_property_map(&persisted, None).unwrap();
+    assert!(!Arc::ptr_eq(&alone.inner, &live.inner));
+    assert_eq!(alone.len(), live.len());
+}
+
+/// A live map that differs in one value, one bit or one key is not shared,
+/// and the restore gives what the file holds.
+#[test]
+fn a_restore_does_not_share_a_map_that_differs() {
+    let saved = sample_map();
+    let persisted = persist_property_map(&saved).unwrap();
+    let others: Vec<(&str, PropertyValue)> = vec![
+        ("share_null", PropertyValue::Bool(false)),
+        ("share_bool", PropertyValue::Bool(false)),
+        ("share_int", PropertyValue::Int(8)),
+        ("share_float", PropertyValue::Float(-0.0)),
+        (
+            "share_string",
+            PropertyValue::String(Arc::from("other text")),
+        ),
+        (
+            "share_bytes",
+            PropertyValue::Bytes(Arc::from([1u8, 3].as_slice())),
+        ),
+        (
+            "share_vector",
+            PropertyValue::Vector(Arc::from([-0.0f32, f32::NAN].as_slice())),
+        ),
+        (
+            "share_vector",
+            PropertyValue::Vector(Arc::from([0.0f32].as_slice())),
+        ),
+        ("share_extra", PropertyValue::Int(1)),
+    ];
+    for (key, value) in others {
+        let live = PropertyMapBuilder::from_map(saved.clone())
+            .insert(key, value)
+            .build();
+        let restored = restore_or_share_property_map(&persisted, Some(&live)).unwrap();
+        assert!(!Arc::ptr_eq(&restored.inner, &live.inner), "{key}");
+        assert_eq!(persist_property_map(&restored).unwrap().entries.len(), 7);
+        assert_eq!(
+            format!("{:?}", restored.get(key)),
+            format!("{:?}", saved.get(key))
+        );
+    }
+}
+
+/// A file that repeats one key and lacks another has the count of the live
+/// map. It is not the live map.
+#[test]
+fn a_restore_does_not_share_over_a_repeated_key() {
+    let live = PropertyMapBuilder::new()
+        .insert("share_a", 1i64)
+        .insert("share_b", 2i64)
+        .build();
+    let key = GLOBAL_INTERNER.intern("share_a").unwrap().as_u32();
+    let persisted = PersistedPropertyMap {
+        entries: vec![
+            (key, PersistedPropertyValue::Int(1)),
+            (key, PersistedPropertyValue::Int(1)),
+        ],
+    };
+    let restored = restore_or_share_property_map(&persisted, Some(&live)).unwrap();
+    assert_eq!(restored.len(), 1);
+}

@@ -1541,7 +1541,7 @@ pub(crate) fn load_indexes_startup(
     let temporal_path = manager.temporal_path().join("versions.idx");
     if temporal_path.exists() {
         use crate::storage::index_persistence::temporal::{
-            load_temporal_index_with_keyring, restore_into_historical_storage,
+            load_temporal_index_with_keyring, restore_history_sharing,
         };
 
         match load_temporal_index_with_keyring(&temporal_path, manager.keyring().as_ref()) {
@@ -1554,7 +1554,8 @@ pub(crate) fn load_indexes_startup(
                 // Restore versions into historical storage
                 // Labels are now stored directly in the persisted entries
                 let mut historical_guard = historical.write();
-                match restore_into_historical_storage(&temporal_data, &mut historical_guard) {
+                match restore_history_sharing(&temporal_data, &mut historical_guard, Some(current))
+                {
                     Ok(()) => {
                         eprintln!(
                             "Temporal index restored: {} node versions, {} edge versions",

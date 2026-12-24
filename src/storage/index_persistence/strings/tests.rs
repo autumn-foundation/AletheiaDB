@@ -474,7 +474,7 @@ fn file_space_keeps_positions_and_appends_live_strings() {
     let later = "file-space-test later";
     let mut space = FileSpace::default();
     assert!(!space.is_seeded());
-    space.seed([Arc::from(first), Arc::from(second)]);
+    space.seed([first, second]);
     assert!(space.is_seeded());
 
     GLOBAL_INTERNER.intern(later).expect("intern");
@@ -483,7 +483,7 @@ fn file_space_keeps_positions_and_appends_live_strings() {
     let data = space.data();
     assert_eq!(data.strings[0], first);
     assert_eq!(data.strings[1], second);
-    assert!(data.strings[2..].iter().any(|s| s == later));
+    assert!(data.strings[2..].contains(&later));
     assert_eq!(data.string_count, data.strings.len() as u64);
 
     let to_file = space.live_to_file();
@@ -502,12 +502,46 @@ fn file_space_keeps_positions_and_appends_live_strings() {
     assert_eq!(data.strings[later_file as usize], later);
 }
 
+/// A table seeded with strings of the live interner shares their text.
+#[test]
+fn file_space_shares_the_text_of_the_live_interner() {
+    let text = "file-space-test shared text";
+    GLOBAL_INTERNER.intern(text).expect("intern");
+    let mut space = FileSpace::default();
+    space.seed([text]);
+
+    let live = GLOBAL_INTERNER.shared(text).expect("interned");
+    assert!(Arc::ptr_eq(&space.strings[0], &live));
+
+    let later = "file-space-test shared later";
+    GLOBAL_INTERNER.intern(later).expect("intern");
+    assert!(space.extend_from_live());
+    let live = GLOBAL_INTERNER.shared(later).expect("interned");
+    assert!(space.strings.iter().any(|s| Arc::ptr_eq(s, &live)));
+}
+
+/// The borrowed table writes the bytes of [`StringInternerData`], so every
+/// reader of an interner file reads it.
+#[test]
+fn a_borrowed_string_table_encodes_as_the_owned_one() {
+    let mut space = FileSpace::default();
+    space.seed(["", "a", "file-space-test ünïcode", "a"]);
+    let table = space.data();
+    let owned = StringInternerData {
+        magic: INTERNER_MAGIC,
+        version: MANIFEST_VERSION,
+        string_count: 4,
+        strings: table.strings.iter().map(ToString::to_string).collect(),
+    };
+    assert_eq!(bitcode::encode(&table), bitcode::encode(&owned));
+}
+
 /// A live id that the table does not hold maps to the unmappable id, so a
 /// later load fails on it instead of reading another string.
 #[test]
 fn file_space_maps_a_missing_live_id_to_the_unmappable_id() {
     let mut space = FileSpace::default();
-    space.seed([Arc::from("file-space-test only")]);
+    space.seed(["file-space-test only"]);
     GLOBAL_INTERNER
         .intern("file-space-test only")
         .expect("intern");
