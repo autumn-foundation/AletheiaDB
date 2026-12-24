@@ -28,7 +28,7 @@ use crate::core::namespace::{Namespace, NamespaceError, NamespaceScope, Resolved
 use crate::core::temporal::Timestamp;
 use crate::db::AletheiaDB;
 use crate::db::ops::NodesAtTime;
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 
 /// The direction a namespace-scoped traversal follows edges (Issue #3349, PR3d).
 ///
@@ -382,21 +382,6 @@ impl AletheiaDB {
         out
     }
 
-    /// The set of current node ids in an **explicit** scope, drawn from the
-    /// membership index; `None` for [`NamespaceScope::All`] (no filter needed).
-    ///
-    /// Used to build a cheap `Fn(&NodeId) -> bool` scope predicate for
-    /// filter-complete vector search (T6) without a per-candidate property load.
-    fn scope_allowed_node_ids(&self, scope: &NamespaceScope) -> Option<HashSet<NodeId>> {
-        scope.explicit_namespaces().map(|namespaces| {
-            let mut allowed = HashSet::new();
-            for ns in &namespaces {
-                allowed.extend(self.current.namespace_node_ids(ns));
-            }
-            allowed
-        })
-    }
-
     /// Filter-complete k-NN from an existing node's embedding, restricted to
     /// `scope` (Issue #3349, PR2 / test T6).
     ///
@@ -426,18 +411,16 @@ impl AletheiaDB {
         scope: &NamespaceScope,
     ) -> Result<Vec<(NodeId, f32)>> {
         self.validate_scope(scope)?;
-        match self.scope_allowed_node_ids(scope) {
-            Some(allowed) => {
-                self.current
-                    .find_similar_by_node_with_predicate(query_node_id, k, move |id| {
-                        allowed.contains(id)
-                    })
-            }
-            // `All`: no namespace filter (identical to the unscoped search).
-            None => self
-                .current
-                .find_similar_by_node_with_predicate(query_node_id, k, |_| true),
-        }
+        // The predicate probes each candidate the index returns (O(1) per
+        // candidate) rather than collecting every member of the scope first,
+        // which made each query O(members): a 10K-node default namespace put
+        // MCP `find_similar` at 2.6x its committed p50 baseline. `All` matches
+        // every candidate.
+        let resolved = scope.resolve();
+        self.current
+            .find_similar_by_node_with_predicate(query_node_id, k, |id| {
+                self.scope_contains_current_node(*id, &resolved)
+            })
     }
 
     /// Filter-complete k-NN from a raw embedding, restricted to `scope`
@@ -458,17 +441,12 @@ impl AletheiaDB {
         scope: &NamespaceScope,
     ) -> Result<Vec<(NodeId, f32)>> {
         self.validate_scope(scope)?;
-        match self.scope_allowed_node_ids(scope) {
-            Some(allowed) => {
-                self.current
-                    .find_similar_by_embedding_with_predicate(embedding, k, move |id| {
-                        allowed.contains(id)
-                    })
-            }
-            None => self
-                .current
-                .find_similar_by_embedding_with_predicate(embedding, k, |_| true),
-        }
+        // Per-candidate O(1) membership probe; see `find_similar_scoped`.
+        let resolved = scope.resolve();
+        self.current
+            .find_similar_by_embedding_with_predicate(embedding, k, |id| {
+                self.scope_contains_current_node(*id, &resolved)
+            })
     }
 
     /// Get a node reconstructed at a bi-temporal point, visible only in `scope`

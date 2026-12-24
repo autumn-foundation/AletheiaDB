@@ -21,6 +21,7 @@ Pre-built wheels are published for Linux (x86_64, aarch64), macOS (x86_64, arm64
 ## Quickstart
 
 ```python
+from datetime import datetime, timezone
 from aletheiadb import AletheiaDB
 
 db = AletheiaDB()
@@ -34,10 +35,13 @@ node = db.get_node(alice)
 print(node.label, node.properties)        # Person {'name': 'Alice', 'age': 30}
 
 # Update properties (creates a new bi-temporal version under the hood)
+before_update = datetime.now(timezone.utc)
 db.update_node(alice, {"name": "Alice", "age": 31})
 
-# Time-travel: get a node as it existed at a specific point in time
-historical = db.get_node_at_time(alice, valid_time="2026-01-01T00:00:00Z")
+# Time-travel: get a node as it existed at a specific point in time.
+# A time before the node existed raises NodeNotFound.
+historical = db.get_node_at_time(alice, valid_time=before_update)
+print(historical.properties["age"])       # 30
 
 # Inspect the full version history
 for v in db.node_history(alice):

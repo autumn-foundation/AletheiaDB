@@ -237,3 +237,129 @@ fn typed_wrappers_match_the_dispatch_path() {
     assert_eq!(typed["count"], raw["count"]);
     assert_eq!(typed["edges"][0]["id"], raw["edges"][0]["id"]);
 }
+
+/// Paged reads print rows from their types (`page.rs`). The text must still be
+/// what printing the parsed body gives, so no tool changes its key order.
+#[test]
+fn paged_reads_keep_the_key_order_of_a_json_value() {
+    let (db, server) = setup();
+    let mut ids = Vec::new();
+    for i in 0..4 {
+        let props = crate::PropertyMapBuilder::new()
+            .insert("name", format!("Person {i}"))
+            .insert("city", "Oslo")
+            .insert("age", i)
+            .build();
+        ids.push(db.create_node("Person", props).expect("node").as_u64());
+    }
+    for target in &ids[1..] {
+        ok(
+            &server,
+            "create_edge",
+            json!({
+                "source_id": ids[0], "target_id": target, "label": "KNOWS",
+                "properties": {"since": 2020, "how": "work"},
+                "provenance": {"source": "hr", "note": "import", "confidence": 0.5},
+            }),
+        );
+    }
+    let hub = ids[0];
+    let now = "2100-01-01T00:00:00Z";
+    let calls = [
+        ("get_node", json!({"node_id": hub}), None),
+        (
+            "list_nodes",
+            json!({"label": "Person", "limit": 3}),
+            Some(("nodes", 3)),
+        ),
+        (
+            "list_nodes",
+            json!({"label": "Person", "namespace": "all"}),
+            Some(("nodes", 4)),
+        ),
+        (
+            "list_nodes",
+            json!({
+                "label": "Person", "property_key": "city", "property_value": "Oslo",
+                "namespace": "all",
+            }),
+            Some(("nodes", 4)),
+        ),
+        (
+            "list_nodes",
+            json!({"label": "Person", "use_cursor": true, "limit": 2}),
+            Some(("nodes", 2)),
+        ),
+        (
+            "find_nodes_at_time",
+            json!({"label": "Person", "valid_time": now}),
+            Some(("nodes", 4)),
+        ),
+        (
+            "get_outgoing_edges",
+            json!({"node_id": hub}),
+            Some(("edges", 3)),
+        ),
+        (
+            "get_outgoing_edges",
+            json!({"node_id": hub, "use_cursor": true, "limit": 2}),
+            Some(("edges", 2)),
+        ),
+        (
+            "get_incoming_edges",
+            json!({"node_id": ids[1]}),
+            Some(("edges", 1)),
+        ),
+        (
+            "traverse",
+            json!({"start_node_id": hub, "edge_label": "KNOWS"}),
+            Some(("results", 3)),
+        ),
+        (
+            "traverse",
+            json!({"start_node_id": hub, "edge_label": "KNOWS", "namespace": ["default"]}),
+            Some(("results", 3)),
+        ),
+        (
+            "traverse",
+            json!({
+                "start_node_id": hub, "edge_label": "KNOWS", "use_cursor": true, "limit": 2,
+            }),
+            Some(("results", 2)),
+        ),
+        (
+            "hybrid_query",
+            json!({"start_node_id": hub}),
+            Some(("results", 1)),
+        ),
+        (
+            "hybrid_query",
+            json!({"start_node_id": hub, "traverse_edge": "KNOWS"}),
+            Some(("results", 3)),
+        ),
+        (
+            "hybrid_query",
+            json!({"filter_label": "Person"}),
+            Some(("results", 4)),
+        ),
+    ];
+    for (tool, args, rows) in calls {
+        let result = server.dispatch_tool(tool, args.clone());
+        assert_ne!(result.is_error, Some(true), "{tool} {args}: {result:?}");
+        let text = AletheiaMcpServer::extract_text(result);
+        let value = parse(&text);
+        assert_eq!(
+            text,
+            serde_json::to_string_pretty(&value).expect("pretty"),
+            "{tool} {args}"
+        );
+        if let Some((key, count)) = rows {
+            assert_eq!(
+                value[key].as_array().map(Vec::len),
+                Some(count),
+                "{tool} {args}"
+            );
+            assert_eq!(value["count"], json!(count), "{tool} {args}");
+        }
+    }
+}

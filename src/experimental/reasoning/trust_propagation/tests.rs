@@ -354,6 +354,30 @@ fn registry_ephemeral_in_memory_no_path() {
     );
 }
 
+/// Characterization of the sidecar load (clone class "registry sidecar
+/// load", shared with the snapshot, namespace, tenant and drift-monitor
+/// registries): a missing file starts empty with nothing moved, and an
+/// unreadable path is quarantined to `*.corrupt`.
+#[cfg(feature = "serde")]
+#[test]
+fn registry_open_missing_is_empty_and_unreadable_is_quarantined() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trust_policy.json");
+    let corrupt = dir.path().join("trust_policy.json.corrupt");
+
+    let reg = TrustRegistry::open(Some(path.clone())).unwrap();
+    assert_eq!(reg.default_policy(), TrustPolicy::default());
+    assert!(reg.view().labels.is_empty());
+    assert!(!corrupt.exists());
+
+    std::fs::create_dir(&path).unwrap();
+    let reg = TrustRegistry::open(Some(path.clone())).unwrap();
+    assert_eq!(reg.default_policy(), TrustPolicy::default());
+    assert!(reg.view().labels.is_empty());
+    assert!(!path.exists(), "unreadable sidecar was moved aside");
+    assert!(corrupt.is_dir());
+}
+
 /// Characterization of the sidecar write (clone class "registry sidecar
 /// write", shared with snapshot, namespace, drift-monitor and tenant
 /// registries): a missing parent directory is created, a stale `*.tmp`
