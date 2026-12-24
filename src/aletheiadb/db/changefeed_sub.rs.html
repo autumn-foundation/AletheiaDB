@@ -53,74 +53,94 @@
 <a href=#53 id=53 data-nosnippet>53</a>    /// ```
 <a href=#54 id=54 data-nosnippet>54</a>    </span><span class="attr">#[must_use = <span class="string">"the returned Subscription must be held to keep receiving changes"</span>]
 <a href=#55 id=55 data-nosnippet>55</a>    </span><span class="kw">pub fn </span>subscribe_changes(<span class="kw-2">&amp;</span><span class="self">self</span>, filter: ChangeFilter) -&gt; <span class="prelude-ty">Result</span>&lt;Subscription&gt; {
-<a href=#56 id=56 data-nosnippet>56</a>        <span class="comment">// Capture the committed frontier as the subscription's initial resume anchor
-<a href=#57 id=57 data-nosnippet>57</a>        // (Issue #3375 review F4). Reading `current_timestamp` (lock order class 1, taken
-<a href=#58 id=58 data-nosnippet>58</a>        // alone here) snapshots the last commit's HLC; any future commit gets a strictly
-<a href=#59 id=59 data-nosnippet>59</a>        // greater timestamp, so `baseline_after(frontier)` is a gap-free "resume from where I
-<a href=#60 id=60 data-nosnippet>60</a>        // subscribed" cursor even before the consumer drains its first event. Poison-recover
-<a href=#61 id=61 data-nosnippet>61</a>        // the guard so a panicked writer elsewhere can never make subscribe unwind.
-<a href=#62 id=62 data-nosnippet>62</a>        // Lock-free frontier read: no guard to poison, so a panicking writer
-<a href=#63 id=63 data-nosnippet>63</a>        // elsewhere can no longer make subscribe unwind (it previously had to
-<a href=#64 id=64 data-nosnippet>64</a>        // recover the poisoned guard by hand).
-<a href=#65 id=65 data-nosnippet>65</a>        </span><span class="kw">let </span>frontier = <span class="self">self</span>.current_timestamp.load();
-<a href=#66 id=66 data-nosnippet>66</a>        <span class="kw">let </span>baseline = <span class="kw">crate</span>::core::changefeed::ChangeCursor::baseline_after(frontier);
-<a href=#67 id=67 data-nosnippet>67</a>        <span class="self">self</span>.changefeed
-<a href=#68 id=68 data-nosnippet>68</a>            .subscribe_with_baseline(filter, <span class="prelude-val">Some</span>(baseline))
-<a href=#69 id=69 data-nosnippet>69</a>    }
-<a href=#70 id=70 data-nosnippet>70</a>
-<a href=#71 id=71 data-nosnippet>71</a>    <span class="doccomment">/// Subscribe to the push changefeed on behalf of an authenticated principal,
-<a href=#72 id=72 data-nosnippet>72</a>    /// enforcing the per-principal subscription quota (Issue #3678).
-<a href=#73 id=73 data-nosnippet>73</a>    ///
-<a href=#74 id=74 data-nosnippet>74</a>    /// Identical to [`subscribe_changes`](Self::subscribe_changes) but accounts
-<a href=#75 id=75 data-nosnippet>75</a>    /// the new subscription against `principal_key`'s quota bucket. The changefeed
-<a href=#76 id=76 data-nosnippet>76</a>    /// surfaces (MCP `await_changes`, HTTP `/changes/await` and `/changes/stream`)
-<a href=#77 id=77 data-nosnippet>77</a>    /// call this with the authenticated principal id, or the shared `"anonymous"`
-<a href=#78 id=78 data-nosnippet>78</a>    /// bucket in anonymous mode, so no principal can exhaust the global cap and
-<a href=#79 id=79 data-nosnippet>79</a>    /// starve others. Passing `None` reproduces the unquota'd
-<a href=#80 id=80 data-nosnippet>80</a>    /// [`subscribe_changes`](Self::subscribe_changes) behavior.
-<a href=#81 id=81 data-nosnippet>81</a>    ///
-<a href=#82 id=82 data-nosnippet>82</a>    /// # Errors
-<a href=#83 id=83 data-nosnippet>83</a>    ///
-<a href=#84 id=84 data-nosnippet>84</a>    /// Returns [`StorageError::CapacityExceeded`](crate::StorageError::CapacityExceeded)
-<a href=#85 id=85 data-nosnippet>85</a>    /// at the global cap, or
-<a href=#86 id=86 data-nosnippet>86</a>    /// [`StorageError::PrincipalQuotaExceeded`](crate::StorageError::PrincipalQuotaExceeded)
-<a href=#87 id=87 data-nosnippet>87</a>    /// when `principal_key` already holds its maximum concurrent subscriptions
-<a href=#88 id=88 data-nosnippet>88</a>    /// (mapping to the `RESOURCE_EXHAUSTED`, `retriable: true` envelope).
-<a href=#89 id=89 data-nosnippet>89</a>    </span><span class="attr">#[must_use = <span class="string">"the returned Subscription must be held to keep receiving changes"</span>]
-<a href=#90 id=90 data-nosnippet>90</a>    </span><span class="kw">pub fn </span>subscribe_changes_for_principal(
-<a href=#91 id=91 data-nosnippet>91</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#92 id=92 data-nosnippet>92</a>        principal_key: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
-<a href=#93 id=93 data-nosnippet>93</a>        filter: ChangeFilter,
-<a href=#94 id=94 data-nosnippet>94</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Subscription&gt; {
-<a href=#95 id=95 data-nosnippet>95</a>        <span class="comment">// Lock-free frontier read: no guard to poison, so a panicking writer
-<a href=#96 id=96 data-nosnippet>96</a>        // elsewhere can no longer make subscribe unwind (it previously had to
-<a href=#97 id=97 data-nosnippet>97</a>        // recover the poisoned guard by hand).
-<a href=#98 id=98 data-nosnippet>98</a>        </span><span class="kw">let </span>frontier = <span class="self">self</span>.current_timestamp.load();
-<a href=#99 id=99 data-nosnippet>99</a>        <span class="kw">let </span>baseline = <span class="kw">crate</span>::core::changefeed::ChangeCursor::baseline_after(frontier);
-<a href=#100 id=100 data-nosnippet>100</a>        <span class="self">self</span>.changefeed.subscribe_with_baseline_and_principal(
-<a href=#101 id=101 data-nosnippet>101</a>            filter,
-<a href=#102 id=102 data-nosnippet>102</a>            <span class="prelude-val">Some</span>(baseline),
-<a href=#103 id=103 data-nosnippet>103</a>            principal_key.map(str::to_string),
-<a href=#104 id=104 data-nosnippet>104</a>        )
-<a href=#105 id=105 data-nosnippet>105</a>    }
-<a href=#106 id=106 data-nosnippet>106</a>
-<a href=#107 id=107 data-nosnippet>107</a>    <span class="doccomment">/// Live changefeed subscription counts per principal bucket (Issue #3678),
-<a href=#108 id=108 data-nosnippet>108</a>    /// sorted by principal id. Powers the authenticated `database_stats`
-<a href=#109 id=109 data-nosnippet>109</a>    /// per-principal breakdown; never exposed on the bounded `/metrics` surface.
-<a href=#110 id=110 data-nosnippet>110</a>    </span><span class="kw">pub fn </span>changefeed_principal_counts(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Vec&lt;(String, usize)&gt; {
-<a href=#111 id=111 data-nosnippet>111</a>        <span class="self">self</span>.changefeed.per_principal_counts()
-<a href=#112 id=112 data-nosnippet>112</a>    }
-<a href=#113 id=113 data-nosnippet>113</a>
-<a href=#114 id=114 data-nosnippet>114</a>    <span class="doccomment">/// Reconfigure the changefeed caps (max concurrent subscriptions and per-subscription
-<a href=#115 id=115 data-nosnippet>115</a>    /// buffer capacity). The subscription cap takes effect immediately; the buffer capacity
-<a href=#116 id=116 data-nosnippet>116</a>    /// applies to subscriptions created afterward (existing ones keep their capacity).
-<a href=#117 id=117 data-nosnippet>117</a>    </span><span class="kw">pub fn </span>set_changefeed_config(<span class="kw-2">&amp;</span><span class="self">self</span>, config: ChangefeedConfig) {
-<a href=#118 id=118 data-nosnippet>118</a>        <span class="self">self</span>.changefeed.set_config(config);
-<a href=#119 id=119 data-nosnippet>119</a>    }
-<a href=#120 id=120 data-nosnippet>120</a>
-<a href=#121 id=121 data-nosnippet>121</a>    <span class="doccomment">/// The number of currently-live changefeed subscriptions (primarily for tests/metrics).
-<a href=#122 id=122 data-nosnippet>122</a>    </span><span class="kw">pub fn </span>changefeed_subscription_count(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
-<a href=#123 id=123 data-nosnippet>123</a>        <span class="self">self</span>.changefeed.subscription_count()
-<a href=#124 id=124 data-nosnippet>124</a>    }
-<a href=#125 id=125 data-nosnippet>125</a>}
+<a href=#56 id=56 data-nosnippet>56</a>        <span class="self">self</span>.subscribe_at_frontier(<span class="prelude-val">None</span>, filter)
+<a href=#57 id=57 data-nosnippet>57</a>    }
+<a href=#58 id=58 data-nosnippet>58</a>
+<a href=#59 id=59 data-nosnippet>59</a>    <span class="doccomment">/// Subscribe to the push changefeed on behalf of an authenticated principal,
+<a href=#60 id=60 data-nosnippet>60</a>    /// enforcing the per-principal subscription quota (Issue #3678).
+<a href=#61 id=61 data-nosnippet>61</a>    ///
+<a href=#62 id=62 data-nosnippet>62</a>    /// Identical to [`subscribe_changes`](Self::subscribe_changes) but accounts
+<a href=#63 id=63 data-nosnippet>63</a>    /// the new subscription against `principal_key`'s quota bucket. The changefeed
+<a href=#64 id=64 data-nosnippet>64</a>    /// surfaces (MCP `await_changes`, HTTP `/changes/await` and `/changes/stream`)
+<a href=#65 id=65 data-nosnippet>65</a>    /// call this with the authenticated principal id, or the shared `"anonymous"`
+<a href=#66 id=66 data-nosnippet>66</a>    /// bucket in anonymous mode, so no principal can exhaust the global cap and
+<a href=#67 id=67 data-nosnippet>67</a>    /// starve others. Passing `None` reproduces the unquota'd
+<a href=#68 id=68 data-nosnippet>68</a>    /// [`subscribe_changes`](Self::subscribe_changes) behavior.
+<a href=#69 id=69 data-nosnippet>69</a>    ///
+<a href=#70 id=70 data-nosnippet>70</a>    /// # Errors
+<a href=#71 id=71 data-nosnippet>71</a>    ///
+<a href=#72 id=72 data-nosnippet>72</a>    /// Returns [`StorageError::CapacityExceeded`](crate::StorageError::CapacityExceeded)
+<a href=#73 id=73 data-nosnippet>73</a>    /// at the global cap, or
+<a href=#74 id=74 data-nosnippet>74</a>    /// [`StorageError::PrincipalQuotaExceeded`](crate::StorageError::PrincipalQuotaExceeded)
+<a href=#75 id=75 data-nosnippet>75</a>    /// when `principal_key` already holds its maximum concurrent subscriptions
+<a href=#76 id=76 data-nosnippet>76</a>    /// (mapping to the `RESOURCE_EXHAUSTED`, `retriable: true` envelope).
+<a href=#77 id=77 data-nosnippet>77</a>    </span><span class="attr">#[must_use = <span class="string">"the returned Subscription must be held to keep receiving changes"</span>]
+<a href=#78 id=78 data-nosnippet>78</a>    </span><span class="kw">pub fn </span>subscribe_changes_for_principal(
+<a href=#79 id=79 data-nosnippet>79</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#80 id=80 data-nosnippet>80</a>        principal_key: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#81 id=81 data-nosnippet>81</a>        filter: ChangeFilter,
+<a href=#82 id=82 data-nosnippet>82</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Subscription&gt; {
+<a href=#83 id=83 data-nosnippet>83</a>        <span class="self">self</span>.subscribe_at_frontier(principal_key, filter)
+<a href=#84 id=84 data-nosnippet>84</a>    }
+<a href=#85 id=85 data-nosnippet>85</a>
+<a href=#86 id=86 data-nosnippet>86</a>    <span class="doccomment">/// Register a subscription with no commit in flight, and seed its resume anchor
+<a href=#87 id=87 data-nosnippet>87</a>    /// with the committed frontier.
+<a href=#88 id=88 data-nosnippet>88</a>    ///
+<a href=#89 id=89 data-nosnippet>89</a>    /// A commit holds `current_timestamp` from the moment it takes its timestamp
+<a href=#90 id=90 data-nosnippet>90</a>    /// and checks for subscribers until its writes are visible to `list_changes`.
+<a href=#91 id=91 data-nosnippet>91</a>    /// Holding the same lock across the registration puts every commit on one side
+<a href=#92 id=92 data-nosnippet>92</a>    /// of it (Issue #4063):
+<a href=#93 id=93 data-nosnippet>93</a>    ///
+<a href=#94 id=94 data-nosnippet>94</a>    /// - a commit before it is visible to `list_changes` when this returns, and is
+<a href=#95 id=95 data-nosnippet>95</a>    ///   at or below the anchor;
+<a href=#96 id=96 data-nosnippet>96</a>    /// - a commit after it sees the subscriber, so it is delivered live, and is
+<a href=#97 id=97 data-nosnippet>97</a>    ///   above the anchor.
+<a href=#98 id=98 data-nosnippet>98</a>    ///
+<a href=#99 id=99 data-nosnippet>99</a>    /// Reading the frontier without the lock leaves a third case: a commit that has
+<a href=#100 id=100 data-nosnippet>100</a>    /// its timestamp but is neither visible nor due for delivery, which the anchor
+<a href=#101 id=101 data-nosnippet>101</a>    /// then skips. The wait is bounded by the commits ahead in the lock queue. The
+<a href=#102 id=102 data-nosnippet>102</a>    /// broadcaster's registry lock is a leaf, so taking it here keeps the lock order.
+<a href=#103 id=103 data-nosnippet>103</a>    </span><span class="kw">fn </span>subscribe_at_frontier(
+<a href=#104 id=104 data-nosnippet>104</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#105 id=105 data-nosnippet>105</a>        principal_key: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#106 id=106 data-nosnippet>106</a>        filter: ChangeFilter,
+<a href=#107 id=107 data-nosnippet>107</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Subscription&gt; {
+<a href=#108 id=108 data-nosnippet>108</a>        <span class="kw">let </span>clock = <span class="self">self</span>.current_timestamp.lock();
+<a href=#109 id=109 data-nosnippet>109</a>        <span class="kw">let </span>frontier = <span class="kw">match </span><span class="kw-2">&amp;</span>clock {
+<a href=#110 id=110 data-nosnippet>110</a>            <span class="prelude-val">Ok</span>(guard) =&gt; <span class="kw-2">**</span>guard,
+<a href=#111 id=111 data-nosnippet>111</a>            <span class="comment">// A committer panicked. Every later commit fails on the poisoned lock,
+<a href=#112 id=112 data-nosnippet>112</a>            // so no commit can be in flight and the bare frontier is exact.
+<a href=#113 id=113 data-nosnippet>113</a>            </span><span class="prelude-val">Err</span>(<span class="kw">_</span>) =&gt; <span class="self">self</span>.current_timestamp.load(),
+<a href=#114 id=114 data-nosnippet>114</a>        };
+<a href=#115 id=115 data-nosnippet>115</a>        <span class="kw">let </span>baseline = <span class="kw">crate</span>::core::changefeed::ChangeCursor::baseline_after(frontier);
+<a href=#116 id=116 data-nosnippet>116</a>        <span class="self">self</span>.changefeed.subscribe_with_baseline_and_principal(
+<a href=#117 id=117 data-nosnippet>117</a>            filter,
+<a href=#118 id=118 data-nosnippet>118</a>            <span class="prelude-val">Some</span>(baseline),
+<a href=#119 id=119 data-nosnippet>119</a>            principal_key.map(str::to_string),
+<a href=#120 id=120 data-nosnippet>120</a>        )
+<a href=#121 id=121 data-nosnippet>121</a>        <span class="comment">// `clock` drops here, after the registration.
+<a href=#122 id=122 data-nosnippet>122</a>    </span>}
+<a href=#123 id=123 data-nosnippet>123</a>
+<a href=#124 id=124 data-nosnippet>124</a>    <span class="doccomment">/// Live changefeed subscription counts per principal bucket (Issue #3678),
+<a href=#125 id=125 data-nosnippet>125</a>    /// sorted by principal id. Powers the authenticated `database_stats`
+<a href=#126 id=126 data-nosnippet>126</a>    /// per-principal breakdown; never exposed on the bounded `/metrics` surface.
+<a href=#127 id=127 data-nosnippet>127</a>    </span><span class="kw">pub fn </span>changefeed_principal_counts(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Vec&lt;(String, usize)&gt; {
+<a href=#128 id=128 data-nosnippet>128</a>        <span class="self">self</span>.changefeed.per_principal_counts()
+<a href=#129 id=129 data-nosnippet>129</a>    }
+<a href=#130 id=130 data-nosnippet>130</a>
+<a href=#131 id=131 data-nosnippet>131</a>    <span class="doccomment">/// Reconfigure the changefeed caps (max concurrent subscriptions and per-subscription
+<a href=#132 id=132 data-nosnippet>132</a>    /// buffer capacity). The subscription cap takes effect immediately; the buffer capacity
+<a href=#133 id=133 data-nosnippet>133</a>    /// applies to subscriptions created afterward (existing ones keep their capacity).
+<a href=#134 id=134 data-nosnippet>134</a>    </span><span class="kw">pub fn </span>set_changefeed_config(<span class="kw-2">&amp;</span><span class="self">self</span>, config: ChangefeedConfig) {
+<a href=#135 id=135 data-nosnippet>135</a>        <span class="self">self</span>.changefeed.set_config(config);
+<a href=#136 id=136 data-nosnippet>136</a>    }
+<a href=#137 id=137 data-nosnippet>137</a>
+<a href=#138 id=138 data-nosnippet>138</a>    <span class="doccomment">/// The number of currently-live changefeed subscriptions (primarily for tests/metrics).
+<a href=#139 id=139 data-nosnippet>139</a>    </span><span class="kw">pub fn </span>changefeed_subscription_count(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
+<a href=#140 id=140 data-nosnippet>140</a>        <span class="self">self</span>.changefeed.subscription_count()
+<a href=#141 id=141 data-nosnippet>141</a>    }
+<a href=#142 id=142 data-nosnippet>142</a>}
+<a href=#143 id=143 data-nosnippet>143</a>
+<a href=#144 id=144 data-nosnippet>144</a><span class="attr">#[cfg(test)]
+<a href=#145 id=145 data-nosnippet>145</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
