@@ -18,7 +18,7 @@ fn test_oracle_ppr_ranking() {
 
     db.create_edge(a, b, "NEXT", props.clone()).unwrap();
     db.create_edge(b, c, "NEXT", props.clone()).unwrap();
-    db.create_edge(a, d, "NEXT", props.clone()).unwrap();
+    db.create_edge(a, d, "NEXT", props).unwrap();
 
     let oracle = Oracle::new(&db);
 
@@ -40,15 +40,13 @@ fn test_oracle_ppr_ranking() {
     // So B approx D.
     assert!(
         (score_b - score_d).abs() < 0.05,
-        "B approx D (B={}, D={})",
-        score_b,
-        score_d
+        "B approx D (B={score_b}, D={score_d})"
     );
 
     // C is 2 hops from A (via B).
     // B goes to C with (1 - alpha) probability.
     // So C should be < B.
-    assert!(score_b > score_c, "B > C (B={}, C={})", score_b, score_c);
+    assert!(score_b > score_c, "B > C (B={score_b}, C={score_c})");
 
     // C should be > 0
     assert!(score_c > 0.0, "C should be visited");
@@ -69,7 +67,7 @@ fn test_oracle_reachability() {
     assert!(prob < 0.01);
 
     // Connect A->B: P(A->B) = 1
-    db.create_edge(a, b, "LINK", props.clone()).unwrap();
+    db.create_edge(a, b, "LINK", props).unwrap();
     let prob = oracle.reachability_probability(a, b, 5, 100).unwrap();
     assert!(prob > 0.99);
 }

@@ -35,8 +35,7 @@ fn test_read_segment_exactly_max_size_allowed() {
             let msg = e.to_string();
             assert!(
                 !msg.contains("too large"),
-                "Should not reject max size file. Error was: {}",
-                msg
+                "Should not reject max size file. Error was: {msg}"
             );
         }
     }
@@ -76,8 +75,7 @@ fn test_parse_entry_at_exact_header_size() {
     // We expect it to pass the first check (24 !> 24) and fail the op-type check.
     assert!(
         msg.contains("operation type"),
-        "Should fail at op type check, not header check. Got: {}",
-        msg
+        "Should fail at op type check, not header check. Got: {msg}"
     );
 }
 
@@ -97,8 +95,7 @@ fn test_parse_entry_at_exact_header_and_op_type() {
     let msg = result.unwrap_err().to_string();
     assert!(
         msg.contains("Unknown WAL operation type"),
-        "Should read op type and fail validation. Got: {}",
-        msg
+        "Should read op type and fail validation. Got: {msg}"
     );
 }
 
@@ -149,6 +146,7 @@ fn v13_roundtrip_preserves_all_labels() {
 
     let ops = vec![
         WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(1).unwrap(),
             label: node_label,
             properties: PropertyMap::new(),
@@ -156,6 +154,7 @@ fn v13_roundtrip_preserves_all_labels() {
             provenance: None,
         },
         WalOperation::CreateEdge {
+            version_id: None,
             edge_id: EdgeId::new(1).unwrap(),
             source: NodeId::new(1).unwrap(),
             target: NodeId::new(2).unwrap(),
@@ -194,7 +193,7 @@ fn v13_roundtrip_preserves_all_labels() {
         let entry = WalEntry::new(LSN(1), op.clone());
         let mut buffer = Vec::new();
         serialize_entry_into(&entry, &mut buffer).unwrap();
-        let (parsed, consumed) = parse_entry_at(&buffer, 0, WAL_VERSION_STRING_LABELS).unwrap();
+        let (parsed, consumed) = parse_entry_at(&buffer, 0, WAL_VERSION_CREATE_VERSION_ID).unwrap();
         assert_eq!(consumed, buffer.len(), "must consume whole entry: {op:?}");
 
         let (got_label, got_extra) = match parsed.operation {
@@ -248,6 +247,7 @@ fn v13_buffer_rejected_at_v12() {
     // A label whose UTF-8 length is large enough that the raw-id
     // misinterpretation shifts the parse.
     let op = WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(7).unwrap(),
         label: GLOBAL_INTERNER.intern("SufficientlyLongLabel3506").unwrap(),
         properties: PropertyMap::new(),
@@ -259,7 +259,7 @@ fn v13_buffer_rejected_at_v12() {
     serialize_entry_into(&entry, &mut buffer).unwrap();
 
     // Correct at v13.
-    assert!(parse_entry_at(&buffer, 0, WAL_VERSION_STRING_LABELS).is_ok());
+    assert!(parse_entry_at(&buffer, 0, WAL_VERSION_CREATE_VERSION_ID).is_ok());
     // Misparsed / checksum failure at v12 (encrypted-container payload maps
     // to v11 raw-id decode).
     assert!(
@@ -338,6 +338,7 @@ fn mixed_version_segments_replay_together() {
 
     // --- Segment 1: v13 (string labels), written via the real serializer. ---
     let op_new = WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(100).unwrap(),
         label: GLOBAL_INTERNER.intern("NewSegLabel3506").unwrap(),
         properties: PropertyMap::new(),
@@ -346,7 +347,7 @@ fn mixed_version_segments_replay_together() {
     };
     let mut seg1 = Vec::new();
     seg1.extend_from_slice(&WAL_MAGIC);
-    seg1.push(WAL_VERSION_STRING_LABELS);
+    seg1.push(WAL_VERSION_CREATE_VERSION_ID);
     let entry_new = WalEntry::new(LSN(2), op_new);
     let mut body = Vec::new();
     serialize_entry_into(&entry_new, &mut body).unwrap();

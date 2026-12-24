@@ -422,6 +422,7 @@ impl QueryExecutor {
             | PhysicalOp::Distinct { input }
             | PhysicalOp::Sort { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Count { input } => {
                 let input_iter = self.build_op(input, profile, depth + 1, needs)?;
                 let input_iter = self.poll_deadline_between(op, input_iter);
@@ -450,9 +451,9 @@ impl QueryExecutor {
     /// polls only when a row leaves the plan, so an operator that pulls many
     /// input rows per output row (or none) would otherwise run past the
     /// deadline. Operators that emit at least one row per input row
-    /// (`Project`, `ProjectProvenance`, `OptionalApply`) return to the guard
-    /// often enough and stay unwrapped. `Filter` polls in its own loop (see
-    /// `build_pipe`). With no deadline nothing is wrapped.
+    /// (`Project`, `ProjectProvenance`, `Variables`, `OptionalApply`) return to
+    /// the guard often enough and stay unwrapped. `Filter` polls in its own
+    /// loop (see `build_pipe`). With no deadline nothing is wrapped.
     fn poll_deadline_between(
         &self,
         op: &PhysicalOp,
@@ -462,6 +463,7 @@ impl QueryExecutor {
             op,
             PhysicalOp::Project { .. }
                 | PhysicalOp::ProjectProvenance { .. }
+                | PhysicalOp::Variables { .. }
                 | PhysicalOp::OptionalApply { .. }
                 | PhysicalOp::Filter { .. }
         ) {
@@ -769,6 +771,9 @@ impl QueryExecutor {
                     Arc::clone(&self.historical),
                 ))
             }
+            PhysicalOp::Variables { op, .. } => {
+                Box::new(iterators::VariableIterator::new(input_iter, op.clone()))
+            }
             PhysicalOp::Count { .. } => Box::new(iterators::CountIterator::new(input_iter)),
             _ => return Err(unsupported_op_error(op)),
         })
@@ -922,9 +927,8 @@ impl QueryExecutor {
             return Err(crate::core::error::Error::Query(
                 crate::core::error::QueryError::ExecutionError {
                     message: format!(
-                        "Property key '{}' does not match indexed property '{}'. \
-                         Vector index was built on '{}', so similar_to queries must use the same property.",
-                        property_key, indexed_property, indexed_property
+                        "Property key '{property_key}' does not match indexed property '{indexed_property}'. \
+                         Vector index was built on '{indexed_property}', so similar_to queries must use the same property."
                     ),
                 },
             ));
@@ -933,7 +937,7 @@ impl QueryExecutor {
         // 2. Look up the source node
         let node = self.current.get_node(source_node).map_err(|_| {
             crate::core::error::Error::Query(crate::core::error::QueryError::ExecutionError {
-                message: format!("Source node {:?} not found", source_node),
+                message: format!("Source node {source_node:?} not found"),
             })
         })?;
 
@@ -945,8 +949,7 @@ impl QueryExecutor {
             .ok_or_else(|| {
                 crate::core::error::Error::Query(crate::core::error::QueryError::ExecutionError {
                     message: format!(
-                        "Node {:?} does not have a vector property '{}'",
-                        source_node, property_key
+                        "Node {source_node:?} does not have a vector property '{property_key}'"
                     ),
                 })
             })?;
@@ -1077,6 +1080,7 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
         | PhysicalOp::Limit { input, .. }
         | PhysicalOp::Project { input, .. }
         | PhysicalOp::ProjectProvenance { input, .. }
+        | PhysicalOp::Variables { input, .. }
         | PhysicalOp::Distinct { input, .. }
         | PhysicalOp::Count { input, .. }
         | PhysicalOp::Aggregate { input, .. }
@@ -1110,12 +1114,13 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
 
 /// Whether the physical plan references an edge variable -- i.e. contains a
 /// [`Predicate::EdgeScoped`] leaf in any `Filter` or a [`SortKey::EdgeProperty`]
-/// key in any `Sort` (Issue #3622). Computed once at the plan root so the
-/// `IndexedTraversal` iterator only attaches the traversed edge to its rows
-/// (an extra reconstruct per row) when an edge-property `WHERE` / `ORDER BY`
-/// actually needs it; otherwise traversal behavior is byte-identical.
+/// key in any `Sort` (Issue #3622), or saves the edge under its variable name
+/// ([`VariableOp::SaveEdge`](crate::query::ir::VariableOp::SaveEdge), Issue
+/// #4001). Computed once at the plan root so the `IndexedTraversal` iterator
+/// only attaches the traversed edge to its rows (an extra reconstruct per row)
+/// when a clause actually needs it; otherwise traversal behavior is byte-identical.
 fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
-    use crate::query::ir::{Predicate, SortKey};
+    use crate::query::ir::{Predicate, SortKey, VariableOp};
 
     fn predicate_has_edge_scoped(p: &Predicate) -> bool {
         match p {
@@ -1134,6 +1139,9 @@ fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
             keys.iter()
                 .any(|(k, _)| matches!(k, SortKey::EdgeProperty(_)))
                 || plan_needs_edge_binding(input)
+        }
+        PhysicalOp::Variables { input, op } => {
+            matches!(op, VariableOp::SaveEdge(_)) || plan_needs_edge_binding(input)
         }
         // Single-input pass-through operators: recurse into the child.
         PhysicalOp::IndexedTraversal { input, .. }

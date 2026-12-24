@@ -95,7 +95,7 @@ fn bench_batch_serialize(c: &mut Criterion) {
 
     group.throughput(Throughput::Bytes((batch_size * dim * 4) as u64));
     group.bench_function(
-        BenchmarkId::new("rag_workload", format!("{}x{}", batch_size, dim)),
+        BenchmarkId::new("rag_workload", format!("{batch_size}x{dim}")),
         |b| {
             let vectors: Vec<Vec<f32>> = (0..batch_size)
                 .map(|j| (0..dim).map(|i| ((i + j) as f32) / dim as f32).collect())
@@ -122,7 +122,7 @@ fn bench_batch_deserialize(c: &mut Criterion) {
 
     group.throughput(Throughput::Bytes((batch_size * dim * 4) as u64));
     group.bench_function(
-        BenchmarkId::new("retrieval_workload", format!("{}x{}", batch_size, dim)),
+        BenchmarkId::new("retrieval_workload", format!("{batch_size}x{dim}")),
         |b| {
             let vectors: Vec<Vec<f32>> = (0..batch_size)
                 .map(|j| (0..dim).map(|i| ((i + j) as f32) / dim as f32).collect())

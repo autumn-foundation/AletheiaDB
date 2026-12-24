@@ -1238,7 +1238,7 @@ fn test_store_retrieve_with_checksum_validation() {
     // Create a version with substantial data
     let mut props = PropertyMapBuilder::new();
     for i in 0..100 {
-        props = props.insert(&format!("field_{}", i), i as i64);
+        props = props.insert(&format!("field_{i}"), i as i64);
     }
     let properties = props.build();
 
@@ -1351,7 +1351,7 @@ fn test_encode_decode_node_version_with_provenance() {
         GLOBAL_INTERNER.intern("Person").unwrap(),
         PropertyMapBuilder::new().build(),
     )
-    .with_provenance(Some(provenance.clone()));
+    .with_provenance(Some(provenance));
 
     let encoded = encode_node_version(&version);
     assert!(
@@ -2168,7 +2168,7 @@ fn test_very_large_property_map() {
     // Create version with many properties
     let mut props = PropertyMapBuilder::new();
     for i in 0..1000 {
-        props = props.insert(&format!("prop_{}", i), i as i64);
+        props = props.insert(&format!("prop_{i}"), i as i64);
     }
     let properties = props.build();
 

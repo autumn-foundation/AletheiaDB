@@ -24,7 +24,7 @@ fn bench_insert_latency(c: &mut Criterion) {
     for num_existing_edges in [0, 1_000, 10_000, 100_000] {
         group.throughput(Throughput::Elements(1));
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}existing", num_existing_edges)),
+            BenchmarkId::from_parameter(format!("{num_existing_edges}existing")),
             &num_existing_edges,
             |b, &num_existing| {
                 let index = setup_index_with_edges(num_existing);
@@ -61,7 +61,7 @@ fn bench_read_no_delta(c: &mut Criterion) {
     for num_edges in [100, 1_000, 10_000] {
         group.throughput(Throughput::Elements(1));
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}edges", num_edges)),
+            BenchmarkId::from_parameter(format!("{num_edges}edges")),
             &num_edges,
             |b, &num_edges| {
                 let knows = GLOBAL_INTERNER.intern("KNOWS").expect("intern KNOWS");
@@ -160,7 +160,7 @@ fn bench_compaction_throughput(c: &mut Criterion) {
     for (num_frozen, num_delta) in [(1_000, 100), (10_000, 1_000), (100_000, 10_000)] {
         group.throughput(Throughput::Elements((num_frozen + num_delta) as u64));
         group.bench_with_input(
-            BenchmarkId::new("edges", format!("{}+{}", num_frozen, num_delta)),
+            BenchmarkId::new("edges", format!("{num_frozen}+{num_delta}")),
             &(num_frozen, num_delta),
             |b, &(num_frozen, num_delta)| {
                 b.iter_batched(
@@ -293,7 +293,7 @@ fn bench_frozen_view(c: &mut Criterion) {
 
         // Benchmark FrozenAdjacencyView (direct slice access)
         group.bench_with_input(
-            BenchmarkId::new("frozen_view", format!("{}edges", num_edges)),
+            BenchmarkId::new("frozen_view", format!("{num_edges}edges")),
             &num_edges,
             |b, &num_edges| {
                 let knows = GLOBAL_INTERNER.intern("KNOWS").expect("intern KNOWS");
@@ -323,7 +323,7 @@ fn bench_frozen_view(c: &mut Criterion) {
 
         // Compare with get_adjacency (MergedAdjacencyGuard)
         group.bench_with_input(
-            BenchmarkId::new("merged_guard", format!("{}edges", num_edges)),
+            BenchmarkId::new("merged_guard", format!("{num_edges}edges")),
             &num_edges,
             |b, &num_edges| {
                 let knows = GLOBAL_INTERNER.intern("KNOWS").expect("intern KNOWS");

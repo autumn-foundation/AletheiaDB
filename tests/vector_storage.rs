@@ -1027,8 +1027,7 @@ fn test_delete_node_memory_stability_repeated_cycles() {
         assert_eq!(
             results_after.len(),
             0,
-            "Should find no nodes after deletion in cycle {}",
-            i
+            "Should find no nodes after deletion in cycle {i}"
         );
     }
 
@@ -1071,7 +1070,7 @@ fn test_deleted_nodes_not_in_similarity_results() {
             db.create_node(
                 "Document",
                 PropertyMapBuilder::new()
-                    .insert("title", format!("Similar {}", i))
+                    .insert("title", format!("Similar {i}"))
                     .insert_vector("embedding", &emb)
                     .build(),
             )

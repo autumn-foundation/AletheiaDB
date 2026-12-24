@@ -394,7 +394,11 @@ fn test_with_config_returns_result() {
 #[test]
 fn test_with_wal_config_returns_result() {
     // AletheiaDB::with_wal_config() should return Result<Self>
-    let wal_config = crate::config::WalConfig::default();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let wal_config = crate::config::WalConfig {
+        wal_dir: temp_dir.path().join("wal"),
+        ..Default::default()
+    };
     let result = AletheiaDB::with_wal_config(wal_config);
     assert!(
         result.is_ok(),
@@ -405,10 +409,13 @@ fn test_with_wal_config_returns_result() {
 #[test]
 fn test_with_full_config_returns_result() {
     // AletheiaDB::with_full_config() should return Result<Self>
-    let result = AletheiaDB::with_full_config(
-        crate::core::version::AnchorConfig::default(),
-        crate::config::WalConfig::default(),
-    );
+    let temp_dir = tempfile::tempdir().unwrap();
+    let wal_config = crate::config::WalConfig {
+        wal_dir: temp_dir.path().join("wal"),
+        ..Default::default()
+    };
+    let result =
+        AletheiaDB::with_full_config(crate::core::version::AnchorConfig::default(), wal_config);
     assert!(
         result.is_ok(),
         "with_full_config() should succeed with default config"
@@ -500,8 +507,7 @@ fn test_wal_creation_failure_propagates_error() {
         err_msg.contains("i/o")
             || err_msg.contains("directory")
             || err_msg.contains("not a directory"),
-        "Error message should indicate I/O issue, got: {}",
-        err
+        "Error message should indicate I/O issue, got: {err}"
     );
 }
 
@@ -1980,8 +1986,7 @@ fn test_write_closure_error_propagation() {
     let err_msg = result.unwrap_err().to_string();
     assert!(
         err_msg.contains("custom test error"),
-        "Error should contain our message: {}",
-        err_msg
+        "Error should contain our message: {err_msg}"
     );
 }
 
@@ -2780,7 +2785,7 @@ fn test_multiple_edges_same_nodes() {
 #[test]
 fn test_debug_implementation() {
     let db = AletheiaDB::new().unwrap();
-    let debug_output = format!("{:?}", db);
+    let debug_output = format!("{db:?}");
 
     assert!(debug_output.contains("AletheiaDB"));
     assert!(debug_output.contains("current_timestamp"));
@@ -3686,4 +3691,45 @@ fn restored_temporal_vector_index_shares_the_live_hnsw() {
     let live = db.current.vector_index_for("v").unwrap();
     let temporal = db.current.get_temporal_vector_index_for("v").unwrap();
     assert!(std::ptr::eq(live.as_ref(), temporal.current_index()));
+}
+
+/// Issue #4072: a commit whose version id is in use fails with an error. It
+/// changes nothing, logs nothing, and does not stop later commits.
+#[test]
+#[cfg_attr(feature = "observability", serial_test::serial(metrics))]
+fn commit_refuses_a_reused_version_id() {
+    let db = AletheiaDB::new().unwrap();
+    let props = |k: i64| PropertyMapBuilder::new().insert("k", k).build();
+    let a = db.create_node("Doc", props(1)).unwrap();
+    let b = db.create_node("Doc", props(2)).unwrap();
+    let e = db.create_edge(a, b, "REL", props(1)).unwrap();
+    let f = db.create_edge(b, a, "REL", props(2)).unwrap();
+    let next = db.version_id_gen.current();
+    let node_id = db.get_node(a).unwrap().current_version.as_u64();
+    let edge_id = db.get_edge(e).unwrap().current_version.as_u64();
+    let before = (db.wal.current_lsn(), db.historical.read().stats());
+
+    let refused = |id: u64, write: &dyn Fn() -> Result<()>| {
+        db.version_id_gen.reset_to(id);
+        let error = write().unwrap_err();
+        assert!(error.to_string().contains("already in use"), "{error}");
+    };
+    refused(node_id, &|| db.create_node("Doc", props(3)).map(drop));
+    refused(node_id, &|| db.write(|tx| tx.update_node(b, props(3))));
+    refused(node_id, &|| db.write(|tx| tx.delete_node(b)));
+    refused(edge_id, &|| db.create_edge(a, b, "REL", props(3)).map(drop));
+    refused(edge_id, &|| db.write(|tx| tx.update_edge(f, props(3))));
+    refused(edge_id, &|| db.write(|tx| tx.delete_edge(f)));
+
+    let after = (db.wal.current_lsn(), db.historical.read().stats());
+    assert_eq!(before.0, after.0, "a refused commit logs nothing");
+    assert_eq!(before.1.total_node_versions, after.1.total_node_versions);
+    assert_eq!(before.1.total_edge_versions, after.1.total_edge_versions);
+    assert_eq!(db.get_node(b).unwrap().properties, props(2));
+    assert_eq!(db.get_edge(f).unwrap().properties, props(2));
+    assert_eq!((db.node_count(), db.edge_count()), (2, 2));
+
+    db.version_id_gen.reset_to(next);
+    db.write(|tx| tx.update_node(b, props(4))).unwrap();
+    assert_eq!(db.get_node_history(b).unwrap().versions.len(), 2);
 }

@@ -131,8 +131,7 @@ impl fmt::Display for DistributedTxError {
             } => {
                 write!(
                     f,
-                    "Prepare failed for participants: {:?}",
-                    failed_participants
+                    "Prepare failed for participants: {failed_participants:?}"
                 )
             }
             DistributedTxError::CommitFailed {
@@ -141,34 +140,28 @@ impl fmt::Display for DistributedTxError {
             } => {
                 write!(
                     f,
-                    "Commit failed for transaction {} on participants: {:?}",
-                    tx_id, failed_participants
+                    "Commit failed for transaction {tx_id} on participants: {failed_participants:?}"
                 )
             }
             DistributedTxError::Timeout { phase, duration } => {
-                write!(
-                    f,
-                    "Transaction timeout in {} phase after {:?}",
-                    phase, duration
-                )
+                write!(f, "Transaction timeout in {phase} phase after {duration:?}")
             }
             DistributedTxError::ParticipantUnavailable { shard_id } => {
-                write!(f, "Participant {} is unavailable", shard_id)
+                write!(f, "Participant {shard_id} is unavailable")
             }
             DistributedTxError::Aborted { reason } => {
-                write!(f, "Transaction aborted: {}", reason)
+                write!(f, "Transaction aborted: {reason}")
             }
             DistributedTxError::Deadlock {
                 involved_transactions,
             } => {
                 write!(
                     f,
-                    "Deadlock detected involving transactions: {:?}",
-                    involved_transactions
+                    "Deadlock detected involving transactions: {involved_transactions:?}"
                 )
             }
             DistributedTxError::InvalidStateTransition { from, to } => {
-                write!(f, "Invalid state transition from {} to {}", from, to)
+                write!(f, "Invalid state transition from {from} to {to}")
             }
         }
     }

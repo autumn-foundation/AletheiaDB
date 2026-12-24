@@ -58,24 +58,27 @@
 //! The MCP tool result carries in-band errors (e.g. a missing node →
 //! `{"error":{"code":"NOT_FOUND",...}}`); we return that JSON verbatim with a
 //! 200, matching the MCP method's `String` return exactly (unifying HTTP status
-//! semantics with the legacy HTTP envelope is a follow-up).
+//! semantics with the legacy HTTP envelope is a follow-up). On `/mcp` the
+//! security gate sets `isError: true` for such a result (Issue #4010).
 //!
 //! The five write tools are classified [`WriteClass`] and the read finder
 //! [`ReadClass`]; the marker rides in each handler's `Authorized<C>` signature
 //! (the one place the class is declared), which autumn replays for `/mcp
-//! tools/call`. The write handlers take their arguments as a JSON **body**
-//! (autumn maps `Json<T>` to the reserved `body` MCP argument key), so the
-//! `tools/call` `arguments` wrap the request under `"body"`.
+//! tools/call`. The write handlers take their arguments as a JSON **body**.
+//! autumn reads that from the reserved `body` MCP argument key;
+//! [`crate::mcp_args`] puts a caller's flat arguments there.
 
-use crate::edge_tools::{insert_budget, insert_opt, namespace_query_value};
+use crate::edge_tools::{
+    OneOrMany, insert_as_of, insert_budget, insert_opt, insert_provenance_filter,
+    namespace_query_value,
+};
 use crate::security::resource_limits::{check_byte_cap_of, run_blocking_with_timeout};
 use crate::security::{Authorized, ReadClass, ServerSecurityState, WriteClass};
 use crate::state::ServerState;
 use aletheiadb::http::AletheiaHttpError;
 use aletheiadb::mcp::{
-    AletheiaMcpServer, CountNodesRequest, CreateNodeRequest, CreateNodeWithEmbeddingRequest,
-    DeleteNodeCascadeRequest, DeleteNodeRequest, RetractNodeRequest, UpdateNodeEmbeddingRequest,
-    UpdateNodeRequest,
+    AletheiaMcpServer, CreateNodeRequest, CreateNodeWithEmbeddingRequest, DeleteNodeCascadeRequest,
+    DeleteNodeRequest, RetractNodeRequest, UpdateNodeEmbeddingRequest, UpdateNodeRequest,
 };
 use autumn_web::prelude::{Json, Path, Query, get, post};
 use serde::Deserialize;
@@ -111,7 +114,23 @@ pub struct GetNodeQuery {
     /// (`a,b`), or `all`. Omitted = the `default` namespace only
     /// (isolated-by-default). Forwarded into dispatch so HTTP scopes identically
     /// to the MCP twin (an out-of-scope node is NOT_FOUND).
-    pub namespace: Option<String>,
+    pub namespace: Option<OneOrMany>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<String>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<String>,
+    /// #3348: keep only facts whose provenance source equals this value.
+    pub provenance_source: Option<String>,
+    /// #3348: keep facts whose provenance source is any of these.
+    /// See [`crate::edge_tools::de_provenance_sources`] for the query forms.
+    #[serde(default, deserialize_with = "crate::edge_tools::de_provenance_sources")]
+    pub provenance_sources: Option<Vec<String>>,
+    /// #3348: keep facts whose recorded confidence is at least this, in `[0, 1]`.
+    pub min_confidence: Option<f64>,
+    /// #3348: also keep facts with no recorded provenance.
+    pub include_unattributed: Option<bool>,
 }
 
 /// `get_node` — fetch a node by id, with bi-temporal bounds. HTTP + MCP tool.
@@ -142,10 +161,22 @@ pub async fn get_node(
         opts.max_response_bytes,
         opts.priority_properties,
     );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
+    );
     insert_opt(
         &mut args,
         "namespace",
         namespace_query_value(opts.namespace),
+    );
+    insert_provenance_filter(
+        &mut args,
+        opts.provenance_source,
+        opts.provenance_sources,
+        opts.min_confidence,
+        opts.include_unattributed,
     );
     tool_json(server.dispatch_tool_json("get_node", Value::Object(args)))
 }
@@ -161,6 +192,9 @@ pub struct ListNodesQuery {
     pub property_key: Option<String>,
     /// Filter by property value (string form on the HTTP query surface).
     pub property_value: Option<String>,
+    /// Filter by property value, as JSON text. Use it for a value that is not
+    /// a string: `?property_value_json=30`. Not with `property_value`.
+    pub property_value_json: Option<String>,
     /// Maximum number of nodes to return.
     pub limit: Option<usize>,
     /// Number of nodes to skip.
@@ -188,7 +222,39 @@ pub struct ListNodesQuery {
     /// (`a,b`), or `all`. Omitted = the `default` namespace only
     /// (isolated-by-default). Forwarded into dispatch so HTTP scopes identically
     /// to the MCP twin; a narrowing scope with `use_cursor` fails closed.
-    pub namespace: Option<String>,
+    pub namespace: Option<OneOrMany>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<String>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<String>,
+    /// #3348: keep only facts whose provenance source equals this value.
+    pub provenance_source: Option<String>,
+    /// #3348: keep facts whose provenance source is any of these.
+    /// See [`crate::edge_tools::de_provenance_sources`] for the query forms.
+    #[serde(default, deserialize_with = "crate::edge_tools::de_provenance_sources")]
+    pub provenance_sources: Option<Vec<String>>,
+    /// #3348: keep facts whose recorded confidence is at least this, in `[0, 1]`.
+    pub min_confidence: Option<f64>,
+    /// #3348: also keep facts with no recorded provenance.
+    pub include_unattributed: Option<bool>,
+}
+
+/// The `property_value` filter: `text` as a string, or `json` parsed.
+fn property_value(
+    text: Option<String>,
+    json: Option<String>,
+) -> Result<Option<Value>, AletheiaHttpError> {
+    match (text, json) {
+        (Some(_), Some(_)) => Err(AletheiaHttpError::BadRequest(
+            "give property_value or property_value_json, not both".to_owned(),
+        )),
+        (text, None) => Ok(text.map(Value::from)),
+        (None, Some(json)) => serde_json::from_str(&json).map(Some).map_err(|error| {
+            AletheiaHttpError::BadRequest(format!("property_value_json is not JSON: {error}"))
+        }),
+    }
 }
 
 /// `list_nodes` — list nodes with optional label/property filtering + paging.
@@ -228,12 +294,10 @@ pub async fn list_nodes(
         "property_key",
         opts.property_key.map(Value::from),
     );
-    // property_value arrives as a string on the HTTP query surface (matching the
-    // prior typed forwarding, which wrapped it in `Value::String`).
     insert_opt(
         &mut args,
         "property_value",
-        opts.property_value.map(Value::from),
+        property_value(opts.property_value, opts.property_value_json)?,
     );
     insert_opt(&mut args, "limit", opts.limit.map(Value::from));
     insert_opt(&mut args, "offset", opts.offset.map(Value::from));
@@ -248,12 +312,24 @@ pub async fn list_nodes(
         opts.max_response_bytes,
         opts.priority_properties,
     );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
+    );
     insert_opt(&mut args, "use_cursor", opts.use_cursor.map(Value::from));
     insert_opt(&mut args, "cursor", opts.cursor.map(Value::from));
     insert_opt(
         &mut args,
         "namespace",
         namespace_query_value(opts.namespace),
+    );
+    insert_provenance_filter(
+        &mut args,
+        opts.provenance_source,
+        opts.provenance_sources,
+        opts.min_confidence,
+        opts.include_unattributed,
     );
     let args = Value::Object(args);
 
@@ -273,6 +349,12 @@ pub async fn list_nodes(
 pub struct CountNodesQuery {
     /// Count only nodes with this label (else all nodes).
     pub label: Option<String>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<String>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<String>,
 }
 
 /// `count_nodes` — total node count, or count matching a label. HTTP + MCP tool.
@@ -286,9 +368,15 @@ pub async fn count_nodes(
     state: ServerState,
     Query(opts): Query<CountNodesQuery>,
 ) -> Json<Value> {
-    let server = AletheiaMcpServer::new(state.db_arc());
-    let out = server.count_nodes(CountNodesRequest { label: opts.label });
-    tool_json(out)
+    let server = state.mcp_server();
+    let mut args = Map::new();
+    insert_opt(&mut args, "label", opts.label.map(Value::from));
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
+    );
+    tool_json(server.dispatch_tool_json("count_nodes", Value::Object(args)))
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -342,7 +430,7 @@ pub async fn update_node(
 /// `edges_removed`. Optional `valid_time` (#3221; not with `detach`). HTTP + MCP.
 #[post("/nodes/delete")]
 #[api_doc(
-    description = "Delete a node; refuses if it has edges unless detach:true (DETACH DELETE contract)",
+    description = "Delete a node at every valid time; refuses if it has edges unless detach:true (DETACH DELETE contract). To end a fact that was true, use retract_node",
     mcp
 )]
 pub async fn delete_node(
@@ -376,7 +464,7 @@ pub async fn delete_node_cascade(
 /// HTTP + MCP tool.
 #[post("/nodes/retract")]
 #[api_doc(
-    description = "Retract a node (close its valid-time interval) without deleting history",
+    description = "Retract a node (close its valid-time interval) without deleting history; unlike delete_node, reads before that valid time still return it",
     mcp
 )]
 pub async fn retract_node(
@@ -476,6 +564,12 @@ pub struct FindNodesAtTimeQuery {
     /// (isolated-by-default). Forwarded into dispatch so HTTP scopes identically
     /// to the MCP twin.
     pub namespace: Option<Value>,
+    /// Not a parameter of this tool: forwarded so that dispatch refuses it with
+    /// `INVALID_ARGUMENT`. Without the field it is dropped, and the caller
+    /// reads current state as history (#4045).
+    pub as_of_valid_time: Option<Value>,
+    /// See `as_of_valid_time`.
+    pub as_of_transaction_time: Option<Value>,
 }
 
 /// `find_nodes_at_time` — resolve nodes by label (+ optional exact property
@@ -535,6 +629,11 @@ pub async fn find_nodes_at_time(
         opts.max_response_tokens,
         opts.max_response_bytes,
         opts.priority_properties,
+    );
+    insert_as_of(
+        &mut args,
+        opts.as_of_valid_time,
+        opts.as_of_transaction_time,
     );
     insert_opt(&mut args, "use_cursor", opts.use_cursor.map(Value::from));
     insert_opt(&mut args, "cursor", opts.cursor.map(Value::from));

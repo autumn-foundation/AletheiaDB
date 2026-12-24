@@ -221,7 +221,7 @@ impl KeyProvider for FileKeyProvider {
         Self::parse_key(&content)
     }
 
-    fn provider_name(&self) -> &str {
+    fn provider_name(&self) -> &'static str {
         "file"
     }
 
@@ -264,7 +264,7 @@ impl KeyProvider for EnvKeyProvider {
         FileKeyProvider::parse_key(value.as_bytes())
     }
 
-    fn provider_name(&self) -> &str {
+    fn provider_name(&self) -> &'static str {
         "env"
     }
 

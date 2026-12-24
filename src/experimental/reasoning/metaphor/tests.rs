@@ -107,7 +107,7 @@ fn test_metaphor_structural_disambiguation() {
     let b = db.create_node("Node", props_ambiguous.clone()).unwrap();
 
     let x = db.create_node("Node", props_ambiguous.clone()).unwrap();
-    let y = db.create_node("Node", props_ambiguous.clone()).unwrap();
+    let y = db.create_node("Node", props_ambiguous).unwrap();
 
     // Structure: A -> C, X -> Z
     db.create_edge(a, c, "LINK", Default::default()).unwrap();

@@ -26,8 +26,7 @@ fn test_reentrant_search_returns_error() {
         assert!(
             err.to_string()
                 .contains("Cannot perform search from within"),
-            "Error message should indicate re-entrancy prevention, got: {}",
-            err
+            "Error message should indicate re-entrancy prevention, got: {err}"
         );
 
         true
@@ -62,8 +61,7 @@ fn test_reentrant_search_with_filter_returns_error() {
         assert!(
             err.to_string()
                 .contains("Cannot perform search_with_filter from within"),
-            "Error message should indicate re-entrancy prevention, got: {}",
-            err
+            "Error message should indicate re-entrancy prevention, got: {err}"
         );
 
         true

@@ -45,5 +45,5 @@ fn test_property_map_deserialization_safety_recursion() {
     let result = PropertyValue::deserialize(&bytes);
     assert!(result.is_err());
     let err = result.unwrap_err();
-    assert!(format!("{}", err).contains("recursion"));
+    assert!(format!("{err}").contains("recursion"));
 }

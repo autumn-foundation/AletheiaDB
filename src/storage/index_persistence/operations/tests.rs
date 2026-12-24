@@ -612,7 +612,7 @@ fn test_load_indexes_startup_survives_unreadable_vector_directory() {
         &version_id_gen,
     );
     assert!(
-        manifest_lsn.is_none(),
+        manifest_lsn.unwrap().is_none(),
         "no manifest was persisted, so no LSN should be reported"
     );
     assert!(
@@ -637,8 +637,7 @@ fn test_graph_persist_keeps_interner_consistent_with_graph_string_ids() {
 
     assert!(
         GLOBAL_INTERNER.get_id(&unique_value).is_none(),
-        "unique test string unexpectedly already interned: {}",
-        unique_value
+        "unique test string unexpectedly already interned: {unique_value}"
     );
 
     let properties = PropertyMapBuilder::new()
@@ -713,8 +712,7 @@ fn test_persist_all_indexes_creates_manifest() {
     let manifest_path = manager.base_path().join("indexes").join("manifest.idx");
     assert!(
         manifest_path.exists(),
-        "Manifest file should be created by persist_all_indexes at {:?}",
-        manifest_path
+        "Manifest file should be created by persist_all_indexes at {manifest_path:?}"
     );
 
     // Verify string interner exists (created by default)
@@ -725,8 +723,7 @@ fn test_persist_all_indexes_creates_manifest() {
         .join("interner.idx");
     assert!(
         interner_path.exists(),
-        "String interner should be persisted by persist_all_indexes at {:?}",
-        interner_path
+        "String interner should be persisted by persist_all_indexes at {interner_path:?}"
     );
 }
 
@@ -748,8 +745,7 @@ fn test_temporal_persist_keeps_interner_consistent_with_temporal_string_ids() {
 
     assert!(
         GLOBAL_INTERNER.get_id(&unique_value).is_none(),
-        "unique test string unexpectedly already interned: {}",
-        unique_value
+        "unique test string unexpectedly already interned: {unique_value}"
     );
 
     let label = GLOBAL_INTERNER
@@ -1386,7 +1382,8 @@ fn regression_3490_interner_remap_subprocess_helper() {
         &node_gen,
         &edge_gen,
         &version_gen,
-    );
+    )
+    .unwrap();
 
     // ---- Assert: BOTH nodes restored with ALL properties intact. ----
     let node1 = current
@@ -1627,8 +1624,7 @@ fn snapshot_persist_from_snapshot_uses_keyring_and_writes_encrypted() {
     assert!(
         is_encrypted_index(&graph_bytes),
         "persist_graph_index_from_snapshot must write an AEIX-encrypted file when a \
-         keyring is configured (found plaintext at {:?})",
-        graph_path
+         keyring is configured (found plaintext at {graph_path:?})"
     );
 
     let temporal_path = manager.temporal_path().join("versions.idx");
@@ -1636,8 +1632,7 @@ fn snapshot_persist_from_snapshot_uses_keyring_and_writes_encrypted() {
     assert!(
         is_encrypted_index(&temporal_bytes),
         "persist_temporal_index_from_snapshot must write an AEIX-encrypted file when a \
-         keyring is configured (found plaintext at {:?})",
-        temporal_path
+         keyring is configured (found plaintext at {temporal_path:?})"
     );
 
     // ── Round-trip: the encrypted bytes decrypt through the keyring ─────────
@@ -1687,7 +1682,8 @@ fn startup_next_version_id(current: CurrentStorage, historical: HistoricalStorag
         &Arc::new(IdGenerator::new()),
         &Arc::new(IdGenerator::new()),
         &version_id_gen,
-    );
+    )
+    .unwrap();
     version_id_gen.current()
 }
 
@@ -1877,4 +1873,60 @@ mod issue_3967_props {
             prop_assert_eq!(next, highest + 1);
         }
     }
+}
+
+/// Issue #4072: a history file that has one version id two times fails the
+/// load. A warning would leave part of the history in storage.
+#[test]
+fn startup_load_fails_on_a_duplicate_version_id() {
+    use crate::core::id::IdGenerator;
+    use crate::storage::index_persistence::temporal::save_temporal_index;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(IndexPersistenceManager::new(temp_dir.path()));
+    let mut historical = HistoricalStorage::new();
+    let label = GLOBAL_INTERNER.intern("DuplicateVersion").unwrap();
+    for id in 1..=2 {
+        historical
+            .add_node_version(
+                NodeId::new(id).unwrap(),
+                VersionId::new(id).unwrap(),
+                1000.into(),
+                1000.into(),
+                label,
+                PropertyMapBuilder::new().build(),
+                false,
+            )
+            .unwrap();
+    }
+    persist_all_indexes_at_lsn(
+        &Arc::new(CurrentStorage::new()),
+        &Arc::new(RwLock::new(historical)),
+        &Arc::new(TemporalIndexes::new()),
+        &manager,
+        &Arc::new(PersistenceTracker::new()),
+        0,
+    )
+    .unwrap();
+    let load = || {
+        let generator = || Arc::new(IdGenerator::new());
+        load_indexes_startup(
+            &manager,
+            &Arc::new(CurrentStorage::new()),
+            &Arc::new(RwLock::new(HistoricalStorage::new())),
+            &generator(),
+            &generator(),
+            &generator(),
+        )
+    };
+    load().unwrap();
+
+    let path = manager.temporal_path().join("versions.idx");
+    let mut data = load_temporal_index(&path).unwrap();
+    data.node_versions[1].version_id = data.node_versions[0].version_id;
+    save_temporal_index(&data, &path).unwrap();
+
+    let error = load().unwrap_err().to_string();
+    assert!(error.contains("already in use"), "{error}");
+    assert!(error.contains("versions.idx"), "{error}");
 }

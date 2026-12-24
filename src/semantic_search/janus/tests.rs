@@ -85,7 +85,7 @@ fn test_janus_dumbbell_bridge() {
     let janus = JanusDetector::new(&db);
     let score = janus.analyze_node(bridge, "emb").unwrap();
 
-    println!("Bridge Score: {:?}", score);
+    println!("Bridge Score: {score:?}");
 
     // Inter-cluster distance should be approx sqrt(10^2 + 10^2) = 14.14
     // Intra-cluster spread should be small (< 0.2)
@@ -122,7 +122,7 @@ fn test_janus_homogeneous_cluster() {
     let janus = JanusDetector::new(&db);
     let score = janus.analyze_node(center, "emb").unwrap();
 
-    println!("Homogeneous Score: {:?}", score);
+    println!("Homogeneous Score: {score:?}");
 
     // K-Means will still split it into 2 (left and right halves), but separation will be small compared to spread.
     // Inter-cluster dist approx 0.3. Spread approx 0.15. Score approx 2.0?

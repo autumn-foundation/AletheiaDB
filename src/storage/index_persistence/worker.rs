@@ -7,7 +7,8 @@
 //!
 //! - **Policy Enforcement**: Monitors mutation counts and time elapsed for each index type.
 //! - **Automatic Triggering**: Executes persistence operations when thresholds are met.
-//! - **Graceful Shutdown**: Ensures all indexes are saved one last time on shutdown.
+//! - **Graceful Shutdown**: Saves all indexes one last time on shutdown, unless
+//!   the database closes with `PersistenceConfig::persist_on_shutdown` off.
 //! - **Crash Safety**: Isolates persistence failures from the main application thread.
 //!
 //! # Architecture
@@ -166,7 +167,7 @@ pub(crate) fn update_manifest(
     // The `tracing` crate is optional and behind feature flags, while this module
     // consistently uses eprintln! for direct stderr logging.
     if let Err(e) = manager.save_manifest(&manifest) {
-        eprintln!("Background persistence: Failed to save manifest: {}", e);
+        eprintln!("Background persistence: Failed to save manifest: {e}");
     }
 }
 
@@ -398,9 +399,9 @@ pub(crate) fn spawn_background_persistence_thread(
                 let vector_seconds = tracker.seconds_since_vector_persist();
                 if (vector_mutations >= policies.vector.mutation_threshold as u64
                     || vector_seconds >= policies.vector.time_interval_secs as u64)
-                    && let Some(true) = vector_suspension.attempt("vector indexes", || {
+                    && vector_suspension.attempt("vector indexes", || {
                         persist_vector_indexes(&current, &manager, Some(&tracker), snapshot_lsn)
-                    })
+                    }) == Some(true)
                 {
                     any_index_persisted = true;
                 }
@@ -410,9 +411,9 @@ pub(crate) fn spawn_background_persistence_thread(
                 let graph_seconds = tracker.seconds_since_graph_persist();
                 if (graph_mutations >= policies.graph.mutation_threshold as u64
                     || graph_seconds >= policies.graph.time_interval_secs as u64)
-                    && let Some(true) = graph_suspension.attempt("graph index", || {
+                    && graph_suspension.attempt("graph index", || {
                         persist_graph_index(&current, &manager, Some(&tracker), snapshot_lsn)
-                    })
+                    }) == Some(true)
                 {
                     any_index_persisted = true;
                 }
@@ -422,7 +423,7 @@ pub(crate) fn spawn_background_persistence_thread(
                 let temporal_seconds = tracker.seconds_since_temporal_persist();
                 if (temporal_mutations >= policies.temporal.version_threshold as u64
                     || temporal_seconds >= policies.temporal.time_interval_secs as u64)
-                    && let Some(true) = temporal_suspension.attempt("temporal index", || {
+                    && temporal_suspension.attempt("temporal index", || {
                         persist_temporal_index(
                             &historical,
                             &temporal_indexes,
@@ -430,7 +431,7 @@ pub(crate) fn spawn_background_persistence_thread(
                             &tracker,
                             snapshot_lsn,
                         )
-                    })
+                    }) == Some(true)
                 {
                     any_index_persisted = true;
                 }
@@ -440,9 +441,9 @@ pub(crate) fn spawn_background_persistence_thread(
                 let string_seconds = tracker.seconds_since_string_persist();
                 if (string_mutations >= policies.strings.new_strings_threshold as u64
                     || string_seconds >= policies.strings.time_interval_secs as u64)
-                    && let Some(true) = string_suspension.attempt("string interner", || {
+                    && string_suspension.attempt("string interner", || {
                         persist_string_interner(&manager, &tracker, snapshot_lsn)
-                    })
+                    }) == Some(true)
                 {
                     any_index_persisted = true;
                 }
@@ -466,6 +467,12 @@ pub(crate) fn spawn_background_persistence_thread(
                         tracker.get_last_persisted_string_count(),
                     );
                 }
+            }
+
+            // The database closed with `persist_on_shutdown` off. The WAL
+            // holds every commit the index files lack.
+            if tracker.skips_final_persist() {
+                return;
             }
 
             // Final persist on shutdown, unless the divergence fence is set
@@ -493,7 +500,7 @@ pub(crate) fn spawn_background_persistence_thread(
                 // Normal exit (only happens when shutdown is signaled)
             }
             Err(e) => {
-                eprintln!("CRITICAL: Background persistence thread panicked: {:?}", e);
+                eprintln!("CRITICAL: Background persistence thread panicked: {e:?}");
                 eprintln!(
                     "Database will continue running but NO FURTHER INDEX PERSISTENCE will occur."
                 );

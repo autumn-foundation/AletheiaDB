@@ -141,15 +141,13 @@ impl<'a> Voyager<'a> {
 
         let val = node.properties.get(property).ok_or_else(|| {
             Error::Vector(VectorError::IndexError(format!(
-                "Property '{}' missing on node {}",
-                property, node_id
+                "Property '{property}' missing on node {node_id}"
             )))
         })?;
 
         let vec = val.as_vector().ok_or_else(|| {
             Error::Vector(VectorError::IndexError(format!(
-                "Property '{}' is not a vector on node {}",
-                property, node_id
+                "Property '{property}' is not a vector on node {node_id}"
             )))
         })?;
 

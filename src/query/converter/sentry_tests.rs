@@ -182,7 +182,7 @@ fn test_symmetric_comparison_operators() {
     ];
 
     for (query_str, expected) in cases {
-        let full_query = format!("MATCH (n) WHERE {} RETURN n", query_str);
+        let full_query = format!("MATCH (n) WHERE {query_str} RETURN n");
         let ast = Parser::parse(&full_query).unwrap();
         let converter = AstConverter::new();
         let query = converter.convert(&ast).unwrap();
@@ -196,8 +196,7 @@ fn test_symmetric_comparison_operators() {
         });
         assert!(
             found,
-            "Failed to convert '{}'. Expected {:?}",
-            query_str, expected
+            "Failed to convert '{query_str}'. Expected {expected:?}"
         );
     }
 }

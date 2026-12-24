@@ -62,8 +62,7 @@ impl<'a> Luna<'a> {
 
         if vectors.is_empty() {
             return Err(Error::Vector(VectorError::IndexError(format!(
-                "No vectors found in property '{}' for the given seeds.",
-                property
+                "No vectors found in property '{property}' for the given seeds."
             ))));
         }
 

@@ -475,15 +475,13 @@ fn test_concurrent_vector_indexing() {
         // Verify results don't include the query node (it's excluded by design)
         assert!(
             results.iter().all(|(id, _)| *id != *node_id),
-            "Query node {:?} should not appear in its own results",
-            node_id
+            "Query node {node_id:?} should not appear in its own results"
         );
         // Verify similarity scores are reasonable (between 0 and 1)
         for (_, score) in &results {
             assert!(
                 (0.0..=1.0).contains(score),
-                "Similarity score {} out of range",
-                score
+                "Similarity score {score} out of range"
             );
         }
     }
@@ -1755,14 +1753,12 @@ fn test_max_vector_properties_limit() {
     for i in 0..DEFAULT_MAX_VECTOR_PROPERTIES {
         let config = HnswConfig::new(4, DistanceMetric::Cosine);
         let result = db
-            .vector_index(&format!("property_{}", i))
+            .vector_index(&format!("property_{i}"))
             .hnsw(config)
             .enable();
         assert!(
             result.is_ok(),
-            "Should be able to enable index {} (limit is {})",
-            i,
-            DEFAULT_MAX_VECTOR_PROPERTIES
+            "Should be able to enable index {i} (limit is {DEFAULT_MAX_VECTOR_PROPERTIES})"
         );
     }
 

@@ -113,7 +113,7 @@ fn stamp_and_read_round_trip() {
 #[test]
 fn default_namespace_not_stamped() {
     let props = PropertyMapBuilder::new().insert("name", "Bob").build();
-    let stamped = stamp_namespace(props.clone(), &Namespace::default());
+    let stamped = stamp_namespace(props, &Namespace::default());
     // No ride-along key: byte-identical to legacy data.
     assert!(!stamped.contains_key(NAMESPACE_KEY));
     assert_eq!(namespace_of(&stamped), Namespace::default());

@@ -54,13 +54,13 @@ pub(crate) const OP_DROP_UNIQUE_CONSTRAINT: u8 = 9;
 pub(crate) const OP_RETRACT_NODE: u8 = 10;
 pub(crate) const OP_RETRACT_EDGE: u8 = 11;
 
-/// Sentinel u64 stored in a v9+ delete/retract payload when the operation
-/// carries no tombstone `version_id` (Issue #3406). `u64::MAX` is always
+/// Sentinel u64 stored in a v9+ delete/retract payload or a v17+ create payload
+/// when the operation carries no `version_id` (Issues #3406, #4143). `u64::MAX` is always
 /// `> MAX_VALID_ID` (`u64::MAX - 1000`), so it can never collide with a real
 /// version id and round-trips cleanly back to `None` on parse. In practice the
 /// live write path always logs `Some(id)`; the sentinel only exists to make the
 /// `Option<VersionId>` serialization total.
-pub(crate) const TOMBSTONE_VERSION_ID_ABSENT: u64 = u64::MAX;
+pub(crate) const VERSION_ID_ABSENT: u64 = u64::MAX;
 /// Terminal transaction-commit marker (Issue #3413). Only appears in segments
 /// at or above `WAL_VERSION_TX_FRAMING`.
 pub(crate) const OP_COMMIT_TX: u8 = 12;
@@ -111,13 +111,13 @@ fn label_serialized_size(s: InternedString) -> usize {
         .unwrap_or(0)
 }
 
-/// Serialize an optional tombstone/retraction `version_id` as a fixed 8-byte LE
-/// u64 (Issue #3406). `None` is encoded as [`TOMBSTONE_VERSION_ID_ABSENT`], a
+/// Serialize an optional create/tombstone/retraction `version_id` as a fixed
+/// 8-byte LE u64 (Issues #3406, #4143). `None` is encoded as [`VERSION_ID_ABSENT`], a
 /// value that can never be a valid version id, so parsing round-trips it back
 /// to `None` and drives the replay synthesis fallback.
 #[inline]
-fn serialize_tombstone_version_id(version_id: Option<VersionId>, buffer: &mut Vec<u8>) {
-    let raw = version_id.map_or(TOMBSTONE_VERSION_ID_ABSENT, |v| v.as_u64());
+fn serialize_opt_version_id(version_id: Option<VersionId>, buffer: &mut Vec<u8>) {
+    let raw = version_id.map_or(VERSION_ID_ABSENT, |v| v.as_u64());
     buffer.extend_from_slice(&raw.to_le_bytes());
 }
 
@@ -223,10 +223,10 @@ fn provenance_serialized_size(provenance: Option<&Provenance>) -> usize {
 /// - Total fixed: 24 bytes
 ///
 /// Variable sizes by operation:
-/// - `CreateNode`: 1 (op type) + 8 (node_id) + 4 (label ID) +
+/// - `CreateNode`: 1 (op type) + 8 (node_id) + 8 (version_id) + 4 (label ID) +
 ///   properties size + 12 (Timestamp)
-/// - `CreateEdge`: 1 (op type) + 8 (edge_id) + 8 (source) + 8 (target) +
-///   4 (label ID) + properties size + 12 (Timestamp)
+/// - `CreateEdge`: 1 (op type) + 8 (edge_id) + 8 (version_id) + 8 (source) +
+///   8 (target) + 4 (label ID) + properties size + 12 (Timestamp)
 /// - `UpdateNode`: 1 (op type) + 8 (node_id) + 8 (version_id) + 4 (label ID) +
 ///   properties size + 12 (Timestamp)
 /// - `UpdateEdge`: 1 (op type) + 8 (edge_id) + 8 (version_id) + 4 (label ID) +
@@ -280,8 +280,8 @@ pub(crate) fn estimate_entry_capacity(operation: &WalOperation) -> usize {
             provenance,
             ..
         } => {
-            // op type (1) + node_id (8) + label ([len:4][utf8], #3506) + properties + valid_from (12) + provenance
-            let base = 1 + 8 + label_serialized_size(*label) + TIMESTAMP_SIZE;
+            // op type (1) + node_id (8) + version_id (8, #4143) + label ([len:4][utf8], #3506) + properties + valid_from (12) + provenance
+            let base = 1 + 8 + 8 + label_serialized_size(*label) + TIMESTAMP_SIZE;
             base + properties.serialized_size() + provenance_serialized_size(provenance.as_ref())
         }
         WalOperation::CreateEdge {
@@ -290,8 +290,8 @@ pub(crate) fn estimate_entry_capacity(operation: &WalOperation) -> usize {
             provenance,
             ..
         } => {
-            // op type (1) + edge_id (8) + source (8) + target (8) + label ([len:4][utf8], #3506) + properties + valid_from (12) + provenance
-            let base = 1 + 8 + 8 + 8 + label_serialized_size(*label) + TIMESTAMP_SIZE;
+            // op type (1) + edge_id (8) + version_id (8, #4143) + source (8) + target (8) + label ([len:4][utf8], #3506) + properties + valid_from (12) + provenance
+            let base = 1 + 8 + 8 + 8 + 8 + label_serialized_size(*label) + TIMESTAMP_SIZE;
             base + properties.serialized_size() + provenance_serialized_size(provenance.as_ref())
         }
         WalOperation::UpdateNode {
@@ -415,6 +415,31 @@ pub(crate) fn serialize_operation_into(
     operation: &WalOperation,
     buffer: &mut Vec<u8>,
 ) -> Result<()> {
+    serialize_operation(lsn, timestamp, operation, true, buffer)
+}
+
+/// [`serialize_operation_into`] in the layout of `WAL_VERSION_STRING_LABELS`
+/// (v13), which has no version id on a create.
+///
+/// Only the replication server uses it, for a replica that cannot read the
+/// newer layout.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn serialize_operation_without_create_ids_into(
+    lsn: LSN,
+    timestamp: Timestamp,
+    operation: &WalOperation,
+    buffer: &mut Vec<u8>,
+) -> Result<()> {
+    serialize_operation(lsn, timestamp, operation, false, buffer)
+}
+
+fn serialize_operation(
+    lsn: LSN,
+    timestamp: Timestamp,
+    operation: &WalOperation,
+    create_ids: bool,
+    buffer: &mut Vec<u8>,
+) -> Result<()> {
     // Write LSN (8 bytes)
     buffer.extend_from_slice(&lsn.0.to_le_bytes());
 
@@ -429,6 +454,7 @@ pub(crate) fn serialize_operation_into(
     match operation {
         WalOperation::CreateNode {
             node_id,
+            version_id,
             label,
             properties,
             valid_from,
@@ -436,6 +462,9 @@ pub(crate) fn serialize_operation_into(
         } => {
             buffer.push(OP_CREATE_NODE);
             buffer.extend_from_slice(&node_id.as_u64().to_le_bytes());
+            if create_ids {
+                serialize_opt_version_id(*version_id, buffer);
+            }
             serialize_label_str(*label, buffer)?;
             properties.serialize_into(buffer)?;
             valid_from.serialize_into(buffer);
@@ -443,6 +472,7 @@ pub(crate) fn serialize_operation_into(
         }
         WalOperation::CreateEdge {
             edge_id,
+            version_id,
             source,
             target,
             label,
@@ -452,6 +482,9 @@ pub(crate) fn serialize_operation_into(
         } => {
             buffer.push(OP_CREATE_EDGE);
             buffer.extend_from_slice(&edge_id.as_u64().to_le_bytes());
+            if create_ids {
+                serialize_opt_version_id(*version_id, buffer);
+            }
             buffer.extend_from_slice(&source.as_u64().to_le_bytes());
             buffer.extend_from_slice(&target.as_u64().to_le_bytes());
             serialize_label_str(*label, buffer)?;
@@ -504,7 +537,7 @@ pub(crate) fn serialize_operation_into(
             // segments always use the highest version, so this field is always
             // present on disk; the sentinel handles a `None` (never produced by
             // the live path) so the encoding is total.
-            serialize_tombstone_version_id(*version_id, buffer);
+            serialize_opt_version_id(*version_id, buffer);
             // Issue #3427: append the acting-principal provenance blob (v11+),
             // byte-identical to the create/update encoding.
             serialize_provenance_into(provenance.as_ref(), buffer);
@@ -518,7 +551,7 @@ pub(crate) fn serialize_operation_into(
             buffer.push(OP_DELETE_EDGE);
             buffer.extend_from_slice(&edge_id.as_u64().to_le_bytes());
             valid_from.serialize_into(buffer);
-            serialize_tombstone_version_id(*version_id, buffer);
+            serialize_opt_version_id(*version_id, buffer);
             // Issue #3427: append the acting-principal provenance blob (v11+).
             serialize_provenance_into(provenance.as_ref(), buffer);
         }
@@ -531,7 +564,7 @@ pub(crate) fn serialize_operation_into(
             buffer.push(OP_RETRACT_NODE);
             buffer.extend_from_slice(&node_id.as_u64().to_le_bytes());
             valid_to.serialize_into(buffer);
-            serialize_tombstone_version_id(*version_id, buffer);
+            serialize_opt_version_id(*version_id, buffer);
             // Issue #3427: append the acting-principal provenance blob (v11+).
             serialize_provenance_into(provenance.as_ref(), buffer);
         }
@@ -544,7 +577,7 @@ pub(crate) fn serialize_operation_into(
             buffer.push(OP_RETRACT_EDGE);
             buffer.extend_from_slice(&edge_id.as_u64().to_le_bytes());
             valid_to.serialize_into(buffer);
-            serialize_tombstone_version_id(*version_id, buffer);
+            serialize_opt_version_id(*version_id, buffer);
             // Issue #3427: append the acting-principal provenance blob (v11+).
             serialize_provenance_into(provenance.as_ref(), buffer);
         }

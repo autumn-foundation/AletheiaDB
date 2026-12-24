@@ -31,7 +31,7 @@ fn test_timerange_close_at_returns_error_on_invalid_timestamp() {
 
     match result {
         Err(TemporalError::InvalidTimestamp { .. }) => (),
-        _ => panic!("Expected InvalidTimestamp error, got {:?}", result),
+        _ => panic!("Expected InvalidTimestamp error, got {result:?}"),
     }
 }
 

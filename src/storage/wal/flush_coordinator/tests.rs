@@ -69,6 +69,7 @@ fn test_ensure_segment_open_rolls_past_mismatched_version_segment() {
     let new_entry = WalEntry::new(
         LSN(2),
         WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(2).unwrap(),
             label: GLOBAL_INTERNER.intern("Modern").unwrap(),
             properties: PropertyMap::new(),
@@ -100,7 +101,7 @@ fn test_ensure_segment_open_rolls_past_mismatched_version_segment() {
     assert_eq!(coordinator.current_segment_id(), 2);
     let new_segment = std::fs::read(dir.path().join("000002.log")).unwrap();
     assert_eq!(&new_segment[0..4], &WAL_MAGIC);
-    assert_eq!(new_segment[4], WAL_VERSION_STRING_LABELS);
+    assert_eq!(new_segment[4], WAL_VERSION_CREATE_VERSION_ID);
 
     // ...and a full-directory replay succeeds, with the new entry's
     // principal intact.
@@ -420,7 +421,7 @@ fn test_wal_header() {
 
     assert!(data.len() >= WAL_HEADER_SIZE);
     assert_eq!(&data[0..4], &WAL_MAGIC);
-    assert_eq!(data[4], WAL_VERSION_STRING_LABELS);
+    assert_eq!(data[4], WAL_VERSION_CREATE_VERSION_ID);
 }
 
 #[test]
@@ -499,14 +500,13 @@ fn test_cleanup_old_segments() {
             }
         })
         .collect();
-    segments.sort();
+    segments.sort_unstable();
 
     // Strict assertion: We must have exactly 3 segments.
     assert_eq!(
         segments.len(),
         3,
-        "Should retain exactly 3 segments (2 + current). Found: {:?}",
-        segments
+        "Should retain exactly 3 segments (2 + current). Found: {segments:?}"
     );
 
     // Strict assertion: Verify exact IDs
@@ -815,8 +815,7 @@ fn test_phantom_commit_prevention() {
     assert_eq!(
         new_size, valid_size,
         "File size increased despite sync failure! Phantom commit detected. \
-             Expected {} bytes (valid only), got {} bytes (valid + phantom).",
-        valid_size, new_size
+             Expected {valid_size} bytes (valid only), got {new_size} bytes (valid + phantom)."
     );
 }
 
@@ -872,8 +871,7 @@ fn test_sync_logic_correctness() {
     let err_msg = format!("{}", result.unwrap_err());
     assert!(
         err_msg.contains("Failed to sync WAL"),
-        "Error should be about syncing, got: {}",
-        err_msg
+        "Error should be about syncing, got: {err_msg}"
     );
 }
 
@@ -928,8 +926,7 @@ fn test_truncate_safe_defaults_on_missing_metadata() {
 
     assert!(
         meta_path.exists(),
-        "Metadata file should exist: {:?}",
-        meta_path
+        "Metadata file should exist: {meta_path:?}"
     );
 
     // 3. Delete the metadata file
@@ -1074,7 +1071,7 @@ fn retire_old_generation_propagates_remove_file_errors() {
     // Plant a legacy (old-generation) segment header at id 0.
     let mut hdr = Vec::new();
     hdr.extend_from_slice(&WAL_MAGIC);
-    hdr.push(WAL_VERSION_STRING_LABELS); // legacy header (no key_version)
+    hdr.push(crate::storage::wal::segment_reader::WAL_VERSION_STRING_LABELS); // legacy header (no key_version)
     std::fs::write(wal_dir.join("000000.log"), &hdr).unwrap();
 
     // Make the directory read-only so `remove_file` fails with PermissionDenied
@@ -1185,10 +1182,9 @@ fn test_no_panicking_print_macros_in_flush_coordinator() {
         let hits = production.matches(needle.as_str()).count();
         assert_eq!(
             hits, 0,
-            "found {} `{}` in flush-coordinator production code: logging on the flush \
+            "found {hits} `{needle}` in flush-coordinator production code: logging on the flush \
                  thread must go through the non-panicking `super::log_wal_diagnostic` helper \
-                 (the print macros panic on EPIPE, killing the only drainer)",
-            hits, needle
+                 (the print macros panic on EPIPE, killing the only drainer)"
         );
     }
 }

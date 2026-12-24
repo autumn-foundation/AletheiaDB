@@ -79,7 +79,7 @@ fn concurrent_restore_does_not_corrupt_live_db() {
     let live = AletheiaDB::new().unwrap();
 
     let stop = Arc::new(AtomicBool::new(false));
-    let restore_path = backup_path.clone();
+    let restore_path = backup_path;
     let stop_restore = Arc::clone(&stop);
     let restorer = std::thread::spawn(move || {
         for _ in 0..40 {
