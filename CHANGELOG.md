@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `aletheia-daemon` refuses an `as_of_valid_time` / `as_of_transaction_time`
+  that a tool does not take on every plain HTTP tool route, writes included.
+  History, lineage, `/changes`, the `at_time` and `diff` routes and others
+  dropped the key and answered as if it was not sent (#4150).
 - AQL and SQL `ORDER BY` reads a property that `RETURN` or `SELECT` does not
   name (Issue #4084). `MATCH (n:P) RETURN n.name ORDER BY n.age DESC LIMIT 10`
   ignored the sort and returned 10 arbitrary rows; it now returns the names of
