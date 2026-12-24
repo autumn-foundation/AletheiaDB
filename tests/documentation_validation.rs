@@ -602,3 +602,133 @@ fn living_docs_relative_links_resolve() {
         dead.join("\n  ")
     );
 }
+
+// ---------------------------------------------------------------------------
+// `just` recipes named in living documentation
+// ---------------------------------------------------------------------------
+
+/// Every recipe and alias the justfile defines. A recipe header is an
+/// unindented `name params...:` line; `name := value` is a variable, and
+/// `[attr]` lines and comments are skipped.
+fn justfile_recipes(justfile: &str) -> std::collections::HashSet<String> {
+    let mut recipes = std::collections::HashSet::new();
+    for line in justfile.lines() {
+        if let Some(rest) = line.strip_prefix("alias ") {
+            if let Some((name, _)) = rest.split_once(":=") {
+                recipes.insert(name.trim().to_string());
+            }
+            continue;
+        }
+        let header = line.strip_prefix('@').unwrap_or(line);
+        let name: String = header
+            .chars()
+            .take_while(|&c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            .collect();
+        if name.is_empty() || !header.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        let rest = header[name.len()..].trim_start();
+        if rest.starts_with(":=") {
+            continue;
+        }
+        // Parameters (`scale='smoke'`, `TARGET="x"`) come before the colon;
+        // a `:=` there would be a variable, not a recipe.
+        if let Some(colon) = rest.find(':')
+            && !rest[colon..].starts_with(":=")
+        {
+            recipes.insert(name);
+        }
+    }
+    recipes
+}
+
+/// The recipe of every `just <recipe>` command in the code of `text`: a line
+/// of a fenced block (an optional `$ ` prompt first), or an inline code span
+/// that starts with `just `. Prose such as "just the newly-applied versions"
+/// is not code, so it yields nothing.
+fn just_recipe_refs(text: &str) -> Vec<String> {
+    fn recipe_of(command: &str) -> Option<String> {
+        let command = command.trim_start();
+        let command = command.strip_prefix("$ ").unwrap_or(command);
+        let rest = command.strip_prefix("just ")?;
+        let name: String = rest
+            .trim_start()
+            .chars()
+            .take_while(|&c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            .collect();
+        // `just --list` and friends are flags, not recipes.
+        (!name.is_empty() && !name.starts_with('-')).then_some(name)
+    }
+    let mut refs = Vec::new();
+    let mut in_fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            refs.extend(recipe_of(line));
+            continue;
+        }
+        for (i, span) in line.split('`').enumerate() {
+            if i % 2 == 1 {
+                refs.extend(recipe_of(span));
+            }
+        }
+    }
+    refs
+}
+
+#[test]
+fn justfile_recipes_reads_headers_with_parameters() {
+    let justfile = "set shell := [\"bash\"]\nroot := \"x\"\n# comment\n\
+                    default:\n    @just --list\n[private]\n@quiet:\n    true\n\
+                    fuzz TARGET=\"wal\" TIME=\"60\":\n    cargo fuzz\n\
+                    bench scale='smoke' enforce='0':\n    true\nalias t := test\n";
+    let recipes = justfile_recipes(justfile);
+    for name in ["default", "quiet", "fuzz", "bench", "t"] {
+        assert!(recipes.contains(name), "{name} is a recipe");
+    }
+    for name in ["set", "root", "private"] {
+        assert!(!recipes.contains(name), "{name} is not a recipe");
+    }
+}
+
+#[test]
+fn just_recipe_refs_read_code_not_prose() {
+    let text = "Run `just test` and `just --list`, rebuild just the index.\n\
+                ```bash\njust lint   # comment\n$ just fuzz wal_replay\ncargo test\n```\n\
+                | `just fuzz-smoke` | table |\n";
+    assert_eq!(
+        just_recipe_refs(text),
+        vec!["test", "lint", "fuzz", "fuzz-smoke"]
+    );
+}
+
+/// A `just <recipe>` command in a living doc must name a recipe the root
+/// justfile defines. A renamed or removed recipe that a doc still tells the
+/// reader to run fails here.
+#[test]
+fn living_docs_name_existing_just_recipes() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let justfile = fs::read_to_string(root.join("justfile")).expect("justfile is readable");
+    let recipes = justfile_recipes(&justfile);
+    let mut missing = Vec::new();
+    for doc in linked_docs(root) {
+        let text = fs::read_to_string(&doc).expect("linked doc is readable");
+        let shown = doc.strip_prefix(root).unwrap_or(&doc).display().to_string();
+        for recipe in just_recipe_refs(&text) {
+            if !recipes.contains(&recipe) {
+                missing.push(format!("{shown}: just {recipe}"));
+            }
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    assert!(
+        missing.is_empty(),
+        "{} `just` command(s) in living docs name no recipe in the justfile:\n  {}",
+        missing.len(),
+        missing.join("\n  ")
+    );
+}

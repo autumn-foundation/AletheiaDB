@@ -73,6 +73,9 @@ pub type PropertyKey = InternedString;
 pub mod value;
 pub use value::PropertyValue;
 
+/// The total order of property values.
+mod order;
+
 /// Property map implementation with copy-on-write semantics.
 pub mod map;
 pub use map::{PropertyMap, PropertyMapBuilder};

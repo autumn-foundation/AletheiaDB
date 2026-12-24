@@ -169,8 +169,8 @@ pub enum ScanOp {
         k: usize,
         /// Optional label filter
         label_filter: Option<String>,
-        /// Distance metric
-        metric: DistanceMetric,
+        /// Distance metric (None = the metric of the vector index)
+        metric: Option<DistanceMetric>,
         /// Property key containing the embedding (None = "embedding")
         property_key: Option<String>,
     },
@@ -260,8 +260,9 @@ pub enum UnaryOp {
     Traverse {
         /// Traversal direction
         direction: Direction,
-        /// Optional edge label filter
-        label: Option<String>,
+        /// Edge labels to follow: an edge with any of them matches. Empty
+        /// means every edge.
+        labels: Vec<String>,
         /// Depth specification
         depth: TraversalDepth,
     },
@@ -274,8 +275,9 @@ pub enum UnaryOp {
         top_k: Option<usize>,
         /// Property key containing the embedding (None = "embedding")
         property_key: Option<String>,
-        /// Distance/similarity metric selected by the calling surface.
-        metric: VectorMetric,
+        /// Distance/similarity metric selected by the calling surface (None =
+        /// the metric of the vector index).
+        metric: Option<VectorMetric>,
         /// Optional similarity-score threshold (keeps only passing rows).
         threshold: Option<ScoreThreshold>,
         /// Optional output-column alias for the materialized similarity score.
@@ -331,7 +333,9 @@ pub enum UnaryOp {
     /// the input row is never lost. When the first step is
     /// [`OptionalStep::Scan`] the operator is *standalone* (a leading
     /// `OPTIONAL MATCH`): the sub-pipeline runs once from its own scan and
-    /// the input (typically [`LogicalOp::Empty`]) is ignored.
+    /// the input (typically [`LogicalOp::Empty`]) is ignored. The planner
+    /// lowers that scan as it does the scan of a `MATCH`, so it honors the
+    /// query's temporal context.
     ///
     /// The steps are deliberately opaque to optimization rules: filters
     /// inside the optional segment participate in the matched/unmatched
@@ -356,8 +360,9 @@ pub enum OptionalStep {
     Traverse {
         /// Traversal direction.
         direction: Direction,
-        /// Optional edge label filter.
-        label: Option<String>,
+        /// Edge labels to follow: an edge with any of them matches. Empty
+        /// means every edge.
+        labels: Vec<String>,
         /// Depth specification.
         depth: TraversalDepth,
     },

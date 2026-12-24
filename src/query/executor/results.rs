@@ -209,6 +209,14 @@ pub struct QueryRow {
     /// `None` for the overwhelming common case (no edge variable referenced), so
     /// those rows are byte-identical to their prior form.
     pub edge: Option<Edge>,
+    /// The names `RETURN` gives [`entity`](Self::entity) in a row that also has
+    /// [`columns`](Self::columns), such as `d` in
+    /// `RETURN d, vector.cosine(d.embedding, $q) AS score` (Issue #4147).
+    ///
+    /// Empty when `RETURN` does not name the entity beside its columns
+    /// (`RETURN d.n, vector.cosine(...) AS score`), and for every row without
+    /// such a score.
+    pub entity_names: Vec<String>,
 }
 
 impl QueryRow {
@@ -223,6 +231,7 @@ impl QueryRow {
             columns: None,
             bindings: None,
             edge: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -254,6 +263,7 @@ impl QueryRow {
             columns: Some(columns),
             bindings: None,
             edge: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -279,6 +289,7 @@ impl QueryRow {
             columns,
             bindings: Some(bindings),
             edge: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -304,6 +315,7 @@ impl QueryRow {
             columns: None,
             bindings: None,
             edge: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -318,6 +330,7 @@ impl QueryRow {
             columns: None,
             bindings: None,
             edge: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -968,6 +981,7 @@ impl QueryResults {
                 columns: row_columns,
                 bindings: _,
                 edge: _,
+                entity_names: _,
             } = row;
 
             // Extract computed aggregation columns (padding rows without any
@@ -1124,6 +1138,7 @@ impl QueryResults {
                 columns: _,
                 bindings: _,
                 edge: _,
+                entity_names: _,
             } = row;
 
             // Only edge-bearing rows contribute; node/null rows are dropped (edge-only,

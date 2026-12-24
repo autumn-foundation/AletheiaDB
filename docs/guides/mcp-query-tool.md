@@ -114,6 +114,13 @@ item, in AQL and in Cypher: `MATCH (a:A)-[:E]->(b:B) RETURN a, b.name` answers
 `{"a": {"type": "node", ...}, "b.name": "target"}`. The `columns` list names the
 keys.
 
+A Cypher `RETURN` with a vector score alias, sorted by that score, has the same
+shape, also on one variable:
+`RETURN d, d.title, vector.cosine(d.embedding, $q) AS score ORDER BY score DESC`
+answers `{"d": {"type": "node", ...}, "d.title": "...", "score": 0.93}`. A
+property that the node does not have is `null`. An item that the row cannot hold,
+such as a literal, is refused with `INVALID_ARGUMENT`.
+
 ## Querying provenance (Issue #3354a)
 
 Write-time provenance (source / confidence / reason, Issue #3224 — the same
@@ -947,7 +954,7 @@ default (generous) limits the response is byte-identical to pre-#3368 behavior.
 | Result rows | **Success**, truncated to the cap and flagged | *(none — success)* | n/a | response carries `truncated: true` (the #3226 completeness signal) |
 | Result bytes | Response rejected, structured error | `RESOURCE_EXHAUSTED` (kind `runtime_error`) | `false` — the same query yields the same oversized result | `{dimension:"result_bytes", limit, consumed}` |
 | Over-ceiling override | Rejected before any execution | `INVALID_ARGUMENT` (kind `invalid_params`) | `false` | `{dimension, requested, ceiling}` |
-| In-flight cap reached | Rejected before spawning a worker | `UNAVAILABLE` (kind `runtime_error`) | `true` — transient load; back off and retry | `{reason:"in_flight_query_cap", max_in_flight_queries}` |
+| In-flight cap reached | Rejected before taking a worker | `UNAVAILABLE` (kind `runtime_error`) | `true` — transient load; back off and retry | `{reason:"in_flight_query_cap", max_in_flight_queries}` |
 | Worker died (panic) | Structured error (never a timeout) | `INTERNAL` (kind `runtime_error`) | `false` — a deterministic panic won't fix itself on retry | *(none)* |
 
 **Two distinct timeout `code`s.** The *wall-clock-limit* timeout above — the
@@ -977,15 +984,21 @@ expensive queries and exhaust threads/CPU/memory. The server caps the number of
 configured on the same `AletheiaMcpServer::with_query_limits(...)` path as the
 other limits). At the cap a new timed query is **rejected up front** with a
 retriable `UNAVAILABLE` error (`details.max_in_flight_queries`) instead of
-spawning another worker. A worker holds its slot for its whole lifetime — even
+starting another worker. A worker holds its slot until its query ends — even
 after the caller has timed out and discarded it — so a discarded-but-still-running
 query keeps occupying capacity until it actually finishes. The inline
-unlimited-timeout path (`timeout_ms == 0`) never spawns a worker and is therefore
+unlimited-timeout path (`timeout_ms == 0`) uses no worker and is therefore
 unguarded. (The already-merged HTTP `/query` path (#3446) shares the same
 unbounded-worker weakness; adding an equivalent cap there is a parity follow-up.)
 A worker that **panics** mid-computation is reported as a non-retriable
 `INTERNAL` error (never a retriable timeout), so a deterministic panic can't
 become an invisible, infinitely-retriable "timeout".
+
+Workers are reused (Issue #4104,
+[ADR-0081](../adr/0081-mcp-read-worker-pool.md)). Each server keeps a pool of
+threads: a finished worker takes the next timed call, and a worker that is idle
+for 10 seconds ends. The in-flight cap also bounds the pool, so the default cap
+allows at most 64 worker threads.
 
 ### LLM self-correction path
 
@@ -1063,12 +1076,11 @@ there is deliberately no row-termination counter.
   config.** The inline fast path (no thread, no clone, no guard) runs **only when
   the effective timeout is `0`**, i.e. the `disabled()` config. Under the
   *default* config the effective timeout is 30_000 ms (not `0`), so each covered
-  call takes the timeout-race worker path (thread-spawn + mpsc + in-flight-CAS,
-  exactly like the `query` tool). The **response/output is unchanged** under the
-  default config, but it is **not** zero-overhead — there is a per-call worker
-  spawn on every covered read, including cheap `get_node_at_time` /
-  `get_edge_at_time`. A micro-benchmark quantifying that hot-path overhead is a
-  deferred (Lane-2) follow-up.
+  call takes the timeout-race worker path, exactly like the `query` tool. The
+  **response/output is unchanged** under the default config, but it is **not**
+  zero-overhead — every covered read, including cheap `get_node_at_time` / `get_edge_at_time`, is handed to a
+  pooled worker thread and back. `benches/mcp_timed_reads.rs` measures that cost
+  against the inline path.
 - **Shared in-flight pool.** The `max_in_flight_queries` cap (default 64) is a
   **single shared pool** across the `query` tool and these six wrapped read
   tools. A flood of slow calls to any one of them can push the others to their
@@ -1626,8 +1638,11 @@ call (`tool` + `arguments`) that retrieves exactly the omitted content.
   the point-in-time tool instead.
 - A **truncated array** on an offset-paginated tool
   (`list_nodes`/`traverse`/`find_nodes_at_time`) carries a concrete resume call:
-  the original arguments with the budget knobs stripped and `offset` advanced to
-  the cut point (composing with the #3226 `next_offset` completeness signal). On
+  the original arguments with the budget knobs stripped, `offset` advanced to
+  the cut point and, when more rows follow the page, `limit` reduced to what is
+  left of the page. The call stops where the requested page stopped, and its
+  `next_offset` is the start of the next page (composing with the #3226
+  completeness signal). To page on past it, use your own `limit` again. On
   a tool that does **not** page by offset (e.g. `get_outgoing_edges`,
   `get_schema`, `query`) the handle honestly discloses the truncation and tells
   the caller to re-request with a larger budget — it never fabricates an `offset`
@@ -1640,16 +1655,16 @@ An agent that follows the handles can reconstruct the full, unbudgeted response.
 If the budget is too small to return even the minimal rung, the tool returns a
 structured #3234 `INVALID_ARGUMENT` error stating the **minimum viable budget** —
 never a silently empty success. The reported minimum is **self-consistent**:
-re-issuing the same request at `min_viable_tokens` (or `min_viable_bytes`)
-succeeds — the figure already accounts for the disclosed `budget` block's own
-numbers growing at the larger budget.
+re-issuing the same request at `min_viable_tokens`, at `min_viable_bytes`, or at
+both succeeds — the figure already accounts for the disclosed `budget` block's
+own numbers, which differ in length between these forms.
 
 ```jsonc
 { "error": {
     "code": "INVALID_ARGUMENT",
-    "message": "requested budget is too small to return even the minimal response for this request; minimum viable budget is approximately 1222 tokens (4886 bytes)",
+    "message": "requested budget is too small to return even the minimal response for this request; minimum viable budget is approximately 1222 tokens (4888 bytes)",
     "retriable": false,
-    "details": { "min_viable_tokens": 1222, "min_viable_bytes": 4886,
+    "details": { "min_viable_tokens": 1222, "min_viable_bytes": 4888,
                  "requested_tokens": 1200, "requested_bytes": null }
 } }
 ```
@@ -1861,10 +1876,54 @@ them, because it would answer with the current state:
 | `get_outgoing_edges`, `get_incoming_edges`, `list_edges` | `traverse` with `as_of_*` |
 | `count_nodes`, `count_edges` | `get_schema` with `as_of_*` |
 | `query` | the same tool, with an `AS OF` clause |
+| `hybrid_query` | the same tool, with `valid_time` / `transaction_time` |
 
-A `null` value counts as absent. `aletheia-daemon` `/mcp` refuses the keys on
-every tool too. Its plain HTTP routes do so for node, edge, vector, semantic
-and `query` reads.
+A `null` value counts as absent. `aletheia-daemon` refuses the keys on every
+tool too, over `/mcp` and on the tool's plain HTTP route. There it checks the
+query string and the top level of the JSON body, and answers with status 200
+and the error above (Issue #4150).
+
+## `hybrid_query`: how the arguments combine (Issue #4118)
+
+Every argument applies, whatever the others are. The steps run in this order:
+
+1. **Candidates.** With `start_node_id`: that node, or the nodes
+   `traverse_depth` hops away along `traverse_edge`. Without it: every node.
+2. **Time.** With `valid_time`, `transaction_time` or both, nodes, edges,
+   labels and embeddings are read as of that point. A missing time is now. The
+   response repeats the times under `temporal_query`.
+3. **Filters.** The namespace scope, `filter_label` and the provenance filter.
+4. **Ranking.** With `query_embedding`: by similarity on `vector_property`
+   (default `embedding`), to the best `top_k` (default 10, maximum 1000). Nodes
+   without that vector are left out.
+5. **Page.** The first `limit` rows (default 100).
+
+"Which of Alice's contacts in 2023 were most similar to X?":
+
+```json
+{ "name": "hybrid_query",
+  "arguments": {
+    "start_node_id": 1, "traverse_edge": "KNOWS",
+    "query_embedding": [0.1, 0.2, 0.3], "top_k": 5,
+    "filter_label": "Person",
+    "valid_time": "2023-01-01T00:00:00Z" } }
+```
+
+- An argument that nothing can use is an `INVALID_ARGUMENT`: `traverse_edge`
+  without `start_node_id`, `traverse_depth` without `traverse_edge`, and
+  `top_k` or `vector_property` without `query_embedding`.
+- A start node that did not exist at the requested time is `NOT_FOUND`.
+- A past-time request without `start_node_id` reads every node of that time, so
+  it costs more than a current one, which uses the index. It reads at most
+  `max_schema_as_of_entities` nodes, and `sampled: true` says that it left some
+  out.
+- `similarity_score` of a `euclidean` index depends on the path: the index
+  search gives the negated squared distance, and the ranking of a traversal or
+  a past time gives `1 / (1 + distance)`. Higher is better in both, but do not
+  compare scores across the two. `cosine` and `dot_product` scores agree.
+- An index with any other metric ranks current nodes only. With `start_node_id`
+  or a past time it is a `FAILED_PRECONDITION`, or an `INVALID_ARGUMENT` for a
+  custom metric set through the Rust API.
 
 ## Filtering by provenance (Issue #3348)
 

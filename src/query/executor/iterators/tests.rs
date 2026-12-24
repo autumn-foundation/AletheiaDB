@@ -633,6 +633,15 @@ fn edge_mode_filter_matches_edge_type() {
     assert_eq!(filter_edge_ids_edge_mode(edges, predicate), vec![1]);
 }
 
+/// An edge row answers a label check with its type, and never has a node id.
+#[test]
+fn edge_mode_filter_has_label_and_has_node_id() {
+    let ids = |predicate| filter_edge_ids_edge_mode(vec![edge_with_since(1, 2020)], predicate);
+    assert_eq!(ids(Predicate::HasLabel("KNOWS".into())), [1]);
+    assert!(ids(Predicate::HasLabel("LIKES".into())).is_empty());
+    assert!(ids(Predicate::HasNodeId(NodeId::new(1).unwrap())).is_empty());
+}
+
 #[test]
 fn edge_mode_filter_matches_edge_label_alias() {
     // `label` is an accepted alias for the edge type.
@@ -3322,6 +3331,10 @@ fn test_evaluate_null_all_predicate_arms() {
         suffix: "a".into(),
     }));
 
+    // A null binding has no label and no id.
+    assert!(!eval(&Predicate::HasLabel("Person".into())));
+    assert!(!eval(&Predicate::HasNodeId(NodeId::new(1).unwrap())));
+
     // A null binding has no properties.
     assert!(!eval(&Predicate::Exists("x".into())));
     assert!(eval(&Predicate::NotExists("x".into())));
@@ -3410,9 +3423,7 @@ fn test_optional_apply_standalone_unmatched_bare_null_row() {
 
     let mut iter = OptionalApplyIterator::new(
         Box::new(EmptyIterator),
-        vec![OptionalPhysicalStep::Scan {
-            label: Some("Person".to_string()),
-        }],
+        vec![OptionalPhysicalStep::Scan],
         current,
         historical,
     );
@@ -3455,7 +3466,7 @@ fn test_optional_apply_matched_rows_pass_through() {
         input,
         vec![OptionalPhysicalStep::Traverse {
             direction: Direction::Outgoing,
-            label: Some("KNOWS".to_string()),
+            labels: vec!["KNOWS".to_string()],
             min_depth: 1,
             depth: 1,
             temporal_context: None,
@@ -3527,7 +3538,7 @@ fn test_optional_apply_inner_error_abandons_seed() {
         input,
         vec![OptionalPhysicalStep::Traverse {
             direction: Direction::Outgoing,
-            label: Some("KNOWS".to_string()),
+            labels: vec!["KNOWS".to_string()],
             min_depth: 1,
             depth: 1,
             temporal_context: None,
@@ -3663,7 +3674,7 @@ fn temporal_hop_at(
     let mut iter = TraversalIterator::new(
         input,
         direction,
-        label.map(str::to_string),
+        label.map(str::to_string).into_iter().collect(),
         1,
         1,
         Arc::clone(&storages.0),

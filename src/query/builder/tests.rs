@@ -420,7 +420,7 @@ fn test_find_similar_builder_with_metric() {
 
     match &query.ops[0] {
         QueryOp::VectorSearch { metric, .. } => {
-            assert_eq!(*metric, DistanceMetric::Euclidean);
+            assert_eq!(*metric, Some(DistanceMetric::Euclidean));
         }
         _ => panic!("Expected VectorSearch operation"),
     }
