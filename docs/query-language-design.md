@@ -87,6 +87,10 @@ embedding       = parameter | "[" float_list "]" ;
 float_list      = float_literal { "," float_literal } ;
 metric          = "COSINE" | "EUCLIDEAN" | "DOT_PRODUCT" ;
 
+(* Rank Clause - Similarity Ranking of MATCH results *)
+rank_clause     = "RANK" "BY" "SIMILARITY" "TO" embedding [ "USING" metric ]
+                  [ "TOP" integer_literal ] ;
+
 (* Where Clause - Filtering *)
 where_clause    = "WHERE" predicate ;
 predicate       = comparison
@@ -169,11 +173,21 @@ RETURN DISTINCT connection
 SIMILAR TO $embedding LIMIT 10
 
 -- Find similar with specific metric
-SIMILAR TO [0.1, 0.2, 0.3, ...] USING COSINE LIMIT 10
+SIMILAR TO [0.1, 0.2, 0.3, ...] USING EUCLIDEAN LIMIT 10
 
 -- Find nodes similar to another node
 FIND SIMILAR TO (node_id) LIMIT 10
 ```
+
+Without `USING`, `SIMILAR TO` and `RANK BY SIMILARITY` use the metric of the
+vector index. When `USING` names another metric, `SIMILAR TO` is exact: it scans
+and scores every node that has the vector, because an index has one metric. The
+plan then shows `ExactVectorSearch` in place of `HnswSearch`, and the cost grows
+with the number of nodes.
+
+`RANK BY SIMILARITY` cannot compute a Haversine, Hamming, Tanimoto or custom
+index metric. On such an index, name a metric with `USING`; without it the query
+is refused with `unsupported_construct`.
 
 ### Hybrid Graph + Vector Queries
 
