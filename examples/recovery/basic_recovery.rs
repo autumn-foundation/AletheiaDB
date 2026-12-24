@@ -98,10 +98,11 @@ fn main() -> Result<()> {
     for i in 1..=50 {
         let node_id = NodeId::new(i)?;
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
-            label: GLOBAL_INTERNER.intern(format!("Person{}", i)).unwrap(),
+            label: GLOBAL_INTERNER.intern(format!("Person{i}")).unwrap(),
             properties: PropertyMapBuilder::new()
-                .insert("name", format!("Alice{}", i))
+                .insert("name", format!("Alice{i}"))
                 .insert("age", (20 + i) as i64)
                 .build(),
             valid_from: time::now(),
@@ -116,6 +117,7 @@ fn main() -> Result<()> {
         let source = NodeId::new(i)?;
         let target = NodeId::new(i + 1)?;
         wal.append(WalOperation::CreateEdge {
+            version_id: None,
             edge_id,
             source,
             target,
@@ -222,7 +224,7 @@ fn main() -> Result<()> {
             continue; // Skip deleted node
         }
         let node = current.get_node(NodeId::new(i)?)?;
-        assert!(node.has_label_str(&format!("Person{}", i)));
+        assert!(node.has_label_str(&format!("Person{i}")));
     }
     println!("✓ All other nodes exist (2-24, 26-50)");
 

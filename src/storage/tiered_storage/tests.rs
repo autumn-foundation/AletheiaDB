@@ -608,13 +608,11 @@ fn test_cache_eviction() {
 
     assert!(
         warm_hits <= 5,
-        "Expected at most 5 warm hits, got {}",
-        warm_hits
+        "Expected at most 5 warm hits, got {warm_hits}"
     );
     assert!(
         cold_hits >= 5,
-        "Expected at least 5 cold hits, got {}",
-        cold_hits
+        "Expected at least 5 cold hits, got {cold_hits}"
     );
 }
 

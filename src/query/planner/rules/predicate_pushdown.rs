@@ -42,7 +42,7 @@
 use crate::core::error::Result;
 use crate::query::plan::{LogicalOp, LogicalPlan, UnaryOp};
 
-use super::{OptimizationRule, Statistics};
+use super::{OptimizationRule, Statistics, over_new_input, over_new_inputs, with_root};
 
 /// Predicate pushdown optimization rule.
 ///
@@ -132,22 +132,12 @@ use super::{OptimizationRule, Statistics};
 pub struct PredicatePushdown;
 
 impl OptimizationRule for PredicatePushdown {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "predicate-pushdown"
     }
 
     fn apply(&self, plan: &LogicalPlan, _stats: &Statistics) -> Result<Option<LogicalPlan>> {
-        let (new_root, changed) = self.push_down(&plan.root)?;
-
-        if changed {
-            Ok(Some(LogicalPlan {
-                root: new_root,
-                temporal_context: plan.temporal_context.clone(),
-                hints: plan.hints.clone(),
-            }))
-        } else {
-            Ok(None)
-        }
+        Ok(self.push_down(&plan.root).map(|root| with_root(plan, root)))
     }
 }
 
@@ -156,125 +146,53 @@ impl PredicatePushdown {
     ///
     /// This method traverses the plan tree. When it encounters a `Filter` operator,
     /// it attempts to move it below its input operator if that operator type allows it.
-    fn push_down(&self, op: &LogicalOp) -> Result<(LogicalOp, bool)> {
+    /// Returns the rewritten tree, or `None` when no filter moves.
+    fn push_down(&self, op: &LogicalOp) -> Option<LogicalOp> {
         match op {
             // Filter operation: this is what we want to push down
             LogicalOp::Unary {
-                op: UnaryOp::Filter(predicate),
+                op: filter @ UnaryOp::Filter(_),
                 input,
             } => {
                 // First, recursively optimize the input (bottom-up approach)
-                let (optimized_input, input_changed) = self.push_down(input)?;
+                let new_input = self.push_down(input);
 
                 // Check if we can push the filter below the optimized input operator
-                match &optimized_input {
-                    // STOP: Can't push below scans (they are the source)
-                    LogicalOp::Scan(_) => Ok((
-                        LogicalOp::unary(UnaryOp::Filter(predicate.clone()), optimized_input),
-                        input_changed,
-                    )),
-
-                    // STOP: For traversal, we generally can't push blindly.
-                    // We need to know if the predicate applies to the source or target.
-                    // Current implementation is conservative and stops here.
-                    LogicalOp::Unary {
-                        op: UnaryOp::Traverse { .. },
-                        ..
-                    } => Ok((
-                        LogicalOp::unary(UnaryOp::Filter(predicate.clone()), optimized_input),
-                        input_changed,
-                    )),
-
+                match new_input.as_ref().unwrap_or(input) {
                     // PUSH: VectorRank
                     // Only safe if top_k is None (pure re-scoring).
                     // If top_k is set, pushing filter changes semantics (Top-K then Filter != Filter then Top-K).
-                    LogicalOp::Unary {
-                        op:
-                            UnaryOp::VectorRank {
-                                embedding,
-                                top_k,
-                                property_key,
-                                metric,
-                                threshold,
-                                score_alias,
-                            },
-                        input: vector_input,
-                    } => {
-                        if top_k.is_some() {
-                            // STOP: Has limit, unsafe to push down
-                            Ok((
-                                LogicalOp::unary(
-                                    UnaryOp::Filter(predicate.clone()),
-                                    optimized_input,
-                                ),
-                                input_changed,
-                            ))
-                        } else {
-                            // SAFE: No limit, just re-scoring
-                            let filter_then_rank = LogicalOp::unary(
-                                UnaryOp::VectorRank {
-                                    embedding: embedding.clone(),
-                                    top_k: *top_k,
-                                    property_key: property_key.clone(),
-                                    metric: *metric,
-                                    threshold: *threshold,
-                                    score_alias: score_alias.clone(),
-                                },
-                                LogicalOp::unary(
-                                    UnaryOp::Filter(predicate.clone()),
-                                    (**vector_input).clone(),
-                                ),
-                            );
-                            Ok((filter_then_rank, true))
-                        }
-                    }
-
+                    //
                     // PUSH: Sort
                     // Filter(Sort(Input)) -> Sort(Filter(Input))
                     // Safe because sorting is purely a reordering operation.
                     LogicalOp::Unary {
-                        op: UnaryOp::Sort { key, descending },
-                        input: sort_input,
-                    } => {
-                        let filter_then_sort = LogicalOp::unary(
-                            UnaryOp::Sort {
-                                key: key.clone(),
-                                descending: *descending,
-                            },
-                            LogicalOp::unary(
-                                UnaryOp::Filter(predicate.clone()),
-                                (**sort_input).clone(),
-                            ),
-                        );
-                        Ok((filter_then_sort, true))
-                    }
-
-                    // Default: STOP. Keep filter where it is.
-                    _ => Ok((
-                        LogicalOp::unary(UnaryOp::Filter(predicate.clone()), optimized_input),
-                        input_changed,
+                        op: below @ (UnaryOp::VectorRank { top_k: None, .. } | UnaryOp::Sort { .. }),
+                        input: below_input,
+                    } => Some(LogicalOp::unary(
+                        below.clone(),
+                        LogicalOp::unary(filter.clone(), (**below_input).clone()),
                     )),
+
+                    // STOP: keep the filter where it is. Scans are the source.
+                    // For a traversal we would need to know if the predicate
+                    // applies to the source or the target.
+                    _ => over_new_input(filter, new_input),
                 }
             }
 
             // Not a filter: just recurse down (pass-through)
-            LogicalOp::Unary { op, input } => {
-                let (optimized_input, changed) = self.push_down(input)?;
-                Ok((LogicalOp::unary(op.clone(), optimized_input), changed))
-            }
+            LogicalOp::Unary { op, input } => over_new_input(op, self.push_down(input)),
 
             // Binary op: recurse down both branches
-            LogicalOp::Binary { op, left, right } => {
-                let (opt_left, left_changed) = self.push_down(left)?;
-                let (opt_right, right_changed) = self.push_down(right)?;
-                Ok((
-                    LogicalOp::binary(op.clone(), opt_left, opt_right),
-                    left_changed || right_changed,
-                ))
-            }
+            LogicalOp::Binary { op, left, right } => over_new_inputs(
+                op,
+                (left, self.push_down(left)),
+                (right, self.push_down(right)),
+            ),
 
             // Leaf nodes: no change possible
-            LogicalOp::Scan(_) | LogicalOp::Empty => Ok((op.clone(), false)),
+            LogicalOp::Scan(_) | LogicalOp::Empty => None,
         }
     }
 }

@@ -122,7 +122,7 @@ fn create_test_data(count: usize) -> (Arc<CurrentStorage>, Arc<RwLock<Historical
         let embedding = vec![v1, v2, v3, v4];
 
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("Node {}", i))
+            .insert("name", format!("Node {i}"))
             .insert_vector("embedding", &embedding)
             .build();
         current.create_node("Person", props).unwrap();
@@ -143,7 +143,7 @@ fn bench_vector_rerank(c: &mut Criterion) {
 
             // 1. Benchmark Optimized Implementation (using standard execution path)
             group.bench_with_input(
-                BenchmarkId::new(format!("optimized_k{}", k), count),
+                BenchmarkId::new(format!("optimized_k{k}"), count),
                 count,
                 |b, &n| {
                     let executor = QueryExecutor::new(current.clone(), historical.clone());
@@ -175,7 +175,7 @@ fn bench_vector_rerank(c: &mut Criterion) {
 
             // 2. Benchmark Baseline Implementation (using local struct)
             group.bench_with_input(
-                BenchmarkId::new(format!("baseline_k{}", k), count),
+                BenchmarkId::new(format!("baseline_k{k}"), count),
                 count,
                 |b, &_n| {
                     // We can't use QueryExecutor for the baseline as it's hardcoded to use the new iterators.

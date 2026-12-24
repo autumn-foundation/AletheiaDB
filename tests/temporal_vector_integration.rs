@@ -38,7 +38,7 @@ fn test_full_temporal_vector_lifecycle() {
 
     // Update the node 9 more times to trigger multiple anchors
     // With anchor_interval=3, we should get anchors at versions 0, 3, 6, 9
-    let mut _vectors = vec![initial_vector.clone()];
+    let mut _vectors = vec![initial_vector];
     for i in 1..10 {
         let new_vector = vec![1.0f32 - (i as f32 * 0.1), i as f32 * 0.1, 0.0, 0.0];
         _vectors.push(new_vector.clone());
@@ -327,7 +327,7 @@ fn test_vector_snapshot_id_stored_in_anchors() {
             anchor_count += 1;
             if let Some(snapshot_id) = version.data.get_vector_snapshot_id() {
                 anchors_with_snapshot_id += 1;
-                println!("✓ Anchor has snapshot_id: {}", snapshot_id);
+                println!("✓ Anchor has snapshot_id: {snapshot_id}");
             } else {
                 panic!("Anchor version found without vector_snapshot_id!");
             }
@@ -337,21 +337,16 @@ fn test_vector_snapshot_id_stored_in_anchors() {
     // We should have at least 3 anchors (versions 0, 3, 6)
     assert!(
         anchor_count >= 3,
-        "Expected at least 3 anchors, found {}",
-        anchor_count
+        "Expected at least 3 anchors, found {anchor_count}"
     );
 
     // All anchors should have snapshot IDs
     assert_eq!(
         anchor_count, anchors_with_snapshot_id,
-        "Not all anchors have snapshot IDs: {} anchors, {} with IDs",
-        anchor_count, anchors_with_snapshot_id
+        "Not all anchors have snapshot IDs: {anchor_count} anchors, {anchors_with_snapshot_id} with IDs"
     );
 
-    println!(
-        "✓ All {} anchors have vector_snapshot_id populated",
-        anchor_count
-    );
+    println!("✓ All {anchor_count} anchors have vector_snapshot_id populated");
 }
 
 /// Integration test for multi-property vector search property_key support (Issue #411).
@@ -453,8 +448,7 @@ fn test_multi_property_temporal_vector_search_execution() {
         err_string.contains("nonexistent")
             || err_string.contains("not found")
             || err_string.contains("IndexNotFound"),
-        "Error should mention the invalid property name, got: {}",
-        err_string
+        "Error should mention the invalid property name, got: {err_string}"
     );
 
     println!("✓ Multi-property vector search validated end-to-end");

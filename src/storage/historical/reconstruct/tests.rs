@@ -547,12 +547,8 @@ proptest! {
                 prop_assert!(partial <= full && full <= 1);
                 match result {
                     Ok(map) => prop_assert_eq!(&map, &written[k]),
-                    Err(crate::core::error::Error::Temporal(
-                        TemporalError::MissingAnchor { .. },
-                    ))
-                    | Err(crate::core::error::Error::Storage(
-                        StorageError::VersionNotFound(_),
-                    )) => prop_assert!(!removed.is_empty()),
+                    Err(crate::core::error::Error::Temporal(TemporalError::MissingAnchor { .. }) |
+crate::core::error::Error::Storage(StorageError::VersionNotFound(_))) => prop_assert!(!removed.is_empty()),
                     Err(other) => prop_assert!(false, "unexpected error {other:?}"),
                 }
             }

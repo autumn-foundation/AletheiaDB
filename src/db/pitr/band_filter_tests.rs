@@ -9,6 +9,7 @@ fn ts(v: i64) -> Timestamp {
 
 fn create_node_op(id: u64) -> WalOperation {
     WalOperation::CreateNode {
+        version_id: None,
         node_id: crate::core::NodeId::new(id).unwrap(),
         label: GLOBAL_INTERNER.intern("PitrBand").unwrap(),
         properties: PropertyMap::new(),
@@ -381,6 +382,7 @@ fn vocabulary_guard_predicate_still_flags_out_of_range_raw_label() {
     let base: Vec<String> = (0..5).map(|i| format!("s{i}")).collect();
 
     let make_op = |label_raw: u32| WalOperation::CreateNode {
+        version_id: None,
         node_id: crate::core::NodeId::new(1).unwrap(),
         label: InternedString::from_raw(label_raw),
         properties: PropertyMap::new(),
@@ -410,6 +412,7 @@ fn vocabulary_guard_flags_a_raw_id_at_an_emptied_position() {
 
     let base = vec!["Person".to_owned(), String::new(), "name".to_owned()];
     let make_op = |label_raw: u32| WalOperation::CreateNode {
+        version_id: None,
         node_id: crate::core::NodeId::new(1).unwrap(),
         label: InternedString::from_raw(label_raw),
         properties: PropertyMap::new(),

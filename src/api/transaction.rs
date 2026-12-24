@@ -1090,6 +1090,13 @@ pub trait WriteOps: ReadOps {
     /// Only use this method if you explicitly need to preserve edges for some
     /// specialized use case.
     ///
+    /// # Valid time
+    ///
+    /// The delete withdraws the node: later reads do not find it at any valid
+    /// time, including times before `valid_from`, which only dates the
+    /// tombstone. To end a fact and keep it readable before the end, use
+    /// [`WriteTransaction::retract_node`].
+    ///
     /// # Example
     ///
     /// ```rust,no_run
@@ -1099,7 +1106,7 @@ pub trait WriteOps: ReadOps {
     /// # let db = AletheiaDB::new()?;
     /// # let mut tx = db.write_transaction()?;
     /// # let alice = NodeId::new(1)?;
-    /// // Mark node as deleted effective from 1 hour ago
+    /// // Date the deletion record 1 hour ago
     /// let one_hour_ago = time::now().wallclock() - 3_600_000_000;
     /// let valid_from = time::from_secs(one_hour_ago / 1_000_000);
     ///
@@ -1221,6 +1228,11 @@ pub trait WriteOps: ReadOps {
 
     /// Delete an edge with optional backdated valid_from time
     ///
+    /// The delete withdraws the edge: later reads do not find it at any valid
+    /// time, including times before `valid_from`, which only dates the
+    /// tombstone. To end a fact and keep it readable before the end, use
+    /// [`WriteTransaction::retract_edge`].
+    ///
     /// # Example
     ///
     /// ```rust,no_run
@@ -1230,7 +1242,7 @@ pub trait WriteOps: ReadOps {
     /// # let db = AletheiaDB::new()?;
     /// # let mut tx = db.write_transaction()?;
     /// # let edge_id = EdgeId::new(1)?;
-    /// // Mark edge as deleted in the past
+    /// // Date the deletion record in the past
     /// let past_time = time::from_secs(1609459200);
     ///
     /// tx.delete_edge_with_valid_time(edge_id, Some(past_time))?;

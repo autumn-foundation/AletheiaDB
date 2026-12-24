@@ -79,13 +79,12 @@ fn test_hnsw_load_mappings_dos_prevention() {
     );
 
     let err = result.unwrap_err();
-    let msg = format!("{}", err);
+    let msg = format!("{err}");
 
     // We expect a specific error message about the limit
     // Note: This string might need adjustment once we implement the fix
     assert!(
         msg.contains("exceeds maximum allowed") || msg.contains("too large"),
-        "Unexpected error message: {}",
-        msg
+        "Unexpected error message: {msg}"
     );
 }

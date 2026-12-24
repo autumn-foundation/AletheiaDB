@@ -203,7 +203,7 @@ fn e2e_seal_write_unseal_read_survives_cold_restart_then_erase() {
             other => panic!("expected opaque sealed bytes after erase, got {other:?}"),
         }
         // The side-channel reports the erasure explicitly (never fabricated).
-        let (_props, status) = db.materialize_shred(node_id.as_u64(), node.properties.clone());
+        let (_props, status) = db.materialize_shred(node_id.as_u64(), node.properties);
         assert!(
             matches!(
                 status.get("email"),
@@ -1104,7 +1104,7 @@ fn foreign_subj_bytes_unknown_subject_pass_through() {
     let node = db.get_node(holder).unwrap();
     assert_eq!(
         node.properties.get("payload"),
-        Some(&PropertyValue::Bytes(std::sync::Arc::from(foreign.clone()))),
+        Some(&PropertyValue::Bytes(std::sync::Arc::from(foreign))),
         "foreign SUBJ-looking bytes for an unknown subject must pass through untouched"
     );
     // And no false erased marker is fabricated for it.

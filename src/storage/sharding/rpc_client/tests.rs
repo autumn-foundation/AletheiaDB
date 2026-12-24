@@ -137,7 +137,7 @@ fn test_rpc_config_custom() {
 #[test]
 fn test_rpc_config_debug() {
     let config = RpcConfig::default();
-    let debug = format!("{:?}", config);
+    let debug = format!("{config:?}");
     assert!(debug.contains("endpoint"));
     assert!(debug.contains("timeout"));
     assert!(debug.contains("max_retries"));
@@ -177,7 +177,7 @@ fn test_client_debug() {
     let config = RpcConfig::default();
     let client = HttpShardClient::new(shard_id, config).unwrap();
 
-    let debug = format!("{:?}", client);
+    let debug = format!("{client:?}");
     assert!(debug.contains("HttpShardClient"));
     assert!(debug.contains("shard_id"));
     assert!(debug.contains("endpoint"));
@@ -222,7 +222,7 @@ fn test_client_stats_debug() {
         last_success: None,
     };
 
-    let debug = format!("{:?}", stats);
+    let debug = format!("{stats:?}");
     assert!(debug.contains("shard_id"));
     assert!(debug.contains("request_count"));
 }

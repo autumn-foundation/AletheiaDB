@@ -22,6 +22,7 @@ fn test_wal_entry_size_limit() {
     let properties = PropertyMapBuilder::new().insert("huge", huge_prop).build();
 
     let op = WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(1).unwrap(),
         label: GLOBAL_INTERNER.intern("DoS").unwrap(),
         properties,

@@ -443,6 +443,94 @@ const DEADLINE_POLL_STRIDE: usize = 64;
 /// step is cut promptly.
 const PRECISE_DEADLINE_STEPS: usize = 4096;
 
+/// The variables a predicate reads its operands from.
+trait Scope {
+    /// The entity bound to `var`, borrowed.
+    fn entity(&self, var: &str) -> Option<EntityRef<'_>>;
+}
+
+impl Scope for Binding {
+    fn entity(&self, var: &str) -> Option<EntityRef<'_>> {
+        lookup(self, var).map(EntityRef::from)
+    }
+}
+
+/// One stored node bound to one variable. The first-node scan tests its
+/// conjuncts on this, so a node that fails them is never cloned.
+struct NodeScope<'n> {
+    var: &'n str,
+    node: &'n Node,
+}
+
+impl Scope for NodeScope<'_> {
+    fn entity(&self, var: &str) -> Option<EntityRef<'_>> {
+        (self.var == var).then_some(EntityRef::Node(self.node))
+    }
+}
+
+/// A borrowed bound entity whose properties a predicate can read.
+#[derive(Clone, Copy)]
+enum EntityRef<'b> {
+    Node(&'b Node),
+    Edge(&'b Edge),
+    /// A bare id or a null binding: it has no properties to read.
+    Bare,
+}
+
+impl<'b> From<&'b EntityResult> for EntityRef<'b> {
+    fn from(entity: &'b EntityResult) -> Self {
+        match entity {
+            EntityResult::Node(n) => EntityRef::Node(n),
+            EntityResult::Edge(e) => EntityRef::Edge(e),
+            EntityResult::NodeId(_) | EntityResult::EdgeId(_) | EntityResult::Null => {
+                EntityRef::Bare
+            }
+        }
+    }
+}
+
+/// The literals and bound parameters that a statement tests against each
+/// candidate, converted to [`PropertyValue`]s once. A string literal is an
+/// `Arc<str>`, so converting it for each candidate costs a heap block each.
+///
+/// An entry is found by the address of its [`CypherValue`] in the statement,
+/// which the borrow `'a` keeps in place. A value that is not in the table is
+/// converted when it is read.
+struct ResolvedLiterals<'a>(Vec<(&'a CypherValue, PropertyValue)>);
+
+impl<'a> ResolvedLiterals<'a> {
+    /// Upper bound on the table. The lookup is a linear scan, so a long `IN`
+    /// list must not make it slower than the conversion it replaces.
+    const MAX_LITERALS: usize = 8;
+
+    /// Resolve the inline properties of `pattern` and the `WHERE` operands.
+    fn new(
+        pattern: &'a [CypherPattern],
+        where_clause: Option<&'a CypherExpr>,
+        params: &HashMap<String, CypherParameterValue>,
+    ) -> Self {
+        let mut values = Vec::new();
+        if let Some(expr) = where_clause {
+            collect_literals(expr, &mut values);
+        }
+        values.extend(pattern_properties(pattern).map(|(_, value)| value));
+        Self(
+            values
+                .into_iter()
+                .take(Self::MAX_LITERALS)
+                .filter_map(|v| Some((v, cypher_value_to_property(v, params).ok()?)))
+                .collect(),
+        )
+    }
+
+    fn get(&self, value: &CypherValue) -> Option<&PropertyValue> {
+        self.0
+            .iter()
+            .find(|(v, _)| std::ptr::eq(*v, value))
+            .map(|(_, resolved)| resolved)
+    }
+}
+
 /// Shared evaluation context: the database handle, bound parameters, the
 /// `WHERE` plan, and the limits the matcher enforces as it goes.
 struct MultiEval<'a> {
@@ -460,6 +548,9 @@ struct MultiEval<'a> {
     /// The property keys the statement reads, resolved to interned ids once
     /// per statement so a property read skips the interner lookup.
     keys: ResolvedKeys,
+    /// The literals the matcher tests against each candidate, converted once
+    /// per statement.
+    literals: ResolvedLiterals<'a>,
 }
 
 impl<'a> MultiEval<'a> {
@@ -494,6 +585,7 @@ impl<'a> MultiEval<'a> {
             started: Instant::now(),
             steps: Cell::new(0),
             keys,
+            literals: ResolvedLiterals::new(pattern, where_clause, params),
         })
     }
 
@@ -561,7 +653,7 @@ impl MultiEval<'_> {
     fn match_env(&self, pattern: &[CypherPattern]) -> Result<Vec<PartialBinding>, CypherError> {
         if let WhereFilter::Push(push) = &self.filter {
             for conjunct in &push.constant {
-                if self.eval_predicate(conjunct, &Vec::new())? != Tri::True {
+                if self.eval_predicate(conjunct, &Binding::new())? != Tri::True {
                     return Ok(Vec::new());
                 }
             }
@@ -581,13 +673,8 @@ impl MultiEval<'_> {
                         .is_some_and(|v| bound_vars.contains(v)) =>
                 {
                     let mut memo = self.first_node_candidates(first)?;
-                    if let Some(var) = &first.variable {
-                        self.retain_passing(&mut memo, var)?;
-                    }
-                    // Sort after the pushed conjuncts prune the memo, so the
-                    // sort moves only the kept nodes. Pushed conjuncts are
-                    // infallible (`plan_where`), so the scan order cannot
-                    // change which error the pruning returns.
+                    // The pushed conjuncts already pruned the memo, so the
+                    // sort moves only the kept nodes.
                     memo.sort_unstable_by_key(|n| n.id);
                     memo
                 }
@@ -630,7 +717,7 @@ impl MultiEval<'_> {
     ///
     /// `memo_var` is the first variable of a pattern when the node comes from
     /// its pre-filtered memo. The check then skips the conjuncts that read only
-    /// that variable, because [`Self::retain_passing`] checked them.
+    /// that variable, because [`Self::first_node_matches`] checked them.
     fn passes(
         &self,
         vars: &Binding,
@@ -654,44 +741,42 @@ impl MultiEval<'_> {
         Ok(true)
     }
 
-    /// Keep only the memo nodes that pass each pushed conjunct that reads only
-    /// `var`.
+    /// The pushed conjuncts that read only `patt`'s variable.
     ///
     /// These conjuncts do not use the base binding, so the matcher checks them
     /// one time for each pattern, not one time for each base binding.
-    fn retain_passing(&self, memo: &mut Vec<Node>, var: &str) -> Result<(), CypherError> {
-        let WhereFilter::Push(push) = &self.filter else {
-            return Ok(());
+    fn own_conjuncts(&self, patt: &CypherNodePattern) -> Vec<&CypherExpr> {
+        let (WhereFilter::Push(push), Some(var)) = (&self.filter, patt.variable.as_deref()) else {
+            return Vec::new();
         };
-        let own: Vec<&CypherExpr> = push
-            .bound
+        push.bound
             .iter()
             .filter(|(_, reads)| reads.as_slice() == [var])
             .map(|(conjunct, _)| *conjunct)
-            .collect();
-        if own.is_empty() {
-            return Ok(());
+            .collect()
+    }
+
+    /// Whether `node` satisfies the first node element `patt` and each
+    /// conjunct of `own` ([`Self::own_conjuncts`]).
+    fn first_node_matches(
+        &self,
+        node: &Node,
+        patt: &CypherNodePattern,
+        own: &[&CypherExpr],
+    ) -> Result<bool, CypherError> {
+        if !self.node_element_matches(node, patt)? {
+            return Ok(false);
         }
-        let mut probe: Binding = vec![(var.to_string(), EntityResult::Null)];
-        let mut kept = Vec::with_capacity(memo.len());
-        for node in memo.drain(..) {
-            probe[0].1 = EntityResult::Node(node);
-            let mut pass = true;
-            for conjunct in &own {
-                if self.eval_predicate(conjunct, &probe)? != Tri::True {
-                    pass = false;
-                    break;
-                }
-            }
-            if pass
-                && let EntityResult::Node(node) =
-                    std::mem::replace(&mut probe[0].1, EntityResult::Null)
-            {
-                kept.push(node);
+        let Some(var) = patt.variable.as_deref() else {
+            return Ok(true);
+        };
+        let scope = NodeScope { var, node };
+        for conjunct in own {
+            if self.eval_predicate(conjunct, &scope)? != Tri::True {
+                return Ok(false);
             }
         }
-        *memo = kept;
-        Ok(())
+        Ok(true)
     }
 
     /// Extend `base` by every assignment that satisfies `pattern`, appending
@@ -913,11 +998,12 @@ impl MultiEval<'_> {
     }
 
     /// The candidates for a pattern's first node: every node that satisfies
-    /// the node element's labels and inline properties.
+    /// the node element's labels and inline properties and each pushed
+    /// conjunct that reads only the node.
     ///
     /// When an equality on the node has an index (see
     /// [`Self::index_anchors`]), the candidates come from the index bucket of
-    /// the smallest anchor, then the same element check as the scan. Every
+    /// the smallest anchor, then the same checks as the scan. Every
     /// node the scan keeps has the anchor's label and value, so it is in the
     /// bucket: the result holds the same nodes. Its order differs; the caller
     /// sorts by id. Without an anchor, this is [`Self::scan_node_candidates`].
@@ -934,13 +1020,14 @@ impl MultiEval<'_> {
         else {
             return self.scan_node_candidates(patt);
         };
+        let own = self.own_conjuncts(patt);
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             // A node deleted since the probe is gone from the scan too.
             let Ok(node) = self.db.current.get_node(id) else {
                 continue;
             };
-            if self.node_element_matches(&node, patt)? {
+            if self.first_node_matches(&node, patt, &own)? {
                 out.push(node);
             }
         }
@@ -1026,20 +1113,23 @@ impl MultiEval<'_> {
             .map(|value| (prop, value))
     }
 
-    /// Every node satisfying a node element's labels and inline properties.
+    /// Every node satisfying a node element's labels and inline properties and
+    /// the pushed conjuncts that read only that node.
     ///
     /// Base-independent (it does not consult any binding), so a pattern's first
     /// node scan is computed once and reused across all outer bindings (FIX #6).
     ///
     /// Reads current state by reference and clones only the matches (Issue
     /// #3831). The result is in storage order, not id order: the caller sorts
-    /// it by id after it removes the nodes that fail a pushed conjunct. Ids are
-    /// unique, so an unstable sort gives the same order as a stable sort.
+    /// it by id. Ids are unique, so an unstable sort gives the same order as a
+    /// stable sort. Pushed conjuncts are infallible (`plan_where`), so the scan
+    /// order cannot change which error is returned.
     /// Do not call into the database in this loop: the loop holds shard locks.
     fn scan_node_candidates(&self, patt: &CypherNodePattern) -> Result<Vec<Node>, CypherError> {
+        let own = self.own_conjuncts(patt);
         let mut out = Vec::new();
         for node in self.db.current.iter_nodes() {
-            if self.node_element_matches(&node, patt)? {
+            if self.first_node_matches(&node, patt, &own)? {
                 out.push(Node::clone(&node));
             }
         }
@@ -1138,8 +1228,16 @@ impl MultiEval<'_> {
         actual: &PropertyValue,
         want: &CypherValue,
     ) -> Result<bool, CypherError> {
-        let want = self.cypher_value_to_property(want)?;
-        Ok(loosely_equal(actual, &want))
+        Ok(loosely_equal(actual, &*self.literal(want)?))
+    }
+
+    /// `value` as a [`PropertyValue`]: borrowed from the statement's resolved
+    /// literals, or converted now if it is not one of them.
+    fn literal(&self, value: &CypherValue) -> Result<Cow<'_, PropertyValue>, CypherError> {
+        match self.literals.get(value) {
+            Some(resolved) => Ok(Cow::Borrowed(resolved)),
+            None => self.cypher_value_to_property(value).map(Cow::Owned),
+        }
     }
 
     /// Convert a Cypher literal (resolving a `$param`) into a [`PropertyValue`].
@@ -1153,7 +1251,7 @@ impl MultiEval<'_> {
     /// logic (FIX #2): a comparison with a null/absent operand yields
     /// [`Tri::Null`], `NOT Null` is `Null`, and the caller keeps a row only when
     /// the result is [`Tri::True`].
-    fn eval_predicate(&self, expr: &CypherExpr, binding: &Binding) -> Result<Tri, CypherError> {
+    fn eval_predicate<S: Scope>(&self, expr: &CypherExpr, binding: &S) -> Result<Tri, CypherError> {
         match expr {
             CypherExpr::Comparison { left, op, right } => {
                 // An edge-property operand (Issue #3622) resolves reserved
@@ -1253,25 +1351,22 @@ impl MultiEval<'_> {
     ///
     /// The predicate path runs this once per operand per candidate binding,
     /// so a borrowed operand saves a `PropertyValue` clone and drop on every
-    /// comparison. Only a literal or a synthesized edge field (`type`,
-    /// `source`, ... -- Issue #3622, resolved by [`entity_property_ref`]) is
-    /// owned. A stored null is `None`.
-    fn eval_operand<'b>(
-        &self,
+    /// comparison. The statement's literals are borrowed too (see
+    /// [`ResolvedLiterals`]). Only a synthesized edge field (`type`,
+    /// `source`, ... -- Issue #3622, resolved by [`entity_property_ref`]) or a
+    /// literal past that table's bound is owned. A stored null is `None`.
+    fn eval_operand<'b, S: Scope>(
+        &'b self,
         expr: &CypherExpr,
-        binding: &'b Binding,
+        binding: &'b S,
     ) -> Result<Option<Cow<'b, PropertyValue>>, CypherError> {
         match expr {
             CypherExpr::Value(value) => {
-                let pv = self.cypher_value_to_property(value)?;
-                Ok(if matches!(pv, PropertyValue::Null) {
-                    None
-                } else {
-                    Some(Cow::Owned(pv))
-                })
+                let pv = self.literal(value)?;
+                Ok((!matches!(*pv, PropertyValue::Null)).then_some(pv))
             }
             CypherExpr::Property { variable, property } => {
-                let entity = lookup(binding, variable).ok_or_else(|| {
+                let entity = binding.entity(variable).ok_or_else(|| {
                     CypherError::SemanticError(format!(
                         "property access references unbound variable '{variable}'"
                     ))
@@ -1303,10 +1398,10 @@ impl MultiEval<'_> {
     }
 
     /// Evaluate an expression expecting a string value (else `None`).
-    fn eval_string(
+    fn eval_string<S: Scope>(
         &self,
         expr: &CypherExpr,
-        binding: &Binding,
+        binding: &S,
     ) -> Result<Option<String>, CypherError> {
         // `PropertyValue` implements `Drop`, so its `String` payload cannot be
         // moved out of the owned value by pattern; borrow and clone instead.
@@ -1616,24 +1711,17 @@ fn check_params(
     where_clause: Option<&CypherExpr>,
     params: &HashMap<String, CypherParameterValue>,
 ) -> Result<(), CypherError> {
-    let mut names: Vec<&str> = Vec::new();
-    for p in pattern {
-        for element in &p.elements {
-            let props = match element {
-                CypherPatternElement::Node(n) => &n.properties,
-                CypherPatternElement::Relationship(r) => &r.properties,
-            };
-            for (_, value) in props {
-                if let CypherValue::Parameter(name) = value {
-                    names.push(name);
-                }
-            }
-        }
-    }
+    let mut values: Vec<&CypherValue> = pattern_properties(pattern)
+        .map(|(_, value)| value)
+        .collect();
     if let Some(expr) = where_clause {
-        collect_param_names(expr, &mut names);
+        collect_literals(expr, &mut values);
     }
-    match names.into_iter().find(|name| !params.contains_key(*name)) {
+    let mut names = values.into_iter().filter_map(|value| match value {
+        CypherValue::Parameter(name) => Some(name),
+        _ => None,
+    });
+    match names.find(|name| !params.contains_key(*name)) {
         Some(name) => Err(CypherError::ParameterError(format!(
             "unbound parameter: ${name}"
         ))),
@@ -1641,38 +1729,46 @@ fn check_params(
     }
 }
 
-/// Collect the `$param` names that `expr` refers to.
-fn collect_param_names<'q>(expr: &'q CypherExpr, out: &mut Vec<&'q str>) {
+/// The inline properties of every node and relationship element.
+fn pattern_properties(pattern: &[CypherPattern]) -> impl Iterator<Item = &(String, CypherValue)> {
+    pattern
+        .iter()
+        .flat_map(|p| &p.elements)
+        .flat_map(|element| match element {
+            CypherPatternElement::Node(n) => &n.properties,
+            CypherPatternElement::Relationship(r) => &r.properties,
+        })
+}
+
+/// Collect the literals and `$param`s that `expr` refers to.
+fn collect_literals<'q>(expr: &'q CypherExpr, out: &mut Vec<&'q CypherValue>) {
     match expr {
-        CypherExpr::Value(CypherValue::Parameter(name)) => out.push(name),
+        CypherExpr::Value(value) => out.push(value),
         CypherExpr::FunctionCall { args, .. } | CypherExpr::List(args) => {
             for arg in args {
-                collect_param_names(arg, out);
+                collect_literals(arg, out);
             }
         }
         CypherExpr::Comparison { left, right, .. }
         | CypherExpr::And(left, right)
         | CypherExpr::Or(left, right) => {
-            collect_param_names(left, out);
-            collect_param_names(right, out);
+            collect_literals(left, out);
+            collect_literals(right, out);
         }
         CypherExpr::Not(inner)
         | CypherExpr::IsNull(inner)
         | CypherExpr::IsNotNull(inner)
-        | CypherExpr::Grouped(inner) => collect_param_names(inner, out),
+        | CypherExpr::Grouped(inner) => collect_literals(inner, out),
         CypherExpr::In { expr, values } => {
-            collect_param_names(expr, out);
+            collect_literals(expr, out);
             for v in values {
-                collect_param_names(v, out);
+                collect_literals(v, out);
             }
         }
         CypherExpr::Contains { expr, .. }
         | CypherExpr::StartsWith { expr, .. }
-        | CypherExpr::EndsWith { expr, .. } => collect_param_names(expr, out),
-        CypherExpr::Value(_)
-        | CypherExpr::Variable(_)
-        | CypherExpr::Property { .. }
-        | CypherExpr::Star => {}
+        | CypherExpr::EndsWith { expr, .. } => collect_literals(expr, out),
+        CypherExpr::Variable(_) | CypherExpr::Property { .. } | CypherExpr::Star => {}
     }
 }
 
@@ -1863,18 +1959,16 @@ fn entity_edge_id(entity: &EntityResult) -> Option<EdgeId> {
 ///
 /// [`PropertyMap::get`]: crate::core::property::PropertyMap::get
 fn entity_property_ref<'b>(
-    entity: &'b EntityResult,
+    entity: EntityRef<'b>,
     property: &str,
     keys: &ResolvedKeys,
 ) -> Option<Cow<'b, PropertyValue>> {
     match entity {
-        EntityResult::Node(n) => keys.get(&n.properties, property).map(Cow::Borrowed),
-        EntityResult::Edge(e) => {
-            crate::query::executor::iterators::edge_structural_value(e, property)
-                .map(Cow::Owned)
-                .or_else(|| keys.get(&e.properties, property).map(Cow::Borrowed))
-        }
-        _ => None,
+        EntityRef::Node(n) => keys.get(&n.properties, property).map(Cow::Borrowed),
+        EntityRef::Edge(e) => crate::query::executor::iterators::edge_structural_value(e, property)
+            .map(Cow::Owned)
+            .or_else(|| keys.get(&e.properties, property).map(Cow::Borrowed)),
+        EntityRef::Bare => None,
     }
 }
 
@@ -1993,15 +2087,15 @@ fn partial_cmp(a: &PropertyValue, b: &PropertyValue) -> Option<Ordering> {
 /// Evaluate a comparison operator over two scalar values.
 /// If `expr` is a property access on a variable bound to an EDGE, return the
 /// edge and property name (Issue #3622); otherwise `None`.
-fn edge_property_operand<'b>(
+fn edge_property_operand<'b, S: Scope>(
     expr: &'b CypherExpr,
-    binding: &'b Binding,
+    binding: &'b S,
 ) -> Option<(&'b Edge, &'b str)> {
     let CypherExpr::Property { variable, property } = expr else {
         return None;
     };
-    match lookup(binding, variable) {
-        Some(EntityResult::Edge(e)) => Some((e, property.as_str())),
+    match binding.entity(variable) {
+        Some(EntityRef::Edge(e)) => Some((e, property.as_str())),
         _ => None,
     }
 }

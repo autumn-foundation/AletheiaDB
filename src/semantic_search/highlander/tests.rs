@@ -124,7 +124,7 @@ fn test_merge_entities() {
     let edge_id = outgoing_friend[0];
     let edge = db
         .get_edge(edge_id)
-        .unwrap_or_else(|_| panic!("Failed to get friend edge {:?}", edge_id));
+        .unwrap_or_else(|_| panic!("Failed to get friend edge {edge_id:?}"));
     assert_eq!(edge.target, survivor, "Edge should point to Survivor");
     assert_eq!(
         edge.properties.get("since").unwrap().as_int(),
@@ -138,7 +138,7 @@ fn test_merge_entities() {
     let edge_id = outgoing_survivor[0];
     let edge = db
         .get_edge(edge_id)
-        .unwrap_or_else(|_| panic!("Failed to get edge {:?}", edge_id));
+        .unwrap_or_else(|_| panic!("Failed to get edge {edge_id:?}"));
     assert_eq!(edge.target, place, "Edge should start from Survivor");
 
     // Verify Properties Merged

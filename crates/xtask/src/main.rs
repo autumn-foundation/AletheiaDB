@@ -265,8 +265,10 @@ enum EdgeCmd {
     /// versions; sets the `publish`, `sha`, `cargo_version` and
     /// `python_version` outputs.
     Plan {
-        /// Publish even when the edge tag already points at HEAD.
-        #[arg(long, env = "EDGE_FORCE")]
+        /// Publish even when the edge tag already points at HEAD. A scheduled
+        /// run has no `force` input, so it sets `EDGE_FORCE` to an empty
+        /// string: that means false.
+        #[arg(long, env = "EDGE_FORCE", value_parser = clap::builder::FalseyValueParser::new())]
         force: bool,
     },
     /// Stamp Cargo.toml, python/Cargo.toml and python/pyproject.toml with

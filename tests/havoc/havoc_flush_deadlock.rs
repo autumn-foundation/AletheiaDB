@@ -28,7 +28,7 @@ fn test_flush_deadlock_on_io_error() {
     );
 
     // 5. Spawn a thread to wait for completion (to detect hang)
-    let handle_clone = handle.clone();
+    let handle_clone = handle;
     let waiter = thread::spawn(move || {
         // This should return Err (due to I/O failure) or Ok (if flush somehow succeeded)
         // But it MUST NOT hang.

@@ -10,7 +10,7 @@ fn create_large_graph(storage: &CurrentStorage, count: usize) {
             .create_node(
                 "Person",
                 PropertyMapBuilder::new()
-                    .insert("name", format!("Person_{}", i))
+                    .insert("name", format!("Person_{i}"))
                     .insert("age", i as i64)
                     .build(),
             )

@@ -76,7 +76,7 @@ fn raw_id_decode_corrupts_under_nonidentity_layout_string_decode_does_not() {
 
     // ---- New format (v13 string): stores the STRING "PersonTarget3506". ----
     let new = build_entry(&|buf| {
-        let bytes = "PersonTarget3506".as_bytes();
+        let bytes = b"PersonTarget3506";
         buf.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
         buf.extend_from_slice(bytes);
     });
@@ -173,7 +173,7 @@ fn reports_raw_labels_for_pre_v13_segment_only() {
         f.write_all(&WAL_MAGIC).unwrap();
         f.write_all(&[WAL_VERSION_STRING_LABELS]).unwrap();
         let entry = build_entry(3745, &|buf| {
-            let bytes = "Person3745".as_bytes();
+            let bytes = b"Person3745";
             buf.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             buf.extend_from_slice(bytes);
         });
@@ -365,7 +365,7 @@ fn test_abort_tx_round_trip() {
         crate::storage::wal::serialization::estimate_entry_capacity(&op),
         "size calculation must match the bytes written"
     );
-    for version in [WAL_VERSION_TX_FRAMING, WAL_VERSION_STRING_LABELS] {
+    for version in [WAL_VERSION_TX_FRAMING, WAL_VERSION_CREATE_VERSION_ID] {
         let (parsed, consumed) = parse_entry_at(&buffer, 0, version).unwrap();
         assert_eq!(consumed, buffer.len());
         assert_eq!(parsed.operation, op);
@@ -480,12 +480,13 @@ fn test_max_lsn_in_dir_multi_segment_returns_global_max() {
     // segment 2: LSNs 10..=12.
     let lsn_ranges: [&[u64]; 3] = [&[1, 2, 3], &[40, 41, 42], &[10, 11, 12]];
     for (seg_id, lsns) in lsn_ranges.iter().enumerate() {
-        let segment_path = dir.path().join(format!("{}.log", seg_id));
+        let segment_path = dir.path().join(format!("{seg_id}.log"));
         let mut file = File::create(&segment_path).unwrap();
         file.write_all(&WAL_MAGIC).unwrap();
-        file.write_all(&[WAL_VERSION_STRING_LABELS]).unwrap();
+        file.write_all(&[WAL_VERSION_CREATE_VERSION_ID]).unwrap();
         for lsn in *lsns {
             let operation = WalOperation::CreateNode {
+                version_id: None,
                 node_id: NodeId::new(*lsn).unwrap(),
                 label: GLOBAL_INTERNER.intern("MaxLsnTest").unwrap(),
                 properties: PropertyMap::new(),
@@ -514,10 +515,11 @@ fn write_segment_with_lsns(path: &Path, lsns: &[u64]) -> Vec<u8> {
     use std::io::Write;
     let mut file = File::create(path).unwrap();
     file.write_all(&WAL_MAGIC).unwrap();
-    file.write_all(&[WAL_VERSION_STRING_LABELS]).unwrap();
+    file.write_all(&[WAL_VERSION_CREATE_VERSION_ID]).unwrap();
     let mut last_entry_bytes = Vec::new();
     for lsn in lsns {
         let operation = WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(*lsn).unwrap(),
             label: GLOBAL_INTERNER.intern("TornTailTest").unwrap(),
             properties: PropertyMap::new(),
@@ -653,6 +655,7 @@ fn serialized_entry_bytes(lsn: u64) -> Vec<u8> {
     let entry = WalEntry::new(
         LSN(lsn),
         WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(lsn).unwrap(),
             label: GLOBAL_INTERNER.intern("TornTail3433").unwrap(),
             properties: PropertyMap::new(),
@@ -817,9 +820,27 @@ fn aes_cipher() -> Arc<dyn crate::encryption::cipher::Cipher> {
 }
 
 /// Encode one encrypted, length-prefixed frame: `[u32 LE len][ciphertext]`.
+/// The payload has the string-label layout of v14 and v16 segments.
 fn encrypted_frame(lsn: u64, cipher: &Arc<dyn crate::encryption::cipher::Cipher>) -> Vec<u8> {
-    let plaintext = serialized_entry_bytes(lsn);
-    let ct = crate::encryption::wal_encryption::encrypt_wal_payload(&plaintext, cipher).unwrap();
+    let (entry, _) = parse_entry_at(
+        &serialized_entry_bytes(lsn),
+        0,
+        WAL_VERSION_CREATE_VERSION_ID,
+    )
+    .unwrap();
+    let mut plaintext = Vec::new();
+    crate::storage::wal::serialization::serialize_operation_without_create_ids_into(
+        entry.lsn,
+        entry.timestamp,
+        &entry.operation,
+        &mut plaintext,
+    )
+    .unwrap();
+    encrypt_frame(&plaintext, cipher)
+}
+
+fn encrypt_frame(plaintext: &[u8], cipher: &Arc<dyn crate::encryption::cipher::Cipher>) -> Vec<u8> {
+    let ct = crate::encryption::wal_encryption::encrypt_wal_payload(plaintext, cipher).unwrap();
     let mut out = Vec::new();
     out.extend_from_slice(&(ct.len() as u32).to_le_bytes());
     out.extend_from_slice(&ct);
@@ -1118,7 +1139,7 @@ fn unknown_version_beyond_keyversioned_max_is_rejected() {
         file.write_all(&WAL_MAGIC).unwrap();
         // A version one past the keyversioned max — an "older binary rejects
         // a future format cleanly" guard.
-        file.write_all(&[WAL_VERSION_KEYVERSIONED_MAX + 1]).unwrap();
+        file.write_all(&[WAL_VERSION_NEWEST + 1]).unwrap();
         file.write_all(&[0u8; 32]).unwrap();
         file.sync_all().unwrap();
     }
@@ -1127,8 +1148,7 @@ fn unknown_version_beyond_keyversioned_max_is_rejected() {
         .expect_err("a version beyond the supported max must be rejected");
     assert!(
         err.to_string().contains("Unsupported WAL version"),
-        "got: {}",
-        err
+        "got: {err}"
     );
 }
 
@@ -1163,8 +1183,7 @@ fn v15_reserved_gap_version_is_rejected() {
         .expect_err("a v15 reserved-gap segment must be rejected");
     assert!(
         err.to_string().contains("Unsupported WAL version"),
-        "got: {}",
-        err
+        "got: {err}"
     );
 }
 
@@ -1308,6 +1327,7 @@ fn test_parse_entry_at_create_node() {
     // Create a CreateNode entry
     let node_id = NodeId::new(42).unwrap();
     let operation = WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMap::new(),
@@ -1324,7 +1344,7 @@ fn test_parse_entry_at_create_node() {
     // payload shape now (Issue #3224), so parsing must use the matching
     // version to consume the same bytes that were written.
     let (parsed_entry, bytes_consumed) =
-        parse_entry_at(&buffer, 0, WAL_VERSION_STRING_LABELS).unwrap();
+        parse_entry_at(&buffer, 0, WAL_VERSION_CREATE_VERSION_ID).unwrap();
 
     // Verify
     assert_eq!(parsed_entry.lsn, LSN(1));
@@ -1349,6 +1369,7 @@ fn test_parse_entry_at_create_node() {
 fn test_parse_entry_at_provenance_principal_roundtrip() {
     let node_id = NodeId::new(77).unwrap();
     let operation = WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Fact").unwrap(),
         properties: PropertyMap::new(),
@@ -1369,7 +1390,7 @@ fn test_parse_entry_at_provenance_principal_roundtrip() {
     serialize_entry_into(&entry, &mut buffer).unwrap();
 
     let (parsed_entry, bytes_consumed) =
-        parse_entry_at(&buffer, 0, WAL_VERSION_STRING_LABELS).unwrap();
+        parse_entry_at(&buffer, 0, WAL_VERSION_CREATE_VERSION_ID).unwrap();
 
     assert_eq!(parsed_entry.lsn, LSN(5));
     assert_eq!(bytes_consumed, buffer.len());
@@ -1450,6 +1471,7 @@ fn test_parse_entry_at_create_edge() {
     let source = NodeId::new(1).unwrap();
     let target = NodeId::new(2).unwrap();
     let operation = WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -1468,7 +1490,7 @@ fn test_parse_entry_at_create_edge() {
     // payload shape now (Issue #3224), so parsing must use the matching
     // version to consume the same bytes that were written.
     let (parsed_entry, bytes_consumed) =
-        parse_entry_at(&buffer, 0, WAL_VERSION_STRING_LABELS).unwrap();
+        parse_entry_at(&buffer, 0, WAL_VERSION_CREATE_VERSION_ID).unwrap();
 
     // Verify
     assert_eq!(parsed_entry.lsn, LSN(2));
@@ -2174,7 +2196,7 @@ fn test_parse_entry_at_update_node() {
     // payload shape now (Issue #3224), so parsing must use the matching
     // version to consume the same bytes that were written.
     let (parsed_entry, bytes_consumed) =
-        parse_entry_at(&buffer, 0, WAL_VERSION_STRING_LABELS).unwrap();
+        parse_entry_at(&buffer, 0, WAL_VERSION_CREATE_VERSION_ID).unwrap();
 
     // Verify
     assert_eq!(parsed_entry.lsn, LSN(3));
@@ -2217,7 +2239,7 @@ fn test_parse_entry_at_update_edge() {
     // payload shape now (Issue #3224), so parsing must use the matching
     // version to consume the same bytes that were written.
     let (parsed_entry, bytes_consumed) =
-        parse_entry_at(&buffer, 0, WAL_VERSION_STRING_LABELS).unwrap();
+        parse_entry_at(&buffer, 0, WAL_VERSION_CREATE_VERSION_ID).unwrap();
 
     // Verify
     assert_eq!(parsed_entry.lsn, LSN(4));
@@ -2366,6 +2388,7 @@ fn test_parse_entry_at_checkpoint() {
 fn test_parse_entry_at_with_offset() {
     // Create two entries
     let operation1 = WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(1).unwrap(),
         label: GLOBAL_INTERNER.intern("First").unwrap(),
         properties: PropertyMap::new(),
@@ -2375,6 +2398,7 @@ fn test_parse_entry_at_with_offset() {
     let entry1 = WalEntry::new(LSN(1), operation1);
 
     let operation2 = WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(2).unwrap(),
         label: GLOBAL_INTERNER.intern("Second").unwrap(),
         properties: PropertyMap::new(),
@@ -2398,7 +2422,7 @@ fn test_parse_entry_at_with_offset() {
     // provenance-carrying payload shape now (Issue #3224), so parsing
     // must use the matching version to consume the same bytes written.
     let (parsed_entry, bytes_consumed) =
-        parse_entry_at(&buffer, offset1_end, WAL_VERSION_STRING_LABELS).unwrap();
+        parse_entry_at(&buffer, offset1_end, WAL_VERSION_CREATE_VERSION_ID).unwrap();
 
     // Verify
     assert_eq!(parsed_entry.lsn, LSN(2));
@@ -2536,6 +2560,7 @@ fn test_parse_entry_at_checksum_mismatch() {
     // Create a valid entry
     let node_id = NodeId::new(42).unwrap();
     let operation = WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMap::new(),
@@ -2554,10 +2579,10 @@ fn test_parse_entry_at_checksum_mismatch() {
     // Should return error for checksum mismatch. Parse at the version the
     // serializer stamps (v13 string labels) so the op parses cleanly and
     // the failure is the corrupted checksum, not a label-misalignment.
-    let result = parse_entry_at(&buffer, 0, WAL_VERSION_STRING_LABELS);
+    let result = parse_entry_at(&buffer, 0, WAL_VERSION_CREATE_VERSION_ID);
     assert!(result.is_err());
     if let Err(e) = result {
-        let error_msg = format!("{}", e);
+        let error_msg = format!("{e}");
         assert!(error_msg.contains("checksum mismatch"));
     }
 }
@@ -2603,7 +2628,7 @@ fn test_parse_entry_at_update_edge_truncated_label() {
     assert!(result.is_err());
 
     let err = result.unwrap_err();
-    let err_msg = format!("{}", err);
+    let err_msg = format!("{err}");
     assert!(err_msg.contains("Insufficient buffer size"));
 }
 
@@ -2646,7 +2671,7 @@ fn test_parse_entry_at_update_node_truncated_label() {
     assert!(result.is_err());
 
     let err = result.unwrap_err();
-    let err_msg = format!("{}", err);
+    let err_msg = format!("{err}");
     assert!(err_msg.contains("Insufficient buffer size"));
 }
 
@@ -2673,7 +2698,7 @@ fn test_read_large_segment_memory_efficient() {
     // (always-provenance-carrying) format, so the header must declare
     // WAL_VERSION_PROVENANCE for the reader to parse them correctly.
     file.write_all(&WAL_MAGIC).unwrap();
-    file.write_all(&[WAL_VERSION_STRING_LABELS]).unwrap();
+    file.write_all(&[WAL_VERSION_CREATE_VERSION_ID]).unwrap();
 
     // Create and write many entries to simulate a large segment
     // We'll create 1000 entries, which should be several MB
@@ -2685,8 +2710,9 @@ fn test_read_large_segment_memory_efficient() {
         expected_lsns.push(lsn);
 
         let operation = WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i + 1).unwrap(),
-            label: GLOBAL_INTERNER.intern(format!("Node_{}", i)).unwrap(),
+            label: GLOBAL_INTERNER.intern(format!("Node_{i}")).unwrap(),
             properties: PropertyMap::new(),
             valid_from: time::now(),
             provenance: None,
@@ -2726,7 +2752,7 @@ fn test_read_multiple_segments_sequentially() {
     let entries_per_segment = 100;
 
     for seg_id in 0..num_segments {
-        let segment_path = dir.path().join(format!("{}.log", seg_id));
+        let segment_path = dir.path().join(format!("{seg_id}.log"));
         let mut file = File::create(&segment_path).unwrap();
 
         // Write WAL header. Entries below are serialized with the modern
@@ -2734,16 +2760,17 @@ fn test_read_multiple_segments_sequentially() {
         // declare WAL_VERSION_PROVENANCE for the reader to parse them
         // correctly.
         file.write_all(&WAL_MAGIC).unwrap();
-        file.write_all(&[WAL_VERSION_STRING_LABELS]).unwrap();
+        file.write_all(&[WAL_VERSION_CREATE_VERSION_ID]).unwrap();
 
         // Write entries for this segment
         for i in 0..entries_per_segment {
             let lsn = LSN((seg_id * entries_per_segment) + i + 1);
 
             let operation = WalOperation::CreateNode {
+                version_id: None,
                 node_id: NodeId::new(lsn.0).unwrap(),
                 label: GLOBAL_INTERNER
-                    .intern(format!("Node_seg{}_entry{}", seg_id, i))
+                    .intern(format!("Node_seg{seg_id}_entry{i}"))
                     .unwrap(),
                 properties: PropertyMap::new(),
                 valid_from: time::now(),
@@ -2788,14 +2815,15 @@ fn test_read_segment_with_start_lsn_filter() {
     // (always-provenance-carrying) format, so the header must declare
     // WAL_VERSION_PROVENANCE for the reader to parse them correctly.
     file.write_all(&WAL_MAGIC).unwrap();
-    file.write_all(&[WAL_VERSION_STRING_LABELS]).unwrap();
+    file.write_all(&[WAL_VERSION_CREATE_VERSION_ID]).unwrap();
 
     // Write 100 entries with LSN 1-100
     for i in 1..=100 {
         let lsn = LSN(i);
         let operation = WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
-            label: GLOBAL_INTERNER.intern(format!("Node_{}", i)).unwrap(),
+            label: GLOBAL_INTERNER.intern(format!("Node_{i}")).unwrap(),
             properties: PropertyMap::new(),
             valid_from: time::now(),
             provenance: None,
@@ -2866,10 +2894,11 @@ fn test_read_segment_with_truncated_entry() {
     // (always-provenance-carrying) format, so the header must declare
     // WAL_VERSION_PROVENANCE for the reader to parse it correctly.
     file.write_all(&WAL_MAGIC).unwrap();
-    file.write_all(&[WAL_VERSION_STRING_LABELS]).unwrap();
+    file.write_all(&[WAL_VERSION_CREATE_VERSION_ID]).unwrap();
 
     // Write one complete entry
     let operation = WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(1).unwrap(),
         label: GLOBAL_INTERNER.intern("Node_1").unwrap(),
         properties: PropertyMap::new(),
@@ -2950,8 +2979,7 @@ fn test_read_segment_rejects_oversized_file() {
     let error_msg = format!("{}", result.unwrap_err());
     assert!(
         error_msg.contains("too large"),
-        "Expected 'too large' error, got: {}",
-        error_msg
+        "Expected 'too large' error, got: {error_msg}"
     );
 }
 
@@ -2972,7 +3000,7 @@ fn test_wal_offset_overflow_protection() {
         Err(Error::Storage(StorageError::CorruptedData(msg))) => {
             assert_eq!(msg, "WAL offset overflow");
         }
-        _ => panic!("Expected WAL offset overflow error, got: {:?}", result),
+        _ => panic!("Expected WAL offset overflow error, got: {result:?}"),
     }
 }
 
@@ -3007,7 +3035,7 @@ fn test_update_node_insufficient_buffer_for_label() {
     if let Err(Error::Storage(StorageError::CorruptedData(msg))) = result {
         assert_eq!(msg, "Insufficient buffer size for UpdateNode label");
     } else {
-        panic!("Expected specific CorruptedData error, got: {:?}", result);
+        panic!("Expected specific CorruptedData error, got: {result:?}");
     }
 }
 
@@ -3042,7 +3070,7 @@ fn test_update_edge_insufficient_buffer_for_label() {
     if let Err(Error::Storage(StorageError::CorruptedData(msg))) = result {
         assert_eq!(msg, "Insufficient buffer size for UpdateEdge");
     } else {
-        panic!("Expected specific CorruptedData error, got: {:?}", result);
+        panic!("Expected specific CorruptedData error, got: {result:?}");
     }
 }
 
@@ -3181,7 +3209,7 @@ fn test_advance_overflow_protection() {
         Err(Error::Storage(StorageError::CorruptedData(msg))) => {
             assert_eq!(msg, "WAL offset overflow");
         }
-        _ => panic!("Expected WAL offset overflow error, got: {:?}", result),
+        _ => panic!("Expected WAL offset overflow error, got: {result:?}"),
     }
 }
 
@@ -3413,4 +3441,127 @@ fn test_parse_entry_at_version_0_update_edge() {
         }
         _ => panic!("Expected UpdateEdge"),
     }
+}
+
+// ---- Issue #4143: the version id of a create ----
+
+/// One node create and one edge create, with the given version ids.
+fn creates(node_version: Option<VersionId>, edge_version: Option<VersionId>) -> [WalOperation; 2] {
+    let label = GLOBAL_INTERNER.intern("CreateId4143").unwrap();
+    let valid_from = time::now();
+    [
+        WalOperation::CreateNode {
+            node_id: NodeId::new(4).unwrap(),
+            version_id: node_version,
+            label,
+            properties: PropertyMap::new(),
+            valid_from,
+            provenance: None,
+        },
+        WalOperation::CreateEdge {
+            edge_id: EdgeId::new(5).unwrap(),
+            version_id: edge_version,
+            source: NodeId::new(4).unwrap(),
+            target: NodeId::new(6).unwrap(),
+            label,
+            properties: PropertyMap::new(),
+            valid_from,
+            provenance: None,
+        },
+    ]
+}
+
+#[test]
+fn create_version_id_round_trips_at_v17() {
+    let id = |raw| Some(VersionId::new(raw).unwrap());
+    for operation in creates(id(41), id(42))
+        .into_iter()
+        .chain(creates(None, None))
+    {
+        let mut buffer = Vec::new();
+        serialize_entry_into(&WalEntry::new(LSN(1), operation.clone()), &mut buffer).unwrap();
+        assert_eq!(
+            buffer.len(),
+            crate::storage::wal::serialization::estimate_entry_capacity(&operation)
+        );
+        let (parsed, consumed) = parse_entry_at(&buffer, 0, WAL_VERSION_CREATE_VERSION_ID).unwrap();
+        assert_eq!(consumed, buffer.len());
+        assert_eq!(parsed.operation, operation);
+    }
+}
+
+/// A v13 segment has no version id on a create. It must still parse.
+#[test]
+fn create_without_version_id_parses_at_v13() {
+    let id = VersionId::new(41).unwrap();
+    for operation in creates(Some(id), Some(id)) {
+        let mut buffer = Vec::new();
+        crate::storage::wal::serialization::serialize_operation_without_create_ids_into(
+            LSN(1),
+            time::now(),
+            &operation,
+            &mut buffer,
+        )
+        .unwrap();
+        let (parsed, consumed) = parse_entry_at(&buffer, 0, WAL_VERSION_STRING_LABELS).unwrap();
+        assert_eq!(consumed, buffer.len());
+        let mut without_id = operation;
+        match &mut without_id {
+            WalOperation::CreateNode { version_id, .. }
+            | WalOperation::CreateEdge { version_id, .. } => *version_id = None,
+            other => panic!("expected a create, got {other:?}"),
+        }
+        assert_eq!(parsed.operation, without_id);
+    }
+}
+
+/// An id above `MAX_VALID_ID` that is not the "absent" value is corrupt data.
+#[test]
+fn create_with_an_invalid_version_id_is_rejected() {
+    let bad = VersionId::new_unchecked(u64::MAX - 1);
+    for operation in creates(Some(bad), Some(bad)) {
+        let mut buffer = Vec::new();
+        serialize_entry_into(&WalEntry::new(LSN(1), operation), &mut buffer).unwrap();
+        let err = parse_entry_at(&buffer, 0, WAL_VERSION_CREATE_VERSION_ID).unwrap_err();
+        assert!(err.to_string().contains("Invalid version ID"), "got: {err}");
+    }
+}
+
+/// An encrypted v18 segment has the 9-byte header and the create version ids.
+/// The v16 segment before it, from an older build, still replays.
+#[test]
+fn encrypted_v18_segment_keeps_create_version_ids_after_a_v16_segment() {
+    let dir = TempDir::new().unwrap();
+    let cipher = aes_cipher();
+    let v16 = dir.path().join("0.log");
+    write_keyversioned_header(&v16, 1);
+    append_bytes(&v16, &encrypted_frame(1, &cipher));
+
+    let v18 = dir.path().join("1.log");
+    let mut bytes = WAL_MAGIC.to_vec();
+    bytes.push(WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID);
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    let id = VersionId::new(41).unwrap();
+    let operations = creates(Some(id), Some(id));
+    for (lsn, operation) in (2..).zip(&operations) {
+        let mut plaintext = Vec::new();
+        serialize_entry_into(&WalEntry::new(LSN(lsn), operation.clone()), &mut plaintext).unwrap();
+        bytes.extend_from_slice(&encrypt_frame(&plaintext, &cipher));
+    }
+    std::fs::write(&v18, &bytes).unwrap();
+
+    let keyring = WalKeyring::single(cipher);
+    let entries =
+        read_entries_from_dir_with_keyring(dir.path(), LSN(1), Some(&keyring), true).unwrap();
+    assert_eq!(entries.len(), 3);
+    assert!(matches!(
+        entries[0].operation,
+        WalOperation::CreateNode {
+            version_id: None,
+            ..
+        }
+    ));
+    assert_eq!(entries[1].operation, operations[0]);
+    assert_eq!(entries[2].operation, operations[1]);
+    assert_eq!(max_key_version_in_dir(dir.path()), Some(1));
 }

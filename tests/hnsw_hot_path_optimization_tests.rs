@@ -63,8 +63,7 @@ fn test_search_with_filter_hot_path_correctness() {
         assert_eq!(
             node_id.as_u64() % 2,
             0,
-            "All results should have even node IDs, but found {:?}",
-            node_id
+            "All results should have even node IDs, but found {node_id:?}"
         );
     }
 
@@ -122,8 +121,7 @@ fn test_search_with_filter_nodeid_safety() {
         let raw_id = node_id.as_u64();
         assert!(
             (10..20).contains(&raw_id),
-            "Result ID {} should be in range [10, 20)",
-            raw_id
+            "Result ID {raw_id} should be in range [10, 20)"
         );
     }
 }
@@ -170,9 +168,7 @@ fn test_search_large_k_without_validation_overhead() {
         let raw_id = node_id.as_u64();
         assert!(
             raw_id < num_nodes as u64,
-            "NodeId {} should be < {}",
-            raw_id,
-            num_nodes
+            "NodeId {raw_id} should be < {num_nodes}"
         );
     }
 
@@ -227,13 +223,11 @@ fn test_search_vs_search_with_filter_consistency() {
         let (node_filtered, sim_filtered) = &filtered_results[i];
         assert_eq!(
             node_all, node_filtered,
-            "NodeId at position {} should match",
-            i
+            "NodeId at position {i} should match"
         );
         assert!(
             (sim_all - sim_filtered).abs() < 1e-6,
-            "Similarity at position {} should match",
-            i
+            "Similarity at position {i} should match"
         );
     }
 }
@@ -287,10 +281,9 @@ fn test_search_with_filter_performance_sanity_check() {
     // slower CI environments and debug builds.
     assert!(
         elapsed.as_secs() < 1,
-        "Searches took too long: {:?} (possible performance regression)",
-        elapsed
+        "Searches took too long: {elapsed:?} (possible performance regression)"
     );
 
-    println!("10 filtered searches on 10K nodes took: {:?}", elapsed);
+    println!("10 filtered searches on 10K nodes took: {elapsed:?}");
     println!("Average per search: {:?}", elapsed / num_searches);
 }

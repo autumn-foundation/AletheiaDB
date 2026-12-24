@@ -167,7 +167,7 @@ fn bench_api_single_hop_traversal(c: &mut Criterion) {
         let first_node = node_ids[0];
 
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}_nodes", graph_size)),
+            BenchmarkId::from_parameter(format!("{graph_size}_nodes")),
             &(db, first_node),
             |b, (db, node_id)| {
                 b.iter(|| {

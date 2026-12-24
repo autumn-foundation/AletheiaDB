@@ -316,8 +316,7 @@ impl WalConfigBuilder {
         }
         if size < MIN_SEGMENT_SIZE {
             return Err(ConfigError::InvalidValue(format!(
-                "segment_size must be at least {} bytes, got {}",
-                MIN_SEGMENT_SIZE, size
+                "segment_size must be at least {MIN_SEGMENT_SIZE} bytes, got {size}"
             )));
         }
         self.config.segment_size = size;

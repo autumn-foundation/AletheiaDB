@@ -227,14 +227,12 @@ impl<'a> Chameleon<'a> {
         let node = self.db.get_node(node_id)?;
         let val = node.properties.get(property).ok_or_else(|| {
             Error::Vector(VectorError::IndexError(format!(
-                "Property '{}' missing",
-                property
+                "Property '{property}' missing"
             )))
         })?;
         let vec = val.as_vector().ok_or_else(|| {
             Error::Vector(VectorError::IndexError(format!(
-                "Property '{}' not a vector",
-                property
+                "Property '{property}' not a vector"
             )))
         })?;
         Ok(vec.to_vec())

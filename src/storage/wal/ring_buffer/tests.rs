@@ -221,23 +221,19 @@ fn test_ring_buffer_many_cycles() {
             let entry = PendingEntry::new_async(lsn, vec![(lsn.0 % 256) as u8]);
             assert!(
                 buf.try_append(entry).is_ok(),
-                "Failed at cycle {}, entry {}",
-                cycle,
-                i
+                "Failed at cycle {cycle}, entry {i}"
             );
         }
 
         let entries = buf.drain();
-        assert_eq!(entries.len(), 4, "Drain failed at cycle {}", cycle);
+        assert_eq!(entries.len(), 4, "Drain failed at cycle {cycle}");
 
         // Verify LSNs are correct
         for (i, entry) in entries.iter().enumerate() {
             assert_eq!(
                 entry.lsn,
                 LSN(cycle * 4 + i as u64),
-                "Wrong LSN at cycle {}, entry {}",
-                cycle,
-                i
+                "Wrong LSN at cycle {cycle}, entry {i}"
             );
         }
     }
@@ -621,8 +617,7 @@ fn test_havoc_ring_buffer_len_approx_wraparound() {
     let len = buf.len_approx();
     assert_eq!(
         len, 3,
-        "👺 HAVOC SUCCESS: len_approx() failed on wraparound! Expected 3, got {}",
-        len
+        "👺 HAVOC SUCCESS: len_approx() failed on wraparound! Expected 3, got {len}"
     );
 }
 
@@ -686,10 +681,9 @@ fn test_append_blocking_until_times_out_on_full_buffer() {
     match kind {
         AppendBlockedKind::TimedOut { waited } => assert!(
             waited >= Duration::from_millis(100),
-            "reported wait ({:?}) must cover the requested 100ms deadline",
-            waited
+            "reported wait ({waited:?}) must cover the requested 100ms deadline"
         ),
-        other => panic!("expected AppendBlockedKind::TimedOut, got {:?}", other),
+        other => panic!("expected AppendBlockedKind::TimedOut, got {other:?}"),
     }
     assert_eq!(entry.lsn, LSN(99), "the entry must be handed back intact");
     assert_eq!(

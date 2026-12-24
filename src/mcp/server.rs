@@ -158,6 +158,7 @@ use crate::index::vector::{DistanceMetric, HnswConfig};
 use crate::query::executor::{EntityId as ResultEntityId, EntityResult};
 use crate::query::limits::QueryResourceLimits;
 
+use super::as_of_guard;
 use super::at_time_hint::{self, EntityKind, RequestedTime};
 use super::auth::{McpAuthConfig, SessionAuth, read_only_replica_error, tool_access_class};
 use super::batch::ApplyBatchRequest;
@@ -169,6 +170,7 @@ use super::limits::{
 };
 use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::*;
+use super::version_id_hint;
 use crate::auth::{AccessClass, AuthMode, Principal};
 
 /// The entity a point-in-time read asked for (see `at_time_error`).
@@ -917,6 +919,18 @@ impl AletheiaMcpServer {
         Self::extract_text(self.dispatch_tool(name, args))
     }
 
+    /// The error JSON for an `as_of_*` argument that `tool` does not take, or
+    /// `None` when `args` has none (Issue #4045).
+    ///
+    /// [`dispatch_tool_json`](Self::dispatch_tool_json) makes this check itself.
+    /// It is for a surface that routes a call by typed fields, which drop the
+    /// key before dispatch sees it.
+    #[must_use]
+    pub fn unsupported_as_of(tool: &str, args: &serde_json::Value) -> Option<String> {
+        as_of_guard::refuse_unsupported(tool, args)
+            .map(|err| json!({ "error": err.to_json() }).to_string())
+    }
+
     /// Every advertised tool's classified [`AccessClass`], exposed for
     /// external conformance sweeps (e.g. the Issue #3355 replica read-only
     /// enforcement test) without depending on the crate-private
@@ -924,6 +938,23 @@ impl AletheiaMcpServer {
     #[must_use]
     pub fn tool_access_classes() -> Vec<(&'static str, AccessClass)> {
         super::auth::TOOL_ACCESS_CLASSES.to_vec()
+    }
+
+    /// Every advertised tool's name and `inputSchema`, in catalog order.
+    ///
+    /// The daemon's `/mcp` endpoint advertises these same schemas, so both MCP
+    /// transports describe one argument shape (Issue #4009).
+    #[must_use]
+    pub fn tool_input_schemas() -> Vec<(String, serde_json::Map<String, serde_json::Value>)> {
+        tool_definitions()
+            .into_iter()
+            .map(|tool| {
+                (
+                    tool.name.into_owned(),
+                    Arc::unwrap_or_clone(tool.input_schema),
+                )
+            })
+            .collect()
     }
 
     /// Get an edge by its ID.
@@ -1685,8 +1716,7 @@ impl AletheiaMcpServer {
         }
 
         Err(format!(
-            "Invalid timestamp format: '{}'. Expected ISO 8601 (e.g., '2024-01-15T10:00:00Z') or microseconds since epoch.",
-            s
+            "Invalid timestamp format: '{s}'. Expected ISO 8601 (e.g., '2024-01-15T10:00:00Z') or microseconds since epoch."
         ))
     }
 
@@ -6347,10 +6377,10 @@ impl AletheiaMcpServer {
     fn run_list_changes(&self, req: ListChangesRequest) -> ToolResult<CallToolResult> {
         let tx_from = self
             .parse_timestamp(&req.tx_from)
-            .map_err(|e| self.invalid_argument(&format!("Invalid tx_from: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid tx_from: {e}")))?;
         let tx_to = self
             .parse_timestamp(&req.tx_to)
-            .map_err(|e| self.invalid_argument(&format!("Invalid tx_to: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid tx_to: {e}")))?;
         let valid_from = self.parse_opt_timestamp("valid_from", &req.valid_from)?;
         let valid_to = self.parse_opt_timestamp("valid_to", &req.valid_to)?;
 
@@ -6836,7 +6866,18 @@ impl AletheiaMcpServer {
         let diff = self
             .db
             .diff_node_versions(node_id, from_version, to_version)
-            .map_err(|e| self.db_error(e))?;
+            .map_err(|e| {
+                let hint = self.db.get_node_history(node_id).ok().and_then(|history| {
+                    version_id_hint::unknown_version(
+                        EntityKind::Node,
+                        node_id.as_u64(),
+                        &history,
+                        from_version,
+                        to_version,
+                    )
+                });
+                hint.map_or_else(|| self.db_error(e), |hint| self.error_result(hint))
+            })?;
         Ok(self.success_json(self.version_diff_to_response(&diff)))
     }
 
@@ -6941,7 +6982,18 @@ impl AletheiaMcpServer {
         let diff = self
             .db
             .diff_edge_versions(edge_id, from_version, to_version)
-            .map_err(|e| self.db_error(e))?;
+            .map_err(|e| {
+                let hint = self.db.get_edge_history(edge_id).ok().and_then(|history| {
+                    version_id_hint::unknown_version(
+                        EntityKind::Edge,
+                        edge_id.as_u64(),
+                        &history,
+                        from_version,
+                        to_version,
+                    )
+                });
+                hint.map_or_else(|| self.db_error(e), |hint| self.error_result(hint))
+            })?;
         Ok(self.success_json(self.version_diff_to_response(&diff)))
     }
 
@@ -7005,7 +7057,7 @@ impl AletheiaMcpServer {
             .map(|(key, old_val, new_val)| {
                 let key_str = GLOBAL_INTERNER
                     .resolve_with(*key, |s| s.to_string())
-                    .unwrap_or_else(|| format!("{:?}", key));
+                    .unwrap_or_else(|| format!("{key:?}"));
 
                 json!({
                     "key": key_str,
@@ -8510,7 +8562,7 @@ impl AletheiaMcpServer {
             Err(e) => self
                 .error_result(McpError::new(
                     McpErrorCode::Internal,
-                    format!("Failed to serialize database stats: {}", e),
+                    format!("Failed to serialize database stats: {e}"),
                 ))
                 .into(),
         }
@@ -8611,7 +8663,7 @@ impl AletheiaMcpServer {
                 Err(e) => self
                     .error_result(McpError::new(
                         McpErrorCode::Internal,
-                        format!("Failed to serialize chain head: {}", e),
+                        format!("Failed to serialize chain head: {e}"),
                     ))
                     .into(),
             },
@@ -8705,13 +8757,13 @@ impl AletheiaMcpServer {
             .as_deref()
             .map(|vt| self.parse_timestamp(vt))
             .transpose()
-            .map_err(|e| self.invalid_argument(&format!("Invalid valid_time: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid valid_time: {e}")))?;
         let tx_time = req
             .transaction_time
             .as_deref()
             .map(|tt| self.parse_timestamp(tt))
             .transpose()
-            .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {}", e)))?;
+            .map_err(|e| self.invalid_argument(&format!("Invalid transaction_time: {e}")))?;
 
         let ctx = HybridContext {
             scope_is_restricting: !matches!(
@@ -8795,8 +8847,7 @@ impl AletheiaMcpServer {
 
             if !self.db.is_vector_index_enabled_for(property_name) {
                 return Err(self.failed_precondition(&format!(
-                    "Vector index not enabled for property '{}'. Use enable_vector_index first.",
-                    property_name
+                    "Vector index not enabled for property '{property_name}'. Use enable_vector_index first."
                 )));
             }
             self.validate_embedding_dimensions(embedding, property_name)
@@ -9350,6 +9401,11 @@ impl AletheiaMcpServer {
                 for (name, value) in columns {
                     obj.insert(name, self.property_value_to_json(&value, true));
                 }
+            }
+            // `RANK BY ... RETURN a, b` (Issue #4001): keep the score that a
+            // one-entity row reports.
+            if let Some(score) = row.score {
+                obj.entry("score").or_insert_with(|| json!(score));
             }
             return serde_json::Value::Object(obj);
         }
@@ -9968,6 +10024,9 @@ impl AletheiaMcpServer {
                     if let Some(cols) = &row.columns {
                         names.extend(cols.iter().map(|(name, _)| name.clone()));
                     }
+                    if row.score.is_some() && !names.iter().any(|name| name == "score") {
+                        names.push("score".to_string());
+                    }
                     computed_columns = Some(names);
                 } else if let Some(cols) = &row.columns {
                     computed_columns = Some(cols.iter().map(|(name, _)| name.clone()).collect());
@@ -10102,10 +10161,15 @@ impl AletheiaMcpServer {
         if self.db.is_replica()
             && matches!(
                 tool_access_class(name),
-                Some(AccessClass::Write) | Some(AccessClass::Admin)
+                Some(AccessClass::Write | AccessClass::Admin)
             )
         {
             return self.error_result(read_only_replica_error()).into();
+        }
+        // An `as_of_*` key the tool does not take is an error, not a key to
+        // drop: the caller would read current state as history (Issue #4045).
+        if let Some(err) = as_of_guard::refuse_unsupported(name, &args) {
+            return self.error_result(err).into();
         }
         // Token-budget-aware response shaping (Issue #3353). For the read tools
         // listed in `BUDGETABLE_READ_TOOLS`, an optional `max_response_tokens` /
@@ -10277,7 +10341,7 @@ impl AletheiaMcpServer {
             "erase_subject" => self.handle_erase_subject(args),
             _ => self
                 .error_result(
-                    McpError::new(McpErrorCode::NotFound, format!("Unknown tool: {}", name))
+                    McpError::new(McpErrorCode::NotFound, format!("Unknown tool: {name}"))
                         .details(json!({ "tool": name })),
                 )
                 .into(),
@@ -10772,7 +10836,7 @@ fn computed_query_columns(names: &[String]) -> serde_json::Value {
 ///
 /// Shared between [`ServerHandler::list_tools`] and test helpers so the advertised tool
 /// set and the `call_tool` dispatch table cannot silently drift apart.
-fn tool_definitions() -> Vec<Tool> {
+pub(super) fn tool_definitions() -> Vec<Tool> {
     let mut tools = vec![
         Tool::new(
             "get_node",
@@ -10805,9 +10869,12 @@ fn tool_definitions() -> Vec<Tool> {
                      edges and `detach` is not true, the deletion is refused and the response \
                      reports `connected_edges`. Pass `detach: true` to delete the node together \
                      with all connected edges; the response then reports `edges_removed`. \
-                     Optionally pass `valid_time` to record when this fact stopped being true in \
-                     the real world; omit it to default to the transaction time. Not supported \
-                     together with `detach: true` (cascade delete does not support backdating).",
+                     A delete withdraws the fact: later AS OF VALID_TIME reads do not find the \
+                     node at any valid time. If the fact was true and then ended, use \
+                     retract_node instead, so reads before the end still find it. \
+                     Optional `valid_time` only dates the deletion record in the history; omit \
+                     it to default to the transaction time. Not supported together with \
+                     `detach: true` (cascade delete does not support backdating).",
             make_input_schema::<DeleteNodeRequest>(),
         ),
         Tool::new(
@@ -10830,8 +10897,8 @@ fn tool_definitions() -> Vec<Tool> {
             "retract_edge",
             "Retract an edge as of a valid time (bi-temporal): close its valid-time interval \
                      at `valid_time` (ISO 8601 or microseconds since epoch; defaults to now) \
-                     WITHOUT deleting its history. Queries AS OF a valid time strictly before \
-                     `valid_time` still return the edge; AS OF SYSTEM_TIME queries positioned \
+                     WITHOUT deleting its history. Unlike delete_edge, queries AS OF a valid time \
+                     strictly before `valid_time` still return the edge; AS OF SYSTEM_TIME queries positioned \
                      before the retraction still show it open-ended. Re-retracting is an \
                      idempotent no-op returning the existing interval with \
                      `already_retracted: true`. The response carries the closed half-open \
@@ -10891,9 +10958,11 @@ fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "delete_edge",
-            "Delete an edge by its ID. Optionally pass `valid_time` to record when this \
-                     relationship stopped being true in the real world; omit it to default to the \
-                     transaction time.",
+            "Delete an edge by its ID. A delete withdraws the relationship: later AS OF \
+                     VALID_TIME reads do not find the edge at any valid time. If the relationship \
+                     was true and then ended, use retract_edge instead, so reads before the end \
+                     still find it. Optional `valid_time` only dates the deletion record in the \
+                     history; omit it to default to the transaction time.",
             make_input_schema::<DeleteEdgeRequest>(),
         ),
         Tool::new(
@@ -10901,7 +10970,9 @@ fn tool_definitions() -> Vec<Tool> {
             "Apply an ordered list of write operations ATOMICALLY (all-or-nothing) in one \
                      call. Each operation is a tagged object (`op`: create_node, create_edge, \
                      update_node, update_edge, delete_node, delete_edge) mirroring the single-op \
-                     tools, including optional per-op `valid_time`. A `create_node` may carry a \
+                     tools, including optional per-op `valid_time`. The delete ops withdraw a fact \
+                     at every valid time; to end a fact that was true, call retract_node or \
+                     retract_edge outside the batch. A `create_node` may carry a \
                      `ref` alias; later edge operations may reference batch-created nodes as \
                      '$alias' (or positionally as '$<index>') wherever a node id is accepted as \
                      an endpoint — forward references are rejected. If ANY operation fails \
@@ -11556,6 +11627,12 @@ fn tool_definitions() -> Vec<Tool> {
             inject_provenance_filter_schema_params(&mut tool.input_schema);
             let mut desc = tool.description.as_deref().unwrap_or("").to_string();
             desc.push_str(PROVENANCE_FILTER_TOOL_HINT);
+            if takes_as_of(tool) {
+                desc.push_str(" The filter composes with `as_of_*`.");
+            } else {
+                desc.push_str(" This tool takes no `as_of_*` argument. ");
+                desc.push_str(as_of_guard::past_state_hint(&tool.name).0);
+            }
             tool.description = Some(std::borrow::Cow::Owned(desc));
         }
         // Advertise the Issue #3372 provenance-weighted fusion policy on
@@ -11685,13 +11762,25 @@ fn inject_provenance_filter_schema_params(
         });
 }
 
+/// Does this tool's input schema have the `as_of_*` parameters?
+fn takes_as_of(tool: &Tool) -> bool {
+    tool.input_schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|props| {
+            as_of_guard::AS_OF_KEYS
+                .iter()
+                .all(|key| props.contains_key(*key))
+        })
+}
+
 /// Uniform description suffix documenting the provenance-filter parameters
 /// (Issue #3348), appended to every filterable read tool.
 const PROVENANCE_FILTER_TOOL_HINT: &str = " Optional provenance filter (Issue #3348): pass \
     `provenance_source` (exact) and/or `provenance_sources` (any-of) and/or `min_confidence` \
     (inclusive lower bound in [0,1]) to return only facts whose write-time provenance meets your \
-    bar; the constraints are ANDed. The filter is evaluated per-version (so it composes with \
-    `as_of_*` temporal reads). Facts with no recorded provenance are excluded unless \
+    bar; the constraints are ANDed. The filter is evaluated on the version the tool \
+    returns. Facts with no recorded provenance are excluded unless \
     `include_unattributed: true`. Invalid values (confidence out of [0,1], empty source list) \
     return INVALID_ARGUMENT naming the field. Omit for unchanged behavior.";
 
@@ -11803,6 +11892,9 @@ impl ServerHandler for AletheiaMcpServer {
             if let Err(err) = self.auth.authorize_tool("await_changes") {
                 return Ok(self.error_result(err).into_result().into());
             }
+            if let Some(err) = as_of_guard::refuse_unsupported("await_changes", &args) {
+                return Ok(self.error_result(err).into_result().into());
+            }
             let result = self.dispatch_await_changes_async(args, None).await;
             return Ok(self.reauthorize_after_wait(result).into());
         }
@@ -11827,6 +11919,9 @@ mod node_tool_tests;
 
 #[cfg(test)]
 mod edge_tool_tests;
+
+#[cfg(test)]
+mod as_of_refusal_tests;
 
 #[cfg(test)]
 mod temporal_tool_tests;
@@ -11869,3 +11964,6 @@ mod semantic_search_tool_tests;
 
 #[cfg(test)]
 mod version_id_tool_tests;
+
+#[cfg(test)]
+mod non_finite_wrapper_tests;

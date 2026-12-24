@@ -42,7 +42,7 @@ fn run_deadlock_repro() {
 
     // Ensure we only synchronize on the FIRST callback invocation
     let triggered = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let triggered_clone = triggered.clone();
+    let triggered_clone = triggered;
 
     let query = vec![0.1f32; VECTOR_DIM];
 
@@ -51,10 +51,7 @@ fn run_deadlock_repro() {
         let _ = index_clone.search_with_filter(&query, 5, |id| {
             // Only sync once
             if !triggered_clone.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                println!(
-                    "Thread A: Inside filter callback for node {:?} - Triggering barrier",
-                    id
-                );
+                println!("Thread A: Inside filter callback for node {id:?} - Triggering barrier");
 
                 // Signal Thread B to start 'add'
                 barrier_clone.wait();
