@@ -862,468 +862,503 @@
 <a href=#862 id=862 data-nosnippet>862</a>        reference: LineageRef,
 <a href=#863 id=863 data-nosnippet>863</a>        retracted: <span class="kw-2">&amp;</span><span class="kw">dyn </span>Fn(EntityId) -&gt; bool,
 <a href=#864 id=864 data-nosnippet>864</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(f64, f64, bool)&gt; {
-<a href=#865 id=865 data-nosnippet>865</a>        <span class="self">self</span>.computed_confidence_under(reference, time::now(), Hypothesis::retracting(retracted))
+<a href=#865 id=865 data-nosnippet>865</a>        <span class="self">self</span>.computed_confidence_if_retracted_at(reference, time::now(), retracted)
 <a href=#866 id=866 data-nosnippet>866</a>    }
 <a href=#867 id=867 data-nosnippet>867</a>
-<a href=#868 id=868 data-nosnippet>868</a>    <span class="doccomment">/// The computed confidence of `reference` at transaction time and valid
-<a href=#869 id=869 data-nosnippet>869</a>    /// time `tt`, and what it would be if every leaf version for which
-<a href=#870 id=870 data-nosnippet>870</a>    /// `rerated` returns a value had declared that confidence, with whether
-<a href=#871 id=871 data-nosnippet>871</a>    /// either walk hit the hard depth backstop (a source re-rating preview).
-<a href=#872 id=872 data-nosnippet>872</a>    ///
-<a href=#873 id=873 data-nosnippet>873</a>    /// The "after" value is exactly what
-<a href=#874 id=874 data-nosnippet>874</a>    /// [`computed_confidence`](Self::computed_confidence) would report once
-<a href=#875 id=875 data-nosnippet>875</a>    /// each such leaf is updated to that confidence. Nothing is written.
-<a href=#876 id=876 data-nosnippet>876</a>    ///
-<a href=#877 id=877 data-nosnippet>877</a>    /// # Errors
-<a href=#878 id=878 data-nosnippet>878</a>    ///
-<a href=#879 id=879 data-nosnippet>879</a>    /// Returns [`StorageError::VersionNotFound`] if `reference` does not resolve
-<a href=#880 id=880 data-nosnippet>880</a>    /// to an existing version of its entity.
-<a href=#881 id=881 data-nosnippet>881</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>computed_confidence_if_rerated(
-<a href=#882 id=882 data-nosnippet>882</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#883 id=883 data-nosnippet>883</a>        reference: LineageRef,
-<a href=#884 id=884 data-nosnippet>884</a>        tt: Timestamp,
-<a href=#885 id=885 data-nosnippet>885</a>        rerated: <span class="kw-2">&amp;</span><span class="kw">dyn </span>Fn(VersionId) -&gt; <span class="prelude-ty">Option</span>&lt;f64&gt;,
-<a href=#886 id=886 data-nosnippet>886</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(f64, f64, bool)&gt; {
-<a href=#887 id=887 data-nosnippet>887</a>        <span class="self">self</span>.computed_confidence_under(reference, tt, Hypothesis::rerating(rerated))
-<a href=#888 id=888 data-nosnippet>888</a>    }
-<a href=#889 id=889 data-nosnippet>889</a>
-<a href=#890 id=890 data-nosnippet>890</a>    <span class="doccomment">/// The computed confidence of `reference` at transaction time and valid
-<a href=#891 id=891 data-nosnippet>891</a>    /// time `tt`, and what it would be under `hypothesis`, with whether either
-<a href=#892 id=892 data-nosnippet>892</a>    /// walk hit the hard depth backstop. Both walks share one evaluation
-<a href=#893 id=893 data-nosnippet>893</a>    /// coordinate and the scalar evaluator itself. Nothing is written.
-<a href=#894 id=894 data-nosnippet>894</a>    ///
-<a href=#895 id=895 data-nosnippet>895</a>    /// # Errors
-<a href=#896 id=896 data-nosnippet>896</a>    ///
-<a href=#897 id=897 data-nosnippet>897</a>    /// Returns [`StorageError::VersionNotFound`] if `reference` does not resolve
-<a href=#898 id=898 data-nosnippet>898</a>    /// to an existing version of its entity.
-<a href=#899 id=899 data-nosnippet>899</a>    </span><span class="kw">fn </span>computed_confidence_under(
-<a href=#900 id=900 data-nosnippet>900</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#901 id=901 data-nosnippet>901</a>        reference: LineageRef,
-<a href=#902 id=902 data-nosnippet>902</a>        tt: Timestamp,
-<a href=#903 id=903 data-nosnippet>903</a>        hypothesis: Hypothesis&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#904 id=904 data-nosnippet>904</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(f64, f64, bool)&gt; {
-<a href=#905 id=905 data-nosnippet>905</a>        <span class="self">self</span>.ensure_ref_exists(reference)<span class="question-mark">?</span>;
-<a href=#906 id=906 data-nosnippet>906</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
-<a href=#907 id=907 data-nosnippet>907</a>        <span class="kw">let </span>eval = |hypothesis: Hypothesis&lt;<span class="lifetime">'_</span>&gt;| {
-<a href=#908 id=908 data-nosnippet>908</a>            <span class="kw">let </span><span class="kw-2">mut </span>memo: HashMap&lt;VersionId, ScalarEval&gt; = HashMap::new();
-<a href=#909 id=909 data-nosnippet>909</a>            <span class="kw">let </span><span class="kw-2">mut </span>stack: HashSet&lt;VersionId&gt; = HashSet::new();
-<a href=#910 id=910 data-nosnippet>910</a>            <span class="self">self</span>.eval_scalar(
-<a href=#911 id=911 data-nosnippet>911</a>                reference,
-<a href=#912 id=912 data-nosnippet>912</a>                tt,
-<a href=#913 id=913 data-nosnippet>913</a>                tt,
-<a href=#914 id=914 data-nosnippet>914</a>                <span class="kw-2">&amp;</span>historical,
-<a href=#915 id=915 data-nosnippet>915</a>                <span class="kw-2">&amp;mut </span>memo,
-<a href=#916 id=916 data-nosnippet>916</a>                <span class="kw-2">&amp;mut </span>stack,
-<a href=#917 id=917 data-nosnippet>917</a>                <span class="number">0</span>,
-<a href=#918 id=918 data-nosnippet>918</a>                hypothesis,
-<a href=#919 id=919 data-nosnippet>919</a>            )
-<a href=#920 id=920 data-nosnippet>920</a>        };
-<a href=#921 id=921 data-nosnippet>921</a>        <span class="kw">let </span>before = eval(NO_HYPOTHESIS);
-<a href=#922 id=922 data-nosnippet>922</a>        <span class="kw">let </span>after = eval(hypothesis);
-<a href=#923 id=923 data-nosnippet>923</a>        <span class="prelude-val">Ok</span>((
-<a href=#924 id=924 data-nosnippet>924</a>            before.value,
-<a href=#925 id=925 data-nosnippet>925</a>            after.value,
-<a href=#926 id=926 data-nosnippet>926</a>            before.truncated || after.truncated,
-<a href=#927 id=927 data-nosnippet>927</a>        ))
-<a href=#928 id=928 data-nosnippet>928</a>    }
-<a href=#929 id=929 data-nosnippet>929</a>
-<a href=#930 id=930 data-nosnippet>930</a>    <span class="doccomment">/// Every fact some lineage record cites whose visible head at transaction
-<a href=#931 id=931 data-nosnippet>931</a>    /// time and valid time `tt` is a live leaf (no visible lineage) with
-<a href=#932 id=932 data-nosnippet>932</a>    /// provenance source `source`, with that head and its declared
-<a href=#933 id=933 data-nosnippet>933</a>    /// confidence, in entity order.
-<a href=#934 id=934 data-nosnippet>934</a>    ///
-<a href=#935 id=935 data-nosnippet>935</a>    /// These are the facts whose declared confidence the trust evaluator
-<a href=#936 id=936 data-nosnippet>936</a>    /// reads when it scores a conclusion: a derived head's own declared
-<a href=#937 id=937 data-nosnippet>937</a>    /// confidence is never read, a terminal head scores `0.0` whatever was
-<a href=#938 id=938 data-nosnippet>938</a>    /// declared, and an uncited fact feeds no conclusion. One pass over the
-<a href=#939 id=939 data-nosnippet>939</a>    /// lineage records under one `historical` read guard.
-<a href=#940 id=940 data-nosnippet>940</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>cited_leaves_from_source(
-<a href=#941 id=941 data-nosnippet>941</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#942 id=942 data-nosnippet>942</a>        source: <span class="kw-2">&amp;</span>str,
-<a href=#943 id=943 data-nosnippet>943</a>        tt: Timestamp,
-<a href=#944 id=944 data-nosnippet>944</a>    ) -&gt; Vec&lt;(LineageRef, <span class="prelude-ty">Option</span>&lt;f64&gt;)&gt; {
-<a href=#945 id=945 data-nosnippet>945</a>        <span class="kw">let </span>cited: BTreeSet&lt;EntityId&gt; = <span class="self">self
-<a href=#946 id=946 data-nosnippet>946</a>            </span>.lineage
-<a href=#947 id=947 data-nosnippet>947</a>            .records()
-<a href=#948 id=948 data-nosnippet>948</a>            .into_iter()
-<a href=#949 id=949 data-nosnippet>949</a>            .flat_map(|record| record.sources)
-<a href=#950 id=950 data-nosnippet>950</a>            .map(|reference| reference.entity)
-<a href=#951 id=951 data-nosnippet>951</a>            .collect();
-<a href=#952 id=952 data-nosnippet>952</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
-<a href=#953 id=953 data-nosnippet>953</a>        cited
-<a href=#954 id=954 data-nosnippet>954</a>            .into_iter()
-<a href=#955 id=955 data-nosnippet>955</a>            .filter_map(|entity| {
-<a href=#956 id=956 data-nosnippet>956</a>                <span class="comment">// `resolve_ref` follows the entity to its head; the pinned
-<a href=#957 id=957 data-nosnippet>957</a>                // version only sets the returned status, which is unused here.
-<a href=#958 id=958 data-nosnippet>958</a>                </span><span class="kw">let </span>pin = LineageRef::new(entity, VersionId::new_unchecked(<span class="number">0</span>));
-<a href=#959 id=959 data-nosnippet>959</a>                <span class="kw">let </span>resolved = <span class="self">self</span>.resolve_ref(pin, tt, tt, <span class="kw-2">&amp;</span>historical);
-<a href=#960 id=960 data-nosnippet>960</a>                <span class="kw">if </span>resolved.terminal.is_some()
-<a href=#961 id=961 data-nosnippet>961</a>                    || <span class="self">self</span>.visible_lineage(resolved.version, tt).is_some()
-<a href=#962 id=962 data-nosnippet>962</a>                {
-<a href=#963 id=963 data-nosnippet>963</a>                    <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#964 id=964 data-nosnippet>964</a>                }
-<a href=#965 id=965 data-nosnippet>965</a>                <span class="kw">let </span>from_source = |provenance: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Provenance&gt;| {
-<a href=#966 id=966 data-nosnippet>966</a>                    provenance.and_then(Provenance::source) == <span class="prelude-val">Some</span>(source)
-<a href=#967 id=967 data-nosnippet>967</a>                };
-<a href=#968 id=968 data-nosnippet>968</a>                <span class="kw">let </span>matches = <span class="kw">match </span>entity {
-<a href=#969 id=969 data-nosnippet>969</a>                    EntityId::Node(<span class="kw">_</span>) =&gt; historical
-<a href=#970 id=970 data-nosnippet>970</a>                        .get_node_version(resolved.version)
-<a href=#971 id=971 data-nosnippet>971</a>                        .is_some_and(|v| from_source(v.provenance.as_deref())),
-<a href=#972 id=972 data-nosnippet>972</a>                    EntityId::Edge(<span class="kw">_</span>) =&gt; historical
-<a href=#973 id=973 data-nosnippet>973</a>                        .get_edge_version(resolved.version)
-<a href=#974 id=974 data-nosnippet>974</a>                        .is_some_and(|v| from_source(v.provenance.as_deref())),
-<a href=#975 id=975 data-nosnippet>975</a>                };
-<a href=#976 id=976 data-nosnippet>976</a>                matches.then(|| {
-<a href=#977 id=977 data-nosnippet>977</a>                    (
-<a href=#978 id=978 data-nosnippet>978</a>                        LineageRef::new(entity, resolved.version),
-<a href=#979 id=979 data-nosnippet>979</a>                        resolved.confidence,
-<a href=#980 id=980 data-nosnippet>980</a>                    )
-<a href=#981 id=981 data-nosnippet>981</a>                })
-<a href=#982 id=982 data-nosnippet>982</a>            })
-<a href=#983 id=983 data-nosnippet>983</a>            .collect()
-<a href=#984 id=984 data-nosnippet>984</a>    }
-<a href=#985 id=985 data-nosnippet>985</a>
-<a href=#986 id=986 data-nosnippet>986</a>    <span class="doccomment">/// The inputs the trust evaluator reads for each fact in `facts` at
-<a href=#987 id=987 data-nosnippet>987</a>    /// transaction time `tt` (valid time now): the fact's visible head and the
-<a href=#988 id=988 data-nosnippet>988</a>    /// sources of that head's visible lineage record.
-<a href=#989 id=989 data-nosnippet>989</a>    ///
-<a href=#990 id=990 data-nosnippet>990</a>    /// This is the edge set [`computed_confidence_as_of`] walks, one hop at a
-<a href=#991 id=991 data-nosnippet>991</a>    /// time: a reference resolves to the visible head, and only the head's
-<a href=#992 id=992 data-nosnippet>992</a>    /// lineage is followed. A fact whose head is terminal (retracted, deleted,
-<a href=#993 id=993 data-nosnippet>993</a>    /// or not yet recorded at `tt`) evaluates to `0.0` without reading its
-<a href=#994 id=994 data-nosnippet>994</a>    /// sources, and a head with no visible lineage is a leaf; neither is
-<a href=#995 id=995 data-nosnippet>995</a>    /// returned. Each entry of `facts` only names an entity (its version is
-<a href=#996 id=996 data-nosnippet>996</a>    /// not used to pick the head). One `historical` read guard covers the
-<a href=#997 id=997 data-nosnippet>997</a>    /// batch.
-<a href=#998 id=998 data-nosnippet>998</a>    ///
-<a href=#999 id=999 data-nosnippet>999</a>    /// [`computed_confidence_as_of`]: Self::computed_confidence_as_of
-<a href=#1000 id=1000 data-nosnippet>1000</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>trust_inputs_as_of(
-<a href=#1001 id=1001 data-nosnippet>1001</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#1002 id=1002 data-nosnippet>1002</a>        facts: <span class="kw-2">&amp;</span>[LineageRef],
-<a href=#1003 id=1003 data-nosnippet>1003</a>        tt: Timestamp,
-<a href=#1004 id=1004 data-nosnippet>1004</a>    ) -&gt; Vec&lt;(LineageRef, Vec&lt;LineageRef&gt;)&gt; {
-<a href=#1005 id=1005 data-nosnippet>1005</a>        <span class="kw">let </span>now = time::now();
-<a href=#1006 id=1006 data-nosnippet>1006</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
-<a href=#1007 id=1007 data-nosnippet>1007</a>        facts
-<a href=#1008 id=1008 data-nosnippet>1008</a>            .iter()
-<a href=#1009 id=1009 data-nosnippet>1009</a>            .filter_map(|reference| {
-<a href=#1010 id=1010 data-nosnippet>1010</a>                <span class="kw">let </span>resolved = <span class="self">self</span>.resolve_ref(<span class="kw-2">*</span>reference, tt, now, <span class="kw-2">&amp;</span>historical);
-<a href=#1011 id=1011 data-nosnippet>1011</a>                <span class="kw">if </span>resolved.terminal.is_some() {
-<a href=#1012 id=1012 data-nosnippet>1012</a>                    <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#1013 id=1013 data-nosnippet>1013</a>                }
-<a href=#1014 id=1014 data-nosnippet>1014</a>                <span class="kw">let </span>record = <span class="self">self</span>.visible_lineage(resolved.version, tt)<span class="question-mark">?</span>;
-<a href=#1015 id=1015 data-nosnippet>1015</a>                <span class="prelude-val">Some</span>((
-<a href=#1016 id=1016 data-nosnippet>1016</a>                    LineageRef::new(reference.entity, resolved.version),
-<a href=#1017 id=1017 data-nosnippet>1017</a>                    record.sources,
-<a href=#1018 id=1018 data-nosnippet>1018</a>                ))
-<a href=#1019 id=1019 data-nosnippet>1019</a>            })
-<a href=#1020 id=1020 data-nosnippet>1020</a>            .collect()
-<a href=#1021 id=1021 data-nosnippet>1021</a>    }
-<a href=#1022 id=1022 data-nosnippet>1022</a>
-<a href=#1023 id=1023 data-nosnippet>1023</a>    <span class="doccomment">/// The top-level combination of `reference`'s visible head at transaction
-<a href=#1024 id=1024 data-nosnippet>1024</a>    /// time `tt` (valid time now): the combinator applied, the resulting
-<a href=#1025 id=1025 data-nosnippet>1025</a>    /// value, and each cited source's contribution, all from one scalar
-<a href=#1026 id=1026 data-nosnippet>1026</a>    /// evaluation with one memo.
-<a href=#1027 id=1027 data-nosnippet>1027</a>    ///
-<a href=#1028 id=1028 data-nosnippet>1028</a>    /// `None` when the head is terminal (retracted, deleted, or not yet
-<a href=#1029 id=1029 data-nosnippet>1029</a>    /// recorded at `tt`) or has no visible lineage (a leaf combines nothing).
-<a href=#1030 id=1030 data-nosnippet>1030</a>    /// The returned `value` is what
-<a href=#1031 id=1031 data-nosnippet>1031</a>    /// [`computed_confidence_as_of`](Self::computed_confidence_as_of) reports.
-<a href=#1032 id=1032 data-nosnippet>1032</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>trust_combination(
-<a href=#1033 id=1033 data-nosnippet>1033</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#1034 id=1034 data-nosnippet>1034</a>        reference: LineageRef,
-<a href=#1035 id=1035 data-nosnippet>1035</a>        tt: Timestamp,
-<a href=#1036 id=1036 data-nosnippet>1036</a>    ) -&gt; <span class="prelude-ty">Option</span>&lt;TrustCombination&gt; {
-<a href=#1037 id=1037 data-nosnippet>1037</a>        <span class="kw">let </span>now = time::now();
-<a href=#1038 id=1038 data-nosnippet>1038</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
-<a href=#1039 id=1039 data-nosnippet>1039</a>        <span class="kw">let </span>resolved = <span class="self">self</span>.resolve_ref(reference, tt, now, <span class="kw-2">&amp;</span>historical);
-<a href=#1040 id=1040 data-nosnippet>1040</a>        <span class="kw">if </span>resolved.terminal.is_some() {
-<a href=#1041 id=1041 data-nosnippet>1041</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#1042 id=1042 data-nosnippet>1042</a>        }
-<a href=#1043 id=1043 data-nosnippet>1043</a>        <span class="kw">let </span>record = <span class="self">self</span>.visible_lineage(resolved.version, tt)<span class="question-mark">?</span>;
-<a href=#1044 id=1044 data-nosnippet>1044</a>        <span class="kw">let </span>head = LineageRef::new(reference.entity, resolved.version);
-<a href=#1045 id=1045 data-nosnippet>1045</a>        <span class="kw">let </span>combinator = <span class="self">self</span>.trust_policy_for_label(<span class="kw-2">&amp;</span>resolved.label).combinator;
-<a href=#1046 id=1046 data-nosnippet>1046</a>        <span class="kw">let </span><span class="kw-2">mut </span>memo: HashMap&lt;VersionId, ScalarEval&gt; = HashMap::new();
-<a href=#1047 id=1047 data-nosnippet>1047</a>        <span class="kw">let </span><span class="kw-2">mut </span>stack: HashSet&lt;VersionId&gt; = HashSet::new();
-<a href=#1048 id=1048 data-nosnippet>1048</a>        <span class="kw">let </span>value = <span class="self">self
-<a href=#1049 id=1049 data-nosnippet>1049</a>            </span>.eval_scalar(
-<a href=#1050 id=1050 data-nosnippet>1050</a>                head,
-<a href=#1051 id=1051 data-nosnippet>1051</a>                tt,
-<a href=#1052 id=1052 data-nosnippet>1052</a>                now,
-<a href=#1053 id=1053 data-nosnippet>1053</a>                <span class="kw-2">&amp;</span>historical,
-<a href=#1054 id=1054 data-nosnippet>1054</a>                <span class="kw-2">&amp;mut </span>memo,
-<a href=#1055 id=1055 data-nosnippet>1055</a>                <span class="kw-2">&amp;mut </span>stack,
-<a href=#1056 id=1056 data-nosnippet>1056</a>                <span class="number">0</span>,
-<a href=#1057 id=1057 data-nosnippet>1057</a>                NO_HYPOTHESIS,
-<a href=#1058 id=1058 data-nosnippet>1058</a>            )
-<a href=#1059 id=1059 data-nosnippet>1059</a>            .value;
-<a href=#1060 id=1060 data-nosnippet>1060</a>        <span class="kw">let </span>inputs = record
-<a href=#1061 id=1061 data-nosnippet>1061</a>            .sources
-<a href=#1062 id=1062 data-nosnippet>1062</a>            .iter()
-<a href=#1063 id=1063 data-nosnippet>1063</a>            .map(|source| {
-<a href=#1064 id=1064 data-nosnippet>1064</a>                <span class="kw">let </span>eval = <span class="self">self</span>.eval_scalar(
-<a href=#1065 id=1065 data-nosnippet>1065</a>                    <span class="kw-2">*</span>source,
-<a href=#1066 id=1066 data-nosnippet>1066</a>                    tt,
-<a href=#1067 id=1067 data-nosnippet>1067</a>                    now,
-<a href=#1068 id=1068 data-nosnippet>1068</a>                    <span class="kw-2">&amp;</span>historical,
-<a href=#1069 id=1069 data-nosnippet>1069</a>                    <span class="kw-2">&amp;mut </span>memo,
-<a href=#1070 id=1070 data-nosnippet>1070</a>                    <span class="kw-2">&amp;mut </span>stack,
-<a href=#1071 id=1071 data-nosnippet>1071</a>                    <span class="number">1</span>,
-<a href=#1072 id=1072 data-nosnippet>1072</a>                    NO_HYPOTHESIS,
-<a href=#1073 id=1073 data-nosnippet>1073</a>                );
-<a href=#1074 id=1074 data-nosnippet>1074</a>                CombinationInput {
-<a href=#1075 id=1075 data-nosnippet>1075</a>                    source: <span class="kw-2">*</span>source,
-<a href=#1076 id=1076 data-nosnippet>1076</a>                    contribution: (!eval.excluded).then_some(eval.value),
-<a href=#1077 id=1077 data-nosnippet>1077</a>                    dominating: eval.dominating,
-<a href=#1078 id=1078 data-nosnippet>1078</a>                }
-<a href=#1079 id=1079 data-nosnippet>1079</a>            })
-<a href=#1080 id=1080 data-nosnippet>1080</a>            .collect();
-<a href=#1081 id=1081 data-nosnippet>1081</a>        <span class="prelude-val">Some</span>(TrustCombination {
-<a href=#1082 id=1082 data-nosnippet>1082</a>            head,
-<a href=#1083 id=1083 data-nosnippet>1083</a>            combinator,
-<a href=#1084 id=1084 data-nosnippet>1084</a>            value,
-<a href=#1085 id=1085 data-nosnippet>1085</a>            inputs,
-<a href=#1086 id=1086 data-nosnippet>1086</a>        })
-<a href=#1087 id=1087 data-nosnippet>1087</a>    }
-<a href=#1088 id=1088 data-nosnippet>1088</a>
-<a href=#1089 id=1089 data-nosnippet>1089</a>    <span class="comment">// ===================================================================
-<a href=#1090 id=1090 data-nosnippet>1090</a>    // Explainable breakdown (AC3)
-<a href=#1091 id=1091 data-nosnippet>1091</a>    // ===================================================================
-<a href=#1092 id=1092 data-nosnippet>1092</a>
-<a href=#1093 id=1093 data-nosnippet>1093</a>    </span><span class="doccomment">/// The explainable computation tree for `reference` (AC3).
-<a href=#1094 id=1094 data-nosnippet>1094</a>    ///
-<a href=#1095 id=1095 data-nosnippet>1095</a>    /// Returns the per-fact breakdown: each upstream fact's contribution, its
-<a href=#1096 id=1096 data-nosnippet>1096</a>    /// own confidence (declared or computed), the combinator applied at each
-<a href=#1097 id=1097 data-nosnippet>1097</a>    /// node, and the resulting value — bounded by
-<a href=#1098 id=1098 data-nosnippet>1098</a>    /// [`TrustOptions::max_depth`] and [`TrustOptions::max_nodes`] with the
-<a href=#1099 id=1099 data-nosnippet>1099</a>    /// standard truncation signal ([`TrustBreakdown::truncated`], Issue #3226).
-<a href=#1100 id=1100 data-nosnippet>1100</a>    ///
-<a href=#1101 id=1101 data-nosnippet>1101</a>    /// The reported per-node `confidence` is always the **full-accuracy**
-<a href=#1102 id=1102 data-nosnippet>1102</a>    /// computed value, even where the tree is truncated (review-fix #1): the
-<a href=#1103 id=1103 data-nosnippet>1103</a>    /// caps govern how many nodes are serialized, never how many confidences are
-<a href=#1104 id=1104 data-nosnippet>1104</a>    /// combined, so a truncated explanation never over- or under-trusts.
-<a href=#1105 id=1105 data-nosnippet>1105</a>    </span><span class="attr">#[must_use]
-<a href=#1106 id=1106 data-nosnippet>1106</a>    </span><span class="kw">pub fn </span>trust_breakdown(<span class="kw-2">&amp;</span><span class="self">self</span>, reference: LineageRef, options: <span class="kw-2">&amp;</span>TrustOptions) -&gt; TrustBreakdown {
-<a href=#1107 id=1107 data-nosnippet>1107</a>        <span class="kw">let </span>tt = options.as_of.unwrap_or_else(time::now);
-<a href=#1108 id=1108 data-nosnippet>1108</a>        <span class="comment">// Valid-time terminality is keyed on the explicit valid-time coordinate
-<a href=#1109 id=1109 data-nosnippet>1109</a>        // when supplied (Issue #3382), independent of the tx-time `as_of` scope;
-<a href=#1110 id=1110 data-nosnippet>1110</a>        // omitting it defaults to wallclock now (prior behavior).
-<a href=#1111 id=1111 data-nosnippet>1111</a>        </span><span class="kw">let </span>valid_now = options.as_of_valid_time.unwrap_or_else(time::now);
-<a href=#1112 id=1112 data-nosnippet>1112</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
-<a href=#1113 id=1113 data-nosnippet>1113</a>
-<a href=#1114 id=1114 data-nosnippet>1114</a>        <span class="comment">// Compute the full-accuracy scalar values for the WHOLE closure ONCE
-<a href=#1115 id=1115 data-nosnippet>1115</a>        // (Group 3): a single `eval_scalar` from the root fills a shared memo the
-<a href=#1116 id=1116 data-nosnippet>1116</a>        // breakdown then reads per node, turning the previous per-node fresh
-<a href=#1117 id=1117 data-nosnippet>1117</a>        // subtree walk (O(n^2)) into O(n). The memo holds full values computed
-<a href=#1118 id=1118 data-nosnippet>1118</a>        // independently of the presentation depth/node caps, so a truncated
-<a href=#1119 id=1119 data-nosnippet>1119</a>        // breakdown still reports full-accuracy confidences (review-fix #1).
-<a href=#1120 id=1120 data-nosnippet>1120</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>memo: HashMap&lt;VersionId, ScalarEval&gt; = HashMap::new();
-<a href=#1121 id=1121 data-nosnippet>1121</a>        <span class="kw">let </span><span class="kw-2">mut </span>scalar_stack: HashSet&lt;VersionId&gt; = HashSet::new();
-<a href=#1122 id=1122 data-nosnippet>1122</a>        <span class="kw">let _ </span>= <span class="self">self</span>.eval_scalar(
-<a href=#1123 id=1123 data-nosnippet>1123</a>            reference,
-<a href=#1124 id=1124 data-nosnippet>1124</a>            tt,
-<a href=#1125 id=1125 data-nosnippet>1125</a>            valid_now,
-<a href=#1126 id=1126 data-nosnippet>1126</a>            <span class="kw-2">&amp;</span>historical,
-<a href=#1127 id=1127 data-nosnippet>1127</a>            <span class="kw-2">&amp;mut </span>memo,
-<a href=#1128 id=1128 data-nosnippet>1128</a>            <span class="kw-2">&amp;mut </span>scalar_stack,
-<a href=#1129 id=1129 data-nosnippet>1129</a>            <span class="number">0</span>,
-<a href=#1130 id=1130 data-nosnippet>1130</a>            NO_HYPOTHESIS,
-<a href=#1131 id=1131 data-nosnippet>1131</a>        );
-<a href=#1132 id=1132 data-nosnippet>1132</a>
-<a href=#1133 id=1133 data-nosnippet>1133</a>        <span class="kw">let </span><span class="kw-2">mut </span>budget = options.max_nodes;
-<a href=#1134 id=1134 data-nosnippet>1134</a>        <span class="kw">let </span><span class="kw-2">mut </span>stack: HashSet&lt;VersionId&gt; = HashSet::new();
-<a href=#1135 id=1135 data-nosnippet>1135</a>        <span class="self">self</span>.build_breakdown(
-<a href=#1136 id=1136 data-nosnippet>1136</a>            reference,
-<a href=#1137 id=1137 data-nosnippet>1137</a>            tt,
-<a href=#1138 id=1138 data-nosnippet>1138</a>            valid_now,
-<a href=#1139 id=1139 data-nosnippet>1139</a>            <span class="kw-2">&amp;</span>historical,
-<a href=#1140 id=1140 data-nosnippet>1140</a>            <span class="kw-2">&amp;</span>memo,
-<a href=#1141 id=1141 data-nosnippet>1141</a>            options.max_depth,
-<a href=#1142 id=1142 data-nosnippet>1142</a>            <span class="number">0</span>,
-<a href=#1143 id=1143 data-nosnippet>1143</a>            <span class="kw-2">&amp;mut </span>budget,
-<a href=#1144 id=1144 data-nosnippet>1144</a>            <span class="kw-2">&amp;mut </span>stack,
-<a href=#1145 id=1145 data-nosnippet>1145</a>        )
-<a href=#1146 id=1146 data-nosnippet>1146</a>    }
-<a href=#1147 id=1147 data-nosnippet>1147</a>
-<a href=#1148 id=1148 data-nosnippet>1148</a>    <span class="doccomment">/// Build one node of the breakdown tree, descending into children while the
-<a href=#1149 id=1149 data-nosnippet>1149</a>    /// depth / node-count budget allows.
-<a href=#1150 id=1150 data-nosnippet>1150</a>    </span><span class="attr">#[allow(clippy::too_many_arguments)]
-<a href=#1151 id=1151 data-nosnippet>1151</a>    </span><span class="kw">fn </span>build_breakdown(
-<a href=#1152 id=1152 data-nosnippet>1152</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#1153 id=1153 data-nosnippet>1153</a>        reference: LineageRef,
-<a href=#1154 id=1154 data-nosnippet>1154</a>        tt: Timestamp,
-<a href=#1155 id=1155 data-nosnippet>1155</a>        valid_now: Timestamp,
-<a href=#1156 id=1156 data-nosnippet>1156</a>        historical: <span class="kw-2">&amp;</span>HistoricalStorage,
-<a href=#1157 id=1157 data-nosnippet>1157</a>        memo: <span class="kw-2">&amp;</span>HashMap&lt;VersionId, ScalarEval&gt;,
-<a href=#1158 id=1158 data-nosnippet>1158</a>        max_depth: usize,
-<a href=#1159 id=1159 data-nosnippet>1159</a>        depth: usize,
-<a href=#1160 id=1160 data-nosnippet>1160</a>        budget: <span class="kw-2">&amp;mut </span>usize,
-<a href=#1161 id=1161 data-nosnippet>1161</a>        stack: <span class="kw-2">&amp;mut </span>HashSet&lt;VersionId&gt;,
-<a href=#1162 id=1162 data-nosnippet>1162</a>    ) -&gt; TrustBreakdown {
-<a href=#1163 id=1163 data-nosnippet>1163</a>        <span class="kw">let </span>resolved = <span class="self">self</span>.resolve_ref(reference, tt, valid_now, historical);
-<a href=#1164 id=1164 data-nosnippet>1164</a>
-<a href=#1165 id=1165 data-nosnippet>1165</a>        <span class="comment">// Terminal: retracted / absent -&gt; 0.0, no children.
-<a href=#1166 id=1166 data-nosnippet>1166</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(terminal) = resolved.terminal {
-<a href=#1167 id=1167 data-nosnippet>1167</a>            <span class="kw">return </span>TrustBreakdown {
-<a href=#1168 id=1168 data-nosnippet>1168</a>                reference,
-<a href=#1169 id=1169 data-nosnippet>1169</a>                status: FactStatus::Absent,
-<a href=#1170 id=1170 data-nosnippet>1170</a>                confidence: <span class="number">0.0</span>,
-<a href=#1171 id=1171 data-nosnippet>1171</a>                source: terminal,
-<a href=#1172 id=1172 data-nosnippet>1172</a>                combinator: <span class="prelude-val">None</span>,
-<a href=#1173 id=1173 data-nosnippet>1173</a>                children: Vec::new(),
-<a href=#1174 id=1174 data-nosnippet>1174</a>                truncated: <span class="bool-val">false</span>,
-<a href=#1175 id=1175 data-nosnippet>1175</a>            };
-<a href=#1176 id=1176 data-nosnippet>1176</a>        }
-<a href=#1177 id=1177 data-nosnippet>1177</a>
-<a href=#1178 id=1178 data-nosnippet>1178</a>        <span class="kw">let </span>vid = resolved.version;
-<a href=#1179 id=1179 data-nosnippet>1179</a>        <span class="kw">let </span>status = resolved.status;
-<a href=#1180 id=1180 data-nosnippet>1180</a>
-<a href=#1181 id=1181 data-nosnippet>1181</a>        <span class="comment">// Leaf: no visible lineage -&gt; declared or missing-policy value.
-<a href=#1182 id=1182 data-nosnippet>1182</a>        </span><span class="kw">let </span><span class="prelude-val">Some</span>(record) = <span class="self">self</span>.visible_lineage(vid, tt) <span class="kw">else </span>{
-<a href=#1183 id=1183 data-nosnippet>1183</a>            <span class="kw">let </span>(confidence, source) = leaf_confidence_source(<span class="self">self</span>, <span class="kw-2">&amp;</span>resolved);
-<a href=#1184 id=1184 data-nosnippet>1184</a>            <span class="kw">return </span>TrustBreakdown {
-<a href=#1185 id=1185 data-nosnippet>1185</a>                reference,
-<a href=#1186 id=1186 data-nosnippet>1186</a>                status,
-<a href=#1187 id=1187 data-nosnippet>1187</a>                confidence,
-<a href=#1188 id=1188 data-nosnippet>1188</a>                source,
-<a href=#1189 id=1189 data-nosnippet>1189</a>                combinator: <span class="prelude-val">None</span>,
-<a href=#1190 id=1190 data-nosnippet>1190</a>                children: Vec::new(),
-<a href=#1191 id=1191 data-nosnippet>1191</a>                truncated: <span class="bool-val">false</span>,
-<a href=#1192 id=1192 data-nosnippet>1192</a>            };
-<a href=#1193 id=1193 data-nosnippet>1193</a>        };
-<a href=#1194 id=1194 data-nosnippet>1194</a>
-<a href=#1195 id=1195 data-nosnippet>1195</a>        <span class="kw">let </span>combinator = <span class="self">self</span>.trust_policy_for_label(<span class="kw-2">&amp;</span>resolved.label).combinator;
-<a href=#1196 id=1196 data-nosnippet>1196</a>        <span class="comment">// The node's reported confidence is ALWAYS the full-accuracy value: read
-<a href=#1197 id=1197 data-nosnippet>1197</a>        // it from the shared memo (Group 3, O(n)); fall back to a fresh scalar
-<a href=#1198 id=1198 data-nosnippet>1198</a>        // eval only if the version was not memoized (defensive — not reached for
-<a href=#1199 id=1199 data-nosnippet>1199</a>        // trees within the scalar depth cap).
-<a href=#1200 id=1200 data-nosnippet>1200</a>        </span><span class="kw">let </span>confidence = memo
-<a href=#1201 id=1201 data-nosnippet>1201</a>            .get(<span class="kw-2">&amp;</span>vid)
-<a href=#1202 id=1202 data-nosnippet>1202</a>            .map(|eval| eval.value)
-<a href=#1203 id=1203 data-nosnippet>1203</a>            .unwrap_or_else(|| <span class="self">self</span>.eval_scalar_value(reference, tt, valid_now, historical));
-<a href=#1204 id=1204 data-nosnippet>1204</a>
-<a href=#1205 id=1205 data-nosnippet>1205</a>        <span class="comment">// Stop descent at the depth cap or on the (impossible) cycle: keep the
-<a href=#1206 id=1206 data-nosnippet>1206</a>        // full-accuracy confidence, drop the children, flag truncated.
-<a href=#1207 id=1207 data-nosnippet>1207</a>        </span><span class="kw">if </span>depth &gt;= max_depth || !stack.insert(vid) {
-<a href=#1208 id=1208 data-nosnippet>1208</a>            <span class="kw">return </span>TrustBreakdown {
-<a href=#1209 id=1209 data-nosnippet>1209</a>                reference,
-<a href=#1210 id=1210 data-nosnippet>1210</a>                status,
-<a href=#1211 id=1211 data-nosnippet>1211</a>                confidence,
-<a href=#1212 id=1212 data-nosnippet>1212</a>                source: ConfidenceSource::Computed,
-<a href=#1213 id=1213 data-nosnippet>1213</a>                combinator: <span class="prelude-val">Some</span>(combinator),
-<a href=#1214 id=1214 data-nosnippet>1214</a>                children: Vec::new(),
-<a href=#1215 id=1215 data-nosnippet>1215</a>                truncated: <span class="bool-val">true</span>,
-<a href=#1216 id=1216 data-nosnippet>1216</a>            };
-<a href=#1217 id=1217 data-nosnippet>1217</a>        }
-<a href=#1218 id=1218 data-nosnippet>1218</a>
-<a href=#1219 id=1219 data-nosnippet>1219</a>        <span class="kw">let </span><span class="kw-2">mut </span>children = Vec::with_capacity(record.sources.len());
-<a href=#1220 id=1220 data-nosnippet>1220</a>        <span class="kw">let </span><span class="kw-2">mut </span>truncated = <span class="bool-val">false</span>;
-<a href=#1221 id=1221 data-nosnippet>1221</a>        <span class="kw">for </span>source <span class="kw">in </span><span class="kw-2">&amp;</span>record.sources {
-<a href=#1222 id=1222 data-nosnippet>1222</a>            <span class="kw">if </span><span class="kw-2">*</span>budget == <span class="number">0 </span>{
-<a href=#1223 id=1223 data-nosnippet>1223</a>                <span class="comment">// Node budget exhausted: stop emitting siblings, flag truncated.
-<a href=#1224 id=1224 data-nosnippet>1224</a>                </span>truncated = <span class="bool-val">true</span>;
-<a href=#1225 id=1225 data-nosnippet>1225</a>                <span class="kw">break</span>;
-<a href=#1226 id=1226 data-nosnippet>1226</a>            }
-<a href=#1227 id=1227 data-nosnippet>1227</a>            <span class="kw-2">*</span>budget -= <span class="number">1</span>;
-<a href=#1228 id=1228 data-nosnippet>1228</a>            <span class="kw">let </span>child = <span class="self">self</span>.build_breakdown(
-<a href=#1229 id=1229 data-nosnippet>1229</a>                <span class="kw-2">*</span>source,
-<a href=#1230 id=1230 data-nosnippet>1230</a>                tt,
-<a href=#1231 id=1231 data-nosnippet>1231</a>                valid_now,
-<a href=#1232 id=1232 data-nosnippet>1232</a>                historical,
-<a href=#1233 id=1233 data-nosnippet>1233</a>                memo,
-<a href=#1234 id=1234 data-nosnippet>1234</a>                max_depth,
-<a href=#1235 id=1235 data-nosnippet>1235</a>                depth + <span class="number">1</span>,
-<a href=#1236 id=1236 data-nosnippet>1236</a>                budget,
-<a href=#1237 id=1237 data-nosnippet>1237</a>                stack,
-<a href=#1238 id=1238 data-nosnippet>1238</a>            );
-<a href=#1239 id=1239 data-nosnippet>1239</a>            truncated |= child.truncated;
-<a href=#1240 id=1240 data-nosnippet>1240</a>            children.push(child);
-<a href=#1241 id=1241 data-nosnippet>1241</a>        }
-<a href=#1242 id=1242 data-nosnippet>1242</a>
-<a href=#1243 id=1243 data-nosnippet>1243</a>        stack.remove(<span class="kw-2">&amp;</span>vid);
-<a href=#1244 id=1244 data-nosnippet>1244</a>
-<a href=#1245 id=1245 data-nosnippet>1245</a>        TrustBreakdown {
-<a href=#1246 id=1246 data-nosnippet>1246</a>            reference,
-<a href=#1247 id=1247 data-nosnippet>1247</a>            status,
-<a href=#1248 id=1248 data-nosnippet>1248</a>            confidence,
-<a href=#1249 id=1249 data-nosnippet>1249</a>            source: ConfidenceSource::Computed,
-<a href=#1250 id=1250 data-nosnippet>1250</a>            combinator: <span class="prelude-val">Some</span>(combinator),
-<a href=#1251 id=1251 data-nosnippet>1251</a>            children,
-<a href=#1252 id=1252 data-nosnippet>1252</a>            truncated,
-<a href=#1253 id=1253 data-nosnippet>1253</a>        }
-<a href=#1254 id=1254 data-nosnippet>1254</a>    }
-<a href=#1255 id=1255 data-nosnippet>1255</a>}
-<a href=#1256 id=1256 data-nosnippet>1256</a>
-<a href=#1257 id=1257 data-nosnippet>1257</a><span class="doccomment">/// The displayed confidence and [`ConfidenceSource`] of a leaf fact (no visible
-<a href=#1258 id=1258 data-nosnippet>1258</a>/// lineage): its declared confidence, or the per-label missing-confidence
-<a href=#1259 id=1259 data-nosnippet>1259</a>/// policy value when none was written.
-<a href=#1260 id=1260 data-nosnippet>1260</a></span><span class="kw">fn </span>leaf_confidence_source(db: <span class="kw-2">&amp;</span>AletheiaDB, resolved: <span class="kw-2">&amp;</span>ResolvedRef) -&gt; (f64, ConfidenceSource) {
-<a href=#1261 id=1261 data-nosnippet>1261</a>    <span class="kw">match </span>resolved.confidence {
-<a href=#1262 id=1262 data-nosnippet>1262</a>        <span class="prelude-val">Some</span>(c) =&gt; (clamp01(c), ConfidenceSource::Declared),
-<a href=#1263 id=1263 data-nosnippet>1263</a>        <span class="prelude-val">None </span>=&gt; {
-<a href=#1264 id=1264 data-nosnippet>1264</a>            <span class="kw">let </span>value = <span class="kw">match </span>db.trust_policy_for_label(<span class="kw-2">&amp;</span>resolved.label).missing {
-<a href=#1265 id=1265 data-nosnippet>1265</a>                MissingConfidencePolicy::Zero =&gt; <span class="number">0.0</span>,
-<a href=#1266 id=1266 data-nosnippet>1266</a>                MissingConfidencePolicy::Neutral | MissingConfidencePolicy::Ignore =&gt; NEUTRAL,
-<a href=#1267 id=1267 data-nosnippet>1267</a>            };
-<a href=#1268 id=1268 data-nosnippet>1268</a>            (value, ConfidenceSource::Missing)
-<a href=#1269 id=1269 data-nosnippet>1269</a>        }
-<a href=#1270 id=1270 data-nosnippet>1270</a>    }
-<a href=#1271 id=1271 data-nosnippet>1271</a>}
-<a href=#1272 id=1272 data-nosnippet>1272</a>
-<a href=#1273 id=1273 data-nosnippet>1273</a><span class="doccomment">/// Classify a version's valid interval into a terminal source, if any, relative
-<a href=#1274 id=1274 data-nosnippet>1274</a>/// to the valid-time evaluation coordinate `valid_now` (defaults to wallclock
-<a href=#1275 id=1275 data-nosnippet>1275</a>/// now).
-<a href=#1276 id=1276 data-nosnippet>1276</a>///
-<a href=#1277 id=1277 data-nosnippet>1277</a>/// - An **empty** interval (`start == end`) is a delete tombstone
-<a href=#1278 id=1278 data-nosnippet>1278</a>///   ([`ConfidenceSource::Absent`]).
-<a href=#1279 id=1279 data-nosnippet>1279</a>/// - An interval that has **ended** as of `valid_now` (`end &lt;= valid_now`) is an
-<a href=#1280 id=1280 data-nosnippet>1280</a>///   Issue #3230 retraction / natural expiry ([`ConfidenceSource::Retracted`]).
-<a href=#1281 id=1281 data-nosnippet>1281</a>/// - Otherwise the interval is live — open, or closed but still containing (or
-<a href=#1282 id=1282 data-nosnippet>1282</a>///   entirely ahead of) `valid_now` — and contributes its confidence (`None`).
-<a href=#1283 id=1283 data-nosnippet>1283</a>///
-<a href=#1284 id=1284 data-nosnippet>1284</a>/// Keying terminality on `valid_now` rather than merely on `is_closed()` is the
-<a href=#1285 id=1285 data-nosnippet>1285</a>/// Group 2 fix: a fact retracted **effective-future** (still valid now) and a
-<a href=#1286 id=1286 data-nosnippet>1286</a>/// naturally-bounded interval that currently **contains** now are both LIVE, not
-<a href=#1287 id=1287 data-nosnippet>1287</a>/// scored `0.0`.
-<a href=#1288 id=1288 data-nosnippet>1288</a>///
-<a href=#1289 id=1289 data-nosnippet>1289</a>/// **v1: terminality is END-only.** A not-yet-valid input (`start &gt; valid_now`,
-<a href=#1290 id=1290 data-nosnippet>1290</a>/// e.g. a #3221 future-dated create) is deliberately still classified live and
-<a href=#1291 id=1291 data-nosnippet>1291</a>/// contributes its confidence at a coordinate before it is valid — the inverse
-<a href=#1292 id=1292 data-nosnippet>1292</a>/// of the tx-time `not_yet_recorded` carve-out. This is a conscious v1 decision;
-<a href=#1293 id=1293 data-nosnippet>1293</a>/// symmetric not-yet-valid (Absent-class) handling that gates on interval START
-<a href=#1294 id=1294 data-nosnippet>1294</a>/// is a tracked follow-up.
-<a href=#1295 id=1295 data-nosnippet>1295</a></span><span class="kw">fn </span>classify_valid_interval(
-<a href=#1296 id=1296 data-nosnippet>1296</a>    start: Timestamp,
-<a href=#1297 id=1297 data-nosnippet>1297</a>    end: Timestamp,
-<a href=#1298 id=1298 data-nosnippet>1298</a>    valid_now: Timestamp,
-<a href=#1299 id=1299 data-nosnippet>1299</a>) -&gt; <span class="prelude-ty">Option</span>&lt;ConfidenceSource&gt; {
-<a href=#1300 id=1300 data-nosnippet>1300</a>    <span class="kw">if </span>start == end {
-<a href=#1301 id=1301 data-nosnippet>1301</a>        <span class="kw">return </span><span class="prelude-val">Some</span>(ConfidenceSource::Absent);
-<a href=#1302 id=1302 data-nosnippet>1302</a>    }
-<a href=#1303 id=1303 data-nosnippet>1303</a>    <span class="kw">if </span>end &lt;= valid_now {
-<a href=#1304 id=1304 data-nosnippet>1304</a>        <span class="prelude-val">Some</span>(ConfidenceSource::Retracted)
-<a href=#1305 id=1305 data-nosnippet>1305</a>    } <span class="kw">else </span>{
-<a href=#1306 id=1306 data-nosnippet>1306</a>        <span class="prelude-val">None
-<a href=#1307 id=1307 data-nosnippet>1307</a>    </span>}
-<a href=#1308 id=1308 data-nosnippet>1308</a>}
-<a href=#1309 id=1309 data-nosnippet>1309</a>
-<a href=#1310 id=1310 data-nosnippet>1310</a><span class="doccomment">/// A resolved reference for an absent fact.
+<a href=#868 id=868 data-nosnippet>868</a>    <span class="doccomment">/// [`computed_confidence_if_retracted`](Self::computed_confidence_if_retracted)
+<a href=#869 id=869 data-nosnippet>869</a>    /// at transaction time and valid time `tt`, so a caller can pin one
+<a href=#870 id=870 data-nosnippet>870</a>    /// evaluation coordinate across several previews.
+<a href=#871 id=871 data-nosnippet>871</a>    ///
+<a href=#872 id=872 data-nosnippet>872</a>    /// # Errors
+<a href=#873 id=873 data-nosnippet>873</a>    ///
+<a href=#874 id=874 data-nosnippet>874</a>    /// Returns [`StorageError::VersionNotFound`] if `reference` does not resolve
+<a href=#875 id=875 data-nosnippet>875</a>    /// to an existing version of its entity.
+<a href=#876 id=876 data-nosnippet>876</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>computed_confidence_if_retracted_at(
+<a href=#877 id=877 data-nosnippet>877</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#878 id=878 data-nosnippet>878</a>        reference: LineageRef,
+<a href=#879 id=879 data-nosnippet>879</a>        tt: Timestamp,
+<a href=#880 id=880 data-nosnippet>880</a>        retracted: <span class="kw-2">&amp;</span><span class="kw">dyn </span>Fn(EntityId) -&gt; bool,
+<a href=#881 id=881 data-nosnippet>881</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(f64, f64, bool)&gt; {
+<a href=#882 id=882 data-nosnippet>882</a>        <span class="self">self</span>.computed_confidence_under(reference, tt, Hypothesis::retracting(retracted))
+<a href=#883 id=883 data-nosnippet>883</a>    }
+<a href=#884 id=884 data-nosnippet>884</a>
+<a href=#885 id=885 data-nosnippet>885</a>    <span class="doccomment">/// The computed confidence of `reference` at transaction time and valid
+<a href=#886 id=886 data-nosnippet>886</a>    /// time `tt`, and what it would be if every leaf version for which
+<a href=#887 id=887 data-nosnippet>887</a>    /// `rerated` returns a value had declared that confidence, with whether
+<a href=#888 id=888 data-nosnippet>888</a>    /// either walk hit the hard depth backstop (a source re-rating preview).
+<a href=#889 id=889 data-nosnippet>889</a>    ///
+<a href=#890 id=890 data-nosnippet>890</a>    /// The "after" value is exactly what
+<a href=#891 id=891 data-nosnippet>891</a>    /// [`computed_confidence`](Self::computed_confidence) would report once
+<a href=#892 id=892 data-nosnippet>892</a>    /// each such leaf is updated to that confidence. Nothing is written.
+<a href=#893 id=893 data-nosnippet>893</a>    ///
+<a href=#894 id=894 data-nosnippet>894</a>    /// # Errors
+<a href=#895 id=895 data-nosnippet>895</a>    ///
+<a href=#896 id=896 data-nosnippet>896</a>    /// Returns [`StorageError::VersionNotFound`] if `reference` does not resolve
+<a href=#897 id=897 data-nosnippet>897</a>    /// to an existing version of its entity.
+<a href=#898 id=898 data-nosnippet>898</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>computed_confidence_if_rerated(
+<a href=#899 id=899 data-nosnippet>899</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#900 id=900 data-nosnippet>900</a>        reference: LineageRef,
+<a href=#901 id=901 data-nosnippet>901</a>        tt: Timestamp,
+<a href=#902 id=902 data-nosnippet>902</a>        rerated: <span class="kw-2">&amp;</span><span class="kw">dyn </span>Fn(VersionId) -&gt; <span class="prelude-ty">Option</span>&lt;f64&gt;,
+<a href=#903 id=903 data-nosnippet>903</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(f64, f64, bool)&gt; {
+<a href=#904 id=904 data-nosnippet>904</a>        <span class="self">self</span>.computed_confidence_under(reference, tt, Hypothesis::rerating(rerated))
+<a href=#905 id=905 data-nosnippet>905</a>    }
+<a href=#906 id=906 data-nosnippet>906</a>
+<a href=#907 id=907 data-nosnippet>907</a>    <span class="doccomment">/// The computed confidence of `reference` at transaction time and valid
+<a href=#908 id=908 data-nosnippet>908</a>    /// time `tt`, and what it would be under `hypothesis`, with whether either
+<a href=#909 id=909 data-nosnippet>909</a>    /// walk hit the hard depth backstop. Both walks share one evaluation
+<a href=#910 id=910 data-nosnippet>910</a>    /// coordinate and the scalar evaluator itself. Nothing is written.
+<a href=#911 id=911 data-nosnippet>911</a>    ///
+<a href=#912 id=912 data-nosnippet>912</a>    /// # Errors
+<a href=#913 id=913 data-nosnippet>913</a>    ///
+<a href=#914 id=914 data-nosnippet>914</a>    /// Returns [`StorageError::VersionNotFound`] if `reference` does not resolve
+<a href=#915 id=915 data-nosnippet>915</a>    /// to an existing version of its entity.
+<a href=#916 id=916 data-nosnippet>916</a>    </span><span class="kw">fn </span>computed_confidence_under(
+<a href=#917 id=917 data-nosnippet>917</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#918 id=918 data-nosnippet>918</a>        reference: LineageRef,
+<a href=#919 id=919 data-nosnippet>919</a>        tt: Timestamp,
+<a href=#920 id=920 data-nosnippet>920</a>        hypothesis: Hypothesis&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#921 id=921 data-nosnippet>921</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(f64, f64, bool)&gt; {
+<a href=#922 id=922 data-nosnippet>922</a>        <span class="self">self</span>.ensure_ref_exists(reference)<span class="question-mark">?</span>;
+<a href=#923 id=923 data-nosnippet>923</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
+<a href=#924 id=924 data-nosnippet>924</a>        <span class="kw">let </span>eval = |hypothesis: Hypothesis&lt;<span class="lifetime">'_</span>&gt;| {
+<a href=#925 id=925 data-nosnippet>925</a>            <span class="kw">let </span><span class="kw-2">mut </span>memo: HashMap&lt;VersionId, ScalarEval&gt; = HashMap::new();
+<a href=#926 id=926 data-nosnippet>926</a>            <span class="kw">let </span><span class="kw-2">mut </span>stack: HashSet&lt;VersionId&gt; = HashSet::new();
+<a href=#927 id=927 data-nosnippet>927</a>            <span class="self">self</span>.eval_scalar(
+<a href=#928 id=928 data-nosnippet>928</a>                reference,
+<a href=#929 id=929 data-nosnippet>929</a>                tt,
+<a href=#930 id=930 data-nosnippet>930</a>                tt,
+<a href=#931 id=931 data-nosnippet>931</a>                <span class="kw-2">&amp;</span>historical,
+<a href=#932 id=932 data-nosnippet>932</a>                <span class="kw-2">&amp;mut </span>memo,
+<a href=#933 id=933 data-nosnippet>933</a>                <span class="kw-2">&amp;mut </span>stack,
+<a href=#934 id=934 data-nosnippet>934</a>                <span class="number">0</span>,
+<a href=#935 id=935 data-nosnippet>935</a>                hypothesis,
+<a href=#936 id=936 data-nosnippet>936</a>            )
+<a href=#937 id=937 data-nosnippet>937</a>        };
+<a href=#938 id=938 data-nosnippet>938</a>        <span class="kw">let </span>before = eval(NO_HYPOTHESIS);
+<a href=#939 id=939 data-nosnippet>939</a>        <span class="kw">let </span>after = eval(hypothesis);
+<a href=#940 id=940 data-nosnippet>940</a>        <span class="prelude-val">Ok</span>((
+<a href=#941 id=941 data-nosnippet>941</a>            before.value,
+<a href=#942 id=942 data-nosnippet>942</a>            after.value,
+<a href=#943 id=943 data-nosnippet>943</a>            before.truncated || after.truncated,
+<a href=#944 id=944 data-nosnippet>944</a>        ))
+<a href=#945 id=945 data-nosnippet>945</a>    }
+<a href=#946 id=946 data-nosnippet>946</a>
+<a href=#947 id=947 data-nosnippet>947</a>    <span class="doccomment">/// Every fact some lineage record cites whose visible head at transaction
+<a href=#948 id=948 data-nosnippet>948</a>    /// time and valid time `tt` is a live leaf (no visible lineage) with
+<a href=#949 id=949 data-nosnippet>949</a>    /// provenance source `source`, with that head and its declared
+<a href=#950 id=950 data-nosnippet>950</a>    /// confidence, in entity order.
+<a href=#951 id=951 data-nosnippet>951</a>    ///
+<a href=#952 id=952 data-nosnippet>952</a>    /// These are the facts whose declared confidence the trust evaluator
+<a href=#953 id=953 data-nosnippet>953</a>    /// reads when it scores a conclusion: a derived head's own declared
+<a href=#954 id=954 data-nosnippet>954</a>    /// confidence is never read, a terminal head scores `0.0` whatever was
+<a href=#955 id=955 data-nosnippet>955</a>    /// declared, and an uncited fact feeds no conclusion. One pass over the
+<a href=#956 id=956 data-nosnippet>956</a>    /// lineage records under one `historical` read guard.
+<a href=#957 id=957 data-nosnippet>957</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>cited_leaves_from_source(
+<a href=#958 id=958 data-nosnippet>958</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#959 id=959 data-nosnippet>959</a>        source: <span class="kw-2">&amp;</span>str,
+<a href=#960 id=960 data-nosnippet>960</a>        tt: Timestamp,
+<a href=#961 id=961 data-nosnippet>961</a>    ) -&gt; Vec&lt;(LineageRef, <span class="prelude-ty">Option</span>&lt;f64&gt;)&gt; {
+<a href=#962 id=962 data-nosnippet>962</a>        <span class="kw">let </span>cited: BTreeSet&lt;EntityId&gt; = <span class="self">self
+<a href=#963 id=963 data-nosnippet>963</a>            </span>.lineage
+<a href=#964 id=964 data-nosnippet>964</a>            .records()
+<a href=#965 id=965 data-nosnippet>965</a>            .into_iter()
+<a href=#966 id=966 data-nosnippet>966</a>            .flat_map(|record| record.sources)
+<a href=#967 id=967 data-nosnippet>967</a>            .map(|reference| reference.entity)
+<a href=#968 id=968 data-nosnippet>968</a>            .collect();
+<a href=#969 id=969 data-nosnippet>969</a>        <span class="self">self</span>.live_leaf_heads(cited, tt)
+<a href=#970 id=970 data-nosnippet>970</a>            .into_iter()
+<a href=#971 id=971 data-nosnippet>971</a>            .filter(|(<span class="kw">_</span>, <span class="kw">_</span>, leaf_source)| leaf_source.as_deref() == <span class="prelude-val">Some</span>(source))
+<a href=#972 id=972 data-nosnippet>972</a>            .map(|(head, declared, <span class="kw">_</span>)| (head, declared))
+<a href=#973 id=973 data-nosnippet>973</a>            .collect()
+<a href=#974 id=974 data-nosnippet>974</a>    }
+<a href=#975 id=975 data-nosnippet>975</a>
+<a href=#976 id=976 data-nosnippet>976</a>    <span class="doccomment">/// Each of `entities` whose visible head at transaction time and valid
+<a href=#977 id=977 data-nosnippet>977</a>    /// time `tt` is a live leaf (no visible lineage), with that head, its
+<a href=#978 id=978 data-nosnippet>978</a>    /// declared confidence and its provenance source, in input order.
+<a href=#979 id=979 data-nosnippet>979</a>    ///
+<a href=#980 id=980 data-nosnippet>980</a>    /// A leaf's declared confidence is what the trust evaluator reads for it;
+<a href=#981 id=981 data-nosnippet>981</a>    /// a terminal head (retracted, deleted, not yet recorded) and a derived
+<a href=#982 id=982 data-nosnippet>982</a>    /// head are skipped. One `historical` read guard covers the batch.
+<a href=#983 id=983 data-nosnippet>983</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>live_leaf_heads(
+<a href=#984 id=984 data-nosnippet>984</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#985 id=985 data-nosnippet>985</a>        entities: <span class="kw">impl </span>IntoIterator&lt;Item = EntityId&gt;,
+<a href=#986 id=986 data-nosnippet>986</a>        tt: Timestamp,
+<a href=#987 id=987 data-nosnippet>987</a>    ) -&gt; Vec&lt;(LineageRef, <span class="prelude-ty">Option</span>&lt;f64&gt;, <span class="prelude-ty">Option</span>&lt;String&gt;)&gt; {
+<a href=#988 id=988 data-nosnippet>988</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
+<a href=#989 id=989 data-nosnippet>989</a>        entities
+<a href=#990 id=990 data-nosnippet>990</a>            .into_iter()
+<a href=#991 id=991 data-nosnippet>991</a>            .filter_map(|entity| {
+<a href=#992 id=992 data-nosnippet>992</a>                <span class="comment">// `resolve_ref` follows the entity to its head; the pinned
+<a href=#993 id=993 data-nosnippet>993</a>                // version only sets the returned status, which is unused here.
+<a href=#994 id=994 data-nosnippet>994</a>                </span><span class="kw">let </span>pin = LineageRef::new(entity, VersionId::new_unchecked(<span class="number">0</span>));
+<a href=#995 id=995 data-nosnippet>995</a>                <span class="kw">let </span>resolved = <span class="self">self</span>.resolve_ref(pin, tt, tt, <span class="kw-2">&amp;</span>historical);
+<a href=#996 id=996 data-nosnippet>996</a>                <span class="kw">if </span>resolved.terminal.is_some()
+<a href=#997 id=997 data-nosnippet>997</a>                    || <span class="self">self</span>.visible_lineage(resolved.version, tt).is_some()
+<a href=#998 id=998 data-nosnippet>998</a>                {
+<a href=#999 id=999 data-nosnippet>999</a>                    <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#1000 id=1000 data-nosnippet>1000</a>                }
+<a href=#1001 id=1001 data-nosnippet>1001</a>                <span class="kw">let </span>source = |provenance: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Provenance&gt;| {
+<a href=#1002 id=1002 data-nosnippet>1002</a>                    provenance.and_then(Provenance::source).map(str::to_string)
+<a href=#1003 id=1003 data-nosnippet>1003</a>                };
+<a href=#1004 id=1004 data-nosnippet>1004</a>                <span class="kw">let </span>source = <span class="kw">match </span>entity {
+<a href=#1005 id=1005 data-nosnippet>1005</a>                    EntityId::Node(<span class="kw">_</span>) =&gt; historical
+<a href=#1006 id=1006 data-nosnippet>1006</a>                        .get_node_version(resolved.version)
+<a href=#1007 id=1007 data-nosnippet>1007</a>                        .and_then(|v| source(v.provenance.as_deref())),
+<a href=#1008 id=1008 data-nosnippet>1008</a>                    EntityId::Edge(<span class="kw">_</span>) =&gt; historical
+<a href=#1009 id=1009 data-nosnippet>1009</a>                        .get_edge_version(resolved.version)
+<a href=#1010 id=1010 data-nosnippet>1010</a>                        .and_then(|v| source(v.provenance.as_deref())),
+<a href=#1011 id=1011 data-nosnippet>1011</a>                };
+<a href=#1012 id=1012 data-nosnippet>1012</a>                <span class="prelude-val">Some</span>((
+<a href=#1013 id=1013 data-nosnippet>1013</a>                    LineageRef::new(entity, resolved.version),
+<a href=#1014 id=1014 data-nosnippet>1014</a>                    resolved.confidence,
+<a href=#1015 id=1015 data-nosnippet>1015</a>                    source,
+<a href=#1016 id=1016 data-nosnippet>1016</a>                ))
+<a href=#1017 id=1017 data-nosnippet>1017</a>            })
+<a href=#1018 id=1018 data-nosnippet>1018</a>            .collect()
+<a href=#1019 id=1019 data-nosnippet>1019</a>    }
+<a href=#1020 id=1020 data-nosnippet>1020</a>
+<a href=#1021 id=1021 data-nosnippet>1021</a>    <span class="doccomment">/// The inputs the trust evaluator reads for each fact in `facts` at
+<a href=#1022 id=1022 data-nosnippet>1022</a>    /// transaction time `tt` (valid time now): the fact's visible head and the
+<a href=#1023 id=1023 data-nosnippet>1023</a>    /// sources of that head's visible lineage record.
+<a href=#1024 id=1024 data-nosnippet>1024</a>    ///
+<a href=#1025 id=1025 data-nosnippet>1025</a>    /// This is the edge set [`computed_confidence_as_of`] walks, one hop at a
+<a href=#1026 id=1026 data-nosnippet>1026</a>    /// time: a reference resolves to the visible head, and only the head's
+<a href=#1027 id=1027 data-nosnippet>1027</a>    /// lineage is followed. A fact whose head is terminal (retracted, deleted,
+<a href=#1028 id=1028 data-nosnippet>1028</a>    /// or not yet recorded at `tt`) evaluates to `0.0` without reading its
+<a href=#1029 id=1029 data-nosnippet>1029</a>    /// sources, and a head with no visible lineage is a leaf; neither is
+<a href=#1030 id=1030 data-nosnippet>1030</a>    /// returned. Each entry of `facts` only names an entity (its version is
+<a href=#1031 id=1031 data-nosnippet>1031</a>    /// not used to pick the head). One `historical` read guard covers the
+<a href=#1032 id=1032 data-nosnippet>1032</a>    /// batch.
+<a href=#1033 id=1033 data-nosnippet>1033</a>    ///
+<a href=#1034 id=1034 data-nosnippet>1034</a>    /// [`computed_confidence_as_of`]: Self::computed_confidence_as_of
+<a href=#1035 id=1035 data-nosnippet>1035</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>trust_inputs_as_of(
+<a href=#1036 id=1036 data-nosnippet>1036</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#1037 id=1037 data-nosnippet>1037</a>        facts: <span class="kw-2">&amp;</span>[LineageRef],
+<a href=#1038 id=1038 data-nosnippet>1038</a>        tt: Timestamp,
+<a href=#1039 id=1039 data-nosnippet>1039</a>    ) -&gt; Vec&lt;(LineageRef, Vec&lt;LineageRef&gt;)&gt; {
+<a href=#1040 id=1040 data-nosnippet>1040</a>        <span class="kw">let </span>now = time::now();
+<a href=#1041 id=1041 data-nosnippet>1041</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
+<a href=#1042 id=1042 data-nosnippet>1042</a>        facts
+<a href=#1043 id=1043 data-nosnippet>1043</a>            .iter()
+<a href=#1044 id=1044 data-nosnippet>1044</a>            .filter_map(|reference| {
+<a href=#1045 id=1045 data-nosnippet>1045</a>                <span class="kw">let </span>resolved = <span class="self">self</span>.resolve_ref(<span class="kw-2">*</span>reference, tt, now, <span class="kw-2">&amp;</span>historical);
+<a href=#1046 id=1046 data-nosnippet>1046</a>                <span class="kw">if </span>resolved.terminal.is_some() {
+<a href=#1047 id=1047 data-nosnippet>1047</a>                    <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#1048 id=1048 data-nosnippet>1048</a>                }
+<a href=#1049 id=1049 data-nosnippet>1049</a>                <span class="kw">let </span>record = <span class="self">self</span>.visible_lineage(resolved.version, tt)<span class="question-mark">?</span>;
+<a href=#1050 id=1050 data-nosnippet>1050</a>                <span class="prelude-val">Some</span>((
+<a href=#1051 id=1051 data-nosnippet>1051</a>                    LineageRef::new(reference.entity, resolved.version),
+<a href=#1052 id=1052 data-nosnippet>1052</a>                    record.sources,
+<a href=#1053 id=1053 data-nosnippet>1053</a>                ))
+<a href=#1054 id=1054 data-nosnippet>1054</a>            })
+<a href=#1055 id=1055 data-nosnippet>1055</a>            .collect()
+<a href=#1056 id=1056 data-nosnippet>1056</a>    }
+<a href=#1057 id=1057 data-nosnippet>1057</a>
+<a href=#1058 id=1058 data-nosnippet>1058</a>    <span class="doccomment">/// The top-level combination of `reference`'s visible head at transaction
+<a href=#1059 id=1059 data-nosnippet>1059</a>    /// time `tt` (valid time now): the combinator applied, the resulting
+<a href=#1060 id=1060 data-nosnippet>1060</a>    /// value, and each cited source's contribution, all from one scalar
+<a href=#1061 id=1061 data-nosnippet>1061</a>    /// evaluation with one memo.
+<a href=#1062 id=1062 data-nosnippet>1062</a>    ///
+<a href=#1063 id=1063 data-nosnippet>1063</a>    /// `None` when the head is terminal (retracted, deleted, or not yet
+<a href=#1064 id=1064 data-nosnippet>1064</a>    /// recorded at `tt`) or has no visible lineage (a leaf combines nothing).
+<a href=#1065 id=1065 data-nosnippet>1065</a>    /// The returned `value` is what
+<a href=#1066 id=1066 data-nosnippet>1066</a>    /// [`computed_confidence_as_of`](Self::computed_confidence_as_of) reports.
+<a href=#1067 id=1067 data-nosnippet>1067</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>trust_combination(
+<a href=#1068 id=1068 data-nosnippet>1068</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#1069 id=1069 data-nosnippet>1069</a>        reference: LineageRef,
+<a href=#1070 id=1070 data-nosnippet>1070</a>        tt: Timestamp,
+<a href=#1071 id=1071 data-nosnippet>1071</a>    ) -&gt; <span class="prelude-ty">Option</span>&lt;TrustCombination&gt; {
+<a href=#1072 id=1072 data-nosnippet>1072</a>        <span class="kw">let </span>now = time::now();
+<a href=#1073 id=1073 data-nosnippet>1073</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
+<a href=#1074 id=1074 data-nosnippet>1074</a>        <span class="kw">let </span>resolved = <span class="self">self</span>.resolve_ref(reference, tt, now, <span class="kw-2">&amp;</span>historical);
+<a href=#1075 id=1075 data-nosnippet>1075</a>        <span class="kw">if </span>resolved.terminal.is_some() {
+<a href=#1076 id=1076 data-nosnippet>1076</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#1077 id=1077 data-nosnippet>1077</a>        }
+<a href=#1078 id=1078 data-nosnippet>1078</a>        <span class="kw">let </span>record = <span class="self">self</span>.visible_lineage(resolved.version, tt)<span class="question-mark">?</span>;
+<a href=#1079 id=1079 data-nosnippet>1079</a>        <span class="kw">let </span>head = LineageRef::new(reference.entity, resolved.version);
+<a href=#1080 id=1080 data-nosnippet>1080</a>        <span class="kw">let </span>combinator = <span class="self">self</span>.trust_policy_for_label(<span class="kw-2">&amp;</span>resolved.label).combinator;
+<a href=#1081 id=1081 data-nosnippet>1081</a>        <span class="kw">let </span><span class="kw-2">mut </span>memo: HashMap&lt;VersionId, ScalarEval&gt; = HashMap::new();
+<a href=#1082 id=1082 data-nosnippet>1082</a>        <span class="kw">let </span><span class="kw-2">mut </span>stack: HashSet&lt;VersionId&gt; = HashSet::new();
+<a href=#1083 id=1083 data-nosnippet>1083</a>        <span class="kw">let </span>value = <span class="self">self
+<a href=#1084 id=1084 data-nosnippet>1084</a>            </span>.eval_scalar(
+<a href=#1085 id=1085 data-nosnippet>1085</a>                head,
+<a href=#1086 id=1086 data-nosnippet>1086</a>                tt,
+<a href=#1087 id=1087 data-nosnippet>1087</a>                now,
+<a href=#1088 id=1088 data-nosnippet>1088</a>                <span class="kw-2">&amp;</span>historical,
+<a href=#1089 id=1089 data-nosnippet>1089</a>                <span class="kw-2">&amp;mut </span>memo,
+<a href=#1090 id=1090 data-nosnippet>1090</a>                <span class="kw-2">&amp;mut </span>stack,
+<a href=#1091 id=1091 data-nosnippet>1091</a>                <span class="number">0</span>,
+<a href=#1092 id=1092 data-nosnippet>1092</a>                NO_HYPOTHESIS,
+<a href=#1093 id=1093 data-nosnippet>1093</a>            )
+<a href=#1094 id=1094 data-nosnippet>1094</a>            .value;
+<a href=#1095 id=1095 data-nosnippet>1095</a>        <span class="kw">let </span>inputs = record
+<a href=#1096 id=1096 data-nosnippet>1096</a>            .sources
+<a href=#1097 id=1097 data-nosnippet>1097</a>            .iter()
+<a href=#1098 id=1098 data-nosnippet>1098</a>            .map(|source| {
+<a href=#1099 id=1099 data-nosnippet>1099</a>                <span class="kw">let </span>eval = <span class="self">self</span>.eval_scalar(
+<a href=#1100 id=1100 data-nosnippet>1100</a>                    <span class="kw-2">*</span>source,
+<a href=#1101 id=1101 data-nosnippet>1101</a>                    tt,
+<a href=#1102 id=1102 data-nosnippet>1102</a>                    now,
+<a href=#1103 id=1103 data-nosnippet>1103</a>                    <span class="kw-2">&amp;</span>historical,
+<a href=#1104 id=1104 data-nosnippet>1104</a>                    <span class="kw-2">&amp;mut </span>memo,
+<a href=#1105 id=1105 data-nosnippet>1105</a>                    <span class="kw-2">&amp;mut </span>stack,
+<a href=#1106 id=1106 data-nosnippet>1106</a>                    <span class="number">1</span>,
+<a href=#1107 id=1107 data-nosnippet>1107</a>                    NO_HYPOTHESIS,
+<a href=#1108 id=1108 data-nosnippet>1108</a>                );
+<a href=#1109 id=1109 data-nosnippet>1109</a>                CombinationInput {
+<a href=#1110 id=1110 data-nosnippet>1110</a>                    source: <span class="kw-2">*</span>source,
+<a href=#1111 id=1111 data-nosnippet>1111</a>                    contribution: (!eval.excluded).then_some(eval.value),
+<a href=#1112 id=1112 data-nosnippet>1112</a>                    dominating: eval.dominating,
+<a href=#1113 id=1113 data-nosnippet>1113</a>                }
+<a href=#1114 id=1114 data-nosnippet>1114</a>            })
+<a href=#1115 id=1115 data-nosnippet>1115</a>            .collect();
+<a href=#1116 id=1116 data-nosnippet>1116</a>        <span class="prelude-val">Some</span>(TrustCombination {
+<a href=#1117 id=1117 data-nosnippet>1117</a>            head,
+<a href=#1118 id=1118 data-nosnippet>1118</a>            combinator,
+<a href=#1119 id=1119 data-nosnippet>1119</a>            value,
+<a href=#1120 id=1120 data-nosnippet>1120</a>            inputs,
+<a href=#1121 id=1121 data-nosnippet>1121</a>        })
+<a href=#1122 id=1122 data-nosnippet>1122</a>    }
+<a href=#1123 id=1123 data-nosnippet>1123</a>
+<a href=#1124 id=1124 data-nosnippet>1124</a>    <span class="comment">// ===================================================================
+<a href=#1125 id=1125 data-nosnippet>1125</a>    // Explainable breakdown (AC3)
+<a href=#1126 id=1126 data-nosnippet>1126</a>    // ===================================================================
+<a href=#1127 id=1127 data-nosnippet>1127</a>
+<a href=#1128 id=1128 data-nosnippet>1128</a>    </span><span class="doccomment">/// The explainable computation tree for `reference` (AC3).
+<a href=#1129 id=1129 data-nosnippet>1129</a>    ///
+<a href=#1130 id=1130 data-nosnippet>1130</a>    /// Returns the per-fact breakdown: each upstream fact's contribution, its
+<a href=#1131 id=1131 data-nosnippet>1131</a>    /// own confidence (declared or computed), the combinator applied at each
+<a href=#1132 id=1132 data-nosnippet>1132</a>    /// node, and the resulting value — bounded by
+<a href=#1133 id=1133 data-nosnippet>1133</a>    /// [`TrustOptions::max_depth`] and [`TrustOptions::max_nodes`] with the
+<a href=#1134 id=1134 data-nosnippet>1134</a>    /// standard truncation signal ([`TrustBreakdown::truncated`], Issue #3226).
+<a href=#1135 id=1135 data-nosnippet>1135</a>    ///
+<a href=#1136 id=1136 data-nosnippet>1136</a>    /// The reported per-node `confidence` is always the **full-accuracy**
+<a href=#1137 id=1137 data-nosnippet>1137</a>    /// computed value, even where the tree is truncated (review-fix #1): the
+<a href=#1138 id=1138 data-nosnippet>1138</a>    /// caps govern how many nodes are serialized, never how many confidences are
+<a href=#1139 id=1139 data-nosnippet>1139</a>    /// combined, so a truncated explanation never over- or under-trusts.
+<a href=#1140 id=1140 data-nosnippet>1140</a>    </span><span class="attr">#[must_use]
+<a href=#1141 id=1141 data-nosnippet>1141</a>    </span><span class="kw">pub fn </span>trust_breakdown(<span class="kw-2">&amp;</span><span class="self">self</span>, reference: LineageRef, options: <span class="kw-2">&amp;</span>TrustOptions) -&gt; TrustBreakdown {
+<a href=#1142 id=1142 data-nosnippet>1142</a>        <span class="kw">let </span>tt = options.as_of.unwrap_or_else(time::now);
+<a href=#1143 id=1143 data-nosnippet>1143</a>        <span class="comment">// Valid-time terminality is keyed on the explicit valid-time coordinate
+<a href=#1144 id=1144 data-nosnippet>1144</a>        // when supplied (Issue #3382), independent of the tx-time `as_of` scope;
+<a href=#1145 id=1145 data-nosnippet>1145</a>        // omitting it defaults to wallclock now (prior behavior).
+<a href=#1146 id=1146 data-nosnippet>1146</a>        </span><span class="kw">let </span>valid_now = options.as_of_valid_time.unwrap_or_else(time::now);
+<a href=#1147 id=1147 data-nosnippet>1147</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
+<a href=#1148 id=1148 data-nosnippet>1148</a>
+<a href=#1149 id=1149 data-nosnippet>1149</a>        <span class="comment">// Compute the full-accuracy scalar values for the WHOLE closure ONCE
+<a href=#1150 id=1150 data-nosnippet>1150</a>        // (Group 3): a single `eval_scalar` from the root fills a shared memo the
+<a href=#1151 id=1151 data-nosnippet>1151</a>        // breakdown then reads per node, turning the previous per-node fresh
+<a href=#1152 id=1152 data-nosnippet>1152</a>        // subtree walk (O(n^2)) into O(n). The memo holds full values computed
+<a href=#1153 id=1153 data-nosnippet>1153</a>        // independently of the presentation depth/node caps, so a truncated
+<a href=#1154 id=1154 data-nosnippet>1154</a>        // breakdown still reports full-accuracy confidences (review-fix #1).
+<a href=#1155 id=1155 data-nosnippet>1155</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>memo: HashMap&lt;VersionId, ScalarEval&gt; = HashMap::new();
+<a href=#1156 id=1156 data-nosnippet>1156</a>        <span class="kw">let </span><span class="kw-2">mut </span>scalar_stack: HashSet&lt;VersionId&gt; = HashSet::new();
+<a href=#1157 id=1157 data-nosnippet>1157</a>        <span class="kw">let _ </span>= <span class="self">self</span>.eval_scalar(
+<a href=#1158 id=1158 data-nosnippet>1158</a>            reference,
+<a href=#1159 id=1159 data-nosnippet>1159</a>            tt,
+<a href=#1160 id=1160 data-nosnippet>1160</a>            valid_now,
+<a href=#1161 id=1161 data-nosnippet>1161</a>            <span class="kw-2">&amp;</span>historical,
+<a href=#1162 id=1162 data-nosnippet>1162</a>            <span class="kw-2">&amp;mut </span>memo,
+<a href=#1163 id=1163 data-nosnippet>1163</a>            <span class="kw-2">&amp;mut </span>scalar_stack,
+<a href=#1164 id=1164 data-nosnippet>1164</a>            <span class="number">0</span>,
+<a href=#1165 id=1165 data-nosnippet>1165</a>            NO_HYPOTHESIS,
+<a href=#1166 id=1166 data-nosnippet>1166</a>        );
+<a href=#1167 id=1167 data-nosnippet>1167</a>
+<a href=#1168 id=1168 data-nosnippet>1168</a>        <span class="kw">let </span><span class="kw-2">mut </span>budget = options.max_nodes;
+<a href=#1169 id=1169 data-nosnippet>1169</a>        <span class="kw">let </span><span class="kw-2">mut </span>stack: HashSet&lt;VersionId&gt; = HashSet::new();
+<a href=#1170 id=1170 data-nosnippet>1170</a>        <span class="self">self</span>.build_breakdown(
+<a href=#1171 id=1171 data-nosnippet>1171</a>            reference,
+<a href=#1172 id=1172 data-nosnippet>1172</a>            tt,
+<a href=#1173 id=1173 data-nosnippet>1173</a>            valid_now,
+<a href=#1174 id=1174 data-nosnippet>1174</a>            <span class="kw-2">&amp;</span>historical,
+<a href=#1175 id=1175 data-nosnippet>1175</a>            <span class="kw-2">&amp;</span>memo,
+<a href=#1176 id=1176 data-nosnippet>1176</a>            options.max_depth,
+<a href=#1177 id=1177 data-nosnippet>1177</a>            <span class="number">0</span>,
+<a href=#1178 id=1178 data-nosnippet>1178</a>            <span class="kw-2">&amp;mut </span>budget,
+<a href=#1179 id=1179 data-nosnippet>1179</a>            <span class="kw-2">&amp;mut </span>stack,
+<a href=#1180 id=1180 data-nosnippet>1180</a>        )
+<a href=#1181 id=1181 data-nosnippet>1181</a>    }
+<a href=#1182 id=1182 data-nosnippet>1182</a>
+<a href=#1183 id=1183 data-nosnippet>1183</a>    <span class="doccomment">/// Build one node of the breakdown tree, descending into children while the
+<a href=#1184 id=1184 data-nosnippet>1184</a>    /// depth / node-count budget allows.
+<a href=#1185 id=1185 data-nosnippet>1185</a>    </span><span class="attr">#[allow(clippy::too_many_arguments)]
+<a href=#1186 id=1186 data-nosnippet>1186</a>    </span><span class="kw">fn </span>build_breakdown(
+<a href=#1187 id=1187 data-nosnippet>1187</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#1188 id=1188 data-nosnippet>1188</a>        reference: LineageRef,
+<a href=#1189 id=1189 data-nosnippet>1189</a>        tt: Timestamp,
+<a href=#1190 id=1190 data-nosnippet>1190</a>        valid_now: Timestamp,
+<a href=#1191 id=1191 data-nosnippet>1191</a>        historical: <span class="kw-2">&amp;</span>HistoricalStorage,
+<a href=#1192 id=1192 data-nosnippet>1192</a>        memo: <span class="kw-2">&amp;</span>HashMap&lt;VersionId, ScalarEval&gt;,
+<a href=#1193 id=1193 data-nosnippet>1193</a>        max_depth: usize,
+<a href=#1194 id=1194 data-nosnippet>1194</a>        depth: usize,
+<a href=#1195 id=1195 data-nosnippet>1195</a>        budget: <span class="kw-2">&amp;mut </span>usize,
+<a href=#1196 id=1196 data-nosnippet>1196</a>        stack: <span class="kw-2">&amp;mut </span>HashSet&lt;VersionId&gt;,
+<a href=#1197 id=1197 data-nosnippet>1197</a>    ) -&gt; TrustBreakdown {
+<a href=#1198 id=1198 data-nosnippet>1198</a>        <span class="kw">let </span>resolved = <span class="self">self</span>.resolve_ref(reference, tt, valid_now, historical);
+<a href=#1199 id=1199 data-nosnippet>1199</a>
+<a href=#1200 id=1200 data-nosnippet>1200</a>        <span class="comment">// Terminal: retracted / absent -&gt; 0.0, no children.
+<a href=#1201 id=1201 data-nosnippet>1201</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(terminal) = resolved.terminal {
+<a href=#1202 id=1202 data-nosnippet>1202</a>            <span class="kw">return </span>TrustBreakdown {
+<a href=#1203 id=1203 data-nosnippet>1203</a>                reference,
+<a href=#1204 id=1204 data-nosnippet>1204</a>                status: FactStatus::Absent,
+<a href=#1205 id=1205 data-nosnippet>1205</a>                confidence: <span class="number">0.0</span>,
+<a href=#1206 id=1206 data-nosnippet>1206</a>                source: terminal,
+<a href=#1207 id=1207 data-nosnippet>1207</a>                combinator: <span class="prelude-val">None</span>,
+<a href=#1208 id=1208 data-nosnippet>1208</a>                children: Vec::new(),
+<a href=#1209 id=1209 data-nosnippet>1209</a>                truncated: <span class="bool-val">false</span>,
+<a href=#1210 id=1210 data-nosnippet>1210</a>            };
+<a href=#1211 id=1211 data-nosnippet>1211</a>        }
+<a href=#1212 id=1212 data-nosnippet>1212</a>
+<a href=#1213 id=1213 data-nosnippet>1213</a>        <span class="kw">let </span>vid = resolved.version;
+<a href=#1214 id=1214 data-nosnippet>1214</a>        <span class="kw">let </span>status = resolved.status;
+<a href=#1215 id=1215 data-nosnippet>1215</a>
+<a href=#1216 id=1216 data-nosnippet>1216</a>        <span class="comment">// Leaf: no visible lineage -&gt; declared or missing-policy value.
+<a href=#1217 id=1217 data-nosnippet>1217</a>        </span><span class="kw">let </span><span class="prelude-val">Some</span>(record) = <span class="self">self</span>.visible_lineage(vid, tt) <span class="kw">else </span>{
+<a href=#1218 id=1218 data-nosnippet>1218</a>            <span class="kw">let </span>(confidence, source) = leaf_confidence_source(<span class="self">self</span>, <span class="kw-2">&amp;</span>resolved);
+<a href=#1219 id=1219 data-nosnippet>1219</a>            <span class="kw">return </span>TrustBreakdown {
+<a href=#1220 id=1220 data-nosnippet>1220</a>                reference,
+<a href=#1221 id=1221 data-nosnippet>1221</a>                status,
+<a href=#1222 id=1222 data-nosnippet>1222</a>                confidence,
+<a href=#1223 id=1223 data-nosnippet>1223</a>                source,
+<a href=#1224 id=1224 data-nosnippet>1224</a>                combinator: <span class="prelude-val">None</span>,
+<a href=#1225 id=1225 data-nosnippet>1225</a>                children: Vec::new(),
+<a href=#1226 id=1226 data-nosnippet>1226</a>                truncated: <span class="bool-val">false</span>,
+<a href=#1227 id=1227 data-nosnippet>1227</a>            };
+<a href=#1228 id=1228 data-nosnippet>1228</a>        };
+<a href=#1229 id=1229 data-nosnippet>1229</a>
+<a href=#1230 id=1230 data-nosnippet>1230</a>        <span class="kw">let </span>combinator = <span class="self">self</span>.trust_policy_for_label(<span class="kw-2">&amp;</span>resolved.label).combinator;
+<a href=#1231 id=1231 data-nosnippet>1231</a>        <span class="comment">// The node's reported confidence is ALWAYS the full-accuracy value: read
+<a href=#1232 id=1232 data-nosnippet>1232</a>        // it from the shared memo (Group 3, O(n)); fall back to a fresh scalar
+<a href=#1233 id=1233 data-nosnippet>1233</a>        // eval only if the version was not memoized (defensive — not reached for
+<a href=#1234 id=1234 data-nosnippet>1234</a>        // trees within the scalar depth cap).
+<a href=#1235 id=1235 data-nosnippet>1235</a>        </span><span class="kw">let </span>confidence = memo
+<a href=#1236 id=1236 data-nosnippet>1236</a>            .get(<span class="kw-2">&amp;</span>vid)
+<a href=#1237 id=1237 data-nosnippet>1237</a>            .map(|eval| eval.value)
+<a href=#1238 id=1238 data-nosnippet>1238</a>            .unwrap_or_else(|| <span class="self">self</span>.eval_scalar_value(reference, tt, valid_now, historical));
+<a href=#1239 id=1239 data-nosnippet>1239</a>
+<a href=#1240 id=1240 data-nosnippet>1240</a>        <span class="comment">// Stop descent at the depth cap or on the (impossible) cycle: keep the
+<a href=#1241 id=1241 data-nosnippet>1241</a>        // full-accuracy confidence, drop the children, flag truncated.
+<a href=#1242 id=1242 data-nosnippet>1242</a>        </span><span class="kw">if </span>depth &gt;= max_depth || !stack.insert(vid) {
+<a href=#1243 id=1243 data-nosnippet>1243</a>            <span class="kw">return </span>TrustBreakdown {
+<a href=#1244 id=1244 data-nosnippet>1244</a>                reference,
+<a href=#1245 id=1245 data-nosnippet>1245</a>                status,
+<a href=#1246 id=1246 data-nosnippet>1246</a>                confidence,
+<a href=#1247 id=1247 data-nosnippet>1247</a>                source: ConfidenceSource::Computed,
+<a href=#1248 id=1248 data-nosnippet>1248</a>                combinator: <span class="prelude-val">Some</span>(combinator),
+<a href=#1249 id=1249 data-nosnippet>1249</a>                children: Vec::new(),
+<a href=#1250 id=1250 data-nosnippet>1250</a>                truncated: <span class="bool-val">true</span>,
+<a href=#1251 id=1251 data-nosnippet>1251</a>            };
+<a href=#1252 id=1252 data-nosnippet>1252</a>        }
+<a href=#1253 id=1253 data-nosnippet>1253</a>
+<a href=#1254 id=1254 data-nosnippet>1254</a>        <span class="kw">let </span><span class="kw-2">mut </span>children = Vec::with_capacity(record.sources.len());
+<a href=#1255 id=1255 data-nosnippet>1255</a>        <span class="kw">let </span><span class="kw-2">mut </span>truncated = <span class="bool-val">false</span>;
+<a href=#1256 id=1256 data-nosnippet>1256</a>        <span class="kw">for </span>source <span class="kw">in </span><span class="kw-2">&amp;</span>record.sources {
+<a href=#1257 id=1257 data-nosnippet>1257</a>            <span class="kw">if </span><span class="kw-2">*</span>budget == <span class="number">0 </span>{
+<a href=#1258 id=1258 data-nosnippet>1258</a>                <span class="comment">// Node budget exhausted: stop emitting siblings, flag truncated.
+<a href=#1259 id=1259 data-nosnippet>1259</a>                </span>truncated = <span class="bool-val">true</span>;
+<a href=#1260 id=1260 data-nosnippet>1260</a>                <span class="kw">break</span>;
+<a href=#1261 id=1261 data-nosnippet>1261</a>            }
+<a href=#1262 id=1262 data-nosnippet>1262</a>            <span class="kw-2">*</span>budget -= <span class="number">1</span>;
+<a href=#1263 id=1263 data-nosnippet>1263</a>            <span class="kw">let </span>child = <span class="self">self</span>.build_breakdown(
+<a href=#1264 id=1264 data-nosnippet>1264</a>                <span class="kw-2">*</span>source,
+<a href=#1265 id=1265 data-nosnippet>1265</a>                tt,
+<a href=#1266 id=1266 data-nosnippet>1266</a>                valid_now,
+<a href=#1267 id=1267 data-nosnippet>1267</a>                historical,
+<a href=#1268 id=1268 data-nosnippet>1268</a>                memo,
+<a href=#1269 id=1269 data-nosnippet>1269</a>                max_depth,
+<a href=#1270 id=1270 data-nosnippet>1270</a>                depth + <span class="number">1</span>,
+<a href=#1271 id=1271 data-nosnippet>1271</a>                budget,
+<a href=#1272 id=1272 data-nosnippet>1272</a>                stack,
+<a href=#1273 id=1273 data-nosnippet>1273</a>            );
+<a href=#1274 id=1274 data-nosnippet>1274</a>            truncated |= child.truncated;
+<a href=#1275 id=1275 data-nosnippet>1275</a>            children.push(child);
+<a href=#1276 id=1276 data-nosnippet>1276</a>        }
+<a href=#1277 id=1277 data-nosnippet>1277</a>
+<a href=#1278 id=1278 data-nosnippet>1278</a>        stack.remove(<span class="kw-2">&amp;</span>vid);
+<a href=#1279 id=1279 data-nosnippet>1279</a>
+<a href=#1280 id=1280 data-nosnippet>1280</a>        TrustBreakdown {
+<a href=#1281 id=1281 data-nosnippet>1281</a>            reference,
+<a href=#1282 id=1282 data-nosnippet>1282</a>            status,
+<a href=#1283 id=1283 data-nosnippet>1283</a>            confidence,
+<a href=#1284 id=1284 data-nosnippet>1284</a>            source: ConfidenceSource::Computed,
+<a href=#1285 id=1285 data-nosnippet>1285</a>            combinator: <span class="prelude-val">Some</span>(combinator),
+<a href=#1286 id=1286 data-nosnippet>1286</a>            children,
+<a href=#1287 id=1287 data-nosnippet>1287</a>            truncated,
+<a href=#1288 id=1288 data-nosnippet>1288</a>        }
+<a href=#1289 id=1289 data-nosnippet>1289</a>    }
+<a href=#1290 id=1290 data-nosnippet>1290</a>}
+<a href=#1291 id=1291 data-nosnippet>1291</a>
+<a href=#1292 id=1292 data-nosnippet>1292</a><span class="doccomment">/// The displayed confidence and [`ConfidenceSource`] of a leaf fact (no visible
+<a href=#1293 id=1293 data-nosnippet>1293</a>/// lineage): its declared confidence, or the per-label missing-confidence
+<a href=#1294 id=1294 data-nosnippet>1294</a>/// policy value when none was written.
+<a href=#1295 id=1295 data-nosnippet>1295</a></span><span class="kw">fn </span>leaf_confidence_source(db: <span class="kw-2">&amp;</span>AletheiaDB, resolved: <span class="kw-2">&amp;</span>ResolvedRef) -&gt; (f64, ConfidenceSource) {
+<a href=#1296 id=1296 data-nosnippet>1296</a>    <span class="kw">match </span>resolved.confidence {
+<a href=#1297 id=1297 data-nosnippet>1297</a>        <span class="prelude-val">Some</span>(c) =&gt; (clamp01(c), ConfidenceSource::Declared),
+<a href=#1298 id=1298 data-nosnippet>1298</a>        <span class="prelude-val">None </span>=&gt; {
+<a href=#1299 id=1299 data-nosnippet>1299</a>            <span class="kw">let </span>value = <span class="kw">match </span>db.trust_policy_for_label(<span class="kw-2">&amp;</span>resolved.label).missing {
+<a href=#1300 id=1300 data-nosnippet>1300</a>                MissingConfidencePolicy::Zero =&gt; <span class="number">0.0</span>,
+<a href=#1301 id=1301 data-nosnippet>1301</a>                MissingConfidencePolicy::Neutral | MissingConfidencePolicy::Ignore =&gt; NEUTRAL,
+<a href=#1302 id=1302 data-nosnippet>1302</a>            };
+<a href=#1303 id=1303 data-nosnippet>1303</a>            (value, ConfidenceSource::Missing)
+<a href=#1304 id=1304 data-nosnippet>1304</a>        }
+<a href=#1305 id=1305 data-nosnippet>1305</a>    }
+<a href=#1306 id=1306 data-nosnippet>1306</a>}
+<a href=#1307 id=1307 data-nosnippet>1307</a>
+<a href=#1308 id=1308 data-nosnippet>1308</a><span class="doccomment">/// Classify a version's valid interval into a terminal source, if any, relative
+<a href=#1309 id=1309 data-nosnippet>1309</a>/// to the valid-time evaluation coordinate `valid_now` (defaults to wallclock
+<a href=#1310 id=1310 data-nosnippet>1310</a>/// now).
 <a href=#1311 id=1311 data-nosnippet>1311</a>///
-<a href=#1312 id=1312 data-nosnippet>1312</a>/// `not_yet_recorded` is `true` when the absence is because the fact **predates**
-<a href=#1313 id=1313 data-nosnippet>1313</a>/// the evaluation transaction time (versions exist but were all recorded later) —
-<a href=#1314 id=1314 data-nosnippet>1314</a>/// not a retraction, so it must not flag `has_retracted_inputs` (adversarial #7).
-<a href=#1315 id=1315 data-nosnippet>1315</a>/// It is `false` for a genuinely dangling / deleted-from-current-state fact.
-<a href=#1316 id=1316 data-nosnippet>1316</a></span><span class="kw">fn </span>absent_ref(not_yet_recorded: bool) -&gt; ResolvedRef {
-<a href=#1317 id=1317 data-nosnippet>1317</a>    ResolvedRef {
-<a href=#1318 id=1318 data-nosnippet>1318</a>        version: VersionId::new_unchecked(<span class="number">0</span>),
-<a href=#1319 id=1319 data-nosnippet>1319</a>        status: FactStatus::Absent,
-<a href=#1320 id=1320 data-nosnippet>1320</a>        confidence: <span class="prelude-val">None</span>,
-<a href=#1321 id=1321 data-nosnippet>1321</a>        label: String::new(),
-<a href=#1322 id=1322 data-nosnippet>1322</a>        terminal: <span class="prelude-val">Some</span>(ConfidenceSource::Absent),
-<a href=#1323 id=1323 data-nosnippet>1323</a>        not_yet_recorded,
-<a href=#1324 id=1324 data-nosnippet>1324</a>    }
-<a href=#1325 id=1325 data-nosnippet>1325</a>}
-<a href=#1326 id=1326 data-nosnippet>1326</a>
-<a href=#1327 id=1327 data-nosnippet>1327</a><span class="attr">#[cfg(test)]
-<a href=#1328 id=1328 data-nosnippet>1328</a></span><span class="kw">mod </span>tests;
+<a href=#1312 id=1312 data-nosnippet>1312</a>/// - An **empty** interval (`start == end`) is a delete tombstone
+<a href=#1313 id=1313 data-nosnippet>1313</a>///   ([`ConfidenceSource::Absent`]).
+<a href=#1314 id=1314 data-nosnippet>1314</a>/// - An interval that has **ended** as of `valid_now` (`end &lt;= valid_now`) is an
+<a href=#1315 id=1315 data-nosnippet>1315</a>///   Issue #3230 retraction / natural expiry ([`ConfidenceSource::Retracted`]).
+<a href=#1316 id=1316 data-nosnippet>1316</a>/// - Otherwise the interval is live — open, or closed but still containing (or
+<a href=#1317 id=1317 data-nosnippet>1317</a>///   entirely ahead of) `valid_now` — and contributes its confidence (`None`).
+<a href=#1318 id=1318 data-nosnippet>1318</a>///
+<a href=#1319 id=1319 data-nosnippet>1319</a>/// Keying terminality on `valid_now` rather than merely on `is_closed()` is the
+<a href=#1320 id=1320 data-nosnippet>1320</a>/// Group 2 fix: a fact retracted **effective-future** (still valid now) and a
+<a href=#1321 id=1321 data-nosnippet>1321</a>/// naturally-bounded interval that currently **contains** now are both LIVE, not
+<a href=#1322 id=1322 data-nosnippet>1322</a>/// scored `0.0`.
+<a href=#1323 id=1323 data-nosnippet>1323</a>///
+<a href=#1324 id=1324 data-nosnippet>1324</a>/// **v1: terminality is END-only.** A not-yet-valid input (`start &gt; valid_now`,
+<a href=#1325 id=1325 data-nosnippet>1325</a>/// e.g. a #3221 future-dated create) is deliberately still classified live and
+<a href=#1326 id=1326 data-nosnippet>1326</a>/// contributes its confidence at a coordinate before it is valid — the inverse
+<a href=#1327 id=1327 data-nosnippet>1327</a>/// of the tx-time `not_yet_recorded` carve-out. This is a conscious v1 decision;
+<a href=#1328 id=1328 data-nosnippet>1328</a>/// symmetric not-yet-valid (Absent-class) handling that gates on interval START
+<a href=#1329 id=1329 data-nosnippet>1329</a>/// is a tracked follow-up.
+<a href=#1330 id=1330 data-nosnippet>1330</a></span><span class="kw">fn </span>classify_valid_interval(
+<a href=#1331 id=1331 data-nosnippet>1331</a>    start: Timestamp,
+<a href=#1332 id=1332 data-nosnippet>1332</a>    end: Timestamp,
+<a href=#1333 id=1333 data-nosnippet>1333</a>    valid_now: Timestamp,
+<a href=#1334 id=1334 data-nosnippet>1334</a>) -&gt; <span class="prelude-ty">Option</span>&lt;ConfidenceSource&gt; {
+<a href=#1335 id=1335 data-nosnippet>1335</a>    <span class="kw">if </span>start == end {
+<a href=#1336 id=1336 data-nosnippet>1336</a>        <span class="kw">return </span><span class="prelude-val">Some</span>(ConfidenceSource::Absent);
+<a href=#1337 id=1337 data-nosnippet>1337</a>    }
+<a href=#1338 id=1338 data-nosnippet>1338</a>    <span class="kw">if </span>end &lt;= valid_now {
+<a href=#1339 id=1339 data-nosnippet>1339</a>        <span class="prelude-val">Some</span>(ConfidenceSource::Retracted)
+<a href=#1340 id=1340 data-nosnippet>1340</a>    } <span class="kw">else </span>{
+<a href=#1341 id=1341 data-nosnippet>1341</a>        <span class="prelude-val">None
+<a href=#1342 id=1342 data-nosnippet>1342</a>    </span>}
+<a href=#1343 id=1343 data-nosnippet>1343</a>}
+<a href=#1344 id=1344 data-nosnippet>1344</a>
+<a href=#1345 id=1345 data-nosnippet>1345</a><span class="doccomment">/// A resolved reference for an absent fact.
+<a href=#1346 id=1346 data-nosnippet>1346</a>///
+<a href=#1347 id=1347 data-nosnippet>1347</a>/// `not_yet_recorded` is `true` when the absence is because the fact **predates**
+<a href=#1348 id=1348 data-nosnippet>1348</a>/// the evaluation transaction time (versions exist but were all recorded later) —
+<a href=#1349 id=1349 data-nosnippet>1349</a>/// not a retraction, so it must not flag `has_retracted_inputs` (adversarial #7).
+<a href=#1350 id=1350 data-nosnippet>1350</a>/// It is `false` for a genuinely dangling / deleted-from-current-state fact.
+<a href=#1351 id=1351 data-nosnippet>1351</a></span><span class="kw">fn </span>absent_ref(not_yet_recorded: bool) -&gt; ResolvedRef {
+<a href=#1352 id=1352 data-nosnippet>1352</a>    ResolvedRef {
+<a href=#1353 id=1353 data-nosnippet>1353</a>        version: VersionId::new_unchecked(<span class="number">0</span>),
+<a href=#1354 id=1354 data-nosnippet>1354</a>        status: FactStatus::Absent,
+<a href=#1355 id=1355 data-nosnippet>1355</a>        confidence: <span class="prelude-val">None</span>,
+<a href=#1356 id=1356 data-nosnippet>1356</a>        label: String::new(),
+<a href=#1357 id=1357 data-nosnippet>1357</a>        terminal: <span class="prelude-val">Some</span>(ConfidenceSource::Absent),
+<a href=#1358 id=1358 data-nosnippet>1358</a>        not_yet_recorded,
+<a href=#1359 id=1359 data-nosnippet>1359</a>    }
+<a href=#1360 id=1360 data-nosnippet>1360</a>}
+<a href=#1361 id=1361 data-nosnippet>1361</a>
+<a href=#1362 id=1362 data-nosnippet>1362</a><span class="attr">#[cfg(test)]
+<a href=#1363 id=1363 data-nosnippet>1363</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

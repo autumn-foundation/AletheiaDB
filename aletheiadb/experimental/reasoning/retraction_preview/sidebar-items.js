@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["falls_below"],"struct":["ConclusionImpact","RatedFact","RatingImpact","RetractionPreview","RetractionPreviewQuery","SourceRatingPreview","SourceRatingQuery"]};
+window.SIDEBAR_ITEMS = {"fn":["falls_below"],"struct":["ConclusionImpact","PremiseCheck","RatedFact","RatingImpact","RetractionPreview","RetractionPreviewQuery","SourceRatingPreview","SourceRatingQuery","VerificationPlan","VerificationQuery"]};
