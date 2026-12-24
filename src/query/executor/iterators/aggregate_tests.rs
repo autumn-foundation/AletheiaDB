@@ -130,7 +130,7 @@ fn reference_value(spec: &AggregateSpec, rows: &[&Cells]) -> PropertyValue {
     let best = |want| {
         let mut best: Option<PropertyValue> = None;
         for v in &values {
-            if best.as_ref().is_none_or(|b| compare_property(v, b) == want) {
+            if best.as_ref().is_none_or(|b| v.total_order(b) == want) {
                 best = Some(v.clone());
             }
         }

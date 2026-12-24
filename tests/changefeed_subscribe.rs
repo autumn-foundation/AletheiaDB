@@ -39,6 +39,15 @@ fn key_set(records: &[ChangeRecord]) -> BTreeSet<(i64, u32, u8, u64, u64)> {
     records.iter().map(key).collect()
 }
 
+/// The resume token positioned at `r`, in the encoding `resume_token()` returns.
+fn token(r: &ChangeRecord) -> String {
+    let (wallclock, logical, kind, entity, version) = key(r);
+    format!("{wallclock}:{logical}:{kind}:{entity}:{version}")
+        .bytes()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 #[test]
 fn filterless_subscription_receives_all_changes_in_order() {
     let db = AletheiaDB::new().unwrap();
@@ -721,6 +730,52 @@ fn concurrent_writers_union_equals_ground_truth() {
             "trial {trial}: union(live-delivered, resume-pull) must miss zero events"
         );
     }
+}
+
+/// Issue #4063: the documented catch-up loop (subscribe, pull from the resume token, wait,
+/// keep the new resume token) must see every commit while a writer runs. Each pass makes a
+/// new subscription, so commits keep landing in the subscribe window.
+#[test]
+fn catch_up_loop_under_concurrent_writes_misses_nothing() {
+    const WRITES: usize = 1_000;
+
+    let db = Arc::new(AletheiaDB::new().unwrap());
+    let writer = {
+        let db = Arc::clone(&db);
+        std::thread::spawn(move || {
+            for i in 0..WRITES {
+                db.create_node("W", props(&i.to_string())).unwrap();
+            }
+        })
+    };
+
+    let mut seen = BTreeSet::new();
+    let mut resume = None;
+    loop {
+        // Read before the pass: a pass that starts after the last commit is complete.
+        let writer_done = writer.is_finished();
+        let sub = db.subscribe_changes(ChangeFilter::all()).unwrap();
+        let mut query = ChangeFeedQuery::new(Timestamp::from(0), TIMESTAMP_MAX, 100_000);
+        query.cursor = resume.clone();
+        let missed = db.list_changes(&query).unwrap().changes;
+        if let Some(last) = missed.last() {
+            resume = Some(token(last));
+            seen.extend(key_set(&missed));
+            continue;
+        }
+        let live = sub.recv_timeout(Duration::from_millis(2)).unwrap();
+        seen.extend(key_set(&live));
+        resume = sub.resume_token();
+        if writer_done && live.is_empty() {
+            break;
+        }
+    }
+    writer.join().unwrap();
+
+    let truth = key_set(&ground_truth(&db));
+    assert_eq!(truth.len(), WRITES);
+    let lost: Vec<_> = truth.difference(&seen).collect();
+    assert!(lost.is_empty(), "lost {} commits: {lost:?}", lost.len());
 }
 
 // ── Per-principal subscription quota (Issue #3678) ──────────────────────────

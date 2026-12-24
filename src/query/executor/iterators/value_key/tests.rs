@@ -66,6 +66,43 @@ fn different_values_have_different_keys() {
     }
 }
 
+/// `DISTINCT` and `ORDER BY` agree: two values share a key exactly when neither
+/// sorts before the other.
+#[test]
+fn keys_agree_with_the_sort_order() {
+    let mut values = vec![
+        Null,
+        Bool(false),
+        Bool(true),
+        Int(0),
+        Int(1),
+        Int((1 << 53) + 1),
+        Int(i64::MAX),
+        Int(i64::MIN),
+        Float(-0.0),
+        Float(0.0),
+        Float(1.0),
+        Float(1.5),
+        Float(9_007_199_254_740_992.0),
+        Float(9_223_372_036_854_775_808.0),
+        Float(i64::MIN as f64),
+        Float(f64::INFINITY),
+        Float(f64::NAN),
+        Float(-f64::NAN),
+        PropertyValue::from("1"),
+        Bytes(Arc::from([1])),
+        Vector(Arc::from([0.0, 1.0])),
+        Vector(Arc::from([-0.0, 1.0])),
+    ];
+    let lists: Vec<_> = values.iter().map(|v| list(vec![v.clone()])).collect();
+    values.extend(lists);
+    for a in &values {
+        for b in &values {
+            assert_eq!(same(a, b), a.total_order(b).is_eq(), "{a:?} and {b:?}");
+        }
+    }
+}
+
 proptest! {
     /// Within `±2^53`, where `f64` is exact, the key agrees with numeric `=`.
     #[test]
