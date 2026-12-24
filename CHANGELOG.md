@@ -7,8 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The `aletheia` CLI builds again with the `parquet` feature, and `aletheia
+  import --mode history` with no database configured is refused like the other
+  verbs.
+- Source track record (experimental, `semantic-temporal`):
+  `AletheiaDB::source_track_record(&TrackRecordQuery)` answers "how often has
+  this source been right?". Every property value a write set is a claim that
+  later writes leave standing (`holds`), overtake (`outdated`), correct
+  (`mistaken`) or delete (`withdrawn`). Per source: the counts, the mistakes
+  with the write that corrected each, stated confidence against outcome, and
+  the confidence its record supports. Read-only.
 ### Changed
 
+- **Point-in-time finds make far fewer allocations.** Every as-of read of a
+  node or edge put the version it found in a one-element heap list.
+  `TemporalIndexes` now keeps up to two visible versions inline. On the
+  point-in-time find workload (`find_nodes_at_time`,
+  `find_nodes_by_property_at`, `schema_as_of`), the reads make 97% fewer
+  allocations and run 16% fewer instructions.
+### Added
+
+- Verification priority (experimental, `semantic-reasoning`):
+  `AletheiaDB::verification_priority(&VerificationQuery)` ranks the premises
+  of one conclusion by how far re-checking each could move it: the
+  conclusion's computed confidence if the premise is confirmed (confidence
+  `1.0`) and if it is refuted (retracted), the spread between them, and
+  whether the answer decides the side of an optional threshold. Read-only.
+- Breaking sets (experimental, `semantic-reasoning`):
+  `AletheiaDB::breaking_sets(&BreakingSetQuery)` answers "how many premises
+  must be wrong before this conclusion falls below a line, and which ones?".
+  It lists the minimal sets of premises that, discredited together (read at
+  confidence `0.0`), put the conclusion's computed confidence below the
+  threshold, smallest first, within a size and an evaluation budget.
+  Read-only.
+### Fixed
+
+- The `aletheia` CLI uses the same check as the servers to decide whether a
+  live daemon owns a data directory. On Windows its own copy ran whichever
+  `tasklist` came first in the search order, and read a failed run as "no
+  daemon" (Issue #4061).
+- `Archetype::analyze` (experimental, `semantic-characterization`) no longer
+  panics when a node's vector contains NaN or infinity. It returns
+  `VectorError::InvalidVector`, which names the node and the property. It
+  returns the same error when the sum of the vectors overflows `f32`, which
+  gave wrong scores before (Issue #4111).
+- MCP token budgets: re-issuing a request at the `min_viable_bytes` a too-small
+  budget error reports now succeeds. Only the `min_viable_tokens` form was
+  checked, so a `query` could be refused a second time with a minimum 4 bytes
+  higher. (#4093)
+### Changed
+
+- **Breaking (Rust API):** `query::ir::Predicate` has two new variants,
+  `HasLabel` and `HasNodeId`. An exhaustive `match` on it must handle them.
+- AQL refuses an inline `id` that is not a node id, such as `(n {id: 'x'})` or
+  an unbound `$param`. Before, the `id` was ignored and every node matched.
+
+### Fixed
+
+- AQL and single-variable Cypher apply the label of every node in a `MATCH`
+  pattern. `MATCH (a:Person)-[:KNOWS]->(b:Company) RETURN b` returned people
+  too, because only the first node's label was used. This covers middle nodes,
+  variable-length hops and `OPTIONAL MATCH`. AQL also applies the inline
+  properties of later nodes, where `id` is the node id as on the first node
+  (#4116).
+- A label filter that runs after the scan matches. AQL
+  `MATCH (n:Person {id: 0})`, the query builder's `.with_label()` and SQL
+  `KNN('table', ...)` returned no rows (#4121).
 - Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
   worker threads instead of starting one per call. With four concurrent
   callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and
@@ -42,13 +106,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A vector search that names a metric the index does not have gives the rows of
-  that metric (Issue #4119). AQL `SIMILAR TO ... USING`, SQL `<=>` / `<->` and
-  `find_similar_with_metric` ignored it and returned the index's order. Such a
-  search is now exact: it scans the nodes, and the plan shows
-  `ExactVectorSearch`.
-- A query on the default vector property reads `embedding`. With several vector
-  indexes it read the property that is first in the alphabet.
 - A transaction with more than about 1,022 writes commits with the default WAL
   configuration (#4106). The commit failed with `CapacityExceeded` when the
   transaction had more WAL entries than one stripe has slots
@@ -56,6 +113,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the 50,000 operations that a transaction accepts. Applies to
   the `Synchronous`, `GroupCommit` and `AsyncBatched` modes; `Async` was not
   affected.
+- A vector search that names a metric the index does not have gives the rows of
+  that metric (Issue #4119). AQL `SIMILAR TO ... USING`, SQL `<=>` / `<->` and
+  `find_similar_with_metric` ignored it and returned the index's order. Such a
+  search is now exact: it scans the nodes, and the plan shows
+  `ExactVectorSearch`.
+- A query on the default vector property reads `embedding`. With several vector
+  indexes it read the property that is first in the alphabet.
+- The changefeed catch-up loop no longer skips changes that commit while a
+  subscription is being created (#4063). `subscribe_changes` now waits for a
+  commit in progress, so each commit is either visible to `list_changes` or
+  delivered live. This covers the Rust API, MCP `await_changes`, and HTTP
+  `/changes/await` and `/changes/stream`. `await_changes` also returns changes
+  whose commit timestamp is ahead of the wallclock; before, it skipped them or
+  refused its own `resume_token`.
 ### Fixed
 
 - MCP token budgets: the resume call of a cut `list_nodes`, `traverse` or

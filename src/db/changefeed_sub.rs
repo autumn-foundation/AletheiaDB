@@ -53,19 +53,7 @@ impl AletheiaDB {
     /// ```
     #[must_use = "the returned Subscription must be held to keep receiving changes"]
     pub fn subscribe_changes(&self, filter: ChangeFilter) -> Result<Subscription> {
-        // Capture the committed frontier as the subscription's initial resume anchor
-        // (Issue #3375 review F4). Reading `current_timestamp` (lock order class 1, taken
-        // alone here) snapshots the last commit's HLC; any future commit gets a strictly
-        // greater timestamp, so `baseline_after(frontier)` is a gap-free "resume from where I
-        // subscribed" cursor even before the consumer drains its first event. Poison-recover
-        // the guard so a panicked writer elsewhere can never make subscribe unwind.
-        // Lock-free frontier read: no guard to poison, so a panicking writer
-        // elsewhere can no longer make subscribe unwind (it previously had to
-        // recover the poisoned guard by hand).
-        let frontier = self.current_timestamp.load();
-        let baseline = crate::core::changefeed::ChangeCursor::baseline_after(frontier);
-        self.changefeed
-            .subscribe_with_baseline(filter, Some(baseline))
+        self.subscribe_at_frontier(None, filter)
     }
 
     /// Subscribe to the push changefeed on behalf of an authenticated principal,
@@ -92,16 +80,45 @@ impl AletheiaDB {
         principal_key: Option<&str>,
         filter: ChangeFilter,
     ) -> Result<Subscription> {
-        // Lock-free frontier read: no guard to poison, so a panicking writer
-        // elsewhere can no longer make subscribe unwind (it previously had to
-        // recover the poisoned guard by hand).
-        let frontier = self.current_timestamp.load();
+        self.subscribe_at_frontier(principal_key, filter)
+    }
+
+    /// Register a subscription with no commit in flight, and seed its resume anchor
+    /// with the committed frontier.
+    ///
+    /// A commit holds `current_timestamp` from the moment it takes its timestamp
+    /// and checks for subscribers until its writes are visible to `list_changes`.
+    /// Holding the same lock across the registration puts every commit on one side
+    /// of it (Issue #4063):
+    ///
+    /// - a commit before it is visible to `list_changes` when this returns, and is
+    ///   at or below the anchor;
+    /// - a commit after it sees the subscriber, so it is delivered live, and is
+    ///   above the anchor.
+    ///
+    /// Reading the frontier without the lock leaves a third case: a commit that has
+    /// its timestamp but is neither visible nor due for delivery, which the anchor
+    /// then skips. The wait is bounded by the commits ahead in the lock queue. The
+    /// broadcaster's registry lock is a leaf, so taking it here keeps the lock order.
+    fn subscribe_at_frontier(
+        &self,
+        principal_key: Option<&str>,
+        filter: ChangeFilter,
+    ) -> Result<Subscription> {
+        let clock = self.current_timestamp.lock();
+        let frontier = match &clock {
+            Ok(guard) => **guard,
+            // A committer panicked. Every later commit fails on the poisoned lock,
+            // so no commit can be in flight and the bare frontier is exact.
+            Err(_) => self.current_timestamp.load(),
+        };
         let baseline = crate::core::changefeed::ChangeCursor::baseline_after(frontier);
         self.changefeed.subscribe_with_baseline_and_principal(
             filter,
             Some(baseline),
             principal_key.map(str::to_string),
         )
+        // `clock` drops here, after the registration.
     }
 
     /// Live changefeed subscription counts per principal bucket (Issue #3678),
@@ -123,3 +140,6 @@ impl AletheiaDB {
         self.changefeed.subscription_count()
     }
 }
+
+#[cfg(test)]
+mod tests;

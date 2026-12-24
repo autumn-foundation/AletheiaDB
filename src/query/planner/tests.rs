@@ -229,8 +229,10 @@ fn test_filter_label_planning() {
     let query = QueryBuilder::new().scan(None).with_label("Person").build();
 
     let plan = planner.plan(query).unwrap();
-    // with_label gets converted to Filter with _label predicate
-    assert!(matches!(plan.root, PhysicalOp::Filter { .. }));
+    assert!(matches!(
+        &plan.root,
+        PhysicalOp::Filter { predicate: Predicate::HasLabel(label), .. } if label == "Person"
+    ));
 }
 
 // ==================== Limit/Skip Tests ====================

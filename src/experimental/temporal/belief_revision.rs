@@ -62,6 +62,11 @@
 //! [`PremiseVerdict`] for the verdicts and
 //! `docs/plans/2026-12-23-decision-review.md` for the rule.
 //!
+//! # Source track record: how often has this source been right?
+//!
+//! `AletheiaDB::source_track_record` turns the same histories into a score
+//! per provenance source. See the `track_record` submodule.
+//!
 //! # Worked example — correction vs world-change on the same entity
 //!
 //! ```rust,no_run
@@ -92,11 +97,17 @@ use crate::AletheiaDB;
 use crate::core::error::{Error, QueryError, Result, StorageError};
 use crate::core::history::{EntityHistory, VersionDiff, VersionInfo};
 use crate::core::id::{EntityId, VersionId};
-use crate::core::interning::InternedString;
+use crate::core::interning::{GLOBAL_INTERNER, InternedString};
 use crate::core::lineage::LineageRef;
 use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::provenance::Provenance;
 use crate::core::temporal::{BiTemporalInterval, Timestamp, time};
+
+pub mod track_record;
+
+pub use track_record::{
+    Calibration, ClaimFate, Mistake, SourceTrackRecord, TrackRecordQuery, TrackRecordReport,
+};
 
 /// Default number of revisions returned when `RevisionOptions::limit` is unset.
 pub const DEFAULT_REVISION_LIMIT: usize = 100;
@@ -1010,6 +1021,133 @@ impl AletheiaDB {
                 }))
             }
         }
+    }
+}
+
+impl AletheiaDB {
+    /// Score every provenance source by what became of its claims: how many
+    /// were corrected since, how that compares with the confidence it stated,
+    /// and the confidence its record supports. See [`track_record`] for the
+    /// rule and its limits.
+    ///
+    /// Reads across namespaces. Rebuilds the history of every entity in scope,
+    /// taking the `historical` read guard once per entity, so an entity written
+    /// during the scan is judged as of its own read.
+    ///
+    /// # Errors
+    ///
+    /// - `INVALID_ARGUMENT` for a `max_entities` of 0 or an empty filter.
+    /// - A storage error if a version's properties cannot be rebuilt.
+    pub fn source_track_record(&self, query: &TrackRecordQuery) -> Result<TrackRecordReport> {
+        query.validate()?;
+        let (entities, sampled) = self.track_record_entities(query);
+        let mut recorder = track_record::TrackRecorder::new(query);
+        recorder.report.sampled = sampled;
+        for entity in entities {
+            let Some((history, gone)) = self.complete_history(entity)? else {
+                recorder.report.entities_skipped += 1;
+                continue;
+            };
+            #[cfg(feature = "audit-export")]
+            recorder.add(entity, &history, gone, Self::is_sealed);
+            #[cfg(not(feature = "audit-export"))]
+            recorder.add(entity, &history, gone, |_| false);
+        }
+        Ok(recorder.finish())
+    }
+
+    /// The entities in scope, nodes then edges, and whether a cap left any out.
+    fn track_record_entities(&self, query: &TrackRecordQuery) -> (Vec<EntityId>, bool) {
+        let label = query.label.as_deref();
+        let in_scope = |found: Option<InternedString>| {
+            label.is_none_or(|wanted| {
+                found
+                    .is_some_and(|l| GLOBAL_INTERNER.resolve_with(l, |s| s == wanted) == Some(true))
+            })
+        };
+        let historical = self.historical.read();
+        let mut nodes = historical.versioned_node_ids();
+        let mut edges = historical.versioned_edge_ids();
+        if label.is_some() {
+            nodes.retain(|&id| {
+                let head = historical.get_current_node_version(id);
+                in_scope(
+                    head.and_then(|v| historical.get_node_version(v))
+                        .map(|v| v.label),
+                )
+            });
+            edges.retain(|&id| {
+                let head = historical.get_current_edge_version(id);
+                in_scope(
+                    head.and_then(|v| historical.get_edge_version(v))
+                        .map(|v| v.label),
+                )
+            });
+        }
+        // As in the half-life scan, a configured cap of 0 is ignored.
+        let cap = match historical.max_schema_as_of_entities() {
+            0 => query.max_entities,
+            configured => query.max_entities.min(configured),
+        };
+        drop(historical);
+
+        let sampled = nodes.len() > cap || edges.len() > cap;
+        nodes.sort_unstable();
+        nodes.truncate(cap);
+        edges.sort_unstable();
+        edges.truncate(cap);
+        let entities = nodes
+            .into_iter()
+            .map(EntityId::Node)
+            .chain(edges.into_iter().map(EntityId::Edge))
+            .collect();
+        (entities, sampled)
+    }
+
+    /// An entity's history with crypto-shred designated values unsealed, and
+    /// whether its last write deleted or retracted it. `None` if its first
+    /// version is no longer in the hot tier.
+    fn complete_history(&self, entity: EntityId) -> Result<Option<(EntityHistory, bool)>> {
+        let (history, gone) = {
+            let historical = self.historical.read();
+            // Every write that keeps an entity leaves an open-ended head.
+            let (created, head, history) = match entity {
+                EntityId::Node(id) => (
+                    historical.node_creation_time(id),
+                    historical
+                        .get_current_node_version(id)
+                        .and_then(|v| historical.get_node_version(v))
+                        .map(|v| v.temporal),
+                    historical.get_node_history(id),
+                ),
+                EntityId::Edge(id) => (
+                    historical.edge_creation_time(id),
+                    historical
+                        .get_current_edge_version(id)
+                        .and_then(|v| historical.get_edge_version(v))
+                        .map(|v| v.temporal),
+                    historical.get_edge_history(id),
+                ),
+            };
+            let (Some(_), Some(head)) = (created, head) else {
+                return Ok(None);
+            };
+            (history?, head.valid_time().is_closed())
+        };
+        #[cfg(feature = "audit-export")]
+        let history = {
+            let mut history = history;
+            let raw_id = match entity {
+                EntityId::Node(id) => id.as_u64(),
+                EntityId::Edge(id) => id.as_u64(),
+            };
+            for version in &mut history.versions {
+                let sealed = std::mem::take(&mut version.properties);
+                version.properties = self.materialize_shred(raw_id, sealed).0;
+            }
+            history
+        };
+        Ok(Some((history, gone)))
     }
 }
 
