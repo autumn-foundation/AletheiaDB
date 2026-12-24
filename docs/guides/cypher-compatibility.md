@@ -208,6 +208,11 @@ can be produced. The suite pins the exact variant and a message substring.
 
 ## 3. Known limitations (executes, with documented caveats)
 
+- **A single hop is relationship-distinct**, as in openCypher (#4100): one row
+  per matching relationship, so parallel relationships and self-loops all count.
+  The single hops of one pattern never use the same relationship twice, so
+  `(a)-[:R]->(b)<-[:R]-(c)` does not bind `c` to `a` through the edge that
+  reached `b`. Only variable-length patterns have the caveat below.
 - **Variable-length matching is node-distinct / shortest-path**, a deliberate v1
   simplification of openCypher **trail** (path-enumeration) semantics: each
   distinct target is bound once at its *shortest* hop-distance. A node whose

@@ -851,6 +851,10 @@ let results = db.execute_cypher_with_params("MATCH (n:Person {name: $name}) RETU
   earlier variable is rejected, and comma-separated patterns per optional
   clause are rejected (no variable-binding analysis yet -- all three would
   silently produce wrong rows)
+- Single hop: `-[:KNOWS]->` gives one row per matching relationship, as in
+  openCypher. Parallel relationships give one row each and a self-loop gives one
+  row, whether or not the query names the relationship. The hops of one pattern
+  never use the same relationship twice (Issue #4100)
 - Variable-depth: `-[:KNOWS*1..3]->` -- binds the far node to every node
   reachable within the range (Issue #548); `*min..max`, `*..max`, `*min..`,
   `*n`, and bare `*` are all honored. **Known v1 limitations**: (1) matching is

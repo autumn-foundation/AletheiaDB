@@ -312,7 +312,11 @@ impl Default for QueryBuilder<state::Initial> {
 }
 
 impl QueryBuilder<state::HasNodes> {
-    /// Traverse outgoing edges with a specific label
+    /// Traverse outgoing edges with a specific label.
+    ///
+    /// Gives one row per edge. Parallel edges to one node give that node more
+    /// than once; add [`distinct`](Self::distinct) to get each node once. A
+    /// later hop does not cross an edge that an earlier single hop crossed.
     #[must_use]
     pub fn traverse(self, label: &str) -> QueryBuilder<state::HasTraversalResults> {
         self.add_op(QueryOp::TraverseOut {
@@ -783,6 +787,15 @@ impl<S: QueryState> QueryBuilder<S> {
     #[must_use]
     pub fn limit(self, n: usize) -> Self {
         self.add_op_same(QueryOp::Limit(n))
+    }
+
+    /// Keep one row per entity: the first one.
+    ///
+    /// A single-hop traversal gives one row per edge, so parallel edges to one
+    /// node give that node more than once. Use this to get each node once.
+    #[must_use]
+    pub fn distinct(self) -> Self {
+        self.add_op_same(QueryOp::Distinct)
     }
 
     /// Skip a number of results

@@ -467,6 +467,11 @@ property is a null column.
 | `RETURN b.x`, `b` the last node | `QueryOp::Project(vec!["x"])` |
 | `RETURN` or `ORDER BY` on another variable | `QueryOp::Variables(...)` (see [Returned Variables](#returned-variables-issue-4001)) |
 
+A single hop gives one row per matching edge. Parallel edges give one row each
+and a self-loop gives one row, whether or not the query names the edge. The
+single hops of one pattern never cross the same edge twice. A hop with a depth
+range gives each reachable node once, at its shortest distance.
+
 ### Predicate Mapping
 
 | Query Predicate | IR Predicate |

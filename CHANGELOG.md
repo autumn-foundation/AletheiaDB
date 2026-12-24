@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `QueryBuilder::distinct()` keeps one row per entity.
+
+### Fixed
+
+- A single-hop pattern in AQL, Cypher, SQL `MATCH` and `QueryBuilder` gives one
+  row per matching edge, as in openCypher (Issue #4100). Before, parallel edges
+  to one node gave one row and a self-loop gave none, unless the query read an
+  edge property, so `RETURN COUNT(r)` was too low and an always-true `WHERE`
+  raised it. An undirected hop gives a self-loop once. The single hops of one
+  pattern no longer cross the same edge twice, so `(a)-[:R]->(b)<-[:R]-(c)` does
+  not bind `c` to `a` through one edge. Use `RETURN DISTINCT` or
+  `QueryBuilder::distinct()` for one row per node. `traverse_and_rank`,
+  `traverse_and_rank_at_time` and the MCP `hybrid_query` tool still give each
+  node once. Variable-length patterns do not change.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

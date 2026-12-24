@@ -811,6 +811,7 @@ impl QueryExecutor {
             *temporal_context,
         )
         .bind_edges(needs.bind_edge)
+        .record_crossed(needs.crossed)
         .emit_paths(needs.paths);
         if self.scope_is_restricting()
             && let Some(scope) = &self.scope
@@ -1052,6 +1053,9 @@ struct RowNeeds {
     /// Some reader sees `QueryRow::path` (see [`plan_reads_paths`]). When
     /// `false`, `IndexedTraversal` does not build a path for each row.
     paths: bool,
+    /// The plan has more than one hop, so a hop must skip the edges that the
+    /// earlier hops crossed (Issue #4100).
+    crossed: bool,
 }
 
 impl RowNeeds {
@@ -1059,6 +1063,7 @@ impl RowNeeds {
         Self {
             bind_edge: plan_needs_edge_binding(&plan.root),
             paths: plan.include_provenance || plan_reads_paths(&plan.root),
+            crossed: plan_hop_count(&plan.root) > 1,
         }
     }
 }
@@ -1112,13 +1117,54 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
     }
 }
 
+/// The largest number of `IndexedTraversal` operators on one root-to-leaf path
+/// of the plan.
+fn plan_hop_count(op: &PhysicalOp) -> usize {
+    match op {
+        PhysicalOp::IndexedTraversal { input, .. } => 1 + plan_hop_count(input),
+        PhysicalOp::TemporalAlign { input, .. }
+        | PhysicalOp::Filter { input, .. }
+        | PhysicalOp::Sort { input, .. }
+        | PhysicalOp::Limit { input, .. }
+        | PhysicalOp::Project { input, .. }
+        | PhysicalOp::ProjectProvenance { input, .. }
+        | PhysicalOp::Variables { input, .. }
+        | PhysicalOp::Distinct { input, .. }
+        | PhysicalOp::Count { input, .. }
+        | PhysicalOp::Aggregate { input, .. }
+        | PhysicalOp::VectorRerank { input, .. }
+        | PhysicalOp::TemporalTrack { input, .. }
+        | PhysicalOp::TemporalWindowAggregate { input, .. }
+        | PhysicalOp::Materialize { input, .. }
+        | PhysicalOp::OptionalApply { input, .. } => plan_hop_count(input),
+        PhysicalOp::HashJoin { left, right, .. }
+        | PhysicalOp::Union { left, right, .. }
+        | PhysicalOp::Intersect { left, right, .. }
+        | PhysicalOp::Except { left, right, .. } => plan_hop_count(left).max(plan_hop_count(right)),
+        // Exhaustive, as in `plan_needs_edge_binding`: a new input-bearing
+        // operator must pass its input's hops up.
+        PhysicalOp::Empty
+        | PhysicalOp::NodeLookup { .. }
+        | PhysicalOp::NodeScan { .. }
+        | PhysicalOp::EdgeScan { .. }
+        | PhysicalOp::HnswSearch { .. }
+        | PhysicalOp::TemporalNodeLookup { .. }
+        | PhysicalOp::TemporalVectorSearch { .. }
+        | PhysicalOp::TemporalNodeScan { .. }
+        | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::SimilarToNode { .. }
+        | PhysicalOp::PropertyScan { .. } => 0,
+    }
+}
+
 /// Whether the physical plan references an edge variable -- i.e. contains a
 /// [`Predicate::EdgeScoped`] leaf in any `Filter` or a [`SortKey::EdgeProperty`]
 /// key in any `Sort` (Issue #3622), or saves the edge under its variable name
 /// ([`VariableOp::SaveEdge`](crate::query::ir::VariableOp::SaveEdge), Issue
 /// #4001). Computed once at the plan root so the `IndexedTraversal` iterator
 /// only attaches the traversed edge to its rows (an extra reconstruct per row)
-/// when a clause actually needs it; otherwise traversal behavior is byte-identical.
+/// when a clause actually needs it. It never changes which rows the traversal
+/// emits (Issue #4100).
 fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
     use crate::query::ir::{Predicate, SortKey, VariableOp};
 

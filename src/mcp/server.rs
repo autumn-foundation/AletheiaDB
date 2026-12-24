@@ -8819,7 +8819,8 @@ impl AletheiaMcpServer {
             let builder = if depth > 1 {
                 builder.traverse_n(edge_label, depth)
             } else {
-                builder.traverse(edge_label)
+                // Results are nodes: parallel edges to one node give it once.
+                builder.traverse(edge_label).distinct()
             };
 
             // Issue #3349 (PR3d): thread the read scope through the executor

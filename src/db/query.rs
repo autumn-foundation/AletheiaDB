@@ -354,6 +354,9 @@ impl AletheiaDB {
             .query()
             .start(source)
             .traverse(edge_label)
+            // The caller asks for nodes, not edges: parallel edges to one
+            // node must not use up two of the `k` places.
+            .distinct()
             .rank_by_similarity(embedding, k)
             .build();
 
@@ -469,6 +472,9 @@ impl AletheiaDB {
             .as_of(valid_time, transaction_time)
             .start(source)
             .traverse(edge_label)
+            // The caller asks for nodes, not edges: parallel edges to one
+            // node must not use up two of the `k` places.
+            .distinct()
             .rank_by_similarity(embedding, k)
             .build();
 
