@@ -120,3 +120,52 @@ fn test_node_purity_score() {
     // Nodes should be sorted by purity (highest first)
     assert_eq!(result.nodes[2].node_id, outlier);
 }
+
+/// Creates one node per vector and analyzes them all.
+fn analyze_vectors(vectors: &[&[f32]]) -> (Vec<NodeId>, Result<ArchetypeResult>) {
+    let db = AletheiaDB::new().unwrap();
+    let nodes = db
+        .write(|tx| {
+            vectors
+                .iter()
+                .map(|v| {
+                    tx.create_node(
+                        "Node",
+                        PropertyMapBuilder::new()
+                            .insert_vector("embedding", v)
+                            .build(),
+                    )
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .unwrap();
+    let result = Archetype::new(&db).analyze(&nodes, "embedding");
+    (nodes, result)
+}
+
+#[test]
+fn test_non_finite_vector_is_an_error_that_names_the_node() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let (nodes, result) = analyze_vectors(&[&[1.0, 0.0], &[bad, 1.0], &[0.0, 1.0]]);
+
+        let err = result.expect_err("a non-finite vector must fail the analysis");
+        assert!(
+            matches!(err, Error::Vector(VectorError::InvalidVector { .. })),
+            "{bad}: unexpected error {err:?}"
+        );
+        let message = err.to_string();
+        assert!(message.contains(&nodes[1].to_string()), "{message}");
+        assert!(message.contains("embedding"), "{message}");
+    }
+}
+
+#[test]
+fn test_centroid_overflow_is_an_error() {
+    // Each vector is finite, but their sum is not.
+    let (_, result) = analyze_vectors(&[&[f32::MAX, 0.0], &[f32::MAX, 0.0]]);
+
+    assert!(matches!(
+        result,
+        Err(Error::Vector(VectorError::InvalidVector { .. }))
+    ));
+}

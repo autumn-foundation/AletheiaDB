@@ -626,7 +626,8 @@ impl CypherConverter {
     /// 1. `ScanNodes { label: Some("Person") }` for node `a`
     /// 2. Filter ops for node `a`'s inline properties (if any)
     /// 3. `TraverseOut { label: Some("KNOWS"), depth: Exact(1) }` for the rel
-    /// 4. Filter ops for node `b`'s inline properties
+    /// 4. `FilterLabel("Person")` and Filter ops for node `b`'s label and
+    ///    inline properties
     fn convert_pattern(
         &self,
         pattern: &CypherPattern,
@@ -642,6 +643,8 @@ impl CypherConverter {
                         let label = node.labels.first().cloned();
                         ops.push(QueryOp::ScanNodes { label });
                         first_node = false;
+                    } else {
+                        Self::convert_node_labels(node, ops);
                     }
                     // Emit filters for inline property constraints on any node.
                     self.convert_node_properties(node, ops)?;
@@ -672,10 +675,9 @@ impl CypherConverter {
     /// rows are therefore **rejected** with
     /// [`CypherError::UnsupportedFeature`] rather than answered wrongly:
     ///
-    /// - A **label** on the first node cannot be honored (there is no label
-    ///   predicate to lower it to), and silently dropping it would turn
-    ///   `MATCH (a:Person) OPTIONAL MATCH (b:City) RETURN b` into a query
-    ///   that returns `a`.
+    /// - A **label** on the first node usually introduces a new scan, as in
+    ///   `MATCH (a:Person) OPTIONAL MATCH (b:City) RETURN b`. The pipeline
+    ///   has no such scan, and would test the label on `a` instead.
     /// - A first-node **variable that does not name the positionally-current
     ///   binding** (`current_var`, the last node of the previous
     ///   MATCH/OPTIONAL MATCH or a `WITH` projection) would silently bind to
@@ -733,6 +735,8 @@ impl CypherConverter {
             match element {
                 CypherPatternElement::Node(node) => {
                     // No ScanNodes: the seed row is the pattern's entry point.
+                    // The first node has no label (refused above).
+                    Self::convert_node_labels(node, ops);
                     self.convert_node_properties(node, ops)?;
                 }
                 CypherPatternElement::Relationship(rel) => {
@@ -1078,6 +1082,12 @@ impl CypherConverter {
             }
         }
         Ok(())
+    }
+
+    /// Emit a `FilterLabel` op for each label of a node that a traversal
+    /// reached. The node must have all of them.
+    fn convert_node_labels(node: &CypherNodePattern, ops: &mut Vec<QueryOp>) {
+        ops.extend(node.labels.iter().cloned().map(QueryOp::FilterLabel));
     }
 
     /// Emit `Filter` ops for a node pattern's inline property constraints.

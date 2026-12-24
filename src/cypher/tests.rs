@@ -3935,6 +3935,7 @@ fn test_e2e_between_traverses_the_edges_of_the_range() {
 
     let patterns = [
         "MATCH (x:Src {name: 'a'})-[:E]->(y) {at} RETURN y",
+        "MATCH (x:Src)-[:E]->(y:Dst) {at} RETURN y",
         "MATCH (x:Src)-[]-(y) {at} RETURN y",
         "MATCH (x:Src)-[:E*1..2]->(y) {at} RETURN y",
         "MATCH (x:Src) {at} OPTIONAL MATCH (x)-[:E]->(y) RETURN y",
