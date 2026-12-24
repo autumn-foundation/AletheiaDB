@@ -73,13 +73,16 @@
 <a href=#73 id=73 data-nosnippet>73</a></span><span class="kw">pub mod </span>value;
 <a href=#74 id=74 data-nosnippet>74</a><span class="kw">pub use </span>value::PropertyValue;
 <a href=#75 id=75 data-nosnippet>75</a>
-<a href=#76 id=76 data-nosnippet>76</a><span class="doccomment">/// Property map implementation with copy-on-write semantics.
-<a href=#77 id=77 data-nosnippet>77</a></span><span class="kw">pub mod </span>map;
-<a href=#78 id=78 data-nosnippet>78</a><span class="kw">pub use </span>map::{PropertyMap, PropertyMapBuilder};
-<a href=#79 id=79 data-nosnippet>79</a>
-<a href=#80 id=80 data-nosnippet>80</a><span class="doccomment">/// JSON to property conversion.
-<a href=#81 id=81 data-nosnippet>81</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">mod </span>json;
+<a href=#76 id=76 data-nosnippet>76</a><span class="doccomment">/// The total order of property values.
+<a href=#77 id=77 data-nosnippet>77</a></span><span class="kw">mod </span>order;
+<a href=#78 id=78 data-nosnippet>78</a>
+<a href=#79 id=79 data-nosnippet>79</a><span class="doccomment">/// Property map implementation with copy-on-write semantics.
+<a href=#80 id=80 data-nosnippet>80</a></span><span class="kw">pub mod </span>map;
+<a href=#81 id=81 data-nosnippet>81</a><span class="kw">pub use </span>map::{PropertyMap, PropertyMapBuilder};
 <a href=#82 id=82 data-nosnippet>82</a>
-<a href=#83 id=83 data-nosnippet>83</a><span class="attr">#[cfg(test)]
-<a href=#84 id=84 data-nosnippet>84</a></span><span class="kw">mod </span>tests;
+<a href=#83 id=83 data-nosnippet>83</a><span class="doccomment">/// JSON to property conversion.
+<a href=#84 id=84 data-nosnippet>84</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">mod </span>json;
+<a href=#85 id=85 data-nosnippet>85</a>
+<a href=#86 id=86 data-nosnippet>86</a><span class="attr">#[cfg(test)]
+<a href=#87 id=87 data-nosnippet>87</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
