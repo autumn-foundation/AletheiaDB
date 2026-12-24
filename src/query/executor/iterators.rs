@@ -4174,26 +4174,6 @@ fn property_as_f64(value: &PropertyValue) -> Option<f64> {
     }
 }
 
-/// Total order over comparable scalar property values (numbers compared
-/// numerically, strings lexicographically, bools by value). Non-comparable or
-/// mixed pairs compare `Equal` so they retain input order.
-fn compare_property(a: &PropertyValue, b: &PropertyValue) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    match (a, b) {
-        (PropertyValue::Int(x), PropertyValue::Int(y)) => x.cmp(y),
-        (
-            PropertyValue::Int(_) | PropertyValue::Float(_),
-            PropertyValue::Int(_) | PropertyValue::Float(_),
-        ) => match (property_as_f64(a), property_as_f64(b)) {
-            (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-            _ => Ordering::Equal,
-        },
-        (PropertyValue::String(x), PropertyValue::String(y)) => x.as_ref().cmp(y.as_ref()),
-        (PropertyValue::Bool(x), PropertyValue::Bool(y)) => x.cmp(y),
-        _ => Ordering::Equal,
-    }
-}
-
 /// A hashable, `Eq` projection of a scalar property value used both for
 /// grouping keys and for `DISTINCT` deduplication of aggregate arguments.
 /// Floats are keyed by their bit pattern (total order); non-scalar values fall
@@ -4328,7 +4308,7 @@ impl AggAccumulator {
             AggregateFunc::Min => {
                 let replace = match &self.min {
                     None => true,
-                    Some(m) => compare_property(v, m) == std::cmp::Ordering::Less,
+                    Some(m) => v.total_order(m) == std::cmp::Ordering::Less,
                 };
                 if replace {
                     self.min = Some(v.clone());
@@ -4337,7 +4317,7 @@ impl AggAccumulator {
             AggregateFunc::Max => {
                 let replace = match &self.max {
                     None => true,
-                    Some(m) => compare_property(v, m) == std::cmp::Ordering::Greater,
+                    Some(m) => v.total_order(m) == std::cmp::Ordering::Greater,
                 };
                 if replace {
                     self.max = Some(v.clone());
@@ -4581,11 +4561,11 @@ impl WindowAcc {
                 _ => {}
             }
             match &self.min {
-                Some(m) if compare_property(v, m) != std::cmp::Ordering::Less => {}
+                Some(m) if v.total_order(m) != std::cmp::Ordering::Less => {}
                 _ => self.min = Some(v.clone()),
             }
             match &self.max {
-                Some(m) if compare_property(v, m) != std::cmp::Ordering::Greater => {}
+                Some(m) if v.total_order(m) != std::cmp::Ordering::Greater => {}
                 _ => self.max = Some(v.clone()),
             }
         }
@@ -5427,16 +5407,18 @@ impl SortValue<'_> {
         }
     }
 
-    /// Order two values of the same key. Properties take openCypher null
-    /// placement (see [`SortIterator::cmp_optional`]).
+    /// Order two values of the same key. Properties take openCypher order and
+    /// null placement (see [`PropertyValue::sort_key_order`]). A NaN score
+    /// orders as no score.
     fn compare(&self, other: &SortValue<'_>, descending: bool) -> std::cmp::Ordering {
         use std::cmp::Ordering;
         let ord = match (self, other) {
             (SortValue::Property(a), SortValue::Property(b)) => {
-                return SortIterator::cmp_optional(a.as_deref(), b.as_deref(), descending);
+                return PropertyValue::sort_key_order(a.as_deref(), b.as_deref(), descending);
             }
             (SortValue::Score(a), SortValue::Score(b)) => {
-                a.partial_cmp(b).unwrap_or(Ordering::Equal)
+                let (a, b) = (a.filter(|s| !s.is_nan()), b.filter(|s| !s.is_nan()));
+                a.partial_cmp(&b).unwrap_or(Ordering::Equal)
             }
             (SortValue::Timestamp(a), SortValue::Timestamp(b)) => a.cmp(b),
             // One key reads one kind of value on every row.
@@ -5754,37 +5736,6 @@ impl SortIterator {
             ),
             SortKey::Score => SortValue::Score(row.score),
             SortKey::Timestamp => SortValue::Timestamp(row.timestamp.map(|t| t.wallclock())),
-        }
-    }
-
-    /// Compare two nullable values with openCypher null placement (nulls last
-    /// for ASC, first for DESC), applying `descending` to present-present pairs.
-    fn cmp_optional(
-        x: Option<&PropertyValue>,
-        y: Option<&PropertyValue>,
-        descending: bool,
-    ) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
-        match (x, y) {
-            (Some(x), Some(y)) => {
-                let ord = compare_property(x, y);
-                if descending { ord.reverse() } else { ord }
-            }
-            (Some(_), None) => {
-                if descending {
-                    Ordering::Greater
-                } else {
-                    Ordering::Less
-                }
-            }
-            (None, Some(_)) => {
-                if descending {
-                    Ordering::Less
-                } else {
-                    Ordering::Greater
-                }
-            }
-            (None, None) => Ordering::Equal,
         }
     }
 }

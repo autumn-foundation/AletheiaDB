@@ -10293,3 +10293,155 @@ fn converter_refuses_inline_relationship_properties() {
         other => panic!("expected UnsupportedFeature, got {other:?}"),
     }
 }
+
+// ============================================================================
+// ORDER BY over a property that holds several types (Issue #4075)
+// ============================================================================
+
+mod order_by_mixed_types {
+    use crate::AletheiaDB;
+    use crate::core::property::{PropertyMapBuilder, PropertyValue};
+    use crate::query::QueryRow;
+
+    /// One `P` node per value (`None` = no `k`), and one `Q` node to join.
+    fn db(values: &[Option<PropertyValue>]) -> AletheiaDB {
+        let db = AletheiaDB::new().unwrap();
+        for value in values {
+            let mut props = PropertyMapBuilder::new();
+            if let Some(value) = value {
+                props = props.insert("k", value.clone());
+            }
+            db.create_node("P", props.build()).unwrap();
+        }
+        db.create_node("Q", PropertyMapBuilder::new().build())
+            .unwrap();
+        db
+    }
+
+    fn key(row: &QueryRow) -> PropertyValue {
+        let value = match row.as_node() {
+            Some(node) => node.properties.get("k").cloned(),
+            None => row.columns.as_ref().map(|columns| columns[0].1.clone()),
+        };
+        value.unwrap_or(PropertyValue::Null)
+    }
+
+    /// The `k` values in output order, from each engine that sorts nodes.
+    fn sorted(db: &AletheiaDB, tail: &str) -> Vec<(&'static str, Vec<PropertyValue>)> {
+        let keys = |rows: Vec<QueryRow>| rows.iter().map(key).collect::<Vec<_>>();
+        let single = format!("MATCH (n:P) RETURN n ORDER BY n.k {tail}");
+        let multi = format!("MATCH (n:P), (m:Q) RETURN n.k ORDER BY n.k {tail}");
+        vec![
+            (
+                "cypher",
+                keys(db.execute_cypher(&single).unwrap().collect_all().unwrap()),
+            ),
+            (
+                "multi-variable cypher",
+                keys(db.execute_cypher(&multi).unwrap().collect_all().unwrap()),
+            ),
+            (
+                "aql",
+                keys(db.execute_aql(&single).unwrap().collect_all().unwrap()),
+            ),
+        ]
+    }
+
+    fn int(n: i64) -> PropertyValue {
+        PropertyValue::Int(n)
+    }
+
+    #[test]
+    fn a_string_among_numbers_sorts_before_them() {
+        let db = db(&[Some(int(2)), Some("s".into()), Some(int(1))]);
+        for (engine, got) in sorted(&db, "") {
+            assert_eq!(got, ["s".into(), int(1), int(2)], "{engine}");
+        }
+    }
+
+    /// 21 rows is where the standard library's sort checks the comparator and
+    /// panics if it is not a total order.
+    #[test]
+    fn twenty_one_rows_do_not_panic() {
+        let mut values: Vec<_> = (11..=20).rev().map(|n| Some(int(n))).collect();
+        values.push(Some("s".into()));
+        values.extend((1..=10).rev().map(|n| Some(int(n))));
+        let db = db(&values);
+
+        let mut want = vec!["s".into()];
+        want.extend((1..=20).map(int));
+        for (engine, got) in sorted(&db, "") {
+            assert_eq!(got, want, "{engine}");
+        }
+        for (engine, got) in sorted(&db, "LIMIT 3") {
+            assert_eq!(got, want[..3], "{engine} LIMIT");
+        }
+        want.reverse();
+        for (engine, got) in sorted(&db, "DESC") {
+            assert_eq!(got, want, "{engine} DESC");
+        }
+    }
+
+    #[test]
+    fn types_group_in_opencypher_order_and_nulls_go_last() {
+        let list = PropertyValue::array(vec![int(1)]);
+        let db = db(&[
+            None,
+            Some(int(3)),
+            Some(PropertyValue::Null),
+            Some(true.into()),
+            Some(PropertyValue::Float(2.5)),
+            Some(list.clone()),
+            Some("a".into()),
+            Some(false.into()),
+        ]);
+        let mut want = vec![
+            list,
+            "a".into(),
+            false.into(),
+            true.into(),
+            PropertyValue::Float(2.5),
+            int(3),
+            PropertyValue::Null,
+            PropertyValue::Null,
+        ];
+        for (engine, got) in sorted(&db, "") {
+            assert_eq!(got, want, "{engine}");
+        }
+        want.reverse();
+        for (engine, got) in sorted(&db, "DESC") {
+            assert_eq!(got, want, "{engine} DESC");
+        }
+    }
+
+    /// `min` and `max` use the same order, so the input order does not matter.
+    #[test]
+    fn min_and_max_do_not_depend_on_input_order() {
+        for values in [[int(2), "s".into(), int(1)], [int(1), int(2), "s".into()]] {
+            let db = db(&values.map(Some));
+            let rows = db
+                .execute_cypher("MATCH (n:P) RETURN min(n.k) AS lo, max(n.k) AS hi")
+                .unwrap()
+                .collect_all()
+                .unwrap();
+            let columns = rows[0].columns.as_ref().unwrap();
+            assert_eq!(columns[0].1, "s".into());
+            assert_eq!(columns[1].1, int(2));
+        }
+    }
+
+    #[test]
+    fn unwind_sorts_a_mixed_list() {
+        let db = AletheiaDB::new().unwrap();
+        let rows = db
+            .execute_cypher("UNWIND [2, null, 's', true, 1] AS x RETURN x ORDER BY x")
+            .unwrap()
+            .collect_all()
+            .unwrap();
+        let got: Vec<_> = rows.iter().map(key).collect();
+        assert_eq!(
+            got,
+            ["s".into(), true.into(), int(1), int(2), PropertyValue::Null]
+        );
+    }
+}
