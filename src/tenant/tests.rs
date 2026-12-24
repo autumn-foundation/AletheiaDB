@@ -437,6 +437,37 @@ fn corrupt_registry_is_quarantined_not_fatal() {
     assert!(dir.path().join("tenants.json.corrupt").exists());
 }
 
+/// Characterization of the sidecar load (clone class "registry sidecar
+/// load", shared with the snapshot, namespace, trust-policy and drift-monitor
+/// registries): a missing file starts empty with nothing moved; a future
+/// version and an unreadable path are quarantined to `*.corrupt`.
+#[cfg(all(feature = "serde", not(target_arch = "wasm32")))]
+#[test]
+fn registry_load_outcomes() {
+    let dir = tempfile::tempdir().unwrap();
+    let sidecar = dir.path().join("tenants.json");
+    let corrupt = dir.path().join("tenants.json.corrupt");
+
+    let mgr = TenantManager::open(dir.path()).unwrap();
+    assert_eq!(mgr.tenant_count(), 0, "missing sidecar starts empty");
+    assert!(!corrupt.exists());
+    drop(mgr);
+
+    std::fs::write(&sidecar, br#"{ "version": 999, "tenants": [] }"#).unwrap();
+    let mgr = TenantManager::open(dir.path()).unwrap();
+    assert_eq!(mgr.tenant_count(), 0, "future version starts empty");
+    assert!(!sidecar.exists());
+    assert!(corrupt.is_file());
+    std::fs::remove_file(&corrupt).unwrap();
+    drop(mgr);
+
+    std::fs::create_dir(&sidecar).unwrap();
+    let mgr = TenantManager::open(dir.path()).unwrap();
+    assert_eq!(mgr.tenant_count(), 0, "unreadable sidecar starts empty");
+    assert!(!sidecar.exists());
+    assert!(corrupt.is_dir());
+}
+
 // --- Independent per-tenant backup / restore -----------------------------
 
 #[cfg(not(target_arch = "wasm32"))]
