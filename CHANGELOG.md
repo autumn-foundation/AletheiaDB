@@ -70,6 +70,16 @@ Highlights:
 
 Known issues, all present in 0.4.0 as well:
 
+- MCP tools that return nodes or edges (`traverse`, `list_nodes`, `get_node`,
+  `find_similar`, `hybrid_query`, the adjacency tools and others) print their
+  rows straight from typed structs instead of building a JSON tree first. A
+  `traverse` session runs 40% fewer instructions and 58% fewer allocations.
+  The response text is the same.
+
+- Every query is cheaper to plan, and every AQL statement is cheaper to parse:
+  planner rules no longer copy a plan they do not change, and the AQL lexer
+  matches keywords without a heap allocation. An AQL point lookup runs 21.7%
+  fewer instructions end to end. Plans and results are the same (Issue #4046).
 - Graph traversals (`db.query().start(..).traverse(..)`, AQL `MATCH` hops,
   the MCP `hybrid_query` hop) no longer build a path for each row when nothing
   reads it: a query without `with_provenance()` drops the path at the top of
