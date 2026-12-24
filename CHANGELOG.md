@@ -126,6 +126,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `find_nodes_at_time` page returned rows past the page the caller asked for,
   because it kept the original `limit`. It now stops where that page stopped
   (Issue #4094).
+- MCP and HTTP `hybrid_query` applies every argument to every combination
+  (Issue #4118). It used to read only the arguments of one entry point and
+  silently ignored the rest:
+  - `top_k` bounds the result in every namespace scope. Without `top_k`, a
+    vector query returns at most 10 rows, as `namespace: "all"` already did.
+  - `query_embedding` ranks a start node or a traversal, and each row has its
+    `similarity_score`.
+  - `filter_label` filters vector searches and traversals.
+  - `vector_property` names the index that is searched.
+  - `valid_time` and `transaction_time`, alone or together, apply to every
+    query. A traversal with both times returned the start node.
+  - The provenance filter runs before `limit` on traversals and label scans.
+  - An argument with no effect is an `INVALID_ARGUMENT`, for example `top_k`
+    without `query_embedding`.
 - MCP token budgets: a request with long arguments (a long label or filter
   value) could be refused as too small a budget although fewer rows would have
   fit. The cut now counts the resume call at its real size.
