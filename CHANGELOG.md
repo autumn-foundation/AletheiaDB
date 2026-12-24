@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Point-in-time finds make far fewer allocations.** Every as-of read of a
+  node or edge put the version it found in a one-element heap list.
+  `TemporalIndexes` now keeps up to two visible versions inline. On the
+  point-in-time find workload (`find_nodes_at_time`,
+  `find_nodes_by_property_at`, `schema_as_of`), the reads make 97% fewer
+  allocations and run 16% fewer instructions.
+
 ## [0.5.0] - 2026-12-23
 
 This release fixes silent data corruption and closes several security gaps. The

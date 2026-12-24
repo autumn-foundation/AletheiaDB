@@ -17,12 +17,15 @@
 //! Env vars: `BOLT_NODES` (default 2000), `BOLT_UPDATES` (default 2, extra
 //! versions per node), `BOLT_FIND_ITERS` (default 20).
 //!
-//! Recorded numbers (defaults). `Ir` counts `query_phase` only; DHAT query
-//! blocks are the whole run minus a `BOLT_FIND_ITERS=0` run.
+//! Recorded numbers (defaults). `Ir` counts `query_phase` only and is the
+//! median of 8 runs (the runs of one binary spread over 2-4%, mostly from
+//! `realloc` moving or not moving a growing result list); DHAT query blocks
+//! are the whole run minus a `BOLT_FIND_ITERS=0` run.
 //!
 //! | Revision | Query phase Ir | DHAT total blocks | DHAT query blocks |
 //! |----------|---------------:|------------------:|------------------:|
-//! | baseline (trunk `0f73102`) | 114,526,721 | 245,390 | 123,036 |
+//! | baseline (trunk `0f73102`) | 114,689,072 | 245,390 | 123,036 |
+//! | point lookups keep the visible version inline | 96,636,171 (-15.7%) | 125,414 (-48.9%) | 3,147 (-97.4%) |
 //!
 //! At the baseline, `HistoricalStorage::find_node_version_at_time` is 61.5% of
 //! `Ir`. Each of its 120,000 calls puts one `VersionId` in a heap `Vec`.
