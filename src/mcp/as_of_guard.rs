@@ -85,10 +85,8 @@ pub(super) fn refuse_unsupported(tool: &str, args: &Value) -> Option<McpError> {
         .into_iter()
         .find(|key| present(key) && !params.contains(*key))?;
 
-    // `hybrid_query` has a `valid_time`, but reads it only together with
-    // `transaction_time` and `start_node_id`, so it is not a substitute.
     let own_name = field.trim_start_matches("as_of_");
-    let (hint, use_instead) = if tool != "hybrid_query" && params.contains(own_name) {
+    let (hint, use_instead) = if params.contains(own_name) {
         (format!("Its parameter is `{own_name}`."), &[][..])
     } else if let Some(other) = AS_OF_KEYS.into_iter().find(|key| params.contains(*key)) {
         (format!("It takes `{other}` only."), &[][..])

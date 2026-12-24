@@ -257,7 +257,7 @@ gap is explicit rather than silent:
   tool's whole value. Enrolling it (a budget-shaped audit with fetch handles) is a
   tracked follow-up.
 
-- **`hybrid_query` fusion AS-OF resolves coordinate metadata only when BOTH `valid_time`
+- **(Done in Issue #4118: one time now reads the other at now.)** **`hybrid_query` fusion AS-OF resolves coordinate metadata only when BOTH `valid_time`
   and `transaction_time` are set.** `hybrid_fusion_inputs` reads the version at the
   `(valid, tx)` coordinate via `get_node_at_time` **only** when both dimensions are
   supplied (AC6); a tx-only or valid-only AS OF falls back to **current-version**

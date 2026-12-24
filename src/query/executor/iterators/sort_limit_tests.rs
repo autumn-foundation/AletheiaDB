@@ -291,3 +291,24 @@ proptest! {
         prop_assert_eq!(ids(&drain(two).unwrap()), want);
     }
 }
+
+/// A NaN score compares with no other score. It ties with a missing score, so
+/// the comparator stays a total order and real scores sort around it.
+#[test]
+fn nan_scores_sort_as_missing_scores() {
+    let scores = [Some(0.5), Some(f32::NAN), Some(0.9), None, Some(0.1)];
+    let rows = (1..)
+        .zip(scores)
+        .map(|(id, score)| {
+            let mut row = person(id, None, None);
+            row.score = score;
+            Ok(row)
+        })
+        .collect();
+    let mut sort = SortIterator::new(Box::new(Rows::new(rows)), vec![(SortKey::Score, true)]);
+    let mut ids = Vec::new();
+    while let Some(row) = sort.next() {
+        ids.push(row.unwrap().entity.as_node().unwrap().id.as_u64());
+    }
+    assert_eq!(ids, [3, 1, 5, 2, 4]);
+}

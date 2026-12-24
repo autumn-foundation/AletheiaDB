@@ -301,12 +301,12 @@ impl PhysicalPlan {
             }
             PhysicalOp::IndexedTraversal {
                 direction,
-                label,
+                labels,
                 depth,
                 ..
             } => {
                 line.push_str(&format!(" (depth={depth}, dir={direction:?})"));
-                if let Some(l) = label {
+                if let Some(l) = display_edge_labels(labels) {
                     line.push_str(&format!(" [label={l}]"));
                 }
             }
@@ -578,8 +578,9 @@ pub enum PhysicalOp {
         input: Box<PhysicalOp>,
         /// Traversal direction
         direction: Direction,
-        /// Optional edge label filter
-        label: Option<String>,
+        /// Edge labels to follow: an edge with any of them matches. Empty
+        /// means every edge.
+        labels: Vec<String>,
         /// Minimum depth (inclusive). A target is bound iff
         /// `min_depth <= shortestDepth <= depth` -- node-distinct /
         /// shortest-path reachability, a deliberate v1 simplification of
@@ -793,10 +794,12 @@ pub enum PhysicalOp {
     /// that row; if it yields nothing, one null-bound row is emitted so the
     /// input row is preserved. When the first step is
     /// [`OptionalPhysicalStep::Scan`] the operator is standalone (leading
-    /// `OPTIONAL MATCH`): the sub-pipeline runs once from its own scan and
-    /// `input` (typically [`PhysicalOp::Empty`]) is ignored.
+    /// `OPTIONAL MATCH`): `input` is the pattern's own node scan, and the
+    /// sub-pipeline runs once over all of its rows. No row at all gives one
+    /// null-bound row.
     OptionalApply {
-        /// Input operator providing seed rows.
+        /// Input operator providing seed rows, or the node scan of the
+        /// standalone form.
         input: Box<PhysicalOp>,
         /// The optional sub-pipeline, applied per seed row.
         steps: Vec<OptionalPhysicalStep>,
@@ -809,19 +812,18 @@ pub enum PhysicalOp {
 /// A single step inside a [`PhysicalOp::OptionalApply`] sub-pipeline.
 #[derive(Debug, Clone)]
 pub enum OptionalPhysicalStep {
-    /// Scan source for a standalone (first-clause) `OPTIONAL MATCH`.
+    /// Marks a standalone (first-clause) `OPTIONAL MATCH`: the steps after it
+    /// read the rows of the operator's `input`, the pattern's node scan.
     /// Only valid as the first step.
-    Scan {
-        /// Optional node label filter.
-        label: Option<String>,
-    },
+    Scan,
 
     /// A traversal hop inside the optional pattern.
     Traverse {
         /// Traversal direction.
         direction: Direction,
-        /// Optional edge label filter.
-        label: Option<String>,
+        /// Edge labels to follow: an edge with any of them matches. Empty
+        /// means every edge.
+        labels: Vec<String>,
         /// Minimum depth (inclusive), mirroring [`PhysicalOp::IndexedTraversal`].
         min_depth: usize,
         /// Maximum depth (inclusive).
@@ -833,6 +835,12 @@ pub enum OptionalPhysicalStep {
 
     /// A predicate filter inside the optional pattern.
     Filter(Predicate),
+}
+
+/// The edge labels of a traversal as a plan shows them (`A|B`), or `None`
+/// when the traversal follows every edge.
+fn display_edge_labels(labels: &[String]) -> Option<String> {
+    (!labels.is_empty()).then(|| labels.join("|"))
 }
 
 impl PhysicalOp {
@@ -1027,7 +1035,7 @@ impl PhysicalOp {
             PhysicalOp::IndexedTraversal {
                 input,
                 direction,
-                label,
+                labels,
                 min_depth,
                 depth,
                 temporal_context,
@@ -1040,7 +1048,7 @@ impl PhysicalOp {
                 format!(
                     "{prefix}{name} (dir: {:?}, label: {:?}, depth: {}..{}{})\n{}",
                     direction,
-                    label,
+                    display_edge_labels(labels),
                     min_depth,
                     depth,
                     temporal_str,
