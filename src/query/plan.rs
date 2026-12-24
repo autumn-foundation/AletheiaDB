@@ -332,7 +332,9 @@ pub enum UnaryOp {
     /// the input row is never lost. When the first step is
     /// [`OptionalStep::Scan`] the operator is *standalone* (a leading
     /// `OPTIONAL MATCH`): the sub-pipeline runs once from its own scan and
-    /// the input (typically [`LogicalOp::Empty`]) is ignored.
+    /// the input (typically [`LogicalOp::Empty`]) is ignored. The planner
+    /// lowers that scan as it does the scan of a `MATCH`, so it honors the
+    /// query's temporal context.
     ///
     /// The steps are deliberately opaque to optimization rules: filters
     /// inside the optional segment participate in the matched/unmatched

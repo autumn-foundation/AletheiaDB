@@ -1512,6 +1512,14 @@ impl AletheiaDB {
         self.find_nodes_at_time_filtered(label, None, valid_time, transaction_time)
     }
 
+    /// Whether an as-of scan over all nodes leaves some out, because more nodes
+    /// have a recorded version than `max_schema_as_of_entities`.
+    #[cfg(feature = "mcp-server")]
+    pub(crate) fn as_of_scan_is_capped(&self) -> bool {
+        let historical = self.historical.read();
+        historical.versioned_node_count() > historical.max_schema_as_of_entities()
+    }
+
     /// Find nodes by label and exact property match as of a bi-temporal
     /// point (Issue #3236).
     ///

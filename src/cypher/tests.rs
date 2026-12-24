@@ -3939,6 +3939,7 @@ fn test_e2e_between_traverses_the_edges_of_the_range() {
         "MATCH (x:Src)-[]-(y) {at} RETURN y",
         "MATCH (x:Src)-[:E*1..2]->(y) {at} RETURN y",
         "MATCH (x:Src) {at} OPTIONAL MATCH (x)-[:E]->(y) RETURN y",
+        "OPTIONAL MATCH (x:Src)-[:E]->(y) {at} RETURN y",
     ];
     let cases: [(i64, i64, &[&str]); 4] = [
         (2_000, 4_000, &["old"]),
@@ -3964,6 +3965,122 @@ fn test_e2e_between_traverses_the_edges_of_the_range() {
     };
     assert!(by_id(1, 1_000).is_empty());
     assert_eq!(by_id(1, 1_001), ["a"]);
+}
+
+/// Fixture for Issue #4148. `alice` is valid from 1_000. `bob` is valid from
+/// 1_000 as "bob v1" and from 5_000 as "bob v2". `ghost` is valid over
+/// [1_000, 3_000). `newbie` is valid from 20_000. `alice-[:E]->bob` holds from
+/// 1_000.
+fn leading_optional_as_of_db() -> AletheiaDB {
+    let db = AletheiaDB::new().unwrap();
+    let node = |name: &str, valid_from: i64| {
+        db.create_node_with_valid_time("P", person(name), Some(valid_from.into()))
+            .unwrap()
+    };
+    let (alice, bob, ghost) = (
+        node("alice", 1_000),
+        node("bob v1", 1_000),
+        node("ghost", 1_000),
+    );
+    node("newbie", 20_000);
+    db.update_node_with_valid_time(bob, person("bob v2"), Some(5_000.into()))
+        .unwrap();
+    db.retract_node(ghost, 3_000.into()).unwrap();
+    let props = PropertyMapBuilder::new().build();
+    db.create_edge_with_valid_time(alice, bob, "E", props, Some(1_000.into()))
+        .unwrap();
+    db
+}
+
+/// #4148: a leading `OPTIONAL MATCH` reads the nodes the temporal clause asks
+/// for, as `MATCH` does. When `MATCH` has no row it gives one null row.
+#[test]
+fn test_e2e_leading_optional_match_honors_temporal_clause() {
+    let db = leading_optional_as_of_db();
+    let rows = |q: &str| collect_rows(db.execute_cypher(q).unwrap());
+
+    let clauses: [(&str, &[&str]); 7] = [
+        ("AS OF VALID_TIME '2000'", &["alice", "bob v1", "ghost"]),
+        ("AS OF VALID_TIME '10000'", &["alice", "bob v2"]),
+        ("AS OF VALID_TIME '30000'", &["alice", "bob v2", "newbie"]),
+        ("AS OF VALID_TIME '500'", &[]),
+        ("AS OF SYSTEM_TIME '500'", &[]),
+        ("BETWEEN '100' AND '500'", &[]),
+        ("", &["alice", "bob v2", "newbie"]),
+    ];
+    for (clause, want) in clauses {
+        let q = format!("MATCH (n:P) {clause} RETURN n");
+        assert_eq!(sorted_names(&rows(&q)), want, "{q}");
+
+        let q = format!("OPTIONAL {q}");
+        let got = rows(&q);
+        assert_eq!(sorted_names(&got), want, "{q}");
+        assert_eq!(got.len(), want.len().max(1), "{q}");
+        assert_eq!(got[0].entity.is_null(), want.is_empty(), "{q}");
+    }
+
+    // A range that matches rows agrees with `MATCH` too.
+    let q = "MATCH (n:P) BETWEEN '6000' AND '30000' RETURN n";
+    let want = sorted_names(&rows(q));
+    assert!(!want.is_empty());
+    assert_eq!(sorted_names(&rows(&format!("OPTIONAL {q}"))), want);
+}
+
+/// #4148: the `WHERE` and the first hop of a leading `OPTIONAL MATCH` start
+/// from the nodes at the requested time.
+#[test]
+fn test_e2e_leading_optional_match_as_of_filters_and_hops() {
+    let db = leading_optional_as_of_db();
+    let cases: [(&str, &[&str]); 5] = [
+        (
+            "OPTIONAL MATCH (n:P) WHERE n.name = 'bob v1' AS OF VALID_TIME '2000' RETURN n",
+            &["bob v1"],
+        ),
+        (
+            "OPTIONAL MATCH (n:P {name: 'bob v2'}) AS OF VALID_TIME '2000' RETURN n",
+            &[],
+        ),
+        (
+            "OPTIONAL MATCH (x:P)-[:E]->(y) AS OF VALID_TIME '2000' RETURN y",
+            &["bob v1"],
+        ),
+        (
+            "OPTIONAL MATCH (x:P {name: 'bob v1'})<-[:E]-(y) AS OF VALID_TIME '2000' RETURN y",
+            &["alice"],
+        ),
+        (
+            "OPTIONAL MATCH (x:P)-[:E]->(y) AS OF VALID_TIME '500' RETURN y",
+            &[],
+        ),
+    ];
+    for (q, want) in cases {
+        let got = collect_rows(db.execute_cypher(q).unwrap());
+        assert_eq!(sorted_names(&got), want, "{q}");
+        assert_eq!(got.len(), want.len().max(1), "{q}");
+    }
+}
+
+/// #4148: a namespace scope still bounds a leading `OPTIONAL MATCH` when its
+/// scan reads history.
+#[test]
+fn test_e2e_leading_optional_match_as_of_stays_in_namespace_scope() {
+    use crate::core::namespace::{Namespace, NamespaceScope};
+
+    let db = AletheiaDB::new().unwrap();
+    for (name, space) in [("mine", "agent:a"), ("theirs", "agent:b")] {
+        db.create_node_in_namespace("P", person(name), space)
+            .unwrap();
+    }
+    let scope = NamespaceScope::single(Namespace::new("agent:a").unwrap());
+    for clause in [
+        "",
+        "AS OF VALID_TIME '2999-01-01T00:00:00Z'",
+        "BETWEEN '2000-01-01T00:00:00Z' AND '2999-01-01T00:00:00Z'",
+    ] {
+        let q = format!("OPTIONAL MATCH (n:P) {clause} RETURN n");
+        let got = collect_rows(db.execute_cypher_scoped(&q, scope.clone()).unwrap());
+        assert_eq!(sorted_names(&got), ["mine"], "{q}");
+    }
 }
 
 /// #4003: the `QueryBuilder` one-dimension forms agree with Cypher, from a
@@ -10216,5 +10333,157 @@ fn converter_refuses_inline_relationship_properties() {
             );
         }
         other => panic!("expected UnsupportedFeature, got {other:?}"),
+    }
+}
+
+// ============================================================================
+// ORDER BY over a property that holds several types (Issue #4075)
+// ============================================================================
+
+mod order_by_mixed_types {
+    use crate::AletheiaDB;
+    use crate::core::property::{PropertyMapBuilder, PropertyValue};
+    use crate::query::QueryRow;
+
+    /// One `P` node per value (`None` = no `k`), and one `Q` node to join.
+    fn db(values: &[Option<PropertyValue>]) -> AletheiaDB {
+        let db = AletheiaDB::new().unwrap();
+        for value in values {
+            let mut props = PropertyMapBuilder::new();
+            if let Some(value) = value {
+                props = props.insert("k", value.clone());
+            }
+            db.create_node("P", props.build()).unwrap();
+        }
+        db.create_node("Q", PropertyMapBuilder::new().build())
+            .unwrap();
+        db
+    }
+
+    fn key(row: &QueryRow) -> PropertyValue {
+        let value = match row.as_node() {
+            Some(node) => node.properties.get("k").cloned(),
+            None => row.columns.as_ref().map(|columns| columns[0].1.clone()),
+        };
+        value.unwrap_or(PropertyValue::Null)
+    }
+
+    /// The `k` values in output order, from each engine that sorts nodes.
+    fn sorted(db: &AletheiaDB, tail: &str) -> Vec<(&'static str, Vec<PropertyValue>)> {
+        let keys = |rows: Vec<QueryRow>| rows.iter().map(key).collect::<Vec<_>>();
+        let single = format!("MATCH (n:P) RETURN n ORDER BY n.k {tail}");
+        let multi = format!("MATCH (n:P), (m:Q) RETURN n.k ORDER BY n.k {tail}");
+        vec![
+            (
+                "cypher",
+                keys(db.execute_cypher(&single).unwrap().collect_all().unwrap()),
+            ),
+            (
+                "multi-variable cypher",
+                keys(db.execute_cypher(&multi).unwrap().collect_all().unwrap()),
+            ),
+            (
+                "aql",
+                keys(db.execute_aql(&single).unwrap().collect_all().unwrap()),
+            ),
+        ]
+    }
+
+    fn int(n: i64) -> PropertyValue {
+        PropertyValue::Int(n)
+    }
+
+    #[test]
+    fn a_string_among_numbers_sorts_before_them() {
+        let db = db(&[Some(int(2)), Some("s".into()), Some(int(1))]);
+        for (engine, got) in sorted(&db, "") {
+            assert_eq!(got, ["s".into(), int(1), int(2)], "{engine}");
+        }
+    }
+
+    /// 21 rows is where the standard library's sort checks the comparator and
+    /// panics if it is not a total order.
+    #[test]
+    fn twenty_one_rows_do_not_panic() {
+        let mut values: Vec<_> = (11..=20).rev().map(|n| Some(int(n))).collect();
+        values.push(Some("s".into()));
+        values.extend((1..=10).rev().map(|n| Some(int(n))));
+        let db = db(&values);
+
+        let mut want = vec!["s".into()];
+        want.extend((1..=20).map(int));
+        for (engine, got) in sorted(&db, "") {
+            assert_eq!(got, want, "{engine}");
+        }
+        for (engine, got) in sorted(&db, "LIMIT 3") {
+            assert_eq!(got, want[..3], "{engine} LIMIT");
+        }
+        want.reverse();
+        for (engine, got) in sorted(&db, "DESC") {
+            assert_eq!(got, want, "{engine} DESC");
+        }
+    }
+
+    #[test]
+    fn types_group_in_opencypher_order_and_nulls_go_last() {
+        let list = PropertyValue::array(vec![int(1)]);
+        let db = db(&[
+            None,
+            Some(int(3)),
+            Some(PropertyValue::Null),
+            Some(true.into()),
+            Some(PropertyValue::Float(2.5)),
+            Some(list.clone()),
+            Some("a".into()),
+            Some(false.into()),
+        ]);
+        let mut want = vec![
+            list,
+            "a".into(),
+            false.into(),
+            true.into(),
+            PropertyValue::Float(2.5),
+            int(3),
+            PropertyValue::Null,
+            PropertyValue::Null,
+        ];
+        for (engine, got) in sorted(&db, "") {
+            assert_eq!(got, want, "{engine}");
+        }
+        want.reverse();
+        for (engine, got) in sorted(&db, "DESC") {
+            assert_eq!(got, want, "{engine} DESC");
+        }
+    }
+
+    /// `min` and `max` use the same order, so the input order does not matter.
+    #[test]
+    fn min_and_max_do_not_depend_on_input_order() {
+        for values in [[int(2), "s".into(), int(1)], [int(1), int(2), "s".into()]] {
+            let db = db(&values.map(Some));
+            let rows = db
+                .execute_cypher("MATCH (n:P) RETURN min(n.k) AS lo, max(n.k) AS hi")
+                .unwrap()
+                .collect_all()
+                .unwrap();
+            let columns = rows[0].columns.as_ref().unwrap();
+            assert_eq!(columns[0].1, "s".into());
+            assert_eq!(columns[1].1, int(2));
+        }
+    }
+
+    #[test]
+    fn unwind_sorts_a_mixed_list() {
+        let db = AletheiaDB::new().unwrap();
+        let rows = db
+            .execute_cypher("UNWIND [2, null, 's', true, 1] AS x RETURN x ORDER BY x")
+            .unwrap()
+            .collect_all()
+            .unwrap();
+        let got: Vec<_> = rows.iter().map(key).collect();
+        assert_eq!(
+            got,
+            ["s".into(), true.into(), int(1), int(2), PropertyValue::Null]
+        );
     }
 }
