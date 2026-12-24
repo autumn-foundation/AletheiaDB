@@ -465,10 +465,12 @@ these tools have no per-call `limits` override in v1). Ordering is cursor
 unchanged under the default config, but the zero-overhead inline path applies
 **only** when the effective timeout is `0` (the `disabled()` config); under the
 *default* config the effective timeout is 30_000 ms, so each covered call runs
-on a timeout-race worker (thread-spawn + mpsc + in-flight-CAS, exactly like the
-`query` tool) — response-identical but not free. The per-call worker-spawn cost
-on hot-path reads (including cheap `get_node_at_time`/`get_edge_at_time`) has a
-quantifying micro-benchmark deferred to Lane-2. The `max_in_flight_queries` cap
+on a timeout-race worker (exactly like the `query` tool) — response-identical
+but not free. Workers come from a per-server pool that reuses its threads
+(`src/mcp/server/worker_pool.rs`, Issue #4104,
+[ADR-0081](adr/0081-mcp-read-worker-pool.md)), so a call pays for a handoff to
+another thread and back, not for a new thread; `benches/mcp_timed_reads.rs`
+measures it. The `max_in_flight_queries` cap
 (default 64) is a **single shared pool** across the `query` tool and these
 wrapped read tools, so a flood of slow calls to one can make the others return
 `UNAVAILABLE` (bounded, retriable); a per-class sub-budget is a Lane-2
@@ -665,7 +667,7 @@ section. Every elision/truncation site carries a **fetch handle**: a concrete
 `get_node`/`get_edge` call with `include_vectors: true` for an elided entity, a
 `get_node_at_time`/`get_edge_at_time` call for an elided history version (parent
 id + that version's own coordinates, not the current state), and for a truncated
-array a concrete `offset`-advancing resume call on paginated tools
+array a concrete resume call for the rest of the requested page on paginated tools
 (`list_nodes`/`traverse`/`find_nodes_at_time`) or an honest "re-request with a
 larger budget" disclosure on non-paginated ones — so nothing is lost: an agent
 following handles reconstructs the full response. `priority_properties` names
@@ -674,8 +676,8 @@ properties to protect; they out-survive unprotected ones at every rung.
 budget (only per-result payloads degrade), and temporal responses never omit
 temporal coordinates. A budget too small for even the minimal rung returns a
 #3234 `INVALID_ARGUMENT` stating a minimum viable budget that is self-consistent
-(re-issuing at the reported `min_viable_tokens` succeeds) — never a silently
-empty success. Omitting the budget parameters reproduces prior behavior exactly,
+(re-issuing at the reported `min_viable_tokens` or `min_viable_bytes` succeeds)
+— never a silently empty success. Omitting the budget parameters reproduces prior behavior exactly,
 and a **misspelled/unknown budget key** (e.g. `max_tokens`) is ignored — the
 full response is returned — so use the exact key names. Write/admin tools are out
 of scope. See
@@ -1046,6 +1048,16 @@ premises by overlapping upstream evidence and recompute its noisy-OR
 confidence with each group counted once, so three summaries of one source no
 longer read as three independent confirmations. The audit lists every echo,
 largest inflation first. Read-only. See
+[docs/guides/trust-propagation.md](guides/trust-propagation.md).
+
+**Breaking sets (experimental, `semantic-reasoning`):**
+`breaking_sets(&BreakingSetQuery)` answers "how many premises must be wrong
+before this conclusion falls below a line, and which ones?": the minimal sets of
+premises that, discredited together, put its computed confidence below a
+threshold, smallest first. A conclusion that rests on one source three times
+over has a set of one; three independent sources need two or more failures. The
+search is bounded by set size and by evaluations, and reports the largest size
+it searched completely. Read-only. See
 [docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
 **Hidden premises (experimental, `semantic-temporal`):**

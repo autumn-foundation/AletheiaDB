@@ -19,12 +19,14 @@ use crate::core::property::{PropertyKey, PropertyMap, PropertyValue};
 use crate::core::provenance::Provenance;
 use crate::core::vector::DistanceMetric as VectorMetric;
 use crate::core::{EdgeId, NodeId, Timestamp};
+use crate::index::vector::temporal::search::index_score;
 use crate::query::ir::{
     AggregateArg, AggregateFunc, AggregateGroupKey, AggregateSpec, Direction, Predicate,
     PredicateValue, ProvenanceField, ProvenancePredicate, ProvenanceProjection, ScoreThreshold,
     SortKey, TemporalWindowSpec, WindowAggArg, WindowAggFunc,
 };
 use crate::query::ir::{AlignNodeSource, TemporalAlignSpec};
+use crate::query::metric::to_index_metric;
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 use std::cell::RefCell;
@@ -2299,7 +2301,11 @@ impl ResolvedKeys {
                 }
             }
             Predicate::Not(inner) | Predicate::EdgeScoped(inner) => self.collect(inner),
-            Predicate::True | Predicate::False | Predicate::Provenance(_) => {}
+            Predicate::True
+            | Predicate::False
+            | Predicate::HasLabel(_)
+            | Predicate::HasNodeId(_)
+            | Predicate::Provenance(_) => {}
         }
     }
 
@@ -2531,6 +2537,8 @@ impl FilterIterator {
             Predicate::Provenance(p) => Some(Self::eval_provenance_leaf(p, prov_cache, || {
                 self.resolve_node_provenance(node)
             })),
+            Predicate::HasLabel(label) => Some(node.has_label_str(label)),
+            Predicate::HasNodeId(id) => Some(node.id == *id),
             Predicate::And(preds) => kleene_and(
                 preds
                     .iter()
@@ -2593,7 +2601,7 @@ impl FilterIterator {
     /// Evaluate the property/structural leaves of a predicate against a bare
     /// [`PropertyMap`], shared by the node and edge (Issue #3622) paths. Returns
     /// `Some(truth)` for a property leaf, `None` for a leaf that needs entity
-    /// context (provenance) or a logical combinator, which the caller handles
+    /// context (a label, an id, provenance) or a logical combinator, which the caller handles
     /// with the appropriate entity-aware resolver.
     ///
     /// A missing property is null, so every comparison on it is null.
@@ -2632,9 +2640,11 @@ impl FilterIterator {
                 Some(prop) => self.value_leaf_truth(predicate, prop),
                 None => None,
             },
-            // Provenance / logical combinators / edge-scoped wrappers need
-            // entity context (resolved by the caller).
-            Predicate::Provenance(_)
+            // Labels, ids, provenance, logical combinators and edge-scoped
+            // wrappers need entity context (resolved by the caller).
+            Predicate::HasLabel(_)
+            | Predicate::HasNodeId(_)
+            | Predicate::Provenance(_)
             | Predicate::And(_)
             | Predicate::Or(_)
             | Predicate::Not(_)
@@ -2718,6 +2728,8 @@ impl FilterIterator {
             Predicate::Provenance(p) => Some(Self::eval_provenance_leaf(p, prov_cache, || {
                 self.resolve_edge_provenance(edge)
             })),
+            Predicate::HasLabel(label) => Some(edge.has_label_str(label)),
+            Predicate::HasNodeId(_) => Some(false),
             Predicate::And(preds) => {
                 kleene_and(preds.iter().map(|p| self.edge_truth(p, edge, prov_cache)))
             }
@@ -2910,6 +2922,8 @@ impl FilterIterator {
             | Predicate::Contains { .. }
             | Predicate::StartsWith { .. }
             | Predicate::EndsWith { .. } => false,
+            // A null binding has no label and no id.
+            Predicate::HasLabel(_) | Predicate::HasNodeId(_) => false,
             // A null OPTIONAL MATCH binding carries no traversed edge either, so
             // an edge-scoped leaf is not-true (Issue #3622).
             Predicate::EdgeScoped(_) => false,
@@ -3312,8 +3326,11 @@ pub struct VectorRerankIterator {
     _current: Arc<CurrentStorage>,
     /// Vector property name, or None if no vector index is configured
     vector_property: Option<String>,
-    /// Metric used to score each candidate row (Cosine reproduces the historical default).
+    /// Metric used to score each candidate row.
     metric: VectorMetric,
+    /// Score on the scale the vector index uses, and skip a vector the index
+    /// would not hold (see [`Self::exact_search`]).
+    index_scores: bool,
     /// Optional similarity-score threshold; rows failing it are dropped.
     threshold: Option<ScoreThreshold>,
     /// When set, the computed score is also materialized as an output column
@@ -3375,9 +3392,37 @@ impl VectorRerankIterator {
             _current: current,
             vector_property,
             metric,
+            index_scores: false,
             threshold,
             score_alias,
         }
+    }
+
+    /// Exact k-NN over `input`: the rows and scores that a vector index with
+    /// `metric` on `property_key` would give, computed row by row.
+    ///
+    /// A vector whose dimension differs from `embedding` is skipped, because
+    /// an index does not hold it.
+    pub(crate) fn exact_search(
+        input: Box<dyn ResultIterator>,
+        embedding: Arc<[f32]>,
+        k: usize,
+        current: Arc<CurrentStorage>,
+        property_key: String,
+        metric: VectorMetric,
+    ) -> Self {
+        let mut iter = Self::with_options(
+            input,
+            embedding,
+            k,
+            current,
+            Some(property_key),
+            metric,
+            None,
+            None,
+        );
+        iter.index_scores = true;
+        iter
     }
 
     /// Compute the similarity score for a query row if it has a vector property.
@@ -3396,9 +3441,16 @@ impl VectorRerankIterator {
         let Some(PropertyValue::Vector(vec)) = node.properties.get(vector_property) else {
             return Ok(None);
         };
-        // A length mismatch is a genuine dimension error (clear message from the
-        // underlying vector op); propagate it instead of swallowing it.
-        let similarity = self.metric.compute_similarity(&self.embedding, vec)?;
+        let similarity = if self.index_scores {
+            if vec.len() != self.embedding.len() {
+                return Ok(None);
+            }
+            index_score(to_index_metric(self.metric), &self.embedding, vec)
+        } else {
+            // A length mismatch is a genuine dimension error (clear message from the
+            // underlying vector op); propagate it instead of swallowing it.
+            self.metric.compute_similarity(&self.embedding, vec)?
+        };
         // Reject NaN/Inf values - these indicate invalid input (e.g., zero-length vectors)
         if !similarity.is_finite() {
             #[cfg(feature = "observability")]
@@ -3492,10 +3544,7 @@ impl ResultIterator for VectorRerankIterator {
             // Materialize the score as a named output column when the query
             // aliased the vector function (Cypher `vector.cosine(...) AS score`),
             // preserving the row's entity (unlike aggregation's Null-entity rows).
-            // NOTE (cross-lane follow-up): the MCP serializer (`query_row_to_json`
-            // in src/mcp/server.rs) currently ignores `QueryRow.columns`, so this
-            // aliased score is NOT yet surfaced through the MCP `query` tool --
-            // same gap as aggregation columns (#558). Lane-4 follow-up.
+            // `VariableOp::ReturnScored` then names the other `RETURN` items.
             if let Some(alias) = score_alias {
                 let col = (alias, PropertyValue::Float(f64::from(item.score)));
                 match row.columns {
@@ -5850,6 +5899,7 @@ impl ProvenanceProjectIterator {
             columns: Some(columns),
             bindings,
             edge: row.edge,
+            entity_names: Vec::new(),
         }
     }
 }

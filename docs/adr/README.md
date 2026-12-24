@@ -90,6 +90,7 @@ What other options were evaluated?
 | [ADR-0075](0075-edge-releases.md) | Rolling Edge Prerelease of Trunk | 2026-12-14 | devops, build |
 | [ADR-0077](0077-single-writer-lock.md) | Every Open Takes a Single-Writer File Lock | 2026-12-22 | durability, wal, persistence |
 | [ADR-0078](0078-log-the-version-id-of-a-create.md) | Log the Version Id of a Create in the WAL | 2026-12-23 | wal, durability, distributed |
+| [ADR-0081](0081-mcp-read-worker-pool.md) | Timed MCP Reads Run on a Per-Server Worker Pool | 2026-12-24 | performance, concurrency, api |
 
 ### Proposed
 
