@@ -682,7 +682,7 @@ Usage:\n\
         let path = args
             .first()
             .ok_or_else(|| "usage: aletheia backup <output_path>".to_string())?;
-        let db = open_db()?;
+        let db = open_configured_db()?;
         let summary = db
             .backup(std::path::Path::new(path))
             .map_err(|e| format!("backup failed: {e}"))?;
@@ -872,14 +872,14 @@ Usage:\n\
     /// `--json` emits machine-readable output. Verification failure (or a
     /// disabled chain) exits non-zero.
     ///
-    /// The database is opened via [`open_db`], which honours `ALETHEIADB_CONFIG`
+    /// The database is opened via [`open_configured_db`], which honours `ALETHEIADB_CONFIG`
     /// (a TOML file that can enable the chain with `[chain] enabled = true`) or
     /// `ALETHEIADB_DATA_DIR`. Note that opening by data dir alone does NOT enable
     /// the chain — a chain-enabled TOML config is required for `verify` to have a
     /// chain to check.
     fn handle_verify(args: Vec<String>) -> Result<(), String> {
         let json = args.iter().any(|a| a == "--json");
-        let db = open_db()?;
+        let db = open_configured_db()?;
 
         // Export-head mode takes precedence: it is an explicit export action.
         // Exporting/importing a chain head anchor serializes `ChainHead` via
@@ -1922,7 +1922,7 @@ Usage:\n\
         let node_paths: Vec<PathBuf> = nodes.iter().map(PathBuf::from).collect();
         let rel_paths: Vec<PathBuf> = rels.iter().map(PathBuf::from).collect();
 
-        let db = open_db()?;
+        let db = open_configured_db()?;
         let mut importer = db.import().failure_mode(failure_mode);
         let report = importer
             .neo4j_import_csv(&node_paths, &rel_paths, &opts)
@@ -2001,7 +2001,7 @@ Usage:\n\
             }
         };
 
-        let db = open_db()?;
+        let db = open_configured_db()?;
         let mut importer = db.import().failure_mode(failure_mode);
         let report = importer
             .neo4j_import_cypher(&path, &opts)
@@ -2055,7 +2055,7 @@ Usage:\n\
         }
         opts.failure_mode = parse_on_error(args)?;
 
-        let db = open_db()?;
+        let db = open_configured_db()?;
         let mut importer = db.import().failure_mode(opts.failure_mode);
         let report = importer
             .xtdb_import(&path, &opts)
@@ -2092,7 +2092,7 @@ Usage:\n\
         }
         opts.failure_mode = parse_on_error(args)?;
 
-        let db = open_db()?;
+        let db = open_configured_db()?;
         let mut importer = db.import().failure_mode(opts.failure_mode);
         let report = importer
             .datomic_import(&datoms, &schema, &opts)
@@ -2411,6 +2411,38 @@ Usage:\n\
         serde_json::to_string(&value).map_err(|e| format!("failed to render JSON output: {e}"))
     }
 
+    /// Error for a graph verb run with no database configured (see
+    /// [`open_configured_db`]).
+    const NO_DATABASE_CONFIGURED: &str = "no database configured: set ALETHEIADB_DATA_DIR to a \
+         data directory (or ALETHEIADB_CONFIG to a TOML config file). Without one this command \
+         would run on a throwaway database that is deleted when it exits.\n\
+         hint: `aletheia demo` gives a seeded tour that needs no database.";
+
+    /// Opens the configured durable database, refusing when none is configured.
+    ///
+    /// [`open_db`] falls back to a throwaway tempdir database when neither
+    /// `ALETHEIADB_CONFIG` nor `ALETHEIADB_DATA_DIR` is set (empty counts as
+    /// unset, as in [`AletheiaDB::open_from_env`]). A verb that reads or writes
+    /// the user's graph would then succeed against a database deleted at exit:
+    /// `node create` printed an id nothing could read back and `backup` wrote
+    /// an empty artifact with `"ok": true`. Those verbs open through here and
+    /// fail with the variable to set instead. `demo` stays ephemeral by design,
+    /// and the encryption and crypto-shred verbs keep their own checks.
+    ///
+    /// The unit tests in this file drive those handlers in-process on the
+    /// throwaway database, so the check is skipped in `cfg(test)` builds. The
+    /// integration tests (`tests/cli_aletheia.rs`, `tests/cli_verify_audit.rs`)
+    /// run the real binary, which always has it.
+    fn open_configured_db() -> Result<AletheiaDB, String> {
+        if !cfg!(test)
+            && aletheiadb::config::config_path_from_env().is_none()
+            && aletheiadb::config::data_dir_from_env().is_none()
+        {
+            return Err(NO_DATABASE_CONFIGURED.to_string());
+        }
+        open_db()
+    }
+
     /// Opens the AletheiaDB database, honouring environment-driven config:
     /// `ALETHEIADB_CONFIG` (TOML path) takes precedence over `ALETHEIADB_DATA_DIR`
     /// (canonical durable layout). With neither set the database is ephemeral.
@@ -2494,7 +2526,7 @@ Usage:\n\
                 }
                 let label = &args[1];
                 let properties = parse_optional_properties(&args[2..])?;
-                let db = open_db()?;
+                let db = open_configured_db()?;
                 let node_id = db
                     .create_node(label, properties)
                     .map_err(|e| format!("create_node failed: {e}"))?;
@@ -2505,7 +2537,7 @@ Usage:\n\
                     return Err("usage: aletheia node get <node_id>".to_string());
                 }
                 let node_id = parse_node_id(&args[1])?;
-                let db = open_db()?;
+                let db = open_configured_db()?;
                 let node = db
                     .get_node(node_id)
                     .map_err(|e| format!("get_node failed: {e}"))?;
@@ -2532,7 +2564,7 @@ Usage:\n\
                 let target = parse_node_id(&args[2])?;
                 let label = &args[3];
                 let properties = parse_optional_properties(&args[4..])?;
-                let db = open_db()?;
+                let db = open_configured_db()?;
                 let edge_id = db
                     .create_edge(source, target, label, properties)
                     .map_err(|e| format!("create_edge failed: {e}"))?;
@@ -2543,7 +2575,7 @@ Usage:\n\
                     return Err("usage: aletheia edge get <edge_id>".to_string());
                 }
                 let edge_id = parse_edge_id(&args[1])?;
-                let db = open_db()?;
+                let db = open_configured_db()?;
                 let edge = db
                     .get_edge(edge_id)
                     .map_err(|e| format!("get_edge failed: {e}"))?;
@@ -2570,7 +2602,7 @@ Usage:\n\
         let label = &args[1];
         let direction = parse_direction(&args[2..])?;
 
-        let db = open_db()?;
+        let db = open_configured_db()?;
         let mut reached = Vec::new();
 
         if direction == "outgoing" || direction == "both" {
@@ -3385,7 +3417,7 @@ Usage:\n\
     /// Parquet columnar import/export subcommands (Issue #3364).
     #[cfg(feature = "parquet")]
     mod parquet_io {
-        use super::{arg_value, arg_values, open_db};
+        use super::{arg_value, arg_values, open_configured_db};
         use aletheiadb::api::import::{ColumnType, EdgeMapping, LabelSource, NodeMapping};
         use std::path::Path;
 
@@ -3410,7 +3442,7 @@ Usage:\n\
             }
 
             let node_mapping = build_node_mapping(&args)?;
-            let db = open_db()?;
+            let db = open_configured_db()?;
             let mut importer = db.import();
             // Rows commit in chunks, so an error can leave earlier chunks committed. Report
             // the count committed so far so the operator knows the database is partial.
@@ -3500,7 +3532,7 @@ Usage:\n\
             require_parquet_format(&args)?;
             let mode = arg_value(&args, "--mode").unwrap_or_else(|| "current".to_string());
 
-            let db = open_db()?;
+            let db = open_configured_db()?;
             let exporter = db.export();
 
             let value = match mode.as_str() {
@@ -3673,7 +3705,7 @@ Usage:\n\
     /// Signed audit export subcommands (Issue #3358).
     #[cfg(feature = "audit-export")]
     mod audit {
-        use super::{arg_value, open_db, parse_edge_id, parse_node_id};
+        use super::{arg_value, open_configured_db, parse_edge_id, parse_node_id};
         use aletheiadb::audit::{
             AuditPublicKey, AuditScope, AuditSigningKey, ExportOptions,
             verify_json_bytes_for_profile,
@@ -3735,7 +3767,7 @@ Usage:\n\
 
             let key = AuditSigningKey::from_file(&key_file)
                 .map_err(|e| format!("failed to load signing key: {e}"))?;
-            let db = open_db()?;
+            let db = open_configured_db()?;
             let export = db
                 .audit_export(scope, &key, &options)
                 .map_err(|e| format!("audit export failed: {e}"))?;

@@ -48,40 +48,16 @@ impl TenantManager {
         let Some(path) = self.registry_path() else {
             return Ok(());
         };
-        let contents = match std::fs::read_to_string(&path) {
-            Ok(c) => c,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => {
-                log_registry_warning(&format!(
-                    "failed to read tenant registry at {} ({e}); quarantining it and starting empty",
-                    path.display()
-                ));
-                quarantine_corrupt(&path);
-                return Ok(());
-            }
-        };
-        let parsed: PersistedRegistry = match serde_json::from_str(&contents) {
-            Ok(p) => p,
-            Err(e) => {
-                log_registry_warning(&format!(
-                    "failed to parse tenant registry at {} ({e}); quarantining it and starting empty",
-                    path.display()
-                ));
-                quarantine_corrupt(&path);
-                return Ok(());
-            }
-        };
-        if parsed.version > PERSIST_FORMAT_VERSION {
-            log_registry_warning(&format!(
-                "tenant registry at {} has unsupported future version {} (this build understands \
-                 up to {}); quarantining it and starting empty",
-                path.display(),
-                parsed.version,
-                PERSIST_FORMAT_VERSION
-            ));
-            quarantine_corrupt(&path);
+        let crate::db::durable_write::SidecarRead::Loaded(parsed) =
+            crate::db::durable_write::read_sidecar::<PersistedRegistry>(
+                &path,
+                "tenant registry",
+                PERSIST_FORMAT_VERSION,
+                |p| p.version,
+            )
+        else {
             return Ok(());
-        }
+        };
 
         let mut tenants = self.tenants.write();
         for entry in parsed.tenants {
@@ -146,19 +122,4 @@ fn log_registry_warning(message: &str) {
     tracing::warn!("{}", message);
     #[cfg(not(feature = "observability"))]
     eprintln!("WARNING: {}", message);
-}
-
-/// Move a corrupt/unreadable sidecar aside (`*.corrupt`) so startup proceeds
-/// with an empty registry while preserving the bad bytes for inspection.
-fn quarantine_corrupt(path: &std::path::Path) {
-    let mut corrupt = path.as_os_str().to_owned();
-    corrupt.push(".corrupt");
-    let corrupt = std::path::PathBuf::from(corrupt);
-    if let Err(e) = std::fs::rename(path, &corrupt) {
-        log_registry_warning(&format!(
-            "could not quarantine corrupt tenant registry {} -> {}: {e}",
-            path.display(),
-            corrupt.display()
-        ));
-    }
 }

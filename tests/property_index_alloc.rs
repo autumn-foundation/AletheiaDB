@@ -7,6 +7,8 @@
 //! - An indexed lookup allocates only its result `Vec`.
 //! - A write that does not move a bucket entry allocates the same as a write
 //!   with no index at all.
+//! - A Cypher string filter that no index answers scans without allocating
+//!   for each node.
 //!
 //! The counting allocator is local to this test binary. It counts only on the
 //! thread that arms it, so background threads do not change the result. The
@@ -233,4 +235,52 @@ fn update_and_delete_on_indexed_label_cost_the_same_as_no_index() {
         deletes(&plain),
         "a delete on an indexed label must not add allocations"
     );
+}
+
+/// The allocations of one `query` over `n` `Person` nodes with no index, each
+/// with an edge to itself. The query must return one row.
+#[cfg(feature = "cypher")]
+fn cypher_scan_allocs(n: usize, query: &str) -> usize {
+    let db = aletheiadb::AletheiaDB::new().expect("db");
+    for i in 0..n {
+        let props = PropertyMapBuilder::new()
+            .insert("tag", format!("t{i}"))
+            .build();
+        let id = db.create_node("Person", props).expect("create_node");
+        db.create_edge(id, id, "SELF", PropertyMapBuilder::new().build())
+            .expect("create_edge");
+    }
+    let run = || {
+        db.execute_cypher(query)
+            .and_then(aletheiadb::query::executor::QueryResults::collect_all)
+            .expect("query")
+            .len()
+    };
+    // Warm up the thread-locals and the interner.
+    let _ = run();
+    let (allocs, rows) = count_allocs(run);
+    assert_eq!(rows, 1, "{query}");
+    allocs
+}
+
+/// The scan tests one string literal against every node. The literal must be
+/// built once for the statement, not once for each node.
+#[cfg(feature = "cypher")]
+#[test]
+fn unindexed_cypher_string_filter_does_not_allocate_per_node() {
+    let _serial = serial();
+    for query in [
+        "MATCH (a:Person)-[:SELF]->(b) WHERE a.tag = 't3' RETURN a.tag, b.tag",
+        "MATCH (a:Person {tag: 't3'})-[:SELF]->(b) RETURN a.tag, b.tag",
+    ] {
+        let small = cypher_scan_allocs(100, query);
+        let large = cypher_scan_allocs(500, query);
+        // 400 more nodes. A `Vec` that grows with the scan would add only a
+        // few allocations, so the bound leaves room for that.
+        assert!(
+            large < small + 50,
+            "the scan allocates for each node: {small} allocations over 100 nodes, \
+             {large} over 500 for {query}"
+        );
+    }
 }

@@ -250,6 +250,15 @@ impl AletheiaDB {
         edge
     }
 
+    /// Whether `value`, as a read boundary returned it, is still sealed: its
+    /// subject was erased (or its key cannot be unwrapped), so it can no longer
+    /// be compared with another value.
+    #[cfg(feature = "semantic-temporal")]
+    #[must_use]
+    pub(crate) fn is_sealed(value: &crate::core::property::PropertyValue) -> bool {
+        value.as_bytes().is_some_and(super::envelope::is_envelope)
+    }
+
     /// The crypto-shred status of a node's current-state properties (PR-1b).
     ///
     /// Returns a typed [`ShredStatusMap`] keyed by property key: an entry is

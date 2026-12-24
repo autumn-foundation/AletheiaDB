@@ -461,3 +461,34 @@ fn audit_export_of_an_edge_covers_its_history() {
     assert_eq!(export["entity_count"], 1);
     ok(run(&["audit-verify", artifact.to_str().unwrap()], &[]));
 }
+
+/// With no database configured, `audit-export` names the missing variable
+/// instead of "entity has no exportable history" for an id the user created
+/// in a database it never opened (Wayfinder error-path audit, 2026-12-21).
+#[test]
+fn audit_export_without_a_database_names_the_missing_variable() {
+    let dir = TempDir::new().unwrap();
+    let key = dir.path().join("audit.key");
+    ok(run(&["audit-keygen", key.to_str().unwrap()], &[]));
+    let artifact = dir.path().join("a.json");
+    let out = run(
+        &[
+            "audit-export",
+            "node",
+            "0",
+            "--key",
+            key.to_str().unwrap(),
+            "--out",
+            artifact.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(out.code, 1, "stderr={}", out.stderr);
+    assert!(out.stderr.contains("ALETHEIADB_DATA_DIR"), "{}", out.stderr);
+    assert!(
+        !out.stderr.contains("no exportable history"),
+        "{}",
+        out.stderr
+    );
+    assert!(!artifact.exists());
+}

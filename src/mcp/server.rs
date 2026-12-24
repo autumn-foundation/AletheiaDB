@@ -168,6 +168,7 @@ use super::error::{McpError, McpErrorCode, query_kind_classification};
 use super::limits::{
     EffectiveQueryLimits, LimitCounters, LimitCountsSnapshot, LimitDimension, QueryLimitsConfig,
 };
+use super::page::{PageBody, ScopedTraversalResult};
 use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::*;
 use super::version_id_hint;
@@ -2244,6 +2245,20 @@ impl AletheiaMcpServer {
         )])
     }
 
+    /// [`Self::success_json`] for a page: the object `fields`, with `rows`
+    /// under `key`.
+    ///
+    /// The rows are printed from their types, not through a `Value` tree, and
+    /// the text is the same (see `page.rs`).
+    fn success_page<T: serde::Serialize>(
+        &self,
+        fields: serde_json::Value,
+        key: &'static str,
+        rows: &[T],
+    ) -> ToolResult<CallToolResult> {
+        self.success_response(&PageBody::new(fields, key, rows))
+    }
+
     /// Render a structured [`McpError`] as a [`ToolError`] (an error
     /// `CallToolResult`) with the Issue #3234 shape:
     /// `{"error": {"code", "message", "retriable", "details"?}}`.
@@ -2434,14 +2449,17 @@ impl AletheiaMcpServer {
     }
 
     /// Serialize a typed tool response into a success result.
+    ///
+    /// `T` must print like its `Value` does: fields in alphabetical order (see
+    /// `page.rs`).
     fn success_response<T: serde::Serialize>(&self, response: &T) -> ToolResult<CallToolResult> {
-        let value = serde_json::to_value(response).map_err(|e| {
+        let text = serde_json::to_string_pretty(response).map_err(|e| {
             self.error_result(McpError::new(
                 McpErrorCode::Internal,
                 format!("Failed to serialize response: {e}"),
             ))
         })?;
-        Ok(self.success_json(value))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     /// Read a node back after a write and render it with its full vectors.
@@ -2630,10 +2648,6 @@ impl AletheiaMcpServer {
             .collect();
 
         let mut obj = serde_json::Map::new();
-        obj.insert(
-            "nodes".to_string(),
-            serde_json::to_value(&responses).unwrap_or_else(|_| json!([])),
-        );
         obj.insert("count".to_string(), json!(responses.len()));
         obj.insert("total_matching".to_string(), json!(total_matching));
         obj.insert("sampled".to_string(), json!(sampled));
@@ -2656,7 +2670,7 @@ impl AletheiaMcpServer {
             })?;
         }
 
-        Ok(self.success_json(serde_json::Value::Object(obj)))
+        self.success_page(serde_json::Value::Object(obj), "nodes", &responses)
     }
 
     /// Insert the `snapshot_valid_time` / `snapshot_transaction_time` pair a
@@ -2838,10 +2852,6 @@ impl AletheiaMcpServer {
             .collect();
 
         let mut obj = serde_json::Map::new();
-        obj.insert(
-            "edges".to_string(),
-            serde_json::to_value(&responses).unwrap_or_else(|_| json!([])),
-        );
         obj.insert("count".to_string(), json!(responses.len()));
         obj.insert("total_matching".to_string(), json!(total_matching));
         obj.insert("has_more".to_string(), json!(has_more));
@@ -2865,7 +2875,7 @@ impl AletheiaMcpServer {
             })?;
         }
 
-        Ok(self.success_json(serde_json::Value::Object(obj)))
+        self.success_page(serde_json::Value::Object(obj), "edges", &responses)
     }
 
     /// Cursor-mode dispatch shared by `get_outgoing_edges` /
@@ -3613,7 +3623,6 @@ impl AletheiaMcpServer {
             // next page.
             let has_more = offset.saturating_add(limit) < total_matching;
             let mut response = json!({
-                "nodes": nodes,
                 "count": nodes.len(),
                 "offset": offset,
                 "limit": limit
@@ -3627,7 +3636,7 @@ impl AletheiaMcpServer {
                 Some(total_matching)
             };
             Self::attach_completeness(&mut response, offset, limit, has_more, reported_total);
-            return Ok(self.success_json(response));
+            return self.success_page(response, "nodes", &nodes);
         }
 
         // Without a label filter, we cannot efficiently list all nodes.
@@ -3695,13 +3704,12 @@ impl AletheiaMcpServer {
         // `page_window`, not `nodes.len()`, so a provenance-filtered page never
         // re-skips or duplicates rows on the next page.
         let mut response = json!({
-            "nodes": nodes,
             "count": nodes.len(),
             "offset": offset,
             "limit": limit
         });
         Self::attach_completeness(&mut response, offset, page_window, has_more, None);
-        Ok(self.success_json(response))
+        self.success_page(response, "nodes", &nodes)
     }
 
     /// Namespace-scoped `list_nodes` page (Issue #3349): candidates come from
@@ -3777,7 +3785,6 @@ impl AletheiaMcpServer {
 
         let has_more = offset.saturating_add(limit) < total_matching;
         let mut response = json!({
-            "nodes": nodes,
             "count": nodes.len(),
             "offset": offset,
             "limit": limit,
@@ -3795,7 +3802,7 @@ impl AletheiaMcpServer {
             Some(total_matching)
         };
         Self::attach_completeness(&mut response, offset, limit, has_more, reported_total);
-        Ok(self.success_json(response))
+        self.success_page(response, "nodes", &nodes)
     }
 
     fn handle_count_nodes(&self, args: serde_json::Value) -> CallToolResult {
@@ -4191,7 +4198,7 @@ impl AletheiaMcpServer {
         let edges = edge_ids
             .into_iter()
             .filter_map(|eid| self.db.get_edge(eid).ok());
-        Ok(self.adjacency_response(edges, req.include_vectors, prov_filter))
+        self.adjacency_response(edges, req.include_vectors, prov_filter)
     }
 
     fn handle_get_incoming_edges(&self, args: serde_json::Value) -> CallToolResult {
@@ -4230,7 +4237,7 @@ impl AletheiaMcpServer {
                     .as_ref()
                     .is_none_or(|l| self.matches_label(e.label, l))
             });
-        Ok(self.adjacency_response(edges, req.include_vectors, prov_filter))
+        self.adjacency_response(edges, req.include_vectors, prov_filter)
     }
 
     /// Render a node's complete adjacency, keeping only edges whose
@@ -4243,7 +4250,7 @@ impl AletheiaMcpServer {
         edges: impl Iterator<Item = crate::core::Edge>,
         include_vectors: Option<bool>,
         prov_filter: Option<&ProvenanceFilter>,
-    ) -> CallToolResult {
+    ) -> ToolResult<CallToolResult> {
         let include_vectors = include_vectors.unwrap_or(false);
         // One request-scoped wallclock for every entity in the response
         // (Issue #3391).
@@ -4254,11 +4261,10 @@ impl AletheiaMcpServer {
             .collect();
         let count = edges.len();
         let mut response = json!({
-            "edges": edges,
             "count": count
         });
         Self::attach_completeness(&mut response, 0, 0, false, Some(count));
-        self.success_json(response)
+        self.success_page(response, "edges", &edges)
     }
 
     /// Fetch a node, optionally as of a bi-temporal coordinate.
@@ -4489,30 +4495,27 @@ impl AletheiaMcpServer {
             results.retain(|r| filter.matches(r.node.provenance.as_ref()));
         }
 
-        let mut response = Self::traverse_page_json(results, temporal);
+        let mut response = Self::traverse_page_json(results.len(), temporal);
         // The matching total would require exhausting the traversal, so
         // `total_matching` is omitted; `has_more`/`next_offset` carry the
         // completeness signal.
         Self::attach_completeness(&mut response, page.offset, page_window, has_more, None);
-        Ok(self.success_json(response))
+        self.success_page(response, "results", &results)
     }
 
-    /// The `{results, count, as_of_*?}` body shared by the scoped and
-    /// unscoped offset-paged `traverse` responses.
-    fn traverse_page_json<T: serde::Serialize>(
-        results: Vec<T>,
+    /// The `{count, as_of_*?}` fields shared by the scoped and unscoped
+    /// offset-paged `traverse` responses.
+    fn traverse_page_json(
+        count: usize,
         temporal: Option<(Timestamp, Timestamp)>,
     ) -> serde_json::Value {
-        let count = results.len();
         match temporal {
             Some((vt, tt)) => json!({
-                "results": results,
                 "count": count,
                 "as_of_valid_time": time::to_iso8601(vt),
                 "as_of_transaction_time": time::to_iso8601(tt),
             }),
             None => json!({
-                "results": results,
                 "count": count,
             }),
         }
@@ -4580,7 +4583,7 @@ impl AletheiaMcpServer {
 
         let total = reachable.len();
         let include_vectors = req.include_vectors.unwrap_or(false);
-        let mut results: Vec<serde_json::Value> = Vec::new();
+        let mut results: Vec<ScopedTraversalResult> = Vec::new();
         for node_id in reachable.into_iter().skip(page.offset).take(page.limit) {
             let node = match page.temporal {
                 Some((vt, tt)) => self.db.get_node_at_time(node_id, vt, tt),
@@ -4589,13 +4592,13 @@ impl AletheiaMcpServer {
             if let Ok(node) = node {
                 let resp = self.node_to_response(&node, include_vectors, page.now);
                 if prov_filter.is_none_or(|f| f.matches(resp.provenance.as_ref())) {
-                    results.push(json!({ "node": resp }));
+                    results.push(ScopedTraversalResult { node: resp });
                 }
             }
         }
 
         let has_more = page.offset.saturating_add(page.limit) < total;
-        let mut response = Self::traverse_page_json(results, page.temporal);
+        let mut response = Self::traverse_page_json(results.len(), page.temporal);
         Self::attach_completeness(
             &mut response,
             page.offset,
@@ -4603,7 +4606,7 @@ impl AletheiaMcpServer {
             has_more,
             Some(total),
         );
-        Ok(self.success_json(response))
+        self.success_page(response, "results", &results)
     }
 
     /// The DFS core of `traverse`, shared by the offset path and the
@@ -4737,10 +4740,6 @@ impl AletheiaMcpServer {
         let count = results.len();
 
         let mut obj = serde_json::Map::new();
-        obj.insert(
-            "results".to_string(),
-            serde_json::to_value(&results).unwrap_or_else(|_| json!([])),
-        );
         obj.insert("count".to_string(), json!(count));
         Self::insert_cursor_snapshot(&mut obj, page.cursor.snapshot);
         obj.insert("has_more".to_string(), json!(has_more));
@@ -4764,7 +4763,7 @@ impl AletheiaMcpServer {
             })?;
         }
 
-        Ok(self.success_json(serde_json::Value::Object(obj)))
+        self.success_page(serde_json::Value::Object(obj), "results", &results)
     }
 
     /// Rebuild a cursor-mode `traverse` page from its continuation token.
@@ -5296,11 +5295,10 @@ impl AletheiaMcpServer {
         let page: Vec<SimilarityResult> = rows.into_iter().skip(offset).take(k).collect();
         let count = page.len();
         let mut response = json!({
-            "results": page,
             "count": count,
         });
         Self::attach_completeness(&mut response, offset, k, has_more, None);
-        Ok(self.success_json(response))
+        self.success_page(response, "results", &page)
     }
 
     fn run_find_similar(
@@ -5378,11 +5376,10 @@ impl AletheiaMcpServer {
             .collect();
         let count = page.len();
         let mut response = json!({
-            "results": page,
             "count": count
         });
         Self::attach_completeness(&mut response, offset, k, has_more, None);
-        Ok(self.success_json(response))
+        self.success_page(response, "results", &page)
     }
 
     /// Namespace-scoped `find_similar` (Issue #3349). Routes through the
@@ -6352,7 +6349,6 @@ impl AletheiaMcpServer {
 
         let has_more = offset.saturating_add(limit) < total_matching;
         let mut response = json!({
-            "nodes": nodes,
             "count": nodes.len(),
             "offset": offset,
             "limit": limit,
@@ -6365,7 +6361,7 @@ impl AletheiaMcpServer {
             "transaction_time": Self::format_timestamp_rfc3339(tx_time),
         });
         Self::attach_completeness(&mut response, offset, limit, has_more, Some(total_matching));
-        Ok(self.success_json(response))
+        self.success_page(response, "nodes", &nodes)
     }
 
     fn handle_list_changes(&self, args: serde_json::Value) -> CallToolResult {
@@ -8797,14 +8793,17 @@ impl AletheiaMcpServer {
                 // the (valid, tx) coordinate here.
                 let results =
                     self.hybrid_start_node(&node, node_id, Some(vt.wallclock().to_string()), &ctx);
-                return Ok(self.success_json(json!({
-                    "results": results,
-                    "count": results.len(),
-                    "temporal_query": {
-                        "valid_time": req.valid_time,
-                        "transaction_time": req.transaction_time
-                    }
-                })));
+                return self.success_page(
+                    json!({
+                        "count": results.len(),
+                        "temporal_query": {
+                            "valid_time": req.valid_time,
+                            "transaction_time": req.transaction_time
+                        }
+                    }),
+                    "results",
+                    &results,
+                );
             }
 
             // Graph-first query with optional vector ranking
@@ -8815,10 +8814,7 @@ impl AletheiaMcpServer {
                 // current version (documented partial-coordinate limitation).
                 let node = self.db.get_node(node_id).map_err(|e| self.db_error(e))?;
                 let results = self.hybrid_start_node(&node, node_id, None, &ctx);
-                return Ok(self.success_json(json!({
-                    "results": results,
-                    "count": results.len(),
-                })));
+                return self.success_page(json!({ "count": results.len() }), "results", &results);
             };
             let builder = if depth > 1 {
                 builder.traverse_n(edge_label, depth)
@@ -8835,10 +8831,7 @@ impl AletheiaMcpServer {
                 limit,
                 &ctx,
             )?;
-            return Ok(self.success_json(json!({
-                "results": results,
-                "count": results.len()
-            })));
+            return self.success_page(json!({ "count": results.len() }), "results", &results);
         }
 
         if let Some(ref embedding) = req.query_embedding {
@@ -8907,11 +8900,14 @@ impl AletheiaMcpServer {
                 limit,
                 &ctx,
             )?;
-            return Ok(self.success_json(json!({
-                "results": results,
-                "count": results.len(),
-                "vector_property": property_name
-            })));
+            return self.success_page(
+                json!({
+                    "count": results.len(),
+                    "vector_property": property_name
+                }),
+                "results",
+                &results,
+            );
         }
 
         if let Some(ref label) = req.filter_label {
@@ -8923,10 +8919,7 @@ impl AletheiaMcpServer {
                 limit,
                 &ctx,
             )?;
-            return Ok(self.success_json(json!({
-                "results": results,
-                "count": results.len()
-            })));
+            return self.success_page(json!({ "count": results.len() }), "results", &results);
         }
 
         Err(self.invalid_argument(
