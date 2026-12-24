@@ -303,6 +303,14 @@ fn a_range_traversal_stays_in_the_namespace_scope() {
     };
     assert_eq!(scoped(NamespaceScope::All), ["b", "hidden"]);
     assert_eq!(scoped(NamespaceScope::Single(Namespace::default())), ["b"]);
+
+    // An `OPTIONAL MATCH` hop has the same boundary.
+    let optional = QueryOp::Optional {
+        ops: vec![out("E")],
+    };
+    let mut q = query(a, &[optional], between(1, now + 1_000_000));
+    q.scope = Some(NamespaceScope::Single(Namespace::default()));
+    assert_eq!(names(&db, q), ["b"]);
 }
 
 /// The search checks the deadline itself, because it can run long before its

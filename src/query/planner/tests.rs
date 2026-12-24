@@ -470,7 +470,7 @@ fn test_rank_without_source_error() {
             embedding: Arc::from(embedding.as_slice()),
             top_k: Some(10),
             property_key: None,
-            metric: crate::core::vector::DistanceMetric::Cosine,
+            metric: Some(crate::core::vector::DistanceMetric::Cosine),
             threshold: None,
             score_alias: None,
         }],
@@ -1026,7 +1026,7 @@ fn test_temporal_vector_search_with_context() {
         ops: vec![QueryOp::VectorSearch {
             embedding: Arc::from(embedding.as_slice()),
             k: 10,
-            metric: crate::index::vector::DistanceMetric::Cosine,
+            metric: Some(crate::index::vector::DistanceMetric::Cosine),
             property_key: None,
         }],
         temporal_context: None,

@@ -214,6 +214,14 @@ pub struct QueryRow {
     /// so far is valid (Issue #4149). A traversal under a range sets it, and
     /// the next hop starts from it. `None` before the first such hop.
     pub(crate) valid_instants: Option<Box<ValidInstants>>,
+    /// The names `RETURN` gives [`entity`](Self::entity) in a row that also has
+    /// [`columns`](Self::columns), such as `d` in
+    /// `RETURN d, vector.cosine(d.embedding, $q) AS score` (Issue #4147).
+    ///
+    /// Empty when `RETURN` does not name the entity beside its columns
+    /// (`RETURN d.n, vector.cosine(...) AS score`), and for every row without
+    /// such a score.
+    pub entity_names: Vec<String>,
 }
 
 impl QueryRow {
@@ -229,6 +237,7 @@ impl QueryRow {
             bindings: None,
             edge: None,
             valid_instants: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -261,6 +270,7 @@ impl QueryRow {
             bindings: None,
             edge: None,
             valid_instants: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -287,6 +297,7 @@ impl QueryRow {
             bindings: Some(bindings),
             edge: None,
             valid_instants: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -313,6 +324,7 @@ impl QueryRow {
             bindings: None,
             edge: None,
             valid_instants: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -328,6 +340,7 @@ impl QueryRow {
             bindings: None,
             edge: None,
             valid_instants: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -979,6 +992,7 @@ impl QueryResults {
                 bindings: _,
                 edge: _,
                 valid_instants: _,
+                entity_names: _,
             } = row;
 
             // Extract computed aggregation columns (padding rows without any
@@ -1136,6 +1150,7 @@ impl QueryResults {
                 bindings: _,
                 edge: _,
                 valid_instants: _,
+                entity_names: _,
             } = row;
 
             // Only edge-bearing rows contribute; node/null rows are dropped (edge-only,

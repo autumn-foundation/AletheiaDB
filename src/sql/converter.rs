@@ -11,9 +11,9 @@ use sqlparser::ast::{
     SelectItem, SetExpr, Statement, TableFactor, TableWithJoins, Value, ValueWithSpan,
 };
 
-use crate::index::vector::DistanceMetric;
 use crate::query::builder::Query;
 use crate::query::ir::{Predicate, PredicateValue, QueryOp, SortKey};
+use crate::query::metric::exact_metric;
 use crate::query::plan::QueryHints;
 
 use super::error::SqlError;
@@ -660,6 +660,9 @@ impl SqlConverter {
 
                 if has_traversal {
                     // Hybrid mode: rank traversal results by similarity.
+                    let rank_metric = exact_metric(*metric).ok_or_else(|| {
+                        SqlError::UnsupportedFeature(format!("ranking by {metric:?}"))
+                    })?;
                     // Insert RankBySimilarity before the Limit op.
                     let pos = query
                         .ops
@@ -672,7 +675,7 @@ impl SqlConverter {
                             embedding,
                             top_k: k,
                             property_key: Some(property_key.clone()),
-                            metric: crate::core::vector::DistanceMetric::Cosine,
+                            metric: Some(rank_metric),
                             threshold: None,
                             score_alias: None,
                         },
@@ -709,7 +712,7 @@ impl SqlConverter {
                         QueryOp::VectorSearch {
                             embedding,
                             k: effective_k,
-                            metric: *metric,
+                            metric: Some(*metric),
                             property_key: Some(property_key.clone()),
                         },
                     );
@@ -747,7 +750,7 @@ impl SqlConverter {
                     QueryOp::VectorSearch {
                         embedding,
                         k: *k,
-                        metric: DistanceMetric::Cosine,
+                        metric: None,
                         property_key: Some(property_key.clone()),
                     },
                 );
@@ -779,7 +782,7 @@ impl SqlConverter {
                     QueryOp::VectorSearch {
                         embedding,
                         k,
-                        metric: DistanceMetric::Cosine,
+                        metric: None,
                         property_key: Some(property_key.clone()),
                     },
                 );
