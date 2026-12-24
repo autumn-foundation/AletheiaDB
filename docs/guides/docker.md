@@ -256,11 +256,12 @@ CI publishes to GitHub Container Registry (`ghcr.io/autumn-foundation/aletheiadb
 
 - **Release tag `vX.Y.Z`** → `X.Y.Z`, `X.Y`, `latest`, and `sha-<commit>`
   (multi-arch: `linux/amd64` + `linux/arm64`).
-- **Push to `trunk`** → `trunk` and `sha-<commit>` (amd64, for smoke testing).
+- **Push to `trunk`** → `trunk` and `sha-<commit>` (amd64 + arm64).
 - **`workflow_dispatch`** → on-demand rebuild.
 
 Per-release tags are immutable; the image digest is recorded in the release
 notes. The build job runs on trunk pushes and tags only — it does **not** run
-on the required PR path. A separate, path-filtered smoke job builds and
-exercises the image (refuse-without-key, boot-with-key, create → query → AS
-OF, kill/restart volume persistence) only when Docker files change.
+on the required PR path. The smoke jobs build and test both architectures
+on `trunk`, release tags, and pull requests that touch container packaging.
+They check startup, reads and writes, `AS OF` queries, and data recovery
+after a restart or hard kill.
