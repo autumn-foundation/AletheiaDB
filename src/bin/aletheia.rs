@@ -3493,7 +3493,7 @@ Usage:\n\
                 .as_deref()
                 .map(|file| Ok::<_, String>((Path::new(file), build_edge_mapping(args)?)))
                 .transpose()?;
-            let db = open_db()?;
+            let db = open_configured_db()?;
             let report = db
                 .import()
                 .history_from_parquet(nodes_file, node_mapping, edges)
