@@ -2143,6 +2143,13 @@ impl CurrentStorage {
         self.vector_indexes.remove(property_name).is_some()
     }
 
+    /// Get the config of the vector index of a property.
+    pub(crate) fn vector_index_config(&self, property_name: &str) -> Option<HnswConfig> {
+        self.vector_indexes
+            .get(property_name)
+            .map(|entry| entry.value().config.clone())
+    }
+
     /// Get the live HNSW of the vector index of a property.
     pub(crate) fn vector_index_for(&self, property_name: &str) -> Option<Arc<HnswIndex>> {
         self.vector_indexes

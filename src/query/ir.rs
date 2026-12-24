@@ -83,8 +83,10 @@ pub enum QueryOp {
         embedding: Arc<[f32]>,
         /// Number of results to return
         k: usize,
-        /// Distance metric to use
-        metric: DistanceMetric,
+        /// Distance metric to use. `None` uses the metric of the property's
+        /// vector index. A metric the index does not have is scored exactly,
+        /// with a scan.
+        metric: Option<DistanceMetric>,
         /// Property key containing the embedding (default: "embedding")
         property_key: Option<String>,
     },
@@ -111,9 +113,9 @@ pub enum QueryOp {
         property_key: Option<String>,
         /// Distance/similarity metric selected by the calling surface (e.g. the
         /// Cypher `vector.cosine` / `vector.euclidean` / `vector.dot_product`
-        /// function name). Determines how each candidate is scored; `Cosine`
-        /// reproduces the historical default.
-        metric: VectorMetric,
+        /// function name). Determines how each candidate is scored. `None` uses
+        /// the metric of the property's vector index.
+        metric: Option<VectorMetric>,
         /// Optional threshold that keeps only rows whose similarity score
         /// satisfies the comparison (Cypher `WHERE vector.similarity(...) > t`).
         /// `None` ranks/keeps all input rows.

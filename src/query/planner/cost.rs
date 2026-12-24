@@ -431,7 +431,8 @@ impl CostModel {
                 self.estimate_filter(input_cost, input_card)
             }
 
-            PhysicalOp::VectorRerank { input, k, .. } => {
+            PhysicalOp::VectorRerank { input, k, .. }
+            | PhysicalOp::ExactVectorSearch { input, k, .. } => {
                 let input_cost = self.estimate(input, stats);
                 let input_card = self.estimate_cardinality(input, stats);
                 self.estimate_vector_rerank(input_cost, input_card, *k)
@@ -541,7 +542,8 @@ impl CostModel {
             }
             // A rerank emits at most `k` rows, never more than its input. Clamp
             // so an unbounded `k` (threshold filter) does not report usize::MAX.
-            PhysicalOp::VectorRerank { k, input, .. } => {
+            PhysicalOp::VectorRerank { k, input, .. }
+            | PhysicalOp::ExactVectorSearch { k, input, .. } => {
                 (*k).min(self.estimate_cardinality(input, stats))
             }
             PhysicalOp::Limit { count, input, .. } => {
