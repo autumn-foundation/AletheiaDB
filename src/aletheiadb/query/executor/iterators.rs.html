@@ -5213,7 +5213,7 @@
 <a href=#5213 id=5213 data-nosnippet>5213</a>
 <a href=#5214 id=5214 data-nosnippet>5214</a><span class="doccomment">/// Provenance field value as an `Option`, collapsing [`PropertyValue::Null`]
 <a href=#5215 id=5215 data-nosnippet>5215</a>/// (absent bundle or missing field) to `None` so a sort treats it as a null
-<a href=#5216 id=5216 data-nosnippet>5216</a>/// (Issue #3354). Used by the decorate-sort-undecorate provenance ordering path.
+<a href=#5216 id=5216 data-nosnippet>5216</a>/// (Issue #3354).
 <a href=#5217 id=5217 data-nosnippet>5217</a></span><span class="kw">fn </span>provenance_field_value_opt(
 <a href=#5218 id=5218 data-nosnippet>5218</a>    prov: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Provenance&gt;,
 <a href=#5219 id=5219 data-nosnippet>5219</a>    field: ProvenanceField,
@@ -5277,7 +5277,7 @@
 <a href=#5277 id=5277 data-nosnippet>5277</a>/// [`edge_structural_value`], shadowing user props) first, then the edge's own
 <a href=#5278 id=5278 data-nosnippet>5278</a>/// properties. `None` when the row has no edge channel or the key is absent, so
 <a href=#5279 id=5279 data-nosnippet>5279</a>/// the row sorts as a null value. Returns a [`Cow`] so a user property is
-<a href=#5280 id=5280 data-nosnippet>5280</a>/// borrowed (no clone per comparison); only a synthesized structural value is
+<a href=#5280 id=5280 data-nosnippet>5280</a>/// borrowed, not cloned; only a synthesized structural value is
 <a href=#5281 id=5281 data-nosnippet>5281</a>/// owned.
 <a href=#5282 id=5282 data-nosnippet>5282</a></span><span class="kw">fn </span>edge_sort_value&lt;<span class="lifetime">'a</span>&gt;(
 <a href=#5283 id=5283 data-nosnippet>5283</a>    row: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>QueryRow,
@@ -5299,551 +5299,589 @@
 <a href=#5299 id=5299 data-nosnippet>5299</a>/// and **first** for a descending key. Property keys fall back to computed
 <a href=#5300 id=5300 data-nosnippet>5300</a>/// aggregate columns via [`row_value`], so grouped results can be ordered by a
 <a href=#5301 id=5301 data-nosnippet>5301</a>/// group key or aggregate alias.
-<a href=#5302 id=5302 data-nosnippet>5302</a></span><span class="kw">pub struct </span>SortIterator {
-<a href=#5303 id=5303 data-nosnippet>5303</a>    input: <span class="prelude-ty">Option</span>&lt;Box&lt;<span class="kw">dyn </span>ResultIterator&gt;&gt;,
-<a href=#5304 id=5304 data-nosnippet>5304</a>    keys: Vec&lt;(SortKey, bool)&gt;,
-<a href=#5305 id=5305 data-nosnippet>5305</a>    output: std::vec::IntoIter&lt;QueryRow&gt;,
-<a href=#5306 id=5306 data-nosnippet>5306</a>    drained: bool,
-<a href=#5307 id=5307 data-nosnippet>5307</a>    <span class="doccomment">/// Historical storage, needed only to resolve a [`SortKey::Provenance`] key
-<a href=#5308 id=5308 data-nosnippet>5308</a>    /// (Issue #3354) from each row entity's write-time provenance. `None` when
-<a href=#5309 id=5309 data-nosnippet>5309</a>    /// no provenance sort key is present (the common case), so an ordinary
-<a href=#5310 id=5310 data-nosnippet>5310</a>    /// property/score sort never touches historical storage.
-<a href=#5311 id=5311 data-nosnippet>5311</a>    </span>historical: <span class="prelude-ty">Option</span>&lt;Arc&lt;RwLock&lt;HistoricalStorage&gt;&gt;&gt;,
-<a href=#5312 id=5312 data-nosnippet>5312</a>    <span class="doccomment">/// When `true`, a [`SortKey::Property`] on an EDGE row reads the edge's own
-<a href=#5313 id=5313 data-nosnippet>5313</a>    /// properties (real edge-property `ORDER BY`, Issue #3622) instead of
-<a href=#5314 id=5314 data-nosnippet>5314</a>    /// resolving to null. Set only by the executor when the sort's input subtree
-<a href=#5315 id=5315 data-nosnippet>5315</a>    /// is rooted at an `EdgeScan` (the SQL `FROM edges` lane). Defaults to
-<a href=#5316 id=5316 data-nosnippet>5316</a>    /// `false`, preserving the node-only sort-key extraction for AQL/Cypher.
-<a href=#5317 id=5317 data-nosnippet>5317</a>    </span>edge_mode: bool,
-<a href=#5318 id=5318 data-nosnippet>5318</a>    <span class="doccomment">/// The most rows the consumer will pull, from [`ResultIterator::limit_hint`]
-<a href=#5319 id=5319 data-nosnippet>5319</a>    /// (an `ORDER BY ... LIMIT` puts `offset + count` here). `None` sorts
-<a href=#5320 id=5320 data-nosnippet>5320</a>    /// every row.
-<a href=#5321 id=5321 data-nosnippet>5321</a>    </span>keep: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#5322 id=5322 data-nosnippet>5322</a>    <span class="doccomment">/// The most input rows held at once while draining. Tests read it to
-<a href=#5323 id=5323 data-nosnippet>5323</a>    /// check that a top-N sort holds `keep` rows, not the whole input.
-<a href=#5324 id=5324 data-nosnippet>5324</a>    </span><span class="attr">#[cfg(test)]
-<a href=#5325 id=5325 data-nosnippet>5325</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) peak_held: usize,
-<a href=#5326 id=5326 data-nosnippet>5326</a>}
-<a href=#5327 id=5327 data-nosnippet>5327</a>
-<a href=#5328 id=5328 data-nosnippet>5328</a><span class="doccomment">/// A row held by a top-N [`SortIterator`] drain, with its input position.
-<a href=#5329 id=5329 data-nosnippet>5329</a>/// The position breaks key ties, so the top `keep` rows are the ones a
-<a href=#5330 id=5330 data-nosnippet>5330</a>/// stable sort puts first.
-<a href=#5331 id=5331 data-nosnippet>5331</a></span><span class="kw">type </span>SeqRow = (usize, QueryRow);
-<a href=#5332 id=5332 data-nosnippet>5332</a>
-<a href=#5333 id=5333 data-nosnippet>5333</a><span class="kw">impl </span>SortIterator {
-<a href=#5334 id=5334 data-nosnippet>5334</a>    <span class="doccomment">/// Create a new ORDER BY iterator sorting by `keys` (first = primary).
-<a href=#5335 id=5335 data-nosnippet>5335</a>    ///
-<a href=#5336 id=5336 data-nosnippet>5336</a>    /// Carries no historical handle, so a [`SortKey::Provenance`] key would
-<a href=#5337 id=5337 data-nosnippet>5337</a>    /// resolve to null for every row. Use [`with_historical`](Self::with_historical)
-<a href=#5338 id=5338 data-nosnippet>5338</a>    /// when an `ORDER BY` may reference a provenance accessor.
-<a href=#5339 id=5339 data-nosnippet>5339</a>    </span><span class="kw">pub fn </span>new(input: Box&lt;<span class="kw">dyn </span>ResultIterator&gt;, keys: Vec&lt;(SortKey, bool)&gt;) -&gt; <span class="self">Self </span>{
-<a href=#5340 id=5340 data-nosnippet>5340</a>        SortIterator {
-<a href=#5341 id=5341 data-nosnippet>5341</a>            input: <span class="prelude-val">Some</span>(input),
-<a href=#5342 id=5342 data-nosnippet>5342</a>            keys,
-<a href=#5343 id=5343 data-nosnippet>5343</a>            output: Vec::new().into_iter(),
-<a href=#5344 id=5344 data-nosnippet>5344</a>            drained: <span class="bool-val">false</span>,
-<a href=#5345 id=5345 data-nosnippet>5345</a>            historical: <span class="prelude-val">None</span>,
-<a href=#5346 id=5346 data-nosnippet>5346</a>            edge_mode: <span class="bool-val">false</span>,
-<a href=#5347 id=5347 data-nosnippet>5347</a>            keep: <span class="prelude-val">None</span>,
-<a href=#5348 id=5348 data-nosnippet>5348</a>            <span class="attr">#[cfg(test)]
-<a href=#5349 id=5349 data-nosnippet>5349</a>            </span>peak_held: <span class="number">0</span>,
-<a href=#5350 id=5350 data-nosnippet>5350</a>        }
-<a href=#5351 id=5351 data-nosnippet>5351</a>    }
-<a href=#5352 id=5352 data-nosnippet>5352</a>
-<a href=#5353 id=5353 data-nosnippet>5353</a>    <span class="doccomment">/// Enable real edge-property ordering (Issue #3622): a [`SortKey::Property`]
-<a href=#5354 id=5354 data-nosnippet>5354</a>    /// on an edge row reads the edge's own properties instead of resolving to
-<a href=#5355 id=5355 data-nosnippet>5355</a>    /// null. The executor sets this only for a sort whose input stream is rooted
-<a href=#5356 id=5356 data-nosnippet>5356</a>    /// at an `EdgeScan` (the SQL `FROM edges` lane). Node-row and aggregate
-<a href=#5357 id=5357 data-nosnippet>5357</a>    /// column ordering are unchanged.
-<a href=#5358 id=5358 data-nosnippet>5358</a>    </span><span class="attr">#[must_use]
-<a href=#5359 id=5359 data-nosnippet>5359</a>    </span><span class="kw">pub fn </span>order_by_edge_properties(<span class="kw-2">mut </span><span class="self">self</span>, enabled: bool) -&gt; <span class="self">Self </span>{
-<a href=#5360 id=5360 data-nosnippet>5360</a>        <span class="self">self</span>.edge_mode = enabled;
-<a href=#5361 id=5361 data-nosnippet>5361</a>        <span class="self">self
-<a href=#5362 id=5362 data-nosnippet>5362</a>    </span>}
-<a href=#5363 id=5363 data-nosnippet>5363</a>
-<a href=#5364 id=5364 data-nosnippet>5364</a>    <span class="doccomment">/// Resolve the ordering value for a property key on a single row, honoring
-<a href=#5365 id=5365 data-nosnippet>5365</a>    /// edge-property mode (Issue #3622): a node row (or aggregate column) uses
-<a href=#5366 id=5366 data-nosnippet>5366</a>    /// the shared [`row_value`] lookup; an edge row in `edge_mode` reads its own
-<a href=#5367 id=5367 data-nosnippet>5367</a>    /// properties, with the reserved structural fields
-<a href=#5368 id=5368 data-nosnippet>5368</a>    /// (`type`/`label`/`source`/`target`/`id`) resolved against the edge struct
-<a href=#5369 id=5369 data-nosnippet>5369</a>    /// (review fix) -- otherwise `ORDER BY type` would sort by a null key on
-<a href=#5370 id=5370 data-nosnippet>5370</a>    /// every row. Structural values are synthesized owned, hence the [`Cow`].
-<a href=#5371 id=5371 data-nosnippet>5371</a>    </span><span class="kw">fn </span>property_sort_value&lt;<span class="lifetime">'a</span>&gt;(
-<a href=#5372 id=5372 data-nosnippet>5372</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#5373 id=5373 data-nosnippet>5373</a>        row: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>QueryRow,
-<a href=#5374 id=5374 data-nosnippet>5374</a>        prop: <span class="kw-2">&amp;</span>str,
-<a href=#5375 id=5375 data-nosnippet>5375</a>    ) -&gt; <span class="prelude-ty">Option</span>&lt;std::borrow::Cow&lt;<span class="lifetime">'a</span>, PropertyValue&gt;&gt; {
-<a href=#5376 id=5376 data-nosnippet>5376</a>        <span class="kw">use </span>std::borrow::Cow;
-<a href=#5377 id=5377 data-nosnippet>5377</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(v) = row_value(row, prop) {
-<a href=#5378 id=5378 data-nosnippet>5378</a>            <span class="kw">return </span><span class="prelude-val">Some</span>(Cow::Borrowed(v));
-<a href=#5379 id=5379 data-nosnippet>5379</a>        }
-<a href=#5380 id=5380 data-nosnippet>5380</a>        <span class="kw">if </span><span class="self">self</span>.edge_mode
-<a href=#5381 id=5381 data-nosnippet>5381</a>            &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(edge) = row.entity.as_edge()
-<a href=#5382 id=5382 data-nosnippet>5382</a>        {
-<a href=#5383 id=5383 data-nosnippet>5383</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(v) = edge_structural_value(edge, prop) {
-<a href=#5384 id=5384 data-nosnippet>5384</a>                <span class="kw">return </span><span class="prelude-val">Some</span>(Cow::Owned(v));
-<a href=#5385 id=5385 data-nosnippet>5385</a>            }
-<a href=#5386 id=5386 data-nosnippet>5386</a>            <span class="kw">return </span>edge.properties.get(prop).map(Cow::Borrowed);
-<a href=#5387 id=5387 data-nosnippet>5387</a>        }
-<a href=#5388 id=5388 data-nosnippet>5388</a>        <span class="prelude-val">None
-<a href=#5389 id=5389 data-nosnippet>5389</a>    </span>}
-<a href=#5390 id=5390 data-nosnippet>5390</a>
-<a href=#5391 id=5391 data-nosnippet>5391</a>    <span class="doccomment">/// Create a sort iterator with access to historical storage so a
-<a href=#5392 id=5392 data-nosnippet>5392</a>    /// [`SortKey::Provenance`] key (Issue #3354) resolves each row entity's
-<a href=#5393 id=5393 data-nosnippet>5393</a>    /// write-time provenance at the version the row represents.
-<a href=#5394 id=5394 data-nosnippet>5394</a>    </span><span class="kw">pub fn </span>with_historical(
-<a href=#5395 id=5395 data-nosnippet>5395</a>        input: Box&lt;<span class="kw">dyn </span>ResultIterator&gt;,
-<a href=#5396 id=5396 data-nosnippet>5396</a>        keys: Vec&lt;(SortKey, bool)&gt;,
-<a href=#5397 id=5397 data-nosnippet>5397</a>        historical: Arc&lt;RwLock&lt;HistoricalStorage&gt;&gt;,
-<a href=#5398 id=5398 data-nosnippet>5398</a>    ) -&gt; <span class="self">Self </span>{
-<a href=#5399 id=5399 data-nosnippet>5399</a>        SortIterator {
-<a href=#5400 id=5400 data-nosnippet>5400</a>            input: <span class="prelude-val">Some</span>(input),
-<a href=#5401 id=5401 data-nosnippet>5401</a>            keys,
-<a href=#5402 id=5402 data-nosnippet>5402</a>            output: Vec::new().into_iter(),
-<a href=#5403 id=5403 data-nosnippet>5403</a>            drained: <span class="bool-val">false</span>,
-<a href=#5404 id=5404 data-nosnippet>5404</a>            historical: <span class="prelude-val">Some</span>(historical),
-<a href=#5405 id=5405 data-nosnippet>5405</a>            edge_mode: <span class="bool-val">false</span>,
-<a href=#5406 id=5406 data-nosnippet>5406</a>            keep: <span class="prelude-val">None</span>,
-<a href=#5407 id=5407 data-nosnippet>5407</a>            <span class="attr">#[cfg(test)]
-<a href=#5408 id=5408 data-nosnippet>5408</a>            </span>peak_held: <span class="number">0</span>,
-<a href=#5409 id=5409 data-nosnippet>5409</a>        }
-<a href=#5410 id=5410 data-nosnippet>5410</a>    }
-<a href=#5411 id=5411 data-nosnippet>5411</a>
-<a href=#5412 id=5412 data-nosnippet>5412</a>    <span class="kw">fn </span>drain(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#5413 id=5413 data-nosnippet>5413</a>        <span class="kw">let </span><span class="kw-2">mut </span>input = <span class="kw">match </span><span class="self">self</span>.input.take() {
-<a href=#5414 id=5414 data-nosnippet>5414</a>            <span class="prelude-val">Some</span>(i) =&gt; i,
-<a href=#5415 id=5415 data-nosnippet>5415</a>            <span class="prelude-val">None </span>=&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>(()),
-<a href=#5416 id=5416 data-nosnippet>5416</a>        };
-<a href=#5417 id=5417 data-nosnippet>5417</a>        <span class="kw">let </span>has_provenance_key = <span class="self">self
-<a href=#5418 id=5418 data-nosnippet>5418</a>            </span>.keys
-<a href=#5419 id=5419 data-nosnippet>5419</a>            .iter()
-<a href=#5420 id=5420 data-nosnippet>5420</a>            .any(|(k, <span class="kw">_</span>)| <span class="macro">matches!</span>(k, SortKey::Provenance(<span class="kw">_</span>)));
-<a href=#5421 id=5421 data-nosnippet>5421</a>        <span class="kw">if let </span>(<span class="prelude-val">Some</span>(keep), <span class="bool-val">false</span>) = (<span class="self">self</span>.keep, has_provenance_key) {
-<a href=#5422 id=5422 data-nosnippet>5422</a>            <span class="kw">return </span><span class="self">self</span>.drain_top(input.as_mut(), keep);
-<a href=#5423 id=5423 data-nosnippet>5423</a>        }
-<a href=#5424 id=5424 data-nosnippet>5424</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows: Vec&lt;QueryRow&gt; = Vec::new();
-<a href=#5425 id=5425 data-nosnippet>5425</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(row) = input.next() {
-<a href=#5426 id=5426 data-nosnippet>5426</a>            rows.push(row<span class="question-mark">?</span>);
-<a href=#5427 id=5427 data-nosnippet>5427</a>        }
-<a href=#5428 id=5428 data-nosnippet>5428</a>        <span class="attr">#[cfg(test)]
-<a href=#5429 id=5429 data-nosnippet>5429</a>        </span>{
-<a href=#5430 id=5430 data-nosnippet>5430</a>            <span class="self">self</span>.peak_held = rows.len();
-<a href=#5431 id=5431 data-nosnippet>5431</a>        }
-<a href=#5432 id=5432 data-nosnippet>5432</a>
-<a href=#5433 id=5433 data-nosnippet>5433</a>        <span class="comment">// Decorate-sort-undecorate for provenance sort keys (Issue #3354): a
-<a href=#5434 id=5434 data-nosnippet>5434</a>        // `SortKey::Provenance` resolution is a historical read under the shared
-<a href=#5435 id=5435 data-nosnippet>5435</a>        // `historical` lock. Resolving it inside the comparator would cost
-<a href=#5436 id=5436 data-nosnippet>5436</a>        // O(n log n) locked lookups; instead resolve each row's provenance
-<a href=#5437 id=5437 data-nosnippet>5437</a>        // bundle EXACTLY ONCE (n lookups, a single lock span), sort against the
-<a href=#5438 id=5438 data-nosnippet>5438</a>        // precomputed bundles, then strip. This mirrors the WHERE path's
-<a href=#5439 id=5439 data-nosnippet>5439</a>        // per-row memoization. Null placement and stable ordering are identical
-<a href=#5440 id=5440 data-nosnippet>5440</a>        // to the on-the-fly path. When no provenance key is present (the common
-<a href=#5441 id=5441 data-nosnippet>5441</a>        // case) the ordinary comparator runs and historical is never touched.
-<a href=#5442 id=5442 data-nosnippet>5442</a>        </span><span class="kw">if </span>has_provenance_key {
-<a href=#5443 id=5443 data-nosnippet>5443</a>            <span class="kw">let </span><span class="kw-2">mut </span>decorated: Vec&lt;(<span class="prelude-ty">Option</span>&lt;Provenance&gt;, QueryRow)&gt; = rows
-<a href=#5444 id=5444 data-nosnippet>5444</a>                .into_iter()
-<a href=#5445 id=5445 data-nosnippet>5445</a>                .map(|row| {
-<a href=#5446 id=5446 data-nosnippet>5446</a>                    <span class="kw">let </span>prov = <span class="self">self
-<a href=#5447 id=5447 data-nosnippet>5447</a>                        </span>.historical
-<a href=#5448 id=5448 data-nosnippet>5448</a>                        .as_ref()
-<a href=#5449 id=5449 data-nosnippet>5449</a>                        .and_then(|h| resolve_entity_provenance(<span class="kw-2">&amp;</span>row.entity, h));
-<a href=#5450 id=5450 data-nosnippet>5450</a>                    (prov, row)
-<a href=#5451 id=5451 data-nosnippet>5451</a>                })
-<a href=#5452 id=5452 data-nosnippet>5452</a>                .collect();
-<a href=#5453 id=5453 data-nosnippet>5453</a>            decorated.sort_by(|(a_prov, a), (b_prov, b)| {
-<a href=#5454 id=5454 data-nosnippet>5454</a>                <span class="self">self</span>.cmp_decorated(a_prov.as_ref(), a, b_prov.as_ref(), b)
-<a href=#5455 id=5455 data-nosnippet>5455</a>            });
-<a href=#5456 id=5456 data-nosnippet>5456</a>            <span class="self">self</span>.output = decorated
-<a href=#5457 id=5457 data-nosnippet>5457</a>                .into_iter()
-<a href=#5458 id=5458 data-nosnippet>5458</a>                .map(|(<span class="kw">_</span>, row)| row)
-<a href=#5459 id=5459 data-nosnippet>5459</a>                .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;()
-<a href=#5460 id=5460 data-nosnippet>5460</a>                .into_iter();
-<a href=#5461 id=5461 data-nosnippet>5461</a>        } <span class="kw">else </span>{
-<a href=#5462 id=5462 data-nosnippet>5462</a>            rows.sort_by(|a, b| <span class="self">self</span>.cmp_rows(a, b));
-<a href=#5463 id=5463 data-nosnippet>5463</a>            <span class="self">self</span>.output = rows.into_iter();
-<a href=#5464 id=5464 data-nosnippet>5464</a>        }
-<a href=#5465 id=5465 data-nosnippet>5465</a>        <span class="prelude-val">Ok</span>(())
-<a href=#5466 id=5466 data-nosnippet>5466</a>    }
-<a href=#5467 id=5467 data-nosnippet>5467</a>
-<a href=#5468 id=5468 data-nosnippet>5468</a>    <span class="doccomment">/// Drain the input keeping only the `keep` rows a stable sort would put
-<a href=#5469 id=5469 data-nosnippet>5469</a>    /// first, in that order (`ORDER BY ... LIMIT`).
-<a href=#5470 id=5470 data-nosnippet>5470</a>    ///
-<a href=#5471 id=5471 data-nosnippet>5471</a>    /// Rows are held as they come until there are more than `keep`. If the
-<a href=#5472 id=5472 data-nosnippet>5472</a>    /// input ends first, they are stable-sorted exactly as [`Self::drain`]
-<a href=#5473 id=5473 data-nosnippet>5473</a>    /// sorts them. Otherwise they become a max-heap on (sort keys, input
-<a href=#5474 id=5474 data-nosnippet>5474</a>    /// position), and each later row is compared with the heap's largest
-<a href=#5475 id=5475 data-nosnippet>5475</a>    /// row: it replaces that row if it orders before it, else it is dropped.
-<a href=#5476 id=5476 data-nosnippet>5476</a>    /// A later row that ties with a kept row orders after it, as in a stable
-<a href=#5477 id=5477 data-nosnippet>5477</a>    /// sort, so the kept rows and their order are the stable sort's first
-<a href=#5478 id=5478 data-nosnippet>5478</a>    /// `keep` rows. The sort holds at most `keep + 1` rows and compares most
-<a href=#5479 id=5479 data-nosnippet>5479</a>    /// rows once, not `log n` times.
-<a href=#5480 id=5480 data-nosnippet>5480</a>    ///
-<a href=#5481 id=5481 data-nosnippet>5481</a>    /// Every input row is still pulled, so an input error is returned as
-<a href=#5482 id=5482 data-nosnippet>5482</a>    /// before, and `keep == 0` still drains the input.
-<a href=#5483 id=5483 data-nosnippet>5483</a>    </span><span class="kw">fn </span>drain_top(<span class="kw-2">&amp;mut </span><span class="self">self</span>, input: <span class="kw-2">&amp;mut </span><span class="kw">dyn </span>ResultIterator, keep: usize) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#5484 id=5484 data-nosnippet>5484</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows: Vec&lt;QueryRow&gt; = Vec::new();
-<a href=#5485 id=5485 data-nosnippet>5485</a>        <span class="kw">let </span><span class="kw-2">mut </span>heap: Vec&lt;SeqRow&gt; = Vec::new();
-<a href=#5486 id=5486 data-nosnippet>5486</a>        <span class="kw">let </span><span class="kw-2">mut </span>seq = <span class="number">0_usize</span>;
-<a href=#5487 id=5487 data-nosnippet>5487</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(row) = input.next() {
-<a href=#5488 id=5488 data-nosnippet>5488</a>            <span class="kw">let </span>row = row<span class="question-mark">?</span>;
-<a href=#5489 id=5489 data-nosnippet>5489</a>            <span class="kw">if </span>heap.is_empty() {
-<a href=#5490 id=5490 data-nosnippet>5490</a>                <span class="kw">if </span>rows.len() &lt; keep {
-<a href=#5491 id=5491 data-nosnippet>5491</a>                    rows.push(row);
-<a href=#5492 id=5492 data-nosnippet>5492</a>                    seq += <span class="number">1</span>;
-<a href=#5493 id=5493 data-nosnippet>5493</a>                    <span class="kw">continue</span>;
-<a href=#5494 id=5494 data-nosnippet>5494</a>                }
-<a href=#5495 id=5495 data-nosnippet>5495</a>                <span class="kw">if </span>keep == <span class="number">0 </span>{
-<a href=#5496 id=5496 data-nosnippet>5496</a>                    <span class="kw">continue</span>;
-<a href=#5497 id=5497 data-nosnippet>5497</a>                }
-<a href=#5498 id=5498 data-nosnippet>5498</a>                <span class="comment">// One row past `keep`: from here on, only the top rows matter.
-<a href=#5499 id=5499 data-nosnippet>5499</a>                </span>heap = std::mem::take(<span class="kw-2">&amp;mut </span>rows).into_iter().enumerate().collect();
-<a href=#5500 id=5500 data-nosnippet>5500</a>                <span class="kw">for </span>i <span class="kw">in </span>(<span class="number">0</span>..heap.len() / <span class="number">2</span>).rev() {
-<a href=#5501 id=5501 data-nosnippet>5501</a>                    <span class="self">self</span>.sift_down(<span class="kw-2">&amp;mut </span>heap, i);
-<a href=#5502 id=5502 data-nosnippet>5502</a>                }
-<a href=#5503 id=5503 data-nosnippet>5503</a>            }
-<a href=#5504 id=5504 data-nosnippet>5504</a>            <span class="kw">let </span>candidate = (seq, row);
-<a href=#5505 id=5505 data-nosnippet>5505</a>            seq += <span class="number">1</span>;
-<a href=#5506 id=5506 data-nosnippet>5506</a>            <span class="kw">if </span><span class="self">self</span>.cmp_seq(<span class="kw-2">&amp;</span>candidate, <span class="kw-2">&amp;</span>heap[<span class="number">0</span>]).is_lt() {
-<a href=#5507 id=5507 data-nosnippet>5507</a>                heap[<span class="number">0</span>] = candidate;
-<a href=#5508 id=5508 data-nosnippet>5508</a>                <span class="self">self</span>.sift_down(<span class="kw-2">&amp;mut </span>heap, <span class="number">0</span>);
-<a href=#5509 id=5509 data-nosnippet>5509</a>            }
-<a href=#5510 id=5510 data-nosnippet>5510</a>        }
-<a href=#5511 id=5511 data-nosnippet>5511</a>        <span class="attr">#[cfg(test)]
-<a href=#5512 id=5512 data-nosnippet>5512</a>        </span>{
-<a href=#5513 id=5513 data-nosnippet>5513</a>            <span class="self">self</span>.peak_held = rows.len().max(heap.len() + usize::from(!heap.is_empty()));
-<a href=#5514 id=5514 data-nosnippet>5514</a>        }
-<a href=#5515 id=5515 data-nosnippet>5515</a>        <span class="kw">if </span>heap.is_empty() {
-<a href=#5516 id=5516 data-nosnippet>5516</a>            <span class="comment">// The input fit in `keep` rows: the same stable sort as `drain`.
-<a href=#5517 id=5517 data-nosnippet>5517</a>            </span>rows.sort_by(|a, b| <span class="self">self</span>.cmp_rows(a, b));
-<a href=#5518 id=5518 data-nosnippet>5518</a>            <span class="self">self</span>.output = rows.into_iter();
-<a href=#5519 id=5519 data-nosnippet>5519</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#5520 id=5520 data-nosnippet>5520</a>        }
-<a href=#5521 id=5521 data-nosnippet>5521</a>        <span class="comment">// Heap sort: move the largest row to the end until the heap is empty.
-<a href=#5522 id=5522 data-nosnippet>5522</a>        </span><span class="kw">for </span>end <span class="kw">in </span>(<span class="number">1</span>..heap.len()).rev() {
-<a href=#5523 id=5523 data-nosnippet>5523</a>            heap.swap(<span class="number">0</span>, end);
-<a href=#5524 id=5524 data-nosnippet>5524</a>            <span class="self">self</span>.sift_down(<span class="kw-2">&amp;mut </span>heap[..end], <span class="number">0</span>);
+<a href=#5302 id=5302 data-nosnippet>5302</a>///
+<a href=#5303 id=5303 data-nosnippet>5303</a>/// A sort key is read once per row, before the comparisons: reading one
+<a href=#5304 id=5304 data-nosnippet>5304</a>/// looks the key's name up in the global interner, and a sort makes
+<a href=#5305 id=5305 data-nosnippet>5305</a>/// `O(n log n)` comparisons.
+<a href=#5306 id=5306 data-nosnippet>5306</a></span><span class="kw">pub struct </span>SortIterator {
+<a href=#5307 id=5307 data-nosnippet>5307</a>    input: <span class="prelude-ty">Option</span>&lt;Box&lt;<span class="kw">dyn </span>ResultIterator&gt;&gt;,
+<a href=#5308 id=5308 data-nosnippet>5308</a>    keys: Vec&lt;(SortKey, bool)&gt;,
+<a href=#5309 id=5309 data-nosnippet>5309</a>    <span class="doccomment">/// The held rows. A returned row leaves `None` behind.
+<a href=#5310 id=5310 data-nosnippet>5310</a>    </span>rows: Vec&lt;<span class="prelude-ty">Option</span>&lt;QueryRow&gt;&gt;,
+<a href=#5311 id=5311 data-nosnippet>5311</a>    <span class="doccomment">/// Positions in `rows`, in output order.
+<a href=#5312 id=5312 data-nosnippet>5312</a>    </span>order: std::vec::IntoIter&lt;usize&gt;,
+<a href=#5313 id=5313 data-nosnippet>5313</a>    drained: bool,
+<a href=#5314 id=5314 data-nosnippet>5314</a>    <span class="doccomment">/// Historical storage, needed only to resolve a [`SortKey::Provenance`] key
+<a href=#5315 id=5315 data-nosnippet>5315</a>    /// (Issue #3354) from each row entity's write-time provenance. `None` when
+<a href=#5316 id=5316 data-nosnippet>5316</a>    /// no provenance sort key is present (the common case), so an ordinary
+<a href=#5317 id=5317 data-nosnippet>5317</a>    /// property/score sort never touches historical storage.
+<a href=#5318 id=5318 data-nosnippet>5318</a>    </span>historical: <span class="prelude-ty">Option</span>&lt;Arc&lt;RwLock&lt;HistoricalStorage&gt;&gt;&gt;,
+<a href=#5319 id=5319 data-nosnippet>5319</a>    <span class="doccomment">/// When `true`, a [`SortKey::Property`] on an EDGE row reads the edge's own
+<a href=#5320 id=5320 data-nosnippet>5320</a>    /// properties (real edge-property `ORDER BY`, Issue #3622) instead of
+<a href=#5321 id=5321 data-nosnippet>5321</a>    /// resolving to null. Set only by the executor when the sort's input subtree
+<a href=#5322 id=5322 data-nosnippet>5322</a>    /// is rooted at an `EdgeScan` (the SQL `FROM edges` lane). Defaults to
+<a href=#5323 id=5323 data-nosnippet>5323</a>    /// `false`, preserving the node-only sort-key extraction for AQL/Cypher.
+<a href=#5324 id=5324 data-nosnippet>5324</a>    </span>edge_mode: bool,
+<a href=#5325 id=5325 data-nosnippet>5325</a>    <span class="doccomment">/// The most rows the consumer will pull, from [`ResultIterator::limit_hint`]
+<a href=#5326 id=5326 data-nosnippet>5326</a>    /// (an `ORDER BY ... LIMIT` puts `offset + count` here). `None` sorts
+<a href=#5327 id=5327 data-nosnippet>5327</a>    /// every row.
+<a href=#5328 id=5328 data-nosnippet>5328</a>    </span>keep: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#5329 id=5329 data-nosnippet>5329</a>    <span class="doccomment">/// The most input rows held at once while draining. Tests read it to
+<a href=#5330 id=5330 data-nosnippet>5330</a>    /// check that a top-N sort holds `keep` rows, not the whole input.
+<a href=#5331 id=5331 data-nosnippet>5331</a>    </span><span class="attr">#[cfg(test)]
+<a href=#5332 id=5332 data-nosnippet>5332</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) peak_held: usize,
+<a href=#5333 id=5333 data-nosnippet>5333</a>    <span class="doccomment">/// Sort-key reads so far, one per row and key. Tests read it to check
+<a href=#5334 id=5334 data-nosnippet>5334</a>    /// that comparisons do not read keys.
+<a href=#5335 id=5335 data-nosnippet>5335</a>    </span><span class="attr">#[cfg(test)]
+<a href=#5336 id=5336 data-nosnippet>5336</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) key_reads: std::cell::Cell&lt;usize&gt;,
+<a href=#5337 id=5337 data-nosnippet>5337</a>}
+<a href=#5338 id=5338 data-nosnippet>5338</a>
+<a href=#5339 id=5339 data-nosnippet>5339</a><span class="doccomment">/// What one sort key reads on one row.
+<a href=#5340 id=5340 data-nosnippet>5340</a></span><span class="kw">enum </span>SortValue&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#5341 id=5341 data-nosnippet>5341</a>    <span class="doccomment">/// A property, edge field or provenance field; `None` sorts as null.
+<a href=#5342 id=5342 data-nosnippet>5342</a>    </span>Property(<span class="prelude-ty">Option</span>&lt;std::borrow::Cow&lt;<span class="lifetime">'a</span>, PropertyValue&gt;&gt;),
+<a href=#5343 id=5343 data-nosnippet>5343</a>    Score(<span class="prelude-ty">Option</span>&lt;f32&gt;),
+<a href=#5344 id=5344 data-nosnippet>5344</a>    <span class="doccomment">/// The wall-clock part of the row's timestamp.
+<a href=#5345 id=5345 data-nosnippet>5345</a>    </span>Timestamp(<span class="prelude-ty">Option</span>&lt;i64&gt;),
+<a href=#5346 id=5346 data-nosnippet>5346</a>}
+<a href=#5347 id=5347 data-nosnippet>5347</a>
+<a href=#5348 id=5348 data-nosnippet>5348</a><span class="kw">impl </span>SortValue&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#5349 id=5349 data-nosnippet>5349</a>    <span class="kw">fn </span>into_owned(<span class="self">self</span>) -&gt; SortValue&lt;<span class="lifetime">'static</span>&gt; {
+<a href=#5350 id=5350 data-nosnippet>5350</a>        <span class="kw">match </span><span class="self">self </span>{
+<a href=#5351 id=5351 data-nosnippet>5351</a>            SortValue::Property(v) =&gt; {
+<a href=#5352 id=5352 data-nosnippet>5352</a>                SortValue::Property(v.map(|v| std::borrow::Cow::Owned(v.into_owned())))
+<a href=#5353 id=5353 data-nosnippet>5353</a>            }
+<a href=#5354 id=5354 data-nosnippet>5354</a>            SortValue::Score(v) =&gt; SortValue::Score(v),
+<a href=#5355 id=5355 data-nosnippet>5355</a>            SortValue::Timestamp(v) =&gt; SortValue::Timestamp(v),
+<a href=#5356 id=5356 data-nosnippet>5356</a>        }
+<a href=#5357 id=5357 data-nosnippet>5357</a>    }
+<a href=#5358 id=5358 data-nosnippet>5358</a>
+<a href=#5359 id=5359 data-nosnippet>5359</a>    <span class="doccomment">/// Order two values of the same key. Properties take openCypher null
+<a href=#5360 id=5360 data-nosnippet>5360</a>    /// placement (see [`SortIterator::cmp_optional`]).
+<a href=#5361 id=5361 data-nosnippet>5361</a>    </span><span class="kw">fn </span>compare(<span class="kw-2">&amp;</span><span class="self">self</span>, other: <span class="kw-2">&amp;</span>SortValue&lt;<span class="lifetime">'_</span>&gt;, descending: bool) -&gt; std::cmp::Ordering {
+<a href=#5362 id=5362 data-nosnippet>5362</a>        <span class="kw">use </span>std::cmp::Ordering;
+<a href=#5363 id=5363 data-nosnippet>5363</a>        <span class="kw">let </span>ord = <span class="kw">match </span>(<span class="self">self</span>, other) {
+<a href=#5364 id=5364 data-nosnippet>5364</a>            (SortValue::Property(a), SortValue::Property(b)) =&gt; {
+<a href=#5365 id=5365 data-nosnippet>5365</a>                <span class="kw">return </span>SortIterator::cmp_optional(a.as_deref(), b.as_deref(), descending);
+<a href=#5366 id=5366 data-nosnippet>5366</a>            }
+<a href=#5367 id=5367 data-nosnippet>5367</a>            (SortValue::Score(a), SortValue::Score(b)) =&gt; {
+<a href=#5368 id=5368 data-nosnippet>5368</a>                a.partial_cmp(b).unwrap_or(Ordering::Equal)
+<a href=#5369 id=5369 data-nosnippet>5369</a>            }
+<a href=#5370 id=5370 data-nosnippet>5370</a>            (SortValue::Timestamp(a), SortValue::Timestamp(b)) =&gt; a.cmp(b),
+<a href=#5371 id=5371 data-nosnippet>5371</a>            <span class="comment">// One key reads one kind of value on every row.
+<a href=#5372 id=5372 data-nosnippet>5372</a>            </span><span class="kw">_ </span>=&gt; Ordering::Equal,
+<a href=#5373 id=5373 data-nosnippet>5373</a>        };
+<a href=#5374 id=5374 data-nosnippet>5374</a>        <span class="kw">if </span>descending { ord.reverse() } <span class="kw">else </span>{ ord }
+<a href=#5375 id=5375 data-nosnippet>5375</a>    }
+<a href=#5376 id=5376 data-nosnippet>5376</a>}
+<a href=#5377 id=5377 data-nosnippet>5377</a>
+<a href=#5378 id=5378 data-nosnippet>5378</a><span class="doccomment">/// A row held by a top-N [`SortIterator`] drain.
+<a href=#5379 id=5379 data-nosnippet>5379</a></span><span class="kw">struct </span>TopRow {
+<a href=#5380 id=5380 data-nosnippet>5380</a>    <span class="doccomment">/// The row's sort values, in key order.
+<a href=#5381 id=5381 data-nosnippet>5381</a>    </span>values: Vec&lt;SortValue&lt;<span class="lifetime">'static</span>&gt;&gt;,
+<a href=#5382 id=5382 data-nosnippet>5382</a>    <span class="doccomment">/// The row's input position. It breaks key ties, so the top `keep` rows
+<a href=#5383 id=5383 data-nosnippet>5383</a>    /// are the ones a stable sort puts first.
+<a href=#5384 id=5384 data-nosnippet>5384</a>    </span>seq: usize,
+<a href=#5385 id=5385 data-nosnippet>5385</a>    row: QueryRow,
+<a href=#5386 id=5386 data-nosnippet>5386</a>}
+<a href=#5387 id=5387 data-nosnippet>5387</a>
+<a href=#5388 id=5388 data-nosnippet>5388</a><span class="kw">impl </span>SortIterator {
+<a href=#5389 id=5389 data-nosnippet>5389</a>    <span class="doccomment">/// Create a new ORDER BY iterator sorting by `keys` (first = primary).
+<a href=#5390 id=5390 data-nosnippet>5390</a>    ///
+<a href=#5391 id=5391 data-nosnippet>5391</a>    /// Carries no historical handle, so a [`SortKey::Provenance`] key would
+<a href=#5392 id=5392 data-nosnippet>5392</a>    /// resolve to null for every row. Use [`with_historical`](Self::with_historical)
+<a href=#5393 id=5393 data-nosnippet>5393</a>    /// when an `ORDER BY` may reference a provenance accessor.
+<a href=#5394 id=5394 data-nosnippet>5394</a>    </span><span class="kw">pub fn </span>new(input: Box&lt;<span class="kw">dyn </span>ResultIterator&gt;, keys: Vec&lt;(SortKey, bool)&gt;) -&gt; <span class="self">Self </span>{
+<a href=#5395 id=5395 data-nosnippet>5395</a>        SortIterator {
+<a href=#5396 id=5396 data-nosnippet>5396</a>            input: <span class="prelude-val">Some</span>(input),
+<a href=#5397 id=5397 data-nosnippet>5397</a>            keys,
+<a href=#5398 id=5398 data-nosnippet>5398</a>            rows: Vec::new(),
+<a href=#5399 id=5399 data-nosnippet>5399</a>            order: Vec::new().into_iter(),
+<a href=#5400 id=5400 data-nosnippet>5400</a>            drained: <span class="bool-val">false</span>,
+<a href=#5401 id=5401 data-nosnippet>5401</a>            historical: <span class="prelude-val">None</span>,
+<a href=#5402 id=5402 data-nosnippet>5402</a>            edge_mode: <span class="bool-val">false</span>,
+<a href=#5403 id=5403 data-nosnippet>5403</a>            keep: <span class="prelude-val">None</span>,
+<a href=#5404 id=5404 data-nosnippet>5404</a>            <span class="attr">#[cfg(test)]
+<a href=#5405 id=5405 data-nosnippet>5405</a>            </span>peak_held: <span class="number">0</span>,
+<a href=#5406 id=5406 data-nosnippet>5406</a>            <span class="attr">#[cfg(test)]
+<a href=#5407 id=5407 data-nosnippet>5407</a>            </span>key_reads: std::cell::Cell::new(<span class="number">0</span>),
+<a href=#5408 id=5408 data-nosnippet>5408</a>        }
+<a href=#5409 id=5409 data-nosnippet>5409</a>    }
+<a href=#5410 id=5410 data-nosnippet>5410</a>
+<a href=#5411 id=5411 data-nosnippet>5411</a>    <span class="doccomment">/// Enable real edge-property ordering (Issue #3622): a [`SortKey::Property`]
+<a href=#5412 id=5412 data-nosnippet>5412</a>    /// on an edge row reads the edge's own properties instead of resolving to
+<a href=#5413 id=5413 data-nosnippet>5413</a>    /// null. The executor sets this only for a sort whose input stream is rooted
+<a href=#5414 id=5414 data-nosnippet>5414</a>    /// at an `EdgeScan` (the SQL `FROM edges` lane). Node-row and aggregate
+<a href=#5415 id=5415 data-nosnippet>5415</a>    /// column ordering are unchanged.
+<a href=#5416 id=5416 data-nosnippet>5416</a>    </span><span class="attr">#[must_use]
+<a href=#5417 id=5417 data-nosnippet>5417</a>    </span><span class="kw">pub fn </span>order_by_edge_properties(<span class="kw-2">mut </span><span class="self">self</span>, enabled: bool) -&gt; <span class="self">Self </span>{
+<a href=#5418 id=5418 data-nosnippet>5418</a>        <span class="self">self</span>.edge_mode = enabled;
+<a href=#5419 id=5419 data-nosnippet>5419</a>        <span class="self">self
+<a href=#5420 id=5420 data-nosnippet>5420</a>    </span>}
+<a href=#5421 id=5421 data-nosnippet>5421</a>
+<a href=#5422 id=5422 data-nosnippet>5422</a>    <span class="doccomment">/// Resolve the ordering value for a property key on a single row, honoring
+<a href=#5423 id=5423 data-nosnippet>5423</a>    /// edge-property mode (Issue #3622): a node row (or aggregate column) uses
+<a href=#5424 id=5424 data-nosnippet>5424</a>    /// the shared [`row_value`] lookup; an edge row in `edge_mode` reads its own
+<a href=#5425 id=5425 data-nosnippet>5425</a>    /// properties, with the reserved structural fields
+<a href=#5426 id=5426 data-nosnippet>5426</a>    /// (`type`/`label`/`source`/`target`/`id`) resolved against the edge struct
+<a href=#5427 id=5427 data-nosnippet>5427</a>    /// (review fix) -- otherwise `ORDER BY type` would sort by a null key on
+<a href=#5428 id=5428 data-nosnippet>5428</a>    /// every row. Structural values are synthesized owned, hence the [`Cow`].
+<a href=#5429 id=5429 data-nosnippet>5429</a>    </span><span class="kw">fn </span>property_sort_value&lt;<span class="lifetime">'a</span>&gt;(
+<a href=#5430 id=5430 data-nosnippet>5430</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#5431 id=5431 data-nosnippet>5431</a>        row: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>QueryRow,
+<a href=#5432 id=5432 data-nosnippet>5432</a>        prop: <span class="kw-2">&amp;</span>str,
+<a href=#5433 id=5433 data-nosnippet>5433</a>    ) -&gt; <span class="prelude-ty">Option</span>&lt;std::borrow::Cow&lt;<span class="lifetime">'a</span>, PropertyValue&gt;&gt; {
+<a href=#5434 id=5434 data-nosnippet>5434</a>        <span class="kw">use </span>std::borrow::Cow;
+<a href=#5435 id=5435 data-nosnippet>5435</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(v) = row_value(row, prop) {
+<a href=#5436 id=5436 data-nosnippet>5436</a>            <span class="kw">return </span><span class="prelude-val">Some</span>(Cow::Borrowed(v));
+<a href=#5437 id=5437 data-nosnippet>5437</a>        }
+<a href=#5438 id=5438 data-nosnippet>5438</a>        <span class="kw">if </span><span class="self">self</span>.edge_mode
+<a href=#5439 id=5439 data-nosnippet>5439</a>            &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(edge) = row.entity.as_edge()
+<a href=#5440 id=5440 data-nosnippet>5440</a>        {
+<a href=#5441 id=5441 data-nosnippet>5441</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(v) = edge_structural_value(edge, prop) {
+<a href=#5442 id=5442 data-nosnippet>5442</a>                <span class="kw">return </span><span class="prelude-val">Some</span>(Cow::Owned(v));
+<a href=#5443 id=5443 data-nosnippet>5443</a>            }
+<a href=#5444 id=5444 data-nosnippet>5444</a>            <span class="kw">return </span>edge.properties.get(prop).map(Cow::Borrowed);
+<a href=#5445 id=5445 data-nosnippet>5445</a>        }
+<a href=#5446 id=5446 data-nosnippet>5446</a>        <span class="prelude-val">None
+<a href=#5447 id=5447 data-nosnippet>5447</a>    </span>}
+<a href=#5448 id=5448 data-nosnippet>5448</a>
+<a href=#5449 id=5449 data-nosnippet>5449</a>    <span class="doccomment">/// Create a sort iterator with access to historical storage so a
+<a href=#5450 id=5450 data-nosnippet>5450</a>    /// [`SortKey::Provenance`] key (Issue #3354) resolves each row entity's
+<a href=#5451 id=5451 data-nosnippet>5451</a>    /// write-time provenance at the version the row represents.
+<a href=#5452 id=5452 data-nosnippet>5452</a>    </span><span class="kw">pub fn </span>with_historical(
+<a href=#5453 id=5453 data-nosnippet>5453</a>        input: Box&lt;<span class="kw">dyn </span>ResultIterator&gt;,
+<a href=#5454 id=5454 data-nosnippet>5454</a>        keys: Vec&lt;(SortKey, bool)&gt;,
+<a href=#5455 id=5455 data-nosnippet>5455</a>        historical: Arc&lt;RwLock&lt;HistoricalStorage&gt;&gt;,
+<a href=#5456 id=5456 data-nosnippet>5456</a>    ) -&gt; <span class="self">Self </span>{
+<a href=#5457 id=5457 data-nosnippet>5457</a>        SortIterator {
+<a href=#5458 id=5458 data-nosnippet>5458</a>            input: <span class="prelude-val">Some</span>(input),
+<a href=#5459 id=5459 data-nosnippet>5459</a>            keys,
+<a href=#5460 id=5460 data-nosnippet>5460</a>            rows: Vec::new(),
+<a href=#5461 id=5461 data-nosnippet>5461</a>            order: Vec::new().into_iter(),
+<a href=#5462 id=5462 data-nosnippet>5462</a>            drained: <span class="bool-val">false</span>,
+<a href=#5463 id=5463 data-nosnippet>5463</a>            historical: <span class="prelude-val">Some</span>(historical),
+<a href=#5464 id=5464 data-nosnippet>5464</a>            edge_mode: <span class="bool-val">false</span>,
+<a href=#5465 id=5465 data-nosnippet>5465</a>            keep: <span class="prelude-val">None</span>,
+<a href=#5466 id=5466 data-nosnippet>5466</a>            <span class="attr">#[cfg(test)]
+<a href=#5467 id=5467 data-nosnippet>5467</a>            </span>peak_held: <span class="number">0</span>,
+<a href=#5468 id=5468 data-nosnippet>5468</a>            <span class="attr">#[cfg(test)]
+<a href=#5469 id=5469 data-nosnippet>5469</a>            </span>key_reads: std::cell::Cell::new(<span class="number">0</span>),
+<a href=#5470 id=5470 data-nosnippet>5470</a>        }
+<a href=#5471 id=5471 data-nosnippet>5471</a>    }
+<a href=#5472 id=5472 data-nosnippet>5472</a>
+<a href=#5473 id=5473 data-nosnippet>5473</a>    <span class="kw">fn </span>drain(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#5474 id=5474 data-nosnippet>5474</a>        <span class="kw">let </span><span class="kw-2">mut </span>input = <span class="kw">match </span><span class="self">self</span>.input.take() {
+<a href=#5475 id=5475 data-nosnippet>5475</a>            <span class="prelude-val">Some</span>(i) =&gt; i,
+<a href=#5476 id=5476 data-nosnippet>5476</a>            <span class="prelude-val">None </span>=&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>(()),
+<a href=#5477 id=5477 data-nosnippet>5477</a>        };
+<a href=#5478 id=5478 data-nosnippet>5478</a>        <span class="kw">let </span>has_provenance_key = <span class="self">self
+<a href=#5479 id=5479 data-nosnippet>5479</a>            </span>.keys
+<a href=#5480 id=5480 data-nosnippet>5480</a>            .iter()
+<a href=#5481 id=5481 data-nosnippet>5481</a>            .any(|(k, <span class="kw">_</span>)| <span class="macro">matches!</span>(k, SortKey::Provenance(<span class="kw">_</span>)));
+<a href=#5482 id=5482 data-nosnippet>5482</a>        <span class="kw">if let </span>(<span class="prelude-val">Some</span>(keep), <span class="bool-val">false</span>) = (<span class="self">self</span>.keep, has_provenance_key) {
+<a href=#5483 id=5483 data-nosnippet>5483</a>            <span class="kw">return </span><span class="self">self</span>.drain_top(input.as_mut(), keep);
+<a href=#5484 id=5484 data-nosnippet>5484</a>        }
+<a href=#5485 id=5485 data-nosnippet>5485</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = Vec::new();
+<a href=#5486 id=5486 data-nosnippet>5486</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(row) = input.next() {
+<a href=#5487 id=5487 data-nosnippet>5487</a>            rows.push(<span class="prelude-val">Some</span>(row<span class="question-mark">?</span>));
+<a href=#5488 id=5488 data-nosnippet>5488</a>        }
+<a href=#5489 id=5489 data-nosnippet>5489</a>        <span class="attr">#[cfg(test)]
+<a href=#5490 id=5490 data-nosnippet>5490</a>        </span>{
+<a href=#5491 id=5491 data-nosnippet>5491</a>            <span class="self">self</span>.peak_held = rows.len();
+<a href=#5492 id=5492 data-nosnippet>5492</a>        }
+<a href=#5493 id=5493 data-nosnippet>5493</a>        <span class="self">self</span>.output_sorted(rows, has_provenance_key);
+<a href=#5494 id=5494 data-nosnippet>5494</a>        <span class="prelude-val">Ok</span>(())
+<a href=#5495 id=5495 data-nosnippet>5495</a>    }
+<a href=#5496 id=5496 data-nosnippet>5496</a>
+<a href=#5497 id=5497 data-nosnippet>5497</a>    <span class="doccomment">/// Stable-sort `rows` and make them the output.
+<a href=#5498 id=5498 data-nosnippet>5498</a>    ///
+<a href=#5499 id=5499 data-nosnippet>5499</a>    /// The sort moves row positions, not rows: every row's values are read
+<a href=#5500 id=5500 data-nosnippet>5500</a>    /// first, in one pass, and stay borrowed from the rows while the
+<a href=#5501 id=5501 data-nosnippet>5501</a>    /// positions are sorted.
+<a href=#5502 id=5502 data-nosnippet>5502</a>    </span><span class="kw">fn </span>output_sorted(<span class="kw-2">&amp;mut </span><span class="self">self</span>, rows: Vec&lt;<span class="prelude-ty">Option</span>&lt;QueryRow&gt;&gt;, has_provenance_key: bool) {
+<a href=#5503 id=5503 data-nosnippet>5503</a>        <span class="kw">let </span>width = <span class="self">self</span>.keys.len();
+<a href=#5504 id=5504 data-nosnippet>5504</a>        <span class="kw">let </span><span class="kw-2">mut </span>order: Vec&lt;usize&gt; = (<span class="number">0</span>..rows.len()).collect();
+<a href=#5505 id=5505 data-nosnippet>5505</a>        <span class="comment">// A row on its own has nothing to be compared with.
+<a href=#5506 id=5506 data-nosnippet>5506</a>        </span><span class="kw">if </span>order.len() &gt; <span class="number">1 </span>{
+<a href=#5507 id=5507 data-nosnippet>5507</a>            <span class="kw">let </span><span class="kw-2">mut </span>values = Vec::with_capacity(rows.len() * width);
+<a href=#5508 id=5508 data-nosnippet>5508</a>            <span class="kw">for </span>row <span class="kw">in </span>rows.iter().flatten() {
+<a href=#5509 id=5509 data-nosnippet>5509</a>                <span class="comment">// A provenance read takes the `historical` lock (Issue #3354),
+<a href=#5510 id=5510 data-nosnippet>5510</a>                // so a row resolves its bundle once for all its keys.
+<a href=#5511 id=5511 data-nosnippet>5511</a>                </span><span class="kw">let </span>provenance = <span class="kw">match </span><span class="kw-2">&amp;</span><span class="self">self</span>.historical {
+<a href=#5512 id=5512 data-nosnippet>5512</a>                    <span class="prelude-val">Some</span>(historical) <span class="kw">if </span>has_provenance_key =&gt; {
+<a href=#5513 id=5513 data-nosnippet>5513</a>                        resolve_entity_provenance(<span class="kw-2">&amp;</span>row.entity, historical)
+<a href=#5514 id=5514 data-nosnippet>5514</a>                    }
+<a href=#5515 id=5515 data-nosnippet>5515</a>                    <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#5516 id=5516 data-nosnippet>5516</a>                };
+<a href=#5517 id=5517 data-nosnippet>5517</a>                values.extend(
+<a href=#5518 id=5518 data-nosnippet>5518</a>                    <span class="self">self</span>.keys
+<a href=#5519 id=5519 data-nosnippet>5519</a>                        .iter()
+<a href=#5520 id=5520 data-nosnippet>5520</a>                        .map(|(key, <span class="kw">_</span>)| <span class="self">self</span>.sort_value(row, key, provenance.as_ref())),
+<a href=#5521 id=5521 data-nosnippet>5521</a>                );
+<a href=#5522 id=5522 data-nosnippet>5522</a>            }
+<a href=#5523 id=5523 data-nosnippet>5523</a>            <span class="kw">let </span>values_of = |i: usize| <span class="kw-2">&amp;</span>values[i * width..(i + <span class="number">1</span>) * width];
+<a href=#5524 id=5524 data-nosnippet>5524</a>            order.sort_by(|<span class="kw-2">&amp;</span>a, <span class="kw-2">&amp;</span>b| <span class="self">self</span>.cmp_values(values_of(a), values_of(b)));
 <a href=#5525 id=5525 data-nosnippet>5525</a>        }
-<a href=#5526 id=5526 data-nosnippet>5526</a>        <span class="self">self</span>.output = heap
-<a href=#5527 id=5527 data-nosnippet>5527</a>            .into_iter()
-<a href=#5528 id=5528 data-nosnippet>5528</a>            .map(|(<span class="kw">_</span>, row)| row)
-<a href=#5529 id=5529 data-nosnippet>5529</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;()
-<a href=#5530 id=5530 data-nosnippet>5530</a>            .into_iter();
-<a href=#5531 id=5531 data-nosnippet>5531</a>        <span class="prelude-val">Ok</span>(())
-<a href=#5532 id=5532 data-nosnippet>5532</a>    }
-<a href=#5533 id=5533 data-nosnippet>5533</a>
-<a href=#5534 id=5534 data-nosnippet>5534</a>    <span class="doccomment">/// Order two held rows by the sort keys, then by input position.
-<a href=#5535 id=5535 data-nosnippet>5535</a>    </span><span class="kw">fn </span>cmp_seq(<span class="kw-2">&amp;</span><span class="self">self</span>, a: <span class="kw-2">&amp;</span>SeqRow, b: <span class="kw-2">&amp;</span>SeqRow) -&gt; std::cmp::Ordering {
-<a href=#5536 id=5536 data-nosnippet>5536</a>        <span class="self">self</span>.cmp_rows(<span class="kw-2">&amp;</span>a.<span class="number">1</span>, <span class="kw-2">&amp;</span>b.<span class="number">1</span>).then(a.<span class="number">0</span>.cmp(<span class="kw-2">&amp;</span>b.<span class="number">0</span>))
-<a href=#5537 id=5537 data-nosnippet>5537</a>    }
-<a href=#5538 id=5538 data-nosnippet>5538</a>
-<a href=#5539 id=5539 data-nosnippet>5539</a>    <span class="doccomment">/// Restore the max-heap order ([`Self::cmp_seq`]) below `i`.
-<a href=#5540 id=5540 data-nosnippet>5540</a>    </span><span class="kw">fn </span>sift_down(<span class="kw-2">&amp;</span><span class="self">self</span>, heap: <span class="kw-2">&amp;mut </span>[SeqRow], <span class="kw-2">mut </span>i: usize) {
-<a href=#5541 id=5541 data-nosnippet>5541</a>        <span class="kw">loop </span>{
-<a href=#5542 id=5542 data-nosnippet>5542</a>            <span class="kw">let </span>left = <span class="number">2 </span>* i + <span class="number">1</span>;
-<a href=#5543 id=5543 data-nosnippet>5543</a>            <span class="kw">if </span>left &gt;= heap.len() {
-<a href=#5544 id=5544 data-nosnippet>5544</a>                <span class="kw">return</span>;
-<a href=#5545 id=5545 data-nosnippet>5545</a>            }
-<a href=#5546 id=5546 data-nosnippet>5546</a>            <span class="kw">let </span>right = left + <span class="number">1</span>;
-<a href=#5547 id=5547 data-nosnippet>5547</a>            <span class="kw">let </span>child = <span class="kw">if </span>right &lt; heap.len() &amp;&amp; <span class="self">self</span>.cmp_seq(<span class="kw-2">&amp;</span>heap[right], <span class="kw-2">&amp;</span>heap[left]).is_gt() {
-<a href=#5548 id=5548 data-nosnippet>5548</a>                right
-<a href=#5549 id=5549 data-nosnippet>5549</a>            } <span class="kw">else </span>{
-<a href=#5550 id=5550 data-nosnippet>5550</a>                left
-<a href=#5551 id=5551 data-nosnippet>5551</a>            };
-<a href=#5552 id=5552 data-nosnippet>5552</a>            <span class="kw">if </span><span class="self">self</span>.cmp_seq(<span class="kw-2">&amp;</span>heap[child], <span class="kw-2">&amp;</span>heap[i]).is_gt() {
-<a href=#5553 id=5553 data-nosnippet>5553</a>                heap.swap(i, child);
-<a href=#5554 id=5554 data-nosnippet>5554</a>                i = child;
-<a href=#5555 id=5555 data-nosnippet>5555</a>            } <span class="kw">else </span>{
-<a href=#5556 id=5556 data-nosnippet>5556</a>                <span class="kw">return</span>;
-<a href=#5557 id=5557 data-nosnippet>5557</a>            }
-<a href=#5558 id=5558 data-nosnippet>5558</a>        }
-<a href=#5559 id=5559 data-nosnippet>5559</a>    }
-<a href=#5560 id=5560 data-nosnippet>5560</a>
-<a href=#5561 id=5561 data-nosnippet>5561</a>    <span class="kw">fn </span>cmp_rows(<span class="kw-2">&amp;</span><span class="self">self</span>, a: <span class="kw-2">&amp;</span>QueryRow, b: <span class="kw-2">&amp;</span>QueryRow) -&gt; std::cmp::Ordering {
-<a href=#5562 id=5562 data-nosnippet>5562</a>        <span class="kw">use </span>std::cmp::Ordering;
-<a href=#5563 id=5563 data-nosnippet>5563</a>        <span class="kw">for </span>(key, descending) <span class="kw">in </span><span class="kw-2">&amp;</span><span class="self">self</span>.keys {
-<a href=#5564 id=5564 data-nosnippet>5564</a>            <span class="kw">let </span>ord = <span class="self">self</span>.cmp_by_key(a, b, key, <span class="kw-2">*</span>descending);
-<a href=#5565 id=5565 data-nosnippet>5565</a>            <span class="kw">if </span>ord != Ordering::Equal {
-<a href=#5566 id=5566 data-nosnippet>5566</a>                <span class="kw">return </span>ord;
-<a href=#5567 id=5567 data-nosnippet>5567</a>            }
-<a href=#5568 id=5568 data-nosnippet>5568</a>        }
-<a href=#5569 id=5569 data-nosnippet>5569</a>        Ordering::Equal
-<a href=#5570 id=5570 data-nosnippet>5570</a>    }
-<a href=#5571 id=5571 data-nosnippet>5571</a>
-<a href=#5572 id=5572 data-nosnippet>5572</a>    <span class="doccomment">/// Compare two rows whose provenance bundles have already been resolved once
-<a href=#5573 id=5573 data-nosnippet>5573</a>    /// (decorate-sort-undecorate, Issue #3354). A `SortKey::Provenance` key reads
-<a href=#5574 id=5574 data-nosnippet>5574</a>    /// the precomputed bundle instead of re-resolving; every other key falls
-<a href=#5575 id=5575 data-nosnippet>5575</a>    /// through to [`cmp_by_key`](Self::cmp_by_key). Ordering (including
-<a href=#5576 id=5576 data-nosnippet>5576</a>    /// openCypher null placement) is identical to the on-the-fly comparator.
-<a href=#5577 id=5577 data-nosnippet>5577</a>    </span><span class="kw">fn </span>cmp_decorated(
-<a href=#5578 id=5578 data-nosnippet>5578</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#5579 id=5579 data-nosnippet>5579</a>        a_prov: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Provenance&gt;,
-<a href=#5580 id=5580 data-nosnippet>5580</a>        a: <span class="kw-2">&amp;</span>QueryRow,
-<a href=#5581 id=5581 data-nosnippet>5581</a>        b_prov: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Provenance&gt;,
-<a href=#5582 id=5582 data-nosnippet>5582</a>        b: <span class="kw-2">&amp;</span>QueryRow,
-<a href=#5583 id=5583 data-nosnippet>5583</a>    ) -&gt; std::cmp::Ordering {
-<a href=#5584 id=5584 data-nosnippet>5584</a>        <span class="kw">use </span>std::cmp::Ordering;
-<a href=#5585 id=5585 data-nosnippet>5585</a>        <span class="kw">for </span>(key, descending) <span class="kw">in </span><span class="kw-2">&amp;</span><span class="self">self</span>.keys {
-<a href=#5586 id=5586 data-nosnippet>5586</a>            <span class="kw">let </span>ord = <span class="kw">match </span>key {
-<a href=#5587 id=5587 data-nosnippet>5587</a>                SortKey::Provenance(field) =&gt; {
-<a href=#5588 id=5588 data-nosnippet>5588</a>                    <span class="kw">let </span>av = provenance_field_value_opt(a_prov, <span class="kw-2">*</span>field);
-<a href=#5589 id=5589 data-nosnippet>5589</a>                    <span class="kw">let </span>bv = provenance_field_value_opt(b_prov, <span class="kw-2">*</span>field);
-<a href=#5590 id=5590 data-nosnippet>5590</a>                    <span class="self">Self</span>::cmp_optional(av.as_ref(), bv.as_ref(), <span class="kw-2">*</span>descending)
-<a href=#5591 id=5591 data-nosnippet>5591</a>                }
-<a href=#5592 id=5592 data-nosnippet>5592</a>                other =&gt; <span class="self">self</span>.cmp_by_key(a, b, other, <span class="kw-2">*</span>descending),
-<a href=#5593 id=5593 data-nosnippet>5593</a>            };
-<a href=#5594 id=5594 data-nosnippet>5594</a>            <span class="kw">if </span>ord != Ordering::Equal {
-<a href=#5595 id=5595 data-nosnippet>5595</a>                <span class="kw">return </span>ord;
-<a href=#5596 id=5596 data-nosnippet>5596</a>            }
-<a href=#5597 id=5597 data-nosnippet>5597</a>        }
-<a href=#5598 id=5598 data-nosnippet>5598</a>        Ordering::Equal
-<a href=#5599 id=5599 data-nosnippet>5599</a>    }
-<a href=#5600 id=5600 data-nosnippet>5600</a>
-<a href=#5601 id=5601 data-nosnippet>5601</a>    <span class="doccomment">/// Compare two nullable values with openCypher null placement (nulls last
-<a href=#5602 id=5602 data-nosnippet>5602</a>    /// for ASC, first for DESC), applying `descending` to present-present pairs.
-<a href=#5603 id=5603 data-nosnippet>5603</a>    </span><span class="kw">fn </span>cmp_optional(
-<a href=#5604 id=5604 data-nosnippet>5604</a>        x: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>PropertyValue&gt;,
-<a href=#5605 id=5605 data-nosnippet>5605</a>        y: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>PropertyValue&gt;,
-<a href=#5606 id=5606 data-nosnippet>5606</a>        descending: bool,
-<a href=#5607 id=5607 data-nosnippet>5607</a>    ) -&gt; std::cmp::Ordering {
-<a href=#5608 id=5608 data-nosnippet>5608</a>        <span class="kw">use </span>std::cmp::Ordering;
-<a href=#5609 id=5609 data-nosnippet>5609</a>        <span class="kw">match </span>(x, y) {
-<a href=#5610 id=5610 data-nosnippet>5610</a>            (<span class="prelude-val">Some</span>(x), <span class="prelude-val">Some</span>(y)) =&gt; {
-<a href=#5611 id=5611 data-nosnippet>5611</a>                <span class="kw">let </span>ord = compare_property(x, y);
-<a href=#5612 id=5612 data-nosnippet>5612</a>                <span class="kw">if </span>descending { ord.reverse() } <span class="kw">else </span>{ ord }
-<a href=#5613 id=5613 data-nosnippet>5613</a>            }
-<a href=#5614 id=5614 data-nosnippet>5614</a>            (<span class="prelude-val">Some</span>(<span class="kw">_</span>), <span class="prelude-val">None</span>) =&gt; {
-<a href=#5615 id=5615 data-nosnippet>5615</a>                <span class="kw">if </span>descending {
-<a href=#5616 id=5616 data-nosnippet>5616</a>                    Ordering::Greater
-<a href=#5617 id=5617 data-nosnippet>5617</a>                } <span class="kw">else </span>{
-<a href=#5618 id=5618 data-nosnippet>5618</a>                    Ordering::Less
-<a href=#5619 id=5619 data-nosnippet>5619</a>                }
-<a href=#5620 id=5620 data-nosnippet>5620</a>            }
-<a href=#5621 id=5621 data-nosnippet>5621</a>            (<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="kw">_</span>)) =&gt; {
-<a href=#5622 id=5622 data-nosnippet>5622</a>                <span class="kw">if </span>descending {
-<a href=#5623 id=5623 data-nosnippet>5623</a>                    Ordering::Less
-<a href=#5624 id=5624 data-nosnippet>5624</a>                } <span class="kw">else </span>{
-<a href=#5625 id=5625 data-nosnippet>5625</a>                    Ordering::Greater
-<a href=#5626 id=5626 data-nosnippet>5626</a>                }
-<a href=#5627 id=5627 data-nosnippet>5627</a>            }
-<a href=#5628 id=5628 data-nosnippet>5628</a>            (<span class="prelude-val">None</span>, <span class="prelude-val">None</span>) =&gt; Ordering::Equal,
-<a href=#5629 id=5629 data-nosnippet>5629</a>        }
-<a href=#5630 id=5630 data-nosnippet>5630</a>    }
-<a href=#5631 id=5631 data-nosnippet>5631</a>
-<a href=#5632 id=5632 data-nosnippet>5632</a>    <span class="doccomment">/// Compare two rows by a single key, applying openCypher null placement
-<a href=#5633 id=5633 data-nosnippet>5633</a>    /// (nulls last for ASC, first for DESC).
-<a href=#5634 id=5634 data-nosnippet>5634</a>    </span><span class="kw">fn </span>cmp_by_key(
-<a href=#5635 id=5635 data-nosnippet>5635</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#5636 id=5636 data-nosnippet>5636</a>        a: <span class="kw-2">&amp;</span>QueryRow,
-<a href=#5637 id=5637 data-nosnippet>5637</a>        b: <span class="kw-2">&amp;</span>QueryRow,
-<a href=#5638 id=5638 data-nosnippet>5638</a>        key: <span class="kw-2">&amp;</span>SortKey,
-<a href=#5639 id=5639 data-nosnippet>5639</a>        descending: bool,
-<a href=#5640 id=5640 data-nosnippet>5640</a>    ) -&gt; std::cmp::Ordering {
-<a href=#5641 id=5641 data-nosnippet>5641</a>        <span class="kw">use </span>std::cmp::Ordering;
-<a href=#5642 id=5642 data-nosnippet>5642</a>        <span class="kw">match </span>key {
-<a href=#5643 id=5643 data-nosnippet>5643</a>            SortKey::Property(prop) =&gt; {
-<a href=#5644 id=5644 data-nosnippet>5644</a>                <span class="kw">let </span>av = <span class="self">self</span>.property_sort_value(a, prop);
-<a href=#5645 id=5645 data-nosnippet>5645</a>                <span class="kw">let </span>bv = <span class="self">self</span>.property_sort_value(b, prop);
-<a href=#5646 id=5646 data-nosnippet>5646</a>                <span class="self">Self</span>::cmp_optional(av.as_deref(), bv.as_deref(), descending)
-<a href=#5647 id=5647 data-nosnippet>5647</a>            }
-<a href=#5648 id=5648 data-nosnippet>5648</a>            <span class="comment">// Edge-property ORDER BY (Issue #3622): resolve the key against the
-<a href=#5649 id=5649 data-nosnippet>5649</a>            // row's traversed edge side channel -- reserved structural fields
-<a href=#5650 id=5650 data-nosnippet>5650</a>            // (`type`/`label`/`source`/`target`/`id`) via `edge_structural_value`
-<a href=#5651 id=5651 data-nosnippet>5651</a>            // (shadowing user props), otherwise `edge.properties`. A row with no
-<a href=#5652 id=5652 data-nosnippet>5652</a>            // edge channel, or an absent key, sorts as null (openCypher null
-<a href=#5653 id=5653 data-nosnippet>5653</a>            // placement).
-<a href=#5654 id=5654 data-nosnippet>5654</a>            </span>SortKey::EdgeProperty(prop) =&gt; {
-<a href=#5655 id=5655 data-nosnippet>5655</a>                <span class="kw">let </span>av = edge_sort_value(a, prop);
-<a href=#5656 id=5656 data-nosnippet>5656</a>                <span class="kw">let </span>bv = edge_sort_value(b, prop);
-<a href=#5657 id=5657 data-nosnippet>5657</a>                <span class="self">Self</span>::cmp_optional(av.as_deref(), bv.as_deref(), descending)
-<a href=#5658 id=5658 data-nosnippet>5658</a>            }
-<a href=#5659 id=5659 data-nosnippet>5659</a>            <span class="comment">// Fallback on-the-fly resolution (Issue #3354). The hot path routes
-<a href=#5660 id=5660 data-nosnippet>5660</a>            // provenance keys through `cmp_decorated` (resolve once per row), so
-<a href=#5661 id=5661 data-nosnippet>5661</a>            // this arm is only a defensive fallback; it matches the WHERE-clause
-<a href=#5662 id=5662 data-nosnippet>5662</a>            // resolution: an unattributed row (or a bundle missing the field)
-<a href=#5663 id=5663 data-nosnippet>5663</a>            // sorts as null.
-<a href=#5664 id=5664 data-nosnippet>5664</a>            </span>SortKey::Provenance(field) =&gt; {
-<a href=#5665 id=5665 data-nosnippet>5665</a>                <span class="kw">let </span>resolve = |row: <span class="kw-2">&amp;</span>QueryRow| -&gt; <span class="prelude-ty">Option</span>&lt;PropertyValue&gt; {
-<a href=#5666 id=5666 data-nosnippet>5666</a>                    <span class="kw">let </span>historical = <span class="self">self</span>.historical.as_ref()<span class="question-mark">?</span>;
-<a href=#5667 id=5667 data-nosnippet>5667</a>                    <span class="kw">let </span>prov = resolve_entity_provenance(<span class="kw-2">&amp;</span>row.entity, historical);
-<a href=#5668 id=5668 data-nosnippet>5668</a>                    provenance_field_value_opt(prov.as_ref(), <span class="kw-2">*</span>field)
-<a href=#5669 id=5669 data-nosnippet>5669</a>                };
-<a href=#5670 id=5670 data-nosnippet>5670</a>                <span class="self">Self</span>::cmp_optional(resolve(a).as_ref(), resolve(b).as_ref(), descending)
-<a href=#5671 id=5671 data-nosnippet>5671</a>            }
-<a href=#5672 id=5672 data-nosnippet>5672</a>            SortKey::Score =&gt; {
-<a href=#5673 id=5673 data-nosnippet>5673</a>                <span class="kw">let </span>ord = a.score.partial_cmp(<span class="kw-2">&amp;</span>b.score).unwrap_or(Ordering::Equal);
-<a href=#5674 id=5674 data-nosnippet>5674</a>                <span class="kw">if </span>descending { ord.reverse() } <span class="kw">else </span>{ ord }
-<a href=#5675 id=5675 data-nosnippet>5675</a>            }
-<a href=#5676 id=5676 data-nosnippet>5676</a>            SortKey::Timestamp =&gt; {
-<a href=#5677 id=5677 data-nosnippet>5677</a>                <span class="kw">let </span>av = a.timestamp.map(|t| t.wallclock());
-<a href=#5678 id=5678 data-nosnippet>5678</a>                <span class="kw">let </span>bv = b.timestamp.map(|t| t.wallclock());
-<a href=#5679 id=5679 data-nosnippet>5679</a>                <span class="kw">let </span>ord = av.cmp(<span class="kw-2">&amp;</span>bv);
-<a href=#5680 id=5680 data-nosnippet>5680</a>                <span class="kw">if </span>descending { ord.reverse() } <span class="kw">else </span>{ ord }
-<a href=#5681 id=5681 data-nosnippet>5681</a>            }
-<a href=#5682 id=5682 data-nosnippet>5682</a>        }
-<a href=#5683 id=5683 data-nosnippet>5683</a>    }
-<a href=#5684 id=5684 data-nosnippet>5684</a>}
-<a href=#5685 id=5685 data-nosnippet>5685</a>
-<a href=#5686 id=5686 data-nosnippet>5686</a><span class="kw">impl </span>ResultIterator <span class="kw">for </span>SortIterator {
-<a href=#5687 id=5687 data-nosnippet>5687</a>    <span class="kw">fn </span>next(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="prelude-ty">Result</span>&lt;QueryRow&gt;&gt; {
-<a href=#5688 id=5688 data-nosnippet>5688</a>        <span class="kw">if </span>!<span class="self">self</span>.drained {
-<a href=#5689 id=5689 data-nosnippet>5689</a>            <span class="self">self</span>.drained = <span class="bool-val">true</span>;
-<a href=#5690 id=5690 data-nosnippet>5690</a>            <span class="kw">if let </span><span class="prelude-val">Err</span>(e) = <span class="self">self</span>.drain() {
-<a href=#5691 id=5691 data-nosnippet>5691</a>                <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="prelude-val">Err</span>(e));
-<a href=#5692 id=5692 data-nosnippet>5692</a>            }
-<a href=#5693 id=5693 data-nosnippet>5693</a>        }
-<a href=#5694 id=5694 data-nosnippet>5694</a>        <span class="self">self</span>.output.next().map(<span class="prelude-val">Ok</span>)
-<a href=#5695 id=5695 data-nosnippet>5695</a>    }
-<a href=#5696 id=5696 data-nosnippet>5696</a>
-<a href=#5697 id=5697 data-nosnippet>5697</a>    <span class="doccomment">/// Keep only the first `max_rows` sorted rows (see [`Self::drain_top`]).
-<a href=#5698 id=5698 data-nosnippet>5698</a>    /// The smallest hint wins; a hint after the first `next` is ignored.
-<a href=#5699 id=5699 data-nosnippet>5699</a>    </span><span class="kw">fn </span>limit_hint(<span class="kw-2">&amp;mut </span><span class="self">self</span>, max_rows: usize) {
-<a href=#5700 id=5700 data-nosnippet>5700</a>        <span class="kw">if </span>!<span class="self">self</span>.drained {
-<a href=#5701 id=5701 data-nosnippet>5701</a>            <span class="self">self</span>.keep = <span class="prelude-val">Some</span>(<span class="self">self</span>.keep.map_or(max_rows, |k| k.min(max_rows)));
-<a href=#5702 id=5702 data-nosnippet>5702</a>        }
-<a href=#5703 id=5703 data-nosnippet>5703</a>    }
-<a href=#5704 id=5704 data-nosnippet>5704</a>}
-<a href=#5705 id=5705 data-nosnippet>5705</a>
-<a href=#5706 id=5706 data-nosnippet>5706</a><span class="doccomment">/// Provenance-projection iterator (Issue #3354): for each input row, resolves
-<a href=#5707 id=5707 data-nosnippet>5707</a>/// the row entity's write-time provenance and attaches one output column per
-<a href=#5708 id=5708 data-nosnippet>5708</a>/// projected accessor (`RETURN source(n)`, `RETURN n, confidence(n) AS conf`).
-<a href=#5709 id=5709 data-nosnippet>5709</a>///
-<a href=#5710 id=5710 data-nosnippet>5710</a>/// When the projection names a bare entity variable (`entity_binding`), the row
-<a href=#5711 id=5711 data-nosnippet>5711</a>/// is emitted through the **bindings + columns** shape so the entity stays
-<a href=#5712 id=5712 data-nosnippet>5712</a>/// observable alongside the projected columns (mirroring the multi-variable /
-<a href=#5713 id=5713 data-nosnippet>5713</a>/// aggregation row shape, and keeping the entity from being dropped by a
-<a href=#5714 id=5714 data-nosnippet>5714</a>/// columns-only consumer); otherwise a pure columns row is produced. The score,
-<a href=#5715 id=5715 data-nosnippet>5715</a>/// path, and timestamp of the input row are preserved.
-<a href=#5716 id=5716 data-nosnippet>5716</a>///
-<a href=#5717 id=5717 data-nosnippet>5717</a>/// Runs last in the pipeline (after Sort/Skip/Limit), so it is 1:1 and never
-<a href=#5718 id=5718 data-nosnippet>5718</a>/// perturbs ordering or pagination.
-<a href=#5719 id=5719 data-nosnippet>5719</a></span><span class="kw">pub struct </span>ProvenanceProjectIterator {
-<a href=#5720 id=5720 data-nosnippet>5720</a>    input: Box&lt;<span class="kw">dyn </span>ResultIterator&gt;,
-<a href=#5721 id=5721 data-nosnippet>5721</a>    projection: ProvenanceProjection,
-<a href=#5722 id=5722 data-nosnippet>5722</a>    historical: Arc&lt;RwLock&lt;HistoricalStorage&gt;&gt;,
-<a href=#5723 id=5723 data-nosnippet>5723</a>}
-<a href=#5724 id=5724 data-nosnippet>5724</a>
-<a href=#5725 id=5725 data-nosnippet>5725</a><span class="kw">impl </span>ProvenanceProjectIterator {
-<a href=#5726 id=5726 data-nosnippet>5726</a>    <span class="doccomment">/// Create a provenance-projection iterator resolving against `historical`.
-<a href=#5727 id=5727 data-nosnippet>5727</a>    </span><span class="kw">pub fn </span>new(
-<a href=#5728 id=5728 data-nosnippet>5728</a>        input: Box&lt;<span class="kw">dyn </span>ResultIterator&gt;,
-<a href=#5729 id=5729 data-nosnippet>5729</a>        projection: ProvenanceProjection,
-<a href=#5730 id=5730 data-nosnippet>5730</a>        historical: Arc&lt;RwLock&lt;HistoricalStorage&gt;&gt;,
-<a href=#5731 id=5731 data-nosnippet>5731</a>    ) -&gt; <span class="self">Self </span>{
-<a href=#5732 id=5732 data-nosnippet>5732</a>        ProvenanceProjectIterator {
-<a href=#5733 id=5733 data-nosnippet>5733</a>            input,
-<a href=#5734 id=5734 data-nosnippet>5734</a>            projection,
-<a href=#5735 id=5735 data-nosnippet>5735</a>            historical,
-<a href=#5736 id=5736 data-nosnippet>5736</a>        }
-<a href=#5737 id=5737 data-nosnippet>5737</a>    }
-<a href=#5738 id=5738 data-nosnippet>5738</a>
-<a href=#5739 id=5739 data-nosnippet>5739</a>    <span class="doccomment">/// Build the projected columns for one row's entity, consuming the input
-<a href=#5740 id=5740 data-nosnippet>5740</a>    /// row (it is 1:1 replaced by the projected row).
-<a href=#5741 id=5741 data-nosnippet>5741</a>    </span><span class="kw">fn </span>project_row(<span class="kw-2">&amp;</span><span class="self">self</span>, row: QueryRow) -&gt; QueryRow {
-<a href=#5742 id=5742 data-nosnippet>5742</a>        <span class="kw">let </span>prov = resolve_entity_provenance(<span class="kw-2">&amp;</span>row.entity, <span class="kw-2">&amp;</span><span class="self">self</span>.historical);
-<a href=#5743 id=5743 data-nosnippet>5743</a>        <span class="kw">let </span>projected: Vec&lt;(String, PropertyValue)&gt; = <span class="self">self
-<a href=#5744 id=5744 data-nosnippet>5744</a>            </span>.projection
-<a href=#5745 id=5745 data-nosnippet>5745</a>            .items
-<a href=#5746 id=5746 data-nosnippet>5746</a>            .iter()
-<a href=#5747 id=5747 data-nosnippet>5747</a>            .map(|item| {
-<a href=#5748 id=5748 data-nosnippet>5748</a>                (
-<a href=#5749 id=5749 data-nosnippet>5749</a>                    item.output_name.clone(),
-<a href=#5750 id=5750 data-nosnippet>5750</a>                    provenance_field_value(prov.as_ref(), item.field),
-<a href=#5751 id=5751 data-nosnippet>5751</a>                )
-<a href=#5752 id=5752 data-nosnippet>5752</a>            })
-<a href=#5753 id=5753 data-nosnippet>5753</a>            .collect();
-<a href=#5754 id=5754 data-nosnippet>5754</a>
-<a href=#5755 id=5755 data-nosnippet>5755</a>        <span class="comment">// Preserve any bare entity via the bindings channel so it survives
-<a href=#5756 id=5756 data-nosnippet>5756</a>        // columns-only consumers (e.g. the MCP serializer); otherwise emit a
-<a href=#5757 id=5757 data-nosnippet>5757</a>        // pure columns row like aggregation output.
-<a href=#5758 id=5758 data-nosnippet>5758</a>        </span><span class="kw">let </span>bindings = <span class="self">self
-<a href=#5759 id=5759 data-nosnippet>5759</a>            </span>.projection
-<a href=#5760 id=5760 data-nosnippet>5760</a>            .entity_binding
-<a href=#5761 id=5761 data-nosnippet>5761</a>            .as_ref()
-<a href=#5762 id=5762 data-nosnippet>5762</a>            .map(|var| <span class="macro">vec!</span>[(var.clone(), row.entity.clone())]);
-<a href=#5763 id=5763 data-nosnippet>5763</a>
-<a href=#5764 id=5764 data-nosnippet>5764</a>        <span class="comment">// Defense-in-depth (Issue #3354 findings #5/#7): MERGE onto any
-<a href=#5765 id=5765 data-nosnippet>5765</a>        // pre-existing columns rather than overwriting them. No upstream op
-<a href=#5766 id=5766 data-nosnippet>5766</a>        // currently populates `columns` before this iterator, but merging keeps
-<a href=#5767 id=5767 data-nosnippet>5767</a>        // the projection strictly additive if one ever does.
-<a href=#5768 id=5768 data-nosnippet>5768</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>columns = row.columns.unwrap_or_default();
-<a href=#5769 id=5769 data-nosnippet>5769</a>        columns.extend(projected);
-<a href=#5770 id=5770 data-nosnippet>5770</a>
-<a href=#5771 id=5771 data-nosnippet>5771</a>        QueryRow {
-<a href=#5772 id=5772 data-nosnippet>5772</a>            entity: EntityResult::Null,
-<a href=#5773 id=5773 data-nosnippet>5773</a>            score: row.score,
-<a href=#5774 id=5774 data-nosnippet>5774</a>            path: row.path,
-<a href=#5775 id=5775 data-nosnippet>5775</a>            timestamp: row.timestamp,
-<a href=#5776 id=5776 data-nosnippet>5776</a>            columns: <span class="prelude-val">Some</span>(columns),
-<a href=#5777 id=5777 data-nosnippet>5777</a>            bindings,
-<a href=#5778 id=5778 data-nosnippet>5778</a>            edge: row.edge,
-<a href=#5779 id=5779 data-nosnippet>5779</a>        }
-<a href=#5780 id=5780 data-nosnippet>5780</a>    }
-<a href=#5781 id=5781 data-nosnippet>5781</a>}
-<a href=#5782 id=5782 data-nosnippet>5782</a>
-<a href=#5783 id=5783 data-nosnippet>5783</a><span class="kw">impl </span>ResultIterator <span class="kw">for </span>ProvenanceProjectIterator {
-<a href=#5784 id=5784 data-nosnippet>5784</a>    <span class="kw">fn </span>next(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="prelude-ty">Result</span>&lt;QueryRow&gt;&gt; {
-<a href=#5785 id=5785 data-nosnippet>5785</a>        <span class="kw">match </span><span class="self">self</span>.input.next()<span class="question-mark">? </span>{
-<a href=#5786 id=5786 data-nosnippet>5786</a>            <span class="prelude-val">Ok</span>(row) =&gt; <span class="prelude-val">Some</span>(<span class="prelude-val">Ok</span>(<span class="self">self</span>.project_row(row))),
-<a href=#5787 id=5787 data-nosnippet>5787</a>            <span class="prelude-val">Err</span>(e) =&gt; <span class="prelude-val">Some</span>(<span class="prelude-val">Err</span>(e)),
-<a href=#5788 id=5788 data-nosnippet>5788</a>        }
-<a href=#5789 id=5789 data-nosnippet>5789</a>    }
+<a href=#5526 id=5526 data-nosnippet>5526</a>        <span class="self">self</span>.rows = rows;
+<a href=#5527 id=5527 data-nosnippet>5527</a>        <span class="self">self</span>.order = order.into_iter();
+<a href=#5528 id=5528 data-nosnippet>5528</a>    }
+<a href=#5529 id=5529 data-nosnippet>5529</a>
+<a href=#5530 id=5530 data-nosnippet>5530</a>    <span class="doccomment">/// Drain the input keeping only the `keep` rows a stable sort would put
+<a href=#5531 id=5531 data-nosnippet>5531</a>    /// first, in that order (`ORDER BY ... LIMIT`).
+<a href=#5532 id=5532 data-nosnippet>5532</a>    ///
+<a href=#5533 id=5533 data-nosnippet>5533</a>    /// Rows are held as they come until there are more than `keep`. If the
+<a href=#5534 id=5534 data-nosnippet>5534</a>    /// input ends first, they are stable-sorted ([`Self::output_sorted`]).
+<a href=#5535 id=5535 data-nosnippet>5535</a>    /// Otherwise they become a max-heap on (sort keys, input position), and
+<a href=#5536 id=5536 data-nosnippet>5536</a>    /// each later row is compared with the heap's largest row: it replaces
+<a href=#5537 id=5537 data-nosnippet>5537</a>    /// that row if it orders before it, else it is dropped.
+<a href=#5538 id=5538 data-nosnippet>5538</a>    /// A later row that ties with a kept row orders after it, as in a stable
+<a href=#5539 id=5539 data-nosnippet>5539</a>    /// sort, so the kept rows and their order are the stable sort's first
+<a href=#5540 id=5540 data-nosnippet>5540</a>    /// `keep` rows. The sort holds at most `keep + 1` rows and compares most
+<a href=#5541 id=5541 data-nosnippet>5541</a>    /// rows once, not `log n` times.
+<a href=#5542 id=5542 data-nosnippet>5542</a>    ///
+<a href=#5543 id=5543 data-nosnippet>5543</a>    /// Every input row is still pulled, so an input error is returned as
+<a href=#5544 id=5544 data-nosnippet>5544</a>    /// before, and `keep == 0` still drains the input.
+<a href=#5545 id=5545 data-nosnippet>5545</a>    </span><span class="kw">fn </span>drain_top(<span class="kw-2">&amp;mut </span><span class="self">self</span>, input: <span class="kw-2">&amp;mut </span><span class="kw">dyn </span>ResultIterator, keep: usize) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#5546 id=5546 data-nosnippet>5546</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = Vec::new();
+<a href=#5547 id=5547 data-nosnippet>5547</a>        <span class="kw">let </span><span class="kw-2">mut </span>heap: Vec&lt;TopRow&gt; = Vec::new();
+<a href=#5548 id=5548 data-nosnippet>5548</a>        <span class="kw">let </span><span class="kw-2">mut </span>seq = <span class="number">0_usize</span>;
+<a href=#5549 id=5549 data-nosnippet>5549</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(row) = input.next() {
+<a href=#5550 id=5550 data-nosnippet>5550</a>            <span class="kw">let </span>row = row<span class="question-mark">?</span>;
+<a href=#5551 id=5551 data-nosnippet>5551</a>            <span class="kw">if </span>heap.is_empty() {
+<a href=#5552 id=5552 data-nosnippet>5552</a>                <span class="kw">if </span>rows.len() &lt; keep {
+<a href=#5553 id=5553 data-nosnippet>5553</a>                    rows.push(<span class="prelude-val">Some</span>(row));
+<a href=#5554 id=5554 data-nosnippet>5554</a>                    seq += <span class="number">1</span>;
+<a href=#5555 id=5555 data-nosnippet>5555</a>                    <span class="kw">continue</span>;
+<a href=#5556 id=5556 data-nosnippet>5556</a>                }
+<a href=#5557 id=5557 data-nosnippet>5557</a>                <span class="kw">if </span>keep == <span class="number">0 </span>{
+<a href=#5558 id=5558 data-nosnippet>5558</a>                    <span class="kw">continue</span>;
+<a href=#5559 id=5559 data-nosnippet>5559</a>                }
+<a href=#5560 id=5560 data-nosnippet>5560</a>                <span class="comment">// One row past `keep`: from here on, only the top rows matter.
+<a href=#5561 id=5561 data-nosnippet>5561</a>                </span>heap = std::mem::take(<span class="kw-2">&amp;mut </span>rows)
+<a href=#5562 id=5562 data-nosnippet>5562</a>                    .into_iter()
+<a href=#5563 id=5563 data-nosnippet>5563</a>                    .flatten()
+<a href=#5564 id=5564 data-nosnippet>5564</a>                    .enumerate()
+<a href=#5565 id=5565 data-nosnippet>5565</a>                    .map(|(seq, row)| TopRow {
+<a href=#5566 id=5566 data-nosnippet>5566</a>                        values: <span class="self">self</span>.owned_values(<span class="kw-2">&amp;</span>row).collect(),
+<a href=#5567 id=5567 data-nosnippet>5567</a>                        seq,
+<a href=#5568 id=5568 data-nosnippet>5568</a>                        row,
+<a href=#5569 id=5569 data-nosnippet>5569</a>                    })
+<a href=#5570 id=5570 data-nosnippet>5570</a>                    .collect();
+<a href=#5571 id=5571 data-nosnippet>5571</a>                <span class="kw">for </span>i <span class="kw">in </span>(<span class="number">0</span>..heap.len() / <span class="number">2</span>).rev() {
+<a href=#5572 id=5572 data-nosnippet>5572</a>                    <span class="self">self</span>.sift_down(<span class="kw-2">&amp;mut </span>heap, i);
+<a href=#5573 id=5573 data-nosnippet>5573</a>                }
+<a href=#5574 id=5574 data-nosnippet>5574</a>            }
+<a href=#5575 id=5575 data-nosnippet>5575</a>            <span class="comment">// A tie drops the new row: its input position is the larger one.
+<a href=#5576 id=5576 data-nosnippet>5576</a>            </span><span class="kw">let </span>largest = <span class="kw-2">&amp;mut </span>heap[<span class="number">0</span>];
+<a href=#5577 id=5577 data-nosnippet>5577</a>            <span class="kw">if </span><span class="self">self</span>.cmp_row(<span class="kw-2">&amp;</span>row, <span class="kw-2">&amp;</span>largest.values).is_lt() {
+<a href=#5578 id=5578 data-nosnippet>5578</a>                largest.values.clear();
+<a href=#5579 id=5579 data-nosnippet>5579</a>                largest.values.extend(<span class="self">self</span>.owned_values(<span class="kw-2">&amp;</span>row));
+<a href=#5580 id=5580 data-nosnippet>5580</a>                largest.seq = seq;
+<a href=#5581 id=5581 data-nosnippet>5581</a>                largest.row = row;
+<a href=#5582 id=5582 data-nosnippet>5582</a>                <span class="self">self</span>.sift_down(<span class="kw-2">&amp;mut </span>heap, <span class="number">0</span>);
+<a href=#5583 id=5583 data-nosnippet>5583</a>            }
+<a href=#5584 id=5584 data-nosnippet>5584</a>            seq += <span class="number">1</span>;
+<a href=#5585 id=5585 data-nosnippet>5585</a>        }
+<a href=#5586 id=5586 data-nosnippet>5586</a>        <span class="attr">#[cfg(test)]
+<a href=#5587 id=5587 data-nosnippet>5587</a>        </span>{
+<a href=#5588 id=5588 data-nosnippet>5588</a>            <span class="self">self</span>.peak_held = rows.len().max(heap.len() + usize::from(!heap.is_empty()));
+<a href=#5589 id=5589 data-nosnippet>5589</a>        }
+<a href=#5590 id=5590 data-nosnippet>5590</a>        <span class="kw">if </span>heap.is_empty() {
+<a href=#5591 id=5591 data-nosnippet>5591</a>            <span class="comment">// The input fit in `keep` rows: the same stable sort as `drain`.
+<a href=#5592 id=5592 data-nosnippet>5592</a>            </span><span class="self">self</span>.output_sorted(rows, <span class="bool-val">false</span>);
+<a href=#5593 id=5593 data-nosnippet>5593</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#5594 id=5594 data-nosnippet>5594</a>        }
+<a href=#5595 id=5595 data-nosnippet>5595</a>        <span class="comment">// Heap sort: move the largest row to the end until the heap is empty.
+<a href=#5596 id=5596 data-nosnippet>5596</a>        </span><span class="kw">for </span>end <span class="kw">in </span>(<span class="number">1</span>..heap.len()).rev() {
+<a href=#5597 id=5597 data-nosnippet>5597</a>            heap.swap(<span class="number">0</span>, end);
+<a href=#5598 id=5598 data-nosnippet>5598</a>            <span class="self">self</span>.sift_down(<span class="kw-2">&amp;mut </span>heap[..end], <span class="number">0</span>);
+<a href=#5599 id=5599 data-nosnippet>5599</a>        }
+<a href=#5600 id=5600 data-nosnippet>5600</a>        <span class="self">self</span>.order = (<span class="number">0</span>..heap.len()).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;().into_iter();
+<a href=#5601 id=5601 data-nosnippet>5601</a>        <span class="self">self</span>.rows = heap.into_iter().map(|top| <span class="prelude-val">Some</span>(top.row)).collect();
+<a href=#5602 id=5602 data-nosnippet>5602</a>        <span class="prelude-val">Ok</span>(())
+<a href=#5603 id=5603 data-nosnippet>5603</a>    }
+<a href=#5604 id=5604 data-nosnippet>5604</a>
+<a href=#5605 id=5605 data-nosnippet>5605</a>    <span class="doccomment">/// Order two held rows by the sort keys, then by input position.
+<a href=#5606 id=5606 data-nosnippet>5606</a>    </span><span class="kw">fn </span>cmp_top(<span class="kw-2">&amp;</span><span class="self">self</span>, a: <span class="kw-2">&amp;</span>TopRow, b: <span class="kw-2">&amp;</span>TopRow) -&gt; std::cmp::Ordering {
+<a href=#5607 id=5607 data-nosnippet>5607</a>        <span class="self">self</span>.cmp_values(<span class="kw-2">&amp;</span>a.values, <span class="kw-2">&amp;</span>b.values)
+<a href=#5608 id=5608 data-nosnippet>5608</a>            .then(a.seq.cmp(<span class="kw-2">&amp;</span>b.seq))
+<a href=#5609 id=5609 data-nosnippet>5609</a>    }
+<a href=#5610 id=5610 data-nosnippet>5610</a>
+<a href=#5611 id=5611 data-nosnippet>5611</a>    <span class="doccomment">/// Restore the max-heap order ([`Self::cmp_top`]) below `i`.
+<a href=#5612 id=5612 data-nosnippet>5612</a>    </span><span class="kw">fn </span>sift_down(<span class="kw-2">&amp;</span><span class="self">self</span>, heap: <span class="kw-2">&amp;mut </span>[TopRow], <span class="kw-2">mut </span>i: usize) {
+<a href=#5613 id=5613 data-nosnippet>5613</a>        <span class="kw">loop </span>{
+<a href=#5614 id=5614 data-nosnippet>5614</a>            <span class="kw">let </span>left = <span class="number">2 </span>* i + <span class="number">1</span>;
+<a href=#5615 id=5615 data-nosnippet>5615</a>            <span class="kw">if </span>left &gt;= heap.len() {
+<a href=#5616 id=5616 data-nosnippet>5616</a>                <span class="kw">return</span>;
+<a href=#5617 id=5617 data-nosnippet>5617</a>            }
+<a href=#5618 id=5618 data-nosnippet>5618</a>            <span class="kw">let </span>right = left + <span class="number">1</span>;
+<a href=#5619 id=5619 data-nosnippet>5619</a>            <span class="kw">let </span>child = <span class="kw">if </span>right &lt; heap.len() &amp;&amp; <span class="self">self</span>.cmp_top(<span class="kw-2">&amp;</span>heap[right], <span class="kw-2">&amp;</span>heap[left]).is_gt() {
+<a href=#5620 id=5620 data-nosnippet>5620</a>                right
+<a href=#5621 id=5621 data-nosnippet>5621</a>            } <span class="kw">else </span>{
+<a href=#5622 id=5622 data-nosnippet>5622</a>                left
+<a href=#5623 id=5623 data-nosnippet>5623</a>            };
+<a href=#5624 id=5624 data-nosnippet>5624</a>            <span class="kw">if </span><span class="self">self</span>.cmp_top(<span class="kw-2">&amp;</span>heap[child], <span class="kw-2">&amp;</span>heap[i]).is_gt() {
+<a href=#5625 id=5625 data-nosnippet>5625</a>                heap.swap(i, child);
+<a href=#5626 id=5626 data-nosnippet>5626</a>                i = child;
+<a href=#5627 id=5627 data-nosnippet>5627</a>            } <span class="kw">else </span>{
+<a href=#5628 id=5628 data-nosnippet>5628</a>                <span class="kw">return</span>;
+<a href=#5629 id=5629 data-nosnippet>5629</a>            }
+<a href=#5630 id=5630 data-nosnippet>5630</a>        }
+<a href=#5631 id=5631 data-nosnippet>5631</a>    }
+<a href=#5632 id=5632 data-nosnippet>5632</a>
+<a href=#5633 id=5633 data-nosnippet>5633</a>    <span class="doccomment">/// Order two rows by their values, first key first.
+<a href=#5634 id=5634 data-nosnippet>5634</a>    </span><span class="kw">fn </span>cmp_values(<span class="kw-2">&amp;</span><span class="self">self</span>, a: <span class="kw-2">&amp;</span>[SortValue&lt;<span class="lifetime">'_</span>&gt;], b: <span class="kw-2">&amp;</span>[SortValue&lt;<span class="lifetime">'_</span>&gt;]) -&gt; std::cmp::Ordering {
+<a href=#5635 id=5635 data-nosnippet>5635</a>        <span class="self">self</span>.keys
+<a href=#5636 id=5636 data-nosnippet>5636</a>            .iter()
+<a href=#5637 id=5637 data-nosnippet>5637</a>            .zip(a.iter().zip(b))
+<a href=#5638 id=5638 data-nosnippet>5638</a>            .map(|((<span class="kw">_</span>, descending), (a, b))| a.compare(b, <span class="kw-2">*</span>descending))
+<a href=#5639 id=5639 data-nosnippet>5639</a>            .find(|ord| ord.is_ne())
+<a href=#5640 id=5640 data-nosnippet>5640</a>            .unwrap_or(std::cmp::Ordering::Equal)
+<a href=#5641 id=5641 data-nosnippet>5641</a>    }
+<a href=#5642 id=5642 data-nosnippet>5642</a>
+<a href=#5643 id=5643 data-nosnippet>5643</a>    <span class="doccomment">/// Order `row` against the values of a held row. Reads a key of `row`
+<a href=#5644 id=5644 data-nosnippet>5644</a>    /// only when every key before it ties.
+<a href=#5645 id=5645 data-nosnippet>5645</a>    </span><span class="kw">fn </span>cmp_row(<span class="kw-2">&amp;</span><span class="self">self</span>, row: <span class="kw-2">&amp;</span>QueryRow, held: <span class="kw-2">&amp;</span>[SortValue&lt;<span class="lifetime">'_</span>&gt;]) -&gt; std::cmp::Ordering {
+<a href=#5646 id=5646 data-nosnippet>5646</a>        <span class="self">self</span>.keys
+<a href=#5647 id=5647 data-nosnippet>5647</a>            .iter()
+<a href=#5648 id=5648 data-nosnippet>5648</a>            .zip(held)
+<a href=#5649 id=5649 data-nosnippet>5649</a>            .map(|((key, descending), held)| {
+<a href=#5650 id=5650 data-nosnippet>5650</a>                <span class="self">self</span>.sort_value(row, key, <span class="prelude-val">None</span>).compare(held, <span class="kw-2">*</span>descending)
+<a href=#5651 id=5651 data-nosnippet>5651</a>            })
+<a href=#5652 id=5652 data-nosnippet>5652</a>            .find(|ord| ord.is_ne())
+<a href=#5653 id=5653 data-nosnippet>5653</a>            .unwrap_or(std::cmp::Ordering::Equal)
+<a href=#5654 id=5654 data-nosnippet>5654</a>    }
+<a href=#5655 id=5655 data-nosnippet>5655</a>
+<a href=#5656 id=5656 data-nosnippet>5656</a>    <span class="doccomment">/// The values of `row` for every key, not borrowed from it. A top-N sort
+<a href=#5657 id=5657 data-nosnippet>5657</a>    /// has no provenance key.
+<a href=#5658 id=5658 data-nosnippet>5658</a>    </span><span class="kw">fn </span>owned_values&lt;<span class="lifetime">'s</span>&gt;(
+<a href=#5659 id=5659 data-nosnippet>5659</a>        <span class="kw-2">&amp;</span><span class="lifetime">'s </span><span class="self">self</span>,
+<a href=#5660 id=5660 data-nosnippet>5660</a>        row: <span class="kw-2">&amp;</span><span class="lifetime">'s </span>QueryRow,
+<a href=#5661 id=5661 data-nosnippet>5661</a>    ) -&gt; <span class="kw">impl </span>Iterator&lt;Item = SortValue&lt;<span class="lifetime">'static</span>&gt;&gt; + <span class="lifetime">'s </span>{
+<a href=#5662 id=5662 data-nosnippet>5662</a>        <span class="self">self</span>.keys
+<a href=#5663 id=5663 data-nosnippet>5663</a>            .iter()
+<a href=#5664 id=5664 data-nosnippet>5664</a>            .map(|(key, <span class="kw">_</span>)| <span class="self">self</span>.sort_value(row, key, <span class="prelude-val">None</span>).into_owned())
+<a href=#5665 id=5665 data-nosnippet>5665</a>    }
+<a href=#5666 id=5666 data-nosnippet>5666</a>
+<a href=#5667 id=5667 data-nosnippet>5667</a>    <span class="doccomment">/// Read `key` on `row`. `provenance` is the row entity's write-time
+<a href=#5668 id=5668 data-nosnippet>5668</a>    /// bundle, resolved by the caller when a [`SortKey::Provenance`] key is
+<a href=#5669 id=5669 data-nosnippet>5669</a>    /// present (Issue #3354).
+<a href=#5670 id=5670 data-nosnippet>5670</a>    </span><span class="kw">fn </span>sort_value&lt;<span class="lifetime">'a</span>&gt;(
+<a href=#5671 id=5671 data-nosnippet>5671</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#5672 id=5672 data-nosnippet>5672</a>        row: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>QueryRow,
+<a href=#5673 id=5673 data-nosnippet>5673</a>        key: <span class="kw-2">&amp;</span>SortKey,
+<a href=#5674 id=5674 data-nosnippet>5674</a>        provenance: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Provenance&gt;,
+<a href=#5675 id=5675 data-nosnippet>5675</a>    ) -&gt; SortValue&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#5676 id=5676 data-nosnippet>5676</a>        <span class="attr">#[cfg(test)]
+<a href=#5677 id=5677 data-nosnippet>5677</a>        </span><span class="self">self</span>.key_reads.set(<span class="self">self</span>.key_reads.get() + <span class="number">1</span>);
+<a href=#5678 id=5678 data-nosnippet>5678</a>        <span class="kw">match </span>key {
+<a href=#5679 id=5679 data-nosnippet>5679</a>            SortKey::Property(prop) =&gt; SortValue::Property(<span class="self">self</span>.property_sort_value(row, prop)),
+<a href=#5680 id=5680 data-nosnippet>5680</a>            SortKey::EdgeProperty(prop) =&gt; SortValue::Property(edge_sort_value(row, prop)),
+<a href=#5681 id=5681 data-nosnippet>5681</a>            SortKey::Provenance(field) =&gt; SortValue::Property(
+<a href=#5682 id=5682 data-nosnippet>5682</a>                provenance_field_value_opt(provenance, <span class="kw-2">*</span>field).map(std::borrow::Cow::Owned),
+<a href=#5683 id=5683 data-nosnippet>5683</a>            ),
+<a href=#5684 id=5684 data-nosnippet>5684</a>            SortKey::Score =&gt; SortValue::Score(row.score),
+<a href=#5685 id=5685 data-nosnippet>5685</a>            SortKey::Timestamp =&gt; SortValue::Timestamp(row.timestamp.map(|t| t.wallclock())),
+<a href=#5686 id=5686 data-nosnippet>5686</a>        }
+<a href=#5687 id=5687 data-nosnippet>5687</a>    }
+<a href=#5688 id=5688 data-nosnippet>5688</a>
+<a href=#5689 id=5689 data-nosnippet>5689</a>    <span class="doccomment">/// Compare two nullable values with openCypher null placement (nulls last
+<a href=#5690 id=5690 data-nosnippet>5690</a>    /// for ASC, first for DESC), applying `descending` to present-present pairs.
+<a href=#5691 id=5691 data-nosnippet>5691</a>    </span><span class="kw">fn </span>cmp_optional(
+<a href=#5692 id=5692 data-nosnippet>5692</a>        x: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>PropertyValue&gt;,
+<a href=#5693 id=5693 data-nosnippet>5693</a>        y: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>PropertyValue&gt;,
+<a href=#5694 id=5694 data-nosnippet>5694</a>        descending: bool,
+<a href=#5695 id=5695 data-nosnippet>5695</a>    ) -&gt; std::cmp::Ordering {
+<a href=#5696 id=5696 data-nosnippet>5696</a>        <span class="kw">use </span>std::cmp::Ordering;
+<a href=#5697 id=5697 data-nosnippet>5697</a>        <span class="kw">match </span>(x, y) {
+<a href=#5698 id=5698 data-nosnippet>5698</a>            (<span class="prelude-val">Some</span>(x), <span class="prelude-val">Some</span>(y)) =&gt; {
+<a href=#5699 id=5699 data-nosnippet>5699</a>                <span class="kw">let </span>ord = compare_property(x, y);
+<a href=#5700 id=5700 data-nosnippet>5700</a>                <span class="kw">if </span>descending { ord.reverse() } <span class="kw">else </span>{ ord }
+<a href=#5701 id=5701 data-nosnippet>5701</a>            }
+<a href=#5702 id=5702 data-nosnippet>5702</a>            (<span class="prelude-val">Some</span>(<span class="kw">_</span>), <span class="prelude-val">None</span>) =&gt; {
+<a href=#5703 id=5703 data-nosnippet>5703</a>                <span class="kw">if </span>descending {
+<a href=#5704 id=5704 data-nosnippet>5704</a>                    Ordering::Greater
+<a href=#5705 id=5705 data-nosnippet>5705</a>                } <span class="kw">else </span>{
+<a href=#5706 id=5706 data-nosnippet>5706</a>                    Ordering::Less
+<a href=#5707 id=5707 data-nosnippet>5707</a>                }
+<a href=#5708 id=5708 data-nosnippet>5708</a>            }
+<a href=#5709 id=5709 data-nosnippet>5709</a>            (<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="kw">_</span>)) =&gt; {
+<a href=#5710 id=5710 data-nosnippet>5710</a>                <span class="kw">if </span>descending {
+<a href=#5711 id=5711 data-nosnippet>5711</a>                    Ordering::Less
+<a href=#5712 id=5712 data-nosnippet>5712</a>                } <span class="kw">else </span>{
+<a href=#5713 id=5713 data-nosnippet>5713</a>                    Ordering::Greater
+<a href=#5714 id=5714 data-nosnippet>5714</a>                }
+<a href=#5715 id=5715 data-nosnippet>5715</a>            }
+<a href=#5716 id=5716 data-nosnippet>5716</a>            (<span class="prelude-val">None</span>, <span class="prelude-val">None</span>) =&gt; Ordering::Equal,
+<a href=#5717 id=5717 data-nosnippet>5717</a>        }
+<a href=#5718 id=5718 data-nosnippet>5718</a>    }
+<a href=#5719 id=5719 data-nosnippet>5719</a>}
+<a href=#5720 id=5720 data-nosnippet>5720</a>
+<a href=#5721 id=5721 data-nosnippet>5721</a><span class="kw">impl </span>ResultIterator <span class="kw">for </span>SortIterator {
+<a href=#5722 id=5722 data-nosnippet>5722</a>    <span class="kw">fn </span>next(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="prelude-ty">Result</span>&lt;QueryRow&gt;&gt; {
+<a href=#5723 id=5723 data-nosnippet>5723</a>        <span class="kw">if </span>!<span class="self">self</span>.drained {
+<a href=#5724 id=5724 data-nosnippet>5724</a>            <span class="self">self</span>.drained = <span class="bool-val">true</span>;
+<a href=#5725 id=5725 data-nosnippet>5725</a>            <span class="kw">if let </span><span class="prelude-val">Err</span>(e) = <span class="self">self</span>.drain() {
+<a href=#5726 id=5726 data-nosnippet>5726</a>                <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="prelude-val">Err</span>(e));
+<a href=#5727 id=5727 data-nosnippet>5727</a>            }
+<a href=#5728 id=5728 data-nosnippet>5728</a>        }
+<a href=#5729 id=5729 data-nosnippet>5729</a>        <span class="kw">let </span>next = <span class="self">self</span>.order.next()<span class="question-mark">?</span>;
+<a href=#5730 id=5730 data-nosnippet>5730</a>        <span class="self">self</span>.rows.get_mut(next)<span class="question-mark">?</span>.take().map(<span class="prelude-val">Ok</span>)
+<a href=#5731 id=5731 data-nosnippet>5731</a>    }
+<a href=#5732 id=5732 data-nosnippet>5732</a>
+<a href=#5733 id=5733 data-nosnippet>5733</a>    <span class="doccomment">/// Keep only the first `max_rows` sorted rows (see [`Self::drain_top`]).
+<a href=#5734 id=5734 data-nosnippet>5734</a>    /// The smallest hint wins; a hint after the first `next` is ignored.
+<a href=#5735 id=5735 data-nosnippet>5735</a>    </span><span class="kw">fn </span>limit_hint(<span class="kw-2">&amp;mut </span><span class="self">self</span>, max_rows: usize) {
+<a href=#5736 id=5736 data-nosnippet>5736</a>        <span class="kw">if </span>!<span class="self">self</span>.drained {
+<a href=#5737 id=5737 data-nosnippet>5737</a>            <span class="self">self</span>.keep = <span class="prelude-val">Some</span>(<span class="self">self</span>.keep.map_or(max_rows, |k| k.min(max_rows)));
+<a href=#5738 id=5738 data-nosnippet>5738</a>        }
+<a href=#5739 id=5739 data-nosnippet>5739</a>    }
+<a href=#5740 id=5740 data-nosnippet>5740</a>}
+<a href=#5741 id=5741 data-nosnippet>5741</a>
+<a href=#5742 id=5742 data-nosnippet>5742</a><span class="doccomment">/// Provenance-projection iterator (Issue #3354): for each input row, resolves
+<a href=#5743 id=5743 data-nosnippet>5743</a>/// the row entity's write-time provenance and attaches one output column per
+<a href=#5744 id=5744 data-nosnippet>5744</a>/// projected accessor (`RETURN source(n)`, `RETURN n, confidence(n) AS conf`).
+<a href=#5745 id=5745 data-nosnippet>5745</a>///
+<a href=#5746 id=5746 data-nosnippet>5746</a>/// When the projection names a bare entity variable (`entity_binding`), the row
+<a href=#5747 id=5747 data-nosnippet>5747</a>/// is emitted through the **bindings + columns** shape so the entity stays
+<a href=#5748 id=5748 data-nosnippet>5748</a>/// observable alongside the projected columns (mirroring the multi-variable /
+<a href=#5749 id=5749 data-nosnippet>5749</a>/// aggregation row shape, and keeping the entity from being dropped by a
+<a href=#5750 id=5750 data-nosnippet>5750</a>/// columns-only consumer); otherwise a pure columns row is produced. The score,
+<a href=#5751 id=5751 data-nosnippet>5751</a>/// path, and timestamp of the input row are preserved.
+<a href=#5752 id=5752 data-nosnippet>5752</a>///
+<a href=#5753 id=5753 data-nosnippet>5753</a>/// Runs last in the pipeline (after Sort/Skip/Limit), so it is 1:1 and never
+<a href=#5754 id=5754 data-nosnippet>5754</a>/// perturbs ordering or pagination.
+<a href=#5755 id=5755 data-nosnippet>5755</a></span><span class="kw">pub struct </span>ProvenanceProjectIterator {
+<a href=#5756 id=5756 data-nosnippet>5756</a>    input: Box&lt;<span class="kw">dyn </span>ResultIterator&gt;,
+<a href=#5757 id=5757 data-nosnippet>5757</a>    projection: ProvenanceProjection,
+<a href=#5758 id=5758 data-nosnippet>5758</a>    historical: Arc&lt;RwLock&lt;HistoricalStorage&gt;&gt;,
+<a href=#5759 id=5759 data-nosnippet>5759</a>}
+<a href=#5760 id=5760 data-nosnippet>5760</a>
+<a href=#5761 id=5761 data-nosnippet>5761</a><span class="kw">impl </span>ProvenanceProjectIterator {
+<a href=#5762 id=5762 data-nosnippet>5762</a>    <span class="doccomment">/// Create a provenance-projection iterator resolving against `historical`.
+<a href=#5763 id=5763 data-nosnippet>5763</a>    </span><span class="kw">pub fn </span>new(
+<a href=#5764 id=5764 data-nosnippet>5764</a>        input: Box&lt;<span class="kw">dyn </span>ResultIterator&gt;,
+<a href=#5765 id=5765 data-nosnippet>5765</a>        projection: ProvenanceProjection,
+<a href=#5766 id=5766 data-nosnippet>5766</a>        historical: Arc&lt;RwLock&lt;HistoricalStorage&gt;&gt;,
+<a href=#5767 id=5767 data-nosnippet>5767</a>    ) -&gt; <span class="self">Self </span>{
+<a href=#5768 id=5768 data-nosnippet>5768</a>        ProvenanceProjectIterator {
+<a href=#5769 id=5769 data-nosnippet>5769</a>            input,
+<a href=#5770 id=5770 data-nosnippet>5770</a>            projection,
+<a href=#5771 id=5771 data-nosnippet>5771</a>            historical,
+<a href=#5772 id=5772 data-nosnippet>5772</a>        }
+<a href=#5773 id=5773 data-nosnippet>5773</a>    }
+<a href=#5774 id=5774 data-nosnippet>5774</a>
+<a href=#5775 id=5775 data-nosnippet>5775</a>    <span class="doccomment">/// Build the projected columns for one row's entity, consuming the input
+<a href=#5776 id=5776 data-nosnippet>5776</a>    /// row (it is 1:1 replaced by the projected row).
+<a href=#5777 id=5777 data-nosnippet>5777</a>    </span><span class="kw">fn </span>project_row(<span class="kw-2">&amp;</span><span class="self">self</span>, row: QueryRow) -&gt; QueryRow {
+<a href=#5778 id=5778 data-nosnippet>5778</a>        <span class="kw">let </span>prov = resolve_entity_provenance(<span class="kw-2">&amp;</span>row.entity, <span class="kw-2">&amp;</span><span class="self">self</span>.historical);
+<a href=#5779 id=5779 data-nosnippet>5779</a>        <span class="kw">let </span>projected: Vec&lt;(String, PropertyValue)&gt; = <span class="self">self
+<a href=#5780 id=5780 data-nosnippet>5780</a>            </span>.projection
+<a href=#5781 id=5781 data-nosnippet>5781</a>            .items
+<a href=#5782 id=5782 data-nosnippet>5782</a>            .iter()
+<a href=#5783 id=5783 data-nosnippet>5783</a>            .map(|item| {
+<a href=#5784 id=5784 data-nosnippet>5784</a>                (
+<a href=#5785 id=5785 data-nosnippet>5785</a>                    item.output_name.clone(),
+<a href=#5786 id=5786 data-nosnippet>5786</a>                    provenance_field_value(prov.as_ref(), item.field),
+<a href=#5787 id=5787 data-nosnippet>5787</a>                )
+<a href=#5788 id=5788 data-nosnippet>5788</a>            })
+<a href=#5789 id=5789 data-nosnippet>5789</a>            .collect();
 <a href=#5790 id=5790 data-nosnippet>5790</a>
-<a href=#5791 id=5791 data-nosnippet>5791</a>    <span class="kw">fn </span>size_hint(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; (usize, <span class="prelude-ty">Option</span>&lt;usize&gt;) {
-<a href=#5792 id=5792 data-nosnippet>5792</a>        <span class="self">self</span>.input.size_hint()
-<a href=#5793 id=5793 data-nosnippet>5793</a>    }
-<a href=#5794 id=5794 data-nosnippet>5794</a>}
-<a href=#5795 id=5795 data-nosnippet>5795</a>
-<a href=#5796 id=5796 data-nosnippet>5796</a><span class="doccomment">/// `Count` aggregate iterator: drains the input and yields a single computed
-<a href=#5797 id=5797 data-nosnippet>5797</a>/// row with the total row count under the column name `count`.
-<a href=#5798 id=5798 data-nosnippet>5798</a></span><span class="kw">pub struct </span>CountIterator {
-<a href=#5799 id=5799 data-nosnippet>5799</a>    input: <span class="prelude-ty">Option</span>&lt;Box&lt;<span class="kw">dyn </span>ResultIterator&gt;&gt;,
-<a href=#5800 id=5800 data-nosnippet>5800</a>    done: bool,
-<a href=#5801 id=5801 data-nosnippet>5801</a>}
-<a href=#5802 id=5802 data-nosnippet>5802</a>
-<a href=#5803 id=5803 data-nosnippet>5803</a><span class="kw">impl </span>CountIterator {
-<a href=#5804 id=5804 data-nosnippet>5804</a>    <span class="doccomment">/// Create a new count iterator over `input`.
-<a href=#5805 id=5805 data-nosnippet>5805</a>    </span><span class="kw">pub fn </span>new(input: Box&lt;<span class="kw">dyn </span>ResultIterator&gt;) -&gt; <span class="self">Self </span>{
-<a href=#5806 id=5806 data-nosnippet>5806</a>        CountIterator {
-<a href=#5807 id=5807 data-nosnippet>5807</a>            input: <span class="prelude-val">Some</span>(input),
-<a href=#5808 id=5808 data-nosnippet>5808</a>            done: <span class="bool-val">false</span>,
-<a href=#5809 id=5809 data-nosnippet>5809</a>        }
-<a href=#5810 id=5810 data-nosnippet>5810</a>    }
-<a href=#5811 id=5811 data-nosnippet>5811</a>}
-<a href=#5812 id=5812 data-nosnippet>5812</a>
-<a href=#5813 id=5813 data-nosnippet>5813</a><span class="kw">impl </span>ResultIterator <span class="kw">for </span>CountIterator {
-<a href=#5814 id=5814 data-nosnippet>5814</a>    <span class="kw">fn </span>next(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="prelude-ty">Result</span>&lt;QueryRow&gt;&gt; {
-<a href=#5815 id=5815 data-nosnippet>5815</a>        <span class="kw">if </span><span class="self">self</span>.done {
-<a href=#5816 id=5816 data-nosnippet>5816</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#5817 id=5817 data-nosnippet>5817</a>        }
-<a href=#5818 id=5818 data-nosnippet>5818</a>        <span class="self">self</span>.done = <span class="bool-val">true</span>;
-<a href=#5819 id=5819 data-nosnippet>5819</a>        <span class="kw">let </span><span class="kw-2">mut </span>input = <span class="self">self</span>.input.take()<span class="question-mark">?</span>;
-<a href=#5820 id=5820 data-nosnippet>5820</a>        <span class="kw">let </span><span class="kw-2">mut </span>count: i64 = <span class="number">0</span>;
-<a href=#5821 id=5821 data-nosnippet>5821</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(row) = input.next() {
-<a href=#5822 id=5822 data-nosnippet>5822</a>            <span class="kw">if let </span><span class="prelude-val">Err</span>(e) = row {
-<a href=#5823 id=5823 data-nosnippet>5823</a>                <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="prelude-val">Err</span>(e));
-<a href=#5824 id=5824 data-nosnippet>5824</a>            }
-<a href=#5825 id=5825 data-nosnippet>5825</a>            count += <span class="number">1</span>;
-<a href=#5826 id=5826 data-nosnippet>5826</a>        }
-<a href=#5827 id=5827 data-nosnippet>5827</a>        <span class="prelude-val">Some</span>(<span class="prelude-val">Ok</span>(QueryRow::from_columns(<span class="macro">vec!</span>[(
-<a href=#5828 id=5828 data-nosnippet>5828</a>            <span class="string">"count"</span>.to_string(),
-<a href=#5829 id=5829 data-nosnippet>5829</a>            PropertyValue::Int(count),
-<a href=#5830 id=5830 data-nosnippet>5830</a>        )])))
-<a href=#5831 id=5831 data-nosnippet>5831</a>    }
-<a href=#5832 id=5832 data-nosnippet>5832</a>
-<a href=#5833 id=5833 data-nosnippet>5833</a>    <span class="kw">fn </span>size_hint(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; (usize, <span class="prelude-ty">Option</span>&lt;usize&gt;) {
-<a href=#5834 id=5834 data-nosnippet>5834</a>        (usize::from(!<span class="self">self</span>.done), <span class="prelude-val">Some</span>(usize::from(!<span class="self">self</span>.done)))
-<a href=#5835 id=5835 data-nosnippet>5835</a>    }
-<a href=#5836 id=5836 data-nosnippet>5836</a>}
-<a href=#5837 id=5837 data-nosnippet>5837</a>
-<a href=#5838 id=5838 data-nosnippet>5838</a><span class="kw">mod </span>variables;
-<a href=#5839 id=5839 data-nosnippet>5839</a><span class="kw">pub use </span>variables::VariableIterator;
-<a href=#5840 id=5840 data-nosnippet>5840</a>
-<a href=#5841 id=5841 data-nosnippet>5841</a><span class="attr">#[cfg(test)]
-<a href=#5842 id=5842 data-nosnippet>5842</a></span><span class="kw">mod </span>aggregate_tests;
-<a href=#5843 id=5843 data-nosnippet>5843</a><span class="attr">#[cfg(test)]
-<a href=#5844 id=5844 data-nosnippet>5844</a></span><span class="kw">mod </span>count_tests;
-<a href=#5845 id=5845 data-nosnippet>5845</a><span class="attr">#[cfg(test)]
-<a href=#5846 id=5846 data-nosnippet>5846</a></span><span class="kw">mod </span>sort_limit_tests;
-<a href=#5847 id=5847 data-nosnippet>5847</a><span class="attr">#[cfg(test)]
-<a href=#5848 id=5848 data-nosnippet>5848</a></span><span class="kw">mod </span>tests;
+<a href=#5791 id=5791 data-nosnippet>5791</a>        <span class="comment">// Preserve any bare entity via the bindings channel so it survives
+<a href=#5792 id=5792 data-nosnippet>5792</a>        // columns-only consumers (e.g. the MCP serializer); otherwise emit a
+<a href=#5793 id=5793 data-nosnippet>5793</a>        // pure columns row like aggregation output.
+<a href=#5794 id=5794 data-nosnippet>5794</a>        </span><span class="kw">let </span>bindings = <span class="self">self
+<a href=#5795 id=5795 data-nosnippet>5795</a>            </span>.projection
+<a href=#5796 id=5796 data-nosnippet>5796</a>            .entity_binding
+<a href=#5797 id=5797 data-nosnippet>5797</a>            .as_ref()
+<a href=#5798 id=5798 data-nosnippet>5798</a>            .map(|var| <span class="macro">vec!</span>[(var.clone(), row.entity.clone())]);
+<a href=#5799 id=5799 data-nosnippet>5799</a>
+<a href=#5800 id=5800 data-nosnippet>5800</a>        <span class="comment">// Defense-in-depth (Issue #3354 findings #5/#7): MERGE onto any
+<a href=#5801 id=5801 data-nosnippet>5801</a>        // pre-existing columns rather than overwriting them. No upstream op
+<a href=#5802 id=5802 data-nosnippet>5802</a>        // currently populates `columns` before this iterator, but merging keeps
+<a href=#5803 id=5803 data-nosnippet>5803</a>        // the projection strictly additive if one ever does.
+<a href=#5804 id=5804 data-nosnippet>5804</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>columns = row.columns.unwrap_or_default();
+<a href=#5805 id=5805 data-nosnippet>5805</a>        columns.extend(projected);
+<a href=#5806 id=5806 data-nosnippet>5806</a>
+<a href=#5807 id=5807 data-nosnippet>5807</a>        QueryRow {
+<a href=#5808 id=5808 data-nosnippet>5808</a>            entity: EntityResult::Null,
+<a href=#5809 id=5809 data-nosnippet>5809</a>            score: row.score,
+<a href=#5810 id=5810 data-nosnippet>5810</a>            path: row.path,
+<a href=#5811 id=5811 data-nosnippet>5811</a>            timestamp: row.timestamp,
+<a href=#5812 id=5812 data-nosnippet>5812</a>            columns: <span class="prelude-val">Some</span>(columns),
+<a href=#5813 id=5813 data-nosnippet>5813</a>            bindings,
+<a href=#5814 id=5814 data-nosnippet>5814</a>            edge: row.edge,
+<a href=#5815 id=5815 data-nosnippet>5815</a>        }
+<a href=#5816 id=5816 data-nosnippet>5816</a>    }
+<a href=#5817 id=5817 data-nosnippet>5817</a>}
+<a href=#5818 id=5818 data-nosnippet>5818</a>
+<a href=#5819 id=5819 data-nosnippet>5819</a><span class="kw">impl </span>ResultIterator <span class="kw">for </span>ProvenanceProjectIterator {
+<a href=#5820 id=5820 data-nosnippet>5820</a>    <span class="kw">fn </span>next(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="prelude-ty">Result</span>&lt;QueryRow&gt;&gt; {
+<a href=#5821 id=5821 data-nosnippet>5821</a>        <span class="kw">match </span><span class="self">self</span>.input.next()<span class="question-mark">? </span>{
+<a href=#5822 id=5822 data-nosnippet>5822</a>            <span class="prelude-val">Ok</span>(row) =&gt; <span class="prelude-val">Some</span>(<span class="prelude-val">Ok</span>(<span class="self">self</span>.project_row(row))),
+<a href=#5823 id=5823 data-nosnippet>5823</a>            <span class="prelude-val">Err</span>(e) =&gt; <span class="prelude-val">Some</span>(<span class="prelude-val">Err</span>(e)),
+<a href=#5824 id=5824 data-nosnippet>5824</a>        }
+<a href=#5825 id=5825 data-nosnippet>5825</a>    }
+<a href=#5826 id=5826 data-nosnippet>5826</a>
+<a href=#5827 id=5827 data-nosnippet>5827</a>    <span class="kw">fn </span>size_hint(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; (usize, <span class="prelude-ty">Option</span>&lt;usize&gt;) {
+<a href=#5828 id=5828 data-nosnippet>5828</a>        <span class="self">self</span>.input.size_hint()
+<a href=#5829 id=5829 data-nosnippet>5829</a>    }
+<a href=#5830 id=5830 data-nosnippet>5830</a>}
+<a href=#5831 id=5831 data-nosnippet>5831</a>
+<a href=#5832 id=5832 data-nosnippet>5832</a><span class="doccomment">/// `Count` aggregate iterator: drains the input and yields a single computed
+<a href=#5833 id=5833 data-nosnippet>5833</a>/// row with the total row count under the column name `count`.
+<a href=#5834 id=5834 data-nosnippet>5834</a></span><span class="kw">pub struct </span>CountIterator {
+<a href=#5835 id=5835 data-nosnippet>5835</a>    input: <span class="prelude-ty">Option</span>&lt;Box&lt;<span class="kw">dyn </span>ResultIterator&gt;&gt;,
+<a href=#5836 id=5836 data-nosnippet>5836</a>    done: bool,
+<a href=#5837 id=5837 data-nosnippet>5837</a>}
+<a href=#5838 id=5838 data-nosnippet>5838</a>
+<a href=#5839 id=5839 data-nosnippet>5839</a><span class="kw">impl </span>CountIterator {
+<a href=#5840 id=5840 data-nosnippet>5840</a>    <span class="doccomment">/// Create a new count iterator over `input`.
+<a href=#5841 id=5841 data-nosnippet>5841</a>    </span><span class="kw">pub fn </span>new(input: Box&lt;<span class="kw">dyn </span>ResultIterator&gt;) -&gt; <span class="self">Self </span>{
+<a href=#5842 id=5842 data-nosnippet>5842</a>        CountIterator {
+<a href=#5843 id=5843 data-nosnippet>5843</a>            input: <span class="prelude-val">Some</span>(input),
+<a href=#5844 id=5844 data-nosnippet>5844</a>            done: <span class="bool-val">false</span>,
+<a href=#5845 id=5845 data-nosnippet>5845</a>        }
+<a href=#5846 id=5846 data-nosnippet>5846</a>    }
+<a href=#5847 id=5847 data-nosnippet>5847</a>}
+<a href=#5848 id=5848 data-nosnippet>5848</a>
+<a href=#5849 id=5849 data-nosnippet>5849</a><span class="kw">impl </span>ResultIterator <span class="kw">for </span>CountIterator {
+<a href=#5850 id=5850 data-nosnippet>5850</a>    <span class="kw">fn </span>next(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="prelude-ty">Result</span>&lt;QueryRow&gt;&gt; {
+<a href=#5851 id=5851 data-nosnippet>5851</a>        <span class="kw">if </span><span class="self">self</span>.done {
+<a href=#5852 id=5852 data-nosnippet>5852</a>            <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#5853 id=5853 data-nosnippet>5853</a>        }
+<a href=#5854 id=5854 data-nosnippet>5854</a>        <span class="self">self</span>.done = <span class="bool-val">true</span>;
+<a href=#5855 id=5855 data-nosnippet>5855</a>        <span class="kw">let </span><span class="kw-2">mut </span>input = <span class="self">self</span>.input.take()<span class="question-mark">?</span>;
+<a href=#5856 id=5856 data-nosnippet>5856</a>        <span class="kw">let </span><span class="kw-2">mut </span>count: i64 = <span class="number">0</span>;
+<a href=#5857 id=5857 data-nosnippet>5857</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(row) = input.next() {
+<a href=#5858 id=5858 data-nosnippet>5858</a>            <span class="kw">if let </span><span class="prelude-val">Err</span>(e) = row {
+<a href=#5859 id=5859 data-nosnippet>5859</a>                <span class="kw">return </span><span class="prelude-val">Some</span>(<span class="prelude-val">Err</span>(e));
+<a href=#5860 id=5860 data-nosnippet>5860</a>            }
+<a href=#5861 id=5861 data-nosnippet>5861</a>            count += <span class="number">1</span>;
+<a href=#5862 id=5862 data-nosnippet>5862</a>        }
+<a href=#5863 id=5863 data-nosnippet>5863</a>        <span class="prelude-val">Some</span>(<span class="prelude-val">Ok</span>(QueryRow::from_columns(<span class="macro">vec!</span>[(
+<a href=#5864 id=5864 data-nosnippet>5864</a>            <span class="string">"count"</span>.to_string(),
+<a href=#5865 id=5865 data-nosnippet>5865</a>            PropertyValue::Int(count),
+<a href=#5866 id=5866 data-nosnippet>5866</a>        )])))
+<a href=#5867 id=5867 data-nosnippet>5867</a>    }
+<a href=#5868 id=5868 data-nosnippet>5868</a>
+<a href=#5869 id=5869 data-nosnippet>5869</a>    <span class="kw">fn </span>size_hint(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; (usize, <span class="prelude-ty">Option</span>&lt;usize&gt;) {
+<a href=#5870 id=5870 data-nosnippet>5870</a>        (usize::from(!<span class="self">self</span>.done), <span class="prelude-val">Some</span>(usize::from(!<span class="self">self</span>.done)))
+<a href=#5871 id=5871 data-nosnippet>5871</a>    }
+<a href=#5872 id=5872 data-nosnippet>5872</a>}
+<a href=#5873 id=5873 data-nosnippet>5873</a>
+<a href=#5874 id=5874 data-nosnippet>5874</a><span class="kw">mod </span>variables;
+<a href=#5875 id=5875 data-nosnippet>5875</a><span class="kw">pub use </span>variables::VariableIterator;
+<a href=#5876 id=5876 data-nosnippet>5876</a>
+<a href=#5877 id=5877 data-nosnippet>5877</a><span class="attr">#[cfg(test)]
+<a href=#5878 id=5878 data-nosnippet>5878</a></span><span class="kw">mod </span>aggregate_tests;
+<a href=#5879 id=5879 data-nosnippet>5879</a><span class="attr">#[cfg(test)]
+<a href=#5880 id=5880 data-nosnippet>5880</a></span><span class="kw">mod </span>count_tests;
+<a href=#5881 id=5881 data-nosnippet>5881</a><span class="attr">#[cfg(test)]
+<a href=#5882 id=5882 data-nosnippet>5882</a></span><span class="kw">mod </span>sort_limit_tests;
+<a href=#5883 id=5883 data-nosnippet>5883</a><span class="attr">#[cfg(test)]
+<a href=#5884 id=5884 data-nosnippet>5884</a></span><span class="kw">mod </span>sort_model_tests;
+<a href=#5885 id=5885 data-nosnippet>5885</a><span class="attr">#[cfg(test)]
+<a href=#5886 id=5886 data-nosnippet>5886</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
