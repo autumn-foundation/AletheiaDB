@@ -5926,7 +5926,10 @@ fn test_convert_vector_dot_product_recognized() {
             _ => None,
         })
         .expect("vector.dot_product should lower into a RankBySimilarity op");
-    assert_eq!(metric, crate::core::vector::DistanceMetric::DotProduct);
+    assert_eq!(
+        metric,
+        Some(crate::core::vector::DistanceMetric::DotProduct)
+    );
 }
 
 #[test]
@@ -5969,7 +5972,7 @@ fn test_convert_vector_metric_from_function_name() {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no RankBySimilarity for {func}"));
-        assert_eq!(metric, expected, "metric mismatch for {func}");
+        assert_eq!(metric, Some(expected), "metric mismatch for {func}");
     }
 }
 

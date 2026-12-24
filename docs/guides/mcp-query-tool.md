@@ -114,6 +114,13 @@ item, in AQL and in Cypher: `MATCH (a:A)-[:E]->(b:B) RETURN a, b.name` answers
 `{"a": {"type": "node", ...}, "b.name": "target"}`. The `columns` list names the
 keys.
 
+A Cypher `RETURN` with a vector score alias, sorted by that score, has the same
+shape, also on one variable:
+`RETURN d, d.title, vector.cosine(d.embedding, $q) AS score ORDER BY score DESC`
+answers `{"d": {"type": "node", ...}, "d.title": "...", "score": 0.93}`. A
+property that the node does not have is `null`. An item that the row cannot hold,
+such as a literal, is refused with `INVALID_ARGUMENT`.
+
 ## Querying provenance (Issue #3354a)
 
 Write-time provenance (source / confidence / reason, Issue #3224 — the same
@@ -1867,9 +1874,10 @@ them, because it would answer with the current state:
 | `count_nodes`, `count_edges` | `get_schema` with `as_of_*` |
 | `query` | the same tool, with an `AS OF` clause |
 
-A `null` value counts as absent. `aletheia-daemon` `/mcp` refuses the keys on
-every tool too. Its plain HTTP routes do so for node, edge, vector, semantic
-and `query` reads.
+A `null` value counts as absent. `aletheia-daemon` refuses the keys on every
+tool too, over `/mcp` and on the tool's plain HTTP route. There it checks the
+query string and the top level of the JSON body, and answers with status 200
+and the error above (Issue #4150).
 
 ## Filtering by provenance (Issue #3348)
 

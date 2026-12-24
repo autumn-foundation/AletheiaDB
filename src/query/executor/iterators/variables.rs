@@ -45,6 +45,9 @@ impl VariableIterator {
                 Ok(row)
             }
             VariableOp::Return(items) => return_items(row, items),
+            VariableOp::ReturnScored { items, score_at } => {
+                Ok(return_scored(row, items, *score_at))
+            }
         }
     }
 }
@@ -111,13 +114,7 @@ fn return_items(mut row: QueryRow, items: &[ReturnedItem]) -> Result<QueryRow> {
             let entity = saved(&row, &item.variable)?;
             match &item.key {
                 None => bindings.push((item.output_name.clone(), entity.clone())),
-                Some(key) => columns.push((
-                    item.output_name.clone(),
-                    properties(entity)
-                        .and_then(|props| props.get(key))
-                        .cloned()
-                        .unwrap_or(PropertyValue::Null),
-                )),
+                Some(key) => columns.push((item.output_name.clone(), property(entity, key))),
             }
         }
         row.entity = EntityResult::Null;
@@ -126,6 +123,33 @@ fn return_items(mut row: QueryRow, items: &[ReturnedItem]) -> Result<QueryRow> {
     }
     row.edge = None;
     Ok(row)
+}
+
+/// Name the items beside the score, which is already in the row's columns.
+/// The columns end up in `RETURN` order.
+fn return_scored(mut row: QueryRow, items: &[ReturnedItem], score_at: usize) -> QueryRow {
+    let mut score = row.columns.take();
+    let mut columns = Vec::with_capacity(items.len() + 1);
+    for (index, item) in items.iter().enumerate() {
+        if index == score_at {
+            columns.extend(score.take().unwrap_or_default());
+        }
+        match &item.key {
+            None => row.entity_names.push(item.output_name.clone()),
+            Some(key) => columns.push((item.output_name.clone(), property(&row.entity, key))),
+        }
+    }
+    columns.extend(score.unwrap_or_default());
+    row.columns = Some(columns);
+    row
+}
+
+/// The value of a property, or null when `entity` does not have it.
+fn property(entity: &EntityResult, key: &str) -> PropertyValue {
+    properties(entity)
+        .and_then(|props| props.get(key))
+        .cloned()
+        .unwrap_or(PropertyValue::Null)
 }
 
 fn properties(entity: &EntityResult) -> Option<&PropertyMap> {

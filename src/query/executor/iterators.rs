@@ -19,12 +19,14 @@ use crate::core::property::{PropertyKey, PropertyMap, PropertyValue};
 use crate::core::provenance::Provenance;
 use crate::core::vector::DistanceMetric as VectorMetric;
 use crate::core::{EdgeId, NodeId, Timestamp};
+use crate::index::vector::temporal::search::index_score;
 use crate::query::ir::{
     AggregateArg, AggregateFunc, AggregateGroupKey, AggregateSpec, Direction, Predicate,
     PredicateValue, ProvenanceField, ProvenancePredicate, ProvenanceProjection, ScoreThreshold,
     SortKey, TemporalWindowSpec, WindowAggArg, WindowAggFunc,
 };
 use crate::query::ir::{AlignNodeSource, TemporalAlignSpec};
+use crate::query::metric::to_index_metric;
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 use std::cell::RefCell;
@@ -3312,8 +3314,11 @@ pub struct VectorRerankIterator {
     _current: Arc<CurrentStorage>,
     /// Vector property name, or None if no vector index is configured
     vector_property: Option<String>,
-    /// Metric used to score each candidate row (Cosine reproduces the historical default).
+    /// Metric used to score each candidate row.
     metric: VectorMetric,
+    /// Score on the scale the vector index uses, and skip a vector the index
+    /// would not hold (see [`Self::exact_search`]).
+    index_scores: bool,
     /// Optional similarity-score threshold; rows failing it are dropped.
     threshold: Option<ScoreThreshold>,
     /// When set, the computed score is also materialized as an output column
@@ -3375,9 +3380,37 @@ impl VectorRerankIterator {
             _current: current,
             vector_property,
             metric,
+            index_scores: false,
             threshold,
             score_alias,
         }
+    }
+
+    /// Exact k-NN over `input`: the rows and scores that a vector index with
+    /// `metric` on `property_key` would give, computed row by row.
+    ///
+    /// A vector whose dimension differs from `embedding` is skipped, because
+    /// an index does not hold it.
+    pub(crate) fn exact_search(
+        input: Box<dyn ResultIterator>,
+        embedding: Arc<[f32]>,
+        k: usize,
+        current: Arc<CurrentStorage>,
+        property_key: String,
+        metric: VectorMetric,
+    ) -> Self {
+        let mut iter = Self::with_options(
+            input,
+            embedding,
+            k,
+            current,
+            Some(property_key),
+            metric,
+            None,
+            None,
+        );
+        iter.index_scores = true;
+        iter
     }
 
     /// Compute the similarity score for a query row if it has a vector property.
@@ -3396,9 +3429,16 @@ impl VectorRerankIterator {
         let Some(PropertyValue::Vector(vec)) = node.properties.get(vector_property) else {
             return Ok(None);
         };
-        // A length mismatch is a genuine dimension error (clear message from the
-        // underlying vector op); propagate it instead of swallowing it.
-        let similarity = self.metric.compute_similarity(&self.embedding, vec)?;
+        let similarity = if self.index_scores {
+            if vec.len() != self.embedding.len() {
+                return Ok(None);
+            }
+            index_score(to_index_metric(self.metric), &self.embedding, vec)
+        } else {
+            // A length mismatch is a genuine dimension error (clear message from the
+            // underlying vector op); propagate it instead of swallowing it.
+            self.metric.compute_similarity(&self.embedding, vec)?
+        };
         // Reject NaN/Inf values - these indicate invalid input (e.g., zero-length vectors)
         if !similarity.is_finite() {
             #[cfg(feature = "observability")]
@@ -3492,10 +3532,7 @@ impl ResultIterator for VectorRerankIterator {
             // Materialize the score as a named output column when the query
             // aliased the vector function (Cypher `vector.cosine(...) AS score`),
             // preserving the row's entity (unlike aggregation's Null-entity rows).
-            // NOTE (cross-lane follow-up): the MCP serializer (`query_row_to_json`
-            // in src/mcp/server.rs) currently ignores `QueryRow.columns`, so this
-            // aliased score is NOT yet surfaced through the MCP `query` tool --
-            // same gap as aggregation columns (#558). Lane-4 follow-up.
+            // `VariableOp::ReturnScored` then names the other `RETURN` items.
             if let Some(alias) = score_alias {
                 let col = (alias, PropertyValue::Float(f64::from(item.score)));
                 match row.columns {
@@ -5850,6 +5887,7 @@ impl ProvenanceProjectIterator {
             columns: Some(columns),
             bindings,
             edge: row.edge,
+            entity_names: Vec::new(),
         }
     }
 }
