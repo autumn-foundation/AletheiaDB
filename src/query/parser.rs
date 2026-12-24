@@ -100,10 +100,10 @@ impl std::fmt::Display for ParseError {
             self.position, self.message
         )?;
         if let Some(expected) = &self.expected {
-            write!(f, " (expected {})", expected)?;
+            write!(f, " (expected {expected})")?;
         }
         if let Some(found) = &self.found {
-            write!(f, " (found {})", found)?;
+            write!(f, " (found {found})")?;
         }
         Ok(())
     }
@@ -912,7 +912,7 @@ impl Parser {
     }
 
     fn is_relationship_start(&self) -> bool {
-        matches!(self.current(), Some(Token::Dash) | Some(Token::LeftArrow))
+        matches!(self.current(), Some(Token::Dash | Token::LeftArrow))
     }
 
     fn parse_node_pattern(&mut self) -> Result<NodePattern, ParseError> {
@@ -968,7 +968,7 @@ impl Parser {
             // Check if followed by colon (label) or other
             if matches!(
                 self.peek(),
-                Some(Token::Colon) | Some(Token::Star) | Some(Token::RightBracket)
+                Some(Token::Colon | Token::Star | Token::RightBracket)
             ) {
                 rel.variable = Some(name.clone());
                 self.advance();
@@ -1075,7 +1075,7 @@ impl Parser {
     fn validate_non_negative(&self, n: i64) -> Result<usize, ParseError> {
         if n < 0 {
             Err(self.error(
-                format!("Depth must be non-negative, got {}", n),
+                format!("Depth must be non-negative, got {n}"),
                 Some("non-negative integer".to_string()),
             ))
         } else {
@@ -1091,7 +1091,7 @@ impl Parser {
             let max = self.validate_non_negative(*m)?;
             if min > max {
                 return Err(self.error(
-                    format!("Invalid depth range: min ({}) > max ({})", min, max),
+                    format!("Invalid depth range: min ({min}) > max ({max})"),
                     Some("valid range".to_string()),
                 ));
             }
@@ -1774,7 +1774,7 @@ impl Parser {
             self.advance();
             Ok(())
         } else {
-            Err(self.error(format!("Expected {}", expected), Some(expected.to_string())))
+            Err(self.error(format!("Expected {expected}"), Some(expected.to_string())))
         }
     }
 
@@ -1798,7 +1798,7 @@ impl Parser {
                 let n = *n;
                 if n < 0 {
                     return Err(self.error(
-                        format!("Expected non-negative integer, got {}", n),
+                        format!("Expected non-negative integer, got {n}"),
                         Some("non-negative integer".to_string()),
                     ));
                 }
@@ -1857,7 +1857,7 @@ impl Parser {
             self.advance();
             Ok(())
         } else {
-            Err(self.error(format!("Expected `{}`", kw), Some(kw.to_uppercase())))
+            Err(self.error(format!("Expected `{kw}`"), Some(kw.to_uppercase())))
         }
     }
 }

@@ -280,9 +280,7 @@ fn test_vector_delta_sparse_optimization_single_element() {
     // Sparse storage should be much smaller than full vector
     assert!(
         delta_size < full_vector_size / 10,
-        "Sparse delta ({} bytes) should be much smaller than full vector ({} bytes)",
-        delta_size,
-        full_vector_size
+        "Sparse delta ({delta_size} bytes) should be much smaller than full vector ({full_vector_size} bytes)"
     );
 
     println!(
@@ -326,9 +324,7 @@ fn test_vector_delta_sparse_optimization_multiple_elements() {
     // Sparse storage should be much smaller
     assert!(
         delta_size < full_vector_size / 4,
-        "Sparse delta ({} bytes) should be much smaller than full vector ({} bytes)",
-        delta_size,
-        full_vector_size
+        "Sparse delta ({delta_size} bytes) should be much smaller than full vector ({full_vector_size} bytes)"
     );
 
     let optimal_sparse_size = 5 * (std::mem::size_of::<u32>() + std::mem::size_of::<f32>());
@@ -426,10 +422,7 @@ fn test_mixed_properties_with_vector_delta_optimization() {
         "Mixed delta with sparse vector should be smaller than full vector"
     );
 
-    println!(
-        "OPTIMIZATION: Mixed delta stores {} bytes (sparse vector + age property)",
-        delta_size
-    );
+    println!("OPTIMIZATION: Mixed delta stores {delta_size} bytes (sparse vector + age property)");
 }
 
 // ========================================================================
@@ -462,10 +455,7 @@ fn test_sparse_vector_delta_single_element() {
     // Even with HashMap overhead, sparse should be < 5% of full vector size
     assert!(
         delta_size < full_vector_size / 20,
-        "Sparse delta ({} bytes) should be much smaller than full vector ({} bytes). Raw data: {} bytes",
-        delta_size,
-        full_vector_size,
-        sparse_data_size
+        "Sparse delta ({delta_size} bytes) should be much smaller than full vector ({full_vector_size} bytes). Raw data: {sparse_data_size} bytes"
     );
 
     // Verify it can be applied correctly
@@ -508,10 +498,7 @@ fn test_sparse_vector_delta_few_elements() {
     // Even with HashMap overhead, should be < 25% of full vector size
     assert!(
         delta_size < full_vector_size / 4,
-        "Sparse delta ({} bytes) should be much smaller than full vector ({} bytes). Raw data: {} bytes",
-        delta_size,
-        full_vector_size,
-        sparse_data_size
+        "Sparse delta ({delta_size} bytes) should be much smaller than full vector ({full_vector_size} bytes). Raw data: {sparse_data_size} bytes"
     );
 
     // Verify correctness
@@ -547,7 +534,7 @@ fn test_sparse_vector_delta_threshold_behavior() {
     let sparse_size = sparse_delta.estimated_heap_size();
 
     // Case 2: 90% changed -> should use full storage
-    let mut new_embedding_full = old_embedding.clone();
+    let mut new_embedding_full = old_embedding;
     for item in new_embedding_full.iter_mut().take(346) {
         // 90% of 384
         *item = 0.9f32;
@@ -563,9 +550,7 @@ fn test_sparse_vector_delta_threshold_behavior() {
     // Sparse delta should be smaller than full delta
     assert!(
         sparse_size < full_size / 2,
-        "Sparse delta ({} bytes) should be significantly smaller than full delta ({} bytes)",
-        sparse_size,
-        full_size
+        "Sparse delta ({sparse_size} bytes) should be significantly smaller than full delta ({full_size} bytes)"
     );
 }
 
@@ -595,7 +580,7 @@ fn test_sparse_vector_delta_edge_cases() {
     );
 
     // Case 2: Last element changed
-    let mut new_embedding_last = old_embedding.clone();
+    let mut new_embedding_last = old_embedding;
     new_embedding_last[383] = 0.9f32;
 
     let new_props_last = PropertyMapBuilder::new()
@@ -628,10 +613,10 @@ fn test_property_key_clone_is_cheap() {
 
     // Verify cloning many keys is fast (all O(1) copies)
     let keys: Vec<_> = (0..1000)
-        .map(|i| GLOBAL_INTERNER.intern(format!("key_{}", i)).unwrap())
+        .map(|i| GLOBAL_INTERNER.intern(format!("key_{i}")).unwrap())
         .collect();
 
-    let cloned_keys: Vec<_> = keys.to_vec();
+    let cloned_keys: Vec<_> = keys.clone();
 
     // All keys should be equal to their clones
     for (original, cloned) in keys.iter().zip(cloned_keys.iter()) {
@@ -843,14 +828,14 @@ fn test_property_delta_apply_edge_cases() {
     // Case 4: Large-scale scenario (verify performance doesn't degrade)
     let mut large_base_builder = PropertyMapBuilder::new();
     for i in 0..1000 {
-        large_base_builder = large_base_builder.insert(&format!("prop_{}", i), i as i64);
+        large_base_builder = large_base_builder.insert(&format!("prop_{i}"), i as i64);
     }
     let large_base = large_base_builder.build();
 
     let mut small_delta = PropertyDelta::new();
     // Only change 1% of properties (10 out of 1000)
     for i in 0..10 {
-        let key = GLOBAL_INTERNER.intern(format!("prop_{}", i)).unwrap();
+        let key = GLOBAL_INTERNER.intern(format!("prop_{i}")).unwrap();
         small_delta
             .changed
             .insert(key, PropertyValue::Int((i + 1000) as i64));

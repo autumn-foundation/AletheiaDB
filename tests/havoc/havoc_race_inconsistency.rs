@@ -28,7 +28,7 @@ fn havoc_race_phantom_vector() {
     let mut phantom_count = 0;
     let iterations = 500;
 
-    println!("👺 Starting Havoc Race Test ({} iterations)...", iterations);
+    println!("👺 Starting Havoc Race Test ({iterations} iterations)...");
 
     for i in 0..iterations {
         let node_id = NodeId::new(i as u64 + 1).unwrap();
@@ -38,7 +38,7 @@ fn havoc_race_phantom_vector() {
         let idx2 = index.clone();
         let barrier = Arc::new(Barrier::new(2));
         let b1 = barrier.clone();
-        let b2 = barrier.clone();
+        let b2 = barrier;
 
         // Thread 1: Add
         let t1 = thread::spawn(move || {
@@ -70,16 +70,13 @@ fn havoc_race_phantom_vector() {
         if current_len > phantom_count {
             phantom_count = current_len;
             if phantom_count % 10 == 0 {
-                println!("🔥 Phantom Vector Leaked! Count: {}", phantom_count);
+                println!("🔥 Phantom Vector Leaked! Count: {phantom_count}");
             }
         }
     }
 
     if phantom_count > 0 {
-        panic!(
-            "❌ FAILED: Leaked {} phantom vectors due to race condition.",
-            phantom_count
-        );
+        panic!("❌ FAILED: Leaked {phantom_count} phantom vectors due to race condition.");
     } else {
         println!("✅ Survived without leaks (maybe lucky timing?)");
     }

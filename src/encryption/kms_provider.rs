@@ -284,7 +284,7 @@ impl KeyProvider for KmsKeyProvider {
         }
     }
 
-    fn provider_name(&self) -> &str {
+    fn provider_name(&self) -> &'static str {
         "kms"
     }
 

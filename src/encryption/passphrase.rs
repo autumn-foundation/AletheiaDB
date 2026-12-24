@@ -337,7 +337,7 @@ impl KeyProvider for PassphraseFileKeyProvider {
         self.unwrap_key(&raw)
     }
 
-    fn provider_name(&self) -> &str {
+    fn provider_name(&self) -> &'static str {
         "passphrase"
     }
 

@@ -58,6 +58,10 @@
 //! total Ir 3,895,222,728 (-8.0%); setup 431,713,102; query phase
 //! 3,463,509,626 (-8.9%); `TraversalIterator::next` 2,357.2M inclusive
 //! (-12.4%). DHAT: 240,936,271 bytes (-24.6%) in 2,949,693 blocks (-21.3%).
+//! After the converter puts the `n.age` condition before the hop (Issue #3977;
+//! trunk `363b698`, `BOLT_QUERY_ITERS=200`): total Ir 3,275,752,950 ->
+//! 640,199,202 (-80.5%). The statement now returns the friends of the people
+//! of that age, so its rows are different from those of the runs above.
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::property::PropertyMapBuilder;

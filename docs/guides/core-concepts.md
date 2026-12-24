@@ -133,8 +133,13 @@ an entity's own creation time is rejected with a typed `TemporalError`,
 never silently coerced.
 
 The same `_with_valid_time` methods are available on `update_node`/`update_edge`
-(to backdate a correction) and `delete_node`/`delete_edge` (to backdate when a
-fact stopped being true). See the [MCP query tool guide](mcp-query-tool.md#recording-facts-at-a-specific-valid-time)
+(to backdate a correction) and `delete_node`/`delete_edge` (to date the
+deletion record).
+
+A delete does not record when a fact stopped being true. It withdraws the
+fact, so reads after the delete do not find it at any valid time. To end a fact
+at a valid time and keep it readable before that time, use
+`retract_node`/`retract_edge`. See the [MCP query tool guide](mcp-query-tool.md#recording-facts-at-a-specific-valid-time)
 for the equivalent MCP tool usage.
 
 ---

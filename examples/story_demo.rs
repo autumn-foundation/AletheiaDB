@@ -61,7 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for event in narrative {
         println!("Version {}: {}", event.version_number, event.description);
         for change in event.changes {
-            println!("  - {}", change);
+            println!("  - {change}");
         }
     }
 

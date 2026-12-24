@@ -890,8 +890,7 @@ impl GroupCommitCoordinator {
     fn flush_wait_timeout(epoch: u64, flushed_epoch: u64) -> Error {
         Error::Storage(StorageError::WalError {
             reason: format!(
-                "Group commit timeout waiting for epoch {} (current flushed: {})",
-                epoch, flushed_epoch
+                "Group commit timeout waiting for epoch {epoch} (current flushed: {flushed_epoch})"
             ),
         })
     }
@@ -1212,7 +1211,7 @@ impl GroupCommitCoordinator {
         for (failed_epoch, error_msg) in &state.recent_errors {
             if *failed_epoch == epoch {
                 return Err(Error::Storage(StorageError::WalError {
-                    reason: format!("Group commit flush failed: {}", error_msg),
+                    reason: format!("Group commit flush failed: {error_msg}"),
                 }));
             }
         }

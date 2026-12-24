@@ -1271,11 +1271,10 @@ fn test_similar_to_no_vector_index() {
 
     // Verify error message indicates index not found
     if let Err(e) = result {
-        let error_msg = format!("{}", e);
+        let error_msg = format!("{e}");
         assert!(
             error_msg.contains("index") || error_msg.contains("Index"),
-            "Error should mention missing index: {}",
-            error_msg
+            "Error should mention missing index: {error_msg}"
         );
     }
 }
@@ -1957,9 +1956,9 @@ fn between_where_is_evaluated_inside_the_range_scan() {
         .build_filtered_range_scan(input, predicate)
         .expect("a property WHERE over a range scan fuses");
     // The fused scan stores exactly the rows the query returns; the plain
-    // scan stores every overlapping version. (carol's pre-delete slice is
-    // hidden by Issue #4002 in both paths, so the counts come from the
-    // unfused execution rather than being written out.)
+    // scan stores every overlapping version. (carol was deleted, so
+    // neither path returns her at any valid time (ADR-0061). The counts come
+    // from the unfused execution rather than being written out.)
     let kept = fused.size_hint().0;
     let unfiltered = range_executor(&db)
         .build_temporal_source(input)

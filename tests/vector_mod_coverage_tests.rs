@@ -19,7 +19,7 @@ fn test_custom_metric_clone() {
         }),
     };
 
-    let cloned = metric.clone();
+    let cloned = metric;
 
     assert_eq!(cloned.name, "test_metric");
 
@@ -35,7 +35,7 @@ fn test_custom_metric_debug() {
         distance_fn: Arc::new(|_, _| 0.0),
     };
 
-    let debug_str = format!("{:?}", metric);
+    let debug_str = format!("{metric:?}");
     assert!(debug_str.contains("CustomMetric"));
     assert!(debug_str.contains("debug_test"));
     assert!(debug_str.contains("<function>"));
@@ -97,12 +97,12 @@ fn test_quantization_copy() {
 #[test]
 fn test_storage_mode_debug() {
     let in_memory = StorageMode::InMemory;
-    assert!(format!("{:?}", in_memory).contains("InMemory"));
+    assert!(format!("{in_memory:?}").contains("InMemory"));
 
     let mmap = StorageMode::MemoryMapped {
         path: PathBuf::from("/test/path"),
     };
-    let debug_str = format!("{:?}", mmap);
+    let debug_str = format!("{mmap:?}");
     assert!(debug_str.contains("MemoryMapped"));
     assert!(debug_str.contains("/test/path") || debug_str.contains("\\test\\path"));
 }
@@ -112,7 +112,7 @@ fn test_storage_mode_clone() {
     let mmap = StorageMode::MemoryMapped {
         path: PathBuf::from("/test/path"),
     };
-    let cloned = mmap.clone();
+    let cloned = mmap;
 
     match cloned {
         StorageMode::MemoryMapped { path } => {

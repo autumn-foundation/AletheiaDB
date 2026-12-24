@@ -50,7 +50,7 @@ fn test_havoc_quantization_mismatch_crash() {
             );
         }
         Err(e) => {
-            println!("Load failed as expected: {}", e);
+            println!("Load failed as expected: {e}");
             // This is what we want
         }
     }
@@ -85,7 +85,7 @@ fn test_havoc_dimension_mismatch_rejection() {
             panic!("Security Vulnerability: Successfully loaded 4-dim index with 1024-dim config!");
         }
         Err(e) => {
-            println!("Load failed as expected: {}", e);
+            println!("Load failed as expected: {e}");
         }
     }
 }

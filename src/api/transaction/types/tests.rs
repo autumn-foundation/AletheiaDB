@@ -17,7 +17,7 @@ fn test_tx_id_ordering() {
 #[test]
 fn test_tx_id_display() {
     let tx_id = TxId::new(123);
-    assert_eq!(format!("{}", tx_id), "TxId(123)");
+    assert_eq!(format!("{tx_id}"), "TxId(123)");
 }
 
 #[test]

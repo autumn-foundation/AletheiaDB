@@ -40,7 +40,7 @@ fn test_graph_context_generation() {
         .build()
         .unwrap();
 
-    println!("{}", context);
+    println!("{context}");
 
     // 6. Assertions
     assert!(context.contains("# Node Context:"));

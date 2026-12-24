@@ -18,6 +18,18 @@
 //! on one entity in one framed transaction share one commit timestamp, so the
 //! helper skips the close and leaves the old head open. The live write path
 //! always closes it.
+//!
+//! # Version ids
+//!
+//! A transaction takes its version ids before it commits, so the WAL does not
+//! hold them in order. Every operation logs its id, and replay uses that id:
+//! clients, lineage and the provenance chain refer to it (Issue #4143). An old
+//! segment has no id for a create (below v17) or a close (below v9). Replay
+//! then mints an id that no operation of the pass logs. A logged id can
+//! still belong to another write: a replica can mint an id that a later
+//! batch logs, and a database written before Issue #3967 can log one id two
+//! times. History keeps one version per id (Issue #4072), so replay records
+//! such an operation under a new id. It never drops the operation.
 
 use super::{
     bump_next_version_id, live_structural_edge_head, live_structural_node_head,
@@ -35,12 +47,14 @@ use crate::core::version::VersionMetadata;
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::{HistoricalStorage, UpdatePlan};
 use crate::storage::wal::WalOperation;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Transaction id of every version that replay records.
 const RECOVERY_TX_ID: u64 = 0;
 
-/// The fields that a create or an update logs for its new version.
+/// The fields, besides the ids, that a create or an update logs for its new
+/// version.
 struct Logged {
     label: InternedString,
     properties: PropertyMap,
@@ -74,6 +88,8 @@ pub(super) struct Replayer<'a> {
     constraints: Option<&'a ConstraintRegistry>,
     /// The next version id that replay synthesizes.
     next_version_id: u64,
+    /// Every version id that an operation of this pass logs.
+    logged_ids: HashSet<VersionId>,
     /// The largest node id seen.
     max_node_id: Option<u64>,
     /// The largest edge id seen.
@@ -82,11 +98,12 @@ pub(super) struct Replayer<'a> {
 
 impl<'a> Replayer<'a> {
     /// Starts a replay pass. Ids synthesized by replay start at
-    /// `next_version_id`.
+    /// `next_version_id` and skip `logged_ids`.
     pub(super) fn new(
         current: &'a CurrentStorage,
         historical: &'a mut HistoricalStorage,
         next_version_id: u64,
+        logged_ids: HashSet<VersionId>,
         constraints: Option<&'a ConstraintRegistry>,
     ) -> Self {
         Self {
@@ -94,6 +111,7 @@ impl<'a> Replayer<'a> {
             historical,
             constraints,
             next_version_id,
+            logged_ids,
             max_node_id: None,
             max_edge_id: None,
         }
@@ -110,16 +128,18 @@ impl<'a> Replayer<'a> {
         match operation {
             WalOperation::CreateNode {
                 node_id,
+                version_id,
                 label,
                 properties,
                 valid_from,
                 provenance,
             } => {
                 let logged = Logged::new(label, properties, valid_from, provenance);
-                self.create_node(node_id, logged, ts)
+                self.create_node(node_id, version_id, logged, ts)
             }
             WalOperation::CreateEdge {
                 edge_id,
+                version_id,
                 source,
                 target,
                 label,
@@ -128,7 +148,7 @@ impl<'a> Replayer<'a> {
                 provenance,
             } => {
                 let logged = Logged::new(label, properties, valid_from, provenance);
-                self.create_edge(edge_id, source, target, logged, ts)
+                self.create_edge(edge_id, version_id, source, target, logged, ts)
             }
             WalOperation::UpdateNode {
                 node_id,
@@ -201,7 +221,13 @@ impl<'a> Replayer<'a> {
     ///
     /// Skip when both stores hold it. A head with a closed valid interval
     /// (tombstone or retraction) means this entry re-creates the id (#3428).
-    fn create_node(&mut self, node_id: NodeId, logged: Logged, ts: Timestamp) -> Result<()> {
+    fn create_node(
+        &mut self,
+        node_id: NodeId,
+        logged_id: Option<VersionId>,
+        logged: Logged,
+        ts: Timestamp,
+    ) -> Result<()> {
         let id = node_id.as_u64();
         self.max_node_id = Some(self.max_node_id.map_or(id, |max| max.max(id)));
 
@@ -212,20 +238,18 @@ impl<'a> Replayer<'a> {
         }
         let ahead = node_history_ahead(self.historical, head, ts);
 
-        // Use the version id of the store that already holds this create, so
-        // that current and historical stay aligned. Use a new id only when no
-        // store has one, or when current's id is already in history.
-        let version_id = match (live, &current_node) {
-            (Some(vid), _) => vid,
-            (None, Some(node))
-                if self
-                    .historical
-                    .get_node_version(node.current_version)
-                    .is_none() =>
-            {
-                node.current_version
+        // Use the id that history already holds for this create, else the
+        // logged id. An old segment logs none: then use current's id, so that
+        // current and historical stay aligned. Use a new id only when history
+        // holds each of these for another version.
+        let version_id = match live {
+            Some(vid) => vid,
+            None => {
+                let current_id = current_node.as_ref().map(|node| node.current_version);
+                self.free_id([logged_id, current_id], |h, id| {
+                    h.get_node_version(id).is_some()
+                })?
             }
-            _ => VersionId::new(self.next_version_id)?,
         };
         self.next_version_id = bump_next_version_id(self.next_version_id, version_id);
 
@@ -267,6 +291,7 @@ impl<'a> Replayer<'a> {
     fn create_edge(
         &mut self,
         edge_id: EdgeId,
+        logged_id: Option<VersionId>,
         source: NodeId,
         target: NodeId,
         logged: Logged,
@@ -282,17 +307,14 @@ impl<'a> Replayer<'a> {
         }
         let ahead = edge_history_ahead(self.historical, head, ts);
 
-        let version_id = match (live, &current_edge) {
-            (Some(vid), _) => vid,
-            (None, Some(edge))
-                if self
-                    .historical
-                    .get_edge_version(edge.current_version)
-                    .is_none() =>
-            {
-                edge.current_version
+        let version_id = match live {
+            Some(vid) => vid,
+            None => {
+                let current_id = current_edge.as_ref().map(|edge| edge.current_version);
+                self.free_id([logged_id, current_id], |h, id| {
+                    h.get_edge_version(id).is_some()
+                })?
             }
-            _ => VersionId::new(self.next_version_id)?,
         };
         self.next_version_id = bump_next_version_id(self.next_version_id, version_id);
 
@@ -334,7 +356,7 @@ impl<'a> Replayer<'a> {
 
     /// Replays a node update.
     ///
-    /// If history holds the logged version, the update is already applied. A
+    /// If history holds the logged version at `ts`, the update is already applied. A
     /// second apply would make the version its own predecessor (Issue #3419).
     /// Else replay makes the same valid-time slices as the live path
     /// (ADR-0061). The WAL does not log structural ids. Replay mints them in
@@ -347,9 +369,22 @@ impl<'a> Replayer<'a> {
         logged: Logged,
         ts: Timestamp,
     ) -> Result<()> {
+        let (version_id, is_new) = match self.historical.get_node_version(version_id) {
+            None => (version_id, true),
+            Some(held)
+                if held.node_id == node_id && held.temporal.transaction_time().start() == ts =>
+            {
+                (version_id, false)
+            }
+            // The id belongs to another write. See "Version ids" in the module doc.
+            Some(_) => match find_node_update(self.historical, node_id, &logged, ts)? {
+                Some(applied_id) => (applied_id, false),
+                None => (self.fresh_id()?, true),
+            },
+        };
         self.next_version_id = bump_next_version_id(self.next_version_id, version_id);
 
-        let reasserted = if self.historical.get_node_version(version_id).is_none() {
+        let reasserted = if is_new {
             let plan = self.historical.plan_node_update(node_id, logged.valid_from);
             let (carry_id, reassert_id) = self.mint_plan_ids(&plan)?;
             self.historical
@@ -396,6 +431,19 @@ impl<'a> Replayer<'a> {
         logged: Logged,
         ts: Timestamp,
     ) -> Result<()> {
+        let (version_id, is_new) = match self.historical.get_edge_version(version_id) {
+            None => (version_id, true),
+            Some(held)
+                if held.edge_id == edge_id && held.temporal.transaction_time().start() == ts =>
+            {
+                (version_id, false)
+            }
+            // The id belongs to another write. See "Version ids" in the module doc.
+            Some(_) => match find_edge_update(self.historical, edge_id, &logged, ts)? {
+                Some(applied_id) => (applied_id, false),
+                None => (self.fresh_id()?, true),
+            },
+        };
         self.next_version_id = bump_next_version_id(self.next_version_id, version_id);
         // A current store that is ahead can hold a later delete of the
         // edge. The history head then gives the endpoints.
@@ -410,7 +458,7 @@ impl<'a> Replayer<'a> {
                 .ok_or(StorageError::EdgeNotFound(edge_id))?,
         };
 
-        let reasserted = if self.historical.get_edge_version(version_id).is_none() {
+        let reasserted = if is_new {
             let plan = self.historical.plan_edge_update(edge_id, logged.valid_from);
             let (carry_id, reassert_id) = self.mint_plan_ids(&plan)?;
             self.historical
@@ -473,7 +521,8 @@ impl<'a> Replayer<'a> {
             if head.is_some() {
                 self.historical.close_all_node_slices(node_id, ts)?;
             }
-            let tombstone_id = self.logged_or_next_id(logged_id)?;
+            let tombstone_id =
+                self.closing_id(logged_id, |h, id| h.get_node_version(id).is_some())?;
             self.historical.add_node_version_with_provenance(
                 node_id,
                 tombstone_id,
@@ -513,7 +562,8 @@ impl<'a> Replayer<'a> {
             if head.is_some() {
                 self.historical.close_all_edge_slices(edge_id, ts)?;
             }
-            let tombstone_id = self.logged_or_next_id(logged_id)?;
+            let tombstone_id =
+                self.closing_id(logged_id, |h, id| h.get_edge_version(id).is_some())?;
             self.historical.add_edge_version_with_provenance(
                 edge_id,
                 tombstone_id,
@@ -566,7 +616,8 @@ impl<'a> Replayer<'a> {
                 self.historical
                     .close_node_version_transaction_time(head, ts)?;
             }
-            let retraction_id = self.logged_or_next_id(logged_id)?;
+            let retraction_id =
+                self.closing_id(logged_id, |h, id| h.get_node_version(id).is_some())?;
             self.historical.add_retracted_node_version_with_provenance(
                 node_id,
                 retraction_id,
@@ -611,7 +662,8 @@ impl<'a> Replayer<'a> {
                 self.historical
                     .close_edge_version_transaction_time(head, ts)?;
             }
-            let retraction_id = self.logged_or_next_id(logged_id)?;
+            let retraction_id =
+                self.closing_id(logged_id, |h, id| h.get_edge_version(id).is_some())?;
             self.historical.add_retracted_edge_version_with_provenance(
                 edge_id,
                 retraction_id,
@@ -631,13 +683,49 @@ impl<'a> Replayer<'a> {
         Ok(())
     }
 
-    /// Returns the logged version id, or a new one for segments that log no
-    /// id (Issue #3406). Moves `next_version_id` past the result.
-    fn logged_or_next_id(&mut self, logged: Option<VersionId>) -> Result<VersionId> {
-        let id = match logged {
-            Some(vid) => vid,
-            None => VersionId::new(self.next_version_id)?,
-        };
+    /// Returns the next version id that no operation of this pass logs and no
+    /// store holds. The caller moves `next_version_id` past it.
+    fn fresh_id(&self) -> Result<VersionId> {
+        let mut raw = self.next_version_id;
+        loop {
+            let id = VersionId::new(raw)?;
+            if !self.logged_ids.contains(&id)
+                && self.historical.get_node_version(id).is_none()
+                && self.historical.get_edge_version(id).is_none()
+            {
+                return Ok(id);
+            }
+            raw = raw.saturating_add(1);
+        }
+    }
+
+    /// Returns the first of `candidates` that history does not hold
+    /// (`in_use`), or a new id. The caller moves `next_version_id` past it.
+    fn free_id<const N: usize>(
+        &self,
+        candidates: [Option<VersionId>; N],
+        in_use: fn(&HistoricalStorage, VersionId) -> bool,
+    ) -> Result<VersionId> {
+        candidates
+            .into_iter()
+            .flatten()
+            .find(|id| !in_use(self.historical, *id))
+            .map_or_else(|| self.fresh_id(), Ok)
+    }
+
+    /// Returns the version id for a delete or a retraction. Moves
+    /// `next_version_id` past the result.
+    ///
+    /// This is the logged id. It is a new id for segments that log none
+    /// (Issue #3406), and when history already holds the logged id
+    /// (`in_use`). The caller has checked that the close is not applied yet,
+    /// so a held id belongs to another version.
+    fn closing_id(
+        &mut self,
+        logged: Option<VersionId>,
+        in_use: fn(&HistoricalStorage, VersionId) -> bool,
+    ) -> Result<VersionId> {
+        let id = self.free_id([logged], in_use)?;
         self.next_version_id = bump_next_version_id(self.next_version_id, id);
         Ok(id)
     }
@@ -748,6 +836,62 @@ fn edge_close_payload(
     }
 }
 
+/// Finds the version that an earlier replay recorded for a node update whose
+/// logged id belongs to another write.
+///
+/// Such a version has a new id, so it is found by its commit time, its valid
+/// start and its content.
+fn find_node_update(
+    historical: &HistoricalStorage,
+    node_id: NodeId,
+    logged: &Logged,
+    ts: Timestamp,
+) -> Result<Option<VersionId>> {
+    let mut next = historical.get_current_node_version(node_id);
+    while let Some(version) = next.and_then(|vid| historical.get_node_version(vid)) {
+        let recorded = version.temporal.transaction_time().start();
+        if recorded < ts {
+            break;
+        }
+        if recorded == ts
+            && !version.id.is_structural()
+            && version.temporal.valid_time().start() == logged.valid_from
+            && version.label == logged.label
+            && historical.reconstruct_node_properties(version.id)? == logged.properties
+        {
+            return Ok(Some(version.id));
+        }
+        next = version.prev_version;
+    }
+    Ok(None)
+}
+
+/// Edge form of [`find_node_update`].
+fn find_edge_update(
+    historical: &HistoricalStorage,
+    edge_id: EdgeId,
+    logged: &Logged,
+    ts: Timestamp,
+) -> Result<Option<VersionId>> {
+    let mut next = historical.get_current_edge_version(edge_id);
+    while let Some(version) = next.and_then(|vid| historical.get_edge_version(vid)) {
+        let recorded = version.temporal.transaction_time().start();
+        if recorded < ts {
+            break;
+        }
+        if recorded == ts
+            && !version.id.is_structural()
+            && version.temporal.valid_time().start() == logged.valid_from
+            && version.label == logged.label
+            && historical.reconstruct_edge_properties(version.id)? == logged.properties
+        {
+            return Ok(Some(version.id));
+        }
+        next = version.prev_version;
+    }
+    Ok(None)
+}
+
 /// Returns `true` when the node's history head was recorded after `ts`.
 ///
 /// Background persistence takes the manifest LSN before it saves the
@@ -774,3 +918,6 @@ fn edge_history_ahead(
     head.and_then(|vid| historical.get_edge_version(vid))
         .is_some_and(|v| v.temporal.transaction_time().start() > ts)
 }
+
+#[cfg(test)]
+mod tests;

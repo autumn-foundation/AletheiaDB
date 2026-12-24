@@ -76,7 +76,7 @@ mod tombstone_tests {
             crate::core::error::Error::Storage(StorageError::InconsistentState { reason }) => {
                 assert!(reason.contains("Tombstone ID exhaustion"));
             }
-            err => panic!("Expected InconsistentState error, got: {:?}", err),
+            err => panic!("Expected InconsistentState error, got: {err:?}"),
         }
     }
 }
@@ -152,7 +152,7 @@ mod general_tests {
         let (mut tx, _temp_dir) = create_test_write_tx();
         let props = PropertyMapBuilder::new().insert("name", "Alice").build();
 
-        let node_id = tx.create_node("Person", props.clone()).unwrap();
+        let node_id = tx.create_node("Person", props).unwrap();
         // ID generators start at 0, so first ID is 0
         assert_eq!(node_id.as_u64(), 0);
 
@@ -172,13 +172,11 @@ mod general_tests {
         // First create nodes in current storage (simulating existing nodes)
         let props = PropertyMapBuilder::new().build();
         let node1 = tx.current.create_node("Person", props.clone()).unwrap();
-        let node2 = tx.current.create_node("Person", props.clone()).unwrap();
+        let node2 = tx.current.create_node("Person", props).unwrap();
 
         let edge_props = PropertyMapBuilder::new().insert("since", 2020i64).build();
 
-        let edge_id = tx
-            .create_edge(node1, node2, "KNOWS", edge_props.clone())
-            .unwrap();
+        let edge_id = tx.create_edge(node1, node2, "KNOWS", edge_props).unwrap();
         // ID generators start at 0, so first edge ID is 0
         assert_eq!(edge_id.as_u64(), 0);
 
@@ -271,7 +269,7 @@ mod general_tests {
 
         // Update the node properties
         let new_props = PropertyMapBuilder::new().insert("age", 31i64).build();
-        tx.update_node(node_id, new_props.clone()).unwrap();
+        tx.update_node(node_id, new_props).unwrap();
 
         // Commit the transaction
         tx.commit().unwrap();
@@ -467,7 +465,7 @@ mod general_tests {
 
         // Update the edge properties
         let new_props = PropertyMapBuilder::new().insert("strength", 10i64).build();
-        tx.update_edge(edge_id, new_props.clone()).unwrap();
+        tx.update_edge(edge_id, new_props).unwrap();
 
         // Commit the transaction
         tx.commit().unwrap();
@@ -973,7 +971,7 @@ mod general_tests {
         // Create nodes and edge
         let props = PropertyMapBuilder::new().build();
         let node1 = current.create_node("Person", props.clone()).unwrap();
-        let node2 = current.create_node("Person", props.clone()).unwrap();
+        let node2 = current.create_node("Person", props).unwrap();
 
         let edge_props = PropertyMapBuilder::new().insert("since", 2020i64).build();
         let edge_id = current
@@ -1172,7 +1170,7 @@ mod general_tests {
         let props = PropertyMapBuilder::new().build();
         let node1 = tx1.create_node("Person", props.clone()).unwrap();
         let node2 = tx1.create_node("Person", props.clone()).unwrap();
-        let node3 = tx1.create_node("Person", props.clone()).unwrap();
+        let node3 = tx1.create_node("Person", props).unwrap();
 
         let edge_props = PropertyMapBuilder::new().insert("weight", 5i64).build();
         let edge1 = tx1.create_edge(node1, node2, "KNOWS", edge_props).unwrap();
@@ -1191,14 +1189,14 @@ mod general_tests {
             tx_id_gen.next(),
             snapshot2,
             current.clone(),
-            historical.clone(),
-            temporal_indexes.clone(),
-            wal.clone(),
-            current_timestamp.clone(),
-            visibility_manager.clone(),
-            node_id_gen.clone(),
-            edge_id_gen.clone(),
-            version_id_gen.clone(),
+            historical,
+            temporal_indexes,
+            wal,
+            current_timestamp,
+            visibility_manager,
+            node_id_gen,
+            edge_id_gen,
+            version_id_gen,
         );
 
         // 1. Create new edge
@@ -1272,8 +1270,7 @@ mod general_tests {
         // - Some updates
         // - MULTIPLE deletes (both nodes and edges)
         let node5 = tx.create_node("Person", props.clone()).unwrap();
-        tx.create_edge(node1, node5, "FOLLOWS", props.clone())
-            .unwrap();
+        tx.create_edge(node1, node5, "FOLLOWS", props).unwrap();
 
         tx.update_node(
             node4,
@@ -1504,7 +1501,7 @@ mod general_tests {
 
         // Create a central node
         let props = PropertyMapBuilder::new().build();
-        let central_node = tx.create_node("Hub", props.clone()).unwrap();
+        let central_node = tx.create_node("Hub", props).unwrap();
 
         // Create many connected nodes (100 outgoing, 100 incoming)
         let mut outgoing_edges = Vec::new();
@@ -1568,8 +1565,7 @@ mod general_tests {
         // while still catching significant performance regressions
         assert!(
             elapsed.as_millis() < 2000,
-            "Cascade delete of 200 edges took too long: {:?}",
-            elapsed
+            "Cascade delete of 200 edges took too long: {elapsed:?}"
         );
 
         // Verify the node was deleted
@@ -1783,11 +1779,10 @@ mod conflict_detection_tests {
 
         // Verify it's a SerializationFailure error
         let err = result.unwrap_err();
-        let err_str = format!("{:?}", err);
+        let err_str = format!("{err:?}");
         assert!(
             err_str.contains("SerializationFailure"),
-            "Expected SerializationFailure, got: {}",
-            err_str
+            "Expected SerializationFailure, got: {err_str}"
         );
 
         // Verify the final value is still tx2's value (first committer wins)
@@ -2051,18 +2046,16 @@ mod conflict_detection_tests {
         // tx1 fails
         let result = tx1.commit();
         let err = result.unwrap_err();
-        let err_str = format!("{:?}", err);
+        let err_str = format!("{err:?}");
 
         // Verify error contains node ID info
         assert!(
             err_str.contains("NodeId"),
-            "Error should mention the entity: {}",
-            err_str
+            "Error should mention the entity: {err_str}"
         );
         assert!(
             err_str.contains("committed") || err_str.contains("snapshot"),
-            "Error should explain the conflict: {}",
-            err_str
+            "Error should explain the conflict: {err_str}"
         );
     }
 
@@ -2301,13 +2294,12 @@ mod conflict_detection_tests {
 
             // Verify error message contains useful information
             let err = result.unwrap_err();
-            let err_str = format!("{:?}", err);
+            let err_str = format!("{err:?}");
             assert!(
                 err_str.contains("NodeId")
                     || err_str.contains("deleted")
                     || err_str.contains("not found"),
-                "Error should explain the conflict: {}",
-                err_str
+                "Error should explain the conflict: {err_str}"
             );
         }
     }
@@ -2544,7 +2536,7 @@ mod conflict_detection_tests {
     /// Assert a commit failed with `SerializationFailure`.
     fn assert_serialization_failure(result: crate::core::error::Result<()>, context: &str) {
         let err = result.expect_err(context);
-        let err_str = format!("{:?}", err);
+        let err_str = format!("{err:?}");
         assert!(
             err_str.contains("SerializationFailure"),
             "{context}: expected SerializationFailure, got: {err_str}"
@@ -2828,7 +2820,7 @@ mod clock_skew_tests {
                 // Drift should be negative and large magnitude
                 assert!(drift_us < -super::MAX_BACKWARD_DRIFT_US);
             }
-            err => panic!("Expected ClockSkew error, got: {:?}", err),
+            err => panic!("Expected ClockSkew error, got: {err:?}"),
         }
     }
 
@@ -2862,7 +2854,7 @@ mod clock_skew_tests {
                 // Drift should be positive and large
                 assert!(drift_us > super::MAX_FORWARD_JUMP_US);
             }
-            err => panic!("Expected ClockSkew error, got: {:?}", err),
+            err => panic!("Expected ClockSkew error, got: {err:?}"),
         }
     }
 
@@ -3121,13 +3113,7 @@ mod timestamp_ordering_tests {
             assert!(
                 ts_curr > ts_prev,
                 "Duplicate or out-of-order timestamp detected: \
-                 Thread {} iter {} (ts={}) vs Thread {} iter {} (ts={})",
-                thread_prev,
-                iter_prev,
-                ts_prev,
-                thread_curr,
-                iter_curr,
-                ts_curr
+                 Thread {thread_prev} iter {iter_prev} (ts={ts_prev}) vs Thread {thread_curr} iter {iter_curr} (ts={ts_curr})"
             );
         }
 
@@ -3351,11 +3337,11 @@ mod bitemporal_validation_tests {
             let visibility_manager = Arc::new(TxVisibilityManager::new());
 
             TestHarness {
-                current: current.clone(),
-                historical: historical.clone(),
-                temporal_indexes: temporal_indexes.clone(),
-                wal: wal.clone(),
-                current_timestamp: current_timestamp.clone(),
+                current,
+                historical,
+                temporal_indexes,
+                wal,
+                current_timestamp,
                 node_id_gen,
                 edge_id_gen,
                 version_id_gen,
@@ -3405,7 +3391,7 @@ mod bitemporal_validation_tests {
             )
             .unwrap();
         let commit_result = tx.commit();
-        assert!(commit_result.is_ok(), "Commit failed: {:?}", commit_result);
+        assert!(commit_result.is_ok(), "Commit failed: {commit_result:?}");
 
         // Verify via historical storage that valid_time != transaction_time
         let historical = harness.historical.read();
@@ -3430,8 +3416,7 @@ mod bitemporal_validation_tests {
             - node_version.temporal.valid_time().start().wallclock();
         assert!(
             gap_us > 3_500_000_000, // At least 58 minutes
-            "Gap should be approximately 1 hour, got {}µs",
-            gap_us
+            "Gap should be approximately 1 hour, got {gap_us}µs"
         );
     }
 
@@ -3460,7 +3445,7 @@ mod bitemporal_validation_tests {
             }) => {
                 // Expected error type
             }
-            other => panic!("Expected ValidTimeTooFarInFuture, got: {:?}", other),
+            other => panic!("Expected ValidTimeTooFarInFuture, got: {other:?}"),
         }
     }
 
@@ -3511,7 +3496,7 @@ mod bitemporal_validation_tests {
             }) => {
                 // Expected error type
             }
-            other => panic!("Expected ValidTimeBeforeEntityCreation, got: {:?}", other),
+            other => panic!("Expected ValidTimeBeforeEntityCreation, got: {other:?}"),
         }
     }
 
@@ -3690,7 +3675,7 @@ mod bitemporal_validation_tests {
             crate::core::error::Error::Temporal(TemporalError::ValidTimeTooFarInFuture {
                 ..
             }) => {}
-            other => panic!("Expected ValidTimeTooFarInFuture, got: {:?}", other),
+            other => panic!("Expected ValidTimeTooFarInFuture, got: {other:?}"),
         }
     }
 
@@ -3733,8 +3718,7 @@ mod bitemporal_validation_tests {
         );
         assert!(
             result.is_ok(),
-            "Backfill between existing versions should succeed, got: {:?}",
-            result
+            "Backfill between existing versions should succeed, got: {result:?}"
         );
     }
 
@@ -3777,8 +3761,7 @@ mod bitemporal_validation_tests {
         );
         assert!(
             result.is_ok(),
-            "Backfill between existing edge versions should succeed, got: {:?}",
-            result
+            "Backfill between existing edge versions should succeed, got: {result:?}"
         );
     }
 
@@ -3813,8 +3796,7 @@ mod bitemporal_validation_tests {
         let result = tx3.delete_node_with_valid_time(node_id, Some(t1));
         assert!(
             result.is_ok(),
-            "Delete backfill between existing versions should succeed, got: {:?}",
-            result
+            "Delete backfill between existing versions should succeed, got: {result:?}"
         );
     }
 
@@ -3853,8 +3835,7 @@ mod bitemporal_validation_tests {
         let result = tx4.delete_edge_with_valid_time(edge_id, Some(t1));
         assert!(
             result.is_ok(),
-            "Edge delete backfill between existing versions should succeed, got: {:?}",
-            result
+            "Edge delete backfill between existing versions should succeed, got: {result:?}"
         );
     }
 

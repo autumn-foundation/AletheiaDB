@@ -101,6 +101,38 @@ fn sort_without_a_hint_holds_every_row() {
     assert_eq!(sort.peak_held, 100);
 }
 
+/// `n` rows whose ages are a permutation of `0..n` (for an odd `n`).
+fn shuffled_rows(n: u64) -> Vec<Result<QueryRow>> {
+    (1..=n)
+        .map(|i| {
+            Ok(person(
+                i,
+                Some(PropertyValue::Int((i * 512 % n) as i64)),
+                None,
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn a_full_sort_reads_each_key_once_per_row() {
+    let mut keys = by_age_desc();
+    keys.push((SortKey::Property("name".to_string()), false));
+    let mut sort = SortIterator::new(Box::new(Rows::new(shuffled_rows(1_001))), keys);
+    let _ = sort.next();
+    assert_eq!(sort.key_reads.get(), 2 * 1_001);
+}
+
+#[test]
+fn a_top_n_sort_reads_each_dropped_row_once() {
+    let mut sort = SortIterator::new(Box::new(Rows::new(shuffled_rows(1_001))), by_age_desc());
+    sort.limit_hint(3);
+    let _ = sort.next();
+    // One read per row, plus one for each row that entered the top 3.
+    let reads = sort.key_reads.get();
+    assert!((1_001..1_101).contains(&reads), "{reads} key reads");
+}
+
 #[test]
 fn top_n_keeps_input_order_among_ties() {
     // Ages 9 are ids 9, 19, 29, ...; a stable sort returns them in that order.
@@ -247,11 +279,11 @@ proptest! {
             offset,
             count,
         );
-        prop_assert_eq!(ids(&drain(one).unwrap()), want.clone());
+        prop_assert_eq!(&ids(&drain(one).unwrap()), &want);
 
         // SKIP/LIMIT as the planner builds it.
         let skip = LimitIterator::new(
-            Box::new(SortIterator::new(Box::new(Rows::new(make())), keys.clone())),
+            Box::new(SortIterator::new(Box::new(Rows::new(make())), keys)),
             offset,
             usize::MAX,
         );

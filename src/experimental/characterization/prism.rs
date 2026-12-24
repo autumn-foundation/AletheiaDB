@@ -105,15 +105,13 @@ impl<'a> Prism<'a> {
         if let Some(property) = selected_property {
             let value = properties.get(property).ok_or_else(|| {
                 Error::Vector(VectorError::IndexError(format!(
-                    "Node {} is missing vector property '{}'",
-                    node_id, property
+                    "Node {node_id} is missing vector property '{property}'"
                 )))
             })?;
 
             return value.as_vector().ok_or_else(|| {
                 Error::Vector(VectorError::IndexError(format!(
-                    "Node {} property '{}' is not a dense vector",
-                    node_id, property
+                    "Node {node_id} property '{property}' is not a dense vector"
                 )))
             });
         }
@@ -132,8 +130,7 @@ impl<'a> Prism<'a> {
 
         match vector_keys.len() {
             0 => Err(Error::Vector(VectorError::IndexError(format!(
-                "Node {} has no vector properties to {}",
-                node_id, context
+                "Node {node_id} has no vector properties to {context}"
             )))),
             1 => match first_vector {
                 Some(vector) => Ok(vector),

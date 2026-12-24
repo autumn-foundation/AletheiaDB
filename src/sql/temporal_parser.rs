@@ -192,7 +192,7 @@ impl ExtractedTemporal {
             // Unsupported: Mixing AS OF with BETWEEN or both BETWEEN
             (
                 Some(TemporalClause::SystemTimeBetween(_)),
-                Some(TemporalClause::ValidTimeAsOf(_)),
+                Some(TemporalClause::ValidTimeAsOf(_) | TemporalClause::ValidTimeBetween(_)),
             )
             | (
                 Some(TemporalClause::SystemTimeAsOf(_)),
@@ -200,18 +200,10 @@ impl ExtractedTemporal {
             )
             | (
                 Some(TemporalClause::ValidTimeBetween(_)),
-                Some(TemporalClause::SystemTimeAsOf(_)),
+                Some(TemporalClause::SystemTimeAsOf(_) | TemporalClause::SystemTimeBetween(_)),
             )
             | (
                 Some(TemporalClause::ValidTimeAsOf(_)),
-                Some(TemporalClause::SystemTimeBetween(_)),
-            )
-            | (
-                Some(TemporalClause::SystemTimeBetween(_)),
-                Some(TemporalClause::ValidTimeBetween(_)),
-            )
-            | (
-                Some(TemporalClause::ValidTimeBetween(_)),
                 Some(TemporalClause::SystemTimeBetween(_)),
             ) => Err(SqlError::UnsupportedFeature(
                 "Bi-temporal queries mixing AS OF and BETWEEN clauses are not yet supported"
@@ -400,8 +392,7 @@ fn extract_temporal_clause_from_tokens(
                 // AS OF case - require TIMESTAMP keyword
                 if i + 3 >= tokens.len() {
                     return Err(SqlError::InvalidTemporalClause(format!(
-                        "FOR {} AS OF requires TIMESTAMP keyword",
-                        time_name
+                        "FOR {time_name} AS OF requires TIMESTAMP keyword"
                     )));
                 }
 
@@ -416,8 +407,7 @@ fn extract_temporal_clause_from_tokens(
                 // Require quoted timestamp value
                 if i + 4 >= tokens.len() {
                     return Err(SqlError::InvalidTemporalClause(format!(
-                        "FOR {} AS OF TIMESTAMP requires a quoted timestamp value",
-                        time_name
+                        "FOR {time_name} AS OF TIMESTAMP requires a quoted timestamp value"
                     )));
                 }
 
@@ -452,8 +442,7 @@ fn extract_temporal_clause_from_tokens(
                 // BETWEEN case - require first TIMESTAMP
                 if i + 3 >= tokens.len() {
                     return Err(SqlError::InvalidTemporalClause(format!(
-                        "FOR {} BETWEEN requires TIMESTAMP keyword",
-                        time_name
+                        "FOR {time_name} BETWEEN requires TIMESTAMP keyword"
                     )));
                 }
 
@@ -468,8 +457,7 @@ fn extract_temporal_clause_from_tokens(
                 // Require first timestamp value
                 if i + 4 >= tokens.len() {
                     return Err(SqlError::InvalidTemporalClause(format!(
-                        "FOR {} BETWEEN TIMESTAMP requires a quoted timestamp value",
-                        time_name
+                        "FOR {time_name} BETWEEN TIMESTAMP requires a quoted timestamp value"
                     )));
                 }
 
@@ -477,8 +465,7 @@ fn extract_temporal_clause_from_tokens(
                     // Require AND keyword
                     if i + 5 >= tokens.len() {
                         return Err(SqlError::InvalidTemporalClause(format!(
-                            "FOR {} BETWEEN requires AND keyword",
-                            time_name
+                            "FOR {time_name} BETWEEN requires AND keyword"
                         )));
                     }
 
@@ -493,8 +480,7 @@ fn extract_temporal_clause_from_tokens(
                     // Require second TIMESTAMP keyword
                     if i + 6 >= tokens.len() {
                         return Err(SqlError::InvalidTemporalClause(format!(
-                            "FOR {} BETWEEN ... AND requires TIMESTAMP keyword",
-                            time_name
+                            "FOR {time_name} BETWEEN ... AND requires TIMESTAMP keyword"
                         )));
                     }
 
@@ -509,8 +495,7 @@ fn extract_temporal_clause_from_tokens(
                     // Require second timestamp value
                     if i + 7 >= tokens.len() {
                         return Err(SqlError::InvalidTemporalClause(format!(
-                            "FOR {} BETWEEN ... AND TIMESTAMP requires a quoted timestamp value",
-                            time_name
+                            "FOR {time_name} BETWEEN ... AND TIMESTAMP requires a quoted timestamp value"
                         )));
                     }
 
@@ -560,8 +545,7 @@ fn extract_temporal_clause_from_tokens(
             } else {
                 // Found FOR SYSTEM_TIME/VALID_TIME at end of tokens
                 return Err(SqlError::InvalidTemporalClause(format!(
-                    "FOR {} must be followed by AS OF or BETWEEN",
-                    time_name
+                    "FOR {time_name} must be followed by AS OF or BETWEEN"
                 )));
             }
         }

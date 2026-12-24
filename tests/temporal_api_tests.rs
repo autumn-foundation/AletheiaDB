@@ -77,16 +77,14 @@ fn test_time_travel_after_deletion() {
     let result = db.get_node_at_time(node_id, t_after_delete, t_after_delete);
     assert!(
         result.is_err(),
-        "Expected NodeNotFound after deletion, but got: {:?}",
-        result
+        "Expected NodeNotFound after deletion, but got: {result:?}"
     );
 
     // Query BEFORE deletion - should succeed (node existed)
     let result = db.get_node_at_time(node_id, t_after_create, t_after_create);
     assert!(
         result.is_ok(),
-        "Expected to find node before deletion, but got: {:?}",
-        result
+        "Expected to find node before deletion, but got: {result:?}"
     );
     let node = result.unwrap();
     assert_eq!(
@@ -116,8 +114,7 @@ fn test_temporal_index_deletion_integration() {
     let result = db.get_node_at_time(node_id, t_after_create, t_after_create);
     assert!(
         result.is_ok(),
-        "Node should be queryable after creation: {:?}",
-        result
+        "Node should be queryable after creation: {result:?}"
     );
 
     // Verify temporal index has the version
@@ -167,8 +164,7 @@ fn test_temporal_index_deletion_integration() {
     let result = db.get_node_at_time(node_id, t_after_create, t_after_create);
     assert!(
         result.is_ok(),
-        "Query before deletion should succeed: {:?}",
-        result
+        "Query before deletion should succeed: {result:?}"
     );
 }
 

@@ -83,6 +83,8 @@ pub use neo4j::{
     UnsupportedNote,
 };
 pub use neo4j_cypher::Neo4jCypherOptions;
+#[cfg(feature = "parquet")]
+pub use parquet::HistoryImportReport;
 pub use xtdb::XtdbOptions;
 
 use std::collections::HashMap;
@@ -313,7 +315,7 @@ impl AletheiaDB {
     }
 }
 
-impl<'a> Importer<'a> {
+impl Importer<'_> {
     /// Override the full import configuration.
     #[must_use]
     pub fn with_config(mut self, config: ImportConfig) -> Self {
@@ -368,6 +370,11 @@ impl<'a> Importer<'a> {
     /// a native `timestamp` column can drive per-row `valid_time` backfill exactly
     /// like the CSV path. All #3211 abort/skip and `row N:` semantics apply, with a
     /// stable 1-based row index across row groups.
+    ///
+    /// A current-state export holds only the current version of each node, so the node
+    /// starts at that version's valid-from. To keep earlier valid-time slices, import
+    /// the history files with [`history_from_parquet`](Self::history_from_parquet).
+    /// This method refuses a history file.
     #[cfg(feature = "parquet")]
     pub fn nodes_from_parquet(
         &mut self,
@@ -485,7 +492,8 @@ impl<'a> Importer<'a> {
     ///
     /// Endpoints are resolved against nodes imported earlier in the same session,
     /// exactly like the CSV/JSONL edge readers; unresolved endpoints are reported
-    /// (or abort) per the [`FailureMode`]. Property columns are decoded natively.
+    /// (or abort) per the [`FailureMode`]. Property columns are decoded natively. Like
+    /// [`nodes_from_parquet`](Self::nodes_from_parquet), it refuses a history file.
     #[cfg(feature = "parquet")]
     pub fn edges_from_parquet(
         &mut self,

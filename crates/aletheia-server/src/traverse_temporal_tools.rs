@@ -77,7 +77,9 @@
 //! `{"error":{"code":"NOT_FOUND",...}}`); we return that JSON verbatim with a
 //! 200, matching the MCP method's `String` return exactly.
 
-use crate::edge_tools::{insert_budget, insert_opt, namespace_query_value};
+use crate::edge_tools::{
+    OneOrMany, insert_budget, insert_opt, insert_provenance_filter, namespace_query_value,
+};
 use crate::security::resource_limits::{check_byte_cap_of, run_blocking_with_timeout};
 use crate::security::{Authorized, ReadClass, ServerSecurityState};
 use crate::state::ServerState;
@@ -153,7 +155,17 @@ pub struct TraverseQuery {
     /// to the MCP twin (a narrowing scope is boundary-enforced in every direction
     /// — outgoing/incoming/both, PR3d; a narrowing scope with `use_cursor` fails
     /// closed).
-    pub namespace: Option<String>,
+    pub namespace: Option<OneOrMany>,
+    /// #3348: keep only facts whose provenance source equals this value.
+    pub provenance_source: Option<String>,
+    /// #3348: keep facts whose provenance source is any of these.
+    /// See [`crate::edge_tools::de_provenance_sources`] for the query forms.
+    #[serde(default, deserialize_with = "crate::edge_tools::de_provenance_sources")]
+    pub provenance_sources: Option<Vec<String>>,
+    /// #3348: keep facts whose recorded confidence is at least this, in `[0, 1]`.
+    pub min_confidence: Option<f64>,
+    /// #3348: also keep facts with no recorded provenance.
+    pub include_unattributed: Option<bool>,
 }
 
 /// `traverse` — multi-hop graph traversal from a start node following edges of a
@@ -229,6 +241,13 @@ pub async fn traverse(
         &mut args,
         "namespace",
         namespace_query_value(opts.namespace),
+    );
+    insert_provenance_filter(
+        &mut args,
+        opts.provenance_source,
+        opts.provenance_sources,
+        opts.min_confidence,
+        opts.include_unattributed,
     );
     let args = Value::Object(args);
 
@@ -487,6 +506,15 @@ pub struct BeliefRevisionsBody {
     /// Maximum number of revisions to return (default 100, max 1000).
     #[serde(default)]
     pub limit: Option<usize>,
+    /// #3353: cap the response at roughly this many tokens (utf8_bytes / 4).
+    #[serde(default)]
+    pub max_response_tokens: Option<u64>,
+    /// #3353: byte-exact response cap.
+    #[serde(default)]
+    pub max_response_bytes: Option<u64>,
+    /// #3353: property keys to protect first as the response degrades.
+    #[serde(default)]
+    pub priority_properties: Option<Vec<String>>,
 }
 
 /// `get_belief_revisions` — audit when and why the database changed its mind
@@ -514,6 +542,12 @@ pub async fn get_belief_revisions(
         req.as_of_transaction_time.map(Value::from),
     );
     insert_opt(&mut args, "limit", req.limit.map(Value::from));
+    insert_budget(
+        &mut args,
+        req.max_response_tokens,
+        req.max_response_bytes,
+        req.priority_properties,
+    );
     tool_json(server.dispatch_tool_json("get_belief_revisions", Value::Object(args)))
 }
 
