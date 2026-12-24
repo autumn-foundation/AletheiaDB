@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Breaking sets (experimental, `semantic-reasoning`):
+  `AletheiaDB::breaking_sets(&BreakingSetQuery)` answers "how many premises
+  must be wrong before this conclusion falls below a line, and which ones?".
+  It lists the minimal sets of premises that, discredited together (read at
+  confidence `0.0`), put the conclusion's computed confidence below the
+  threshold, smallest first, within a size and an evaluation budget.
+  Read-only.
 ### Fixed
 
 - The `aletheia` CLI uses the same check as the servers to decide whether a

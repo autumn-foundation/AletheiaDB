@@ -376,6 +376,46 @@ adjusts to `0.6`. It corrects only the fact's own combination; an inflated
 noisy-OR premise is reported as its own finding. Read-only. Design:
 [plan](../plans/2026-12-15-corroboration-audit.md).
 
+## Breaking sets: how many premises must be wrong?
+
+Two conclusions can both compute `0.9` while one hangs from a single source and
+the other survives losing any two. `AletheiaDB::breaking_sets` (in
+[`corroboration.rs`](../../src/experimental/reasoning/corroboration.rs)) tells
+them apart. It is the minimal-cut-set question of fault tree analysis, asked of
+a derivation:
+
+```rust
+use aletheiadb::experimental::reasoning::corroboration::BreakingSetQuery;
+
+let found = db.breaking_sets(&BreakingSetQuery::new(conclusion, 0.7))?;
+match found.resilience() {
+    Some(0) => { /* already below 0.7 */ }
+    Some(n) => { /* n premises must be wrong; found.sets names which */ }
+    None => { /* more than found.searched_size premises must be wrong */ }
+}
+```
+
+The premises are the live leaves the evaluator reads for the conclusion. A
+**breaking set** is a set of them that, discredited together, puts the
+conclusion strictly below the threshold; the sets listed are minimal, so no
+member can be left out. "Discredited" means read at confidence `0.0`, and
+`set.confidence` is what `computed_confidence` reports once every member is
+rewritten at `0.0`. That is milder than a retraction, which zeroes every direct
+dependent even under noisy-OR (see
+[the retraction rules](#retraction--missing-confidence-rules)) and so makes any
+directly cited premise a breaking set of one.
+
+Under weakest-link every premise below the conclusion is a breaking set of
+one. Noisy-OR is where the count says something: three summaries of one `0.6`
+source compute `0.936` and still fall with that one source, while three
+independent `0.6` sources (also `0.936`) need two failures to drop below `0.7`.
+
+The number of candidate sets grows combinatorially, so the search is bounded by
+`max_size` (default 3) and `max_evaluations` (default 10,000). Sizes are
+searched in order, and `searched_size` is the largest one finished, so a `None`
+is a proven lower bound. Read-only. Design:
+[plan](../plans/2026-12-22-breaking-sets.md).
+
 ## Performance
 
 Computed confidence for a fact with a ≤100-node lineage closure completes well
