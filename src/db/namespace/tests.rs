@@ -107,6 +107,39 @@ fn open_round_trips_and_quarantines_corrupt() {
     assert!(dir.path().join("namespaces.json.corrupt").exists());
 }
 
+/// Characterization of the sidecar load (clone class "registry sidecar
+/// load", shared with the snapshot, tenant, trust-policy and drift-monitor
+/// registries): a missing file starts empty with nothing moved; a future
+/// version and an unreadable path are quarantined to `*.corrupt`.
+#[cfg(feature = "serde")]
+#[test]
+fn open_sidecar_load_outcomes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("namespaces.json");
+    let corrupt = dir.path().join("namespaces.json.corrupt");
+
+    let reg = NamespaceRegistry::open(Some(path.clone())).unwrap();
+    assert_eq!(reg.list().len(), 1, "missing sidecar -> only default");
+    assert!(!corrupt.exists());
+
+    let future = format!(
+        r#"{{ "version": {}, "namespaces": [] }}"#,
+        PERSIST_FORMAT_VERSION + 1
+    );
+    std::fs::write(&path, future.as_bytes()).unwrap();
+    let reg = NamespaceRegistry::open(Some(path.clone())).unwrap();
+    assert_eq!(reg.list().len(), 1, "future version -> only default");
+    assert!(!path.exists());
+    assert!(corrupt.is_file());
+    std::fs::remove_file(&corrupt).unwrap();
+
+    std::fs::create_dir(&path).unwrap();
+    let reg = NamespaceRegistry::open(Some(path.clone())).unwrap();
+    assert_eq!(reg.list().len(), 1, "unreadable sidecar -> only default");
+    assert!(!path.exists());
+    assert!(corrupt.is_dir());
+}
+
 /// Characterization of the sidecar write (clone class "registry sidecar
 /// write", shared with snapshot, trust-policy, drift-monitor and tenant
 /// registries): a missing parent directory is created, a stale `*.tmp`

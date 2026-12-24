@@ -81,6 +81,19 @@ SemVer it is a minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust
 **Upgrading from 0.4.x?** Read the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md).
 In short:
 
+- Drift monitors (experimental, `semantic-temporal`): a corrupt, unreadable or
+  newer-version `drift_monitors.json` now logs a warning when it is moved
+  aside to `drift_monitors.json.corrupt`, as the snapshot, namespace, tenant
+  and trust-policy registries already did. Before, the monitors vanished with
+  no message.
+
+- `find_similar` (MCP) and `find_similar_scoped` /
+  `find_similar_by_embedding_scoped` no longer collect every node of the scope
+  before each search; they probe each candidate's namespace in O(1). With no
+  `namespace` argument the MCP tool searches the `default` namespace, so every
+  call paid for the whole namespace: on the 10K-node nightly fixture the p50
+  drops from 1430.6 µs to 533.9 µs (-63%).
+
 - The Python README's Quickstart runs as written. Its time-travel line asked for
   a date before the node existed and raised `NodeNotFound`. `just onramp-python`
   and `python/tests/test_first_use_docs.py` now run every Python block of that
@@ -166,6 +179,14 @@ Highlights:
   imported it, so the API is unchanged; a default build compiles one crate
   fewer, and the Python SDK and fuzz lockfiles each drop one package.
 
+- The `aletheia` CLI's graph verbs (`node`, `edge`, `traverse`, `backup`,
+  `verify`, `import`, `export`, `audit-export`) exit 1 when neither
+  `ALETHEIADB_DATA_DIR` nor `ALETHEIADB_CONFIG` is set, and the error names
+  both variables. They used to run on a throwaway database deleted at exit:
+  `node create` printed an id nothing could read back, `backup` wrote an empty
+  `.albk` with `"ok": true`, and reads said "not found". Scripts that relied
+  on that throwaway database should set `ALETHEIADB_DATA_DIR` to a temporary
+  directory; `aletheia demo` still needs no database.
 - **Strings survive a restart.** Each index directory keeps an append-only
   string table, so index files never resolve to the wrong string.
 - **Post-quantum signatures and CNSA 2.0 hashing.** Audit exports and erasure

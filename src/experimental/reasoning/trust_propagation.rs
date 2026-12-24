@@ -592,44 +592,18 @@ impl TrustRegistry {
             save_lock: Mutex::new(()),
         };
         #[cfg(feature = "serde")]
-        if let Some(path) = path {
-            match std::fs::read_to_string(&path) {
-                Ok(contents) => match serde_json::from_str::<PersistedRegistry>(&contents) {
-                    Ok(parsed) if parsed.version <= PERSIST_FORMAT_VERSION => {
-                        let mut state = registry.state.write();
-                        state.default = parsed.default;
-                        state.labels = parsed.labels.into_iter().collect();
-                    }
-                    Ok(parsed) => {
-                        log_registry_warning(&format!(
-                            "trust-policy registry at {} has unsupported future version {} (this \
-                             build understands up to {}); quarantining it and starting with an \
-                             empty registry",
-                            path.display(),
-                            parsed.version,
-                            PERSIST_FORMAT_VERSION
-                        ));
-                        quarantine_corrupt_registry(&path);
-                    }
-                    Err(e) => {
-                        log_registry_warning(&format!(
-                            "failed to parse trust-policy registry at {} ({e}); quarantining it \
-                             and starting with an empty registry",
-                            path.display()
-                        ));
-                        quarantine_corrupt_registry(&path);
-                    }
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    log_registry_warning(&format!(
-                        "failed to read trust-policy registry at {} ({e}); quarantining it and \
-                         starting with an empty registry",
-                        path.display()
-                    ));
-                    quarantine_corrupt_registry(&path);
-                }
-            }
+        if let Some(path) = path
+            && let crate::storage::durable_write::SidecarRead::Loaded(parsed) =
+                crate::storage::durable_write::read_sidecar::<PersistedRegistry>(
+                    &path,
+                    "trust-policy registry",
+                    PERSIST_FORMAT_VERSION,
+                    |p| p.version,
+                )
+        {
+            let mut state = registry.state.write();
+            state.default = parsed.default;
+            state.labels = parsed.labels.into_iter().collect();
         }
         Ok(registry)
     }
@@ -759,37 +733,6 @@ impl TrustRegistry {
 
         crate::storage::durable_write::write_sidecar(path, &serialized)?;
         Ok(())
-    }
-}
-
-/// Emit a warning about the trust-policy registry under either logging
-/// configuration (mirrors the snapshot registry's `log_registry_warning`).
-///
-/// Only used by the serde-gated sidecar load path.
-#[cfg(feature = "serde")]
-fn log_registry_warning(message: &str) {
-    #[cfg(feature = "observability")]
-    tracing::warn!("{}", message);
-    #[cfg(not(feature = "observability"))]
-    eprintln!("WARNING: {}", message);
-}
-
-/// Move a corrupt/unreadable sidecar aside (`path.corrupt`) so startup can
-/// proceed with an empty registry while preserving the bad bytes. Failure to
-/// quarantine is logged but never fatal.
-///
-/// Only used by the serde-gated sidecar load path.
-#[cfg(feature = "serde")]
-fn quarantine_corrupt_registry(path: &std::path::Path) {
-    let mut corrupt = path.as_os_str().to_owned();
-    corrupt.push(".corrupt");
-    let corrupt = PathBuf::from(corrupt);
-    if let Err(e) = std::fs::rename(path, &corrupt) {
-        log_registry_warning(&format!(
-            "could not quarantine corrupt trust-policy registry {} -> {}: {e}",
-            path.display(),
-            corrupt.display()
-        ));
     }
 }
 
