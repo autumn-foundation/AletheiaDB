@@ -48,6 +48,7 @@ use autumn_web::mcp::McpCatalog;
 use autumn_web::openapi::OpenApiConfig;
 
 use crate::app::all_routes;
+use crate::security::as_of_gate::guard_tool_routes;
 use crate::security::{self, RateLimitSettings, SecurityConfig};
 use crate::state::ServerState;
 
@@ -518,7 +519,7 @@ pub async fn run_server(config: DaemonConfig) -> Result<(), String> {
 
     let app = autumn_web::app()
         .with_config_loader(loader)
-        .routes(all_routes())
+        .routes(guard_tool_routes(all_routes(), &security_config))
         .openapi(OpenApiConfig::new("AletheiaDB", env!("CARGO_PKG_VERSION")))
         .mount_mcp("/mcp")
         .mcp_instructions(aletheiadb::mcp::SERVER_INSTRUCTIONS);
