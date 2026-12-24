@@ -82,7 +82,7 @@ fn tamper_node_version(db: &AletheiaDB, reference: LineageRef) {
     let mut hist = db.historical.write();
     let mut version = hist.get_node_version(reference.version).unwrap().clone();
     version.label = GLOBAL_INTERNER.intern("Forged").unwrap();
-    hist.insert_restored_node_version(version).unwrap();
+    hist.tamper_node_version(version);
 }
 
 fn attest(db: &AletheiaDB, root: LineageRef) -> PremiseAttestation {

@@ -167,9 +167,10 @@ fn write_to_unindexed_label_costs_the_same_as_no_index() {
     indexed
         .enable_property_index("Person", "category")
         .expect("enable");
-    // Warm up both stores the same way.
-    let _ = other_create_allocs(&plain, 1);
-    let _ = other_create_allocs(&indexed, 1);
+    // Fill both stores before measuring. The label membership index has its
+    // own shards, and a single insert leaves most of them unallocated.
+    let _ = other_create_allocs(&plain, 512);
+    let _ = other_create_allocs(&indexed, 512);
 
     let (plain_creates, plain_ids) = other_create_allocs(&plain, 32);
     let (indexed_creates, indexed_ids) = other_create_allocs(&indexed, 32);

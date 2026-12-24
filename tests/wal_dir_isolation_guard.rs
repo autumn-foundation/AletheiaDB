@@ -147,7 +147,7 @@ fn find_relative_dir_literals(src: &str) -> Vec<(usize, String)> {
                     let literal = &src[lit_start..lit_start + end_rel];
                     if is_relative_literal(literal) {
                         let line = src[..start].bytes().filter(|&b| b == b'\n').count() + 1;
-                        offenders.push((line, format!("{}\"{}\"", marker, literal)));
+                        offenders.push((line, format!("{marker}\"{literal}\"")));
                     }
                 }
             }

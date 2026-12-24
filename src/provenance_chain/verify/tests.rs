@@ -291,7 +291,7 @@ fn verify_against_anchor_rejects_forged_digest_with_broken_fold() {
     };
     // Forge a log: keep the anchor digest at seq 2, but corrupt the leaves so
     // the fold no longer produces that digest.
-    let mut forged = records.clone();
+    let mut forged = records;
     forged[1].leaves[0] = flipped(forged[1].leaves[0]); // break the fold under the anchored digest
     let v = verify_against_anchor(&forged, &genesis, &anchor);
     assert!(!v.passed, "forged log must be rejected");

@@ -373,9 +373,8 @@ impl IncrementalAdjacencyIndex {
 
         if delta_count > 0 || tombstone_count > 0 {
             return Err(format!(
-                "Cannot import: {} uncommitted delta edges and {} tombstones would be lost. \
-                 Call compact() first or use import_frozen_csr() to force.",
-                delta_count, tombstone_count
+                "Cannot import: {delta_count} uncommitted delta edges and {tombstone_count} tombstones would be lost. \
+                 Call compact() first or use import_frozen_csr() to force."
             ));
         }
 
@@ -1100,7 +1099,7 @@ where
     }
 }
 
-impl<'a> MergedAdjacencyGuard<'a> {
+impl MergedAdjacencyGuard<'_> {
     /// Get the frozen adjacency slice for this node, resolving the CSR row
     /// index at most once per guard (Issue #3813) instead of repeating the
     /// O(log V) binary search on every call. Every other accessor that needs
@@ -1308,7 +1307,7 @@ impl<'a> MergedAdjacencyGuard<'a> {
     }
 }
 
-impl<'a> std::ops::Index<usize> for MergedAdjacencyGuard<'a> {
+impl std::ops::Index<usize> for MergedAdjacencyGuard<'_> {
     type Output = AdjacencyEntry;
 
     fn index(&self, index: usize) -> &Self::Output {
@@ -1322,7 +1321,7 @@ impl<'a> std::ops::Index<usize> for MergedAdjacencyGuard<'a> {
     }
 }
 
-impl<'a> std::fmt::Debug for MergedAdjacencyGuard<'a> {
+impl std::fmt::Debug for MergedAdjacencyGuard<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MergedAdjacencyGuard")
             .field("node", &self.node)
@@ -1331,7 +1330,7 @@ impl<'a> std::fmt::Debug for MergedAdjacencyGuard<'a> {
     }
 }
 
-impl<'a> PartialEq for MergedAdjacencyGuard<'a> {
+impl PartialEq for MergedAdjacencyGuard<'_> {
     fn eq(&self, other: &Self) -> bool {
         // Compare by iterating over all entries
         let self_entries: Vec<_> = self.iter().collect();
@@ -1340,7 +1339,7 @@ impl<'a> PartialEq for MergedAdjacencyGuard<'a> {
     }
 }
 
-impl<'a> Eq for MergedAdjacencyGuard<'a> {}
+impl Eq for MergedAdjacencyGuard<'_> {}
 
 impl Default for IncrementalAdjacencyIndex {
     fn default() -> Self {
@@ -1444,8 +1443,7 @@ impl CompactionScheduler {
                             // Exit if too many consecutive panics to prevent hiding bugs
                             if consecutive >= MAX_CONSECUTIVE_PANICS {
                                 eprintln!(
-                                    "[CompactionScheduler] Exiting after {} consecutive panics",
-                                    consecutive
+                                    "[CompactionScheduler] Exiting after {consecutive} consecutive panics"
                                 );
                                 break;
                             }

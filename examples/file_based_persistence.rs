@@ -134,8 +134,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let node_count = db.node_count();
     let edge_count = db.edge_count();
 
-    println!("  📊 Nodes: {}", node_count);
-    println!("  📊 Edges: {}", edge_count);
+    println!("  📊 Nodes: {node_count}");
+    println!("  📊 Edges: {edge_count}");
 
     if node_count > 0 {
         println!("  ✓ Data successfully persisted!");

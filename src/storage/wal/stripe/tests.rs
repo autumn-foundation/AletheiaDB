@@ -190,7 +190,7 @@ fn test_stripe_metrics_on_failure() {
     for i in 0..10 {
         let payload = vec![i as u8];
         match stripe.append_async(LSN(i), payload) {
-            Ok(_) => successful_appends += 1,
+            Ok(()) => successful_appends += 1,
             Err(_) => {
                 // Buffer is full
             }

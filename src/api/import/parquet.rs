@@ -17,6 +17,10 @@
 //! materialized. A stable 1-based logical row index runs across every row group, so
 //! `row N:` error messages stay precise.
 
+mod history;
+
+pub use history::HistoryImportReport;
+
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
@@ -35,6 +39,8 @@ use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
 use super::parse::{Cell, Row, RowIter};
 use super::{ImportError, RowError};
+use crate::api::export::{COL_PROPERTIES_JSON, META_MODE, META_SCHEMA_VERSION, MODE_HISTORY};
+use crate::core::error::Error;
 use crate::core::property::PropertyValue;
 
 /// Rows per Arrow `RecordBatch` decoded from the Parquet file. Bounds peak import
@@ -44,30 +50,53 @@ const PARQUET_BATCH_SIZE: usize = 8192;
 /// Microseconds in one day, used to widen `Date32` (days since epoch) to micros.
 const MICROS_PER_DAY: i64 = 86_400_000_000;
 
-/// File-metadata key stamped by the AletheiaDB exporter. Its presence marks a file as
-/// our own export, enabling auto-expansion of the `properties_json` overflow column.
-const EXPORT_SCHEMA_VERSION_KEY: &str = "aletheiadb.schema_version";
-
-/// The overflow column name written by the exporter (bytes / heterogeneous arrays /
-/// sparse vectors / type-conflicting keys, as reversible tagged JSON).
-const OVERFLOW_COLUMN: &str = "properties_json";
-
 /// Build a streaming row reader over a Parquet file.
 ///
 /// The file is opened up front (open / metadata-parse failure is fatal, matching the
 /// CSV/JSONL readers); rows are then decoded lazily one `RecordBatch` at a time.
-pub(crate) fn parquet_rows(path: &Path) -> Result<RowIter, ImportError> {
+///
+/// A history export is refused: it has many rows per entity, and each one would become
+/// a separate entity.
+pub(crate) fn parquet_rows(path: &Path) -> Result<RowIter, Error> {
+    let builder = open(path)?;
+    if metadata_value(&builder, META_MODE) == Some(MODE_HISTORY) {
+        return Err(Error::other(format!(
+            "{} is a history export (many rows per entity); import it with \
+             Importer::history_from_parquet (CLI: --mode history)",
+            path.display()
+        )));
+    }
+    Ok(rows_from(builder, path)?)
+}
+
+/// The value of a file-level metadata key.
+fn metadata_value<'a>(
+    builder: &'a ParquetRecordBatchReaderBuilder<File>,
+    key: &str,
+) -> Option<&'a str> {
+    builder.schema().metadata().get(key).map(String::as_str)
+}
+
+/// Open a Parquet file and read its schema.
+fn open(path: &Path) -> Result<ParquetRecordBatchReaderBuilder<File>, ImportError> {
     let file = File::open(path)
         .map_err(|e| ImportError::Io(format!("opening {}: {e}", path.display())))?;
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
-        .map_err(|e| ImportError::Io(format!("opening parquet {}: {e}", path.display())))?;
+    ParquetRecordBatchReaderBuilder::try_new(file)
+        .map_err(|e| ImportError::Io(format!("opening parquet {}: {e}", path.display())))
+}
+
+/// Build the streaming row reader over an opened file.
+fn rows_from(
+    builder: ParquetRecordBatchReaderBuilder<File>,
+    path: &Path,
+) -> Result<RowIter, ImportError> {
     let schema = builder.schema();
     let field_names: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
     // Auto-expand the overflow column only for our own exports (identified by the
     // schema-version file metadata) that actually carry a `properties_json` column, so a
     // foreign file with a same-named column is never reinterpreted.
-    let expand_overflow = schema.metadata().contains_key(EXPORT_SCHEMA_VERSION_KEY)
-        && field_names.iter().any(|n| n == OVERFLOW_COLUMN);
+    let expand_overflow = schema.metadata().contains_key(META_SCHEMA_VERSION)
+        && field_names.iter().any(|n| n == COL_PROPERTIES_JSON);
     let reader = builder
         .with_batch_size(PARQUET_BATCH_SIZE)
         .build()
@@ -166,12 +195,12 @@ impl Iterator for ParquetRowIter {
         // Auto-expand the overflow column of an AletheiaDB export back into native
         // properties, so callers need not map the exotic keys explicitly.
         if self.expand_overflow {
-            match decode_overflow(row.cells.get(OVERFLOW_COLUMN)) {
+            match decode_overflow(row.cells.get(COL_PROPERTIES_JSON)) {
                 Ok(overflow) => row.overflow = overflow,
                 Err(message) => {
                     return Some(Err(ImportError::Row(RowError::new(
                         row_num,
-                        format!("column '{OVERFLOW_COLUMN}': {message}"),
+                        format!("column '{COL_PROPERTIES_JSON}': {message}"),
                     ))));
                 }
             }

@@ -189,7 +189,7 @@ fn test_entity_history_current_version() {
     let v2 = create_test_version_info(2, 2000);
 
     let history = EntityHistory {
-        versions: vec![v1.clone(), v2.clone()],
+        versions: vec![v1, v2],
     };
 
     let current = history.current_version().unwrap();
@@ -208,7 +208,7 @@ fn test_entity_history_first_version() {
     let v2 = create_test_version_info(2, 2000);
 
     let history = EntityHistory {
-        versions: vec![v1.clone(), v2.clone()],
+        versions: vec![v1, v2],
     };
 
     let first = history.first_version().unwrap();
@@ -260,18 +260,12 @@ fn test_version_summary_changes_and_count() {
         assert_eq!(
             summary.has_changes(),
             expected_has_changes,
-            "has_changes mismatch for added={}, removed={}, modified={}",
-            added,
-            removed,
-            modified
+            "has_changes mismatch for added={added}, removed={removed}, modified={modified}"
         );
         assert_eq!(
             summary.change_count(),
             expected_change_count,
-            "change_count mismatch for added={}, removed={}, modified={}",
-            added,
-            removed,
-            modified
+            "change_count mismatch for added={added}, removed={removed}, modified={modified}"
         );
     }
 }
@@ -384,14 +378,12 @@ fn test_version_diff_change_count_and_has_changes() {
         assert_eq!(
             diff.has_changes(),
             expected_has_changes,
-            "has_changes mismatch for {:?}",
-            diff
+            "has_changes mismatch for {diff:?}"
         );
         assert_eq!(
             diff.change_count(),
             expected_count,
-            "change_count mismatch for {:?}",
-            diff
+            "change_count mismatch for {diff:?}"
         );
     }
 }

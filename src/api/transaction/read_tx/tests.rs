@@ -38,7 +38,7 @@ fn test_read_transaction_get_node() {
         .insert("name", "Alice")
         .insert("age", 30i64)
         .build();
-    let node_id = current.create_node("Person", props.clone()).unwrap();
+    let node_id = current.create_node("Person", props).unwrap();
 
     // Read through transaction
     let tx = create_test_read_tx(TxId::new(1), Arc::clone(&current));

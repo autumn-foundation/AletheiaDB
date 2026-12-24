@@ -231,13 +231,15 @@ fn no_deadline_runs_the_match() {
 #[test]
 fn the_binding_cap_applies_inside_the_first_pattern() {
     use crate::config::{AletheiaDBConfig, HistoricalConfigBuilder};
-    let config = AletheiaDBConfig::builder()
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = AletheiaDBConfig::builder()
         .historical(
             HistoricalConfigBuilder::new()
                 .max_schema_as_of_entities(5)
                 .build(),
         )
         .build();
+    config.wal.wal_dir = dir.path().join("wal");
     let db = AletheiaDB::with_unified_config(config).expect("db");
     triangle(&db);
     match run_limited(

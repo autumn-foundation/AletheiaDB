@@ -283,7 +283,7 @@ impl KeyProvider for VaultKeyProvider {
         }
     }
 
-    fn provider_name(&self) -> &str {
+    fn provider_name(&self) -> &'static str {
         "vault"
     }
 

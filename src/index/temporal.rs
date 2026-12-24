@@ -40,6 +40,7 @@ use crate::core::hasher::IdHashBuilder;
 use crate::core::id::{EdgeId, EntityId, NodeId, VersionId};
 use crate::core::temporal::{BiTemporalInterval, TIMESTAMP_MAX, TimeRange, Timestamp};
 use dashmap::DashMap;
+use dashmap::mapref::one::RefMut;
 use parking_lot::Mutex;
 use smallvec::SmallVec;
 
@@ -510,6 +511,17 @@ impl EntityTimeline {
         false
     }
 
+    /// Set the end time of an entry, and return `true` if that changed it.
+    fn sync_end_time(
+        &mut self,
+        metadata_idx: TimelineVersionMetadataIndex,
+        end: Timestamp,
+    ) -> bool {
+        self.position_of(metadata_idx)
+            .and_then(|position| self.versions.get_mut(position))
+            .is_some_and(|entry| std::mem::replace(&mut entry.end, end) != end)
+    }
+
     /// Insert multiple versions at once and sort. Efficient for large retroactive updates.
     ///
     /// # Performance
@@ -909,15 +921,13 @@ impl EntityTimelines {
             let result = self.valid.update_end_time(metadata_idx, new_end);
             debug_assert!(
                 result,
-                "Temporal index inconsistency: version {:?} exists in metadata but not in valid timeline",
-                version_id
+                "Temporal index inconsistency: version {version_id:?} exists in metadata but not in valid timeline"
             );
             result
         } else {
             debug_assert!(
                 false,
-                "Temporal index inconsistency: version {:?} not found in metadata",
-                version_id
+                "Temporal index inconsistency: version {version_id:?} not found in metadata"
             );
             false
         }
@@ -946,15 +956,13 @@ impl EntityTimelines {
             let result = self.tx.update_end_time(metadata_idx, new_end);
             debug_assert!(
                 result,
-                "Temporal index inconsistency: version {:?} exists in metadata but not in tx timeline",
-                version_id
+                "Temporal index inconsistency: version {version_id:?} exists in metadata but not in tx timeline"
             );
             result
         } else {
             debug_assert!(
                 false,
-                "Temporal index inconsistency: version {:?} not found in metadata",
-                version_id
+                "Temporal index inconsistency: version {version_id:?} not found in metadata"
             );
             false
         }
@@ -1134,14 +1142,56 @@ impl TemporalIndexes {
         version_id: VersionId,
         temporal: BiTemporalInterval,
     ) -> Result<()> {
-        let mut timelines = self.index.entry(entity_id).or_default();
+        let timelines = self.index.entry(entity_id).or_default();
+        self.insert_version_into(timelines, entity_id, version_id, temporal)
+    }
 
+    /// Make the index agree with storage about one version: insert it if it is
+    /// absent, else copy the ends of `temporal` to its entries.
+    ///
+    /// A replay that ran with the index detached can close a version that the
+    /// index already held (Issue #4024). [`insert_version`](Self::insert_version)
+    /// rejects such a version as a duplicate and leaves the old, open end.
+    /// The starts of a version never change.
+    pub(crate) fn sync_version(
+        &self,
+        entity_id: EntityId,
+        version_id: VersionId,
+        temporal: BiTemporalInterval,
+    ) -> Result<()> {
+        let mut timelines = self.index.entry(entity_id).or_default();
+        let Some(metadata_idx) = timelines.find_metadata_index(version_id) else {
+            return self.insert_version_into(timelines, entity_id, version_id, temporal);
+        };
+        let valid_changed = timelines
+            .valid
+            .sync_end_time(metadata_idx, temporal.valid_time().end());
+        let tx_changed = timelines
+            .tx
+            .sync_end_time(metadata_idx, temporal.transaction_time().end());
+
+        // Release the shard entry guard before taking the extent leaf lock.
+        drop(timelines);
+        if valid_changed || tx_changed {
+            self.extent_aggregate.lock().observe_interval(&temporal);
+        }
+        Ok(())
+    }
+
+    /// Insert a version into the locked timelines of its entity.
+    fn insert_version_into(
+        &self,
+        mut timelines: RefMut<'_, EntityId, EntityTimelines>,
+        entity_id: EntityId,
+        version_id: VersionId,
+        temporal: BiTemporalInterval,
+    ) -> Result<()> {
         // Check version limit before inserting (DoS protection)
         // Use version_metadata count as the authoritative source
         let current_count = timelines.version_metadata_count();
         if current_count >= self.config.max_versions_per_entity {
             return Err(StorageError::CapacityExceeded {
-                resource: format!("versions for entity {:?}", entity_id),
+                resource: format!("versions for entity {entity_id:?}"),
                 current: current_count,
                 limit: self.config.max_versions_per_entity,
             }
@@ -1151,7 +1201,7 @@ impl TemporalIndexes {
         // Check for duplicates before inserting (Issue #196)
         if timelines.find_metadata_index(version_id).is_some() {
             return Err(StorageError::DuplicateId {
-                id: format!("{}", version_id),
+                id: format!("{version_id}"),
                 kind: "version".to_string(),
             }
             .into());
@@ -1207,7 +1257,7 @@ impl TemporalIndexes {
         let new_count = current_count + versions.len();
         if new_count > self.config.max_versions_per_entity {
             return Err(StorageError::CapacityExceeded {
-                resource: format!("versions for entity {:?}", entity_id),
+                resource: format!("versions for entity {entity_id:?}"),
                 current: new_count,
                 limit: self.config.max_versions_per_entity,
             }

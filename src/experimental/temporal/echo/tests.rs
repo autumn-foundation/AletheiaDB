@@ -101,17 +101,12 @@ fn test_echo_chamber_integration() {
     assert_eq!(id, node_b);
     assert!(
         score > 0.9,
-        "Node B should resonate strongly (score: {})",
-        score
+        "Node B should resonate strongly (score: {score})"
     );
 
     // Verify C is not in results or very low
     let c_score = echoes.iter().find(|(id, _)| *id == node_c);
     if let Some((_, score)) = c_score {
-        assert!(
-            *score < 0.1,
-            "Node C should not resonate (score: {})",
-            score
-        );
+        assert!(*score < 0.1, "Node C should not resonate (score: {score})");
     }
 }

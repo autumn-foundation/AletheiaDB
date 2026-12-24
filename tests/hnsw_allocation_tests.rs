@@ -92,8 +92,7 @@ fn test_search_accepts_slices_no_vec_required() -> Result<()> {
         // Verify we got results
         assert!(
             !results.is_empty(),
-            "Search should return results for query {}",
-            i
+            "Search should return results for query {i}"
         );
     }
 
@@ -174,8 +173,7 @@ fn test_high_throughput_add_operations() -> Result<()> {
     // (This is a very conservative threshold; real performance should be much higher)
     assert!(
         ops_per_sec > 100.0,
-        "Throughput too low: {:.0} ops/sec (expected >100)",
-        ops_per_sec
+        "Throughput too low: {ops_per_sec:.0} ops/sec (expected >100)"
     );
 
     Ok(())

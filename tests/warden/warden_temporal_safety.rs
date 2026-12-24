@@ -34,7 +34,7 @@ fn test_warden_timerange_rejects_invalid_timestamps() {
         Err(TemporalError::InvalidTimestamp { timestamp, .. }) => {
             assert_eq!(timestamp.wallclock(), invalid_val);
         }
-        _ => panic!("Expected InvalidTimestamp error, got {:?}", result),
+        _ => panic!("Expected InvalidTimestamp error, got {result:?}"),
     }
 
     // Attempt to create a TimeRange with the invalid end timestamp
@@ -51,6 +51,6 @@ fn test_warden_timerange_rejects_invalid_timestamps() {
         Err(TemporalError::InvalidTimestamp { timestamp, .. }) => {
             assert_eq!(timestamp.wallclock(), invalid_val);
         }
-        _ => panic!("Expected InvalidTimestamp error, got {:?}", result),
+        _ => panic!("Expected InvalidTimestamp error, got {result:?}"),
     }
 }

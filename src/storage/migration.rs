@@ -172,8 +172,8 @@ pub struct MigrationPolicy {
 impl Default for MigrationPolicy {
     fn default() -> Self {
         Self {
-            age_threshold: Duration::from_secs(7 * 24 * 60 * 60), // 7 days
-            memory_threshold_bytes: 1024 * 1024 * 1024,           // 1GB
+            age_threshold: Duration::from_hours(168),   // 7 days
+            memory_threshold_bytes: 1024 * 1024 * 1024, // 1GB
             min_hot_versions: 1,
             batch_size: 1000,
             run_interval: Duration::from_secs(60),
@@ -210,8 +210,8 @@ impl MigrationPolicy {
     /// - Strategy: LRU enabled (evict unused data quickly)
     pub fn aggressive() -> Self {
         Self {
-            age_threshold: Duration::from_secs(24 * 60 * 60), // 1 day
-            memory_threshold_bytes: 512 * 1024 * 1024,        // 512MB
+            age_threshold: Duration::from_hours(24),   // 1 day
+            memory_threshold_bytes: 512 * 1024 * 1024, // 512MB
             min_hot_versions: 1,
             batch_size: 2000,
             run_interval: Duration::from_secs(30),
@@ -231,8 +231,8 @@ impl MigrationPolicy {
     /// - Strategy: Age-based (keep recent history hot)
     pub fn conservative() -> Self {
         Self {
-            age_threshold: Duration::from_secs(30 * 24 * 60 * 60), // 30 days
-            memory_threshold_bytes: 4 * 1024 * 1024 * 1024,        // 4GB
+            age_threshold: Duration::from_hours(720),       // 30 days
+            memory_threshold_bytes: 4 * 1024 * 1024 * 1024, // 4GB
             min_hot_versions: 5,
             batch_size: 500,
             run_interval: Duration::from_secs(300),

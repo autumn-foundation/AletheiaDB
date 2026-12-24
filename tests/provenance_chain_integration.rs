@@ -584,3 +584,35 @@ fn cnsa2_refuses_an_existing_sha256_chain() {
         AletheiaDB::with_unified_config(with_profile(dir.path(), CryptoProfile::Default)).unwrap();
     assert!(db.verify_chain().unwrap().passed);
 }
+
+// ---------------------------------------------------------------------------
+// Issue #4143: replay gives each create the version id that the chain sealed,
+// so an untouched database verifies after a restart from the WAL.
+// ---------------------------------------------------------------------------
+#[test]
+fn chain_verifies_after_replay_of_creates_whose_ids_are_not_dense() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = || {
+        let mut config = enabled_config(dir.path());
+        config.persistence.enabled = false;
+        config
+    };
+    let missing = aletheiadb::NodeId::new(998).unwrap();
+    {
+        let db = AletheiaDB::with_unified_config(config()).unwrap();
+        // Refused, but it uses up a version id.
+        db.create_edge(missing, missing, "CITES", props("x"))
+            .unwrap_err();
+        let a = db.create_node("Doc", props("a")).unwrap();
+        db.create_edge(missing, a, "CITES", props("x")).unwrap_err();
+        let b = db.create_node("Doc", props("b")).unwrap();
+        db.create_edge(a, b, "CITES", props("e")).unwrap();
+        wait_for_head_seq(&db, 3);
+        assert!(db.verify_chain().unwrap().passed);
+        db.simulate_crash();
+    }
+    let db = AletheiaDB::with_unified_config(config()).unwrap();
+    let report = db.verify_chain().unwrap();
+    assert!(report.passed, "after replay: {:?}", report.reason);
+    assert_eq!(report.transactions_checked, 3);
+}

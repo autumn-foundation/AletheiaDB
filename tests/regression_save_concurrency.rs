@@ -40,21 +40,21 @@ fn regression_save_allows_concurrent_search() {
     // Thread 1: The Saver
     let index_clone1 = index.clone();
     let barrier_clone1 = barrier.clone();
-    let save_path = path.clone();
+    let save_path = path;
     let save_handle = thread::spawn(move || {
         barrier_clone1.wait();
         let start = Instant::now();
         println!("Starting SAVE operation...");
         index_clone1.save(&save_path).unwrap();
         let duration = start.elapsed();
-        println!("SAVE complete in {:?}", duration);
+        println!("SAVE complete in {duration:?}");
         duration
     });
 
     // Thread 2: The Searcher
     // Wait a tiny bit to ensure Save has started and acquired locks
-    let index_clone2 = index.clone();
-    let barrier_clone2 = barrier.clone();
+    let index_clone2 = index;
+    let barrier_clone2 = barrier;
     let search_handle = thread::spawn(move || {
         barrier_clone2.wait();
         // Give save thread a head start to acquire lock
@@ -65,7 +65,7 @@ fn regression_save_allows_concurrent_search() {
         // This search should return instantly if not blocked
         let _ = index_clone2.search(&vector, 10).unwrap();
         let duration = start.elapsed();
-        println!("SEARCH complete in {:?}", duration);
+        println!("SEARCH complete in {duration:?}");
         duration
     });
 
@@ -78,10 +78,7 @@ fn regression_save_allows_concurrent_search() {
 
     // If save was too fast (< 50ms), the test is inconclusive because search started after save finished.
     if save_duration < Duration::from_millis(50) {
-        println!(
-            "WARNING: Save was too fast ({:?}) to effectively test concurrency.",
-            save_duration
-        );
+        println!("WARNING: Save was too fast ({save_duration:?}) to effectively test concurrency.");
         // We can't fail here, but we should note it.
         return;
     }
@@ -90,13 +87,11 @@ fn regression_save_allows_concurrent_search() {
     // If search > 100ms and save > 100ms, it was likely blocked.
     if search_duration > Duration::from_millis(100) {
         panic!(
-            "Search was blocked by Save operation! Latency: {:?} (Save took {:?})",
-            search_duration, save_duration
+            "Search was blocked by Save operation! Latency: {search_duration:?} (Save took {save_duration:?})"
         );
     } else {
         println!(
-            "SUCCESS: Search was fast ({:?}) while save took {:?}.",
-            search_duration, save_duration
+            "SUCCESS: Search was fast ({search_duration:?}) while save took {save_duration:?}."
         );
     }
 }

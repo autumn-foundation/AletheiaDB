@@ -34,7 +34,7 @@ impl<'a> DirPermissionGuard<'a> {
 }
 
 #[cfg(unix)]
-impl<'a> Drop for DirPermissionGuard<'a> {
+impl Drop for DirPermissionGuard<'_> {
     fn drop(&mut self) {
         if let Ok(metadata) = std::fs::metadata(self.path) {
             let mut perms = metadata.permissions();

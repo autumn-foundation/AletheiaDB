@@ -79,7 +79,7 @@ fn create_checkpointed_database(
         let name_id = i % 1000; // Cycle through 1000 unique names
         let props = PropertyMapBuilder::new()
             .insert("id", i as i64)
-            .insert("name", format!("Node{}", name_id))
+            .insert("name", format!("Node{name_id}"))
             .build();
 
         current.create_node("TestNode", props).unwrap();
@@ -151,7 +151,7 @@ fn create_vector_checkpointed_database(
         let name_id = i % 1000;
         let props = PropertyMapBuilder::new()
             .insert("id", i as i64)
-            .insert("name", format!("VectorNode{}", name_id))
+            .insert("name", format!("VectorNode{name_id}"))
             .insert_vector("embedding", &embedding)
             .build();
 
@@ -186,6 +186,7 @@ fn create_wal_only_database(operation_count: usize) -> (TempDir, ConcurrentWalSy
         let op = if i % 2 == 0 {
             // Create node operation
             WalOperation::CreateNode {
+                version_id: None,
                 node_id: NodeId::new(i as u64).unwrap(),
                 label: GLOBAL_INTERNER.intern("WalNode").unwrap(),
                 properties: PropertyMapBuilder::new().insert("id", i as i64).build(),

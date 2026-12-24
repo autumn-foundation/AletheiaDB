@@ -305,7 +305,7 @@ impl Drop for TempDirGuard {
 ///    snapshot now captures A at the manifest LSN (call it LSN₁).
 /// 3. `create_node(B)` (label `CompanyBeta`) — B is durably in the WAL but AHEAD
 ///    of LSN₁, i.e. genuinely inside the reopen replay window.
-/// 4. `std::mem::forget(db)` — abandon the handle WITHOUT running `Drop`, so the
+/// 4. `db.simulate_crash()` — abandon the handle WITHOUT running `Drop`, so the
 ///    drop-time final persist does NOT snapshot B. Synchronous durability already
 ///    put B on disk; the background persistence thread will not tick within this
 ///    sub-second window (default policy is 300 s / 1000-mutation), so B is left
@@ -376,7 +376,7 @@ fn current_version_data_dir_with_unreplayed_tail_opens() {
         .expect("create CompanyBeta node (B) — durably in WAL, ahead of LSN1");
         // Abandon WITHOUT Drop so the drop-time final persist does NOT drain B
         // into the snapshot. B remains an unreplayed v13+ WAL tail.
-        std::mem::forget(db);
+        db.simulate_crash();
     }
 
     // Phase 2: reopen. The guard must NOT fire (this tail is v13+ string-labels).
