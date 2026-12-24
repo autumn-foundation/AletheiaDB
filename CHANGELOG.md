@@ -72,6 +72,13 @@ SemVer it is a minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust
 **Upgrading from 0.4.x?** Read the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md).
 In short:
 
+- `find_similar` (MCP) and `find_similar_scoped` /
+  `find_similar_by_embedding_scoped` no longer collect every node of the scope
+  before each search; they probe each candidate's namespace in O(1). With no
+  `namespace` argument the MCP tool searches the `default` namespace, so every
+  call paid for the whole namespace: on the 10K-node nightly fixture the p50
+  drops from 1430.6 µs to 533.9 µs (-63%).
+
 - The Python README's Quickstart runs as written. Its time-travel line asked for
   a date before the node existed and raised `NodeNotFound`. `just onramp-python`
   and `python/tests/test_first_use_docs.py` now run every Python block of that
