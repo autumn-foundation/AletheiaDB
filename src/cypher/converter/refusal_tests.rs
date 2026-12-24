@@ -158,3 +158,33 @@ fn provenance_accessors_accept_every_ordering_operator() {
     .unwrap();
     assert!(format!("{q:?}").contains("sensor"), "{q:?}");
 }
+
+/// A scored `RETURN` never drops an item in silence (Issue #4147).
+#[test]
+fn refuses_a_scored_return_item_it_cannot_answer() {
+    let score = "vector.cosine(d.embedding, [1.0, 0.0])";
+    let cases = [
+        (format!("RETURN d, id(d), {score} AS s"), "beside a vector"),
+        (format!("RETURN d, 1, {score} AS s"), "beside a vector"),
+        (
+            format!("RETURN d, {score} AS s, vector.euclidean(d.embedding, [1.0, 0.0])"),
+            "beside a vector",
+        ),
+        (format!("RETURN x, {score} AS s"), "variable 'x'"),
+        (format!("RETURN x.n, {score} AS s"), "variable 'x'"),
+        (
+            format!("RETURN d, {} AS s", score.replace("d.", "x.")),
+            "variable 'x'",
+        ),
+        (
+            format!("OPTIONAL MATCH (d)-[:R]->(e) RETURN d, {score} AS s"),
+            "variable 'd'",
+        ),
+        (format!("RETURN d AS s, {score} AS s"), "more than one"),
+        (format!("RETURN d, d, {score} AS s"), "more than one"),
+    ];
+    for (tail, reason) in cases {
+        let message = refusal(convert(&format!("MATCH (d) {tail} ORDER BY s DESC")));
+        assert!(message.contains(reason), "{tail}: {message}");
+    }
+}

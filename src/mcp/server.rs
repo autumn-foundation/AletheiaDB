@@ -9404,13 +9404,18 @@ impl AletheiaMcpServer {
         }
         // Computed/aggregate row (e.g. `RETURN count(*)`, `RETURN n.dept,
         // count(*)`): the meaningful payload lives in `row.columns`, not
-        // `row.entity` (which is `EntityResult::Null`). Render each named column
+        // `row.entity` (which is `EntityResult::Null`). A row with a vector
+        // score alias has both, and `entity_names` says what `RETURN` calls the
+        // entity (Issue #4147). Render each named column
         // via `property_value_to_json` so an LLM sees the aggregate/group value
         // instead of a lossy `entity: null`. Closes the #558 MCP-surface
         // follow-up. `include_vectors: true` -- computed aggregate values are
         // not stored embeddings, so nothing should be elided.
         if let Some(columns) = row.columns {
-            let mut obj = serde_json::Map::with_capacity(columns.len());
+            let mut obj = serde_json::Map::with_capacity(row.entity_names.len() + columns.len());
+            for name in row.entity_names {
+                obj.insert(name, self.query_entity_to_json(&row.entity));
+            }
             for (name, value) in columns {
                 obj.insert(name, self.property_value_to_json(&value, true));
             }
@@ -10022,7 +10027,13 @@ impl AletheiaMcpServer {
                     }
                     computed_columns = Some(names);
                 } else if let Some(cols) = &row.columns {
-                    computed_columns = Some(cols.iter().map(|(name, _)| name.clone()).collect());
+                    computed_columns = Some(
+                        row.entity_names
+                            .iter()
+                            .chain(cols.iter().map(|(name, _)| name))
+                            .cloned()
+                            .collect(),
+                    );
                 }
             }
             let row_json = self.query_row_to_json(row);
