@@ -95,33 +95,34 @@
 <a href=#95 id=95 data-nosnippet>95</a><span class="kw">pub mod </span>lexer;
 <a href=#96 id=96 data-nosnippet>96</a><span class="doccomment">/// Engine-lane per-query resource limits (Issue #3368 engine lane).
 <a href=#97 id=97 data-nosnippet>97</a></span><span class="kw">pub mod </span>limits;
-<a href=#98 id=98 data-nosnippet>98</a><span class="kw">pub mod </span>parser;
-<a href=#99 id=99 data-nosnippet>99</a><span class="kw">pub mod </span>plan;
-<a href=#100 id=100 data-nosnippet>100</a><span class="kw">pub mod </span>planner;
-<a href=#101 id=101 data-nosnippet>101</a><span class="kw">pub mod </span>read_only;
-<a href=#102 id=102 data-nosnippet>102</a><span class="kw">pub mod </span>result;
-<a href=#103 id=103 data-nosnippet>103</a><span class="kw">pub mod </span>semantic_pathfinding;
-<a href=#104 id=104 data-nosnippet>104</a><span class="kw">pub mod </span>temporal_join;
-<a href=#105 id=105 data-nosnippet>105</a><span class="kw">pub mod </span>temporal_window;
-<a href=#106 id=106 data-nosnippet>106</a><span class="doccomment">/// Query execution traits.
-<a href=#107 id=107 data-nosnippet>107</a></span><span class="kw">pub mod </span>traits;
-<a href=#108 id=108 data-nosnippet>108</a>
-<a href=#109 id=109 data-nosnippet>109</a><span class="comment">// Re-export commonly used types
-<a href=#110 id=110 data-nosnippet>110</a></span><span class="kw">pub use </span>ast::QueryAst;
-<a href=#111 id=111 data-nosnippet>111</a><span class="kw">pub use </span>builder::{Query, QueryBuilder};
-<a href=#112 id=112 data-nosnippet>112</a><span class="kw">pub use </span>converter::{AstConverter, ParameterValue, parse_query, parse_query_with_params};
-<a href=#113 id=113 data-nosnippet>113</a><span class="kw">pub use </span>executor::{QueryExecutor, QueryResults, QueryRow};
-<a href=#114 id=114 data-nosnippet>114</a><span class="kw">pub use </span>hybrid::traverse_and_rank;
-<a href=#115 id=115 data-nosnippet>115</a><span class="kw">pub use </span>ir::{Direction, Predicate, QueryOp, SortKey, TraversalDepth};
-<a href=#116 id=116 data-nosnippet>116</a><span class="kw">pub use </span>lexer::{Lexer, LexerError, Token};
-<a href=#117 id=117 data-nosnippet>117</a><span class="kw">pub use </span>limits::{
-<a href=#118 id=118 data-nosnippet>118</a>    EngineQueryLimitsConfig, LimitCounters, LimitCountersSnapshot, LimitDimension,
-<a href=#119 id=119 data-nosnippet>119</a>    LimitOverrideError, QueryLimitsOverride, QueryResourceLimits, estimate_row_bytes,
-<a href=#120 id=120 data-nosnippet>120</a>};
-<a href=#121 id=121 data-nosnippet>121</a><span class="kw">pub use </span>parser::{ParseError, Parser};
-<a href=#122 id=122 data-nosnippet>122</a><span class="kw">pub use </span>plan::{LogicalOp, LogicalPlan};
-<a href=#123 id=123 data-nosnippet>123</a><span class="kw">pub use </span>planner::{PhysicalPlan, QueryPlanner};
-<a href=#124 id=124 data-nosnippet>124</a><span class="kw">pub use </span>result::{EntityHistory, VersionDiff, VersionInfo, VersionSummary};
-<a href=#125 id=125 data-nosnippet>125</a><span class="kw">pub use </span>semantic_pathfinding::SemanticPathfinder;
-<a href=#126 id=126 data-nosnippet>126</a><span class="kw">pub use </span>traits::GraphView;
+<a href=#98 id=98 data-nosnippet>98</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">mod </span>metric;
+<a href=#99 id=99 data-nosnippet>99</a><span class="kw">pub mod </span>parser;
+<a href=#100 id=100 data-nosnippet>100</a><span class="kw">pub mod </span>plan;
+<a href=#101 id=101 data-nosnippet>101</a><span class="kw">pub mod </span>planner;
+<a href=#102 id=102 data-nosnippet>102</a><span class="kw">pub mod </span>read_only;
+<a href=#103 id=103 data-nosnippet>103</a><span class="kw">pub mod </span>result;
+<a href=#104 id=104 data-nosnippet>104</a><span class="kw">pub mod </span>semantic_pathfinding;
+<a href=#105 id=105 data-nosnippet>105</a><span class="kw">pub mod </span>temporal_join;
+<a href=#106 id=106 data-nosnippet>106</a><span class="kw">pub mod </span>temporal_window;
+<a href=#107 id=107 data-nosnippet>107</a><span class="doccomment">/// Query execution traits.
+<a href=#108 id=108 data-nosnippet>108</a></span><span class="kw">pub mod </span>traits;
+<a href=#109 id=109 data-nosnippet>109</a>
+<a href=#110 id=110 data-nosnippet>110</a><span class="comment">// Re-export commonly used types
+<a href=#111 id=111 data-nosnippet>111</a></span><span class="kw">pub use </span>ast::QueryAst;
+<a href=#112 id=112 data-nosnippet>112</a><span class="kw">pub use </span>builder::{Query, QueryBuilder};
+<a href=#113 id=113 data-nosnippet>113</a><span class="kw">pub use </span>converter::{AstConverter, ParameterValue, parse_query, parse_query_with_params};
+<a href=#114 id=114 data-nosnippet>114</a><span class="kw">pub use </span>executor::{QueryExecutor, QueryResults, QueryRow};
+<a href=#115 id=115 data-nosnippet>115</a><span class="kw">pub use </span>hybrid::traverse_and_rank;
+<a href=#116 id=116 data-nosnippet>116</a><span class="kw">pub use </span>ir::{Direction, Predicate, QueryOp, SortKey, TraversalDepth};
+<a href=#117 id=117 data-nosnippet>117</a><span class="kw">pub use </span>lexer::{Lexer, LexerError, Token};
+<a href=#118 id=118 data-nosnippet>118</a><span class="kw">pub use </span>limits::{
+<a href=#119 id=119 data-nosnippet>119</a>    EngineQueryLimitsConfig, LimitCounters, LimitCountersSnapshot, LimitDimension,
+<a href=#120 id=120 data-nosnippet>120</a>    LimitOverrideError, QueryLimitsOverride, QueryResourceLimits, estimate_row_bytes,
+<a href=#121 id=121 data-nosnippet>121</a>};
+<a href=#122 id=122 data-nosnippet>122</a><span class="kw">pub use </span>parser::{ParseError, Parser};
+<a href=#123 id=123 data-nosnippet>123</a><span class="kw">pub use </span>plan::{LogicalOp, LogicalPlan};
+<a href=#124 id=124 data-nosnippet>124</a><span class="kw">pub use </span>planner::{PhysicalPlan, QueryPlanner};
+<a href=#125 id=125 data-nosnippet>125</a><span class="kw">pub use </span>result::{EntityHistory, VersionDiff, VersionInfo, VersionSummary};
+<a href=#126 id=126 data-nosnippet>126</a><span class="kw">pub use </span>semantic_pathfinding::SemanticPathfinder;
+<a href=#127 id=127 data-nosnippet>127</a><span class="kw">pub use </span>traits::GraphView;
 </code></pre></div></section></main></body></html>

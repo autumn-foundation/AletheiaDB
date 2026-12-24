@@ -31,7 +31,7 @@
 <a href=#31 id=31 data-nosnippet>31</a>}
 <a href=#32 id=32 data-nosnippet>32</a>
 <a href=#33 id=33 data-nosnippet>33</a><span class="doccomment">/// Score of `v` for `query`, as the HNSW gives it (higher is closer).
-<a href=#34 id=34 data-nosnippet>34</a></span><span class="kw">fn </span>score(metric: DistanceMetric, query: <span class="kw-2">&amp;</span>[f32], v: <span class="kw-2">&amp;</span>[f32]) -&gt; f32 {
+<a href=#34 id=34 data-nosnippet>34</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>index_score(metric: DistanceMetric, query: <span class="kw-2">&amp;</span>[f32], v: <span class="kw-2">&amp;</span>[f32]) -&gt; f32 {
 <a href=#35 id=35 data-nosnippet>35</a>    <span class="kw">match </span>metric {
 <a href=#36 id=36 data-nosnippet>36</a>        DistanceMetric::Euclidean =&gt; -query
 <a href=#37 id=37 data-nosnippet>37</a>            .iter()
@@ -80,7 +80,7 @@
 <a href=#80 id=80 data-nosnippet>80</a>    }
 <a href=#81 id=81 data-nosnippet>81</a>    <span class="kw">let </span>hits = state
 <a href=#82 id=82 data-nosnippet>82</a>        .iter()
-<a href=#83 id=83 data-nosnippet>83</a>        .map(|(node, v)| (<span class="kw-2">*</span>node, score(config.metric, query, v)))
+<a href=#83 id=83 data-nosnippet>83</a>        .map(|(node, v)| (<span class="kw-2">*</span>node, index_score(config.metric, query, v)))
 <a href=#84 id=84 data-nosnippet>84</a>        .collect();
 <a href=#85 id=85 data-nosnippet>85</a>    <span class="prelude-val">Ok</span>(top_k(hits, k))
 <a href=#86 id=86 data-nosnippet>86</a>}

@@ -27,7 +27,7 @@ vector search and top-k queries.</p>
         embedding: <span class="macro">vec!</span>[<span class="number">0.1</span>, <span class="number">0.2</span>].into(),
         top_k: <span class="prelude-val">None</span>, <span class="comment">// Missing limit!
         </span>property_key: <span class="prelude-val">None</span>,
-        metric: aletheiadb::core::vector::DistanceMetric::Cosine,
+        metric: <span class="prelude-val">Some</span>(aletheiadb::core::vector::DistanceMetric::Cosine),
         threshold: <span class="prelude-val">None</span>,
         score_alias: <span class="prelude-val">None</span>,
     },
