@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Unique constraints bind after replica promotion (#4059). A promoted replica
+  accepted a duplicate of a replicated value, and could refuse a value that
+  replication had freed. Promotion now rebuilds the reservations from current
+  state and writes the replicated constraint set to the local WAL, so that it
+  also survives a restart. A debug build no longer panics when it promotes a
+  replica that was bootstrapped from a snapshot with a unique constraint.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

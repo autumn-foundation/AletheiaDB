@@ -133,6 +133,15 @@ pub(crate) fn apply_replica_batch(
         ));
     }
 
+    // Issue #4059: promotion logs these drops in the local WAL.
+    for entry in &truncated {
+        if let WalOperation::DropUniqueConstraint { label, property } = entry.operation {
+            handles
+                .constraint_registry
+                .note_replicated_drop(label, property);
+        }
+    }
+
     let initial_version_id = handles.version_id_gen.current();
     {
         let mut hist = handles.historical.write();
