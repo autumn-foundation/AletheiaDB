@@ -125,7 +125,7 @@ fn test_physical_op_names_all_variants() {
         PhysicalOp::IndexedTraversal {
             input: Box::new(PhysicalOp::Empty),
             direction: Direction::Outgoing,
-            label: None,
+            labels: vec![],
             min_depth: 1,
             depth: 1,
             temporal_context: None,
@@ -316,7 +316,7 @@ fn test_is_leaf_non_leaf_operators() {
         !PhysicalOp::IndexedTraversal {
             input: Box::new(PhysicalOp::Empty),
             direction: Direction::Outgoing,
-            label: None,
+            labels: vec![],
             min_depth: 1,
             depth: 1,
             temporal_context: None,
@@ -603,7 +603,7 @@ fn test_explain_indexed_traversal() {
     let plan = PhysicalOp::IndexedTraversal {
         input: Box::new(PhysicalOp::Empty),
         direction: Direction::Outgoing,
-        label: Some("KNOWS".to_string()),
+        labels: vec!["KNOWS".to_string()],
         min_depth: 2,
         depth: 2,
         temporal_context: None,
@@ -946,7 +946,7 @@ fn test_explain_nested_operations() {
                     node_ids: vec![NodeId::new(1).unwrap()],
                 }),
                 direction: Direction::Outgoing,
-                label: Some("KNOWS".to_string()),
+                labels: vec!["KNOWS".to_string()],
                 min_depth: 2,
                 depth: 2,
                 temporal_context: None,
@@ -1332,7 +1332,7 @@ fn optional_apply_op() -> PhysicalOp {
         }),
         steps: vec![OptionalPhysicalStep::Traverse {
             direction: Direction::Outgoing,
-            label: Some("KNOWS".to_string()),
+            labels: vec!["KNOWS".to_string()],
             min_depth: 1,
             depth: 1,
             temporal_context: None,

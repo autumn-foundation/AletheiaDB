@@ -13,6 +13,9 @@ use crate::query::builder::{Query, QueryBuilder};
 use crate::query::ir::{QueryOp, TraversalDepth};
 use crate::{AletheiaDB, query::plan::TemporalContext};
 
+/// A label that no test interns.
+const UNKNOWN: &str = "range_traversal_label_never_interned";
+
 fn props(name: &str) -> PropertyMap {
     PropertyMapBuilder::new().insert("n", name).build()
 }
@@ -52,6 +55,15 @@ fn out(label: &str) -> QueryOp {
     hop(Direction::Outgoing, Some(label), TraversalDepth::Exact(1))
 }
 
+/// A hop over the edges with any of `labels`.
+fn any_of(direction: Direction, labels: &[&str], depth: TraversalDepth) -> QueryOp {
+    QueryOp::TraverseAnyOf {
+        direction,
+        labels: labels.iter().map(ToString::to_string).collect(),
+        depth,
+    }
+}
+
 /// A query from `start` through `hops`, at the time `context`.
 fn query(start: NodeId, hops: &[QueryOp], context: TemporalContext) -> Query {
     let mut query = QueryBuilder::new().start(start).build();
@@ -87,6 +99,35 @@ fn names(db: &AletheiaDB, query: Query) -> Vec<String> {
     let mut names: Vec<_> = rows(db, query).iter().map(name).collect();
     names.sort();
     names
+}
+
+/// A hop over several labels (`[:A|B]`) follows each of them in the range, and
+/// no other edge.
+#[test]
+fn a_hop_follows_every_label_it_names() {
+    let db = AletheiaDB::new().unwrap();
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| node(&db, n));
+    edge(&db, "E", (a, b), 100, Some(200));
+    edge(&db, "F", (a, c), 150, Some(300));
+    edge(&db, "G", (a, d), 100, None);
+
+    type Names = &'static [&'static str];
+    let one = TraversalDepth::Exact(1);
+    let cases: [(Names, (i64, i64), Names); 6] = [
+        (&["E", "F"], (100, 300), &["b", "c"]),
+        (&["E", "F"], (100, 120), &["b"]),
+        (&["E", "F"], (250, 260), &["c"]),
+        (&["F", UNKNOWN], (100, 300), &["c"]),
+        (&[UNKNOWN], (100, 300), &[]),
+        (&[], (100, 300), &["b", "c", "d"]),
+    ];
+    for (labels, (start, end), want) in cases {
+        let hop = any_of(Direction::Outgoing, labels, one);
+        let found = names(&db, query(a, &[hop], between(start, end)));
+        assert_eq!(found, want, "{labels:?} [{start}, {end})");
+    }
+    let hop = any_of(Direction::Incoming, &["E", "F"], one);
+    assert_eq!(names(&db, query(c, &[hop], between(100, 300))), ["a"]);
 }
 
 /// Issue #4149: Alice knew Bob over [100, 200) and knows Carol from 500.
@@ -136,7 +177,7 @@ fn a_range_follows_the_edges_valid_in_it() {
     );
     assert!(names(&db, query(bob, &[incoming], between(300, 400))).is_empty());
     // A label no edge has.
-    let unknown = out("range_traversal_label_never_interned");
+    let unknown = out(UNKNOWN);
     assert!(names(&db, query(alice, &[unknown], between(1, 900))).is_empty());
 }
 
@@ -323,7 +364,7 @@ fn a_range_traversal_stops_at_the_deadline() {
     let traversal = || {
         let hops = RangeHops {
             direction: Direction::Outgoing,
-            label: None,
+            labels: Vec::new(),
             min_depth: 1,
             max_depth: 1,
             valid_range: TimeRange::new(1.into(), 900.into()).unwrap(),
@@ -451,6 +492,8 @@ fn patterns() -> Vec<Vec<QueryOp>> {
             vec![one(None)],
             vec![one(Some("E")), one(Some("F"))],
             vec![one(None), one(None)],
+            vec![any_of(direction, &["E", UNKNOWN], TraversalDepth::Exact(1))],
+            vec![any_of(direction, &["F", "E", "F"], range(1, 3))],
             vec![hop(direction, None, range(1, 3))],
             vec![hop(direction, None, range(2, 3))],
         ]);

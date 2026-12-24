@@ -102,6 +102,8 @@ correctly.
 | `IS NULL` / `IS NOT NULL` | `WHERE n.email IS NULL` | openCypher-correct for both **present** and **absent** properties: a missing property *is* null, so `n.email IS NULL` matches all rows and `IS NOT NULL` matches none (absent-property inversion fixed in #3511) |
 | Outgoing / incoming / undirected | `-[:KNOWS]->`, `<-[:KNOWS]-`, `-[:KNOWS]-` | |
 | Relationship-type traversal | `MATCH (a)-[:KNOWS]->(b) RETURN b` | |
+| Any of several relationship types | `MATCH (a)-[:KNOWS\|LIKES]->(b) RETURN b` | an edge of any listed type matches; the order of the types does not matter. Also works with `*min..max`, `OPTIONAL MATCH` and `AS OF` |
+| Several labels on a node | `MATCH (n:Person:Company) RETURN n` | the node must have every label. A node has one label, so two different labels match nothing |
 | Label on any node of a pattern | `MATCH (a:Person)-[:KNOWS]->(b:Company) RETURN b` | also on middle nodes and in `OPTIONAL MATCH` (#4116) |
 | Variable-length paths | `-[:KNOWS*1..3]->`, `*2`, `*`, `*2..`, `*..2` | **node-distinct / shortest-path reachability** (v1 simplification of trail semantics); open-ended bounds capped at depth 10 |
 | `RETURN` / `RETURN DISTINCT` / `AS` | `RETURN DISTINCT n AS person` | `DISTINCT` dedups by entity id |

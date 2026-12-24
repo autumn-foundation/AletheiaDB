@@ -22,7 +22,9 @@ use crate::storage::historical::HistoricalStorage;
 #[derive(Debug, Clone)]
 pub(crate) struct RangeHops {
     pub(crate) direction: Direction,
-    pub(crate) label: Option<String>,
+    /// Edge labels to follow: an edge with any of them matches. Empty means
+    /// every edge.
+    pub(crate) labels: Vec<String>,
     /// Smallest depth (inclusive) at which a reached node gives a row.
     pub(crate) min_depth: usize,
     /// Largest depth (inclusive).
@@ -182,14 +184,16 @@ impl RangeTraversalIterator {
 
     /// Find every target reachable from `start` during `instants`.
     fn search(&mut self, start: NodeId, instants: ValidInstants) -> Result<Vec<Target>> {
-        let label = match self.hops.label.as_deref() {
-            // A label that is not interned matches no edge.
-            Some(name) => match GLOBAL_INTERNER.get_id(name) {
-                Some(id) => Some(id),
-                None => return Ok(Vec::new()),
-            },
-            None => None,
-        };
+        // A label that is not interned matches no edge.
+        let labels: Vec<(String, InternedString)> = self
+            .hops
+            .labels
+            .iter()
+            .filter_map(|name| Some((name.clone(), GLOBAL_INTERNER.get_id(name)?)))
+            .collect();
+        if labels.is_empty() && !self.hops.labels.is_empty() {
+            return Ok(Vec::new());
+        }
         // A bound edge gives one row per edge, so parallel edges and self-loops
         // must not be skipped. Only a one-hop search can do this and still end.
         let per_edge = self.bind_edge && self.hops.max_depth == 1;
@@ -212,7 +216,7 @@ impl RangeTraversalIterator {
                     self.stopped = true;
                     return Err(error);
                 }
-                for mut hop in self.hops_from(step, label) {
+                for mut hop in self.hops_from(step, &labels) {
                     if !per_edge {
                         let reached = reached.entry(hop.node).or_default();
                         hop.instants = hop.instants.without(reached);
@@ -262,39 +266,65 @@ impl RangeTraversalIterator {
     /// The candidate edges come from the temporal adjacency index and from the
     /// current adjacency, as in an `AS OF` traversal: the index finds an edge
     /// that has ended, and the current adjacency finds an edge with no index
-    /// entry. The edge and node versions then decide what is valid.
-    fn hops_from(&self, step: &Step, label: Option<InternedString>) -> Vec<Hop> {
+    /// entry. The edge and node versions then decide what is valid. An empty
+    /// `labels` follows every edge.
+    fn hops_from(&self, step: &Step, labels: &[(String, InternedString)]) -> Vec<Hop> {
         let RangeHops {
             direction,
             valid_range,
             transaction_time,
             ..
         } = &self.hops;
-        let name = self.hops.label.as_deref();
         // One read lock for all edges of this step.
         let historical = self.historical.read();
         let mut hops = Vec::new();
         if matches!(direction, Direction::Outgoing | Direction::Both) {
-            let mut edges =
-                historical.outgoing_edges_during(step.node, label, valid_range, *transaction_time);
-            match name {
-                Some(name) => edges.extend(
+            let mut edges = Vec::new();
+            if labels.is_empty() {
+                edges = historical.outgoing_edges_during(
+                    step.node,
+                    None,
+                    valid_range,
+                    *transaction_time,
+                );
+                edges.extend(self.current.get_outgoing_edges_iter(step.node));
+            }
+            for (name, id) in labels {
+                edges.extend(historical.outgoing_edges_during(
+                    step.node,
+                    Some(*id),
+                    valid_range,
+                    *transaction_time,
+                ));
+                edges.extend(
                     self.current
                         .get_outgoing_edges_with_label_iter(step.node, name),
-                ),
-                None => edges.extend(self.current.get_outgoing_edges_iter(step.node)),
+                );
             }
             self.follow(&historical, step, edges, true, &mut hops);
         }
         if matches!(direction, Direction::Incoming | Direction::Both) {
-            let mut edges =
-                historical.incoming_edges_during(step.node, label, valid_range, *transaction_time);
-            match name {
-                Some(name) => edges.extend(
+            let mut edges = Vec::new();
+            if labels.is_empty() {
+                edges = historical.incoming_edges_during(
+                    step.node,
+                    None,
+                    valid_range,
+                    *transaction_time,
+                );
+                edges.extend(self.current.get_incoming_edges_iter(step.node));
+            }
+            for (name, id) in labels {
+                edges.extend(historical.incoming_edges_during(
+                    step.node,
+                    Some(*id),
+                    valid_range,
+                    *transaction_time,
+                ));
+                edges.extend(
                     self.current
                         .get_incoming_edges_with_label_iter(step.node, name),
-                ),
-                None => edges.extend(self.current.get_incoming_edges_iter(step.node)),
+                );
             }
             self.follow(&historical, step, edges, false, &mut hops);
         }

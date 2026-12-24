@@ -1803,6 +1803,18 @@ impl ConcurrentWalSystem {
         self.wal.set_next_lsn(lsn);
     }
 
+    /// Move the next LSN to allocate past `lsn - 1` on a promoted replica.
+    ///
+    /// Unlike [`Self::set_next_lsn`], this can run after an append: a
+    /// bootstrap from a snapshot logs the snapshot's constraint declarations
+    /// in the same process (Issue #4059). It never moves the allocator
+    /// backwards, so it cannot cause a duplicate LSN. The caller must make sure
+    /// that no append runs at the same time.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn raise_next_lsn(&self, lsn: LSN) {
+        self.wal.set_next_lsn(lsn);
+    }
+
     /// Get total entries appended.
     pub fn total_appends(&self) -> u64 {
         self.wal.total_appends()
