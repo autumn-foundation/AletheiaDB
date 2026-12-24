@@ -70,6 +70,83 @@ Highlights:
 
 Known issues, all present in 0.4.0 as well:
 
+- Graph traversals (`db.query().start(..).traverse(..)`, AQL `MATCH` hops,
+  the MCP `hybrid_query` hop) no longer build a path for each row when nothing
+  reads it: a query without `with_provenance()` drops the path at the top of
+  the plan, so the traversal now leaves `QueryRow::path` empty from the start.
+  Queries with `with_provenance()`, a temporal align, or an edge variable
+  still get the path. A 2-hop traversal workload makes 52% fewer allocations
+  and runs 12.5% fewer instructions. `TraversalIterator` gains an
+  `emit_paths` builder (on by default).
+- `ORDER BY ... LIMIT k` (and `SKIP s LIMIT k`) in AQL and single-variable
+  Cypher keeps only the first `k` (or `s + k`) sorted rows instead of sorting
+  every matched row: most rows are compared once, against the largest row
+  kept. The rows and their order are unchanged, ties included. A top-10 over
+  4,157 nodes runs 77% fewer instructions. `ResultIterator` gains a
+  `limit_hint` method with a no-op default; `LimitIterator` sends it to its
+  input.
+- Lineage closure queries (`downstream_lineage`, `upstream_lineage`, and the
+  MCP `lineage_downstream` / `lineage_upstream` tools) no longer allocate for
+  each fact they visit: the walk reuses its neighbour buffers. A blast-radius
+  query over a 10,000-fact derivation graph makes 92.6% fewer allocations and
+  runs 28% fewer instructions.
+- History reads of an updated node or edge (`get_node_history`, the MCP
+  `get_node_history` tool, and other reads that go through versions in order)
+  now start from the cached previous write instead of walking the delta chain
+  back to the anchor. Each update also stores a structural carry-forward
+  version, which hid the cached write from the lookup. A history scan of 500
+  nodes with 50 writes each runs 75% fewer instructions.
+- A current-state `WHERE` that combines an equality with other conditions
+  (`MATCH (n:Person) WHERE n.email = 'x' AND n.verified = true`) now uses the
+  property scan, and the equality index when one covers the property, instead
+  of building a row for every node of the label and filtering it. The planner
+  already did this for a lone equality; an `AND` now fuses its first equality
+  and keeps the other conditions as a filter. Rows are unchanged (openCypher
+  three-valued `AND`), and `AS OF` / `BETWEEN` plans are not affected. On the
+  Ledger conjunctive-filter harness, instructions fall 64% at 1,000 nodes, 68%
+  at 5,000 and 70% at 20,000; `email = X AND verified = true` drops from 2.96M
+  to 63K instructions per call and reads 1 node instead of 4,157.
+- A Cypher `MATCH` that returns more than one variable now reads its first
+  node from the equality index when the node has a string or bool equality on
+  an indexed `(label, property)`, inline (`(a:Person {email: 'x'})`) or in
+  `WHERE` (`a.email = 'x'`, `a.email = $e`). It used to visit every node in
+  the database for that variable, so a one-row lookup cost grew with the
+  graph. Rows are unchanged. A number does not use the index, because `=`
+  also matches the other numeric type (`1` = `1.0`) and the index holds no
+  floats. On the Ledger multi-variable harness, `MATCH (a:Person {email: 'x'})
+  -[:KNOWS]->(b:Person) RETURN a.name, b.name` runs 69K instructions per call
+  at 1,000 nodes and 75K at 20,000 (was 755K and 13.5M); the whole workload
+  falls 60% to 62% at 1,000, 5,000 and 20,000 nodes.
+- A `WHERE` with more than one equality now answers the one with an equality
+  index from the index, whatever order the conditions are written in. The
+  planner used to take the first equality: `WHERE n.status = 'pending' AND
+  n.email = 'x'` with only `email` indexed walked every `Person` to match
+  `status`. It now picks the indexed equality whose index holds the fewest
+  nodes for its value and filters the rest. Rows are unchanged. On the Ledger
+  harness with the indexed equality written second, instructions fall 72% at
+  1,000 nodes, 84% at 5,000 and 86% at 20,000.
+- A Cypher `MATCH` that returns more than one variable no longer copies its
+  bound nodes for every edge it walks. It copied them for each edge, also for
+  the edges that `WHERE` then dropped; it now copies them only into a row it
+  keeps. Rows are unchanged. On the Ledger multi-variable harness, the
+  friend-of-a-friend read `MATCH (a:Person)-[:KNOWS]->(b)-[:KNOWS]->(c) WHERE
+  a.city = 'c' AND c.age > 40 ... LIMIT 20` runs 23% fewer instructions at
+  1,000, 5,000 and 20,000 nodes, and the queries allocate 43% fewer blocks.
+- A Cypher `MATCH` that returns more than one variable with `ORDER BY ...
+  LIMIT k` (or `SKIP s LIMIT k`) now keeps only the `s + k` best rows while it
+  orders them, instead of sorting every matched row and then cutting the list.
+  Rows and their order are unchanged, ties included. On the Ledger
+  multi-variable harness the friend-of-a-friend read (about 2,000 matched rows
+  for `LIMIT 20` at 5,000 nodes) runs 10% fewer instructions at 1,000 nodes,
+  15% at 5,000 and 19% at 20,000; the whole workload falls 8%, 12% and 15%.
+- A Cypher `MATCH` that returns more than one variable now tests a `WHERE`
+  condition on its first node while it scans, and copies only the nodes that
+  pass. It used to copy every scanned node first, and to rebuild the literal
+  (`'x'`, `36`, `$p`) for each one. Rows are unchanged. On
+  `bolt_cypher_workload` (2,000 nodes), `WHERE n.name = '...'` runs 31% fewer
+  instructions per query and the workload allocates 64% fewer blocks;
+  `WHERE n.age = ...` runs 10% fewer instructions and allocates 56% fewer
+  bytes.
 - Wrong rows in SQL `MATCH` with a condition on any node but the last (#4146),
   in a leading Cypher `OPTIONAL MATCH` with `AS OF` or `BETWEEN` (#4148), and
   in relationship patterns under `BETWEEN` (#4149). The MCP `query` tool drops
