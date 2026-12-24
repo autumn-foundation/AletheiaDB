@@ -108,9 +108,6 @@ fn cap_traversal_depth(depth: &super::ir::TraversalDepth) -> usize {
 /// Default `top_k` for vector re-rank when the caller does not provide one.
 const DEFAULT_VECTOR_TOP_K: usize = 10;
 
-/// Pseudo-property key used to represent the node label in filter predicates.
-const LABEL_PSEUDO_KEY: &str = "_label";
-
 /// Default property key assumed to hold a node's embedding vector.
 const DEFAULT_EMBEDDING_PROPERTY: &str = "embedding";
 
@@ -343,6 +340,9 @@ impl QueryPlanner {
                     depth: *depth,
                 },
                 QueryOp::Filter(predicate) => OptionalStep::Filter(predicate.clone()),
+                QueryOp::FilterLabel(label) => {
+                    OptionalStep::Filter(super::ir::Predicate::HasLabel(label.clone()))
+                }
                 other => {
                     return Err(Error::Query(QueryError::SyntaxError {
                         message: format!("unsupported operation inside OPTIONAL MATCH: {other:?}"),
@@ -470,10 +470,7 @@ impl QueryPlanner {
             }
 
             QueryOp::FilterLabel(label) => Ok(LogicalOp::unary(
-                UnaryOp::Filter(super::ir::Predicate::Eq {
-                    key: LABEL_PSEUDO_KEY.to_string(),
-                    value: super::ir::PredicateValue::String(label.clone()),
-                }),
+                UnaryOp::Filter(super::ir::Predicate::HasLabel(label.clone())),
                 input,
             )),
 
