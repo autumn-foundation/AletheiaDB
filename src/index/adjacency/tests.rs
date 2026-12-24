@@ -355,8 +355,7 @@ fn test_build_with_many_edges_preallocation() {
         assert_eq!(
             adj.len(),
             expected_degree,
-            "Node {} has an unexpected degree",
-            i
+            "Node {i} has an unexpected degree"
         );
         // All adjacency entries should be valid
         for entry in adj {

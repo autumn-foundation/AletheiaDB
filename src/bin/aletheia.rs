@@ -223,7 +223,7 @@ mod native_cli {
             Some("designate-subject") => crypto_shred_cli::handle_designate_subject(args.collect()),
             #[cfg(feature = "audit-export")]
             Some("erase-subject") => crypto_shred_cli::handle_erase_subject(args.collect()),
-            Some("help") | Some("--help") | Some("-h") | None => {
+            Some("help" | "--help" | "-h") | None => {
                 print_usage();
                 Ok(())
             }
@@ -276,8 +276,8 @@ Usage:\n\
         #[cfg(feature = "parquet")]
         println!(
             "  aletheia import <nodes_file> --format parquet --label L --key COL [--property name:type ...]\n\
-                  [--label-column COL] [--valid-time-column COL]\n\
-                  [--edges FILE --edge-label L --source-key COL --target-key COL\n\
+                  [--mode current|history] [--label-column COL] [--valid-time-column COL]\n\
+                  [--edges FILE --edge-label L|--edge-label-column COL --source-key COL --target-key COL\n\
                    [--edge-property name:type ...] [--edge-valid-time-column COL]]\n\
   aletheia export <out_prefix> --format parquet [--mode current|history]"
         );
@@ -940,7 +940,7 @@ Usage:\n\
         match args.first().map(String::as_str) {
             Some("generate") => keys_generate(&args[1..]),
             // `info` is accepted as an alias for `status`.
-            Some("status") | Some("info") => keys_status(&args[1..]),
+            Some("status" | "info") => keys_status(&args[1..]),
             Some("verify") => keys_verify(&args[1..]),
             Some("rotate") => keys_rotate(&args[1..]),
             Some(sub) => Err(format!("unknown keys subcommand '{sub}'")),
@@ -3408,7 +3408,7 @@ Usage:\n\
 
         let mut stdout = io::stdout().lock();
         match writeln!(stdout, "{rendered}") {
-            Ok(_) => Ok(()),
+            Ok(()) => Ok(()),
             Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
             Err(e) => Err(format!("error writing JSON output: {e}")),
         }
@@ -3419,16 +3419,27 @@ Usage:\n\
     mod parquet_io {
         use super::{arg_value, arg_values, open_configured_db};
         use aletheiadb::api::import::{ColumnType, EdgeMapping, LabelSource, NodeMapping};
+        use std::path::Path;
 
         /// `aletheia import <nodes_file> --format parquet --label L --key COL ...`
         ///
         /// Loads nodes (and optionally edges) from Parquet using the #3211 mapping
         /// contract. `--label`/`--label-column` choose the label source; `--key` names the
         /// business-key column; repeated `--property name:type` add typed property columns
-        /// (`type` in string|int|float|bool|timestamp|embedding).
+        /// (`type` in string|int|float|bool|timestamp|embedding). `--mode history` reads
+        /// history exports and rebuilds each entity's valid-time history (Issue #3990).
         pub(super) fn handle_import(args: Vec<String>) -> Result<(), String> {
             let nodes_file = positional(&args).ok_or_else(usage_import)?;
             require_parquet_format(&args)?;
+            match arg_value(&args, "--mode").as_deref() {
+                None | Some("current") => {}
+                Some("history") => return handle_history_import(&args, &nodes_file),
+                Some(other) => {
+                    return Err(format!(
+                        "unknown --mode '{other}' (expected current|history)"
+                    ));
+                }
+            }
 
             let node_mapping = build_node_mapping(&args)?;
             let db = open_configured_db()?;
@@ -3466,6 +3477,43 @@ Usage:\n\
                 "nodes_imported": node_report.nodes_imported,
                 "edges_imported": edges_imported,
                 "rows_read": node_report.rows_read,
+            });
+            println!(
+                "{}",
+                serde_json::to_string(&value).map_err(|e| format!("failed to render JSON: {e}"))?
+            );
+            Ok(())
+        }
+
+        /// `aletheia import <node_history_file> --format parquet --mode history ...`
+        fn handle_history_import(args: &[String], nodes_file: &str) -> Result<(), String> {
+            let node_mapping = build_node_mapping(args)?;
+            let edges_file = arg_value(args, "--edges");
+            let edges = edges_file
+                .as_deref()
+                .map(|file| Ok::<_, String>((Path::new(file), build_edge_mapping(args)?)))
+                .transpose()?;
+            let db = open_db()?;
+            let report = db
+                .import()
+                .history_from_parquet(nodes_file, node_mapping, edges)
+                .map_err(|e| {
+                    format!(
+                        "history import failed: {e} (import commits in chunks; the database \
+                         may be partially written, so start again with an empty one)"
+                    )
+                })?;
+            let value = serde_json::json!({
+                "ok": true,
+                "mode": "history",
+                "rows_read": report.rows_read,
+                "nodes_imported": report.nodes_imported,
+                "node_slices_imported": report.node_slices_imported,
+                "edges_imported": report.edges_imported,
+                "edge_slices_imported": report.edge_slices_imported,
+                "deleted_nodes": report.deleted_nodes,
+                "deleted_edges": report.deleted_edges,
+                "orphaned_edges": report.orphaned_edges,
             });
             println!(
                 "{}",
@@ -3594,20 +3642,19 @@ Usage:\n\
             Ok(out)
         }
 
-        fn label_source(args: &[String]) -> Result<LabelSource, String> {
-            match (
-                arg_value(args, "--label"),
-                arg_value(args, "--label-column"),
-            ) {
-                (Some(_), Some(_)) => Err("use only one of --label / --label-column".to_string()),
+        /// The label source from `flag` (a fixed label) or `<flag>-column` (a column).
+        fn label_source(args: &[String], flag: &str) -> Result<LabelSource, String> {
+            let column_flag = format!("{flag}-column");
+            match (arg_value(args, flag), arg_value(args, &column_flag)) {
+                (Some(_), Some(_)) => Err(format!("use only one of {flag} / {column_flag}")),
                 (Some(fixed), None) => Ok(LabelSource::fixed(fixed)),
                 (None, Some(col)) => Ok(LabelSource::column(col)),
-                (None, None) => Err("missing required --label or --label-column".to_string()),
+                (None, None) => Err(format!("missing required {flag} or {column_flag}")),
             }
         }
 
         fn build_node_mapping(args: &[String]) -> Result<NodeMapping, String> {
-            let label = label_source(args)?;
+            let label = label_source(args, "--label")?;
             let key =
                 arg_value(args, "--key").ok_or_else(|| "missing required --key".to_string())?;
             let mut mapping = NodeMapping::new(label, key);
@@ -3621,9 +3668,7 @@ Usage:\n\
         }
 
         fn build_edge_mapping(args: &[String]) -> Result<EdgeMapping, String> {
-            let label = arg_value(args, "--edge-label")
-                .map(LabelSource::fixed)
-                .ok_or_else(|| "missing required --edge-label for --edges".to_string())?;
+            let label = label_source(args, "--edge-label")?;
             let source = arg_value(args, "--source-key")
                 .ok_or_else(|| "missing required --source-key for --edges".to_string())?;
             let target = arg_value(args, "--target-key")
@@ -3642,8 +3687,9 @@ Usage:\n\
 
         fn usage_import() -> String {
             "usage: aletheia import <nodes_file> --format parquet --label L --key COL \
+         [--mode current|history] \
          [--property name:type ...] [--label-column COL] [--valid-time-column COL] \
-         [--edges FILE --edge-label L --source-key COL --target-key COL \
+         [--edges FILE --edge-label L|--edge-label-column COL --source-key COL --target-key COL \
          [--edge-property name:type ...] [--edge-valid-time-column COL]] \
          (note: rows commit in chunks, so an error mid-import can leave the database \
          partially written)"
@@ -4978,6 +5024,60 @@ Usage:\n\
                 s("dst"),
             ])
             .expect("mixed import with a node --property must succeed");
+        }
+
+        #[test]
+        fn import_rejects_unknown_mode() {
+            let err = parquet_io::handle_import(vec![
+                s("x.parquet"),
+                s("--format"),
+                s("parquet"),
+                s("--mode"),
+                s("bogus"),
+            ])
+            .unwrap_err();
+            assert!(err.contains("unknown --mode 'bogus'"), "got: {err}");
+        }
+
+        /// `export --mode history` then `import --mode history` accepts both files, with the
+        /// labels read from their columns (Issue #3990).
+        #[test]
+        fn history_export_imports_with_label_columns() {
+            use aletheiadb::AletheiaDB;
+
+            let dir = TempDir::new().unwrap();
+            let db = AletheiaDB::new().unwrap();
+            let a = db.create_node("A", Default::default()).unwrap();
+            let b = db.create_node("B", Default::default()).unwrap();
+            db.create_edge(a, b, "KNOWS", Default::default()).unwrap();
+            let nodes = dir.path().join("x.node_history.parquet");
+            let edges = dir.path().join("x.edge_history.parquet");
+            db.export().node_history_to_parquet(&nodes).unwrap();
+            db.export().edge_history_to_parquet(&edges).unwrap();
+
+            let mut args = vec![
+                s(nodes.to_str().unwrap()),
+                s("--format"),
+                s("parquet"),
+                s("--label-column"),
+                s("label"),
+                s("--key"),
+                s("id"),
+                s("--edges"),
+                s(edges.to_str().unwrap()),
+                s("--edge-label-column"),
+                s("edge_type"),
+                s("--source-key"),
+                s("source_key"),
+                s("--target-key"),
+                s("target_key"),
+            ];
+            // The default mode refuses the files and names the flag.
+            let err = parquet_io::handle_import(args.clone()).unwrap_err();
+            assert!(err.contains("--mode history"), "got: {err}");
+
+            args.extend([s("--mode"), s("history")]);
+            parquet_io::handle_import(args).expect("history import");
         }
 
         #[test]

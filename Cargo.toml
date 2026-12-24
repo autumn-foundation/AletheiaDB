@@ -100,42 +100,22 @@ significant_drop_tightening = "allow"
 # A PR may delete an entry once it fixes that lint everywhere. A PR may not add
 # one. `cargo clippy --fix` fixes every finding of the first group.
 assert_is_empty = "allow"
-bool_to_int_with_if = "allow"
 cast_lossless = "allow"
-cloned_instead_of_copied = "allow"
 derive_partial_eq_without_eq = "allow"
-duration_suboptimal_units = "allow"
-elidable_lifetime_names = "allow"
-equatable_if_let = "allow"
 explicit_iter_loop = "allow"
-filter_map_next = "allow"
-if_not_else = "allow"
-ignored_unit_patterns = "allow"
-implicit_clone = "allow"
 imprecise_flops = "allow"
-inconsistent_struct_constructor = "allow"
 manual_assert = "allow"
-manual_assert_eq = "allow"
-manual_is_variant_and = "allow"
 manual_midpoint = "allow"
-manual_string_new = "allow"
 missing_const_for_fn = "allow"
 must_use_candidate = "allow"
 needless_raw_string_hashes = "allow"
 ptr_as_ptr = "allow"
-range_plus_one = "allow"
-redundant_clone = "allow"
 redundant_closure_for_method_calls = "allow"
 ref_as_ptr = "allow"
 semicolon_if_nothing_returned = "allow"
 single_char_pattern = "allow"
-stable_sort_primitive = "allow"
-string_lit_as_bytes = "allow"
 suboptimal_flops = "allow"
 unchecked_time_subtraction = "allow"
-uninlined_format_args = "allow"
-unnecessary_literal_bound = "allow"
-unnested_or_patterns = "allow"
 use_self = "allow"
 wildcard_imports = "allow"
 # Findings that need a manual fix.
@@ -201,7 +181,6 @@ too_long_first_doc_paragraph = "allow"
 too_many_lines = "allow"
 trivially_copy_pass_by_ref = "allow"
 tuple_array_conversions = "allow"
-unnecessary_box_returns = "allow"
 unnecessary_debug_formatting = "allow"
 unnecessary_wraps = "allow"
 unreadable_literal = "allow"
@@ -239,7 +218,6 @@ portable-atomic = { version = "1.13", features = ["fallback"] }
 simsimd = { version = "~6.5", optional = true }
 arc-swap = "1.9"
 quick_cache = "0.6"
-crossbeam-channel = "0.5"
 bitcode = "0.6"
 thiserror = "2.0"
 smallvec = "1.13"
@@ -739,6 +717,11 @@ required-features = ["cypher"]
 name = "ledger_cypher_multivar_workload"
 required-features = ["cypher"]
 
+# Ledger harness: single-variable Cypher aggregation and implicit grouping.
+[[example]]
+name = "ledger_aggregate_workload"
+required-features = ["cypher"]
+
 # Bolt profiling workload for the MCP apply_batch write path.
 [[example]]
 name = "bolt_batch_workload"
@@ -748,6 +731,12 @@ required-features = ["mcp-server"]
 # thread-spawn wrapper overhead on a cheap read (Issue #3368 residue).
 [[example]]
 name = "bolt_mcp_read_overhead_workload"
+required-features = ["mcp-server"]
+
+# Bolt profiling workload for the MCP `traverse` tool: depth-first walk plus
+# JSON rendering through `AletheiaMcpServer::dispatch_tool_json`.
+[[example]]
+name = "bolt_mcp_traverse_workload"
 required-features = ["mcp-server"]
 
 # Bolt profiling workload for the token-budget response shaper's rung-4

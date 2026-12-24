@@ -122,13 +122,13 @@ impl<'a> SerendipityEngine<'a> {
                 if let Some(best) = &best_route {
                     if score > best.serendipity_score {
                         best_route = Some(ScenicRoute {
-                            path: path.clone(),
+                            path,
                             serendipity_score: score,
                         });
                     }
                 } else {
                     best_route = Some(ScenicRoute {
-                        path: path.clone(),
+                        path,
                         serendipity_score: score,
                     });
                 }
@@ -183,14 +183,11 @@ impl<'a> SerendipityEngine<'a> {
     fn get_vector(&self, node_id: NodeId, property: &str) -> Result<Vec<f32>> {
         let node = self.db.get_node(node_id)?;
         let val = node.properties.get(property).ok_or_else(|| {
-            Error::other(format!(
-                "Property '{}' not found on node {}",
-                property, node_id
-            ))
+            Error::other(format!("Property '{property}' not found on node {node_id}"))
         })?;
         let vec = val
             .as_vector()
-            .ok_or_else(|| Error::other(format!("Property '{}' is not a vector", property)))?;
+            .ok_or_else(|| Error::other(format!("Property '{property}' is not a vector")))?;
         Ok(vec.to_vec())
     }
 }

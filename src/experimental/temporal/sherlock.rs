@@ -263,7 +263,7 @@ impl<'a> Sherlock<'a> {
         // Otherwise, backdated updates could break detection.
 
         // Clone and sort versions by valid_time start
-        let mut versions = history.versions.clone();
+        let mut versions = history.versions;
         versions.sort_by_key(|v| v.temporal.valid_time().start());
 
         // Strategy: Find all occurrences of Clue 0.

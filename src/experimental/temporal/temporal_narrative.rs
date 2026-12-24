@@ -101,7 +101,7 @@ impl<'a> NarrativeGenerator<'a> {
                     version.version_id,
                 );
 
-                description = format!("Version {} updated properties.", version_number);
+                description = format!("Version {version_number} updated properties.");
 
                 // Pre-allocate vector to avoid frequent reallocations
                 changes.reserve(diff.added.len() + diff.removed.len() + diff.modified.len());
@@ -109,13 +109,13 @@ impl<'a> NarrativeGenerator<'a> {
                 // Added properties
                 for (key_id, val) in diff.added.iter() {
                     let key = Self::resolve_key(*key_id);
-                    changes.push(format!("Added property '{}' with value '{}'", key, val));
+                    changes.push(format!("Added property '{key}' with value '{val}'"));
                 }
 
                 // Removed properties (explicitly missing keys)
                 for (key_id, val) in diff.removed.iter() {
                     let key = Self::resolve_key(*key_id);
-                    changes.push(format!("Removed property '{}' (was '{}')", key, val));
+                    changes.push(format!("Removed property '{key}' (was '{val}')"));
                 }
 
                 // Modified properties
@@ -123,11 +123,10 @@ impl<'a> NarrativeGenerator<'a> {
                     let key = Self::resolve_key(*key_id);
                     if new_val.is_null() {
                         // Treat setting to null as removal
-                        changes.push(format!("Removed property '{}' (was '{}')", key, old_val));
+                        changes.push(format!("Removed property '{key}' (was '{old_val}')"));
                     } else {
                         changes.push(format!(
-                            "Modified property '{}' from '{}' to '{}'",
-                            key, old_val, new_val
+                            "Modified property '{key}' from '{old_val}' to '{new_val}'"
                         ));
                     }
                 }
@@ -137,7 +136,7 @@ impl<'a> NarrativeGenerator<'a> {
                 changes.reserve(version.properties.len());
                 for (key_id, val) in version.properties.iter() {
                     let key = Self::resolve_key(*key_id);
-                    changes.push(format!("Initial property '{}': '{}'", key, val));
+                    changes.push(format!("Initial property '{key}': '{val}'"));
                 }
             }
 

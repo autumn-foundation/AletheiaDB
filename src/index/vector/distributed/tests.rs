@@ -3,7 +3,7 @@ use super::*;
 fn create_test_config(num_nodes: usize) -> DistributedVectorConfig {
     let mut config = DistributedVectorConfig::new(4, DistanceMetric::Cosine);
     for i in 0..num_nodes {
-        config = config.with_node(VectorNodeConfig::new(i as u16, format!("node{}:9000", i)));
+        config = config.with_node(VectorNodeConfig::new(i as u16, format!("node{i}:9000")));
     }
     config
 }
@@ -573,7 +573,7 @@ fn test_needs_rebalancing_balanced() -> Result<()> {
     // Threshold of 3.0 should accommodate some variance
     let stats = index.rebalance_stats();
     // The test is that the function works, not that perfect balance is achieved
-    assert!(stats.total_vectors == 30);
+    assert_eq!(stats.total_vectors, 30);
 
     Ok(())
 }
@@ -628,21 +628,21 @@ fn test_node_config_with_timeout() {
 #[test]
 fn test_distributed_error_display() {
     let err = DistributedError::NoNodesAvailable;
-    assert!(format!("{}", err).contains("No nodes available"));
+    assert!(format!("{err}").contains("No nodes available"));
 
     let err = DistributedError::NodeUnavailable {
         node_id: 0,
         reason: "connection refused".to_string(),
     };
-    assert!(format!("{}", err).contains("Node 0"));
-    assert!(format!("{}", err).contains("connection refused"));
+    assert!(format!("{err}").contains("Node 0"));
+    assert!(format!("{err}").contains("connection refused"));
 
     let err = DistributedError::CircuitOpen {
         node_id: 1,
         remaining: Duration::from_secs(10),
     };
-    assert!(format!("{}", err).contains("Circuit breaker"));
-    assert!(format!("{}", err).contains("node 1"));
+    assert!(format!("{err}").contains("Circuit breaker"));
+    assert!(format!("{err}").contains("node 1"));
 }
 
 #[test]
@@ -651,19 +651,19 @@ fn test_distributed_error_display_all_variants() {
         failed_count: 3,
         sample_error: "connection timeout".to_string(),
     };
-    assert!(format!("{}", err).contains("All 3 nodes failed"));
-    assert!(format!("{}", err).contains("connection timeout"));
+    assert!(format!("{err}").contains("All 3 nodes failed"));
+    assert!(format!("{err}").contains("connection timeout"));
 
     let err = DistributedError::Timeout {
         operation: "search".to_string(),
         duration: Duration::from_secs(30),
     };
-    assert!(format!("{}", err).contains("search"));
-    assert!(format!("{}", err).contains("timed out"));
+    assert!(format!("{err}").contains("search"));
+    assert!(format!("{err}").contains("timed out"));
 
     let err = DistributedError::ConfigError("invalid dimensions".to_string());
-    assert!(format!("{}", err).contains("Configuration error"));
-    assert!(format!("{}", err).contains("invalid dimensions"));
+    assert!(format!("{err}").contains("Configuration error"));
+    assert!(format!("{err}").contains("invalid dimensions"));
 }
 
 // ============================================================
@@ -858,7 +858,7 @@ fn test_node_connection_debug() {
     let client = Arc::new(MockVectorNodeClient::new(0, 4, DistanceMetric::Cosine));
     let connection = NodeConnection::new(client, CircuitBreakerConfig::default());
 
-    let debug_str = format!("{:?}", connection);
+    let debug_str = format!("{connection:?}");
     assert!(debug_str.contains("NodeConnection"));
     assert!(debug_str.contains("node_id"));
 }
@@ -874,7 +874,7 @@ fn test_distributed_index_debug() -> Result<()> {
 
     let index = DistributedVectorIndex::new(config, clients)?;
 
-    let debug_str = format!("{:?}", index);
+    let debug_str = format!("{index:?}");
     assert!(debug_str.contains("DistributedVectorIndex"));
     assert!(debug_str.contains("dimensions"));
     assert!(debug_str.contains("node_count"));

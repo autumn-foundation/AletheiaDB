@@ -52,7 +52,7 @@ fn test_dissonance_high() {
     let engine = DissonanceEngine::new(&db);
     let dissonance = engine.calculate_dissonance(a, "vec").unwrap();
 
-    println!("High Dissonance Score: {}", dissonance);
+    println!("High Dissonance Score: {dissonance}");
     assert!(
         dissonance > 0.5,
         "Expected high dissonance for orthogonal connection"
@@ -107,7 +107,7 @@ fn test_dissonance_low() {
     let engine = DissonanceEngine::new(&db);
     let dissonance = engine.calculate_dissonance(a, "vec").unwrap();
 
-    println!("Low Dissonance Score: {}", dissonance);
+    println!("Low Dissonance Score: {dissonance}");
     assert!(
         dissonance < 0.1,
         "Expected low dissonance for similar connection"

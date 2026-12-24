@@ -22,15 +22,14 @@ fn test_regression_deserialize_invariants() {
     match result {
         Ok((range, _)) => {
             panic!(
-                "CRITICAL: Deserialization should have rejected start > end, but got: {:?}",
-                range
+                "CRITICAL: Deserialization should have rejected start > end, but got: {range:?}"
             );
         }
         Err(StorageError::CorruptedData(msg)) => {
-            println!("Correctly rejected start > end: {}", msg);
+            println!("Correctly rejected start > end: {msg}");
             assert!(msg.contains("start 2000.0 > end 1000.0"));
         }
-        Err(e) => panic!("Expected CorruptedData error, got: {:?}", e),
+        Err(e) => panic!("Expected CorruptedData error, got: {e:?}"),
     }
 }
 
@@ -48,15 +47,14 @@ fn test_regression_timestamp_max_variant() {
     match result_ts {
         Ok((ts, _)) => {
             panic!(
-                "CRITICAL: Deserialization should have rejected i64::MAX with logical > 0, but got: {:?}",
-                ts
+                "CRITICAL: Deserialization should have rejected i64::MAX with logical > 0, but got: {ts:?}"
             );
         }
         Err(StorageError::CorruptedData(msg)) => {
-            println!("Correctly rejected invalid TIMESTAMP_MAX: {}", msg);
+            println!("Correctly rejected invalid TIMESTAMP_MAX: {msg}");
             assert!(msg.contains("non-zero logical counter: 1"));
         }
-        Err(e) => panic!("Expected CorruptedData error, got: {:?}", e),
+        Err(e) => panic!("Expected CorruptedData error, got: {e:?}"),
     }
 }
 
@@ -73,7 +71,7 @@ fn test_regression_duration_panic() {
     let duration = range_overflow.duration_micros();
     match duration {
         Some(d) => {
-            println!("Duration: {}", d);
+            println!("Duration: {d}");
             assert_eq!(d, i64::MAX, "Expected saturated duration i64::MAX");
         }
         None => panic!("Expected finite duration, got None (current)"),

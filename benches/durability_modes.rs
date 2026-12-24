@@ -885,6 +885,7 @@ fn bench_wal_append(c: &mut Criterion) {
             b.iter(|| {
                 let operation = match *op_type {
                     "create_node" => WalOperation::CreateNode {
+                        version_id: None,
                         node_id: black_box(aletheiadb::core::id::NodeId::new(1).unwrap()),
                         label: GLOBAL_INTERNER.intern("Person").unwrap(),
                         properties: PropertyMapBuilder::new().build(),
@@ -892,6 +893,7 @@ fn bench_wal_append(c: &mut Criterion) {
                         provenance: None,
                     },
                     "create_edge" => WalOperation::CreateEdge {
+                        version_id: None,
                         edge_id: black_box(aletheiadb::core::id::EdgeId::new(1).unwrap()),
                         source: aletheiadb::core::id::NodeId::new(1).unwrap(),
                         target: aletheiadb::core::id::NodeId::new(2).unwrap(),
@@ -944,6 +946,7 @@ fn bench_wal_throughput(c: &mut Criterion) {
                 let start_lsn = wal.current_lsn();
                 for i in 0..1000 {
                     let operation = WalOperation::CreateNode {
+                        version_id: None,
                         node_id: aletheiadb::core::id::NodeId::new(i).unwrap(),
                         label: GLOBAL_INTERNER.intern("Person").unwrap(),
                         properties: PropertyMapBuilder::new().build(),
@@ -991,6 +994,7 @@ fn bench_wal_with_sync(c: &mut Criterion) {
 
             b.iter(|| {
                 let operation = WalOperation::CreateNode {
+                    version_id: None,
                     node_id: aletheiadb::core::id::NodeId::new(1).unwrap(),
                     label: GLOBAL_INTERNER.intern("Person").unwrap(),
                     properties: PropertyMapBuilder::new().build(),

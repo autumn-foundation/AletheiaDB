@@ -396,3 +396,74 @@ async fn x_api_key_metrics_read_tool_denied_403_with_details() {
     assert_eq!(body["error"]["details"]["required_class"], "read");
     assert_eq!(body["error"]["details"]["principal_role"], "metrics");
 }
+
+// ════════════════════════════════════════════════════════════════════════════
+// Failed tool calls carry `isError: true`, as on stdio (Issue #4010).
+// ════════════════════════════════════════════════════════════════════════════
+
+/// Call `tool` on `/mcp` and return its result object and its parsed payload.
+async fn tool_result(
+    client: &autumn_web::test::TestClient,
+    tool: &str,
+    arguments: Value,
+) -> (Value, Value) {
+    let rpc = json!({
+        "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments }
+    });
+    let resp = client.post("/mcp").json(&rpc).send().await;
+    assert_eq!(resp.status.as_u16(), 200, "{tool}: {}", resp.text());
+    let body: Value = serde_json::from_str(&resp.text()).expect("json-rpc body");
+    let result = body["result"].clone();
+    let text = result["content"][0]["text"].as_str().expect("text");
+    let payload = serde_json::from_str(text).expect("the text is the bare payload");
+    (result, payload)
+}
+
+/// A failed read, a failed write, a refused delete, and a failure through
+/// `call_tool` are all flagged, and the envelope text is unchanged.
+#[tokio::test]
+async fn failed_tool_calls_are_flagged_is_error() {
+    use aletheia_server::{SecurityConfig, build_server_client_with_config};
+    use autumn_web::mcp::McpCatalog;
+
+    let (db, node) = db_with_node();
+    let empty = PropertyMapBuilder::new().build();
+    db.create_edge(node, node, "KNOWS", empty).expect("edge");
+    let cfg = SecurityConfig::new(keyed_store(), AuthMode::Anonymous)
+        .with_mcp_catalog(McpCatalog::Progressive);
+    let client = build_server_client_with_config(db, cfg);
+
+    let update = json!({"body": {"node_id": 999, "properties": {"a": 1}}});
+    let delete = json!({"body": {"node_id": node.as_u64()}});
+    let wrapped = json!({"name": "get_node", "arguments": {"id": 999}});
+    for (tool, arguments, code) in [
+        ("get_node", json!({"id": 999}), "NOT_FOUND"),
+        ("get_node", json!({"node_id": 999}), "NOT_FOUND"),
+        ("update_node", update, "NOT_FOUND"),
+        ("delete_node", delete, "FAILED_PRECONDITION"),
+        ("call_tool", wrapped, "NOT_FOUND"),
+    ] {
+        let (result, payload) = tool_result(&client, tool, arguments).await;
+        assert_eq!(payload["error"]["code"], code, "{tool}: {payload}");
+        assert_eq!(result["isError"], json!(true), "{tool}: {result}");
+    }
+}
+
+/// Stored data shaped like an error envelope does not flag a successful read.
+#[tokio::test]
+async fn a_node_with_an_error_property_is_not_flagged() {
+    let db = Arc::new(AletheiaDB::new().expect("db"));
+    let stored = r#"{"code":"NOT_FOUND","message":"m","retriable":false}"#;
+    let node = db
+        .create_node(
+            "error",
+            PropertyMapBuilder::new().insert("error", stored).build(),
+        )
+        .expect("node");
+    let client = build_server_client(db, keyed_store(), AuthMode::Anonymous);
+
+    let (result, payload) = tool_result(&client, "get_node", json!({"id": node.as_u64()})).await;
+    assert_eq!(payload["properties"]["error"], stored, "{payload}");
+    assert_eq!(result["isError"], json!(false), "{result}");
+}

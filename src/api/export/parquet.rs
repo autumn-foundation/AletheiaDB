@@ -39,29 +39,38 @@ use crate::db::AletheiaDB;
 
 use super::ExportReport;
 
+/// File-level metadata key: the schema version. Its presence marks a file as an export.
+pub(crate) const META_SCHEMA_VERSION: &str = "aletheiadb.schema_version";
+/// File-level metadata key: `current` or `history`.
+pub(crate) const META_MODE: &str = "aletheiadb.mode";
+/// File-level metadata key: `node` or `edge`.
+pub(crate) const META_ENTITY: &str = "aletheiadb.entity";
+/// [`META_MODE`] value of a history file.
+pub(crate) const MODE_HISTORY: &str = "history";
+
 /// Schema version stamped into the file-level metadata.
 const SCHEMA_VERSION: &str = "1";
 
 // Fixed column names (the documented, stable schema).
-const COL_ID: &str = "id";
+pub(crate) const COL_ID: &str = "id";
 const COL_LABEL: &str = "label";
 const COL_VALID_TIME: &str = "valid_time";
 const COL_EDGE_TYPE: &str = "edge_type";
 const COL_SOURCE_KEY: &str = "source_key";
 const COL_TARGET_KEY: &str = "target_key";
 const COL_VERSION: &str = "version";
-const COL_VALID_FROM: &str = "valid_from";
-const COL_VALID_TO: &str = "valid_to";
+pub(crate) const COL_VALID_FROM: &str = "valid_from";
+pub(crate) const COL_VALID_TO: &str = "valid_to";
 const COL_TRANSACTION_TIME: &str = "transaction_time";
-const COL_TRANSACTION_TO: &str = "transaction_to";
+pub(crate) const COL_TRANSACTION_TO: &str = "transaction_to";
 const COL_TOMBSTONE: &str = "tombstone";
-const COL_STRUCTURAL: &str = "structural";
+pub(crate) const COL_STRUCTURAL: &str = "structural";
 const COL_PROV_SOURCE: &str = "provenance_source";
 const COL_PROV_CONFIDENCE: &str = "provenance_confidence";
 const COL_PROV_NOTE: &str = "provenance_note";
 const COL_PROV_CORRELATION_ID: &str = "provenance_correlation_id";
 const COL_PROV_PRINCIPAL: &str = "provenance_principal";
-const COL_PROPERTIES_JSON: &str = "properties_json";
+pub(crate) const COL_PROPERTIES_JSON: &str = "properties_json";
 
 /// The native columnar type chosen for a property key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -526,12 +535,9 @@ fn ts_datatype() -> DataType {
 /// File-level metadata describing the export.
 fn file_metadata(mode: &str, entity: &str) -> HashMap<String, String> {
     let mut md = HashMap::new();
-    md.insert(
-        "aletheiadb.schema_version".to_string(),
-        SCHEMA_VERSION.to_string(),
-    );
-    md.insert("aletheiadb.mode".to_string(), mode.to_string());
-    md.insert("aletheiadb.entity".to_string(), entity.to_string());
+    md.insert(META_SCHEMA_VERSION.to_string(), SCHEMA_VERSION.to_string());
+    md.insert(META_MODE.to_string(), mode.to_string());
+    md.insert(META_ENTITY.to_string(), entity.to_string());
     md
 }
 
@@ -977,11 +983,11 @@ pub(super) fn export_node_history(
         Field::new(COL_LABEL, DataType::Utf8, false),
     ];
     let prop_fields = prop_schema.fields();
-    fields.extend(prop_fields.clone());
+    fields.extend(prop_fields);
     fields.extend(history_tail_fields());
     let schema = Arc::new(Schema::new_with_metadata(
         fields,
-        file_metadata("history", "node"),
+        file_metadata(MODE_HISTORY, "node"),
     ));
 
     let mut writer = StreamWriter::create(path, schema, batch_size)?;
@@ -1061,7 +1067,7 @@ pub(super) fn export_edge_history(
     fields.extend(history_tail_fields());
     let schema = Arc::new(Schema::new_with_metadata(
         fields,
-        file_metadata("history", "edge"),
+        file_metadata(MODE_HISTORY, "edge"),
     ));
 
     let mut writer = StreamWriter::create(path, schema, batch_size)?;

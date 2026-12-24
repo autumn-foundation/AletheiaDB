@@ -197,7 +197,6 @@ dependencies = [
  "comfy-table",
  "crc32fast",
  "criterion",
- "crossbeam-channel",
  "crossterm",
  "csv",
  "dashmap",

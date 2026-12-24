@@ -234,7 +234,7 @@ impl TemporalAdjacencyIndex {
             // Check capacity for BOTH indexes while holding both locks
             if outgoing_lock.len() >= self.config.max_entries_per_node {
                 return Err(StorageError::CapacityExceeded {
-                    resource: format!("temporal adjacency outgoing entries for node {}", source),
+                    resource: format!("temporal adjacency outgoing entries for node {source}"),
                     current: outgoing_lock.len(),
                     limit: self.config.max_entries_per_node,
                 });
@@ -242,7 +242,7 @@ impl TemporalAdjacencyIndex {
 
             if incoming_lock.len() >= self.config.max_entries_per_node {
                 return Err(StorageError::CapacityExceeded {
-                    resource: format!("temporal adjacency incoming entries for node {}", source),
+                    resource: format!("temporal adjacency incoming entries for node {source}"),
                     current: incoming_lock.len(),
                     limit: self.config.max_entries_per_node,
                 });
@@ -291,7 +291,7 @@ impl TemporalAdjacencyIndex {
             // Check capacity while holding both locks
             if outgoing_lock.len() >= self.config.max_entries_per_node {
                 return Err(StorageError::CapacityExceeded {
-                    resource: format!("temporal adjacency entries for node {}", source),
+                    resource: format!("temporal adjacency entries for node {source}"),
                     current: outgoing_lock.len(),
                     limit: self.config.max_entries_per_node,
                 });
@@ -299,7 +299,7 @@ impl TemporalAdjacencyIndex {
 
             if incoming_lock.len() >= self.config.max_entries_per_node {
                 return Err(StorageError::CapacityExceeded {
-                    resource: format!("temporal adjacency entries for node {}", target),
+                    resource: format!("temporal adjacency entries for node {target}"),
                     current: incoming_lock.len(),
                     limit: self.config.max_entries_per_node,
                 });
@@ -341,7 +341,7 @@ impl TemporalAdjacencyIndex {
             // Check capacity while holding both locks
             if outgoing_lock.len() >= self.config.max_entries_per_node {
                 return Err(StorageError::CapacityExceeded {
-                    resource: format!("temporal adjacency entries for node {}", source),
+                    resource: format!("temporal adjacency entries for node {source}"),
                     current: outgoing_lock.len(),
                     limit: self.config.max_entries_per_node,
                 });
@@ -349,7 +349,7 @@ impl TemporalAdjacencyIndex {
 
             if incoming_lock.len() >= self.config.max_entries_per_node {
                 return Err(StorageError::CapacityExceeded {
-                    resource: format!("temporal adjacency entries for node {}", target),
+                    resource: format!("temporal adjacency entries for node {target}"),
                     current: incoming_lock.len(),
                     limit: self.config.max_entries_per_node,
                 });

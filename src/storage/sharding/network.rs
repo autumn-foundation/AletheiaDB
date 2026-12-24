@@ -50,7 +50,7 @@ impl fmt::Display for NetworkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             NetworkError::ConnectionFailed { shard_id, reason } => {
-                write!(f, "Connection to {} failed: {}", shard_id, reason)
+                write!(f, "Connection to {shard_id} failed: {reason}")
             }
             NetworkError::Timeout {
                 shard_id,
@@ -59,8 +59,7 @@ impl fmt::Display for NetworkError {
             } => {
                 write!(
                     f,
-                    "Operation '{}' on {} timed out after {:?}",
-                    operation, shard_id, duration
+                    "Operation '{operation}' on {shard_id} timed out after {duration:?}"
                 )
             }
             NetworkError::CircuitOpen {
@@ -75,13 +74,13 @@ impl fmt::Display for NetworkError {
                 )
             }
             NetworkError::ShardUnavailable(shard_id) => {
-                write!(f, "Shard {} is unavailable", shard_id)
+                write!(f, "Shard {shard_id} is unavailable")
             }
             NetworkError::SerializationError(msg) => {
-                write!(f, "Serialization error: {}", msg)
+                write!(f, "Serialization error: {msg}")
             }
             NetworkError::ProtocolError(msg) => {
-                write!(f, "Protocol error: {}", msg)
+                write!(f, "Protocol error: {msg}")
             }
             NetworkError::PoolExhausted {
                 shard_id,
@@ -89,8 +88,7 @@ impl fmt::Display for NetworkError {
             } => {
                 write!(
                     f,
-                    "Connection pool exhausted for {} (max: {})",
-                    shard_id, max_connections
+                    "Connection pool exhausted for {shard_id} (max: {max_connections})"
                 )
             }
         }

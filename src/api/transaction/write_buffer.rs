@@ -468,13 +468,14 @@ impl From<&BufferedWrite> for crate::storage::wal::WalOperation {
         match write {
             BufferedWrite::CreateNode {
                 node_id,
+                version_id,
                 label,
                 properties,
                 valid_from,
                 provenance,
-                ..
             } => crate::storage::wal::WalOperation::CreateNode {
                 node_id: *node_id,
+                version_id: Some(*version_id),
                 label: *label,
                 properties: properties.clone(),
                 valid_from: *valid_from,
@@ -482,15 +483,16 @@ impl From<&BufferedWrite> for crate::storage::wal::WalOperation {
             },
             BufferedWrite::CreateEdge {
                 edge_id,
+                version_id,
                 source,
                 target,
                 label,
                 properties,
                 valid_from,
                 provenance,
-                ..
             } => crate::storage::wal::WalOperation::CreateEdge {
                 edge_id: *edge_id,
+                version_id: Some(*version_id),
                 source: *source,
                 target: *target,
                 label: *label,

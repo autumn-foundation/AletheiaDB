@@ -341,7 +341,7 @@ fn test_plan_explain() {
     // Get explain output from the root operation
     let explain = plan.root.explain();
     assert!(!explain.is_empty());
-    println!("Plan explanation:\n{}", explain);
+    println!("Plan explanation:\n{explain}");
     println!("✓ Plan explain works");
 }
 
@@ -947,7 +947,7 @@ fn test_execute_temporal_node_lookup_returns_historical_state() {
             "premise: the successor version's valid_from must be strictly later"
         );
         let midpoint = ((start.wallclock() + next_start.wallclock()) / 2).into();
-        println!("DEBUG: Using midpoint timestamp: {}", midpoint);
+        println!("DEBUG: Using midpoint timestamp: {midpoint}");
         midpoint
     };
 
@@ -1317,8 +1317,7 @@ fn test_query_with_invalid_node_id() {
     if let Err(e) = collection_result {
         assert!(
             matches!(e, Error::Storage(StorageError::NodeNotFound(_))),
-            "Expected NodeNotFound error, but got {:?}",
-            e
+            "Expected NodeNotFound error, but got {e:?}"
         );
     }
 

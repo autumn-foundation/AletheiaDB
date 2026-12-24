@@ -155,8 +155,8 @@ impl RecoveryProgress {
         println!("\n✓ Recovery completed!");
         println!("\nRecovery Statistics:");
         println!("  Total Operations: {}", self.total_operations);
-        println!("  Time Elapsed: {:.2}s", elapsed);
-        println!("  Average Speed: {:.0} ops/sec", ops_per_sec);
+        println!("  Time Elapsed: {elapsed:.2}s");
+        println!("  Average Speed: {ops_per_sec:.0} ops/sec");
     }
 }
 
@@ -190,8 +190,9 @@ fn main() -> Result<()> {
     for i in 1..=5000 {
         let node_id = NodeId::new(i)?;
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
-            label: GLOBAL_INTERNER.intern(format!("Node{}", i)).unwrap(),
+            label: GLOBAL_INTERNER.intern(format!("Node{i}")).unwrap(),
             properties: PropertyMapBuilder::new().insert("id", i as i64).build(),
             valid_from: time::now(),
             provenance: None,
@@ -205,6 +206,7 @@ fn main() -> Result<()> {
         let edge_id = EdgeId::new(i)?;
 
         wal.append(WalOperation::CreateEdge {
+            version_id: None,
             edge_id,
             source,
             target,
@@ -236,7 +238,7 @@ fn main() -> Result<()> {
     println!("✓ Scanning WAL to determine total operations...");
     let start_lsn = LSN::initial();
     let total_ops = count_wal_entries(&wal_recovery, start_lsn)?;
-    println!("✓ Found {} WAL entries to replay\n", total_ops);
+    println!("✓ Found {total_ops} WAL entries to replay\n");
 
     // Create progress tracker
     let mut progress = RecoveryProgress::new(total_ops);
