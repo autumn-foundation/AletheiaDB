@@ -46,7 +46,10 @@ COPY . .
 # share dependency compilation. `--locked` keeps the image reproducible
 # against Cargo.lock. `aletheia` has no required-features, so the
 # http-server,mcp-server feature set is a superset that still builds it.
-RUN cargo build --release --locked \
+# Bookworm's GCC 12 cannot compile NumKong 7.8.7's ARM NEON signed dot-product
+# kernel at the portable ARMv8 baseline. Let NumKong dispatch to its other
+# kernels. The override is read only when probing ARM instruction sets.
+RUN NK_TARGET_NEONSDOT=0 cargo build --release --locked \
         --features http-server,mcp-server \
         --bin aletheia-server \
         --bin aletheia-mcp \
@@ -86,8 +89,8 @@ ARG ALETHEIADB_VERSION=dev
 ARG VCS_REF=unknown
 LABEL org.opencontainers.image.title="AletheiaDB" \
       org.opencontainers.image.description="High-performance bi-temporal graph database (HTTP + MCP server)" \
-      org.opencontainers.image.source="https://github.com/madmax983/AletheiaDB" \
-      org.opencontainers.image.documentation="https://github.com/madmax983/AletheiaDB/blob/trunk/docs/guides/docker.md" \
+      org.opencontainers.image.source="https://github.com/autumn-foundation/AletheiaDB" \
+      org.opencontainers.image.documentation="https://github.com/autumn-foundation/AletheiaDB/blob/trunk/docs/guides/docker.md" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${ALETHEIADB_VERSION}" \
       org.opencontainers.image.revision="${VCS_REF}"
