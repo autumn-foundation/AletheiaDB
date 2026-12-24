@@ -449,6 +449,41 @@ impl AletheiaDB {
             })
     }
 
+    /// Filter-complete k-NN on the index of `property`, restricted to `scope`
+    /// and, when given, to nodes with `label`.
+    ///
+    /// Both tests run inside the index search, which widens until it has `k`
+    /// matches or has seen every candidate.
+    ///
+    /// # Errors
+    ///
+    /// See
+    /// [`find_similar_by_embedding_scoped`](Self::find_similar_by_embedding_scoped).
+    #[cfg(feature = "mcp-server")]
+    pub(crate) fn find_similar_in_labeled_scoped(
+        &self,
+        property: &str,
+        embedding: &[f32],
+        k: usize,
+        label: Option<&str>,
+        scope: &NamespaceScope,
+    ) -> Result<Vec<(NodeId, f32)>> {
+        self.validate_scope(scope)?;
+        let label = match label {
+            Some(label) => match crate::core::interning::GLOBAL_INTERNER.get_id(label) {
+                Some(id) => Some(id),
+                // No node was ever written with this label.
+                None => return Ok(Vec::new()),
+            },
+            None => None,
+        };
+        let resolved = scope.resolve();
+        self.find_similar_with_predicate(property, embedding, k, |id| {
+            self.scope_contains_current_node(*id, &resolved)
+                && label.is_none_or(|label| self.current.node_has_label_ungated(*id, label))
+        })
+    }
+
     /// Get a node reconstructed at a bi-temporal point, visible only in `scope`
     /// (Issue #3349, PR2 / test T7).
     ///

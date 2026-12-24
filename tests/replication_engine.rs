@@ -18,6 +18,7 @@
 //!    `state: "resync_required"` and freezes applied progress.
 //! 8. Promotion: role flip, LSN continuity, and pre-promotion data/history
 //!    intact.
+//!    Declared unique constraints bind on the promoted node (Issue #4059).
 //! 9. Lag/stats: `entries_behind` is nonzero while behind, zero once caught up.
 //!
 //! Run with: `cargo test --test replication_engine`
@@ -29,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use aletheiadb::api::transaction::{WriteOps, WriteRequestOptions};
 use aletheiadb::config::{AletheiaDBConfig, WalConfigBuilder};
-use aletheiadb::core::error::Result;
+use aletheiadb::core::error::{ConstraintError, Error, Result};
 use aletheiadb::core::temporal::time;
 use aletheiadb::storage::index_persistence::PersistenceConfig;
 use aletheiadb::{
@@ -707,6 +708,151 @@ fn promotion_flips_role_and_preserves_data_and_history() {
         name_of(&replica, alice),
         Some(name_of(&primary, alice).unwrap())
     );
+}
+
+fn email(value: &str) -> PropertyMap {
+    PropertyMapBuilder::new().insert("email", value).build()
+}
+
+/// Assert that a second `Person` with `value` is refused, and that the error
+/// names `owner`.
+fn assert_email_taken(db: &AletheiaDB, value: &str, owner: aletheiadb::core::id::NodeId) {
+    match db.create_node("Person", email(value)) {
+        Err(Error::Constraint(ConstraintError::UniqueViolation {
+            existing_node_id, ..
+        })) => assert_eq!(existing_node_id, owner, "wrong owner for {value}"),
+        other => panic!("expected UniqueViolation for {value}, got {other:?}"),
+    }
+}
+
+fn wait_for_lsn_parity(primary: &AletheiaDB, replica: &AletheiaDB) {
+    // The last write is a marker node: once it is visible, so is all before it.
+    let marker = primary
+        .create_node("Marker", props("marker"))
+        .expect("create marker");
+    assert!(
+        wait_until(Duration::from_secs(10), || replica.get_node(marker).is_ok()),
+        "replica did not catch up: {:?}",
+        replica.replication_progress()
+    );
+}
+
+/// Issue #4059: values that arrived through replication are reserved after
+/// promotion, and only the values that current state holds.
+#[test]
+fn unique_constraint_binds_after_promotion() {
+    let (_primary_dir, primary) = build_durable_primary();
+    let primary = Arc::new(primary);
+    primary
+        .unique_constraint("Person", "email")
+        .enable()
+        .expect("enable");
+    let a = primary.create_node("Person", email("a@x")).expect("a");
+    let b = primary.create_node("Person", email("b@x")).expect("b");
+    let c = primary.create_node("Person", email("c@x")).expect("c");
+    primary
+        .update_node_with_valid_time(b, email("b2@x"), None)
+        .expect("update b");
+    primary.write(|tx| tx.delete_node(c)).expect("delete c");
+
+    let replica = AletheiaDB::new().expect("create replica");
+    replica
+        .start_replication(
+            Box::new(InProcessSource::new(Arc::clone(&primary))),
+            fast_opts(),
+        )
+        .expect("start replication");
+    wait_for_lsn_parity(&primary, &replica);
+    replica.promote_to_primary().expect("promote");
+
+    assert_email_taken(&replica, "a@x", a);
+    assert_email_taken(&replica, "b2@x", b);
+    // The update and the delete freed these.
+    replica
+        .create_node("Person", email("b@x"))
+        .expect("b@x is free");
+    replica
+        .create_node("Person", email("c@x"))
+        .expect("c@x is free");
+}
+
+/// A bootstrapped replica reserves the snapshot's values when it opens. A
+/// streamed update or delete must not leave those reservations behind.
+#[test]
+fn promotion_drops_reservations_that_replication_made_stale() {
+    let (_primary_dir, primary) = build_durable_primary();
+    let primary = Arc::new(primary);
+    primary
+        .unique_constraint("Person", "email")
+        .enable()
+        .expect("enable");
+    let a = primary.create_node("Person", email("a@x")).expect("a");
+    let b = primary.create_node("Person", email("b@x")).expect("b");
+
+    let replica_dir = tempfile::tempdir().expect("replica tempdir");
+    let replica = AletheiaDB::bootstrap_replica(
+        Box::new(InProcessSource::new(Arc::clone(&primary))),
+        replica_dir.path(),
+        fast_opts(),
+    )
+    .expect("bootstrap replica");
+    primary
+        .update_node_with_valid_time(a, email("a2@x"), None)
+        .expect("update a");
+    primary.write(|tx| tx.delete_node(b)).expect("delete b");
+    // `a@x` moves to a new owner.
+    let d = primary.create_node("Person", email("a@x")).expect("d");
+    wait_for_lsn_parity(&primary, &replica);
+    replica.promote_to_primary().expect("promote");
+
+    assert_email_taken(&replica, "a2@x", a);
+    assert_email_taken(&replica, "a@x", d);
+    replica
+        .create_node("Person", email("b@x"))
+        .expect("b@x is free");
+}
+
+/// The applier never writes the local WAL, so promotion must record the
+/// replicated constraint set there: a restart of the promoted node keeps the
+/// constraints that the primary declared and not those that it dropped.
+#[test]
+fn promoted_constraints_survive_a_restart() {
+    let (_primary_dir, primary) = build_durable_primary();
+    let primary = Arc::new(primary);
+    primary
+        .unique_constraint("Person", "name")
+        .enable()
+        .expect("enable name");
+
+    let replica_dir = tempfile::tempdir().expect("replica tempdir");
+    let a = {
+        // The snapshot declares `name` in the replica's own WAL.
+        let replica = AletheiaDB::bootstrap_replica(
+            Box::new(InProcessSource::new(Arc::clone(&primary))),
+            replica_dir.path(),
+            fast_opts(),
+        )
+        .expect("bootstrap replica");
+        primary
+            .disable_unique_constraint("Person", "name")
+            .expect("disable name");
+        primary
+            .unique_constraint("Person", "email")
+            .enable()
+            .expect("enable email");
+        let a = primary.create_node("Person", email("a@x")).expect("a");
+        wait_for_lsn_parity(&primary, &replica);
+        let report = replica.promote_to_primary().expect("promote");
+        assert_eq!(report.index_persist_error, None);
+        a
+    };
+
+    let reopened = AletheiaDB::open(replica_dir.path()).expect("reopen");
+    assert_eq!(
+        reopened.list_unique_constraints(),
+        vec![("Person".to_string(), "email".to_string())]
+    );
+    assert_email_taken(&reopened, "a@x", a);
 }
 
 // ---------------------------------------------------------------------------

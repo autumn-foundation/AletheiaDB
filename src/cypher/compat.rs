@@ -370,6 +370,24 @@ fn supported_execute_cases() -> Vec<Case> {
         ),
         Case::new(
             "patterns",
+            "out_edge_any_of_two_types",
+            "MATCH (a:Person {name: 'Alice'})-[:KNOWS|WORKS_AT]->(c) RETURN c",
+            Executes(2),
+        ),
+        Case::new(
+            "patterns",
+            "out_edge_any_of_two_types_other_order",
+            "MATCH (a:Person {name: 'Alice'})-[:WORKS_AT|KNOWS]->(c) RETURN c",
+            Executes(2),
+        ),
+        Case::new(
+            "patterns",
+            "first_node_two_labels_matches_nothing",
+            "MATCH (n:Person:Company) RETURN n",
+            Executes(0),
+        ),
+        Case::new(
+            "patterns",
             "out_edge_all_persons",
             "MATCH (a:Person)-[:KNOWS]->(b) RETURN b",
             Executes(3),

@@ -148,7 +148,7 @@ fn bench_cost_estimation(c: &mut Criterion) {
                 node_ids: vec![node_ids[0]],
             }),
             direction: aletheiadb::query::ir::Direction::Outgoing,
-            label: Some("KNOWS".to_string()),
+            labels: vec!["KNOWS".to_string()],
             min_depth: 2,
             depth: 2,
             temporal_context: None,
