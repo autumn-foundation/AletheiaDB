@@ -153,6 +153,10 @@ In short:
 
 Highlights:
 
+- `aletheiadb` no longer depends on `crossbeam-channel`. Nothing in the crate
+  imported it, so the API is unchanged; a default build compiles one crate
+  fewer, and the Python SDK and fuzz lockfiles each drop one package.
+
 - **Strings survive a restart.** Each index directory keeps an append-only
   string table, so index files never resolve to the wrong string.
 - **Post-quantum signatures and CNSA 2.0 hashing.** Audit exports and erasure
