@@ -403,8 +403,8 @@
 <a href=#403 id=403 data-nosnippet>403</a>}
 <a href=#404 id=404 data-nosnippet>404</a>
 <a href=#405 id=405 data-nosnippet>405</a><span class="doccomment">/// Emit a LOUD warning under either logging configuration, matching the crate's
-<a href=#406 id=406 data-nosnippet>406</a>/// `observability`-gated logging style (mirrors `log_registry_warning` in
-<a href=#407 id=407 data-nosnippet>407</a>/// `src/db/snapshot.rs`).
+<a href=#406 id=406 data-nosnippet>406</a>/// `observability`-gated logging style (mirrors `log_sidecar_warning` in
+<a href=#407 id=407 data-nosnippet>407</a>/// `src/storage/durable_write.rs`).
 <a href=#408 id=408 data-nosnippet>408</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>log_authority_warning(message: <span class="kw-2">&amp;</span>str) {
 <a href=#409 id=409 data-nosnippet>409</a>    <span class="attr">#[cfg(feature = <span class="string">"observability"</span>)]
 <a href=#410 id=410 data-nosnippet>410</a>    </span><span class="macro">tracing::warn!</span>(<span class="string">"{}"</span>, message);

@@ -592,222 +592,165 @@
 <a href=#592 id=592 data-nosnippet>592</a>            save_lock: Mutex::new(()),
 <a href=#593 id=593 data-nosnippet>593</a>        };
 <a href=#594 id=594 data-nosnippet>594</a>        <span class="attr">#[cfg(feature = <span class="string">"serde"</span>)]
-<a href=#595 id=595 data-nosnippet>595</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(path) = path {
-<a href=#596 id=596 data-nosnippet>596</a>            <span class="kw">match </span>std::fs::read_to_string(<span class="kw-2">&amp;</span>path) {
-<a href=#597 id=597 data-nosnippet>597</a>                <span class="prelude-val">Ok</span>(contents) =&gt; <span class="kw">match </span>serde_json::from_str::&lt;PersistedRegistry&gt;(<span class="kw-2">&amp;</span>contents) {
-<a href=#598 id=598 data-nosnippet>598</a>                    <span class="prelude-val">Ok</span>(parsed) <span class="kw">if </span>parsed.version &lt;= PERSIST_FORMAT_VERSION =&gt; {
-<a href=#599 id=599 data-nosnippet>599</a>                        <span class="kw">let </span><span class="kw-2">mut </span>state = registry.state.write();
-<a href=#600 id=600 data-nosnippet>600</a>                        state.default = parsed.default;
-<a href=#601 id=601 data-nosnippet>601</a>                        state.labels = parsed.labels.into_iter().collect();
-<a href=#602 id=602 data-nosnippet>602</a>                    }
-<a href=#603 id=603 data-nosnippet>603</a>                    <span class="prelude-val">Ok</span>(parsed) =&gt; {
-<a href=#604 id=604 data-nosnippet>604</a>                        log_registry_warning(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
-<a href=#605 id=605 data-nosnippet>605</a>                            <span class="string">"trust-policy registry at {} has unsupported future version {} (this \
-<a href=#606 id=606 data-nosnippet>606</a>                             build understands up to {}); quarantining it and starting with an \
-<a href=#607 id=607 data-nosnippet>607</a>                             empty registry"</span>,
-<a href=#608 id=608 data-nosnippet>608</a>                            path.display(),
-<a href=#609 id=609 data-nosnippet>609</a>                            parsed.version,
-<a href=#610 id=610 data-nosnippet>610</a>                            PERSIST_FORMAT_VERSION
-<a href=#611 id=611 data-nosnippet>611</a>                        ));
-<a href=#612 id=612 data-nosnippet>612</a>                        quarantine_corrupt_registry(<span class="kw-2">&amp;</span>path);
-<a href=#613 id=613 data-nosnippet>613</a>                    }
-<a href=#614 id=614 data-nosnippet>614</a>                    <span class="prelude-val">Err</span>(e) =&gt; {
-<a href=#615 id=615 data-nosnippet>615</a>                        log_registry_warning(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
-<a href=#616 id=616 data-nosnippet>616</a>                            <span class="string">"failed to parse trust-policy registry at {} ({e}); quarantining it \
-<a href=#617 id=617 data-nosnippet>617</a>                             and starting with an empty registry"</span>,
-<a href=#618 id=618 data-nosnippet>618</a>                            path.display()
-<a href=#619 id=619 data-nosnippet>619</a>                        ));
-<a href=#620 id=620 data-nosnippet>620</a>                        quarantine_corrupt_registry(<span class="kw-2">&amp;</span>path);
-<a href=#621 id=621 data-nosnippet>621</a>                    }
-<a href=#622 id=622 data-nosnippet>622</a>                },
-<a href=#623 id=623 data-nosnippet>623</a>                <span class="prelude-val">Err</span>(e) <span class="kw">if </span>e.kind() == std::io::ErrorKind::NotFound =&gt; {}
-<a href=#624 id=624 data-nosnippet>624</a>                <span class="prelude-val">Err</span>(e) =&gt; {
-<a href=#625 id=625 data-nosnippet>625</a>                    log_registry_warning(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
-<a href=#626 id=626 data-nosnippet>626</a>                        <span class="string">"failed to read trust-policy registry at {} ({e}); quarantining it and \
-<a href=#627 id=627 data-nosnippet>627</a>                         starting with an empty registry"</span>,
-<a href=#628 id=628 data-nosnippet>628</a>                        path.display()
-<a href=#629 id=629 data-nosnippet>629</a>                    ));
-<a href=#630 id=630 data-nosnippet>630</a>                    quarantine_corrupt_registry(<span class="kw-2">&amp;</span>path);
-<a href=#631 id=631 data-nosnippet>631</a>                }
-<a href=#632 id=632 data-nosnippet>632</a>            }
-<a href=#633 id=633 data-nosnippet>633</a>        }
-<a href=#634 id=634 data-nosnippet>634</a>        <span class="prelude-val">Ok</span>(registry)
-<a href=#635 id=635 data-nosnippet>635</a>    }
-<a href=#636 id=636 data-nosnippet>636</a>
-<a href=#637 id=637 data-nosnippet>637</a>    <span class="doccomment">/// The database-wide default policy.
-<a href=#638 id=638 data-nosnippet>638</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>default_policy(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; TrustPolicy {
-<a href=#639 id=639 data-nosnippet>639</a>        <span class="self">self</span>.state.read().default
-<a href=#640 id=640 data-nosnippet>640</a>    }
-<a href=#641 id=641 data-nosnippet>641</a>
-<a href=#642 id=642 data-nosnippet>642</a>    <span class="doccomment">/// The policy governing `label`: the per-label override if one is
-<a href=#643 id=643 data-nosnippet>643</a>    /// registered, else the database default.
-<a href=#644 id=644 data-nosnippet>644</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>policy_for_label(<span class="kw-2">&amp;</span><span class="self">self</span>, label: <span class="kw-2">&amp;</span>str) -&gt; TrustPolicy {
-<a href=#645 id=645 data-nosnippet>645</a>        <span class="kw">let </span>state = <span class="self">self</span>.state.read();
-<a href=#646 id=646 data-nosnippet>646</a>        state.labels.get(label).copied().unwrap_or(state.default)
-<a href=#647 id=647 data-nosnippet>647</a>    }
-<a href=#648 id=648 data-nosnippet>648</a>
-<a href=#649 id=649 data-nosnippet>649</a>    <span class="doccomment">/// A stable, label-sorted view of all active policies (AC1 discoverable).
-<a href=#650 id=650 data-nosnippet>650</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>view(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; TrustPolicyView {
-<a href=#651 id=651 data-nosnippet>651</a>        <span class="kw">let </span>state = <span class="self">self</span>.state.read();
-<a href=#652 id=652 data-nosnippet>652</a>        <span class="kw">let </span><span class="kw-2">mut </span>labels: Vec&lt;(String, TrustPolicy)&gt; =
-<a href=#653 id=653 data-nosnippet>653</a>            state.labels.iter().map(|(k, v)| (k.clone(), <span class="kw-2">*</span>v)).collect();
-<a href=#654 id=654 data-nosnippet>654</a>        labels.sort_by(|a, b| a.<span class="number">0</span>.cmp(<span class="kw-2">&amp;</span>b.<span class="number">0</span>));
-<a href=#655 id=655 data-nosnippet>655</a>        TrustPolicyView {
-<a href=#656 id=656 data-nosnippet>656</a>            default: state.default,
-<a href=#657 id=657 data-nosnippet>657</a>            labels,
-<a href=#658 id=658 data-nosnippet>658</a>        }
-<a href=#659 id=659 data-nosnippet>659</a>    }
-<a href=#660 id=660 data-nosnippet>660</a>
-<a href=#661 id=661 data-nosnippet>661</a>    <span class="doccomment">/// Set the database-wide default policy, persisting the change.
-<a href=#662 id=662 data-nosnippet>662</a>    ///
-<a href=#663 id=663 data-nosnippet>663</a>    /// Rolls back the in-memory change if the disk save fails, so RAM and disk
-<a href=#664 id=664 data-nosnippet>664</a>    /// never diverge (the caller sees `Err` *and* the default is unchanged).
-<a href=#665 id=665 data-nosnippet>665</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>set_default(<span class="kw-2">&amp;</span><span class="self">self</span>, policy: TrustPolicy) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#666 id=666 data-nosnippet>666</a>        <span class="kw">let </span>_guard = <span class="self">self</span>.save_lock.lock();
-<a href=#667 id=667 data-nosnippet>667</a>        <span class="kw">let </span>previous = {
-<a href=#668 id=668 data-nosnippet>668</a>            <span class="kw">let </span><span class="kw-2">mut </span>state = <span class="self">self</span>.state.write();
-<a href=#669 id=669 data-nosnippet>669</a>            <span class="kw">let </span>previous = state.default;
-<a href=#670 id=670 data-nosnippet>670</a>            state.default = policy;
-<a href=#671 id=671 data-nosnippet>671</a>            previous
-<a href=#672 id=672 data-nosnippet>672</a>        };
-<a href=#673 id=673 data-nosnippet>673</a>        <span class="kw">if let </span><span class="prelude-val">Err</span>(e) = <span class="self">self</span>.save_locked() {
-<a href=#674 id=674 data-nosnippet>674</a>            <span class="self">self</span>.state.write().default = previous;
-<a href=#675 id=675 data-nosnippet>675</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(e);
-<a href=#676 id=676 data-nosnippet>676</a>        }
-<a href=#677 id=677 data-nosnippet>677</a>        <span class="prelude-val">Ok</span>(())
-<a href=#678 id=678 data-nosnippet>678</a>    }
-<a href=#679 id=679 data-nosnippet>679</a>
-<a href=#680 id=680 data-nosnippet>680</a>    <span class="doccomment">/// Set a per-label override policy, persisting the change.
-<a href=#681 id=681 data-nosnippet>681</a>    ///
-<a href=#682 id=682 data-nosnippet>682</a>    /// Rolls back the in-memory change (restoring any prior override, or
-<a href=#683 id=683 data-nosnippet>683</a>    /// removing the entry if there was none) if the disk save fails.
-<a href=#684 id=684 data-nosnippet>684</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>set_label(<span class="kw-2">&amp;</span><span class="self">self</span>, label: <span class="kw-2">&amp;</span>str, policy: TrustPolicy) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#685 id=685 data-nosnippet>685</a>        <span class="kw">let </span>_guard = <span class="self">self</span>.save_lock.lock();
-<a href=#686 id=686 data-nosnippet>686</a>        <span class="kw">let </span>previous = {
-<a href=#687 id=687 data-nosnippet>687</a>            <span class="kw">let </span><span class="kw-2">mut </span>state = <span class="self">self</span>.state.write();
-<a href=#688 id=688 data-nosnippet>688</a>            state.labels.insert(label.to_string(), policy)
-<a href=#689 id=689 data-nosnippet>689</a>        };
-<a href=#690 id=690 data-nosnippet>690</a>        <span class="kw">if let </span><span class="prelude-val">Err</span>(e) = <span class="self">self</span>.save_locked() {
-<a href=#691 id=691 data-nosnippet>691</a>            <span class="kw">let </span><span class="kw-2">mut </span>state = <span class="self">self</span>.state.write();
-<a href=#692 id=692 data-nosnippet>692</a>            <span class="kw">match </span>previous {
-<a href=#693 id=693 data-nosnippet>693</a>                <span class="prelude-val">Some</span>(prev) =&gt; {
-<a href=#694 id=694 data-nosnippet>694</a>                    state.labels.insert(label.to_string(), prev);
-<a href=#695 id=695 data-nosnippet>695</a>                }
-<a href=#696 id=696 data-nosnippet>696</a>                <span class="prelude-val">None </span>=&gt; {
-<a href=#697 id=697 data-nosnippet>697</a>                    state.labels.remove(label);
-<a href=#698 id=698 data-nosnippet>698</a>                }
-<a href=#699 id=699 data-nosnippet>699</a>            }
-<a href=#700 id=700 data-nosnippet>700</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(e);
-<a href=#701 id=701 data-nosnippet>701</a>        }
-<a href=#702 id=702 data-nosnippet>702</a>        <span class="prelude-val">Ok</span>(())
-<a href=#703 id=703 data-nosnippet>703</a>    }
-<a href=#704 id=704 data-nosnippet>704</a>
-<a href=#705 id=705 data-nosnippet>705</a>    <span class="doccomment">/// Remove a per-label override, persisting the change. Removing an absent
-<a href=#706 id=706 data-nosnippet>706</a>    /// label is a no-op (still re-saved, harmlessly).
-<a href=#707 id=707 data-nosnippet>707</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>drop_label(<span class="kw-2">&amp;</span><span class="self">self</span>, label: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#708 id=708 data-nosnippet>708</a>        <span class="kw">let </span>_guard = <span class="self">self</span>.save_lock.lock();
-<a href=#709 id=709 data-nosnippet>709</a>        <span class="kw">let </span>previous = {
-<a href=#710 id=710 data-nosnippet>710</a>            <span class="kw">let </span><span class="kw-2">mut </span>state = <span class="self">self</span>.state.write();
-<a href=#711 id=711 data-nosnippet>711</a>            state.labels.remove(label)
-<a href=#712 id=712 data-nosnippet>712</a>        };
-<a href=#713 id=713 data-nosnippet>713</a>        <span class="kw">if let </span><span class="prelude-val">Err</span>(e) = <span class="self">self</span>.save_locked() {
-<a href=#714 id=714 data-nosnippet>714</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(prev) = previous {
-<a href=#715 id=715 data-nosnippet>715</a>                <span class="self">self</span>.state.write().labels.insert(label.to_string(), prev);
-<a href=#716 id=716 data-nosnippet>716</a>            }
-<a href=#717 id=717 data-nosnippet>717</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(e);
-<a href=#718 id=718 data-nosnippet>718</a>        }
-<a href=#719 id=719 data-nosnippet>719</a>        <span class="prelude-val">Ok</span>(())
-<a href=#720 id=720 data-nosnippet>720</a>    }
-<a href=#721 id=721 data-nosnippet>721</a>
-<a href=#722 id=722 data-nosnippet>722</a>    <span class="doccomment">/// The durable-write body, **assuming `save_lock` is already held**. A
-<a href=#723 id=723 data-nosnippet>723</a>    /// no-op for in-memory-only registries.
-<a href=#724 id=724 data-nosnippet>724</a>    </span><span class="kw">fn </span>save_locked(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#725 id=725 data-nosnippet>725</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(path) = <span class="kw-2">&amp;</span><span class="self">self</span>.persist_path <span class="kw">else </span>{
-<a href=#726 id=726 data-nosnippet>726</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#727 id=727 data-nosnippet>727</a>        };
-<a href=#728 id=728 data-nosnippet>728</a>
-<a href=#729 id=729 data-nosnippet>729</a>        <span class="attr">#[cfg(not(feature = <span class="string">"serde"</span>))]
-<a href=#730 id=730 data-nosnippet>730</a>        </span>{
-<a href=#731 id=731 data-nosnippet>731</a>            <span class="kw">let _ </span>= path;
-<a href=#732 id=732 data-nosnippet>732</a>            <span class="prelude-val">Ok</span>(())
-<a href=#733 id=733 data-nosnippet>733</a>        }
-<a href=#734 id=734 data-nosnippet>734</a>
-<a href=#735 id=735 data-nosnippet>735</a>        <span class="attr">#[cfg(feature = <span class="string">"serde"</span>)]
-<a href=#736 id=736 data-nosnippet>736</a>        </span>{
-<a href=#737 id=737 data-nosnippet>737</a>            <span class="self">self</span>.save_serialized(path)
-<a href=#738 id=738 data-nosnippet>738</a>        }
-<a href=#739 id=739 data-nosnippet>739</a>    }
-<a href=#740 id=740 data-nosnippet>740</a>
-<a href=#741 id=741 data-nosnippet>741</a>    <span class="doccomment">/// Serialize the registry to `path` (temp file + rename + parent fsync),
-<a href=#742 id=742 data-nosnippet>742</a>    /// mirroring the snapshot registry.
-<a href=#743 id=743 data-nosnippet>743</a>    </span><span class="attr">#[cfg(feature = <span class="string">"serde"</span>)]
-<a href=#744 id=744 data-nosnippet>744</a>    </span><span class="kw">fn </span>save_serialized(<span class="kw-2">&amp;</span><span class="self">self</span>, path: <span class="kw-2">&amp;</span>std::path::Path) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#745 id=745 data-nosnippet>745</a>        <span class="kw">let </span>(default, <span class="kw-2">mut </span>labels) = {
-<a href=#746 id=746 data-nosnippet>746</a>            <span class="kw">let </span>state = <span class="self">self</span>.state.read();
-<a href=#747 id=747 data-nosnippet>747</a>            <span class="kw">let </span>labels: Vec&lt;(String, TrustPolicy)&gt; =
-<a href=#748 id=748 data-nosnippet>748</a>                state.labels.iter().map(|(k, v)| (k.clone(), <span class="kw-2">*</span>v)).collect();
-<a href=#749 id=749 data-nosnippet>749</a>            (state.default, labels)
-<a href=#750 id=750 data-nosnippet>750</a>        };
-<a href=#751 id=751 data-nosnippet>751</a>        labels.sort_by(|a, b| a.<span class="number">0</span>.cmp(<span class="kw-2">&amp;</span>b.<span class="number">0</span>));
-<a href=#752 id=752 data-nosnippet>752</a>
-<a href=#753 id=753 data-nosnippet>753</a>        <span class="kw">let </span>serialized = serde_json::to_vec_pretty(<span class="kw-2">&amp;</span>PersistedRegistry {
-<a href=#754 id=754 data-nosnippet>754</a>            version: PERSIST_FORMAT_VERSION,
-<a href=#755 id=755 data-nosnippet>755</a>            default,
-<a href=#756 id=756 data-nosnippet>756</a>            labels,
-<a href=#757 id=757 data-nosnippet>757</a>        })
-<a href=#758 id=758 data-nosnippet>758</a>        .map_err(|e| Error::Other(<span class="macro">format!</span>(<span class="string">"failed to serialize trust-policy registry: {e}"</span>)))<span class="question-mark">?</span>;
-<a href=#759 id=759 data-nosnippet>759</a>
-<a href=#760 id=760 data-nosnippet>760</a>        <span class="kw">crate</span>::storage::durable_write::write_sidecar(path, <span class="kw-2">&amp;</span>serialized)<span class="question-mark">?</span>;
-<a href=#761 id=761 data-nosnippet>761</a>        <span class="prelude-val">Ok</span>(())
-<a href=#762 id=762 data-nosnippet>762</a>    }
-<a href=#763 id=763 data-nosnippet>763</a>}
-<a href=#764 id=764 data-nosnippet>764</a>
-<a href=#765 id=765 data-nosnippet>765</a><span class="doccomment">/// Emit a warning about the trust-policy registry under either logging
-<a href=#766 id=766 data-nosnippet>766</a>/// configuration (mirrors the snapshot registry's `log_registry_warning`).
-<a href=#767 id=767 data-nosnippet>767</a>///
-<a href=#768 id=768 data-nosnippet>768</a>/// Only used by the serde-gated sidecar load path.
-<a href=#769 id=769 data-nosnippet>769</a></span><span class="attr">#[cfg(feature = <span class="string">"serde"</span>)]
-<a href=#770 id=770 data-nosnippet>770</a></span><span class="kw">fn </span>log_registry_warning(message: <span class="kw-2">&amp;</span>str) {
-<a href=#771 id=771 data-nosnippet>771</a>    <span class="attr">#[cfg(feature = <span class="string">"observability"</span>)]
-<a href=#772 id=772 data-nosnippet>772</a>    </span><span class="macro">tracing::warn!</span>(<span class="string">"{}"</span>, message);
-<a href=#773 id=773 data-nosnippet>773</a>    <span class="attr">#[cfg(not(feature = <span class="string">"observability"</span>))]
-<a href=#774 id=774 data-nosnippet>774</a>    </span><span class="macro">eprintln!</span>(<span class="string">"WARNING: {}"</span>, message);
-<a href=#775 id=775 data-nosnippet>775</a>}
-<a href=#776 id=776 data-nosnippet>776</a>
-<a href=#777 id=777 data-nosnippet>777</a><span class="doccomment">/// Move a corrupt/unreadable sidecar aside (`path.corrupt`) so startup can
-<a href=#778 id=778 data-nosnippet>778</a>/// proceed with an empty registry while preserving the bad bytes. Failure to
-<a href=#779 id=779 data-nosnippet>779</a>/// quarantine is logged but never fatal.
-<a href=#780 id=780 data-nosnippet>780</a>///
-<a href=#781 id=781 data-nosnippet>781</a>/// Only used by the serde-gated sidecar load path.
-<a href=#782 id=782 data-nosnippet>782</a></span><span class="attr">#[cfg(feature = <span class="string">"serde"</span>)]
-<a href=#783 id=783 data-nosnippet>783</a></span><span class="kw">fn </span>quarantine_corrupt_registry(path: <span class="kw-2">&amp;</span>std::path::Path) {
-<a href=#784 id=784 data-nosnippet>784</a>    <span class="kw">let </span><span class="kw-2">mut </span>corrupt = path.as_os_str().to_owned();
-<a href=#785 id=785 data-nosnippet>785</a>    corrupt.push(<span class="string">".corrupt"</span>);
-<a href=#786 id=786 data-nosnippet>786</a>    <span class="kw">let </span>corrupt = PathBuf::from(corrupt);
-<a href=#787 id=787 data-nosnippet>787</a>    <span class="kw">if let </span><span class="prelude-val">Err</span>(e) = std::fs::rename(path, <span class="kw-2">&amp;</span>corrupt) {
-<a href=#788 id=788 data-nosnippet>788</a>        log_registry_warning(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
-<a href=#789 id=789 data-nosnippet>789</a>            <span class="string">"could not quarantine corrupt trust-policy registry {} -&gt; {}: {e}"</span>,
-<a href=#790 id=790 data-nosnippet>790</a>            path.display(),
-<a href=#791 id=791 data-nosnippet>791</a>            corrupt.display()
-<a href=#792 id=792 data-nosnippet>792</a>        ));
-<a href=#793 id=793 data-nosnippet>793</a>    }
-<a href=#794 id=794 data-nosnippet>794</a>}
-<a href=#795 id=795 data-nosnippet>795</a>
-<a href=#796 id=796 data-nosnippet>796</a><span class="doccomment">/// Build the sidecar path for a database's trust-policy registry, or `None`
-<a href=#797 id=797 data-nosnippet>797</a>/// when the database is ephemeral (persistence disabled).
-<a href=#798 id=798 data-nosnippet>798</a>///
-<a href=#799 id=799 data-nosnippet>799</a>/// The file lives **inside** the configured persistence directory, at
-<a href=#800 id=800 data-nosnippet>800</a>/// `{persistence.data_dir}/trust_policy.json`, mirroring the snapshot
-<a href=#801 id=801 data-nosnippet>801</a>/// registry's placement.
-<a href=#802 id=802 data-nosnippet>802</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>registry_path_for(
-<a href=#803 id=803 data-nosnippet>803</a>    persistence: <span class="kw-2">&amp;</span><span class="kw">crate</span>::storage::index_persistence::PersistenceConfig,
-<a href=#804 id=804 data-nosnippet>804</a>) -&gt; <span class="prelude-ty">Option</span>&lt;PathBuf&gt; {
-<a href=#805 id=805 data-nosnippet>805</a>    <span class="kw">if </span>!persistence.enabled {
-<a href=#806 id=806 data-nosnippet>806</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#807 id=807 data-nosnippet>807</a>    }
-<a href=#808 id=808 data-nosnippet>808</a>    <span class="prelude-val">Some</span>(persistence.data_dir.join(<span class="string">"trust_policy.json"</span>))
-<a href=#809 id=809 data-nosnippet>809</a>}
-<a href=#810 id=810 data-nosnippet>810</a>
-<a href=#811 id=811 data-nosnippet>811</a><span class="attr">#[cfg(test)]
-<a href=#812 id=812 data-nosnippet>812</a></span><span class="kw">mod </span>tests;
+<a href=#595 id=595 data-nosnippet>595</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(path) = path
+<a href=#596 id=596 data-nosnippet>596</a>            &amp;&amp; <span class="kw">let </span><span class="kw">crate</span>::storage::durable_write::SidecarRead::Loaded(parsed) =
+<a href=#597 id=597 data-nosnippet>597</a>                <span class="kw">crate</span>::storage::durable_write::read_sidecar::&lt;PersistedRegistry&gt;(
+<a href=#598 id=598 data-nosnippet>598</a>                    <span class="kw-2">&amp;</span>path,
+<a href=#599 id=599 data-nosnippet>599</a>                    <span class="string">"trust-policy registry"</span>,
+<a href=#600 id=600 data-nosnippet>600</a>                    PERSIST_FORMAT_VERSION,
+<a href=#601 id=601 data-nosnippet>601</a>                    |p| p.version,
+<a href=#602 id=602 data-nosnippet>602</a>                )
+<a href=#603 id=603 data-nosnippet>603</a>        {
+<a href=#604 id=604 data-nosnippet>604</a>            <span class="kw">let </span><span class="kw-2">mut </span>state = registry.state.write();
+<a href=#605 id=605 data-nosnippet>605</a>            state.default = parsed.default;
+<a href=#606 id=606 data-nosnippet>606</a>            state.labels = parsed.labels.into_iter().collect();
+<a href=#607 id=607 data-nosnippet>607</a>        }
+<a href=#608 id=608 data-nosnippet>608</a>        <span class="prelude-val">Ok</span>(registry)
+<a href=#609 id=609 data-nosnippet>609</a>    }
+<a href=#610 id=610 data-nosnippet>610</a>
+<a href=#611 id=611 data-nosnippet>611</a>    <span class="doccomment">/// The database-wide default policy.
+<a href=#612 id=612 data-nosnippet>612</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>default_policy(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; TrustPolicy {
+<a href=#613 id=613 data-nosnippet>613</a>        <span class="self">self</span>.state.read().default
+<a href=#614 id=614 data-nosnippet>614</a>    }
+<a href=#615 id=615 data-nosnippet>615</a>
+<a href=#616 id=616 data-nosnippet>616</a>    <span class="doccomment">/// The policy governing `label`: the per-label override if one is
+<a href=#617 id=617 data-nosnippet>617</a>    /// registered, else the database default.
+<a href=#618 id=618 data-nosnippet>618</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>policy_for_label(<span class="kw-2">&amp;</span><span class="self">self</span>, label: <span class="kw-2">&amp;</span>str) -&gt; TrustPolicy {
+<a href=#619 id=619 data-nosnippet>619</a>        <span class="kw">let </span>state = <span class="self">self</span>.state.read();
+<a href=#620 id=620 data-nosnippet>620</a>        state.labels.get(label).copied().unwrap_or(state.default)
+<a href=#621 id=621 data-nosnippet>621</a>    }
+<a href=#622 id=622 data-nosnippet>622</a>
+<a href=#623 id=623 data-nosnippet>623</a>    <span class="doccomment">/// A stable, label-sorted view of all active policies (AC1 discoverable).
+<a href=#624 id=624 data-nosnippet>624</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>view(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; TrustPolicyView {
+<a href=#625 id=625 data-nosnippet>625</a>        <span class="kw">let </span>state = <span class="self">self</span>.state.read();
+<a href=#626 id=626 data-nosnippet>626</a>        <span class="kw">let </span><span class="kw-2">mut </span>labels: Vec&lt;(String, TrustPolicy)&gt; =
+<a href=#627 id=627 data-nosnippet>627</a>            state.labels.iter().map(|(k, v)| (k.clone(), <span class="kw-2">*</span>v)).collect();
+<a href=#628 id=628 data-nosnippet>628</a>        labels.sort_by(|a, b| a.<span class="number">0</span>.cmp(<span class="kw-2">&amp;</span>b.<span class="number">0</span>));
+<a href=#629 id=629 data-nosnippet>629</a>        TrustPolicyView {
+<a href=#630 id=630 data-nosnippet>630</a>            default: state.default,
+<a href=#631 id=631 data-nosnippet>631</a>            labels,
+<a href=#632 id=632 data-nosnippet>632</a>        }
+<a href=#633 id=633 data-nosnippet>633</a>    }
+<a href=#634 id=634 data-nosnippet>634</a>
+<a href=#635 id=635 data-nosnippet>635</a>    <span class="doccomment">/// Set the database-wide default policy, persisting the change.
+<a href=#636 id=636 data-nosnippet>636</a>    ///
+<a href=#637 id=637 data-nosnippet>637</a>    /// Rolls back the in-memory change if the disk save fails, so RAM and disk
+<a href=#638 id=638 data-nosnippet>638</a>    /// never diverge (the caller sees `Err` *and* the default is unchanged).
+<a href=#639 id=639 data-nosnippet>639</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>set_default(<span class="kw-2">&amp;</span><span class="self">self</span>, policy: TrustPolicy) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#640 id=640 data-nosnippet>640</a>        <span class="kw">let </span>_guard = <span class="self">self</span>.save_lock.lock();
+<a href=#641 id=641 data-nosnippet>641</a>        <span class="kw">let </span>previous = {
+<a href=#642 id=642 data-nosnippet>642</a>            <span class="kw">let </span><span class="kw-2">mut </span>state = <span class="self">self</span>.state.write();
+<a href=#643 id=643 data-nosnippet>643</a>            <span class="kw">let </span>previous = state.default;
+<a href=#644 id=644 data-nosnippet>644</a>            state.default = policy;
+<a href=#645 id=645 data-nosnippet>645</a>            previous
+<a href=#646 id=646 data-nosnippet>646</a>        };
+<a href=#647 id=647 data-nosnippet>647</a>        <span class="kw">if let </span><span class="prelude-val">Err</span>(e) = <span class="self">self</span>.save_locked() {
+<a href=#648 id=648 data-nosnippet>648</a>            <span class="self">self</span>.state.write().default = previous;
+<a href=#649 id=649 data-nosnippet>649</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(e);
+<a href=#650 id=650 data-nosnippet>650</a>        }
+<a href=#651 id=651 data-nosnippet>651</a>        <span class="prelude-val">Ok</span>(())
+<a href=#652 id=652 data-nosnippet>652</a>    }
+<a href=#653 id=653 data-nosnippet>653</a>
+<a href=#654 id=654 data-nosnippet>654</a>    <span class="doccomment">/// Set a per-label override policy, persisting the change.
+<a href=#655 id=655 data-nosnippet>655</a>    ///
+<a href=#656 id=656 data-nosnippet>656</a>    /// Rolls back the in-memory change (restoring any prior override, or
+<a href=#657 id=657 data-nosnippet>657</a>    /// removing the entry if there was none) if the disk save fails.
+<a href=#658 id=658 data-nosnippet>658</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>set_label(<span class="kw-2">&amp;</span><span class="self">self</span>, label: <span class="kw-2">&amp;</span>str, policy: TrustPolicy) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#659 id=659 data-nosnippet>659</a>        <span class="kw">let </span>_guard = <span class="self">self</span>.save_lock.lock();
+<a href=#660 id=660 data-nosnippet>660</a>        <span class="kw">let </span>previous = {
+<a href=#661 id=661 data-nosnippet>661</a>            <span class="kw">let </span><span class="kw-2">mut </span>state = <span class="self">self</span>.state.write();
+<a href=#662 id=662 data-nosnippet>662</a>            state.labels.insert(label.to_string(), policy)
+<a href=#663 id=663 data-nosnippet>663</a>        };
+<a href=#664 id=664 data-nosnippet>664</a>        <span class="kw">if let </span><span class="prelude-val">Err</span>(e) = <span class="self">self</span>.save_locked() {
+<a href=#665 id=665 data-nosnippet>665</a>            <span class="kw">let </span><span class="kw-2">mut </span>state = <span class="self">self</span>.state.write();
+<a href=#666 id=666 data-nosnippet>666</a>            <span class="kw">match </span>previous {
+<a href=#667 id=667 data-nosnippet>667</a>                <span class="prelude-val">Some</span>(prev) =&gt; {
+<a href=#668 id=668 data-nosnippet>668</a>                    state.labels.insert(label.to_string(), prev);
+<a href=#669 id=669 data-nosnippet>669</a>                }
+<a href=#670 id=670 data-nosnippet>670</a>                <span class="prelude-val">None </span>=&gt; {
+<a href=#671 id=671 data-nosnippet>671</a>                    state.labels.remove(label);
+<a href=#672 id=672 data-nosnippet>672</a>                }
+<a href=#673 id=673 data-nosnippet>673</a>            }
+<a href=#674 id=674 data-nosnippet>674</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(e);
+<a href=#675 id=675 data-nosnippet>675</a>        }
+<a href=#676 id=676 data-nosnippet>676</a>        <span class="prelude-val">Ok</span>(())
+<a href=#677 id=677 data-nosnippet>677</a>    }
+<a href=#678 id=678 data-nosnippet>678</a>
+<a href=#679 id=679 data-nosnippet>679</a>    <span class="doccomment">/// Remove a per-label override, persisting the change. Removing an absent
+<a href=#680 id=680 data-nosnippet>680</a>    /// label is a no-op (still re-saved, harmlessly).
+<a href=#681 id=681 data-nosnippet>681</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>drop_label(<span class="kw-2">&amp;</span><span class="self">self</span>, label: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#682 id=682 data-nosnippet>682</a>        <span class="kw">let </span>_guard = <span class="self">self</span>.save_lock.lock();
+<a href=#683 id=683 data-nosnippet>683</a>        <span class="kw">let </span>previous = {
+<a href=#684 id=684 data-nosnippet>684</a>            <span class="kw">let </span><span class="kw-2">mut </span>state = <span class="self">self</span>.state.write();
+<a href=#685 id=685 data-nosnippet>685</a>            state.labels.remove(label)
+<a href=#686 id=686 data-nosnippet>686</a>        };
+<a href=#687 id=687 data-nosnippet>687</a>        <span class="kw">if let </span><span class="prelude-val">Err</span>(e) = <span class="self">self</span>.save_locked() {
+<a href=#688 id=688 data-nosnippet>688</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(prev) = previous {
+<a href=#689 id=689 data-nosnippet>689</a>                <span class="self">self</span>.state.write().labels.insert(label.to_string(), prev);
+<a href=#690 id=690 data-nosnippet>690</a>            }
+<a href=#691 id=691 data-nosnippet>691</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(e);
+<a href=#692 id=692 data-nosnippet>692</a>        }
+<a href=#693 id=693 data-nosnippet>693</a>        <span class="prelude-val">Ok</span>(())
+<a href=#694 id=694 data-nosnippet>694</a>    }
+<a href=#695 id=695 data-nosnippet>695</a>
+<a href=#696 id=696 data-nosnippet>696</a>    <span class="doccomment">/// The durable-write body, **assuming `save_lock` is already held**. A
+<a href=#697 id=697 data-nosnippet>697</a>    /// no-op for in-memory-only registries.
+<a href=#698 id=698 data-nosnippet>698</a>    </span><span class="kw">fn </span>save_locked(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#699 id=699 data-nosnippet>699</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(path) = <span class="kw-2">&amp;</span><span class="self">self</span>.persist_path <span class="kw">else </span>{
+<a href=#700 id=700 data-nosnippet>700</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#701 id=701 data-nosnippet>701</a>        };
+<a href=#702 id=702 data-nosnippet>702</a>
+<a href=#703 id=703 data-nosnippet>703</a>        <span class="attr">#[cfg(not(feature = <span class="string">"serde"</span>))]
+<a href=#704 id=704 data-nosnippet>704</a>        </span>{
+<a href=#705 id=705 data-nosnippet>705</a>            <span class="kw">let _ </span>= path;
+<a href=#706 id=706 data-nosnippet>706</a>            <span class="prelude-val">Ok</span>(())
+<a href=#707 id=707 data-nosnippet>707</a>        }
+<a href=#708 id=708 data-nosnippet>708</a>
+<a href=#709 id=709 data-nosnippet>709</a>        <span class="attr">#[cfg(feature = <span class="string">"serde"</span>)]
+<a href=#710 id=710 data-nosnippet>710</a>        </span>{
+<a href=#711 id=711 data-nosnippet>711</a>            <span class="self">self</span>.save_serialized(path)
+<a href=#712 id=712 data-nosnippet>712</a>        }
+<a href=#713 id=713 data-nosnippet>713</a>    }
+<a href=#714 id=714 data-nosnippet>714</a>
+<a href=#715 id=715 data-nosnippet>715</a>    <span class="doccomment">/// Serialize the registry to `path` (temp file + rename + parent fsync),
+<a href=#716 id=716 data-nosnippet>716</a>    /// mirroring the snapshot registry.
+<a href=#717 id=717 data-nosnippet>717</a>    </span><span class="attr">#[cfg(feature = <span class="string">"serde"</span>)]
+<a href=#718 id=718 data-nosnippet>718</a>    </span><span class="kw">fn </span>save_serialized(<span class="kw-2">&amp;</span><span class="self">self</span>, path: <span class="kw-2">&amp;</span>std::path::Path) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#719 id=719 data-nosnippet>719</a>        <span class="kw">let </span>(default, <span class="kw-2">mut </span>labels) = {
+<a href=#720 id=720 data-nosnippet>720</a>            <span class="kw">let </span>state = <span class="self">self</span>.state.read();
+<a href=#721 id=721 data-nosnippet>721</a>            <span class="kw">let </span>labels: Vec&lt;(String, TrustPolicy)&gt; =
+<a href=#722 id=722 data-nosnippet>722</a>                state.labels.iter().map(|(k, v)| (k.clone(), <span class="kw-2">*</span>v)).collect();
+<a href=#723 id=723 data-nosnippet>723</a>            (state.default, labels)
+<a href=#724 id=724 data-nosnippet>724</a>        };
+<a href=#725 id=725 data-nosnippet>725</a>        labels.sort_by(|a, b| a.<span class="number">0</span>.cmp(<span class="kw-2">&amp;</span>b.<span class="number">0</span>));
+<a href=#726 id=726 data-nosnippet>726</a>
+<a href=#727 id=727 data-nosnippet>727</a>        <span class="kw">let </span>serialized = serde_json::to_vec_pretty(<span class="kw-2">&amp;</span>PersistedRegistry {
+<a href=#728 id=728 data-nosnippet>728</a>            version: PERSIST_FORMAT_VERSION,
+<a href=#729 id=729 data-nosnippet>729</a>            default,
+<a href=#730 id=730 data-nosnippet>730</a>            labels,
+<a href=#731 id=731 data-nosnippet>731</a>        })
+<a href=#732 id=732 data-nosnippet>732</a>        .map_err(|e| Error::Other(<span class="macro">format!</span>(<span class="string">"failed to serialize trust-policy registry: {e}"</span>)))<span class="question-mark">?</span>;
+<a href=#733 id=733 data-nosnippet>733</a>
+<a href=#734 id=734 data-nosnippet>734</a>        <span class="kw">crate</span>::storage::durable_write::write_sidecar(path, <span class="kw-2">&amp;</span>serialized)<span class="question-mark">?</span>;
+<a href=#735 id=735 data-nosnippet>735</a>        <span class="prelude-val">Ok</span>(())
+<a href=#736 id=736 data-nosnippet>736</a>    }
+<a href=#737 id=737 data-nosnippet>737</a>}
+<a href=#738 id=738 data-nosnippet>738</a>
+<a href=#739 id=739 data-nosnippet>739</a><span class="doccomment">/// Build the sidecar path for a database's trust-policy registry, or `None`
+<a href=#740 id=740 data-nosnippet>740</a>/// when the database is ephemeral (persistence disabled).
+<a href=#741 id=741 data-nosnippet>741</a>///
+<a href=#742 id=742 data-nosnippet>742</a>/// The file lives **inside** the configured persistence directory, at
+<a href=#743 id=743 data-nosnippet>743</a>/// `{persistence.data_dir}/trust_policy.json`, mirroring the snapshot
+<a href=#744 id=744 data-nosnippet>744</a>/// registry's placement.
+<a href=#745 id=745 data-nosnippet>745</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>registry_path_for(
+<a href=#746 id=746 data-nosnippet>746</a>    persistence: <span class="kw-2">&amp;</span><span class="kw">crate</span>::storage::index_persistence::PersistenceConfig,
+<a href=#747 id=747 data-nosnippet>747</a>) -&gt; <span class="prelude-ty">Option</span>&lt;PathBuf&gt; {
+<a href=#748 id=748 data-nosnippet>748</a>    <span class="kw">if </span>!persistence.enabled {
+<a href=#749 id=749 data-nosnippet>749</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#750 id=750 data-nosnippet>750</a>    }
+<a href=#751 id=751 data-nosnippet>751</a>    <span class="prelude-val">Some</span>(persistence.data_dir.join(<span class="string">"trust_policy.json"</span>))
+<a href=#752 id=752 data-nosnippet>752</a>}
+<a href=#753 id=753 data-nosnippet>753</a>
+<a href=#754 id=754 data-nosnippet>754</a><span class="attr">#[cfg(test)]
+<a href=#755 id=755 data-nosnippet>755</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
