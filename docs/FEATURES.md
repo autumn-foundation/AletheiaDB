@@ -1025,6 +1025,14 @@ value now and after, and whether it falls below or rises above an optional
 threshold, largest change first. Read-only. See
 [docs/guides/trust-propagation.md](guides/trust-propagation.md).
 
+**Verification priority (experimental, `semantic-reasoning`):**
+`verification_priority(&VerificationQuery)` answers "which premise should I
+re-check first?" for one conclusion: each live leaf its computed confidence
+reads, with the conclusion's value if a check confirms that premise and if it
+refutes it, ranked by the spread, and whether the answer decides the side of
+an optional threshold. Read-only. See
+[docs/guides/trust-propagation.md](guides/trust-propagation.md).
+
 **Trust reach (experimental, `semantic-reasoning`):**
 `trust_dependents(&TrustReachQuery)` lists every live fact whose computed
 confidence reads a given fact, with hop depth and a shortest-path predecessor,

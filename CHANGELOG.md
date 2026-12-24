@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Verification priority (experimental, `semantic-reasoning`):
+  `AletheiaDB::verification_priority(&VerificationQuery)` ranks the premises
+  of one conclusion by how far re-checking each could move it: the
+  conclusion's computed confidence if the premise is confirmed (confidence
+  `1.0`) and if it is refuted (retracted), the spread between them, and
+  whether the answer decides the side of an optional threshold. Read-only.
 - Breaking sets (experimental, `semantic-reasoning`):
   `AletheiaDB::breaking_sets(&BreakingSetQuery)` answers "how many premises
   must be wrong before this conclusion falls below a line, and which ones?".

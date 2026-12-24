@@ -310,6 +310,39 @@ confidence is never read, so it is not re-rated. The "after" value is what
 confidence `c`. Nothing is written.
 Design: [plan](../plans/2026-12-20-source-rating-preview.md).
 
+## Verification priority: which premise should I re-check first?
+
+The previews above start from evidence and look down. An agent about to act on
+one conclusion, with budget for one or two tool calls to re-check its
+evidence, needs the other direction. `AletheiaDB::verification_priority` (in
+[`retraction_preview.rs`](../../src/experimental/reasoning/retraction_preview.rs))
+ranks the conclusion's premises by how far checking each one could move it:
+
+```rust
+use aletheiadb::experimental::reasoning::retraction_preview::VerificationQuery;
+
+let plan = db.verification_priority(
+    &VerificationQuery::new(conclusion).with_threshold(0.7),
+)?;
+// plan.confidence: the conclusion's computed confidence now.
+for check in &plan.checks {
+    // check.fact (check.source, check.declared), check.depth hops up:
+    // the conclusion becomes check.if_confirmed if the check confirms it and
+    // check.if_refuted if it refutes it; check.swing() is the spread, and
+    // check.decisive says the answer decides the side of 0.7.
+}
+```
+
+The premises are the live leaves the evaluator reads for the conclusion,
+found by walking up the same head-following graph as trust reach. "Confirmed"
+is the premise rewritten with confidence `1.0`; "refuted" is the premise
+retracted. Both values are what `computed_confidence` reports after that real
+write. Under weakest-link, refuting any premise zeroes the conclusion, so the
+weakest premise ranks first; under noisy-OR, a premise with independent
+corroboration swings less than one that carries the conclusion alone.
+Nothing is written.
+Design: [plan](../plans/2026-12-21-verification-priority.md).
+
 ## Trust reach: whose confidence reads this fact?
 
 Derivation lineage is version-pinned; computed confidence is not. The evaluator
