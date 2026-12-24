@@ -78,10 +78,23 @@ pub(crate) fn write_key_derivation(data_dir: &Path, kdf: KeyDerivationAlgorithm)
     )
 }
 
-/// True when `dir` is missing or has no entries.
+/// True when `dir` is missing or has no entries. The lock file that open
+/// creates first (Issue #4030) does not count.
 fn is_missing_or_empty(dir: &Path) -> Result<bool> {
     match std::fs::read_dir(dir) {
-        Ok(mut entries) => Ok(entries.next().is_none()),
+        Ok(entries) => {
+            for entry in entries {
+                let name = entry
+                    .map_err(|e| {
+                        StorageError::io_error(format!("failed to list {}: {e}", dir.display()))
+                    })?
+                    .file_name();
+                if name != crate::storage::dir_lock::LOCK_FILE_NAME {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(e) => {
             Err(StorageError::io_error(format!("failed to list {}: {e}", dir.display())).into())

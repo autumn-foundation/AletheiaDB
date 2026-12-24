@@ -31,6 +31,7 @@ const WATCHDOG: Duration = Duration::from_secs(5);
 
 fn create_test_operation(id: u64) -> WalOperation {
     WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(id).unwrap(),
         label: GLOBAL_INTERNER.intern(format!("Node{id}")).unwrap(),
         properties: PropertyMap::new(),

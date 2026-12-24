@@ -23,18 +23,18 @@ fn test_append_entry_exactly_max_size_succeeds() {
     // Calculate size needed for payload
     // CreateNode overhead:
     // Fixed: 24 bytes (LSN + Time + Checksum)
-    // Variable: 1 (op) + 8 (node_id) + 8 (label [len:4]["Test":4], #3506)
-    //           + 12 (time) = 29 bytes
+    // Variable: 1 (op) + 8 (node_id) + 8 (version_id, #4143) + 8 (label [len:4]["Test":4], #3506)
+    //           + 12 (time) = 37 bytes
     // PropertyMap overhead:
     // 4 (count) + 4 (key_len) + key_bytes + 1 (tag_string) + 4 (val_len) + val_bytes
 
     // Let's use a key "k" (1 byte)
-    // Overhead = 24 + 29 + 4 + 4 + 1 + 1 + 4 + 1 (provenance presence byte) = 68 bytes
-    // Total = 68 + val_bytes
+    // Overhead = 24 + 37 + 4 + 4 + 1 + 1 + 4 + 1 (provenance presence byte) = 76 bytes
+    // Total = 76 + val_bytes
     // Target = MAX_WAL_ENTRY_SIZE
-    // val_bytes = MAX_WAL_ENTRY_SIZE - 68
+    // val_bytes = MAX_WAL_ENTRY_SIZE - 76
 
-    let overhead = 68;
+    let overhead = 76;
     let target_val_len = MAX_WAL_ENTRY_SIZE - overhead;
 
     // Create a string of target length
@@ -44,6 +44,7 @@ fn test_append_entry_exactly_max_size_succeeds() {
     let properties = PropertyMapBuilder::new().insert("k", big_string).build();
 
     let op = WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(1).unwrap(),
         label: GLOBAL_INTERNER.intern("Test").unwrap(),
         properties,
@@ -78,7 +79,7 @@ fn test_append_entry_exceeding_max_size_fails() {
     let wal = ConcurrentWal::new(config).unwrap();
 
     // Use same calculation as above but +1 byte
-    let overhead = 68;
+    let overhead = 76;
     let target_val_len = MAX_WAL_ENTRY_SIZE - overhead + 1;
 
     let big_string = "x".repeat(target_val_len);
@@ -86,6 +87,7 @@ fn test_append_entry_exceeding_max_size_fails() {
     let properties = PropertyMapBuilder::new().insert("k", big_string).build();
 
     let op = WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(1).unwrap(),
         label: GLOBAL_INTERNER.intern("Test").unwrap(),
         properties,
@@ -121,6 +123,7 @@ fn oversized_operation() -> WalOperation {
         .insert("k", "x".repeat(MAX_WAL_ENTRY_SIZE))
         .build();
     WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(1).unwrap(),
         label: GLOBAL_INTERNER.intern("Test").unwrap(),
         properties,
@@ -278,6 +281,7 @@ fn test_thread_local_switching_between_sizes() {
                 let wal_large = ConcurrentWal::new(config_large).unwrap();
 
                 let op = WalOperation::CreateNode {
+                    version_id: None,
                     node_id: NodeId::new(1).unwrap(),
                     label: GLOBAL_INTERNER.intern("Test").unwrap(),
                     properties: PropertyMapBuilder::new().build(),

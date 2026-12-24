@@ -106,6 +106,14 @@ Because an omitted `namespace` argument defaults to `default`-only (fail-closed
 `MATCH`); otherwise the server returns a structured `unsupported_construct` /
 `INVALID_ARGUMENT` error rather than silently running it unscoped.
 
+### Rows of a multi-variable RETURN
+
+A `RETURN` on one variable gives a row with `entity`, `score`, `path` and
+`timestamp`. A `RETURN` on several variables gives a row with one key for each
+item, in AQL and in Cypher: `MATCH (a:A)-[:E]->(b:B) RETURN a, b.name` answers
+`{"a": {"type": "node", ...}, "b.name": "target"}`. The `columns` list names the
+keys.
+
 ## Querying provenance (Issue #3354a)
 
 Write-time provenance (source / confidence / reason, Issue #3224 — the same
@@ -1827,6 +1835,37 @@ unchanged for backward compatibility and is fine for small, stable, one-shot
 lists where re-planning per page is cheap and concurrent drift is not a
 concern.
 
+## Tools that take no `as_of_*` argument (Issue #4045)
+
+A tool takes `as_of_valid_time` / `as_of_transaction_time` only if its input
+schema lists them, as for `traverse` and `get_schema`. Any other tool refuses
+them, because it would answer with the current state:
+
+```json
+{ "error": {
+    "code": "INVALID_ARGUMENT",
+    "message": "`get_node` does not take `as_of_valid_time`. For a past state, call `get_node_at_time`.",
+    "retriable": false,
+    "details": {
+      "field": "as_of_valid_time",
+      "tool": "get_node",
+      "reason": "as_of_not_supported",
+      "use_instead": ["get_node_at_time"] } } }
+```
+
+| Instead of | For a past state, call |
+|------------|------------------------|
+| `get_node` | `get_node_at_time` |
+| `list_nodes` | `find_nodes_at_time` |
+| `get_edge` | `get_edge_at_time` |
+| `get_outgoing_edges`, `get_incoming_edges`, `list_edges` | `traverse` with `as_of_*` |
+| `count_nodes`, `count_edges` | `get_schema` with `as_of_*` |
+| `query` | the same tool, with an `AS OF` clause |
+
+A `null` value counts as absent. `aletheia-daemon` `/mcp` refuses the keys on
+every tool too. Its plain HTTP routes do so for node, edge, vector, semantic
+and `query` reads.
+
 ## Filtering by provenance (Issue #3348)
 
 Issue #3224 lets every version carry write-time provenance (`source`,
@@ -1854,9 +1893,11 @@ Semantics:
   fails the constraint on the missing field — `include_unattributed` does not
   rescue it.
 - **Per-version, so it composes with time.** The filter is evaluated against the
-  provenance recorded on the exact version a read returns, so combining it with
-  `as_of_valid_time` / `as_of_transaction_time` filters on provenance **as
-  recorded at that coordinate**, not against the latest version.
+  provenance recorded on the exact version a read returns. `traverse` takes
+  `as_of_valid_time` / `as_of_transaction_time`, and there the filter uses the
+  provenance **as recorded at that coordinate**, not the latest version. The
+  other six tools take no `as_of_*` argument
+  ([they refuse one](#tools-that-take-no-as_of_-argument-issue-4045)).
 - **Omitting all four is byte-identical to today.**
 - **Invalid values fail closed.** A confidence outside `[0,1]` (or NaN) or an
   empty source list returns a structured `INVALID_ARGUMENT` naming the offending
@@ -1922,6 +1963,13 @@ The same semantics are available to embedders through the surface-agnostic
 then `.matches(Option<&Provenance>)`), and on the HTTP `/query` endpoint the
 `find_node`, `get_node`, and `find_neighbors` operations accept the same four
 keys inline (invalid values → `400` naming the field).
+
+`aletheia-daemon` accepts the four keys on every tool listed above, over REST
+and `/mcp`, with the answers the stdio server gives. The `GET` routes take them
+in the query string; `provenance_sources` is then a comma-separated list
+(`?provenance_sources=crm-sync,billing`) or a repeated key
+(`?provenance_sources=crm-sync&provenance_sources=billing`). Name a source that
+contains a comma with `provenance_source` or `provenance_sources[]=`.
 
 **HTTP paging is refilled, so a short page means end-of-data.** The HTTP
 `find_node` / `find_neighbors` responses are bare JSON arrays with no

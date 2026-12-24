@@ -7,43 +7,11 @@
 //!    already fsynced -- the feed only ever ships durable data) serves a
 //!    [`ReplicationServer`] over real TCP on `127.0.0.1:0`.
 //! 2. A replica streams from it over [`TcpSource`].
-//! 3. A writer thread hammers the primary with a mixed create/update/delete
+//! 3. Three writer threads hammer the primary with a mixed create/update/delete
 //!    workload, recording every ACKNOWLEDGED write (in commit order) into an
 //!    in-memory log, until >= 2000 total acknowledged writes.
-//!
-//!    **Deviation from the original single-primary chaos-test brief (2-4
-//!    concurrent writer threads): this test drives the load from ONE writer
-//!    thread.** Writing this chaos test surfaced a real, pre-existing, and
-//!    entirely independent-of-replication data-integrity bug: `CreateNode`
-//!    WAL entries carry no `version_id` of their own (unlike `UpdateNode`/
-//!    `DeleteNode`, which log the primary's real, globally-unique
-//!    `version_id`); WAL *replay* (`replay_entries_into_storage_with_constraints`,
-//!    shared by ordinary crash recovery, PITR, AND the replica applier)
-//!    reinvents a `version_id` for each replayed `CreateNode` from a local
-//!    monotonic counter, implicitly assuming that stepping through the WAL in
-//!    LSN order reconstructs the exact same `version_id` sequence the primary
-//!    originally assigned. That assumption silently breaks under genuinely
-//!    CONCURRENT multi-threaded writers, because a version_id is allocated at
-//!    a different instant than that same write's LSN, so the two orderings
-//!    are not guaranteed to co-vary across threads -- a replayed `CreateNode`
-//!    can invent a `version_id` that collides with a *different*, later
-//!    write's real logged `version_id`, silently corrupting that later
-//!    write's historical version (confirmed with a standalone repro: 3
-//!    threads x 300 creates+interleaved-updates each, crash + reopen with NO
-//!    replication involved at all, ~2.8% of entities end up with the wrong
-//!    historical property value under the create's colliding version_id; 0
-//!    mismatches with a single writer thread over the same op count). This is
-//!    a pre-existing defect in the shared WAL replay engine wholly unrelated
-//!    to Slice B/C/D's replication code -- fixing it (almost certainly:
-//!    giving `CreateNode` its own logged `version_id`, mirroring
-//!    `UpdateNode`/`DeleteNode`, plus a WAL wire-version bump and a recovery
-//!    migration path) is out of scope for this replication chaos/harness
-//!    slice. Filed as a documented gap in
-//!    `docs/testing/crash-scenarios.md` for follow-up; this test uses a
-//!    single writer thread so it exercises everything else in AC8 (a real
-//!    kill-mid-load / promote / bounded-loss / bi-temporal-parity scenario)
-//!    reliably rather than reporting the pre-existing bug as a replication
-//!    regression on every run.
+//!    Several writers commit in another order than they took their version
+//!    ids, so this also covers the logged id of a create (Issue #4143).
 //! 4. The primary is killed: writers are forced to stop by flipping the
 //!    primary into read-only replica mode (a safe, deterministic way to make
 //!    every in-flight/next write call fail and every writer thread exit,
@@ -110,13 +78,8 @@ use serial_test::serial;
 // Tunables
 // ---------------------------------------------------------------------------
 
-/// See the module-level doc comment's "Deviation" note: a pre-existing,
-/// replication-independent WAL-replay bug corrupts history under genuinely
-/// concurrent multi-threaded writers, so the load generator uses a single
-/// writer thread today. The harness itself is written to scale to more
-/// (`writer_thread` takes a `thread_idx`, `logs` is per-thread) so bumping
-/// this back up is a one-line change once that bug is fixed.
-const NUM_WRITERS: usize = 1;
+/// Writer threads. More than one, so that commits interleave.
+const NUM_WRITERS: usize = 3;
 const TARGET_TOTAL_ACKED: usize = 2000;
 /// Bound on the load-generation phase before the self-calibration below
 /// kicks in, so a stalled writer can't hang the whole suite. Once
@@ -454,6 +417,7 @@ fn primary_kill_mid_load_promotes_replica_with_bounded_loss() {
     // including step 8's reopen -- and is left to drop (and clean up) the
     // normal way once the test itself ends, rather than leaking a directory
     // on every run.
+    primary.release_dir_lock_for_crash_test();
     std::mem::forget(primary);
 
     // ---- 6. Promote the replica; measure RTO ------------------------------

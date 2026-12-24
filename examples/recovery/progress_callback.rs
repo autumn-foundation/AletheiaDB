@@ -190,6 +190,7 @@ fn main() -> Result<()> {
     for i in 1..=5000 {
         let node_id = NodeId::new(i)?;
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: GLOBAL_INTERNER.intern(format!("Node{i}")).unwrap(),
             properties: PropertyMapBuilder::new().insert("id", i as i64).build(),
@@ -205,6 +206,7 @@ fn main() -> Result<()> {
         let edge_id = EdgeId::new(i)?;
 
         wal.append(WalOperation::CreateEdge {
+            version_id: None,
             edge_id,
             source,
             target,

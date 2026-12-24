@@ -166,7 +166,7 @@
 //! - **Avoid large IN lists**: Large `IN [...]` clauses are converted to sequential
 //!   value checks; consider using joins for very large lists
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::core::NodeId;
@@ -499,26 +499,34 @@ fn is_simple_hop_depth(depth: &Option<DepthSpec>) -> bool {
 
 /// Per-query classification of a MATCH pattern's variables, used to scope AQL
 /// `WHERE` / `ORDER BY` leaves that reference the **relationship** variable to
-/// the row's traversed edge side channel (Issue #3622). Node-variable leaves are
-/// left untouched (node-scoped, byte-identical to prior behavior); a
-/// relationship-variable leaf in a shape that cannot bind a single edge
-/// (multi-hop or variable-length) is rejected with a structured error rather
-/// than silently applied to the wrong entity.
+/// the row's traversed edge side channel (Issue #3622). A node-variable `WHERE`
+/// leaf stays unwrapped and is evaluated at the hop that binds its node
+/// ([`EdgeScope::position`], Issue #3977); a relationship-variable leaf in a
+/// shape that cannot bind a single edge (multi-hop or variable-length) is
+/// rejected with a structured error rather than silently applied to the wrong
+/// entity.
 ///
 /// Lane scope / AQL-vs-Cypher differences (Issue #3622):
 /// - AQL rejects a cross-entity property-to-property comparison such as
 ///   `r.since = b.age` (see [`AstConverter::convert_comparison`]); Cypher's
 ///   multi-variable evaluator supports it.
-/// - The edge channel is wired only into `WHERE` / `ORDER BY`. AQL `RETURN r`
-///   still projects the traversal **target node**, not the edge (returning the
-///   edge as an entity is a deliberate follow-up); the edge is available to
-///   filtering and ordering only.
+/// - `RETURN r` returns the edge of a pattern with one fixed-length hop, and is
+///   refused in any other shape (Issue #4001, see `converter/variables.rs`).
 #[derive(Default)]
 struct EdgeScope {
     /// All relationship variable names declared across the MATCH patterns.
     rel_vars: HashSet<String>,
     /// All node variable names declared across the MATCH patterns.
     node_vars: HashSet<String>,
+    /// Hop index of each node variable of the last MATCH pattern: `0` for its
+    /// first node, `k` for the node its `k`-th relationship reaches. A
+    /// repeated variable keeps its last index.
+    node_positions: HashMap<String, usize>,
+    /// Node and relationship variables of the earlier comma-separated
+    /// patterns. The pipeline keeps the rows of the last pattern only.
+    earlier_vars: HashSet<String>,
+    /// Number of relationships in the last MATCH pattern.
+    hops: usize,
     /// The single relationship variable, iff the MATCH has exactly one
     /// relationship and it is a simple single hop; `None` otherwise.
     single_hop_rel: Option<String>,
@@ -543,12 +551,19 @@ impl EdgeScope {
         };
         let mut rel_vars = HashSet::new();
         let mut node_vars = HashSet::new();
+        let mut node_positions: HashMap<String, usize> = HashMap::new();
+        let mut earlier_vars = HashSet::new();
+        let mut hops = 0;
         let mut rels: Vec<&RelationshipPattern> = Vec::new();
         for pattern in patterns {
+            earlier_vars.extend(rel_vars.iter().chain(&node_vars).cloned());
+            node_positions.clear();
+            hops = 0;
             for el in &pattern.elements {
                 match el {
                     PatternElement::Relationship(rel) => {
                         rels.push(rel);
+                        hops += 1;
                         if let Some(v) = &rel.variable {
                             rel_vars.insert(v.clone());
                         }
@@ -556,6 +571,7 @@ impl EdgeScope {
                     PatternElement::Node(node) => {
                         if let Some(v) = &node.variable {
                             node_vars.insert(v.clone());
+                            node_positions.insert(v.clone(), hops);
                         }
                     }
                 }
@@ -571,11 +587,57 @@ impl EdgeScope {
         EdgeScope {
             rel_vars,
             node_vars,
+            node_positions,
+            earlier_vars,
+            hops,
             single_hop_rel,
             multi_hop,
             variable_depth,
             match_source: true,
         }
+    }
+
+    /// The hop index at which the `WHERE` condition `expr` can be evaluated:
+    /// the position of the one node it names (Issue #3977).
+    ///
+    /// A relationship variable is bound on the row of its target node, so it
+    /// takes the last position. A provenance accessor over a relationship
+    /// reads that target node too.
+    ///
+    /// A row carries one node, so a condition that names nodes at two
+    /// positions, or a variable of an earlier comma-separated pattern, is
+    /// refused.
+    fn position(&self, expr: &PredicateExpr) -> Result<usize> {
+        let mut vars = Vec::new();
+        collect_predicate_vars(expr, &mut vars);
+        let mut found: Option<(&str, usize)> = None;
+        for var in vars {
+            let position = match self.node_positions.get(var) {
+                Some(position) => *position,
+                None if self.earlier_vars.contains(var) => {
+                    return Err(Error::Query(QueryError::UnsupportedFeature {
+                        feature: format!(
+                            "WHERE condition on '{var}', which only an earlier comma-separated \
+                             MATCH pattern binds; name a variable of the last pattern"
+                        ),
+                    }));
+                }
+                None => self.hops,
+            };
+            match found {
+                Some((first, at)) if at != position => {
+                    return Err(Error::Query(QueryError::UnsupportedFeature {
+                        feature: format!(
+                            "one WHERE condition on both '{first}' and '{var}': AQL evaluates \
+                             each condition on one node of the pattern. Join conditions on \
+                             different nodes with AND, not OR or NOT"
+                        ),
+                    }));
+                }
+                _ => found = Some((var, position)),
+            }
+        }
+        Ok(found.map_or(self.hops, |(_, position)| position))
     }
 
     /// Scope a WHERE leaf `leaf` (built for `var`.`prop`): wrap it in
@@ -638,6 +700,58 @@ impl EdgeScope {
                  edge-property WHERE/ORDER BY requires a single, fixed-length hop"
             ),
         })
+    }
+}
+
+/// Split `expr` on `AND` into the conditions that must all be true, in source
+/// order.
+fn split_conjuncts<'a>(expr: &'a PredicateExpr, out: &mut Vec<&'a PredicateExpr>) {
+    match expr {
+        PredicateExpr::And(left, right) => {
+            split_conjuncts(left, out);
+            split_conjuncts(right, out);
+        }
+        PredicateExpr::Grouped(inner) => split_conjuncts(inner, out),
+        _ => out.push(expr),
+    }
+}
+
+/// Collect the pattern variables that `expr` reads, in source order.
+fn collect_predicate_vars<'a>(expr: &'a PredicateExpr, out: &mut Vec<&'a str>) {
+    match expr {
+        PredicateExpr::Comparison { left, right, .. } => {
+            collect_expression_vars(left, out);
+            collect_expression_vars(right, out);
+        }
+        PredicateExpr::Exists(property)
+        | PredicateExpr::IsNull(property)
+        | PredicateExpr::IsNotNull(property)
+        | PredicateExpr::Contains { property, .. }
+        | PredicateExpr::StartsWith { property, .. }
+        | PredicateExpr::EndsWith { property, .. }
+        | PredicateExpr::In { property, .. } => out.push(&property.variable),
+        PredicateExpr::ProvenanceIsNull { variable, .. } => out.push(variable),
+        PredicateExpr::And(left, right) | PredicateExpr::Or(left, right) => {
+            collect_predicate_vars(left, out);
+            collect_predicate_vars(right, out);
+        }
+        PredicateExpr::Not(inner) | PredicateExpr::Grouped(inner) => {
+            collect_predicate_vars(inner, out);
+        }
+    }
+}
+
+/// Collect the pattern variables that a comparison operand reads.
+fn collect_expression_vars<'a>(expr: &'a Expression, out: &mut Vec<&'a str>) {
+    match expr {
+        Expression::Property(property) => out.push(&property.variable),
+        Expression::Identifier(name) => out.push(name),
+        Expression::FunctionCall { args, .. } => {
+            for arg in args {
+                collect_expression_vars(arg, out);
+            }
+        }
+        Expression::Literal(_) | Expression::Parameter(_) => {}
     }
 }
 
@@ -800,19 +914,23 @@ impl AstConverter {
             self.convert_where_clause(where_clause, &mut ops, &edge_scope)?;
         }
 
-        // 4. Convert RANK BY SIMILARITY clause
-        if let Some(ref rank) = ast.rank {
-            self.convert_rank_clause(rank, &mut ops)?;
-        }
+        // 3b. RANK BY, RETURN and ORDER BY that read a variable other than the
+        //     pattern's last node (Issue #4001). Otherwise steps 4 to 6 apply.
+        if !self.convert_named_variables(ast, &mut ops, &edge_scope)? {
+            // 4. Convert RANK BY SIMILARITY clause
+            if let Some(ref rank) = ast.rank {
+                self.convert_rank_clause(rank, &mut ops)?;
+            }
 
-        // 5. Convert RETURN clause to projection
-        if let Some(ref return_clause) = ast.return_clause {
-            self.convert_return_clause_ops(return_clause, &mut ops, &edge_scope)?;
-        }
+            // 5. Convert RETURN clause to projection
+            if let Some(ref return_clause) = ast.return_clause {
+                self.convert_return_clause_ops(return_clause, &mut ops, &edge_scope)?;
+            }
 
-        // 6. Convert ORDER BY clause
-        if let Some(ref order_clause) = ast.order {
-            self.convert_order_clause(order_clause, &mut ops, &edge_scope)?;
+            // 6. Convert ORDER BY clause
+            if let Some(ref order_clause) = ast.order {
+                self.convert_order_clause(order_clause, &mut ops, &edge_scope)?;
+            }
         }
 
         // 7. Convert SKIP and LIMIT
@@ -1366,14 +1484,45 @@ impl AstConverter {
         })
     }
 
+    /// Convert the `WHERE` clause, putting each condition where its node is
+    /// the row's entity (Issue #3977).
+    ///
+    /// The clause is split on `AND`. The conditions on one node become one
+    /// `Filter`, inserted after the hop that binds the node: after the scan
+    /// for the first node, before any edge is followed.
+    ///
+    /// `ops` must end with the last pattern's traversals, one op for each
+    /// relationship, as `convert_source` leaves it.
     fn convert_where_clause(
         &self,
         where_clause: &super::ast::WhereClause,
         ops: &mut Vec<QueryOp>,
         scope: &EdgeScope,
     ) -> Result<()> {
-        let predicate = self.convert_predicate(&where_clause.predicate, scope)?;
-        ops.push(QueryOp::Filter(predicate));
+        if scope.hops == 0 && scope.earlier_vars.is_empty() {
+            let predicate = self.convert_predicate(&where_clause.predicate, scope)?;
+            ops.push(QueryOp::Filter(predicate));
+            return Ok(());
+        }
+
+        let mut conjuncts = Vec::new();
+        split_conjuncts(&where_clause.predicate, &mut conjuncts);
+        let mut by_position: BTreeMap<usize, Predicate> = BTreeMap::new();
+        for conjunct in conjuncts {
+            let predicate = self.convert_predicate(conjunct, scope)?;
+            let position = scope.position(conjunct)?;
+            let merged = match by_position.remove(&position) {
+                Some(earlier) => earlier.and(predicate),
+                None => predicate,
+            };
+            by_position.insert(position, merged);
+        }
+
+        // Last position first, so an insert does not move a later target.
+        let end = ops.len();
+        for (position, predicate) in by_position.into_iter().rev() {
+            ops.insert(end - (scope.hops - position), QueryOp::Filter(predicate));
+        }
         Ok(())
     }
 
@@ -2178,61 +2327,62 @@ impl AstConverter {
         scope: &EdgeScope,
     ) -> Result<()> {
         for item in &order_clause.items {
-            let sort_key = match &item.expression {
-                // A property key on the single-hop relationship variable orders
-                // by the traversed edge (Issue #3622); a rel var in an
-                // unsupported position is rejected; node/unknown vars are
-                // node-scoped as before.
-                Expression::Property(prop) if scope.is_edge_var(&prop.variable)? => {
-                    SortKey::EdgeProperty(prop.property.clone())
-                }
-                Expression::Property(prop) => SortKey::Property(prop.property.clone()),
-                Expression::Identifier(name) => {
-                    // Special identifiers for built-in sort keys
-                    match name.as_str() {
-                        "score" => SortKey::Score,
-                        "timestamp" => SortKey::Timestamp,
-                        _ => SortKey::Property(name.clone()),
-                    }
-                }
-                // ORDER BY a provenance accessor (Issue #3354): the value is
-                // resolved per row from the row entity's write-time provenance.
-                Expression::FunctionCall { name, args }
-                    if provenance_field_name(name).is_some() =>
-                {
-                    // The arm guard guarantees `Some`; bind it once.
-                    let Some(field) = provenance_field_name(name) else {
-                        return Err(Error::Query(QueryError::SyntaxError {
-                            message: "unrecognized provenance accessor in ORDER BY".to_string(),
-                        }));
-                    };
-                    match args.as_slice() {
-                        [Expression::Identifier(_)] => SortKey::Provenance(field),
-                        _ => {
-                            return Err(Error::Query(QueryError::SyntaxError {
-                                message: format!(
-                                    "{}(x) provenance accessor requires exactly one bound \
-                                     variable argument",
-                                    field.accessor_name()
-                                ),
-                            }));
-                        }
-                    }
-                }
-                _ => {
-                    return Err(Error::Query(QueryError::SyntaxError {
-                        message: "ORDER BY expression must be a property access or identifier"
-                            .to_string(),
-                    }));
-                }
-            };
-
             ops.push(QueryOp::Sort {
-                key: sort_key,
+                key: Self::convert_sort_key(&item.expression, scope)?,
                 descending: item.descending,
             });
         }
         Ok(())
+    }
+
+    /// Convert one ORDER BY expression to a sort key.
+    fn convert_sort_key(expression: &Expression, scope: &EdgeScope) -> Result<SortKey> {
+        Ok(match expression {
+            // A property key on the single-hop relationship variable orders
+            // by the traversed edge (Issue #3622); a rel var in an
+            // unsupported position is rejected; node/unknown vars are
+            // node-scoped as before.
+            Expression::Property(prop) if scope.is_edge_var(&prop.variable)? => {
+                SortKey::EdgeProperty(prop.property.clone())
+            }
+            Expression::Property(prop) => SortKey::Property(prop.property.clone()),
+            Expression::Identifier(name) => {
+                // Special identifiers for built-in sort keys
+                match name.as_str() {
+                    "score" => SortKey::Score,
+                    "timestamp" => SortKey::Timestamp,
+                    _ => SortKey::Property(name.clone()),
+                }
+            }
+            // ORDER BY a provenance accessor (Issue #3354): the value is
+            // resolved per row from the row entity's write-time provenance.
+            Expression::FunctionCall { name, args } if provenance_field_name(name).is_some() => {
+                // The arm guard guarantees `Some`; bind it once.
+                let Some(field) = provenance_field_name(name) else {
+                    return Err(Error::Query(QueryError::SyntaxError {
+                        message: "unrecognized provenance accessor in ORDER BY".to_string(),
+                    }));
+                };
+                match args.as_slice() {
+                    [Expression::Identifier(_)] => SortKey::Provenance(field),
+                    _ => {
+                        return Err(Error::Query(QueryError::SyntaxError {
+                            message: format!(
+                                "{}(x) provenance accessor requires exactly one bound \
+                                 variable argument",
+                                field.accessor_name()
+                            ),
+                        }));
+                    }
+                }
+            }
+            _ => {
+                return Err(Error::Query(QueryError::SyntaxError {
+                    message: "ORDER BY expression must be a property access or identifier"
+                        .to_string(),
+                }));
+            }
+        })
     }
 
     /// Resolve an embedding reference to an actual embedding vector.
@@ -2407,6 +2557,8 @@ pub fn parse_query_with_params(
     let converter = AstConverter::with_parameters(params);
     converter.convert(&ast)
 }
+
+mod variables;
 
 #[cfg(test)]
 mod tests;

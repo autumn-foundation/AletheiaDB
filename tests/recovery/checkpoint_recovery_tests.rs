@@ -47,6 +47,7 @@ fn test_checkpoint_recovery_basic() -> Result<()> {
             .insert("name", format!("Node{i}"))
             .build();
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i)?,
             label: GLOBAL_INTERNER.intern("Person").unwrap(),
             properties: props,
@@ -90,6 +91,7 @@ fn test_checkpoint_with_persisted_state_and_wal_replay() -> Result<()> {
     for i in 1..=3 {
         let props = PropertyMapBuilder::new().insert("value", i as i64).build();
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i)?,
             label: GLOBAL_INTERNER.intern("Test").unwrap(),
             properties: props,
@@ -122,6 +124,7 @@ fn test_checkpoint_with_persisted_state_and_wal_replay() -> Result<()> {
     for i in 4..=5 {
         let props = PropertyMapBuilder::new().insert("value", i as i64).build();
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i)?,
             label: GLOBAL_INTERNER.intern("Test").unwrap(),
             properties: props,
@@ -322,6 +325,7 @@ fn test_checkpoint_recovery_with_updates() -> Result<()> {
 
     // Create node
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMapBuilder::new().insert("name", "Alice").build(),
@@ -377,6 +381,7 @@ fn test_checkpoint_recovery_with_deletes() -> Result<()> {
     // Create 3 nodes
     for i in 1..=3 {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i)?,
             label: GLOBAL_INTERNER.intern("Test").unwrap(),
             properties: PropertyMap::new(),
@@ -510,6 +515,7 @@ fn test_retraction_then_checkpoint_survives_recovery() -> Result<()> {
     let valid_to = HybridTimestamp::new(now - 1_800_000_000, 0).unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("RetractCkpt").unwrap(),
         properties: PropertyMapBuilder::new().insert("name", "Alice").build(),
@@ -599,6 +605,7 @@ fn test_retraction_replayed_after_checkpoint() -> Result<()> {
     let valid_to = HybridTimestamp::new(now - 1_800_000_000, 0).unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("RetractCkptReplay").unwrap(),
         properties: PropertyMapBuilder::new().insert("name", "Bob").build(),
@@ -727,6 +734,7 @@ fn test_checkpoint_restore_only_preserves_node_bitemporal_fidelity() -> Result<(
     let valid_to = HybridTimestamp::new(now - 1_800_000_000, 0).unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("CkptFidelityNode").unwrap(),
         properties: PropertyMapBuilder::new().insert("name", "Alice").build(),
@@ -909,6 +917,7 @@ fn test_checkpoint_restore_only_preserves_edge_bitemporal_fidelity() -> Result<(
 
     for node_id in [source, target] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: GLOBAL_INTERNER.intern("CkptFidelityEdgeNode").unwrap(),
             properties: PropertyMap::new(),
@@ -917,6 +926,7 @@ fn test_checkpoint_restore_only_preserves_edge_bitemporal_fidelity() -> Result<(
         })?;
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -1051,6 +1061,7 @@ fn test_checkpoint_materializes_sparse_vector_delta_and_round_trips() -> Result<
     updated_vec[3] = 42.0; // 1 change * 2 < 128 -> sparse delta
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("SparseVecNode").unwrap(),
         properties: PropertyMapBuilder::new()
@@ -1167,6 +1178,7 @@ fn test_checkpoint_materializes_sparse_edge_vector_delta_and_round_trips() -> Re
 
     for node_id in [source, target] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: GLOBAL_INTERNER.intern("SparseVecEdgeNode").unwrap(),
             properties: PropertyMap::new(),
@@ -1175,6 +1187,7 @@ fn test_checkpoint_materializes_sparse_edge_vector_delta_and_round_trips() -> Re
         })?;
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,

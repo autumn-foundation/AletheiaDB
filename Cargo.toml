@@ -718,6 +718,11 @@ required-features = ["cypher"]
 name = "ledger_cypher_multivar_workload"
 required-features = ["cypher"]
 
+# Ledger harness: single-variable Cypher aggregation and implicit grouping.
+[[example]]
+name = "ledger_aggregate_workload"
+required-features = ["cypher"]
+
 # Bolt profiling workload for the MCP apply_batch write path.
 [[example]]
 name = "bolt_batch_workload"
@@ -727,6 +732,12 @@ required-features = ["mcp-server"]
 # thread-spawn wrapper overhead on a cheap read (Issue #3368 residue).
 [[example]]
 name = "bolt_mcp_read_overhead_workload"
+required-features = ["mcp-server"]
+
+# Bolt profiling workload for the MCP `traverse` tool: depth-first walk plus
+# JSON rendering through `AletheiaMcpServer::dispatch_tool_json`.
+[[example]]
+name = "bolt_mcp_traverse_workload"
 required-features = ["mcp-server"]
 
 # Bolt profiling workload for the token-budget response shaper's rung-4

@@ -59,6 +59,7 @@ fn replay_retract_node_honors_valid_to() {
     let valid_to = crate::core::hlc::HybridTimestamp::new(now - 1_800_000_000, 0).unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label,
         properties: PropertyMap::new(),
@@ -196,6 +197,7 @@ fn replay_delete_and_retract_preserve_provenance_principal() {
 
     // Delete path.
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: del_node,
         label,
         properties: PropertyMap::new(),
@@ -213,6 +215,7 @@ fn replay_delete_and_retract_preserve_provenance_principal() {
 
     // Retract path.
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: ret_node,
         label,
         properties: PropertyMap::new(),
@@ -294,6 +297,7 @@ fn replay_framed_create_then_delete_still_closes_superseded_tx_time() {
     // resolve_transaction_frames pairs both data ops with `commit_ts`.
     wal.append(WalOperation::BeginTx { tx_id }).unwrap();
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label,
         properties: PropertyMap::new(),
@@ -373,6 +377,7 @@ fn replay_retract_edge_honors_valid_to() {
 
     for node_id in [source, target] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: node_label,
             properties: PropertyMap::new(),
@@ -382,6 +387,7 @@ fn replay_retract_edge_honors_valid_to() {
         .unwrap();
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -531,6 +537,7 @@ fn replay_is_idempotent_for_already_applied_entries() {
     let edge_label = GLOBAL_INTERNER.intern("RCV_IDEM_EDGE").unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: node_label,
         properties: PropertyMapBuilder::new().insert("v", 1i64).build(),
@@ -539,6 +546,7 @@ fn replay_is_idempotent_for_already_applied_entries() {
     })
     .unwrap();
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: other_id,
         label: node_label,
         properties: PropertyMapBuilder::new().build(),
@@ -547,6 +555,7 @@ fn replay_is_idempotent_for_already_applied_entries() {
     })
     .unwrap();
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: node_id,
         target: other_id,
@@ -641,6 +650,7 @@ fn replay_recreates_node_after_delete_with_same_id() {
     let vf_second = crate::core::hlc::HybridTimestamp::new(now - 1_800_000_000, 0).unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: label_first,
         properties: PropertyMapBuilder::new().insert("v", 1i64).build(),
@@ -656,6 +666,7 @@ fn replay_recreates_node_after_delete_with_same_id() {
     })
     .unwrap();
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: label_second,
         properties: PropertyMapBuilder::new().insert("v", 2i64).build(),
@@ -739,6 +750,7 @@ fn replay_recreates_edge_after_delete_with_same_id() {
 
     for node_id in [source, target] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: node_label,
             properties: PropertyMapBuilder::new().build(),
@@ -748,6 +760,7 @@ fn replay_recreates_edge_after_delete_with_same_id() {
         .unwrap();
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -765,6 +778,7 @@ fn replay_recreates_edge_after_delete_with_same_id() {
     })
     .unwrap();
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -1076,6 +1090,7 @@ fn replay_create_aligns_history_with_current_only_snapshot() {
     let mut historical = HistoricalStorage::new();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: node_label,
         properties: props.clone(),
@@ -1084,6 +1099,7 @@ fn replay_create_aligns_history_with_current_only_snapshot() {
     })
     .unwrap();
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: node_id,
         target: other_id,
@@ -1167,6 +1183,7 @@ fn replay_create_aligns_current_with_historical_only_snapshot() {
         .unwrap();
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: node_label,
         properties: props.clone(),
@@ -1175,6 +1192,7 @@ fn replay_create_aligns_current_with_historical_only_snapshot() {
     })
     .unwrap();
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: node_id,
         target: other_id,
@@ -1250,6 +1268,7 @@ fn replay_framed_double_update_same_edge_in_one_tx_closes_intermediate() {
     // Committed creates (unframed → each applies with its own earlier ts).
     for node_id in [source, target] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: node_label,
             properties: PropertyMapBuilder::new().build(),
@@ -1259,6 +1278,7 @@ fn replay_framed_double_update_same_edge_in_one_tx_closes_intermediate() {
         .unwrap();
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -1355,6 +1375,7 @@ fn replay_framed_update_then_delete_same_edge_closes_superseded_tx_time() {
 
     for node_id in [source, target] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: node_label,
             properties: PropertyMapBuilder::new().build(),
@@ -1364,6 +1385,7 @@ fn replay_framed_update_then_delete_same_edge_closes_superseded_tx_time() {
         .unwrap();
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -1459,6 +1481,7 @@ fn replay_framed_recreate_same_node_id_in_one_tx_closes_superseded() {
 
     wal.append(WalOperation::BeginTx { tx_id }).unwrap();
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: label_first,
         properties: PropertyMapBuilder::new().insert("v", 1i64).build(),
@@ -1474,6 +1497,7 @@ fn replay_framed_recreate_same_node_id_in_one_tx_closes_superseded() {
     })
     .unwrap();
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: label_second,
         properties: PropertyMapBuilder::new().insert("v", 2i64).build(),
@@ -1561,6 +1585,7 @@ fn replay_framed_recreate_same_edge_id_in_one_tx_closes_superseded() {
     // Endpoints exist before the frame (unframed → own earlier timestamps).
     for node_id in [source, target] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: node_label,
             properties: PropertyMapBuilder::new().build(),
@@ -1572,6 +1597,7 @@ fn replay_framed_recreate_same_edge_id_in_one_tx_closes_superseded() {
 
     wal.append(WalOperation::BeginTx { tx_id }).unwrap();
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -1589,6 +1615,7 @@ fn replay_framed_recreate_same_edge_id_in_one_tx_closes_superseded() {
     })
     .unwrap();
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source,
         target,
@@ -1659,6 +1686,7 @@ fn lifecycle_wal(dir: &std::path::Path) -> ConcurrentWalSystem {
     let label = GLOBAL_INTERNER.intern("RcvAheadLifecycle").unwrap();
     let props = |v: i64| PropertyMapBuilder::new().insert("v", v).build();
     let create = |node_id, v| WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label,
         properties: props(v),
@@ -1674,6 +1702,7 @@ fn lifecycle_wal(dir: &std::path::Path) -> ConcurrentWalSystem {
         provenance: None,
     };
     let edge_create = || WalOperation::CreateEdge {
+        version_id: None,
         edge_id: edge,
         source: two,
         target: three,
@@ -1829,6 +1858,204 @@ fn replay_succeeds_when_the_snapshot_is_ahead_of_the_manifest() {
                     edge_head(&full_historical),
                     "start {start}, current {cur}, history {hist}"
                 );
+            }
+        }
+    }
+}
+
+/// Replays `entries` onto the given stores.
+fn replay_onto(
+    wal: &ConcurrentWalSystem,
+    entries: &[WalEntry],
+    current: &CurrentStorage,
+    historical: &mut HistoricalStorage,
+    next_version_id: u64,
+) -> u64 {
+    replay_entries_into_storage_with_constraints(
+        wal,
+        entries.to_vec(),
+        current,
+        historical,
+        next_version_id,
+        None,
+    )
+    .unwrap()
+    .3
+}
+
+/// Issue #4072: the logged version ids of these operations are also the ids
+/// that replay would mint for the creates before them. The live path logs this
+/// when a transaction takes its ids and another one commits first.
+///
+/// `split` is where a second pass starts, as for a second replica batch. Every
+/// operation must be in history, whichever pass minted the id, and a repeat of
+/// the last pass must change nothing.
+#[test]
+fn replay_keeps_every_operation_when_a_logged_id_is_in_use() {
+    use crate::core::temporal::time;
+
+    let dir = tempdir().unwrap();
+    let wal = ConcurrentWalSystem::new(ConcurrentWalSystemConfig::new(dir.path())).unwrap();
+    let label = GLOBAL_INTERNER.intern("RcvReusedId").unwrap();
+    let node = |n| crate::core::NodeId::new(n).unwrap();
+    let edge = |n| crate::core::EdgeId::new(n).unwrap();
+    let vid = |v| VersionId::new(v).unwrap();
+    let props = |k: i64| {
+        crate::core::property::PropertyMapBuilder::new()
+            .insert("k", k)
+            .build()
+    };
+    let create = |n| WalOperation::CreateNode {
+        version_id: None,
+        node_id: node(n),
+        label,
+        properties: props(0),
+        valid_from: time::now(),
+        provenance: None,
+    };
+    let create_edge = |e| WalOperation::CreateEdge {
+        version_id: None,
+        edge_id: edge(e),
+        source: node(1),
+        target: node(2),
+        label,
+        properties: props(0),
+        valid_from: time::now(),
+        provenance: None,
+    };
+    // Replay starts at id 0, so with no care the creates get 0 to 7.
+    let mut ops: Vec<WalOperation> = (1..=4).map(create).collect();
+    ops.extend((1..=4).map(create_edge));
+    let creates = ops.len();
+    ops.extend([
+        WalOperation::UpdateNode {
+            node_id: node(1),
+            version_id: vid(1),
+            label,
+            properties: props(1),
+            valid_from: time::now(),
+            provenance: None,
+        },
+        // The id that replay would mint for the create of node 2 itself.
+        WalOperation::UpdateNode {
+            node_id: node(2),
+            version_id: vid(1),
+            label,
+            properties: props(2),
+            valid_from: time::now(),
+            provenance: None,
+        },
+        WalOperation::DeleteNode {
+            node_id: node(3),
+            valid_from: time::now(),
+            version_id: Some(vid(3)),
+            provenance: None,
+        },
+        WalOperation::RetractNode {
+            node_id: node(4),
+            valid_to: time::now(),
+            version_id: Some(vid(2)),
+            provenance: None,
+        },
+        WalOperation::UpdateEdge {
+            edge_id: edge(1),
+            version_id: vid(5),
+            label,
+            properties: props(1),
+            valid_from: time::now(),
+            provenance: None,
+        },
+        WalOperation::UpdateEdge {
+            edge_id: edge(2),
+            version_id: vid(5),
+            label,
+            properties: props(2),
+            valid_from: time::now(),
+            provenance: None,
+        },
+        WalOperation::DeleteEdge {
+            edge_id: edge(3),
+            valid_from: time::now(),
+            version_id: Some(vid(7)),
+            provenance: None,
+        },
+        WalOperation::RetractEdge {
+            edge_id: edge(4),
+            valid_to: time::now(),
+            version_id: Some(vid(6)),
+            provenance: None,
+        },
+    ]);
+    for op in ops {
+        wal.append(op).unwrap();
+    }
+    wal.flush().unwrap();
+    let entries = wal.read_from(LSN::initial()).unwrap();
+
+    for split in creates..=entries.len() {
+        let current = CurrentStorage::new();
+        let mut historical = HistoricalStorage::new();
+        let next = replay_onto(&wal, &entries[..split], &current, &mut historical, 0);
+        let next = replay_onto(&wal, &entries[split..], &current, &mut historical, next);
+        let before = historical.stats();
+        replay_onto(&wal, &entries[split..], &current, &mut historical, next);
+        let after = historical.stats();
+        assert_eq!(
+            (before.total_node_versions, before.total_edge_versions),
+            (after.total_node_versions, after.total_edge_versions),
+            "split {split}: a repeat adds nothing"
+        );
+
+        for n in 1..=4 {
+            // The chain ends at the create, and each version is this entity's.
+            let mut next = historical.get_current_node_version(node(n));
+            let mut chain = Vec::new();
+            while let Some(version) = next.and_then(|id| historical.get_node_version(id)) {
+                assert_eq!(version.node_id, node(n), "split {split}, node {n}");
+                chain.push(version.id);
+                next = version.prev_version;
+            }
+            assert!(chain.len() >= 2, "split {split}, node {n}: {chain:?}");
+            let first = historical.reconstruct_node_properties(*chain.last().unwrap());
+            assert_eq!(first.unwrap(), props(0), "split {split}, node {n}");
+
+            let mut next = historical.get_current_edge_version(edge(n));
+            let mut chain = Vec::new();
+            while let Some(version) = next.and_then(|id| historical.get_edge_version(id)) {
+                assert_eq!(version.edge_id, edge(n), "split {split}, edge {n}");
+                chain.push(version.id);
+                next = version.prev_version;
+            }
+            assert!(chain.len() >= 2, "split {split}, edge {n}: {chain:?}");
+            let first = historical.reconstruct_edge_properties(*chain.last().unwrap());
+            assert_eq!(first.unwrap(), props(0), "split {split}, edge {n}");
+        }
+        for n in 1..=2 {
+            let live = current.get_node(node(n)).unwrap();
+            assert_eq!(live.properties, props(i64::try_from(n).unwrap()));
+            assert_eq!(
+                Some(live.current_version),
+                historical.get_current_node_version(node(n)),
+                "split {split}: both stores name one head"
+            );
+            let live = current.get_edge(edge(n)).unwrap();
+            assert_eq!(
+                Some(live.current_version),
+                historical.get_current_edge_version(edge(n))
+            );
+        }
+        assert!(current.get_node(node(3)).is_err());
+        assert!(current.get_node(node(4)).is_err());
+
+        // One pass sees every logged id, so each first user of an id keeps it.
+        if split == entries.len() {
+            for (n, id) in [(1, 1), (3, 3), (4, 2)] {
+                let head = historical.get_current_node_version(node(n));
+                assert_eq!(head, Some(vid(id)), "node {n}");
+            }
+            for (n, id) in [(1, 5), (3, 7), (4, 6)] {
+                let head = historical.get_current_edge_version(edge(n));
+                assert_eq!(head, Some(vid(id)), "edge {n}");
             }
         }
     }

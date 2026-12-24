@@ -10,6 +10,9 @@
 //! the same entities in the same order, a full path with provenance and none
 //! without.
 //!
+//! The same counter also guards grouped aggregation (Ledger, last test): a row
+//! that joins an existing group must not allocate a group key.
+//!
 //! Counts allocations made on the calling thread only, so the database's
 //! background WAL flusher does not disturb the count.
 
@@ -171,4 +174,44 @@ proptest! {
             prop_assert_eq!(path.last(), last.as_ref());
         }
     }
+}
+
+/// A `GROUP BY` allocates per group, not per row: a row that joins an
+/// existing group builds its key in a reused buffer and shares the text of
+/// the property (it was one `Vec` and one `String` per row).
+#[cfg(feature = "cypher")]
+#[test]
+fn grouped_aggregation_allocates_no_key_per_row() {
+    let people = |n: usize| {
+        let db = AletheiaDB::new().expect("db");
+        for i in 0..n {
+            let props = PropertyMapBuilder::new()
+                .insert("city", format!("city{}", i % 4))
+                .insert("age", (i % 80) as i64)
+                .build();
+            db.create_node("Person", props).expect("node");
+        }
+        db
+    };
+    let count_by_city = |db: &AletheiaDB| {
+        let rows = db
+            .execute_cypher("MATCH (n:Person) RETURN n.city, count(*), avg(n.age)")
+            .and_then(|r| r.collect_all())
+            .expect("execute");
+        assert_eq!(rows.len(), 4, "four cities");
+    };
+    let (small, large) = (people(100), people(1_100));
+    // Warm up so lazily built state is not counted.
+    count_by_city(&small);
+    count_by_city(&large);
+
+    let ((), allocs_small) = allocs_during(|| count_by_city(&small));
+    let ((), allocs_large) = allocs_during(|| count_by_city(&large));
+    let extra = allocs_large.saturating_sub(allocs_small);
+    // The scan's id list grows by doubling, so a few are expected.
+    assert!(
+        extra < 100,
+        "1,000 more rows in the same 4 groups must not allocate per row: \
+         {allocs_small} allocations for 100 rows, {allocs_large} for 1,100"
+    );
 }

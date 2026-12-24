@@ -28,6 +28,7 @@ fn every_op_roundtrips_at_serialize_version() {
     let now = time::now();
     let ops = vec![
         WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(1).unwrap(),
             label: InternedString::from_raw(0),
             properties: PropertyMap::new(),
@@ -35,6 +36,7 @@ fn every_op_roundtrips_at_serialize_version() {
             provenance: None,
         },
         WalOperation::CreateEdge {
+            version_id: None,
             edge_id: EdgeId::new(2).unwrap(),
             source: NodeId::new(1).unwrap(),
             target: NodeId::new(3).unwrap(),
@@ -167,6 +169,7 @@ fn create_node_roundtrip_consumes_all_bytes() {
     let entry = WalEntry::new(
         LSN(1),
         WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(1).unwrap(),
             label: InternedString::from_raw(0),
             properties: PropertyMap::new(),
@@ -197,6 +200,7 @@ fn principal_provenance_roundtrip_is_idempotent() {
     let entry = WalEntry::new(
         LSN(7),
         WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(7).unwrap(),
             label: InternedString::from_raw(0),
             properties: PropertyMap::new(),

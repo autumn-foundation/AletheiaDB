@@ -1417,11 +1417,17 @@ pub struct DiffNodeVersionsRequest {
     pub node_id: u64,
 
     /// The ID of the older version (from).
-    #[schemars(description = "The ID of the older version (from)")]
+    #[schemars(
+        description = "The `version_id` of the older version, as listed by the history tool \
+                       (not its `version_number`)"
+    )]
     pub from_version: u64,
 
     /// The ID of the newer version (to).
-    #[schemars(description = "The ID of the newer version (to)")]
+    #[schemars(
+        description = "The `version_id` of the newer version, as listed by the history tool \
+                       (not its `version_number`)"
+    )]
     pub to_version: u64,
 }
 
@@ -1469,11 +1475,17 @@ pub struct DiffEdgeVersionsRequest {
     pub edge_id: u64,
 
     /// The ID of the older version (from).
-    #[schemars(description = "The ID of the older version (from)")]
+    #[schemars(
+        description = "The `version_id` of the older version, as listed by the history tool \
+                       (not its `version_number`)"
+    )]
     pub from_version: u64,
 
     /// The ID of the newer version (to).
-    #[schemars(description = "The ID of the newer version (to)")]
+    #[schemars(
+        description = "The `version_id` of the newer version, as listed by the history tool \
+                       (not its `version_number`)"
+    )]
     pub to_version: u64,
 }
 
@@ -1843,17 +1855,9 @@ pub struct ExportChainHeadRequest {}
 /// (a still-valid fact / a still-recorded version) are serialized as explicit
 /// JSON `null` -- the keys are always present, never omitted. Intervals are
 /// half-open (`[start, end)`).
+// Fields are in alphabetical order: see `page.rs`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TemporalBounds {
-    /// When the fact became true in reality (RFC 3339).
-    pub valid_from: String,
-    /// When the fact stopped being true, or `null` if still valid.
-    pub valid_to: Option<String>,
-    /// When this version was recorded in the database (RFC 3339).
-    pub transaction_from: String,
-    /// When this version was superseded/removed, or `null` if still current
-    /// in the database.
-    pub transaction_to: Option<String>,
     /// `true` iff the version's transaction interval is still open (it *is*
     /// the currently-recorded version) AND the current wallclock time falls
     /// within its valid interval -- i.e. the returned version is the live,
@@ -1863,6 +1867,15 @@ pub struct TemporalBounds {
     /// granularity, so the HLC logical component of a commit timestamp never
     /// affects the answer.
     pub is_current: bool,
+    /// When this version was recorded in the database (RFC 3339).
+    pub transaction_from: String,
+    /// When this version was superseded/removed, or `null` if still current
+    /// in the database.
+    pub transaction_to: Option<String>,
+    /// When the fact became true in reality (RFC 3339).
+    pub valid_from: String,
+    /// When the fact stopped being true, or `null` if still valid.
+    pub valid_to: Option<String>,
 }
 
 impl TemporalBounds {
@@ -1943,18 +1956,11 @@ impl From<&crate::core::temporal::BiTemporalInterval> for TemporalBounds {
 }
 
 /// Serializable node representation for MCP responses.
+// Fields are in alphabetical order: see `page.rs`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeResponse {
     pub id: u64,
-    /// The fact version this body reflects (Issue #4043): the id to pass as
-    /// `version` in a `derived_from` reference, and the `version_id` that
-    /// `get_*_history` lists for it. For a structural version (ADR-0061) it
-    /// is the write that version restates. Omitted only if that write can no
-    /// longer be found in the hot tier.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub version_id: Option<u64>,
     pub label: String,
-    pub properties: HashMap<String, serde_json::Value>,
     /// The node's immutable namespace (Issue #3349), surfaced as a first-class
     /// field (the ride-along property is elided). Omitted for `default`-namespace
     /// entities so a single-agent (`default`-only) response stays byte-identical
@@ -1962,21 +1968,18 @@ pub struct NodeResponse {
     /// non-default.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub namespace: Option<String>,
+    #[serde(serialize_with = "super::page::sorted_properties")]
+    pub properties: HashMap<String, serde_json::Value>,
     /// The current version's write-time provenance bundle, if any. Omitted
     /// (never a fabricated `null`) when the version has none (Issue #3224).
     #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(serialize_with = "super::page::via_value")]
     pub provenance: Option<crate::core::provenance::Provenance>,
     /// Bi-temporal bounds of the exact version this response reflects
     /// (Issue #3232). Always present on normal reads; `None` only as a
     /// best-effort degrade when the version metadata could not be loaded.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub temporal: Option<TemporalBounds>,
-}
-
-/// Serializable edge representation for MCP responses.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EdgeResponse {
-    pub id: u64,
     /// The fact version this body reflects (Issue #4043): the id to pass as
     /// `version` in a `derived_from` reference, and the `version_id` that
     /// `get_*_history` lists for it. For a structural version (ADR-0061) it
@@ -1984,10 +1987,14 @@ pub struct EdgeResponse {
     /// longer be found in the hot tier.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub version_id: Option<u64>,
-    pub source_id: u64,
-    pub target_id: u64,
+}
+
+/// Serializable edge representation for MCP responses.
+// Fields are in alphabetical order: see `page.rs`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EdgeResponse {
+    pub id: u64,
     pub label: String,
-    pub properties: HashMap<String, serde_json::Value>,
     /// The edge's immutable namespace (Issue #3349), surfaced as a first-class
     /// field (the ride-along property is elided). Omitted for `default`-namespace
     /// entities so a single-agent (`default`-only) response stays byte-identical
@@ -1995,21 +2002,35 @@ pub struct EdgeResponse {
     /// non-default.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub namespace: Option<String>,
+    #[serde(serialize_with = "super::page::sorted_properties")]
+    pub properties: HashMap<String, serde_json::Value>,
     /// The current version's write-time provenance bundle, if any. Omitted
     /// (never a fabricated `null`) when the version has none (Issue #3224).
     #[serde(skip_serializing_if = "Option::is_none", default)]
+    #[serde(serialize_with = "super::page::via_value")]
     pub provenance: Option<crate::core::provenance::Provenance>,
+    pub source_id: u64,
+    pub target_id: u64,
     /// Bi-temporal bounds of the exact version this response reflects
     /// (Issue #3232). Always present on normal reads; `None` only as a
     /// best-effort degrade when the version metadata could not be loaded.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub temporal: Option<TemporalBounds>,
+    /// The fact version this body reflects (Issue #4043): the id to pass as
+    /// `version` in a `derived_from` reference, and the `version_id` that
+    /// `get_*_history` lists for it. For a structural version (ADR-0061) it
+    /// is the write that version restates. Omitted only if that write can no
+    /// longer be found in the hot tier.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub version_id: Option<u64>,
 }
 
 /// Similarity search result.
+// Fields are in alphabetical order: see `page.rs`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SimilarityResult {
     pub node: NodeResponse,
+    #[serde(serialize_with = "super::page::f32_as_f64")]
     pub score: f32,
     /// Provenance-weighted fusion breakdown (Issue #3372), present only when a
     /// `fusion_policy` was supplied on the request. Omitted (never a fabricated
@@ -2019,25 +2040,28 @@ pub struct SimilarityResult {
 }
 
 /// Traversal result with path information.
+// Fields are in alphabetical order: see `page.rs`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TraversalResult {
+    pub depth: usize,
     pub node: NodeResponse,
     pub path: Vec<u64>,
-    pub depth: usize,
 }
 
 /// Hybrid query result combining all result types.
+// Fields are in alphabetical order: see `page.rs`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HybridQueryResult {
     pub node: NodeResponse,
-    pub similarity_score: Option<f32>,
-    pub traversal_path: Option<Vec<u64>>,
-    pub timestamp: Option<String>,
     /// Provenance-weighted fusion breakdown (Issue #3372), present only when a
     /// `fusion_policy` was supplied on the request. Omitted otherwise so prior
     /// behavior is byte-identical.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub score_breakdown: Option<serde_json::Value>,
+    #[serde(serialize_with = "super::page::opt_f32_as_f64")]
+    pub similarity_score: Option<f32>,
+    pub timestamp: Option<String>,
+    pub traversal_path: Option<Vec<u64>>,
 }
 
 /// Information about a specific version in an entity's history.

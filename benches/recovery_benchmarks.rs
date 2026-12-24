@@ -186,6 +186,7 @@ fn create_wal_only_database(operation_count: usize) -> (TempDir, ConcurrentWalSy
         let op = if i % 2 == 0 {
             // Create node operation
             WalOperation::CreateNode {
+                version_id: None,
                 node_id: NodeId::new(i as u64).unwrap(),
                 label: GLOBAL_INTERNER.intern("WalNode").unwrap(),
                 properties: PropertyMapBuilder::new().insert("id", i as i64).build(),

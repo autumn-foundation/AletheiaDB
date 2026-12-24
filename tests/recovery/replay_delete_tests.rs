@@ -57,6 +57,7 @@ fn test_replay_delete_node_basic() -> Result<()> {
 
     // Create node
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMapBuilder::new().insert("name", "Alice").build(),
@@ -102,6 +103,7 @@ fn test_replay_delete_node_after_update() -> Result<()> {
 
     // Create node
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMapBuilder::new().insert("name", "Alice").build(),
@@ -162,6 +164,7 @@ fn test_replay_delete_edge_basic() -> Result<()> {
 
     // Create nodes
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: source_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMap::new(),
@@ -170,6 +173,7 @@ fn test_replay_delete_edge_basic() -> Result<()> {
     })?;
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: target_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMap::new(),
@@ -179,6 +183,7 @@ fn test_replay_delete_edge_basic() -> Result<()> {
 
     // Create edge
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: source_id,
         target: target_id,
@@ -241,6 +246,7 @@ fn test_replay_delete_node_preserves_temporal_intervals() -> Result<()> {
     let delete_vf = now_ts;
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMapBuilder::new().insert("name", "Alice").build(),
@@ -354,6 +360,7 @@ fn test_replay_delete_edge_preserves_temporal_intervals() -> Result<()> {
 
     for node_id in [source_id, target_id] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: GLOBAL_INTERNER.intern("Person").unwrap(),
             properties: PropertyMap::new(),
@@ -362,6 +369,7 @@ fn test_replay_delete_edge_preserves_temporal_intervals() -> Result<()> {
         })?;
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: source_id,
         target: target_id,
@@ -481,6 +489,7 @@ fn test_replay_delete_node_honors_logged_valid_from() -> Result<()> {
     let delete_vf = HybridTimestamp::new(now - 3_600_000_000, 0).unwrap(); // 1h ago (backdated)
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMapBuilder::new().insert("name", "Zoe").build(),
@@ -560,6 +569,7 @@ fn test_replay_delete_edge_honors_logged_valid_from() -> Result<()> {
 
     for node_id in [source_id, target_id] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: GLOBAL_INTERNER.intern("Person").unwrap(),
             properties: PropertyMap::new(),
@@ -568,6 +578,7 @@ fn test_replay_delete_edge_honors_logged_valid_from() -> Result<()> {
         })?;
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: source_id,
         target: target_id,
@@ -643,6 +654,7 @@ fn test_replay_multiple_deletes() -> Result<()> {
     // Create 5 nodes
     for i in 1..=5 {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Node").unwrap(),
             properties: PropertyMap::new(),
@@ -697,6 +709,7 @@ fn test_replay_delete_with_vector() -> Result<()> {
 
     // Create node with vector
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Document").unwrap(),
         properties: PropertyMapBuilder::new()
@@ -741,6 +754,7 @@ fn test_replay_mixed_creates_updates_deletes() -> Result<()> {
 
     // Create node 1
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(1).unwrap(),
         label: GLOBAL_INTERNER.intern("Node").unwrap(),
         properties: PropertyMapBuilder::new().insert("value", 1_i64).build(),
@@ -750,6 +764,7 @@ fn test_replay_mixed_creates_updates_deletes() -> Result<()> {
 
     // Create node 2
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(2).unwrap(),
         label: GLOBAL_INTERNER.intern("Node").unwrap(),
         properties: PropertyMapBuilder::new().insert("value", 2_i64).build(),
@@ -777,6 +792,7 @@ fn test_replay_mixed_creates_updates_deletes() -> Result<()> {
 
     // Create node 3
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(3).unwrap(),
         label: GLOBAL_INTERNER.intern("Node").unwrap(),
         properties: PropertyMapBuilder::new().insert("value", 3_i64).build(),
