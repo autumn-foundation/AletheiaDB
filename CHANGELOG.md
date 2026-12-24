@@ -9,16 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Breaking:** `ORDER BY` on a `RETURN` alias sorts by what the alias names, in
-  Cypher and AQL (Issue #4074). `RETURN n.age AS a ORDER BY a DESC LIMIT 1` kept
-  insertion order, and `RETURN n.age AS name ORDER BY name` sorted by `n.name`.
-  These keys gave wrong rows and are now errors:
-  - a name that is neither an alias nor a variable, such as `ORDER BY age`
-    (write `ORDER BY n.age`), or `ORDER BY zz.age` with no `zz`;
-  - an alias that `RETURN` gives to two different expressions;
-  - a whole node or relationship (`ORDER BY n`);
-  - in Cypher, a key that an aggregating `RETURN` does not return, and a
-    variable other than the last node after `OPTIONAL MATCH`.
+- `Archetype::analyze` (experimental, `semantic-characterization`) no longer
+  panics when a node's vector contains NaN or infinity. It returns
+  `VectorError::InvalidVector`, which names the node and the property. It
+  returns the same error when the sum of the vectors overflows `f32`, which
+  gave wrong scores before (Issue #4111).
 - MCP token budgets: re-issuing a request at the `min_viable_bytes` a too-small
   budget error reports now succeeds. Only the `min_viable_tokens` form was
   checked, so a `query` could be refused a second time with a minimum 4 bytes
@@ -87,6 +82,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `find_nodes_at_time` page returned rows past the page the caller asked for,
   because it kept the original `limit`. It now stops where that page stopped
   (Issue #4094).
+- **Breaking:** `ORDER BY` on a `RETURN` alias sorts by what the alias names, in
+  Cypher and AQL (Issue #4074). `RETURN n.age AS a ORDER BY a DESC LIMIT 1` kept
+  insertion order, and `RETURN n.age AS name ORDER BY name` sorted by `n.name`.
+  These keys gave wrong rows and are now errors:
+  - a name that is neither an alias nor a variable, such as `ORDER BY age`
+    (write `ORDER BY n.age`), or `ORDER BY zz.age` with no `zz`;
+  - an alias that `RETURN` gives to two different expressions;
+  - a whole node or relationship (`ORDER BY n`);
+  - in Cypher, a key that an aggregating `RETURN` does not return, and a
+    variable other than the last node after `OPTIONAL MATCH`.
 - MCP token budgets: a request with long arguments (a long label or filter
   value) could be refused as too small a budget although fewer rows would have
   fit. The cut now counts the resume call at its real size.
