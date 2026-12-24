@@ -1869,9 +1869,10 @@ them, because it would answer with the current state:
 | `count_nodes`, `count_edges` | `get_schema` with `as_of_*` |
 | `query` | the same tool, with an `AS OF` clause |
 
-A `null` value counts as absent. `aletheia-daemon` `/mcp` refuses the keys on
-every tool too. Its plain HTTP routes do so for node, edge, vector, semantic
-and `query` reads.
+A `null` value counts as absent. `aletheia-daemon` refuses the keys on every
+tool too, over `/mcp` and on the tool's plain HTTP route. There it checks the
+query string and the top level of the JSON body, and answers with status 200
+and the error above (Issue #4150).
 
 ## Filtering by provenance (Issue #3348)
 

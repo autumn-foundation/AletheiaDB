@@ -2027,7 +2027,7 @@ impl CypherConverter {
                 embedding,
                 top_k: return_clause.limit,
                 property_key: Some(property_key),
-                metric,
+                metric: Some(metric),
                 threshold: None,
                 score_alias,
             });
@@ -2049,7 +2049,7 @@ impl CypherConverter {
                 embedding,
                 top_k: return_clause.limit,
                 property_key: Some(property_key),
-                metric,
+                metric: Some(metric),
                 threshold: None,
                 score_alias: Some(alias.clone()),
             });
@@ -2409,7 +2409,7 @@ impl CypherConverter {
             embedding,
             top_k: None,
             property_key: Some(property_key),
-            metric: vector_metric_for(func_name),
+            metric: Some(vector_metric_for(func_name)),
             threshold: Some(ScoreThreshold {
                 op: threshold_op,
                 value,
