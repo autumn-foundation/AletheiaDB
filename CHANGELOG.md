@@ -76,6 +76,12 @@ Known issues, all present in 0.4.0 as well:
   `traverse` session runs 40% fewer instructions and 58% fewer allocations.
   The response text is the same.
 
+- `ORDER BY` in AQL, single-variable Cypher and SQL reads each row's sort keys
+  once instead of twice per comparison. Every comparison looked the key names
+  up in a shared table, and moved whole rows. Rows and their order are
+  unchanged, ties included. On the Ledger harness, four `ORDER BY` statements
+  with no `LIMIT` run 68% fewer instructions at 1,000 nodes, 71% at 5,000 and
+  75% at 20,000; with a `LIMIT`, 17%, 12% and 10%.
 - Every query is cheaper to plan, and every AQL statement is cheaper to parse:
   planner rules no longer copy a plan they do not change, and the AQL lexer
   matches keywords without a heap allocation. An AQL point lookup runs 21.7%

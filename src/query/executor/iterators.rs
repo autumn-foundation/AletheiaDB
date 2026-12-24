@@ -5213,7 +5213,7 @@ fn provenance_field_value(prov: Option<&Provenance>, field: ProvenanceField) -> 
 
 /// Provenance field value as an `Option`, collapsing [`PropertyValue::Null`]
 /// (absent bundle or missing field) to `None` so a sort treats it as a null
-/// (Issue #3354). Used by the decorate-sort-undecorate provenance ordering path.
+/// (Issue #3354).
 fn provenance_field_value_opt(
     prov: Option<&Provenance>,
     field: ProvenanceField,
@@ -5277,7 +5277,7 @@ fn last_edge_in_path(path: &Option<Vec<EntityId>>) -> Option<crate::core::EdgeId
 /// [`edge_structural_value`], shadowing user props) first, then the edge's own
 /// properties. `None` when the row has no edge channel or the key is absent, so
 /// the row sorts as a null value. Returns a [`Cow`] so a user property is
-/// borrowed (no clone per comparison); only a synthesized structural value is
+/// borrowed, not cloned; only a synthesized structural value is
 /// owned.
 fn edge_sort_value<'a>(
     row: &'a QueryRow,
@@ -5299,10 +5299,17 @@ fn edge_sort_value<'a>(
 /// and **first** for a descending key. Property keys fall back to computed
 /// aggregate columns via [`row_value`], so grouped results can be ordered by a
 /// group key or aggregate alias.
+///
+/// A sort key is read once per row, before the comparisons: reading one
+/// looks the key's name up in the global interner, and a sort makes
+/// `O(n log n)` comparisons.
 pub struct SortIterator {
     input: Option<Box<dyn ResultIterator>>,
     keys: Vec<(SortKey, bool)>,
-    output: std::vec::IntoIter<QueryRow>,
+    /// The held rows. A returned row leaves `None` behind.
+    rows: Vec<Option<QueryRow>>,
+    /// Positions in `rows`, in output order.
+    order: std::vec::IntoIter<usize>,
     drained: bool,
     /// Historical storage, needed only to resolve a [`SortKey::Provenance`] key
     /// (Issue #3354) from each row entity's write-time provenance. `None` when
@@ -5323,12 +5330,60 @@ pub struct SortIterator {
     /// check that a top-N sort holds `keep` rows, not the whole input.
     #[cfg(test)]
     pub(crate) peak_held: usize,
+    /// Sort-key reads so far, one per row and key. Tests read it to check
+    /// that comparisons do not read keys.
+    #[cfg(test)]
+    pub(crate) key_reads: std::cell::Cell<usize>,
 }
 
-/// A row held by a top-N [`SortIterator`] drain, with its input position.
-/// The position breaks key ties, so the top `keep` rows are the ones a
-/// stable sort puts first.
-type SeqRow = (usize, QueryRow);
+/// What one sort key reads on one row.
+enum SortValue<'a> {
+    /// A property, edge field or provenance field; `None` sorts as null.
+    Property(Option<std::borrow::Cow<'a, PropertyValue>>),
+    Score(Option<f32>),
+    /// The wall-clock part of the row's timestamp.
+    Timestamp(Option<i64>),
+}
+
+impl SortValue<'_> {
+    fn into_owned(self) -> SortValue<'static> {
+        match self {
+            SortValue::Property(v) => {
+                SortValue::Property(v.map(|v| std::borrow::Cow::Owned(v.into_owned())))
+            }
+            SortValue::Score(v) => SortValue::Score(v),
+            SortValue::Timestamp(v) => SortValue::Timestamp(v),
+        }
+    }
+
+    /// Order two values of the same key. Properties take openCypher null
+    /// placement (see [`SortIterator::cmp_optional`]).
+    fn compare(&self, other: &SortValue<'_>, descending: bool) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        let ord = match (self, other) {
+            (SortValue::Property(a), SortValue::Property(b)) => {
+                return SortIterator::cmp_optional(a.as_deref(), b.as_deref(), descending);
+            }
+            (SortValue::Score(a), SortValue::Score(b)) => {
+                a.partial_cmp(b).unwrap_or(Ordering::Equal)
+            }
+            (SortValue::Timestamp(a), SortValue::Timestamp(b)) => a.cmp(b),
+            // One key reads one kind of value on every row.
+            _ => Ordering::Equal,
+        };
+        if descending { ord.reverse() } else { ord }
+    }
+}
+
+/// A row held by a top-N [`SortIterator`] drain.
+struct TopRow {
+    /// The row's sort values, in key order.
+    values: Vec<SortValue<'static>>,
+    /// The row's input position. It breaks key ties, so the top `keep` rows
+    /// are the ones a stable sort puts first.
+    seq: usize,
+    row: QueryRow,
+}
 
 impl SortIterator {
     /// Create a new ORDER BY iterator sorting by `keys` (first = primary).
@@ -5340,13 +5395,16 @@ impl SortIterator {
         SortIterator {
             input: Some(input),
             keys,
-            output: Vec::new().into_iter(),
+            rows: Vec::new(),
+            order: Vec::new().into_iter(),
             drained: false,
             historical: None,
             edge_mode: false,
             keep: None,
             #[cfg(test)]
             peak_held: 0,
+            #[cfg(test)]
+            key_reads: std::cell::Cell::new(0),
         }
     }
 
@@ -5399,13 +5457,16 @@ impl SortIterator {
         SortIterator {
             input: Some(input),
             keys,
-            output: Vec::new().into_iter(),
+            rows: Vec::new(),
+            order: Vec::new().into_iter(),
             drained: false,
             historical: Some(historical),
             edge_mode: false,
             keep: None,
             #[cfg(test)]
             peak_held: 0,
+            #[cfg(test)]
+            key_reads: std::cell::Cell::new(0),
         }
     }
 
@@ -5421,58 +5482,59 @@ impl SortIterator {
         if let (Some(keep), false) = (self.keep, has_provenance_key) {
             return self.drain_top(input.as_mut(), keep);
         }
-        let mut rows: Vec<QueryRow> = Vec::new();
+        let mut rows = Vec::new();
         while let Some(row) = input.next() {
-            rows.push(row?);
+            rows.push(Some(row?));
         }
         #[cfg(test)]
         {
             self.peak_held = rows.len();
         }
-
-        // Decorate-sort-undecorate for provenance sort keys (Issue #3354): a
-        // `SortKey::Provenance` resolution is a historical read under the shared
-        // `historical` lock. Resolving it inside the comparator would cost
-        // O(n log n) locked lookups; instead resolve each row's provenance
-        // bundle EXACTLY ONCE (n lookups, a single lock span), sort against the
-        // precomputed bundles, then strip. This mirrors the WHERE path's
-        // per-row memoization. Null placement and stable ordering are identical
-        // to the on-the-fly path. When no provenance key is present (the common
-        // case) the ordinary comparator runs and historical is never touched.
-        if has_provenance_key {
-            let mut decorated: Vec<(Option<Provenance>, QueryRow)> = rows
-                .into_iter()
-                .map(|row| {
-                    let prov = self
-                        .historical
-                        .as_ref()
-                        .and_then(|h| resolve_entity_provenance(&row.entity, h));
-                    (prov, row)
-                })
-                .collect();
-            decorated.sort_by(|(a_prov, a), (b_prov, b)| {
-                self.cmp_decorated(a_prov.as_ref(), a, b_prov.as_ref(), b)
-            });
-            self.output = decorated
-                .into_iter()
-                .map(|(_, row)| row)
-                .collect::<Vec<_>>()
-                .into_iter();
-        } else {
-            rows.sort_by(|a, b| self.cmp_rows(a, b));
-            self.output = rows.into_iter();
-        }
+        self.output_sorted(rows, has_provenance_key);
         Ok(())
+    }
+
+    /// Stable-sort `rows` and make them the output.
+    ///
+    /// The sort moves row positions, not rows: every row's values are read
+    /// first, in one pass, and stay borrowed from the rows while the
+    /// positions are sorted.
+    fn output_sorted(&mut self, rows: Vec<Option<QueryRow>>, has_provenance_key: bool) {
+        let width = self.keys.len();
+        let mut order: Vec<usize> = (0..rows.len()).collect();
+        // A row on its own has nothing to be compared with.
+        if order.len() > 1 {
+            let mut values = Vec::with_capacity(rows.len() * width);
+            for row in rows.iter().flatten() {
+                // A provenance read takes the `historical` lock (Issue #3354),
+                // so a row resolves its bundle once for all its keys.
+                let provenance = match &self.historical {
+                    Some(historical) if has_provenance_key => {
+                        resolve_entity_provenance(&row.entity, historical)
+                    }
+                    _ => None,
+                };
+                values.extend(
+                    self.keys
+                        .iter()
+                        .map(|(key, _)| self.sort_value(row, key, provenance.as_ref())),
+                );
+            }
+            let values_of = |i: usize| &values[i * width..(i + 1) * width];
+            order.sort_by(|&a, &b| self.cmp_values(values_of(a), values_of(b)));
+        }
+        self.rows = rows;
+        self.order = order.into_iter();
     }
 
     /// Drain the input keeping only the `keep` rows a stable sort would put
     /// first, in that order (`ORDER BY ... LIMIT`).
     ///
     /// Rows are held as they come until there are more than `keep`. If the
-    /// input ends first, they are stable-sorted exactly as [`Self::drain`]
-    /// sorts them. Otherwise they become a max-heap on (sort keys, input
-    /// position), and each later row is compared with the heap's largest
-    /// row: it replaces that row if it orders before it, else it is dropped.
+    /// input ends first, they are stable-sorted ([`Self::output_sorted`]).
+    /// Otherwise they become a max-heap on (sort keys, input position), and
+    /// each later row is compared with the heap's largest row: it replaces
+    /// that row if it orders before it, else it is dropped.
     /// A later row that ties with a kept row orders after it, as in a stable
     /// sort, so the kept rows and their order are the stable sort's first
     /// `keep` rows. The sort holds at most `keep + 1` rows and compares most
@@ -5481,14 +5543,14 @@ impl SortIterator {
     /// Every input row is still pulled, so an input error is returned as
     /// before, and `keep == 0` still drains the input.
     fn drain_top(&mut self, input: &mut dyn ResultIterator, keep: usize) -> Result<()> {
-        let mut rows: Vec<QueryRow> = Vec::new();
-        let mut heap: Vec<SeqRow> = Vec::new();
+        let mut rows = Vec::new();
+        let mut heap: Vec<TopRow> = Vec::new();
         let mut seq = 0_usize;
         while let Some(row) = input.next() {
             let row = row?;
             if heap.is_empty() {
                 if rows.len() < keep {
-                    rows.push(row);
+                    rows.push(Some(row));
                     seq += 1;
                     continue;
                 }
@@ -5496,17 +5558,30 @@ impl SortIterator {
                     continue;
                 }
                 // One row past `keep`: from here on, only the top rows matter.
-                heap = std::mem::take(&mut rows).into_iter().enumerate().collect();
+                heap = std::mem::take(&mut rows)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(seq, row)| TopRow {
+                        values: self.owned_values(&row).collect(),
+                        seq,
+                        row,
+                    })
+                    .collect();
                 for i in (0..heap.len() / 2).rev() {
                     self.sift_down(&mut heap, i);
                 }
             }
-            let candidate = (seq, row);
-            seq += 1;
-            if self.cmp_seq(&candidate, &heap[0]).is_lt() {
-                heap[0] = candidate;
+            // A tie drops the new row: its input position is the larger one.
+            let largest = &mut heap[0];
+            if self.cmp_row(&row, &largest.values).is_lt() {
+                largest.values.clear();
+                largest.values.extend(self.owned_values(&row));
+                largest.seq = seq;
+                largest.row = row;
                 self.sift_down(&mut heap, 0);
             }
+            seq += 1;
         }
         #[cfg(test)]
         {
@@ -5514,8 +5589,7 @@ impl SortIterator {
         }
         if heap.is_empty() {
             // The input fit in `keep` rows: the same stable sort as `drain`.
-            rows.sort_by(|a, b| self.cmp_rows(a, b));
-            self.output = rows.into_iter();
+            self.output_sorted(rows, false);
             return Ok(());
         }
         // Heap sort: move the largest row to the end until the heap is empty.
@@ -5523,33 +5597,31 @@ impl SortIterator {
             heap.swap(0, end);
             self.sift_down(&mut heap[..end], 0);
         }
-        self.output = heap
-            .into_iter()
-            .map(|(_, row)| row)
-            .collect::<Vec<_>>()
-            .into_iter();
+        self.order = (0..heap.len()).collect::<Vec<_>>().into_iter();
+        self.rows = heap.into_iter().map(|top| Some(top.row)).collect();
         Ok(())
     }
 
     /// Order two held rows by the sort keys, then by input position.
-    fn cmp_seq(&self, a: &SeqRow, b: &SeqRow) -> std::cmp::Ordering {
-        self.cmp_rows(&a.1, &b.1).then(a.0.cmp(&b.0))
+    fn cmp_top(&self, a: &TopRow, b: &TopRow) -> std::cmp::Ordering {
+        self.cmp_values(&a.values, &b.values)
+            .then(a.seq.cmp(&b.seq))
     }
 
-    /// Restore the max-heap order ([`Self::cmp_seq`]) below `i`.
-    fn sift_down(&self, heap: &mut [SeqRow], mut i: usize) {
+    /// Restore the max-heap order ([`Self::cmp_top`]) below `i`.
+    fn sift_down(&self, heap: &mut [TopRow], mut i: usize) {
         loop {
             let left = 2 * i + 1;
             if left >= heap.len() {
                 return;
             }
             let right = left + 1;
-            let child = if right < heap.len() && self.cmp_seq(&heap[right], &heap[left]).is_gt() {
+            let child = if right < heap.len() && self.cmp_top(&heap[right], &heap[left]).is_gt() {
                 right
             } else {
                 left
             };
-            if self.cmp_seq(&heap[child], &heap[i]).is_gt() {
+            if self.cmp_top(&heap[child], &heap[i]).is_gt() {
                 heap.swap(i, child);
                 i = child;
             } else {
@@ -5558,44 +5630,60 @@ impl SortIterator {
         }
     }
 
-    fn cmp_rows(&self, a: &QueryRow, b: &QueryRow) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
-        for (key, descending) in &self.keys {
-            let ord = self.cmp_by_key(a, b, key, *descending);
-            if ord != Ordering::Equal {
-                return ord;
-            }
-        }
-        Ordering::Equal
+    /// Order two rows by their values, first key first.
+    fn cmp_values(&self, a: &[SortValue<'_>], b: &[SortValue<'_>]) -> std::cmp::Ordering {
+        self.keys
+            .iter()
+            .zip(a.iter().zip(b))
+            .map(|((_, descending), (a, b))| a.compare(b, *descending))
+            .find(|ord| ord.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal)
     }
 
-    /// Compare two rows whose provenance bundles have already been resolved once
-    /// (decorate-sort-undecorate, Issue #3354). A `SortKey::Provenance` key reads
-    /// the precomputed bundle instead of re-resolving; every other key falls
-    /// through to [`cmp_by_key`](Self::cmp_by_key). Ordering (including
-    /// openCypher null placement) is identical to the on-the-fly comparator.
-    fn cmp_decorated(
+    /// Order `row` against the values of a held row. Reads a key of `row`
+    /// only when every key before it ties.
+    fn cmp_row(&self, row: &QueryRow, held: &[SortValue<'_>]) -> std::cmp::Ordering {
+        self.keys
+            .iter()
+            .zip(held)
+            .map(|((key, descending), held)| {
+                self.sort_value(row, key, None).compare(held, *descending)
+            })
+            .find(|ord| ord.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    }
+
+    /// The values of `row` for every key, not borrowed from it. A top-N sort
+    /// has no provenance key.
+    fn owned_values<'s>(
+        &'s self,
+        row: &'s QueryRow,
+    ) -> impl Iterator<Item = SortValue<'static>> + 's {
+        self.keys
+            .iter()
+            .map(|(key, _)| self.sort_value(row, key, None).into_owned())
+    }
+
+    /// Read `key` on `row`. `provenance` is the row entity's write-time
+    /// bundle, resolved by the caller when a [`SortKey::Provenance`] key is
+    /// present (Issue #3354).
+    fn sort_value<'a>(
         &self,
-        a_prov: Option<&Provenance>,
-        a: &QueryRow,
-        b_prov: Option<&Provenance>,
-        b: &QueryRow,
-    ) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
-        for (key, descending) in &self.keys {
-            let ord = match key {
-                SortKey::Provenance(field) => {
-                    let av = provenance_field_value_opt(a_prov, *field);
-                    let bv = provenance_field_value_opt(b_prov, *field);
-                    Self::cmp_optional(av.as_ref(), bv.as_ref(), *descending)
-                }
-                other => self.cmp_by_key(a, b, other, *descending),
-            };
-            if ord != Ordering::Equal {
-                return ord;
-            }
+        row: &'a QueryRow,
+        key: &SortKey,
+        provenance: Option<&Provenance>,
+    ) -> SortValue<'a> {
+        #[cfg(test)]
+        self.key_reads.set(self.key_reads.get() + 1);
+        match key {
+            SortKey::Property(prop) => SortValue::Property(self.property_sort_value(row, prop)),
+            SortKey::EdgeProperty(prop) => SortValue::Property(edge_sort_value(row, prop)),
+            SortKey::Provenance(field) => SortValue::Property(
+                provenance_field_value_opt(provenance, *field).map(std::borrow::Cow::Owned),
+            ),
+            SortKey::Score => SortValue::Score(row.score),
+            SortKey::Timestamp => SortValue::Timestamp(row.timestamp.map(|t| t.wallclock())),
         }
-        Ordering::Equal
     }
 
     /// Compare two nullable values with openCypher null placement (nulls last
@@ -5628,59 +5716,6 @@ impl SortIterator {
             (None, None) => Ordering::Equal,
         }
     }
-
-    /// Compare two rows by a single key, applying openCypher null placement
-    /// (nulls last for ASC, first for DESC).
-    fn cmp_by_key(
-        &self,
-        a: &QueryRow,
-        b: &QueryRow,
-        key: &SortKey,
-        descending: bool,
-    ) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
-        match key {
-            SortKey::Property(prop) => {
-                let av = self.property_sort_value(a, prop);
-                let bv = self.property_sort_value(b, prop);
-                Self::cmp_optional(av.as_deref(), bv.as_deref(), descending)
-            }
-            // Edge-property ORDER BY (Issue #3622): resolve the key against the
-            // row's traversed edge side channel -- reserved structural fields
-            // (`type`/`label`/`source`/`target`/`id`) via `edge_structural_value`
-            // (shadowing user props), otherwise `edge.properties`. A row with no
-            // edge channel, or an absent key, sorts as null (openCypher null
-            // placement).
-            SortKey::EdgeProperty(prop) => {
-                let av = edge_sort_value(a, prop);
-                let bv = edge_sort_value(b, prop);
-                Self::cmp_optional(av.as_deref(), bv.as_deref(), descending)
-            }
-            // Fallback on-the-fly resolution (Issue #3354). The hot path routes
-            // provenance keys through `cmp_decorated` (resolve once per row), so
-            // this arm is only a defensive fallback; it matches the WHERE-clause
-            // resolution: an unattributed row (or a bundle missing the field)
-            // sorts as null.
-            SortKey::Provenance(field) => {
-                let resolve = |row: &QueryRow| -> Option<PropertyValue> {
-                    let historical = self.historical.as_ref()?;
-                    let prov = resolve_entity_provenance(&row.entity, historical);
-                    provenance_field_value_opt(prov.as_ref(), *field)
-                };
-                Self::cmp_optional(resolve(a).as_ref(), resolve(b).as_ref(), descending)
-            }
-            SortKey::Score => {
-                let ord = a.score.partial_cmp(&b.score).unwrap_or(Ordering::Equal);
-                if descending { ord.reverse() } else { ord }
-            }
-            SortKey::Timestamp => {
-                let av = a.timestamp.map(|t| t.wallclock());
-                let bv = b.timestamp.map(|t| t.wallclock());
-                let ord = av.cmp(&bv);
-                if descending { ord.reverse() } else { ord }
-            }
-        }
-    }
 }
 
 impl ResultIterator for SortIterator {
@@ -5691,7 +5726,8 @@ impl ResultIterator for SortIterator {
                 return Some(Err(e));
             }
         }
-        self.output.next().map(Ok)
+        let next = self.order.next()?;
+        self.rows.get_mut(next)?.take().map(Ok)
     }
 
     /// Keep only the first `max_rows` sorted rows (see [`Self::drain_top`]).
@@ -5844,5 +5880,7 @@ mod aggregate_tests;
 mod count_tests;
 #[cfg(test)]
 mod sort_limit_tests;
+#[cfg(test)]
+mod sort_model_tests;
 #[cfg(test)]
 mod tests;
