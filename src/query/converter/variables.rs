@@ -218,7 +218,7 @@ impl AstConverter {
         return_clause: Option<&ReturnClause>,
         scope: &EdgeScope,
     ) -> Result<ScopedSortKey> {
-        let expression = resolve_aliases(&item.expression, return_clause);
+        let expression = resolve_aliases(&item.expression, return_clause)?;
         let (key, var) = match &expression {
             Expression::Property(prop) => {
                 let var = scope.resolve(&prop.variable)?;
@@ -267,23 +267,7 @@ fn count_args(clause: &ReturnClause) -> Option<&[Expression]> {
 /// it: a node just before the hop that leaves it, the last node and the edge
 /// at the end of `ops`.
 fn save_variables(ops: &mut Vec<QueryOp>, scope: &EdgeScope, names: &[NamedVar]) {
-    let hop_indexes: Vec<usize> = ops
-        .iter()
-        .enumerate()
-        .filter(|(_, op)| {
-            matches!(
-                op,
-                QueryOp::TraverseOut { .. }
-                    | QueryOp::TraverseIn { .. }
-                    | QueryOp::TraverseBoth { .. }
-            )
-        })
-        .map(|(index, _)| index)
-        .collect();
-    // The hops of the last pattern. An earlier pattern's hops come first.
-    let first_hop = hop_indexes.len().saturating_sub(scope.hops);
-    let hop_indexes = &hop_indexes[first_hop..];
-
+    let hop_indexes = scope.hop_indexes(ops);
     let mut inserts: BTreeSet<(usize, &str)> = BTreeSet::new();
     let mut edge = None;
     for (name, bound) in names {

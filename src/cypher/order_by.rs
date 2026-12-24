@@ -16,37 +16,47 @@ use super::error::CypherError;
 /// `a` becomes the expression that `RETURN <expression> AS a` returns. In
 /// `a.key` and `confidence(a)`, `a` is replaced only when it names a variable.
 /// The result is not resolved again, so `RETURN a AS b, b AS a` swaps the two.
-pub(super) fn resolve_aliases(ret: &mut CypherReturn) {
+///
+/// # Errors
+///
+/// Refuses a key on an alias that `RETURN` gives to two different expressions.
+pub(super) fn resolve_aliases(ret: &mut CypherReturn) -> Result<(), CypherError> {
     for item in &mut ret.order_by {
         if let CypherExpr::Variable(name) = &item.expr {
-            if let Some(target) = alias_target(&ret.items, name) {
+            if let Some(target) = alias_target(&ret.items, name)? {
                 item.expr = target.clone();
             }
         } else {
-            rename_variables(&mut item.expr, &ret.items);
+            rename_variables(&mut item.expr, &ret.items)?;
         }
     }
+    Ok(())
 }
 
-/// The expression that a `RETURN` item gives the alias `name`.
-fn alias_target<'a>(items: &'a [CypherReturnItem], name: &str) -> Option<&'a CypherExpr> {
-    items.iter().find_map(|item| match item {
+/// The expression that `RETURN` gives the alias `name`.
+fn alias_target<'a>(
+    items: &'a [CypherReturnItem],
+    name: &str,
+) -> Result<Option<&'a CypherExpr>, CypherError> {
+    let mut targets = items.iter().filter_map(|item| match item {
         CypherReturnItem::Expression {
             expr,
             alias: Some(alias),
         } if alias == name => Some(expr),
         _ => None,
-    })
+    });
+    let first = targets.next();
+    if targets.any(|other| Some(other) != first) {
+        return Err(CypherError::SemanticError(format!(
+            "ORDER BY references '{name}', but more than one RETURN item has that name"
+        )));
+    }
+    Ok(first)
 }
 
 /// Rename the variables of a property access, or of a call's arguments, whose
 /// name is the alias of another variable. No other expression is a sort key.
-fn rename_variables(expr: &mut CypherExpr, items: &[CypherReturnItem]) {
-    let rename = |name: &mut String| {
-        if let Some(CypherExpr::Variable(variable)) = alias_target(items, name) {
-            name.clone_from(variable);
-        }
-    };
+fn rename_variables(expr: &mut CypherExpr, items: &[CypherReturnItem]) -> Result<(), CypherError> {
     let args = match expr {
         CypherExpr::FunctionCall { args, .. } => args.as_mut_slice(),
         other => std::slice::from_mut(other),
@@ -54,11 +64,14 @@ fn rename_variables(expr: &mut CypherExpr, items: &[CypherReturnItem]) {
     for arg in args {
         match arg {
             CypherExpr::Variable(name) | CypherExpr::Property { variable: name, .. } => {
-                rename(name);
+                if let Some(CypherExpr::Variable(variable)) = alias_target(items, name)? {
+                    name.clone_from(variable);
+                }
             }
             _ => {}
         }
     }
+    Ok(())
 }
 
 /// The error for a bare name that is neither an alias nor a variable.
@@ -95,7 +108,7 @@ pub(super) fn check_key(
         }
         if current != Some(name.as_str()) {
             return Err(CypherError::UnsupportedFeature(format!(
-                "ORDER BY on '{name}': at this point a row carries only the last node of the \
+                "ORDER BY on variable '{name}': at this point a row carries only the last node of the \
                  preceding clause{}",
                 current.map_or_else(String::new, |c| format!(" ('{c}')"))
             )));

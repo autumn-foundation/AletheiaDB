@@ -122,6 +122,9 @@ fn a_name_that_nothing_defines_is_refused() {
             ("RETURN n.age AS a ORDER BY b", "'b'"),
             ("RETURN n ORDER BY zz.age DESC", "zz"),
             ("RETURN n ORDER BY confidence(zz)", "zz"),
+            // An alias with two meanings.
+            ("RETURN n.age AS x, n.name AS x ORDER BY x", "more than one"),
+            ("RETURN n AS x, n.name AS x ORDER BY x.age", "more than one"),
             // A whole entity has no order.
             ("RETURN n ORDER BY n DESC", "n.<key>"),
             ("RETURN n AS p ORDER BY p", "n.<key>"),

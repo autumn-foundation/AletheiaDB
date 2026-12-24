@@ -283,7 +283,7 @@ pub(crate) fn evaluate_limited(
 
     let mut return_clause = Cow::Borrowed(return_clause);
     if !return_clause.order_by.is_empty() {
-        order_by::resolve_aliases(return_clause.to_mut());
+        order_by::resolve_aliases(return_clause.to_mut())?;
     }
     let return_clause = return_clause.as_ref();
 

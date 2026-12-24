@@ -50,7 +50,7 @@ use super::{OptimizationRule, Statistics, over_new_input, over_new_inputs, with_
 ///         embedding: vec![0.1, 0.2].into(),
 ///         top_k: None, // Missing limit!
 ///         property_key: None,
-///         metric: aletheiadb::core::vector::DistanceMetric::Cosine,
+///         metric: Some(aletheiadb::core::vector::DistanceMetric::Cosine),
 ///         threshold: None,
 ///         score_alias: None,
 ///     },

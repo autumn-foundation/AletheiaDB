@@ -16,25 +16,40 @@ use crate::query::ir::SortKey;
 /// `a` becomes the expression that `RETURN <expression> AS a` returns. In
 /// `a.key` and `confidence(a)`, `a` is replaced only when it names a variable.
 /// The result is not resolved again, so `RETURN a AS b, b AS a` swaps the two.
+///
+/// # Errors
+///
+/// Refuses a key on an alias that `RETURN` gives to two different expressions.
 pub(super) fn resolve_aliases(
     expression: &Expression,
     return_clause: Option<&ReturnClause>,
-) -> Expression {
+) -> Result<Expression> {
     let target = |name: &str| {
-        return_clause?
-            .items
+        let mut targets = return_clause
             .iter()
-            .find(|item| item.alias.as_deref() == Some(name))
-            .map(|item| &item.expression)
+            .flat_map(|clause| &clause.items)
+            .filter(|item| item.alias.as_deref() == Some(name))
+            .map(|item| &item.expression);
+        let first = targets.next();
+        if targets.any(|other| Some(other) != first) {
+            return Err(Error::Query(QueryError::SyntaxError {
+                message: format!(
+                    "ORDER BY references '{name}', but more than one RETURN item has that name"
+                ),
+            }));
+        }
+        Ok(first)
     };
-    let variable = |name: &String| match target(name) {
-        Some(Expression::Identifier(variable)) => variable.clone(),
-        _ => name.clone(),
+    let variable = |name: &String| {
+        Ok(match target(name)? {
+            Some(Expression::Identifier(variable)) => variable.clone(),
+            _ => name.clone(),
+        })
     };
-    match expression {
-        Expression::Identifier(name) => target(name).unwrap_or(expression).clone(),
+    Ok(match expression {
+        Expression::Identifier(name) => target(name)?.unwrap_or(expression).clone(),
         Expression::Property(prop) => Expression::Property(PropertyAccess {
-            variable: variable(&prop.variable),
+            variable: variable(&prop.variable)?,
             property: prop.property.clone(),
         }),
         Expression::FunctionCall { name, args } => Expression::FunctionCall {
@@ -42,13 +57,13 @@ pub(super) fn resolve_aliases(
             args: args
                 .iter()
                 .map(|arg| match arg {
-                    Expression::Identifier(name) => Expression::Identifier(variable(name)),
-                    other => other.clone(),
+                    Expression::Identifier(name) => variable(name).map(Expression::Identifier),
+                    other => Ok(other.clone()),
                 })
-                .collect(),
+                .collect::<Result<_>>()?,
         },
         Expression::Literal(_) | Expression::Parameter(_) => expression.clone(),
-    }
+    })
 }
 
 /// Whether a bare `score` or `timestamp` means the row's own field, which
