@@ -227,6 +227,22 @@ valid time uses the current transaction time. Thus it does not see the edge
 rule: the time that is not given is the current time, for scans and traversals
 alike (Issue #4003).
 
+A `BETWEEN` query gives the union of the same query `AS OF` each valid time in
+`[start, end)`, at the current transaction time (Issue #4149). This is true for
+label scans, lookups by id, and patterns with relationships:
+
+- A path matches if all its nodes and relationships are valid together at one
+  instant of the range or more. An edge that ended in 2002 and an edge that
+  began in 2004 do not make a path.
+- A node that changed in the range gives one row for each state it had while
+  the path was valid. `RETURN DISTINCT` gives each node once.
+- A lookup by id gives no row if the node is not valid in the range. `AS OF`
+  reports `NodeNotFoundAtTime` for the same case.
+- `OPTIONAL MATCH` gives its null row only if nothing matches in the whole
+  range.
+
+See [ADR-0079](adr/0079-between-is-the-union-of-as-of.md).
+
 ### Temporal Aggregation Windows (Issue #3363)
 
 Bucket a matched node's **valid-time history** into fixed, non-overlapping

@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A relationship pattern under `BETWEEN` now follows the edges that were valid
+  in the range, in Cypher, AQL and SQL (#4149). It followed the current edges,
+  so it missed edges that had ended and returned edges that began later. A
+  path matches if all its nodes and edges are valid together at one instant of
+  the range or more. The same holds for `OPTIONAL MATCH` hops and
+  variable-length patterns.
+- A lookup by node id under `BETWEEN` now reads the range (#4149). It returned
+  the current node, whatever the range.
+- `BETWEEN` with an explicit transaction time (`QueryBuilder`) kept only the
+  transaction time and read the range as "now".
+
+### Changed
+
+- A transaction-time range (`FOR SYSTEM_TIME BETWEEN` in SQL,
+  `transaction_time_between` in `QueryBuilder`) on a lookup by id or a
+  traversal is now refused with `UnsupportedFeature`, as on a label scan. It
+  was answered from the current state.
+- `PhysicalOp::IndexedTraversal` and `OptionalPhysicalStep::Traverse` hold
+  their `temporal_context` as `Option<ReadTime>`, not a pair of timestamps, and
+  `PhysicalOp` has a new variant, `TemporalNodeRangeLookup`. This matters only
+  to code that builds or matches physical plans by hand.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

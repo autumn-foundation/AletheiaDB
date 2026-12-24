@@ -42,6 +42,7 @@ use crate::core::interning::InternedString;
 use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::temporal::Timestamp;
 use crate::core::{EdgeId, NodeId};
+use crate::query::executor::instants::ValidInstants;
 
 use super::iterators::ResultIterator;
 
@@ -209,6 +210,10 @@ pub struct QueryRow {
     /// `None` for the overwhelming common case (no edge variable referenced), so
     /// those rows are byte-identical to their prior form.
     pub edge: Option<Edge>,
+    /// The instants of a `BETWEEN` range at which every node and edge matched
+    /// so far is valid (Issue #4149). A traversal under a range sets it, and
+    /// the next hop starts from it. `None` before the first such hop.
+    pub(crate) valid_instants: Option<Box<ValidInstants>>,
 }
 
 impl QueryRow {
@@ -223,6 +228,7 @@ impl QueryRow {
             columns: None,
             bindings: None,
             edge: None,
+            valid_instants: None,
         }
     }
 
@@ -254,6 +260,7 @@ impl QueryRow {
             columns: Some(columns),
             bindings: None,
             edge: None,
+            valid_instants: None,
         }
     }
 
@@ -279,6 +286,7 @@ impl QueryRow {
             columns,
             bindings: Some(bindings),
             edge: None,
+            valid_instants: None,
         }
     }
 
@@ -304,6 +312,7 @@ impl QueryRow {
             columns: None,
             bindings: None,
             edge: None,
+            valid_instants: None,
         }
     }
 
@@ -318,6 +327,7 @@ impl QueryRow {
             columns: None,
             bindings: None,
             edge: None,
+            valid_instants: None,
         }
     }
 
@@ -968,6 +978,7 @@ impl QueryResults {
                 columns: row_columns,
                 bindings: _,
                 edge: _,
+                valid_instants: _,
             } = row;
 
             // Extract computed aggregation columns (padding rows without any
@@ -1124,6 +1135,7 @@ impl QueryResults {
                 columns: _,
                 bindings: _,
                 edge: _,
+                valid_instants: _,
             } = row;
 
             // Only edge-bearing rows contribute; node/null rows are dropped (edge-only,

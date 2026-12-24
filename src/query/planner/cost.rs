@@ -415,6 +415,10 @@ impl CostModel {
                 self.estimate_temporal_lookup(stats.node_count().max(1), true, stats)
             }
 
+            PhysicalOp::TemporalNodeRangeLookup { node_ids, .. } => {
+                self.estimate_temporal_lookup(node_ids.len(), true, stats)
+            }
+
             PhysicalOp::TemporalVectorSearch { k, .. } => {
                 self.estimate_temporal_vector_search(*k, stats)
             }
@@ -528,6 +532,9 @@ impl CostModel {
             // scan can emit several rows per node, so nudge its estimate up.
             PhysicalOp::TemporalNodeScan { .. } => stats.node_count(),
             PhysicalOp::TemporalNodeRangeScan { .. } => stats.node_count().saturating_mul(2),
+            PhysicalOp::TemporalNodeRangeLookup { node_ids, .. } => {
+                node_ids.len().saturating_mul(2)
+            }
             PhysicalOp::TemporalVectorSearch { k, .. } => *k,
             PhysicalOp::IndexedTraversal { input, depth, .. } => {
                 let input_card = self.estimate_cardinality(input, stats);

@@ -22,7 +22,7 @@
 use dashmap::DashMap;
 
 use crate::core::error::StorageError;
-use crate::core::{EdgeId, InternedString, NodeId, TIMESTAMP_MAX, Timestamp};
+use crate::core::{EdgeId, InternedString, NodeId, TIMESTAMP_MAX, TimeRange, Timestamp};
 
 /// Configuration for temporal adjacency index.
 #[derive(Debug, Clone)]
@@ -454,6 +454,36 @@ impl TemporalAdjacencyIndex {
             .unwrap_or_default()
     }
 
+    /// Outgoing edges of `node_id` that were valid at some instant of
+    /// `valid_range`, as recorded at `tx_time` (Issue #4149). `label`, when
+    /// given, filters them. Each edge is returned once.
+    pub(crate) fn get_outgoing_during(
+        &self,
+        node_id: NodeId,
+        label: Option<InternedString>,
+        valid_range: &TimeRange,
+        tx_time: Timestamp,
+    ) -> Vec<EdgeId> {
+        self.outgoing
+            .get(&node_id)
+            .map(|entries| collect_valid_during(&entries, label, valid_range, tx_time))
+            .unwrap_or_default()
+    }
+
+    /// The incoming twin of [`Self::get_outgoing_during`].
+    pub(crate) fn get_incoming_during(
+        &self,
+        node_id: NodeId,
+        label: Option<InternedString>,
+        valid_range: &TimeRange,
+        tx_time: Timestamp,
+    ) -> Vec<EdgeId> {
+        self.incoming
+            .get(&node_id)
+            .map(|entries| collect_valid_during(&entries, label, valid_range, tx_time))
+            .unwrap_or_default()
+    }
+
     /// Get incoming edges with a specific label to a node at a specific time.
     ///
     /// The incoming twin of [`Self::get_outgoing_with_label_at_time`]
@@ -495,6 +525,33 @@ fn collect_valid_at(
         .filter(|e| e.is_valid_at(valid_time, tx_time) && keep(e))
         .filter_map(|e| seen.insert(e.edge_id).then_some(e.edge_id))
         .collect()
+}
+
+/// Edge ids of the entries recorded at `tx_time` whose valid time overlaps
+/// `valid_range`, each edge once, in ascending id order.
+///
+/// As in [`collect_valid_at`], only `valid_from` bounds the scan.
+fn collect_valid_during(
+    entries: &[TemporalAdjacencyEntry],
+    label: Option<InternedString>,
+    valid_range: &TimeRange,
+    tx_time: Timestamp,
+) -> Vec<EdgeId> {
+    let end = entries.partition_point(|e| e.valid_from < valid_range.end());
+    let mut ids: Vec<EdgeId> = entries[..end]
+        .iter()
+        .filter(|e| {
+            e.valid_from < e.valid_to
+                && e.valid_to > valid_range.start()
+                && tx_time >= e.tx_from
+                && tx_time < e.tx_to
+                && label.is_none_or(|label| e.label == label)
+        })
+        .map(|e| e.edge_id)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
 }
 
 #[cfg(test)]

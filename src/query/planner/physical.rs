@@ -277,6 +277,18 @@ impl PhysicalPlan {
                     line.push_str(&format!(" [label={l}]"));
                 }
             }
+            PhysicalOp::TemporalNodeRangeLookup {
+                node_ids,
+                valid_range,
+                transaction_time,
+            } => {
+                line.push_str(&format!(
+                    " (rows: {}, valid=[{}, {}), tt={transaction_time})",
+                    node_ids.len(),
+                    valid_range.start(),
+                    valid_range.end()
+                ));
+            }
             PhysicalOp::SimilarToNode {
                 k,
                 label_filter,
@@ -531,6 +543,18 @@ pub enum PhysicalOp {
         transaction_time: Timestamp,
     },
 
+    /// Node lookup by id over a valid-time range (`BETWEEN ... AND ...`,
+    /// Issue #4149): the versions [`PhysicalOp::TemporalNodeRangeScan`] gives
+    /// for these nodes. A node with no version in the range gives no row.
+    TemporalNodeRangeLookup {
+        /// Node ids to look up
+        node_ids: Vec<NodeId>,
+        /// The valid-time range, `[start, end)`
+        valid_range: TimeRange,
+        /// Transaction time the range is observed at
+        transaction_time: Timestamp,
+    },
+
     /// Find nodes similar to a specific node by extracting its embedding
     /// and performing k-NN search. This is a compound operation that:
     /// 1. Looks up the source node
@@ -577,9 +601,9 @@ pub enum PhysicalOp {
         min_depth: usize,
         /// Maximum depth (inclusive).
         depth: usize,
-        /// Optional temporal context (valid_time, transaction_time) for edge filtering.
-        /// When present, only edges that existed at the specified point in time are traversed.
-        temporal_context: Option<(Timestamp, Timestamp)>,
+        /// The point or valid-time range the traversal reads. `None` follows
+        /// the current edges.
+        temporal_context: Option<ReadTime>,
     },
 
     // === Join Operators ===
@@ -778,6 +802,27 @@ pub enum PhysicalOp {
     Empty,
 }
 
+/// The time a query reads its nodes and edges at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadTime {
+    /// One bi-temporal point (`AS OF`).
+    At {
+        /// Valid time of the point
+        valid_time: Timestamp,
+        /// Transaction time of the point
+        transaction_time: Timestamp,
+    },
+    /// Every instant of a valid-time range (`BETWEEN`, Issue #4149). A path
+    /// matches if all its nodes and edges are valid together at one instant of
+    /// the range or more.
+    During {
+        /// The valid-time range, `[start, end)`
+        valid_range: TimeRange,
+        /// Transaction time the range is observed at
+        transaction_time: Timestamp,
+    },
+}
+
 /// A single step inside a [`PhysicalOp::OptionalApply`] sub-pipeline.
 #[derive(Debug, Clone)]
 pub enum OptionalPhysicalStep {
@@ -798,9 +843,9 @@ pub enum OptionalPhysicalStep {
         min_depth: usize,
         /// Maximum depth (inclusive).
         depth: usize,
-        /// Optional temporal context (valid_time, transaction_time) for edge
-        /// filtering, mirroring [`PhysicalOp::IndexedTraversal`].
-        temporal_context: Option<(Timestamp, Timestamp)>,
+        /// The point or valid-time range the traversal reads, mirroring
+        /// [`PhysicalOp::IndexedTraversal`].
+        temporal_context: Option<ReadTime>,
     },
 
     /// A predicate filter inside the optional pattern.
@@ -820,6 +865,7 @@ impl PhysicalOp {
             PhysicalOp::TemporalVectorSearch { .. } => "TemporalVectorSearch",
             PhysicalOp::TemporalNodeScan { .. } => "TemporalNodeScan",
             PhysicalOp::TemporalNodeRangeScan { .. } => "TemporalNodeRangeScan",
+            PhysicalOp::TemporalNodeRangeLookup { .. } => "TemporalNodeRangeLookup",
             PhysicalOp::SimilarToNode { .. } => "SimilarToNode",
             PhysicalOp::PropertyScan { .. } => "PropertyScan",
             PhysicalOp::IndexedTraversal { .. } => "IndexedTraversal",
@@ -859,6 +905,7 @@ impl PhysicalOp {
                 | PhysicalOp::TemporalVectorSearch { .. }
                 | PhysicalOp::TemporalNodeScan { .. }
                 | PhysicalOp::TemporalNodeRangeScan { .. }
+                | PhysicalOp::TemporalNodeRangeLookup { .. }
                 | PhysicalOp::SimilarToNode { .. }
                 | PhysicalOp::PropertyScan { .. }
                 | PhysicalOp::Empty
@@ -877,6 +924,7 @@ impl PhysicalOp {
             | PhysicalOp::TemporalVectorSearch { .. }
             | PhysicalOp::TemporalNodeScan { .. }
             | PhysicalOp::TemporalNodeRangeScan { .. }
+            | PhysicalOp::TemporalNodeRangeLookup { .. }
             | PhysicalOp::SimilarToNode { .. }
             | PhysicalOp::PropertyScan { .. }
             | PhysicalOp::Empty => 1,
@@ -984,6 +1032,18 @@ impl PhysicalOp {
                     "{prefix}{name} (label: {label:?}, valid: [{valid_from}, {valid_to}), tt: {transaction_time})"
                 )
             }
+            PhysicalOp::TemporalNodeRangeLookup {
+                node_ids,
+                valid_range,
+                transaction_time,
+            } => {
+                format!(
+                    "{prefix}{name} (nodes: {}, valid: [{}, {}), tt: {transaction_time})",
+                    node_ids.len(),
+                    valid_range.start(),
+                    valid_range.end()
+                )
+            }
             PhysicalOp::SimilarToNode {
                 source_node,
                 property_key,
@@ -1002,10 +1062,20 @@ impl PhysicalOp {
                 depth,
                 temporal_context,
             } => {
-                let temporal_str = if let Some((vt, tt)) = temporal_context {
-                    format!(", as_of: ({vt}, {tt})")
-                } else {
-                    String::new()
+                let temporal_str = match temporal_context {
+                    Some(ReadTime::At {
+                        valid_time,
+                        transaction_time,
+                    }) => format!(", as_of: ({valid_time}, {transaction_time})"),
+                    Some(ReadTime::During {
+                        valid_range,
+                        transaction_time,
+                    }) => format!(
+                        ", valid: [{}, {}), tt: {transaction_time}",
+                        valid_range.start(),
+                        valid_range.end()
+                    ),
+                    None => String::new(),
                 };
                 format!(
                     "{prefix}{name} (dir: {:?}, label: {:?}, depth: {}..{}{})\n{}",

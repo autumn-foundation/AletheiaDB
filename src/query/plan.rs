@@ -561,13 +561,18 @@ impl TemporalContext {
     }
 
     /// Set the missing dimension of a one-dimension `AS OF` to the current
-    /// time. A context with no `AS OF` point is returned unchanged.
+    /// time, and the missing transaction time of a valid-time range. Any other
+    /// context is returned unchanged.
     ///
     /// The planner calls this once per query, so every operator of the plan
-    /// reads the same instant (Issue #4003).
+    /// reads the same instant (Issue #4003). A valid-time range keeps its
+    /// range: it gets no valid-time point (Issue #4149).
     #[must_use]
     pub(crate) fn pin_missing_to_now(mut self) -> Self {
-        if self.valid_time_as_of.is_some() || self.transaction_time_as_of.is_some() {
+        if self.valid_time_between.is_some() && self.valid_time_as_of.is_none() {
+            let (_, transaction_time) = self.resolve_now();
+            self.transaction_time_as_of = Some(transaction_time);
+        } else if self.valid_time_as_of.is_some() || self.transaction_time_as_of.is_some() {
             let (valid_time, transaction_time) = self.resolve_now();
             self.valid_time_as_of = Some(valid_time);
             self.transaction_time_as_of = Some(transaction_time);

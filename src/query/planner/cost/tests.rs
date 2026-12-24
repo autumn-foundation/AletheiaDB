@@ -244,3 +244,19 @@ fn test_optional_apply_cardinality_left_outer_floor() {
     };
     assert_eq!(model.estimate_cardinality(&standalone, &stats), 1);
 }
+
+#[test]
+fn a_range_lookup_costs_by_its_ids() {
+    let model = CostModel::default();
+    let stats = test_stats();
+    let lookup = |count: u64| PhysicalOp::TemporalNodeRangeLookup {
+        node_ids: (1..=count).map(|id| NodeId::new(id).unwrap()).collect(),
+        valid_range: crate::core::TimeRange::new(1.into(), 2.into()).unwrap(),
+        transaction_time: 3.into(),
+    };
+    // A node can have several states in the range.
+    assert_eq!(model.estimate_cardinality(&lookup(3), &stats), 6);
+    let (few, many) = (lookup(1), lookup(100));
+    assert!(model.estimate(&few, &stats).cpu > 0.0);
+    assert!(model.estimate(&many, &stats).cpu > model.estimate(&few, &stats).cpu);
+}

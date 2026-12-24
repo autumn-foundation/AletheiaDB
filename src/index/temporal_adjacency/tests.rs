@@ -486,3 +486,61 @@ fn entries_by_source_lists_each_entry_once() {
     );
     assert_eq!(entries[1].1.valid_to, ts(14));
 }
+
+/// Issue #4149: an entry is found if its half-open valid time shares an instant
+/// with the half-open range, and it is recorded at the transaction time.
+#[test]
+fn during_finds_the_entries_that_overlap_the_range() {
+    let index = TemporalAdjacencyIndex::new(TemporalAdjacencyConfig::default());
+    let (source, target) = (NodeId::new(1).unwrap(), NodeId::new(2).unwrap());
+    let id = |id| EdgeId::new(id).unwrap();
+    let (known, other) = (InternedString::from_raw(1), InternedString::from_raw(2));
+    let insert = |edge, label, valid: (i64, i64), tx: (i64, i64)| {
+        let ((from, to), (tx_from, tx_to)) = (valid, tx);
+        index
+            .insert_edge(
+                id(edge),
+                source,
+                target,
+                label,
+                ts(from),
+                ts(to),
+                ts(tx_from),
+                ts(tx_to),
+            )
+            .unwrap();
+    };
+    // Edge 9 has two entries, edge 7 starts later but has a smaller id.
+    insert(9, known, (10, 20), (100, 200));
+    insert(9, known, (20, 30), (100, 200));
+    insert(7, other, (20, 40), (100, 200));
+    // Empty valid time.
+    insert(5, known, (15, 15), (100, 200));
+
+    let during = |label, (from, to): (i64, i64), tx| {
+        let range = TimeRange::new(ts(from), ts(to)).unwrap();
+        let outgoing = index.get_outgoing_during(source, label, &range, ts(tx));
+        assert_eq!(
+            outgoing,
+            index.get_incoming_during(target, label, &range, ts(tx))
+        );
+        assert!(
+            index
+                .get_outgoing_during(target, label, &range, ts(tx))
+                .is_empty()
+        );
+        outgoing
+    };
+    assert_eq!(during(None, (1, 50), 150), [id(7), id(9)]);
+    assert_eq!(during(Some(known), (1, 50), 150), [id(9)]);
+    assert_eq!(during(Some(other), (1, 50), 150), [id(7)]);
+    // The range ends where the entry starts, and starts where it ends.
+    assert!(during(None, (1, 10), 150).is_empty());
+    assert_eq!(during(None, (1, 11), 150), [id(9)]);
+    assert_eq!(during(None, (30, 50), 150), [id(7)]);
+    assert!(during(None, (40, 50), 150).is_empty());
+    // Transaction time is half-open too.
+    assert!(during(None, (1, 50), 99).is_empty());
+    assert_eq!(during(None, (1, 50), 100).len(), 2);
+    assert!(during(None, (1, 50), 200).is_empty());
+}

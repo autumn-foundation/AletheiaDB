@@ -300,13 +300,56 @@ fn op_explain_shows_traversal_as_of_context() {
         label: None,
         min_depth: 1,
         depth: 1,
-        temporal_context: Some((ts(3), ts(4))),
+        temporal_context: Some(ReadTime::At {
+            valid_time: ts(3),
+            transaction_time: ts(4),
+        }),
     };
     let out = traversal.explain();
     assert!(
         out.contains(&format!(", as_of: ({}, {})", ts(3), ts(4))),
         "{out}"
     );
+}
+
+#[test]
+fn explain_shows_a_range_lookup_and_traversal() {
+    let valid_range = crate::core::TimeRange::new(ts(1), ts(2)).unwrap();
+    let lookup = PhysicalOp::TemporalNodeRangeLookup {
+        node_ids: vec![NodeId::new(7).unwrap()],
+        valid_range,
+        transaction_time: ts(3),
+    };
+    assert!(lookup.is_leaf());
+    let root = PhysicalOp::IndexedTraversal {
+        input: Box::new(lookup),
+        direction: Direction::Outgoing,
+        label: None,
+        min_depth: 1,
+        depth: 1,
+        temporal_context: Some(ReadTime::During {
+            valid_range,
+            transaction_time: ts(3),
+        }),
+    };
+    assert_eq!(root.depth(), 2);
+
+    let range = format!("valid: [{}, {}), tt: {}", ts(1), ts(2), ts(3));
+    let out = root.explain();
+    assert!(out.contains(&format!("depth: 1..1, {range})")), "{out}");
+    assert!(
+        out.contains(&format!("TemporalNodeRangeLookup (nodes: 1, {range})")),
+        "{out}"
+    );
+
+    let out = plan(root, None, false).explain();
+    let want = format!(
+        "TemporalNodeRangeLookup (rows: 1, valid=[{}, {}), tt={})",
+        ts(1),
+        ts(2),
+        ts(3)
+    );
+    assert!(out.contains(&want), "{out}");
 }
 
 #[test]

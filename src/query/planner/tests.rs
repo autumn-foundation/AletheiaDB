@@ -847,7 +847,10 @@ fn test_single_dimension_context_pins_one_now_for_all_operators() {
             panic!("expected TemporalNodeScan, got {input:?}");
         };
 
-        let scan = Some((*valid_time, *transaction_time));
+        let scan = Some(ReadTime::At {
+            valid_time: *valid_time,
+            transaction_time: *transaction_time,
+        });
         assert_eq!(*traversal, scan);
         assert_eq!(*optional, scan);
         let (given, now) = if valid_given {
@@ -906,6 +909,66 @@ fn test_temporal_node_range_scan_with_between_context() {
         "BETWEEN label scan must lower to TemporalNodeRangeScan, got {:?}",
         plan.root.name()
     );
+}
+
+/// Issue #4149: under a valid-time range, every operator reads the range at one
+/// transaction time.
+#[test]
+fn test_valid_time_range_reaches_every_operator() {
+    let planner = test_planner();
+    let range = crate::core::TimeRange::new(1000.into(), 2000.into()).unwrap();
+    let traverse = QueryOp::TraverseOut {
+        label: None,
+        depth: TraversalDepth::Exact(1),
+    };
+    let start = crate::core::NodeId::new(1).unwrap();
+    let mut query = crate::query::QueryBuilder::new().start(start).build();
+    query.ops.push(traverse.clone());
+    query.ops.push(QueryOp::Optional {
+        ops: vec![traverse],
+    });
+
+    for given in [None, Some(500.into())] {
+        let mut context = TemporalContext::valid_time_between(range);
+        context.transaction_time_as_of = given;
+        query.temporal_context = Some(context);
+        let plan = planner.plan(query.clone()).unwrap();
+
+        let PhysicalOp::OptionalApply { input, steps } = &plan.root else {
+            panic!("expected OptionalApply root, got {:?}", plan.root);
+        };
+        let physical::OptionalPhysicalStep::Traverse {
+            temporal_context: optional,
+            ..
+        } = &steps[0]
+        else {
+            panic!("expected Traverse step, got {:?}", steps[0]);
+        };
+        let PhysicalOp::IndexedTraversal {
+            input,
+            temporal_context: traversal,
+            ..
+        } = input.as_ref()
+        else {
+            panic!("expected IndexedTraversal, got {input:?}");
+        };
+        let PhysicalOp::TemporalNodeRangeLookup {
+            node_ids,
+            valid_range,
+            transaction_time,
+        } = input.as_ref()
+        else {
+            panic!("expected TemporalNodeRangeLookup, got {input:?}");
+        };
+
+        assert_eq!((node_ids.as_slice(), *valid_range), (&[start][..], range));
+        assert!(given.is_none_or(|given| given == *transaction_time));
+        let read = Some(ReadTime::During {
+            valid_range: range,
+            transaction_time: *transaction_time,
+        });
+        assert_eq!((*traversal, *optional), (read, read));
+    }
 }
 
 #[test]
@@ -1666,9 +1729,13 @@ fn test_optional_traverse_inherits_temporal_context() {
             physical::OptionalPhysicalStep::Traverse {
                 temporal_context, ..
             } => {
-                let (valid, tx) = temporal_context.expect("temporal context must propagate");
-                assert_eq!(valid, 1000.into());
-                assert_eq!(tx, 2000.into());
+                assert_eq!(
+                    *temporal_context,
+                    Some(ReadTime::At {
+                        valid_time: 1000.into(),
+                        transaction_time: 2000.into(),
+                    })
+                );
             }
             other => panic!("expected Traverse step, got {other:?}"),
         },
