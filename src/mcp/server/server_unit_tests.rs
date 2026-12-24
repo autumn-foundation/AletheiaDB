@@ -245,6 +245,25 @@ fn race_deadline_panicking_worker_is_worker_died_not_timeout() {
     );
 }
 
+/// Issue #4104: calls made one after the other run on one worker thread.
+#[test]
+fn race_deadline_reuses_the_worker_thread() {
+    let server = make_server();
+    let ids: std::collections::HashSet<String> = (0..20)
+        .map(|_| {
+            let out = server.race_deadline(60_000, test_guard(&server), || {
+                let id = format!("{:?}", std::thread::current().id());
+                CallToolResult::success(vec![ContentBlock::text(id)])
+            });
+            match out {
+                super::RaceOutcome::Completed(result) => AletheiaMcpServer::extract_text(result),
+                _ => panic!("a trivial computation must complete"),
+            }
+        })
+        .collect();
+    assert_eq!(ids.len(), 1, "sequential calls started extra threads");
+}
+
 /// FIX 1 (Issue #3368): end-to-end, a panicking query worker yields a
 /// non-retriable INTERNAL error (not a retriable RESOURCE_EXHAUSTED
 /// timeout) and does NOT bump the wall-clock-timeout counter.

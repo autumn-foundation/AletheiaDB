@@ -448,6 +448,15 @@ fn test_selectivity_all_types() {
         rule.estimate_filter_selectivity(&Predicate::NotExists("x".to_string()), &stats),
         EXISTENCE_CHECK_SELECTIVITY
     );
+    assert_eq!(
+        rule.estimate_filter_selectivity(&Predicate::HasLabel("Person".to_string()), &stats),
+        LABEL_SELECTIVITY
+    );
+    let id = crate::core::NodeId::new(1).unwrap();
+    assert_eq!(
+        rule.estimate_filter_selectivity(&Predicate::HasNodeId(id), &stats),
+        FALSE_SELECTIVITY
+    );
 }
 
 #[test]
