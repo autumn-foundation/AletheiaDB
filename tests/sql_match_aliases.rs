@@ -21,22 +21,25 @@ use proptest::prelude::*;
 /// `D(40) -LIKES-> B(20)`.
 fn graph() -> AletheiaDB {
     let db = AletheiaDB::new().expect("db");
-    db.vector_index("vec")
-        .hnsw(HnswConfig::new(2, DistanceMetric::Cosine))
-        .enable()
-        .expect("vector index");
-    let node = |name: &str, age: i64, vec: [f32; 2]| {
+    for property in ["vec", "at"] {
+        db.vector_index(property)
+            .hnsw(HnswConfig::new(2, DistanceMetric::Cosine))
+            .enable()
+            .expect("vector index");
+    }
+    let node = |name: &str, age: i64, vec: [f32; 2], at: [f32; 2]| {
         let props = PropertyMapBuilder::new()
             .insert("name", name)
             .insert("age", age)
             .insert_vector("vec", &vec)
+            .insert_vector("at", &at)
             .build();
         db.create_node("person", props).expect("node")
     };
-    let a = node("A", 10, [1.0, 0.0]);
-    let b = node("B", 20, [0.0, 1.0]);
-    let c = node("C", 30, [0.6, 0.8]);
-    let d = node("D", 40, [0.8, 0.6]);
+    let a = node("A", 10, [1.0, 0.0], [1.0, 0.0]);
+    let b = node("B", 20, [0.0, 1.0], [9.0, 0.0]);
+    let c = node("C", 30, [0.6, 0.8], [1.0, 0.5]);
+    let d = node("D", 40, [0.8, 0.6], [0.0, 0.1]);
     for (from, to, label) in [
         (a, b, "KNOWS"),
         (b, c, "KNOWS"),
@@ -117,6 +120,7 @@ fn where_tests_the_node_it_names() {
         ("b.age = 20", &["B"]),
         ("a.age = 10 AND b.age = 40", &["D"]),
         ("b.age = 40 AND (a.age = 10 AND a.name = 'A')", &["D"]),
+        ("a.age = 10 AND (a.name = 'A' AND b.name = 'D')", &["D"]),
         ("a.age = 10 OR a.age = 20", &["B", "C", "D"]),
         ("NOT a.age = 10", &["C"]),
         ("a.name LIKE 'A%'", &["B", "D"]),
@@ -212,8 +216,19 @@ fn select_returns_the_node_it_names() {
 #[test]
 fn a_sort_key_does_not_have_to_be_selected() {
     let db = graph();
-    let sql = "SELECT b.name FROM person AS a MATCH (a)-[:KNOWS]->(b) ORDER BY b.age DESC";
-    assert_eq!(names(&db, sql), ["D", "C", "B"]);
+    let hop = "FROM person AS a MATCH (a)-[:KNOWS]->(b)";
+    for select in ["b.name", "name"] {
+        let sql = format!("SELECT {select} {hop} ORDER BY b.age DESC");
+        assert_eq!(names(&db, &sql), ["D", "C", "B"], "{sql}");
+    }
+    // `age` is not a selected column, so it is a property of the last node.
+    let sql = format!("SELECT a.name, b.name {hop} ORDER BY age DESC");
+    let last: Vec<_> = rows(&db, &sql)
+        .into_iter()
+        .filter_map(|row| row.columns.expect("columns").pop())
+        .map(|(_, value)| value)
+        .collect();
+    assert_eq!(last, ["D", "C", "B"].map(PropertyValue::from));
 }
 
 #[test]
@@ -268,8 +283,9 @@ fn vector_ranking_reads_the_node_it_names() {
     assert_eq!(ranked("ORDER BY b.vec <=> $q LIMIT 1 OFFSET 1"), ["C"]);
     // By `a`, the pair from B comes last.
     assert_eq!(ranked("ORDER BY a.vec <=> $q LIMIT 3")[2], "C");
-    // <-> ranks by straight-line distance.
-    assert_eq!(ranked("ORDER BY b.vec <-> $q LIMIT 3"), ["D", "C", "B"]);
+    // `<->` ranks by distance: C 0.5, D 1.0, B 8.0. `<=>` ranks by angle: B, C, D.
+    assert_eq!(ranked("ORDER BY b.at <-> $q LIMIT 3"), ["C", "D", "B"]);
+    assert_eq!(ranked("ORDER BY b.at <=> $q LIMIT 3"), ["B", "C", "D"]);
     // SIMILAR_TO keeps A and D; A knows B and D.
     let mut similar = ranked("WHERE SIMILAR_TO(a.vec, $q, 0.7)");
     similar.sort_unstable();
@@ -306,6 +322,7 @@ fn a_query_that_cannot_be_placed_on_one_node_is_refused() {
     for clause in [
         "WHERE a.age = 10 OR b.age = 20",
         "WHERE NOT (a.age = 10 AND b.age = 20)",
+        "WHERE a.age = 10 OR age = 20",
         // Both ends are bound, so this is a join.
         "MATCH (b)-[:KNOWS]->(a)",
     ] {
