@@ -1640,16 +1640,16 @@ An agent that follows the handles can reconstruct the full, unbudgeted response.
 If the budget is too small to return even the minimal rung, the tool returns a
 structured #3234 `INVALID_ARGUMENT` error stating the **minimum viable budget** —
 never a silently empty success. The reported minimum is **self-consistent**:
-re-issuing the same request at `min_viable_tokens` (or `min_viable_bytes`)
-succeeds — the figure already accounts for the disclosed `budget` block's own
-numbers growing at the larger budget.
+re-issuing the same request at `min_viable_tokens`, at `min_viable_bytes`, or at
+both succeeds — the figure already accounts for the disclosed `budget` block's
+own numbers, which differ in length between these forms.
 
 ```jsonc
 { "error": {
     "code": "INVALID_ARGUMENT",
-    "message": "requested budget is too small to return even the minimal response for this request; minimum viable budget is approximately 1222 tokens (4886 bytes)",
+    "message": "requested budget is too small to return even the minimal response for this request; minimum viable budget is approximately 1222 tokens (4888 bytes)",
     "retriable": false,
-    "details": { "min_viable_tokens": 1222, "min_viable_bytes": 4886,
+    "details": { "min_viable_tokens": 1222, "min_viable_bytes": 4888,
                  "requested_tokens": 1200, "requested_bytes": null }
 } }
 ```

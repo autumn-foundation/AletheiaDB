@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- MCP token budgets: re-issuing a request at the `min_viable_bytes` a too-small
+  budget error reports now succeeds. Only the `min_viable_tokens` form was
+  checked, so a `query` could be refused a second time with a minimum 4 bytes
+  higher. (#4093)
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`
