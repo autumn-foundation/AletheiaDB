@@ -423,6 +423,30 @@ impl AletheiaDB {
             })
     }
 
+    /// [`find_similar_scoped`](Self::find_similar_scoped) on the vector index
+    /// of `property_name`, for a database with more than one vector index.
+    ///
+    /// # Errors
+    ///
+    /// - `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
+    /// - The vector-search errors of the index (no index on `property_name`,
+    ///   query node missing or lacking a vector under it).
+    #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
+    pub fn find_similar_in_scoped(
+        &self,
+        property_name: &str,
+        query_node_id: NodeId,
+        k: usize,
+        scope: &NamespaceScope,
+    ) -> Result<Vec<(NodeId, f32)>> {
+        self.validate_scope(scope)?;
+        let resolved = scope.resolve();
+        self.current
+            .find_similar_by_node_in_with_predicate(property_name, query_node_id, k, |id| {
+                self.scope_contains_current_node(*id, &resolved)
+            })
+    }
+
     /// Filter-complete k-NN from a raw embedding, restricted to `scope`
     /// (Issue #3349, PR2 / test T6). The embedding counterpart of
     /// [`find_similar_scoped`](Self::find_similar_scoped) — see it for the
@@ -445,6 +469,31 @@ impl AletheiaDB {
         let resolved = scope.resolve();
         self.current
             .find_similar_by_embedding_with_predicate(embedding, k, |id| {
+                self.scope_contains_current_node(*id, &resolved)
+            })
+    }
+
+    /// [`find_similar_by_embedding_scoped`](Self::find_similar_by_embedding_scoped)
+    /// on the vector index of `property_name`, for a database with more than
+    /// one vector index.
+    ///
+    /// # Errors
+    ///
+    /// - `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
+    /// - The vector-search errors of the index (no index on `property_name`,
+    ///   embedding dimension mismatch).
+    #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
+    pub fn find_similar_by_embedding_in_scoped(
+        &self,
+        property_name: &str,
+        embedding: &[f32],
+        k: usize,
+        scope: &NamespaceScope,
+    ) -> Result<Vec<(NodeId, f32)>> {
+        self.validate_scope(scope)?;
+        let resolved = scope.resolve();
+        self.current
+            .find_similar_with_predicate(property_name, embedding, k, |id| {
                 self.scope_contains_current_node(*id, &resolved)
             })
     }

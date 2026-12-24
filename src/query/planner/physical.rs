@@ -458,7 +458,7 @@ pub enum PhysicalOp {
         /// Optional label filter
         label_filter: Option<String>,
         /// Property key for multi-property vector indexes.
-        /// If None, uses the default/first indexed property.
+        /// If None, uses "embedding".
         property_key: Option<String>,
     },
 
@@ -483,7 +483,7 @@ pub enum PhysicalOp {
         /// Timestamp for the historical query
         timestamp: Timestamp,
         /// Property key for multi-property temporal vector indexes.
-        /// If None, uses the default/first indexed property.
+        /// If None, uses "embedding".
         property_key: Option<String>,
     },
 
@@ -637,7 +637,7 @@ pub enum PhysicalOp {
         /// Number of top results to keep
         k: usize,
         /// Property key for multi-property vector indexes.
-        /// If None, uses the default/first indexed property.
+        /// If None, uses "embedding".
         property_key: Option<String>,
         /// Distance/similarity metric used to score each candidate.
         metric: VectorMetric,

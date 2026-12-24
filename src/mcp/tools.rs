@@ -2198,15 +2198,10 @@ pub struct FindDuplicateCandidatesRequest {
     #[schemars(description = "The node id whose near-duplicate candidates are sought.")]
     pub node_id: u64,
 
-    /// The property whose vector index is used.
-    ///
-    /// v1 note: the underlying similarity query resolves against the node's own
-    /// indexed embedding; `property_name` selects the index whose existence is
-    /// validated. A per-property selector is a documented follow-up.
+    /// The property whose embeddings are compared.
     #[schemars(
-        description = "The property name whose vector index is validated (e.g. 'embedding'). v1 \
-                       note: the search uses the node's indexed embedding; property_name selects \
-                       the index to validate rather than an arbitrary property vector."
+        description = "The property whose embeddings are compared (e.g. 'embedding'). It must \
+                       have a vector index, and the node must have a vector under it."
     )]
     pub property_name: String,
 

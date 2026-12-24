@@ -1781,6 +1781,28 @@ impl CurrentStorage {
         self.run_vector_search(&index, &query_vector, k, Some(label), Some(query_node_id))
     }
 
+    /// Find k most similar nodes with a label in a specific property's index.
+    ///
+    /// This is the property-specific version of `find_similar_with_label()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    /// - No vector index is enabled for the specified property
+    /// - Query node is not found, or has no vector under that property
+    #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
+    pub fn find_similar_in_with_label(
+        &self,
+        property_name: &str,
+        query_node_id: NodeId,
+        label: &str,
+        k: usize,
+    ) -> Result<Vec<(NodeId, f32)>> {
+        let (_, index, _) = self.get_vector_index_internal(Some(property_name))?;
+        let query_vector = self.get_node_vector(query_node_id, property_name)?;
+        self.run_vector_search(&index, &query_vector, k, Some(label), Some(query_node_id))
+    }
+
     /// Find k most similar nodes to a raw embedding vector.
     ///
     /// This is useful when searching with embeddings that don't correspond to any
@@ -1952,8 +1974,25 @@ impl CurrentStorage {
     where
         F: Fn(&NodeId) -> bool + Send + Sync,
     {
-        let (prop_name, index, _) = self.get_vector_index_internal(None)?;
-        let query_vector = self.get_node_vector(query_node_id, &prop_name)?;
+        let (prop_name, _, _) = self.get_vector_index_internal(None)?;
+        self.find_similar_by_node_in_with_predicate(&prop_name, query_node_id, k, predicate)
+    }
+
+    /// [`find_similar_by_node_with_predicate`](Self::find_similar_by_node_with_predicate)
+    /// on a specific property's vector index.
+    #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
+    pub fn find_similar_by_node_in_with_predicate<F>(
+        &self,
+        property_name: &str,
+        query_node_id: NodeId,
+        k: usize,
+        predicate: F,
+    ) -> Result<Vec<(NodeId, f32)>>
+    where
+        F: Fn(&NodeId) -> bool + Send + Sync,
+    {
+        let (_, index, _) = self.get_vector_index_internal(Some(property_name))?;
+        let query_vector = self.get_node_vector(query_node_id, property_name)?;
         index.search_with_filter(&query_vector, k, move |id| {
             *id != query_node_id && predicate(id)
         })

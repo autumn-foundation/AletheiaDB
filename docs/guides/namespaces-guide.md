@@ -359,7 +359,9 @@ reconstruction, cold-tier migration, and `.albk` backup.
 `get_edge_scoped`, `list_nodes_scoped(Option<&str>, ..)`,
 `find_nodes_by_property_scoped`, `traverse_scoped(start, Option<&str>, max_depth, ..)`,
 `traverse_scoped_directed(.., TraverseDirection, ..)`, `find_similar_scoped`,
-`find_similar_by_embedding_scoped`, and the point-in-time variants
+`find_similar_by_embedding_scoped`, `find_similar_in_scoped` and
+`find_similar_by_embedding_in_scoped` (which name the indexed property), and the
+point-in-time variants
 `get_node_at_time_scoped`, `get_edge_at_time_scoped`, `find_nodes_at_time_scoped`,
 `find_nodes_by_property_at_scoped`, `traverse_scoped_as_of` /
 `traverse_scoped_as_of_directed`. `namespace_counts()` returns per-namespace

@@ -226,6 +226,22 @@ let filtered = db.find_similar_by_embedding_in_with_label(
 )?;
 ```
 
+The `SimilarityQuery` builder takes the same choice as `.property(..)`. Without
+it, the search uses the alphabetically first indexed property:
+
+```rust
+let by_title = db.similarity_search(
+    SimilarityQuery::from_embedding(&query_embedding)
+        .property("title_embedding")
+        .with_label("Document")
+        .k(10),
+)?;
+```
+
+The MCP tools `find_similar`, `semantic_search`, and `find_duplicate_candidates`
+search the index of their `property_name` argument, and `hybrid_query` searches
+the index of `vector_property` (`embedding` when omitted).
+
 ### Reranking with Different Properties
 
 ```rust

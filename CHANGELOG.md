@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `SimilarityQuery::property`, `AletheiaDB::find_similar_in_scoped`,
+  `AletheiaDB::find_similar_by_embedding_in_scoped`, and
+  `HighlanderDetector::find_duplicates_in` choose the vector index to search by
+  property name. The Python `find_similar` and `find_similar_by_vector` take
+  `property=`. (#4117)
+
+### Fixed
+
+- Vector searches use the index of the property the caller names. The MCP tools
+  `find_similar`, `semantic_search`, and `find_duplicate_candidates` searched
+  the alphabetically first vector index whatever `property_name` said, so a
+  database with more than one index got a confident ranking from the wrong
+  embeddings, or a dimension mismatch. `hybrid_query` ignored
+  `vector_property` the same way. (#4117)
+- An AQL, SQL or `QueryBuilder` vector search, rank or `similar_to` that names
+  no property reads `embedding`, as documented, and not the alphabetically
+  first index. `similar_to` on a named property now works when another index
+  sorts before it. (#4117)
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

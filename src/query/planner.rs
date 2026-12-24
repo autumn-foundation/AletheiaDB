@@ -107,8 +107,8 @@ const DEFAULT_VECTOR_TOP_K: usize = 10;
 /// Pseudo-property key used to represent the node label in filter predicates.
 const LABEL_PSEUDO_KEY: &str = "_label";
 
-/// Default property key assumed to hold a node's embedding vector.
-const DEFAULT_EMBEDDING_PROPERTY: &str = "embedding";
+/// The property an operator reads its embedding from when the query names none.
+pub(crate) const DEFAULT_EMBEDDING_PROPERTY: &str = "embedding";
 
 /// Query planner that transforms queries into executable physical plans.
 ///

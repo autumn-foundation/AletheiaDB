@@ -65,11 +65,9 @@ reorder results to meet a budget — only per-item payloads degrade.
    and calls the new non-breaking `SemanticNavigator::find_path_bounded(start,
    end, property, max_expansions)` overload. The unbounded `find_path` is
    retained for embedded callers.
-2. **`find_duplicate_candidates` uses the node's own indexed embedding (v1).**
-   The underlying `SimilarityQuery` has no per-property selector, so
-   `property_name` selects the vector index whose existence is **validated**;
-   the actual search resolves against the target node's indexed embedding. A
-   per-property selector is a documented follow-up.
+2. **`find_duplicate_candidates` compares the target node's own embedding under
+   `property_name`** with the index of that property. A node with no vector
+   under it is an error, not an empty result.
 3. **`context_aspects` binds to `Chameleon` (stable), not `GraphContext`
    (experimental).**
 

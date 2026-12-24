@@ -5016,10 +5016,6 @@ impl AletheiaMcpServer {
         req: FindDuplicateCandidatesRequest,
     ) -> ToolResult<CallToolResult> {
         let node_id = self.node_id_arg(req.node_id)?;
-        // v1: the underlying SimilarityQuery has no property selector, so the
-        // search resolves against the node's own indexed embedding. We still
-        // validate that a vector index exists for `property_name` so a caller
-        // gets a clear precondition error rather than a silent surprise.
         self.require_vector_index(&req.property_name)?;
         let threshold = req.threshold.unwrap_or(0.9);
         if !(0.0..=1.0).contains(&threshold) {
@@ -5029,7 +5025,7 @@ impl AletheiaMcpServer {
         }
         let limit = req.limit.unwrap_or(DEFAULT_VECTOR_K).clamp(1, MAX_VECTOR_K);
         let detector = crate::semantic_search::highlander::HighlanderDetector::new(&self.db);
-        match detector.find_duplicates(node_id, threshold, limit) {
+        match detector.find_duplicates_in(&req.property_name, node_id, threshold, limit) {
             Ok(results) => {
                 // The underlying similarity query resolves against the target's
                 // own embedding, so it can return the target itself (similarity
@@ -5339,7 +5335,11 @@ impl AletheiaMcpServer {
         };
         let results = self
             .db
-            .similarity_search(crate::SimilarityQuery::from_embedding(req.embedding).k(fetch_k))
+            .similarity_search(
+                crate::SimilarityQuery::from_embedding(req.embedding)
+                    .property(req.property_name)
+                    .k(fetch_k),
+            )
             .map_err(|e| self.db_error(e))?;
         let include_vectors = req.include_vectors.unwrap_or(false);
         // One request-scoped wallclock for every entity in the response
@@ -5383,7 +5383,7 @@ impl AletheiaMcpServer {
     }
 
     /// Namespace-scoped `find_similar` (Issue #3349). Routes through the
-    /// filter-complete scoped k-NN (`find_similar_by_embedding_scoped`), which
+    /// filter-complete scoped k-NN (`find_similar_by_embedding_in_scoped`), which
     /// over-fetches until it has the requested number of genuinely in-scope
     /// results (never k-then-drop); scores and ranking order match the unscoped
     /// search. Offset paging applies; it does not compose with the #3360 cursor
@@ -5409,7 +5409,7 @@ impl AletheiaMcpServer {
         };
         let ranked = self
             .db
-            .find_similar_by_embedding_scoped(&req.embedding, fetch_k, scope)
+            .find_similar_by_embedding_in_scoped(&req.property_name, &req.embedding, fetch_k, scope)
             .map_err(|e| self.db_error(e))?;
 
         let include_vectors = req.include_vectors.unwrap_or(false);
@@ -5458,11 +5458,17 @@ impl AletheiaMcpServer {
         let candidates: Vec<(NodeId, f32)> =
             if matches!(scope, crate::core::namespace::NamespaceScope::All) {
                 self.db.similarity_search(
-                    crate::SimilarityQuery::from_embedding(req.embedding.clone()).k(horizon),
+                    crate::SimilarityQuery::from_embedding(req.embedding.clone())
+                        .property(req.property_name.as_str())
+                        .k(horizon),
                 )
             } else {
-                self.db
-                    .find_similar_by_embedding_scoped(&req.embedding, horizon, &scope)
+                self.db.find_similar_by_embedding_in_scoped(
+                    &req.property_name,
+                    &req.embedding,
+                    horizon,
+                    &scope,
+                )
             }
             .map_err(|e| self.db_error(e))?;
 
@@ -8890,7 +8896,10 @@ impl AletheiaMcpServer {
                 } else {
                     (k, limit)
                 };
-            let builder = crate::query::QueryBuilder::new().find_similar(embedding, fetch_k);
+            let builder = crate::query::QueryBuilder::new()
+                .find_similar_builder(embedding, fetch_k)
+                .property(property_name)
+                .finish();
             // Issue #3372: the fused re-rank runs BEFORE the page is truncated
             // to `limit`, so a high-trust candidate below the similarity-only
             // page still surfaces.
@@ -11493,10 +11502,9 @@ pub(super) fn tool_definitions() -> Vec<Tool> {
             "find_duplicate_candidates",
             "Find near-duplicate candidates for a node by embedding similarity (Highlander \
              entity-resolution detector): returns candidates at or above `threshold`, each with a \
-             similarity score. v1 note: the search uses the node's own indexed embedding; \
-             `property_name` selects the vector index whose existence is validated, not an \
-             arbitrary property vector. Requires the `semantic-search` feature; otherwise returns \
-             a FAILED_PRECONDITION.",
+             similarity score. The search compares the embeddings stored under \
+             `property_name`, which must have a vector index. Requires the `semantic-search` \
+             feature; otherwise returns a FAILED_PRECONDITION.",
             make_input_schema::<FindDuplicateCandidatesRequest>(),
         ),
         Tool::new(
@@ -11924,6 +11932,9 @@ mod graph_read_tool_tests;
 
 #[cfg(test)]
 mod scan_tool_tests;
+
+#[cfg(test)]
+mod vector_property_tests;
 
 #[cfg(test)]
 mod cursor_tool_tests;
