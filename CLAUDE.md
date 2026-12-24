@@ -466,7 +466,7 @@ unless `detach: true` / `retract_node_detach` co-retracts the connected edges.
 
 ### Release & Upgrade
 - **[CHANGELOG.md](CHANGELOG.md)** - Release notes (current release: 0.5.0)
-- **[docs/guides/migration-0.4-to-0.5.md](docs/guides/migration-0.4-to-0.5.md)** - Upgrading a 0.4.x deployment to 0.5.0 (exact float `=` in `WHERE`, audit-export format 3, provenance-chain and key-derivation API changes)
+- **[docs/guides/migration-0.4-to-0.5.md](docs/guides/migration-0.4-to-0.5.md)** - Upgrading a 0.4.x deployment to 0.5.0 (no downgrade after the first write, one live handle per directory, AQL reads the named variable, exact float `=` in `WHERE`, encrypted backups, audit-export format 3)
 - **[docs/guides/migration-0.3-to-0.4.md](docs/guides/migration-0.3-to-0.4.md)** - Upgrading a 0.3.x deployment to 0.4.0 (openCypher null rules in `WHERE`, `with_config` is ephemeral)
 - **[docs/guides/migration-0.2-to-0.3.md](docs/guides/migration-0.2-to-0.3.md)** - Upgrading a 0.2.x deployment to 0.3.0 (replicas before primary, no downgrade, new default caps)
 - **[docs/guides/migration-0.1-to-0.2.md](docs/guides/migration-0.1-to-0.2.md)** - Upgrading a 0.1.x deployment to 0.2.0

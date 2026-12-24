@@ -7,6 +7,193 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
+This release fixes silent data corruption and closes several security gaps. The
+main fixes: a string property could come back as another string after a restart
+(#4021), two live handles on one directory could lose a committed write (#4030),
+history could lose a version when a version id was used twice (#4072), AQL
+answered with the wrong node of a pattern (#3977, #4001), and backups of an
+encrypted database were plaintext. It has breaking changes, below, so under 0.x
+SemVer it is a minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust
+1.97 for `http-server` and `aletheia-server`.
+
+**Upgrading from 0.4.x?** Read the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md).
+In short:
+
+- A 0.4.0 data directory opens in place, but **0.4.0 cannot open it again after
+  0.5.0 has written to it**: new WAL segments have version 17. Copy the
+  directory first. Primary and replicas can be upgraded in any order.
+- **A data directory has one live handle.** A second open, from the same
+  process or another, fails with `StorageError::DatabaseLocked`.
+- **A version history that does not restore fails the open.** It used to open
+  with part of the history.
+- **AQL reads the variable you name** in `WHERE`, `RETURN`, `ORDER BY` and
+  `COUNT`. Some queries return other rows than before, and some that returned
+  wrong rows are now errors.
+- **Float `=`, `<>` and `IN` in `WHERE` are exact** (IEEE 754). Compare a
+  range where you relied on the old `f64::EPSILON` tolerance.
+- **A one-dimension `AS OF` reads edges, node lookups and vectors at that
+  time**, no longer their current state. MCP tools that take no `as_of_*`
+  argument refuse one.
+- **Backups of an encrypted database are encrypted** (`.albk` format 9) and
+  need the key to restore. Other backups stay format 8.
+- **Audit exports are format 3** (hybrid Ed25519 + ML-DSA-87 signatures).
+  Format-2 artifacts still verify; a format-3 artifact needs a 0.5.0 verifier.
+- `aletheia export --mode history` has a new `structural` column and a
+  nullable `version`. `nodes_from_parquet` and `edges_from_parquet` refuse a
+  history export.
+- Rust API: `EncryptionConfig` has `key_derivation`, `PersistenceConfig` has
+  `persist_on_shutdown`, `CacheMetrics` has `partial_cache_hits`,
+  `KeyDerivation::new` takes the KDF, provenance-chain digests are
+  `ChainDigest`, and `ErasureAttestation::signature` is a `Vec<u8>`.
+
+Highlights:
+
+- **Strings survive a restart.** Each index directory keeps an append-only
+  string table, so index files never resolve to the wrong string.
+- **Post-quantum signatures and CNSA 2.0 hashing.** Audit exports and erasure
+  attestations are signed with ML-DSA-87, and `cnsa2` uses SHA-384 and
+  HKDF-SHA384 for new chains, exports and encrypted databases
+  ([ADR-0073](docs/adr/0073-post-quantum-crypto-profile.md) Phases 2 and 3).
+- **Authorization fixes.** Replicas refuse daemon writes, `reader` keys cannot
+  run Cypher writes, tenant quotas hold at commit, and the query deadline
+  stops the query.
+- **`aletheia-daemon` `/mcp` matches the stdio server**: real tool schemas, flat
+  arguments, `isError` on failures, and the provenance filter.
+- **Faster queries.** `AS OF` lookups, `BETWEEN` scans and temporal label scans
+  run up to 56% fewer instructions. Indexed equality filters and
+  `ORDER BY ... LIMIT` no longer read or sort every matching row.
+- **Lineage audits** (experimental): stale premises, hidden premises, premise
+  attestation, retraction and source re-rating previews, trust reach, the
+  corroboration audit, drift lineage and the confidence tripwire.
+
+Known issues, all present in 0.4.0 as well:
+
+- Wrong rows in SQL `MATCH` with a condition on any node but the last (#4146),
+  in a leading Cypher `OPTIONAL MATCH` with `AS OF` or `BETWEEN` (#4148), and
+  in relationship patterns under `BETWEEN` (#4149). The MCP `query` tool drops
+  the node when `RETURN` also has a vector score alias (#4147).
+- One transaction holds at most about 1,022 writes with the default WAL
+  configuration (#4106). Raise the WAL `stripe_capacity` or split the batch.
+
+### Security
+
+- Backups of an encrypted database are encrypted. Before, `AletheiaDB::backup`
+  and `aletheia backup` wrote the `.albk` artifact as plain zstd whatever the
+  database's encryption at rest, so anyone holding a copy of the file could
+  read every node, edge, property value and version with
+  `AletheiaDB::restore` and no key. The artifact is now sealed with the
+  database's index key (format version `9`; a database without encryption
+  still writes version `8`). Restore one with the new
+  `AletheiaDB::restore_encrypted` / `restore_to_data_dir_encrypted`, or
+  `aletheia restore --key-file` / `--env-var` / `ALETHEIADB_CONFIG`; the
+  restored database is encrypted under the same key. The keyless restores
+  answer the new `BackupError::EncryptedArtifact`, and a wrong key
+  `BackupError::DecryptionFailed` (both `FAILED_PRECONDITION`). Backups taken
+  before this release stay plaintext: replace them and destroy the old copies.
+  An older build refuses a version-9 artifact as too new.
+
+- Provenance hash chain: `verify_chain` and `aletheia verify` now detect an
+  at-rest edit to a version's interval end. Before, someone who could write
+  the data directory could rewrite the persisted temporal index to erase a
+  future-dated retraction, end a live fact, or open a gap in an entity's
+  transaction time, and verification still passed. Every version's `valid_to`
+  is now bound into its leaf, and a superseded version's `transaction_to` must
+  equal the next version's `transaction_from`. A chain sealed by 0.4.0 or
+  earlier that holds a future-dated retraction reports that version as broken:
+  check the retraction is genuine, then rebuild the chain and export a new
+  anchor (see the provenance hash chain guide).
+
+- A tenant's `.albk` backup (`TenantHandle::backup`) now holds only the
+  strings its own data references. The string interner is process-global, and
+  the backup wrote the whole table, so each tenant's backup carried every other
+  tenant's labels and property keys, and the string property values of any
+  tenant that had saved its indexes or been backed up. The artifact format is
+  unchanged; the positions a backup does not use hold empty strings. Re-take
+  any tenant backup you hand outside the operator team.
+
+- Revoking an API key now also stops the changefeed requests it already has
+  open, as `security-quickstart.md` promises ("revocation is immediate").
+  `GET /changes/stream` on `aletheia-daemon` checked the key only when the
+  stream opened, so a revoked reader key kept receiving every committed change
+  (entity id, label, namespace, times) for as long as its connection stayed
+  up, and a pending `await_changes` long-poll (HTTP, `/mcp` or stdio, up to
+  60s) returned changes committed after the revocation. The stream now ends
+  before it sends anything more, and the long-poll answers the uniform
+  `401 UNAUTHENTICATED` (`UNAUTHENTICATED` on MCP). Handlers get the check from
+  `Authorized::liveness()`; the store's side is `AuthStore::is_active`.
+- The Python SDK's lockfile (`python/Cargo.lock`, which the PyPI wheels
+  build from) is refreshed past six RustSec advisories it still carried
+  while the root lockfile was already patched: `zstd` 0.13.6, `zstd-safe`
+  7.4.2 and `zstd-sys` 2.2.0 (RUSTSEC-2026-0391, -0398, -0403, -0410, plus
+  ten unsoundness notices), `crossbeam-epoch` 0.9.21 (RUSTSEC-2026-0204) and
+  `ctutils` 0.4.9 (RUSTSEC-2026-0385). RUSTSEC-2026-0403 was reachable from
+  the wheel: a failed streaming decode of a legacy zstd frame, as in a
+  crafted cold-storage or `.albk` file, could expose uninitialized memory.
+  CI's security job now scans every committed `Cargo.lock` (root, `python/`,
+  `fuzz/`) through `cargo xtask ci audit`, not just the root one.
+- Erasing a crypto-shred subject now also drops the unique-constraint
+  reservations of the values it sealed. The constraint check reserves a
+  designated value in plaintext before the seal, and `erase_subject` left that
+  reservation in place, so until a restart any `writer` key could confirm a
+  guessed erased value (an email under a unique `User.email`, say) and learn
+  which node held it from the `CONSTRAINT_VIOLATION` its `create_node` or
+  `update_node` got back (`details.existing_node_id`). A value still stored in
+  clear (written before its designation) stays unique.
+- `aletheia-daemon` running as a replica now refuses every write and admin
+  REST route with `FAILED_PRECONDITION` (`details.reason:
+  "read_only_replica"`), as `replication-guide.md` promises. Graph writes
+  were already refused, but `POST /constraints/unique`, `POST /vector/indexes`,
+  `POST /namespaces`, `POST /admin/keys`, `POST /admin/keys/revoke`,
+  `POST /subjects/designate` and `POST /subjects/erase` ran on a replica: a
+  writer key could put a unique-constraint record into the replica's own WAL
+  (kept across restarts, never on the primary; in debug builds the next
+  `promote_to_primary` panicked), and an admin key could mint keys there. The
+  check is in the daemon's `Authorized<C>` extractor, so it covers every
+  write-class and admin-class route; `POST /admin/promote` and
+  `GET /admin/keys` stay open on a replica. In the Rust API,
+  `unique_constraint(..).enable()` and `disable_unique_constraint` now return
+  `TransactionError::ReadOnlyReplica` on a replica.
+- The read-only `query` tool (MCP `query`, `POST /query` on `aletheia-server`
+  and the daemon) no longer runs a Cypher write for a `reader` key. A write
+  clause placed right after a property or label token, as in
+  `MATCH (n) WHERE n.flag DELETE n`, passed the text guard and ran as a
+  mutation. The tool now also checks the parsed plan and refuses any write
+  plan with `read_only_violation`.
+- A query's wall-clock limit now stops the query, not only the caller's wait.
+  The engine polled its deadline only when a row left the plan, so a `WHERE`
+  that kept no row, or an `ORDER BY`, aggregate or `DISTINCT` still reading
+  its input, ran to its end on the detached worker and held one of the
+  `max_in_flight_queries` slots; a few such calls from any key made every
+  later timed query answer `UNAVAILABLE`. The deadline is now polled between
+  plan operators. Cypher `PROFILE` and the Cypher multi-variable `MATCH`
+  evaluator, which took no limits at all, now run under the same limits, and
+  the evaluator checks its `max_schema_as_of_entities` binding cap as each
+  binding is added (a 6-hop pattern over a 9-node clique used to reach 1.7 GB
+  before the cap error). `CypherError` gains a `ResourceExhausted` variant.
+- A tenant's quota now binds on every write surface, not only on
+  `TenantHandle`'s `create_*` methods. The tenant-scoped MCP server
+  (`TenantHandle::mcp_server()`) and writes through `TenantHandle::db()` were
+  not checked or counted, so an agent on a tenant's MCP server could create
+  nodes and edges past the tenant's `max_nodes` / `max_edges` /
+  byte quotas without limit. The quota is now checked when a transaction
+  commits (a new commit-time `WriteAdmission` hook that each tenant database
+  carries); an over-quota commit is refused whole with `RESOURCE_EXHAUSTED`,
+  and `usage()` counts every committed write. Databases outside a
+  `TenantManager` are unchanged.
+- `aletheia-server` and `aletheia-daemon`: a few slow reads no longer freeze
+  the whole server. `query`, `traverse`, `list_nodes`, `get_schema`,
+  `find_similar` and `hybrid_query` ran synchronously on the async runtime's
+  worker threads, so as many slow calls as the host has cores (from any
+  `reader` key) left every other route, `/status` included, without an answer,
+  and the server's `query_timeout` never fired. These tools now run on the
+  blocking pool under the `query_timeout` deadline, holding their in-flight
+  slot until they finish. The shared MCP engine also takes `query_timeout` as
+  its default deadline and as the ceiling for a per-call `limits.timeout_ms`,
+  which could stretch a query to 300 s; a larger override is now refused like
+  any over-ceiling override.
+
 ### Added
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`
@@ -56,6 +243,274 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   three confirmations (the guide's `0.84` diamond adjusts to `0.6`). Each
   group names the shared leaf facts. The audit lists every echo, largest
   inflation first, with `limit` and `min_inflation` bounds.
+
+- A point-in-time MCP read (`get_node_at_time`, `get_node_at_valid_time`,
+  `get_node_at_transaction_time` and the edge twins) that finds no version of
+  an entity that exists at other times now says so. The error stays
+  `NOT_FOUND`, but the message names the entity's earliest valid and
+  transaction time and the history tool, and `details` carries
+  `reason: "no_version_at_time"`, `earliest_valid_from`,
+  `earliest_transaction_from` and `history_tool`. Before, the text was
+  `Node not found: Node(7)`, the same as for an id that never existed, and
+  agents spent a `get_node_history` call to find out why.
+
+- Premise attestation (experimental, `semantic-reasoning`):
+  `AletheiaDB::attest_premises(&PremiseAttestationQuery)` answers "is the
+  evidence behind this conclusion untampered?". It walks the conclusion's
+  upstream derivation lineage and, for the conclusion and every premise
+  version, reports whether the provenance hash chain sealed that exact version
+  and whether the entity's sealed history still recomputes. One verdict
+  (`intact`, `incomplete` or `tampered`), the forged facts by name, and the
+  chain head the answer is relative to, ready to anchor. Read-only; needs the
+  provenance hash chain enabled. See `docs/guides/provenance-hash-chain.md`
+  and `docs/plans/2026-12-12-premise-attestation.md`.
+- Retraction preview (experimental, `semantic-reasoning`):
+  `AletheiaDB::preview_retraction(&RetractionPreviewQuery)` answers "what loses
+  trust if I retract this?" before the write. For every live conclusion
+  downstream (through derivation lineage) of the target facts it reports the
+  computed confidence now and the value it would have once the targets are
+  retracted, its lineage hop depth, whether it loses all trust, and whether it
+  falls below an optional threshold, largest drop first. The "after" value is
+  the trust evaluator's own answer, so it matches `computed_confidence` once
+  the retraction lands. Read-only. See `docs/guides/trust-propagation.md` and
+  `docs/plans/2026-12-11-retraction-preview.md`.
+- Hidden premises (experimental, `semantic-temporal`):
+  `AletheiaDB::hidden_premises(&HiddenPremiseQuery)` audits a namespace scope:
+  it lists every conclusion still in force that the scope can see whose
+  upstream derivation lineage reaches facts outside the scope, such as a
+  `shared` conclusion derived from a note in an agent's private scratch. Each
+  hidden premise carries its namespace and hop depth. Cursor-paged, read-only.
+  See `docs/guides/derivation-lineage.md` and
+  `docs/plans/2026-12-13-hidden-premises.md`.
+- Stale premises (experimental, `semantic-temporal`):
+  `AletheiaDB::stale_premises(&StalePremiseQuery)` lists every conclusion that
+  is still in force but was derived (through derivation lineage) from a fact
+  that has since been revised or retracted, or from another stale conclusion.
+  Each entry names the stale premises, how and when they went stale, and how
+  many premises are still fresh. Upstream conclusions come first, so the report
+  is a re-derivation queue. Cursor-paged, read-only. See
+  `docs/plans/2026-12-10-stale-premises.md`.
+- Drift lineage (experimental, `semantic-temporal`):
+  `AletheiaDB::explain_drift_alarm(alarm_id, LineageQueryOptions)` explains a
+  per-entity drift alarm by its derivation lineage. It diffs the upstream
+  closures of the two compared versions and names each upstream fact that was
+  revised, added or dropped between them, with its hop depth and current
+  status, nearest first. Read-only. See
+  `docs/plans/2026-12-09-drift-lineage.md`.
+- Confidence tripwire (experimental, `semantic-reasoning`):
+  `AletheiaDB::confidence_tripwire(&TripwireQuery)` scans a changefeed window
+  and reports every fact whose computed confidence crossed a threshold, with
+  its value before and after and the upstream changes (and lineage hop depth)
+  that moved it. Cursor-resumable, read-only. See
+  `docs/guides/trust-propagation.md` and
+  `docs/plans/2026-12-08-confidence-tripwire.md`.
+- Post-quantum signatures for audit exports and erasure attestations (ADR-0073
+  Phase 2). New artifacts are signed with `ed25519+ml-dsa-87` (both must
+  verify) under the `default` crypto profile, or `ml-dsa-87` (FIPS 204) alone
+  under `cnsa2`. The audit seed keeps its Ed25519 key and derives an ML-DSA-87
+  key, so existing key files keep working. New:
+  `ExportOptions::signature_scheme`, `AuditExport::verify_for_profile`,
+  `verify_json_bytes_for_profile`, `AuditPublicKey::anchors`,
+  `AletheiaDB::crypto_profile`, `aletheia audit-verify --crypto-profile`, and a
+  `signature_scheme` field in the `audit_export` and `erase_subject` results.
+- CNSA 2.0 hashing and key derivation under the `cnsa2` crypto profile
+  (ADR-0073 Phase 3). Each new artifact records its own algorithm and existing
+  ones keep theirs, so the `default` profile writes exactly what it did before.
+  - Audit exports hash with SHA-384 (`chain.algorithm = "sha384-linked-v1"`,
+    96-hex-character roots). `verify_for_profile(.., Cnsa2)` refuses a SHA-256
+    chain with `AuditError::DigestNotPermitted`. The `audit_export` result and
+    `aletheia audit-export` report `hash_algorithm`.
+  - An `ml-dsa-87` erasure attestation signs a SHA-384 root.
+  - A new provenance hash chain uses SHA-384 (store format version 2).
+    `database_stats` reports the chain's `hash_algorithm`.
+  - A new encrypted database derives its keys with HKDF-SHA384 and records it
+    in `{persistence.data_dir}/key_derivation.state`. `enable_encryption`
+    records the profile's KDF before its ledger, so a resumed enable derives
+    the same keys. Rotation, disable, resume and crypto-shred use the recorded
+    KDF.
+  - `encryption.algorithm = "auto"` runs as AES-256-GCM.
+  - New: `KeyDerivationAlgorithm`, `EncryptionConfig::key_derivation` (set by
+    open, not read from TOML), `CryptoProfile::preferred_digest`,
+    `CryptoProfile::resolve_encryption_algorithm`, `DigestAlgorithm::digest`,
+    `audit::HASH_ALGORITHM_SHA384`, `audit::hash_algorithm_id`,
+    `audit::hash_algorithm_digest`, `provenance_chain::ChainDigest` and
+    `ChainHashAlgorithm`.
+
+### Changed
+
+- Every query is cheaper to plan, and every AQL statement is cheaper to parse:
+  planner rules no longer copy a plan they do not change, and the AQL lexer
+  matches keywords without a heap allocation. An AQL point lookup runs 21.7%
+  fewer instructions end to end. Plans and results are the same (Issue #4046).
+- Graph traversals (`db.query().start(..).traverse(..)`, AQL `MATCH` hops,
+  the MCP `hybrid_query` hop) no longer build a path for each row when nothing
+  reads it: a query without `with_provenance()` drops the path at the top of
+  the plan, so the traversal now leaves `QueryRow::path` empty from the start.
+  Queries with `with_provenance()`, a temporal align, or an edge variable
+  still get the path. A 2-hop traversal workload makes 52% fewer allocations
+  and runs 12.5% fewer instructions. `TraversalIterator` gains an
+  `emit_paths` builder (on by default).
+- `ORDER BY ... LIMIT k` (and `SKIP s LIMIT k`) in AQL and single-variable
+  Cypher keeps only the first `k` (or `s + k`) sorted rows instead of sorting
+  every matched row: most rows are compared once, against the largest row
+  kept. The rows and their order are unchanged, ties included. A top-10 over
+  4,157 nodes runs 77% fewer instructions. `ResultIterator` gains a
+  `limit_hint` method with a no-op default; `LimitIterator` sends it to its
+  input.
+- Lineage closure queries (`downstream_lineage`, `upstream_lineage`, and the
+  MCP `lineage_downstream` / `lineage_upstream` tools) no longer allocate for
+  each fact they visit: the walk reuses its neighbour buffers. A blast-radius
+  query over a 10,000-fact derivation graph makes 92.6% fewer allocations and
+  runs 28% fewer instructions.
+- History reads of an updated node or edge (`get_node_history`, the MCP
+  `get_node_history` tool, and other reads that go through versions in order)
+  now start from the cached previous write instead of walking the delta chain
+  back to the anchor. Each update also stores a structural carry-forward
+  version, which hid the cached write from the lookup. A history scan of 500
+  nodes with 50 writes each runs 75% fewer instructions.
+- A current-state `WHERE` that combines an equality with other conditions
+  (`MATCH (n:Person) WHERE n.email = 'x' AND n.verified = true`) now uses the
+  property scan, and the equality index when one covers the property, instead
+  of building a row for every node of the label and filtering it. The planner
+  already did this for a lone equality; an `AND` now fuses its first equality
+  and keeps the other conditions as a filter. Rows are unchanged (openCypher
+  three-valued `AND`), and `AS OF` / `BETWEEN` plans are not affected. On the
+  Ledger conjunctive-filter harness, instructions fall 64% at 1,000 nodes, 68%
+  at 5,000 and 70% at 20,000; `email = X AND verified = true` drops from 2.96M
+  to 63K instructions per call and reads 1 node instead of 4,157.
+- A Cypher `MATCH` that returns more than one variable now reads its first
+  node from the equality index when the node has a string or bool equality on
+  an indexed `(label, property)`, inline (`(a:Person {email: 'x'})`) or in
+  `WHERE` (`a.email = 'x'`, `a.email = $e`). It used to visit every node in
+  the database for that variable, so a one-row lookup cost grew with the
+  graph. Rows are unchanged. A number does not use the index, because `=`
+  also matches the other numeric type (`1` = `1.0`) and the index holds no
+  floats. On the Ledger multi-variable harness, `MATCH (a:Person {email: 'x'})
+  -[:KNOWS]->(b:Person) RETURN a.name, b.name` runs 69K instructions per call
+  at 1,000 nodes and 75K at 20,000 (was 755K and 13.5M); the whole workload
+  falls 60% to 62% at 1,000, 5,000 and 20,000 nodes.
+- A `WHERE` with more than one equality now answers the one with an equality
+  index from the index, whatever order the conditions are written in. The
+  planner used to take the first equality: `WHERE n.status = 'pending' AND
+  n.email = 'x'` with only `email` indexed walked every `Person` to match
+  `status`. It now picks the indexed equality whose index holds the fewest
+  nodes for its value and filters the rest. Rows are unchanged. On the Ledger
+  harness with the indexed equality written second, instructions fall 72% at
+  1,000 nodes, 84% at 5,000 and 86% at 20,000.
+- A Cypher `MATCH` that returns more than one variable no longer copies its
+  bound nodes for every edge it walks. It copied them for each edge, also for
+  the edges that `WHERE` then dropped; it now copies them only into a row it
+  keeps. Rows are unchanged. On the Ledger multi-variable harness, the
+  friend-of-a-friend read `MATCH (a:Person)-[:KNOWS]->(b)-[:KNOWS]->(c) WHERE
+  a.city = 'c' AND c.age > 40 ... LIMIT 20` runs 23% fewer instructions at
+  1,000, 5,000 and 20,000 nodes, and the queries allocate 43% fewer blocks.
+- A Cypher `MATCH` that returns more than one variable with `ORDER BY ...
+  LIMIT k` (or `SKIP s LIMIT k`) now keeps only the `s + k` best rows while it
+  orders them, instead of sorting every matched row and then cutting the list.
+  Rows and their order are unchanged, ties included. On the Ledger
+  multi-variable harness the friend-of-a-friend read (about 2,000 matched rows
+  for `LIMIT 20` at 5,000 nodes) runs 10% fewer instructions at 1,000 nodes,
+  15% at 5,000 and 19% at 20,000; the whole workload falls 8%, 12% and 15%.
+
+- A multi-variable Cypher `MATCH` with `ORDER BY`, `SKIP` or `LIMIT` now
+  builds result rows only for the rows it returns. It sorted, skipped and
+  limited rows that were already projected, so `LIMIT 10` over 150 matches
+  built 150 rows and dropped 140. Rows, their order and errors are
+  unchanged: a `RETURN` that can fail, and `DISTINCT`, still project every
+  row first. On `bolt_cypher_workload`, `execute_cypher` runs 22.3% fewer
+  instructions and allocates 15.6% fewer heap blocks (17.7% fewer bytes).
+- The temporal index allocates half as many heap blocks per node or edge. Each
+  entity's valid-time and transaction-time timelines kept a hash map from
+  version to position, and the entity kept a second hash map from `VersionId`
+  to its slot, even for an entity with one version. Versions that arrive in
+  time order (the write path and the startup rebuild) now need no position
+  map, and the `VersionId` map is built only past 16 versions. Query results
+  are unchanged. On `bolt_recovery_workload`, `AletheiaDB::open()` runs 6.7%
+  fewer instructions and 15.9% fewer allocations, and holds 27.8% fewer heap
+  blocks (10.3% fewer bytes) once open.
+- A `BETWEEN` (valid-time range) query with a `WHERE` now tests each version
+  inside the range scan instead of building a row for every version that
+  overlaps the range and dropping most of them in a separate filter. The rows
+  and their order are unchanged. On the Ledger `BETWEEN` harness, instructions
+  fall 31% at 1,000 nodes and 16 to 18% at 3,000 and 6,000 nodes; the range
+  scan stores 6,977 rows instead of 316,920.
+- A temporal label scan (`AS OF ... MATCH (n:Label)`) over more than about
+  5,000 nodes now stays in the historical reconstruction cache. The cache
+  remembered evicted keys for only half its capacity, so a scan that came back
+  to the same versions every statement lost each key before it returned and
+  rebuilt almost every node's properties from its delta chain, although the
+  versions fit in the cache. It now remembers them for its full capacity. On
+  the Ledger `AS OF` harness, instructions fall 54% at 6,000 nodes and 56% at
+  9,000; smaller fixtures are unchanged.
+- Point-in-time reads (`AS OF`, `get_node_at_time`, `get_edge_at_time`) no
+  longer collect every open transaction-time interval of an entity. Under
+  valid-time supersession each update leaves one open interval, so the lookup
+  cost grew with the entity's version count. The index now tests each
+  valid-time hit's transaction-time entry directly. On the Ledger `AS OF`
+  workload the lookup costs 46% fewer instructions and the whole query 24%
+  fewer at 3,000 nodes; results are unchanged.
+
+- **Property reconstruction starts from a cached ancestor** (Issue #3960). On
+  a cache miss, the walk looks in the caches for a predecessor that is a
+  delta. It also looks for each ancestor that is not in the hot tier. It
+  stops at the first hit. A scan in version order applies one delta per read,
+  not up to `anchor_interval - 1` (-13% in `reconstruction_scan/sequential`).
+  If an ancestor older than the cached one is gone, the read now succeeds,
+  where before it gave `MissingAnchor`. `CacheMetrics` has a new public field,
+  `partial_cache_hits` (a subset of `full_reconstructions`). Code that makes a
+  `CacheMetrics` with a struct literal must set it.
+- Cypher `MATCH` patterns with a `WHERE` on the first node are faster. The
+  evaluator now sorts the first-node candidates by id after the `WHERE` removes
+  the nodes that fail it, not before. Results and row order do not change. On
+  the `bolt_cypher_workload` example, instructions decrease by 12%.
+- AQL `WHERE` filters are faster. A filter now looks up each property key in
+  the global string interner once per query, not once per row. Results do not
+  change. On the `bolt_aql_workload` example, instructions decrease by 13%.
+- **`cnsa2` lifts its encryption-at-rest and provenance-chain refusals for new
+  databases** (ADR-0073 Phase 3). It still refuses an existing HKDF-SHA256
+  database (open it under `default`, disable encryption, and enable it again
+  under `cnsa2`), an existing SHA-256 chain (move it aside to start a SHA-384
+  one), ChaCha20-Poly1305, and the passphrase, KMS and Vault key providers. A
+  database without index persistence has nowhere to record its KDF, so `cnsa2`
+  refuses encryption on it. Releases before this one can't read a `cnsa2`
+  database's chain or keys.
+- Breaking (Rust API): `KeyDerivation::new` takes the KDF. Provenance-chain
+  digests are `ChainDigest` (32 or 48 bytes) instead of `[u8; 32]`:
+  `version_leaf`, `tx_digest` and `genesis_digest` take a `ChainHashAlgorithm`,
+  `from_hex` returns `Option<ChainDigest>`, `ChainHead::genesis` and
+  `ProvenanceChain::open` take the hash for a new chain, and
+  `ProvenanceChainStats` has `hash_algorithm`. `AuditVerification` has
+  `hash_digest`.
+
+- **Float `=` is exact in `WHERE`.** AQL, single-pattern Cypher and SQL
+  compared floats with an absolute `f64::EPSILON` tolerance, so values near
+  zero that differ (`1e-300` and `2e-300`) matched each other, and `= Infinity`
+  matched nothing. `=`, `<>` and `IN` now use IEEE 754 equality, like
+  openCypher, multi-pattern Cypher and the label + equality scan: `NaN` equals
+  nothing and `-0.0 = 0.0`. Whether a row matches no longer depends on the
+  query plan. If you relied on the tolerance, compare a range instead
+  (`n.x >= a AND n.x <= b`).
+- The audit-export artifact is format 3. Format-2 (Ed25519) artifacts and
+  attestations recorded before this change still verify. A format-3 artifact
+  needs a verifier from this release.
+- `AuditPublicKey::to_hex` returns the Ed25519 key then the ML-DSA-87 key
+  (5248 hex characters); `from_hex` also takes a 32-byte Ed25519 or a
+  2592-byte ML-DSA-87 key. A trusted key anchors an artifact when every part
+  it has is in the artifact's key (an ML-DSA-87-only artifact may omit the
+  Ed25519 part).
+- `ErasureAttestation::signature` is a `Vec<u8>` and the struct has a `scheme`
+  field.
+- The default `audit-export` feature now builds aws-lc-rs (aws-lc-sys, a C
+  library) for ML-DSA-87.
+
+- The Cypher multi-variable `MATCH` evaluator resolves the property keys its
+  `WHERE`, `RETURN` and `ORDER BY` read to interned ids once per statement,
+  instead of hashing each key through the global interner on every property
+  read (`bolt_cypher_workload`: query-phase instructions -17.1%).
+- A query-engine traversal (AQL `MATCH (a)-[...]->(b)`, `QueryBuilder`) lists each hop's
+  neighbors into one buffer that it reuses for the whole query, instead of a
+  new, growing `Vec` per expanded node (`bolt_aql_workload`: instructions
+  -8.0%, heap allocations -21.3%).
 
 ### Fixed
 
@@ -215,453 +670,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A `derived_from` that cited the old id then answered `NOT_FOUND`, or could
   name another fact. The WAL now logs the id and replay uses it.
   **WAL format change:** new segments have version 17 (18 when encrypted). This
-  build reads all older segments. A 0.4.0 or 0.5.0 build refuses a directory
+  build reads all older segments. A 0.4.0 build refuses a directory
   after this build has written to it (`Unsupported WAL version: 17`), so copy
   the directory before the upgrade if you may need to go back. Creates that an
   older build wrote have no logged id and can still get a new one at replay.
   Primary and replicas can be upgraded in any order (replication protocol
   version 3). Rust: `WalOperation::CreateNode` and `CreateEdge` have a new field
   `version_id: Option<VersionId>`. See ADR-0078.
-
-### Changed
-
-- Every query is cheaper to plan, and every AQL statement is cheaper to parse:
-  planner rules no longer copy a plan they do not change, and the AQL lexer
-  matches keywords without a heap allocation. An AQL point lookup runs 21.7%
-  fewer instructions end to end. Plans and results are the same (Issue #4046).
-- Graph traversals (`db.query().start(..).traverse(..)`, AQL `MATCH` hops,
-  the MCP `hybrid_query` hop) no longer build a path for each row when nothing
-  reads it: a query without `with_provenance()` drops the path at the top of
-  the plan, so the traversal now leaves `QueryRow::path` empty from the start.
-  Queries with `with_provenance()`, a temporal align, or an edge variable
-  still get the path. A 2-hop traversal workload makes 52% fewer allocations
-  and runs 12.5% fewer instructions. `TraversalIterator` gains an
-  `emit_paths` builder (on by default).
-- `ORDER BY ... LIMIT k` (and `SKIP s LIMIT k`) in AQL and single-variable
-  Cypher keeps only the first `k` (or `s + k`) sorted rows instead of sorting
-  every matched row: most rows are compared once, against the largest row
-  kept. The rows and their order are unchanged, ties included. A top-10 over
-  4,157 nodes runs 77% fewer instructions. `ResultIterator` gains a
-  `limit_hint` method with a no-op default; `LimitIterator` sends it to its
-  input.
-- Lineage closure queries (`downstream_lineage`, `upstream_lineage`, and the
-  MCP `lineage_downstream` / `lineage_upstream` tools) no longer allocate for
-  each fact they visit: the walk reuses its neighbour buffers. A blast-radius
-  query over a 10,000-fact derivation graph makes 92.6% fewer allocations and
-  runs 28% fewer instructions.
-- History reads of an updated node or edge (`get_node_history`, the MCP
-  `get_node_history` tool, and other reads that go through versions in order)
-  now start from the cached previous write instead of walking the delta chain
-  back to the anchor. Each update also stores a structural carry-forward
-  version, which hid the cached write from the lookup. A history scan of 500
-  nodes with 50 writes each runs 75% fewer instructions.
-- A current-state `WHERE` that combines an equality with other conditions
-  (`MATCH (n:Person) WHERE n.email = 'x' AND n.verified = true`) now uses the
-  property scan, and the equality index when one covers the property, instead
-  of building a row for every node of the label and filtering it. The planner
-  already did this for a lone equality; an `AND` now fuses its first equality
-  and keeps the other conditions as a filter. Rows are unchanged (openCypher
-  three-valued `AND`), and `AS OF` / `BETWEEN` plans are not affected. On the
-  Ledger conjunctive-filter harness, instructions fall 64% at 1,000 nodes, 68%
-  at 5,000 and 70% at 20,000; `email = X AND verified = true` drops from 2.96M
-  to 63K instructions per call and reads 1 node instead of 4,157.
-- A Cypher `MATCH` that returns more than one variable now reads its first
-  node from the equality index when the node has a string or bool equality on
-  an indexed `(label, property)`, inline (`(a:Person {email: 'x'})`) or in
-  `WHERE` (`a.email = 'x'`, `a.email = $e`). It used to visit every node in
-  the database for that variable, so a one-row lookup cost grew with the
-  graph. Rows are unchanged. A number does not use the index, because `=`
-  also matches the other numeric type (`1` = `1.0`) and the index holds no
-  floats. On the Ledger multi-variable harness, `MATCH (a:Person {email: 'x'})
-  -[:KNOWS]->(b:Person) RETURN a.name, b.name` runs 69K instructions per call
-  at 1,000 nodes and 75K at 20,000 (was 755K and 13.5M); the whole workload
-  falls 60% to 62% at 1,000, 5,000 and 20,000 nodes.
-- A `WHERE` with more than one equality now answers the one with an equality
-  index from the index, whatever order the conditions are written in. The
-  planner used to take the first equality: `WHERE n.status = 'pending' AND
-  n.email = 'x'` with only `email` indexed walked every `Person` to match
-  `status`. It now picks the indexed equality whose index holds the fewest
-  nodes for its value and filters the rest. Rows are unchanged. On the Ledger
-  harness with the indexed equality written second, instructions fall 72% at
-  1,000 nodes, 84% at 5,000 and 86% at 20,000.
-- A Cypher `MATCH` that returns more than one variable no longer copies its
-  bound nodes for every edge it walks. It copied them for each edge, also for
-  the edges that `WHERE` then dropped; it now copies them only into a row it
-  keeps. Rows are unchanged. On the Ledger multi-variable harness, the
-  friend-of-a-friend read `MATCH (a:Person)-[:KNOWS]->(b)-[:KNOWS]->(c) WHERE
-  a.city = 'c' AND c.age > 40 ... LIMIT 20` runs 23% fewer instructions at
-  1,000, 5,000 and 20,000 nodes, and the queries allocate 43% fewer blocks.
-- A Cypher `MATCH` that returns more than one variable with `ORDER BY ...
-  LIMIT k` (or `SKIP s LIMIT k`) now keeps only the `s + k` best rows while it
-  orders them, instead of sorting every matched row and then cutting the list.
-  Rows and their order are unchanged, ties included. On the Ledger
-  multi-variable harness the friend-of-a-friend read (about 2,000 matched rows
-  for `LIMIT 20` at 5,000 nodes) runs 10% fewer instructions at 1,000 nodes,
-  15% at 5,000 and 19% at 20,000; the whole workload falls 8%, 12% and 15%.
-
-### Security
-
-- Backups of an encrypted database are encrypted. Before, `AletheiaDB::backup`
-  and `aletheia backup` wrote the `.albk` artifact as plain zstd whatever the
-  database's encryption at rest, so anyone holding a copy of the file could
-  read every node, edge, property value and version with
-  `AletheiaDB::restore` and no key. The artifact is now sealed with the
-  database's index key (format version `9`; a database without encryption
-  still writes version `8`). Restore one with the new
-  `AletheiaDB::restore_encrypted` / `restore_to_data_dir_encrypted`, or
-  `aletheia restore --key-file` / `--env-var` / `ALETHEIADB_CONFIG`; the
-  restored database is encrypted under the same key. The keyless restores
-  answer the new `BackupError::EncryptedArtifact`, and a wrong key
-  `BackupError::DecryptionFailed` (both `FAILED_PRECONDITION`). Backups taken
-  before this release stay plaintext: replace them and destroy the old copies.
-  An older build refuses a version-9 artifact as too new.
-
-- Provenance hash chain: `verify_chain` and `aletheia verify` now detect an
-  at-rest edit to a version's interval end. Before, someone who could write
-  the data directory could rewrite the persisted temporal index to erase a
-  future-dated retraction, end a live fact, or open a gap in an entity's
-  transaction time, and verification still passed. Every version's `valid_to`
-  is now bound into its leaf, and a superseded version's `transaction_to` must
-  equal the next version's `transaction_from`. A chain sealed by 0.5.0 or
-  earlier that holds a future-dated retraction reports that version as broken:
-  check the retraction is genuine, then rebuild the chain and export a new
-  anchor (see the provenance hash chain guide).
-
-### Security
-
-- A tenant's `.albk` backup (`TenantHandle::backup`) now holds only the
-  strings its own data references. The string interner is process-global, and
-  the backup wrote the whole table, so each tenant's backup carried every other
-  tenant's labels and property keys, and the string property values of any
-  tenant that had saved its indexes or been backed up. The artifact format is
-  unchanged; the positions a backup does not use hold empty strings. Re-take
-  any tenant backup you hand outside the operator team.
-
-## [0.5.0] - 2026-12-14
-
-This release fixes silent data corruption and closes several authorization
-gaps. The main fix: a string property could come back as another string after
-a restart (#4021). It also fixes a reopen that reused a version id (#3967), MCP
-writes that dropped JSON-object property values (#3978), `AS OF` queries that
-answered from present-day data, a read-only `query` tool that ran Cypher
-writes, and daemon write and admin routes that ran on a replica. It has
-breaking changes (exact float `=` in `WHERE`, the audit-export artifact format,
-and provenance-chain and key-derivation Rust APIs, below), so under 0.x SemVer
-it is a minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust 1.97
-for `http-server` and `aletheia-server`.
-
-**Upgrading from 0.4.x?** Read the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md).
-In short:
-
-- A 0.4.0 data directory opens in place. The WAL, index-persistence,
-  cold-storage, `.albk` backup (v8) and replication formats are unchanged.
-- **Float `=`, `<>` and `IN` in `WHERE` are exact** (IEEE 754). Compare a
-  range where you relied on the old `f64::EPSILON` tolerance.
-- **Audit exports are format 3** (hybrid Ed25519 + ML-DSA-87 signatures).
-  Format-2 artifacts still verify; a format-3 artifact needs a 0.5.0 verifier.
-- `aletheia export --mode history` has a new `structural` column and a
-  nullable `version`.
-- Rust API: `KeyDerivation::new` takes the KDF, provenance-chain digests are
-  `ChainDigest`, `CacheMetrics` has `partial_cache_hits`, and
-  `ErasureAttestation::signature` is a `Vec<u8>`.
-
-Highlights:
-
-- **Strings survive a restart.** Each index directory keeps an append-only
-  string table, so index files never resolve to the wrong string.
-- **Post-quantum signatures and CNSA 2.0 hashing.** Audit exports and erasure
-  attestations are signed with ML-DSA-87, and `cnsa2` uses SHA-384 and
-  HKDF-SHA384 for new chains, exports and encrypted databases
-  ([ADR-0073](docs/adr/0073-post-quantum-crypto-profile.md) Phases 2 and 3).
-- **Authorization fixes.** Replicas refuse daemon writes, `reader` keys cannot
-  run Cypher writes, tenant quotas hold at commit, and the query deadline
-  stops the query.
-- **Faster temporal queries.** `AS OF` lookups, `BETWEEN` scans and temporal
-  label scans run up to 56% fewer instructions, and `open()` makes 16% fewer
-  allocations.
-- **Lineage audits** (experimental): stale premises, hidden premises, premise
-  attestation, retraction preview, drift lineage and the confidence tripwire.
-
-### Security
-
-- Revoking an API key now also stops the changefeed requests it already has
-  open, as `security-quickstart.md` promises ("revocation is immediate").
-  `GET /changes/stream` on `aletheia-daemon` checked the key only when the
-  stream opened, so a revoked reader key kept receiving every committed change
-  (entity id, label, namespace, times) for as long as its connection stayed
-  up, and a pending `await_changes` long-poll (HTTP, `/mcp` or stdio, up to
-  60s) returned changes committed after the revocation. The stream now ends
-  before it sends anything more, and the long-poll answers the uniform
-  `401 UNAUTHENTICATED` (`UNAUTHENTICATED` on MCP). Handlers get the check from
-  `Authorized::liveness()`; the store's side is `AuthStore::is_active`.
-- The Python SDK's lockfile (`python/Cargo.lock`, which the PyPI wheels
-  build from) is refreshed past six RustSec advisories it still carried
-  while the root lockfile was already patched: `zstd` 0.13.6, `zstd-safe`
-  7.4.2 and `zstd-sys` 2.2.0 (RUSTSEC-2026-0391, -0398, -0403, -0410, plus
-  ten unsoundness notices), `crossbeam-epoch` 0.9.21 (RUSTSEC-2026-0204) and
-  `ctutils` 0.4.9 (RUSTSEC-2026-0385). RUSTSEC-2026-0403 was reachable from
-  the wheel: a failed streaming decode of a legacy zstd frame, as in a
-  crafted cold-storage or `.albk` file, could expose uninitialized memory.
-  CI's security job now scans every committed `Cargo.lock` (root, `python/`,
-  `fuzz/`) through `cargo xtask ci audit`, not just the root one.
-- Erasing a crypto-shred subject now also drops the unique-constraint
-  reservations of the values it sealed. The constraint check reserves a
-  designated value in plaintext before the seal, and `erase_subject` left that
-  reservation in place, so until a restart any `writer` key could confirm a
-  guessed erased value (an email under a unique `User.email`, say) and learn
-  which node held it from the `CONSTRAINT_VIOLATION` its `create_node` or
-  `update_node` got back (`details.existing_node_id`). A value still stored in
-  clear (written before its designation) stays unique.
-- `aletheia-daemon` running as a replica now refuses every write and admin
-  REST route with `FAILED_PRECONDITION` (`details.reason:
-  "read_only_replica"`), as `replication-guide.md` promises. Graph writes
-  were already refused, but `POST /constraints/unique`, `POST /vector/indexes`,
-  `POST /namespaces`, `POST /admin/keys`, `POST /admin/keys/revoke`,
-  `POST /subjects/designate` and `POST /subjects/erase` ran on a replica: a
-  writer key could put a unique-constraint record into the replica's own WAL
-  (kept across restarts, never on the primary; in debug builds the next
-  `promote_to_primary` panicked), and an admin key could mint keys there. The
-  check is in the daemon's `Authorized<C>` extractor, so it covers every
-  write-class and admin-class route; `POST /admin/promote` and
-  `GET /admin/keys` stay open on a replica. In the Rust API,
-  `unique_constraint(..).enable()` and `disable_unique_constraint` now return
-  `TransactionError::ReadOnlyReplica` on a replica.
-- The read-only `query` tool (MCP `query`, `POST /query` on `aletheia-server`
-  and the daemon) no longer runs a Cypher write for a `reader` key. A write
-  clause placed right after a property or label token, as in
-  `MATCH (n) WHERE n.flag DELETE n`, passed the text guard and ran as a
-  mutation. The tool now also checks the parsed plan and refuses any write
-  plan with `read_only_violation`.
-- A query's wall-clock limit now stops the query, not only the caller's wait.
-  The engine polled its deadline only when a row left the plan, so a `WHERE`
-  that kept no row, or an `ORDER BY`, aggregate or `DISTINCT` still reading
-  its input, ran to its end on the detached worker and held one of the
-  `max_in_flight_queries` slots; a few such calls from any key made every
-  later timed query answer `UNAVAILABLE`. The deadline is now polled between
-  plan operators. Cypher `PROFILE` and the Cypher multi-variable `MATCH`
-  evaluator, which took no limits at all, now run under the same limits, and
-  the evaluator checks its `max_schema_as_of_entities` binding cap as each
-  binding is added (a 6-hop pattern over a 9-node clique used to reach 1.7 GB
-  before the cap error). `CypherError` gains a `ResourceExhausted` variant.
-- A tenant's quota now binds on every write surface, not only on
-  `TenantHandle`'s `create_*` methods. The tenant-scoped MCP server
-  (`TenantHandle::mcp_server()`) and writes through `TenantHandle::db()` were
-  not checked or counted, so an agent on a tenant's MCP server could create
-  nodes and edges past the tenant's `max_nodes` / `max_edges` /
-  byte quotas without limit. The quota is now checked when a transaction
-  commits (a new commit-time `WriteAdmission` hook that each tenant database
-  carries); an over-quota commit is refused whole with `RESOURCE_EXHAUSTED`,
-  and `usage()` counts every committed write. Databases outside a
-  `TenantManager` are unchanged.
-- `aletheia-server` and `aletheia-daemon`: a few slow reads no longer freeze
-  the whole server. `query`, `traverse`, `list_nodes`, `get_schema`,
-  `find_similar` and `hybrid_query` ran synchronously on the async runtime's
-  worker threads, so as many slow calls as the host has cores (from any
-  `reader` key) left every other route, `/status` included, without an answer,
-  and the server's `query_timeout` never fired. These tools now run on the
-  blocking pool under the `query_timeout` deadline, holding their in-flight
-  slot until they finish. The shared MCP engine also takes `query_timeout` as
-  its default deadline and as the ceiling for a per-call `limits.timeout_ms`,
-  which could stretch a query to 300 s; a larger override is now refused like
-  any over-ceiling override.
-
-### Added
-
-- A point-in-time MCP read (`get_node_at_time`, `get_node_at_valid_time`,
-  `get_node_at_transaction_time` and the edge twins) that finds no version of
-  an entity that exists at other times now says so. The error stays
-  `NOT_FOUND`, but the message names the entity's earliest valid and
-  transaction time and the history tool, and `details` carries
-  `reason: "no_version_at_time"`, `earliest_valid_from`,
-  `earliest_transaction_from` and `history_tool`. Before, the text was
-  `Node not found: Node(7)`, the same as for an id that never existed, and
-  agents spent a `get_node_history` call to find out why.
-
-- Premise attestation (experimental, `semantic-reasoning`):
-  `AletheiaDB::attest_premises(&PremiseAttestationQuery)` answers "is the
-  evidence behind this conclusion untampered?". It walks the conclusion's
-  upstream derivation lineage and, for the conclusion and every premise
-  version, reports whether the provenance hash chain sealed that exact version
-  and whether the entity's sealed history still recomputes. One verdict
-  (`intact`, `incomplete` or `tampered`), the forged facts by name, and the
-  chain head the answer is relative to, ready to anchor. Read-only; needs the
-  provenance hash chain enabled. See `docs/guides/provenance-hash-chain.md`
-  and `docs/plans/2026-12-12-premise-attestation.md`.
-- Retraction preview (experimental, `semantic-reasoning`):
-  `AletheiaDB::preview_retraction(&RetractionPreviewQuery)` answers "what loses
-  trust if I retract this?" before the write. For every live conclusion
-  downstream (through derivation lineage) of the target facts it reports the
-  computed confidence now and the value it would have once the targets are
-  retracted, its lineage hop depth, whether it loses all trust, and whether it
-  falls below an optional threshold, largest drop first. The "after" value is
-  the trust evaluator's own answer, so it matches `computed_confidence` once
-  the retraction lands. Read-only. See `docs/guides/trust-propagation.md` and
-  `docs/plans/2026-12-11-retraction-preview.md`.
-- Hidden premises (experimental, `semantic-temporal`):
-  `AletheiaDB::hidden_premises(&HiddenPremiseQuery)` audits a namespace scope:
-  it lists every conclusion still in force that the scope can see whose
-  upstream derivation lineage reaches facts outside the scope, such as a
-  `shared` conclusion derived from a note in an agent's private scratch. Each
-  hidden premise carries its namespace and hop depth. Cursor-paged, read-only.
-  See `docs/guides/derivation-lineage.md` and
-  `docs/plans/2026-12-13-hidden-premises.md`.
-- Stale premises (experimental, `semantic-temporal`):
-  `AletheiaDB::stale_premises(&StalePremiseQuery)` lists every conclusion that
-  is still in force but was derived (through derivation lineage) from a fact
-  that has since been revised or retracted, or from another stale conclusion.
-  Each entry names the stale premises, how and when they went stale, and how
-  many premises are still fresh. Upstream conclusions come first, so the report
-  is a re-derivation queue. Cursor-paged, read-only. See
-  `docs/plans/2026-12-10-stale-premises.md`.
-- Drift lineage (experimental, `semantic-temporal`):
-  `AletheiaDB::explain_drift_alarm(alarm_id, LineageQueryOptions)` explains a
-  per-entity drift alarm by its derivation lineage. It diffs the upstream
-  closures of the two compared versions and names each upstream fact that was
-  revised, added or dropped between them, with its hop depth and current
-  status, nearest first. Read-only. See
-  `docs/plans/2026-12-09-drift-lineage.md`.
-- Confidence tripwire (experimental, `semantic-reasoning`):
-  `AletheiaDB::confidence_tripwire(&TripwireQuery)` scans a changefeed window
-  and reports every fact whose computed confidence crossed a threshold, with
-  its value before and after and the upstream changes (and lineage hop depth)
-  that moved it. Cursor-resumable, read-only. See
-  `docs/guides/trust-propagation.md` and
-  `docs/plans/2026-12-08-confidence-tripwire.md`.
-- Post-quantum signatures for audit exports and erasure attestations (ADR-0073
-  Phase 2). New artifacts are signed with `ed25519+ml-dsa-87` (both must
-  verify) under the `default` crypto profile, or `ml-dsa-87` (FIPS 204) alone
-  under `cnsa2`. The audit seed keeps its Ed25519 key and derives an ML-DSA-87
-  key, so existing key files keep working. New:
-  `ExportOptions::signature_scheme`, `AuditExport::verify_for_profile`,
-  `verify_json_bytes_for_profile`, `AuditPublicKey::anchors`,
-  `AletheiaDB::crypto_profile`, `aletheia audit-verify --crypto-profile`, and a
-  `signature_scheme` field in the `audit_export` and `erase_subject` results.
-- CNSA 2.0 hashing and key derivation under the `cnsa2` crypto profile
-  (ADR-0073 Phase 3). Each new artifact records its own algorithm and existing
-  ones keep theirs, so the `default` profile writes exactly what it did before.
-  - Audit exports hash with SHA-384 (`chain.algorithm = "sha384-linked-v1"`,
-    96-hex-character roots). `verify_for_profile(.., Cnsa2)` refuses a SHA-256
-    chain with `AuditError::DigestNotPermitted`. The `audit_export` result and
-    `aletheia audit-export` report `hash_algorithm`.
-  - An `ml-dsa-87` erasure attestation signs a SHA-384 root.
-  - A new provenance hash chain uses SHA-384 (store format version 2).
-    `database_stats` reports the chain's `hash_algorithm`.
-  - A new encrypted database derives its keys with HKDF-SHA384 and records it
-    in `{persistence.data_dir}/key_derivation.state`. `enable_encryption`
-    records the profile's KDF before its ledger, so a resumed enable derives
-    the same keys. Rotation, disable, resume and crypto-shred use the recorded
-    KDF.
-  - `encryption.algorithm = "auto"` runs as AES-256-GCM.
-  - New: `KeyDerivationAlgorithm`, `EncryptionConfig::key_derivation` (set by
-    open, not read from TOML), `CryptoProfile::preferred_digest`,
-    `CryptoProfile::resolve_encryption_algorithm`, `DigestAlgorithm::digest`,
-    `audit::HASH_ALGORITHM_SHA384`, `audit::hash_algorithm_id`,
-    `audit::hash_algorithm_digest`, `provenance_chain::ChainDigest` and
-    `ChainHashAlgorithm`.
-
-### Changed
-
-- A multi-variable Cypher `MATCH` with `ORDER BY`, `SKIP` or `LIMIT` now
-  builds result rows only for the rows it returns. It sorted, skipped and
-  limited rows that were already projected, so `LIMIT 10` over 150 matches
-  built 150 rows and dropped 140. Rows, their order and errors are
-  unchanged: a `RETURN` that can fail, and `DISTINCT`, still project every
-  row first. On `bolt_cypher_workload`, `execute_cypher` runs 22.3% fewer
-  instructions and allocates 15.6% fewer heap blocks (17.7% fewer bytes).
-- The temporal index allocates half as many heap blocks per node or edge. Each
-  entity's valid-time and transaction-time timelines kept a hash map from
-  version to position, and the entity kept a second hash map from `VersionId`
-  to its slot, even for an entity with one version. Versions that arrive in
-  time order (the write path and the startup rebuild) now need no position
-  map, and the `VersionId` map is built only past 16 versions. Query results
-  are unchanged. On `bolt_recovery_workload`, `AletheiaDB::open()` runs 6.7%
-  fewer instructions and 15.9% fewer allocations, and holds 27.8% fewer heap
-  blocks (10.3% fewer bytes) once open.
-- A `BETWEEN` (valid-time range) query with a `WHERE` now tests each version
-  inside the range scan instead of building a row for every version that
-  overlaps the range and dropping most of them in a separate filter. The rows
-  and their order are unchanged. On the Ledger `BETWEEN` harness, instructions
-  fall 31% at 1,000 nodes and 16 to 18% at 3,000 and 6,000 nodes; the range
-  scan stores 6,977 rows instead of 316,920.
-- A temporal label scan (`AS OF ... MATCH (n:Label)`) over more than about
-  5,000 nodes now stays in the historical reconstruction cache. The cache
-  remembered evicted keys for only half its capacity, so a scan that came back
-  to the same versions every statement lost each key before it returned and
-  rebuilt almost every node's properties from its delta chain, although the
-  versions fit in the cache. It now remembers them for its full capacity. On
-  the Ledger `AS OF` harness, instructions fall 54% at 6,000 nodes and 56% at
-  9,000; smaller fixtures are unchanged.
-- Point-in-time reads (`AS OF`, `get_node_at_time`, `get_edge_at_time`) no
-  longer collect every open transaction-time interval of an entity. Under
-  valid-time supersession each update leaves one open interval, so the lookup
-  cost grew with the entity's version count. The index now tests each
-  valid-time hit's transaction-time entry directly. On the Ledger `AS OF`
-  workload the lookup costs 46% fewer instructions and the whole query 24%
-  fewer at 3,000 nodes; results are unchanged.
-
-- **Property reconstruction starts from a cached ancestor** (Issue #3960). On
-  a cache miss, the walk looks in the caches for a predecessor that is a
-  delta. It also looks for each ancestor that is not in the hot tier. It
-  stops at the first hit. A scan in version order applies one delta per read,
-  not up to `anchor_interval - 1` (-13% in `reconstruction_scan/sequential`).
-  If an ancestor older than the cached one is gone, the read now succeeds,
-  where before it gave `MissingAnchor`. `CacheMetrics` has a new public field,
-  `partial_cache_hits` (a subset of `full_reconstructions`). Code that makes a
-  `CacheMetrics` with a struct literal must set it.
-- Cypher `MATCH` patterns with a `WHERE` on the first node are faster. The
-  evaluator now sorts the first-node candidates by id after the `WHERE` removes
-  the nodes that fail it, not before. Results and row order do not change. On
-  the `bolt_cypher_workload` example, instructions decrease by 12%.
-- AQL `WHERE` filters are faster. A filter now looks up each property key in
-  the global string interner once per query, not once per row. Results do not
-  change. On the `bolt_aql_workload` example, instructions decrease by 13%.
-- **`cnsa2` lifts its encryption-at-rest and provenance-chain refusals for new
-  databases** (ADR-0073 Phase 3). It still refuses an existing HKDF-SHA256
-  database (open it under `default`, disable encryption, and enable it again
-  under `cnsa2`), an existing SHA-256 chain (move it aside to start a SHA-384
-  one), ChaCha20-Poly1305, and the passphrase, KMS and Vault key providers. A
-  database without index persistence has nowhere to record its KDF, so `cnsa2`
-  refuses encryption on it. Releases before this one can't read a `cnsa2`
-  database's chain or keys.
-- Breaking (Rust API): `KeyDerivation::new` takes the KDF. Provenance-chain
-  digests are `ChainDigest` (32 or 48 bytes) instead of `[u8; 32]`:
-  `version_leaf`, `tx_digest` and `genesis_digest` take a `ChainHashAlgorithm`,
-  `from_hex` returns `Option<ChainDigest>`, `ChainHead::genesis` and
-  `ProvenanceChain::open` take the hash for a new chain, and
-  `ProvenanceChainStats` has `hash_algorithm`. `AuditVerification` has
-  `hash_digest`.
-
-- **Float `=` is exact in `WHERE`.** AQL, single-pattern Cypher and SQL
-  compared floats with an absolute `f64::EPSILON` tolerance, so values near
-  zero that differ (`1e-300` and `2e-300`) matched each other, and `= Infinity`
-  matched nothing. `=`, `<>` and `IN` now use IEEE 754 equality, like
-  openCypher, multi-pattern Cypher and the label + equality scan: `NaN` equals
-  nothing and `-0.0 = 0.0`. Whether a row matches no longer depends on the
-  query plan. If you relied on the tolerance, compare a range instead
-  (`n.x >= a AND n.x <= b`).
-- The audit-export artifact is format 3. Format-2 (Ed25519) artifacts and
-  attestations recorded before this change still verify. A format-3 artifact
-  needs a verifier from this release.
-- `AuditPublicKey::to_hex` returns the Ed25519 key then the ML-DSA-87 key
-  (5248 hex characters); `from_hex` also takes a 32-byte Ed25519 or a
-  2592-byte ML-DSA-87 key. A trusted key anchors an artifact when every part
-  it has is in the artifact's key (an ML-DSA-87-only artifact may omit the
-  Ed25519 part).
-- `ErasureAttestation::signature` is a `Vec<u8>` and the struct has a `scheme`
-  field.
-- The default `audit-export` feature now builds aws-lc-rs (aws-lc-sys, a C
-  library) for ML-DSA-87.
-
-- The Cypher multi-variable `MATCH` evaluator resolves the property keys its
-  `WHERE`, `RETURN` and `ORDER BY` read to interned ids once per statement,
-  instead of hashing each key through the global interner on every property
-  read (`bolt_cypher_workload`: query-phase instructions -17.1%).
-- A query-engine traversal (AQL `MATCH (a)-[...]->(b)`, `QueryBuilder`) lists each hop's
-  neighbors into one buffer that it reuses for the whole query, instead of a
-  new, growing `Vec` per expanded node (`bolt_aql_workload`: instructions
-  -8.0%, heap allocations -21.3%).
-
-### Fixed
 
 - Links in `docs/FEATURES.md` open their guides again. They were written from
   the repository root, so 54 of them pointed at `docs/docs/...` and 404'd on

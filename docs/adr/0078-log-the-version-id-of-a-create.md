@@ -53,7 +53,7 @@ the wrong one.
 
 ### Negative
 
-- **No downgrade.** A 0.4.0 or 0.5.0 build refuses the directory after this
+- **No downgrade.** A 0.4.0 build refuses the directory after this
   build has written to it. It refuses at open and changes nothing.
 - Each create costs 8 more bytes in the WAL.
 - Creates in segments of an older build have no id, so they can still get a new
