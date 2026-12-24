@@ -93,6 +93,7 @@ use super::ast::{
 };
 use super::converter::CypherParameterValue;
 use super::error::CypherError;
+use super::order_by;
 
 /// An ordered set of `variable -> entity` bindings for one candidate row.
 ///
@@ -279,6 +280,12 @@ pub(crate) fn evaluate_limited(
             }
         }
     }
+
+    let mut return_clause = Cow::Borrowed(return_clause);
+    if !return_clause.order_by.is_empty() {
+        order_by::resolve_aliases(return_clause.to_mut());
+    }
+    let return_clause = return_clause.as_ref();
 
     // ---- Match the patterns and apply the WHERE clause (Issue #3831).
     let mut eval = MultiEval::new(
@@ -1376,6 +1383,9 @@ impl MultiEval<'_> {
                     .filter(|v| !matches!(**v, PropertyValue::Null)))
             }
             CypherExpr::Grouped(inner) => self.eval_operand(inner, binding),
+            CypherExpr::Variable(name) if binding.entity(name).is_none() => {
+                Err(order_by::undefined_name(name))
+            }
             CypherExpr::Variable(name) => Err(CypherError::UnsupportedFeature(format!(
                 "a bare entity variable ('{name}') cannot be used as a scalar \
                  value; use a property access like {name}.<key>"

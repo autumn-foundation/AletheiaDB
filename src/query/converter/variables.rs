@@ -9,9 +9,10 @@
 
 use std::collections::BTreeSet;
 
+use super::order_by::{is_row_metadata, resolve_aliases};
 use super::{AstConverter, EdgeScope, provenance_field_name};
 use crate::core::error::{Error, QueryError, Result};
-use crate::query::ast::{Expression, OrderItem, PropertyAccess, QueryAst, ReturnClause};
+use crate::query::ast::{Expression, OrderItem, QueryAst, ReturnClause};
 use crate::query::ir::{QueryOp, ReturnedItem, SortKey, VariableOp};
 
 /// What a variable named in `RETURN` or `ORDER BY` refers to.
@@ -153,7 +154,7 @@ impl AstConverter {
             .order
             .iter()
             .flat_map(|clause| &clause.items)
-            .map(|item| self.scoped_sort_key(item, ast.return_clause.as_ref(), scope))
+            .map(|item| Self::scoped_sort_key(item, ast.return_clause.as_ref(), scope))
             .collect::<Result<Vec<_>>>()?;
 
         let reads_last_node_only = returned
@@ -211,41 +212,36 @@ impl AstConverter {
     }
 
     /// Lower one `ORDER BY` item and find the variable it reads. The alias of
-    /// a returned property reads that property.
+    /// a returned expression reads what that expression reads.
     fn scoped_sort_key(
-        &self,
         item: &OrderItem,
         return_clause: Option<&ReturnClause>,
         scope: &EdgeScope,
     ) -> Result<ScopedSortKey> {
-        let of_property = |prop: &PropertyAccess| -> Result<(SortKey, Option<NamedVar>)> {
-            let var = scope.resolve(&prop.variable)?;
-            let key = prop.property.clone();
-            Ok(match var.1 {
-                // The key reads the row's traversed edge, whatever the row's
-                // entity is.
-                Bound::Edge => (SortKey::EdgeProperty(key), None),
-                Bound::Node(_) => (SortKey::Property(key), Some(var)),
-            })
-        };
-        let (key, var) = match &item.expression {
-            Expression::Property(prop) => of_property(prop)?,
+        let expression = resolve_aliases(&item.expression, return_clause);
+        let (key, var) = match &expression {
+            Expression::Property(prop) => {
+                let var = scope.resolve(&prop.variable)?;
+                let key = prop.property.clone();
+                match var.1 {
+                    // The key reads the row's traversed edge, whatever the
+                    // row's entity is.
+                    Bound::Edge => (SortKey::EdgeProperty(key), None),
+                    Bound::Node(_) => (SortKey::Property(key), Some(var)),
+                }
+            }
             expression => {
                 let key = Self::convert_sort_key(expression, scope)?;
-                match (&key, expression) {
-                    (SortKey::Property(name), _) => match aliased_property(return_clause, name) {
-                        Some(prop) => of_property(prop)?,
-                        None => (key, None),
-                    },
+                let var = match (&key, expression) {
                     (SortKey::Provenance(_), Expression::FunctionCall { args, .. }) => {
-                        let var = match args.as_slice() {
+                        match args.as_slice() {
                             [Expression::Identifier(name)] => Some(scope.resolve(name)?),
                             _ => None,
-                        };
-                        (key, var)
+                        }
                     }
-                    _ => (key, None),
-                }
+                    _ => None,
+                };
+                (key, var)
             }
         };
         Ok(ScopedSortKey {
@@ -265,28 +261,6 @@ fn count_args(clause: &ReturnClause) -> Option<&[Expression]> {
         },
         _ => None,
     }
-}
-
-/// Whether a bare `score` or `timestamp` means the row's own field, which
-/// every row carries, and not a variable of the pattern.
-fn is_row_metadata(name: &str, scope: &EdgeScope) -> bool {
-    matches!(name, "score" | "timestamp")
-        && !scope.node_positions.contains_key(name)
-        && !scope.rel_vars.contains(name)
-}
-
-/// The property that `RETURN v.key AS alias` returns as `alias`.
-fn aliased_property<'a>(
-    return_clause: Option<&'a ReturnClause>,
-    alias: &str,
-) -> Option<&'a PropertyAccess> {
-    return_clause?
-        .items
-        .iter()
-        .find_map(|item| match &item.expression {
-            Expression::Property(prop) if item.alias.as_deref() == Some(alias) => Some(prop),
-            _ => None,
-        })
 }
 
 /// Save each variable's entity on the row, at the point where the row holds

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Breaking:** `ORDER BY` on a `RETURN` alias sorts by what the alias names, in
+  Cypher and AQL (Issue #4074). `RETURN n.age AS a ORDER BY a DESC LIMIT 1` kept
+  insertion order, and `RETURN n.age AS name ORDER BY name` sorted by `n.name`.
+  These keys gave wrong rows and are now errors:
+  - a name that is neither an alias nor a variable, such as `ORDER BY age`
+    (write `ORDER BY n.age`), or `ORDER BY zz.age` with no `zz`;
+  - a whole node or relationship (`ORDER BY n`);
+  - in Cypher, a key that an aggregating `RETURN` does not return, and a
+    variable other than the last node after `OPTIONAL MATCH`.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

@@ -56,6 +56,7 @@ pub mod exec;
 pub mod lexer;
 pub mod multi_pattern;
 pub mod mutation;
+mod order_by;
 pub mod parser;
 
 pub use ast::*;

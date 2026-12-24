@@ -38,6 +38,7 @@ use std::sync::Arc;
 
 use super::ast::*;
 use super::error::CypherError;
+use super::order_by;
 use super::parser::CypherParser;
 use crate::core::temporal::{TimeRange, Timestamp};
 use crate::core::vector::DistanceMetric as VectorMetric;
@@ -251,12 +252,13 @@ impl CypherConverter {
                 optional,
                 pattern,
                 where_clause,
-                return_clause,
+                mut return_clause,
                 temporal,
                 namespace,
                 with_clauses,
                 optional_matches,
             } => {
+                order_by::resolve_aliases(&mut return_clause);
                 let mut ops = Vec::new();
 
                 // 1. Convert graph patterns → ScanNodes + Traverse + Filter ops,
@@ -446,6 +448,10 @@ impl CypherConverter {
                     // 4a. RETURN DISTINCT
                     if return_clause.distinct {
                         ops.push(QueryOp::Distinct);
+                    }
+
+                    for order_item in &return_clause.order_by {
+                        Self::check_order_key(&order_item.expr, &visible, current_var.as_deref())?;
                     }
 
                     // 4b. Check if ORDER BY contains a vector function call that
@@ -851,6 +857,7 @@ impl CypherConverter {
         if !with.order_by.is_empty() {
             for order_item in &with.order_by {
                 self.reject_dropped_refs(&order_item.expr, dropped, "WITH ... ORDER BY")?;
+                Self::check_order_key(&order_item.expr, visible, current_var.as_deref())?;
             }
             let has_window = with.skip.is_some() || with.limit.is_some();
             if has_window || !order_by_overridden {
@@ -1702,48 +1709,68 @@ impl CypherConverter {
         order_item: &CypherOrderItem,
     ) -> Result<String, CypherError> {
         let expr = &order_item.expr;
-
-        // A bare variable directly names an output column / AS alias.
-        if let CypherExpr::Variable(name) = expr {
-            return Ok(name.clone());
-        }
-
-        // Otherwise compute the column name the same way build_aggregate does.
-        let default_name = if let Some((func, args, distinct)) = Self::aggregate_call(expr) {
-            Self::aggregate_default_alias(func, args, distinct)
-        } else if let CypherExpr::Property { variable, property } = expr {
-            format!("{variable}.{property}")
-        } else {
-            return Err(CypherError::UnsupportedFeature(format!(
+        let column = Self::aggregate_column(expr).ok_or_else(|| match expr {
+            CypherExpr::Variable(name) => order_by::undefined_name(name),
+            _ => CypherError::UnsupportedFeature(format!(
                 "unsupported ORDER BY expression over an aggregating query: {expr:?}"
-            )));
-        };
+            )),
+        })?;
 
-        // If a RETURN item projects this exact expression under an alias, order
-        // by that alias (its actual output column name).
-        for item in &ret.items {
-            if let CypherReturnItem::Expression {
-                expr: item_expr,
-                alias: Some(alias),
-            } = item
-                && item_expr == expr
-            {
-                return Ok(alias.clone());
-            }
+        // Only the output columns are left after grouping. An item that
+        // projects this expression under an alias names its column so.
+        ret.items
+            .iter()
+            .find_map(|item| match item {
+                CypherReturnItem::Expression { expr, alias }
+                    if Self::aggregate_column(expr).as_ref() == Some(&column) =>
+                {
+                    Some(alias.clone().unwrap_or_else(|| column.clone()))
+                }
+                _ => None,
+            })
+            .ok_or_else(|| {
+                CypherError::SemanticError(format!(
+                    "ORDER BY {column} over an aggregating RETURN that does not return it; add \
+                     it to the RETURN items"
+                ))
+            })
+    }
+
+    /// The default output column name of an aggregate or a grouping key.
+    /// `None` for an expression that is neither.
+    fn aggregate_column(expr: &CypherExpr) -> Option<String> {
+        if let Some((func, args, distinct)) = Self::aggregate_call(expr) {
+            return Some(Self::aggregate_default_alias(func, args, distinct));
         }
-        Ok(default_name)
+        match expr {
+            CypherExpr::Property { variable, property } => Some(format!("{variable}.{property}")),
+            _ => None,
+        }
     }
 
     // =======================================================================
     // ORDER BY helpers
     // =======================================================================
 
-    /// Convert an `ORDER BY` item into a [`SortKey`].
+    /// Refuse an `ORDER BY` key that names nothing in scope, or something the
+    /// row does not carry (see [`order_by::check_key`]).
+    fn check_order_key(
+        key: &CypherExpr,
+        visible: &HashSet<String>,
+        current: Option<&str>,
+    ) -> Result<(), CypherError> {
+        let mut refs = HashSet::new();
+        Self::collect_expr_variables(key, &mut refs, 0)?;
+        order_by::check_key(key, &refs, visible, current)
+    }
+
+    /// Convert an `ORDER BY` item into a [`SortKey`]. The caller has replaced
+    /// the `RETURN` aliases in it and checked its variables.
     ///
     /// # Errors
     ///
     /// Returns [`CypherError::UnsupportedFeature`] if the expression is not a
-    /// property access, variable reference, or provenance accessor.
+    /// property access or a provenance accessor.
     fn convert_order_item_to_sort_key(
         &self,
         item: &CypherOrderItem,
@@ -1756,7 +1783,6 @@ impl CypherConverter {
         }
         match &item.expr {
             CypherExpr::Property { property, .. } => Ok(SortKey::Property(property.clone())),
-            CypherExpr::Variable(name) => Ok(SortKey::Property(name.clone())),
             _ => Err(CypherError::UnsupportedFeature(format!(
                 "unsupported expression in ORDER BY clause: {:?}",
                 item.expr
@@ -1983,7 +2009,8 @@ impl CypherConverter {
 
         let order_item = &return_clause.order_by[0];
 
-        // Arm 1: `ORDER BY vector.fn(entity.prop, <emb>) <DIR>` directly.
+        // `ORDER BY vector.fn(entity.prop, <emb>) <DIR>`, written directly or
+        // through its RETURN alias (`ORDER BY score DESC`).
         if let CypherExpr::FunctionCall { name, args, .. } = &order_item.expr
             && is_vector_function(name)
         {
@@ -2017,28 +2044,6 @@ impl CypherConverter {
                 metric,
                 threshold: None,
                 score_alias,
-            });
-            return Ok(true);
-        }
-
-        // Arm 2: `ORDER BY <alias>` where `<alias>` was defined as a vector
-        // function in the RETURN items (e.g. `vector.cosine(...) AS score` then
-        // `ORDER BY score DESC`). The score is materialized under `<alias>`.
-        if let CypherExpr::Variable(ref alias_name) = order_item.expr
-            && let Some(&(name, args, alias)) = aliased
-                .iter()
-                .find(|entry| entry.2.as_str() == alias_name.as_str())
-        {
-            let metric = vector_metric_for(name);
-            Self::check_vector_order_direction(name, metric, order_item.descending)?;
-            let (property_key, embedding) = self.extract_vector_args(args)?;
-            ops.push(QueryOp::RankBySimilarity {
-                embedding,
-                top_k: return_clause.limit,
-                property_key: Some(property_key),
-                metric,
-                threshold: None,
-                score_alias: Some(alias.clone()),
             });
             return Ok(true);
         }
