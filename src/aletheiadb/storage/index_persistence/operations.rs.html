@@ -1541,7 +1541,7 @@
 <a href=#1541 id=1541 data-nosnippet>1541</a>    </span><span class="kw">let </span>temporal_path = manager.temporal_path().join(<span class="string">"versions.idx"</span>);
 <a href=#1542 id=1542 data-nosnippet>1542</a>    <span class="kw">if </span>temporal_path.exists() {
 <a href=#1543 id=1543 data-nosnippet>1543</a>        <span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::temporal::{
-<a href=#1544 id=1544 data-nosnippet>1544</a>            load_temporal_index_with_keyring, restore_into_historical_storage,
+<a href=#1544 id=1544 data-nosnippet>1544</a>            load_temporal_index_with_keyring, restore_history_sharing,
 <a href=#1545 id=1545 data-nosnippet>1545</a>        };
 <a href=#1546 id=1546 data-nosnippet>1546</a>
 <a href=#1547 id=1547 data-nosnippet>1547</a>        <span class="kw">match </span>load_temporal_index_with_keyring(<span class="kw-2">&amp;</span>temporal_path, manager.keyring().as_ref()) {
@@ -1554,150 +1554,151 @@
 <a href=#1554 id=1554 data-nosnippet>1554</a>                <span class="comment">// Restore versions into historical storage
 <a href=#1555 id=1555 data-nosnippet>1555</a>                // Labels are now stored directly in the persisted entries
 <a href=#1556 id=1556 data-nosnippet>1556</a>                </span><span class="kw">let </span><span class="kw-2">mut </span>historical_guard = historical.write();
-<a href=#1557 id=1557 data-nosnippet>1557</a>                <span class="kw">match </span>restore_into_historical_storage(<span class="kw-2">&amp;</span>temporal_data, <span class="kw-2">&amp;mut </span>historical_guard) {
-<a href=#1558 id=1558 data-nosnippet>1558</a>                    <span class="prelude-val">Ok</span>(()) =&gt; {
-<a href=#1559 id=1559 data-nosnippet>1559</a>                        <span class="macro">eprintln!</span>(
-<a href=#1560 id=1560 data-nosnippet>1560</a>                            <span class="string">"Temporal index restored: {} node versions, {} edge versions"</span>,
-<a href=#1561 id=1561 data-nosnippet>1561</a>                            temporal_data.node_versions.len(),
-<a href=#1562 id=1562 data-nosnippet>1562</a>                            temporal_data.edge_versions.len()
-<a href=#1563 id=1563 data-nosnippet>1563</a>                        );
-<a href=#1564 id=1564 data-nosnippet>1564</a>                    }
-<a href=#1565 id=1565 data-nosnippet>1565</a>                    <span class="comment">// Part of the history is in storage now. Going on would
-<a href=#1566 id=1566 data-nosnippet>1566</a>                    // serve it, and the next persist would write it over the
-<a href=#1567 id=1567 data-nosnippet>1567</a>                    // complete file.
-<a href=#1568 id=1568 data-nosnippet>1568</a>                    </span><span class="prelude-val">Err</span>(e) =&gt; {
-<a href=#1569 id=1569 data-nosnippet>1569</a>                        <span class="kw">return </span><span class="prelude-val">Err</span>(StorageError::PersistenceError(<span class="macro">format!</span>(
-<a href=#1570 id=1570 data-nosnippet>1570</a>                            <span class="string">"failed to restore version history from {}: {e}"</span>,
-<a href=#1571 id=1571 data-nosnippet>1571</a>                            temporal_path.display()
-<a href=#1572 id=1572 data-nosnippet>1572</a>                        ))
-<a href=#1573 id=1573 data-nosnippet>1573</a>                        .into());
-<a href=#1574 id=1574 data-nosnippet>1574</a>                    }
-<a href=#1575 id=1575 data-nosnippet>1575</a>                }
-<a href=#1576 id=1576 data-nosnippet>1576</a>                drop(historical_guard);
-<a href=#1577 id=1577 data-nosnippet>1577</a>
-<a href=#1578 id=1578 data-nosnippet>1578</a>                <span class="comment">// Seed version_id_gen from temporal index so that new versions don't
-<a href=#1579 id=1579 data-nosnippet>1579</a>                // collide with IDs already present in historical storage.  This is
-<a href=#1580 id=1580 data-nosnippet>1580</a>                // necessary even when the graph index failed to load (corruption
-<a href=#1581 id=1581 data-nosnippet>1581</a>                // recovery): the temporal index still holds valid version IDs and the
-<a href=#1582 id=1582 data-nosnippet>1582</a>                // generator must start above the highest one.
-<a href=#1583 id=1583 data-nosnippet>1583</a>                //
-<a href=#1584 id=1584 data-nosnippet>1584</a>                // Use ensure_at_least (not reset_to) so we take the max of what the
-<a href=#1585 id=1585 data-nosnippet>1585</a>                // graph-index seeding already set and what the temporal data requires.
-<a href=#1586 id=1586 data-nosnippet>1586</a>                // Note: version IDs start at 0, so a single entry with version 0 yields
-<a href=#1587 id=1587 data-nosnippet>1587</a>                // max == 0; we must seed whenever entries exist, not only when max &gt; 0.
-<a href=#1588 id=1588 data-nosnippet>1588</a>                //
-<a href=#1589 id=1589 data-nosnippet>1589</a>                // Review round 2 (PR #3428): the node/edge id generators must
-<a href=#1590 id=1590 data-nosnippet>1590</a>                // ALSO be seeded from historical versions, not only from the
-<a href=#1591 id=1591 data-nosnippet>1591</a>                // live graph snapshot above. Deleted entities are invisible in
-<a href=#1592 id=1592 data-nosnippet>1592</a>                // the live snapshot, and their create/delete WAL entries lie
-<a href=#1593 id=1593 data-nosnippet>1593</a>                // below the manifest LSN (outside the differential replay
-<a href=#1594 id=1594 data-nosnippet>1594</a>                // window), so seeding from the live snapshot alone lets a
-<a href=#1595 id=1595 data-nosnippet>1595</a>                // restarted process REISSUE a deleted entity's id — the next
-<a href=#1596 id=1596 data-nosnippet>1596</a>                // restart's replay then splices the new entity onto the dead
-<a href=#1597 id=1597 data-nosnippet>1597</a>                // entity's version chain (silent bi-temporal corruption).
-<a href=#1598 id=1598 data-nosnippet>1598</a>                // Historical versions (tombstones and superseded versions
-<a href=#1599 id=1599 data-nosnippet>1599</a>                // included) carry the ids of every entity that ever existed in
-<a href=#1600 id=1600 data-nosnippet>1600</a>                // hot-tier history. Cost: one pass over version entries that
-<a href=#1601 id=1601 data-nosnippet>1601</a>                // were already deserialized for the restore above — O(history
-<a href=#1602 id=1602 data-nosnippet>1602</a>                // size) at startup, no extra I/O.
-<a href=#1603 id=1603 data-nosnippet>1603</a>                </span><span class="kw">if </span>!temporal_data.node_versions.is_empty()
-<a href=#1604 id=1604 data-nosnippet>1604</a>                    || !temporal_data.edge_versions.is_empty()
-<a href=#1605 id=1605 data-nosnippet>1605</a>                {
-<a href=#1606 id=1606 data-nosnippet>1606</a>                    <span class="comment">// Strip the tag from each ID first (Issue #3967).
-<a href=#1607 id=1607 data-nosnippet>1607</a>                    </span><span class="kw">let </span><span class="kw-2">mut </span>max_temporal_version = <span class="number">0u64</span>;
-<a href=#1608 id=1608 data-nosnippet>1608</a>                    <span class="kw">let </span><span class="kw-2">mut </span>max_historical_node_id: <span class="prelude-ty">Option</span>&lt;u64&gt; = <span class="prelude-val">None</span>;
-<a href=#1609 id=1609 data-nosnippet>1609</a>                    <span class="kw">let </span><span class="kw-2">mut </span>max_historical_edge_id: <span class="prelude-ty">Option</span>&lt;u64&gt; = <span class="prelude-val">None</span>;
-<a href=#1610 id=1610 data-nosnippet>1610</a>                    <span class="kw">for </span>v <span class="kw">in </span><span class="kw-2">&amp;</span>temporal_data.node_versions {
-<a href=#1611 id=1611 data-nosnippet>1611</a>                        max_temporal_version =
-<a href=#1612 id=1612 data-nosnippet>1612</a>                            max_temporal_version.max(strip_structural_tag(v.version_id));
-<a href=#1613 id=1613 data-nosnippet>1613</a>                        max_historical_node_id =
-<a href=#1614 id=1614 data-nosnippet>1614</a>                            <span class="prelude-val">Some</span>(max_historical_node_id.map_or(v.node_id, |m| m.max(v.node_id)));
-<a href=#1615 id=1615 data-nosnippet>1615</a>                    }
-<a href=#1616 id=1616 data-nosnippet>1616</a>                    <span class="kw">for </span>v <span class="kw">in </span><span class="kw-2">&amp;</span>temporal_data.edge_versions {
-<a href=#1617 id=1617 data-nosnippet>1617</a>                        max_temporal_version =
-<a href=#1618 id=1618 data-nosnippet>1618</a>                            max_temporal_version.max(strip_structural_tag(v.version_id));
-<a href=#1619 id=1619 data-nosnippet>1619</a>                        max_historical_edge_id =
-<a href=#1620 id=1620 data-nosnippet>1620</a>                            <span class="prelude-val">Some</span>(max_historical_edge_id.map_or(v.edge_id, |m| m.max(v.edge_id)));
-<a href=#1621 id=1621 data-nosnippet>1621</a>                    }
-<a href=#1622 id=1622 data-nosnippet>1622</a>                    version_id_gen.ensure_at_least(max_temporal_version + <span class="number">1</span>);
-<a href=#1623 id=1623 data-nosnippet>1623</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(max_nid) = max_historical_node_id {
-<a href=#1624 id=1624 data-nosnippet>1624</a>                        node_id_gen.ensure_at_least(max_nid + <span class="number">1</span>);
-<a href=#1625 id=1625 data-nosnippet>1625</a>                    }
-<a href=#1626 id=1626 data-nosnippet>1626</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(max_eid) = max_historical_edge_id {
-<a href=#1627 id=1627 data-nosnippet>1627</a>                        edge_id_gen.ensure_at_least(max_eid + <span class="number">1</span>);
-<a href=#1628 id=1628 data-nosnippet>1628</a>                    }
-<a href=#1629 id=1629 data-nosnippet>1629</a>                }
-<a href=#1630 id=1630 data-nosnippet>1630</a>            }
-<a href=#1631 id=1631 data-nosnippet>1631</a>            <span class="prelude-val">Err</span>(e) =&gt; {
-<a href=#1632 id=1632 data-nosnippet>1632</a>                <span class="comment">// File exists but failed to load (corruption, or a missing/
-<a href=#1633 id=1633 data-nosnippet>1633</a>                // wrong encryption key under Issue #481). Warn, then fall back
-<a href=#1634 id=1634 data-nosnippet>1634</a>                // to WAL replay for this component. Error text carries no key
-<a href=#1635 id=1635 data-nosnippet>1635</a>                // material.
-<a href=#1636 id=1636 data-nosnippet>1636</a>                </span><span class="macro">eprintln!</span>(<span class="string">"Warning: index 'temporal' load failed, recovering from WAL: {e}"</span>);
-<a href=#1637 id=1637 data-nosnippet>1637</a>            }
-<a href=#1638 id=1638 data-nosnippet>1638</a>        }
-<a href=#1639 id=1639 data-nosnippet>1639</a>    }
-<a href=#1640 id=1640 data-nosnippet>1640</a>
-<a href=#1641 id=1641 data-nosnippet>1641</a>    <span class="comment">// Load vector indexes (parallel, per-index error isolation; Issue #451)
-<a href=#1642 id=1642 data-nosnippet>1642</a>    </span><span class="kw">match </span>load_vector_indexes(current, manager) {
-<a href=#1643 id=1643 data-nosnippet>1643</a>        <span class="prelude-val">Ok</span>(summary) =&gt; {
-<a href=#1644 id=1644 data-nosnippet>1644</a>            <span class="kw">if </span>summary.skipped &gt; <span class="number">0 </span>{
-<a href=#1645 id=1645 data-nosnippet>1645</a>                <span class="macro">eprintln!</span>(
-<a href=#1646 id=1646 data-nosnippet>1646</a>                    <span class="string">"Warning: Skipped {} corrupted/unreadable vector index(es); {} loaded. \
-<a href=#1647 id=1647 data-nosnippet>1647</a>                     Recover each skipped index with \
-<a href=#1648 id=1648 data-nosnippet>1648</a>                     AletheiaDB::rebuild_vector_index(property, config), which re-enables \
-<a href=#1649 id=1649 data-nosnippet>1649</a>                     it and backfills it from node properties. Do NOT just re-enable it: \
-<a href=#1650 id=1650 data-nosnippet>1650</a>                     enable_vector_index creates an empty index that the next persistence \
-<a href=#1651 id=1651 data-nosnippet>1651</a>                     cycle writes over the on-disk files, permanently losing the vectors. \
-<a href=#1652 id=1652 data-nosnippet>1652</a>                     The skipped directory is left in place and this warning repeats on \
-<a href=#1653 id=1653 data-nosnippet>1653</a>                     every startup until the index is rebuilt (and re-persisted)."</span>,
-<a href=#1654 id=1654 data-nosnippet>1654</a>                    summary.skipped, summary.loaded
-<a href=#1655 id=1655 data-nosnippet>1655</a>                );
-<a href=#1656 id=1656 data-nosnippet>1656</a>            }
-<a href=#1657 id=1657 data-nosnippet>1657</a>        }
-<a href=#1658 id=1658 data-nosnippet>1658</a>        <span class="prelude-val">Err</span>(e) =&gt; {
-<a href=#1659 id=1659 data-nosnippet>1659</a>            <span class="macro">eprintln!</span>(<span class="string">"Warning: Failed to load vector indexes: {e}"</span>);
-<a href=#1660 id=1660 data-nosnippet>1660</a>        }
-<a href=#1661 id=1661 data-nosnippet>1661</a>    }
-<a href=#1662 id=1662 data-nosnippet>1662</a>
-<a href=#1663 id=1663 data-nosnippet>1663</a>    <span class="comment">// Load temporal adjacency index.
-<a href=#1664 id=1664 data-nosnippet>1664</a>    // Issue #481: the persisted file may be encrypted at rest and must be
-<a href=#1665 id=1665 data-nosnippet>1665</a>    // decrypted with the configured index cipher.
-<a href=#1666 id=1666 data-nosnippet>1666</a>    // Issue #3490: the persisted edge-type labels are file-space interner ids
-<a href=#1667 id=1667 data-nosnippet>1667</a>    // and MUST be translated through the same remap as the graph/temporal
-<a href=#1668 id=1668 data-nosnippet>1668</a>    // indexes before they are resolved, or AS-OF (#3225) edge-type traversal
-<a href=#1669 id=1669 data-nosnippet>1669</a>    // filtering silently matches the wrong edge type after a reload whose
-<a href=#1670 id=1670 data-nosnippet>1670</a>    // interner order diverged from the saved file. The combined loader decrypts
-<a href=#1671 id=1671 data-nosnippet>1671</a>    // first, then applies the remap to the decoded data.
-<a href=#1672 id=1672 data-nosnippet>1672</a>    </span><span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::temporal_adjacency::load_temporal_adjacency_index_with_keyring_and_remap;
-<a href=#1673 id=1673 data-nosnippet>1673</a>
-<a href=#1674 id=1674 data-nosnippet>1674</a>    <span class="kw">let </span>adjacency_file = manager
-<a href=#1675 id=1675 data-nosnippet>1675</a>        .base_path()
-<a href=#1676 id=1676 data-nosnippet>1676</a>        .join(<span class="string">"temporal_adjacency"</span>)
-<a href=#1677 id=1677 data-nosnippet>1677</a>        .join(<span class="string">"adjacency.idx"</span>);
-<a href=#1678 id=1678 data-nosnippet>1678</a>    <span class="kw">if </span>adjacency_file.exists() {
-<a href=#1679 id=1679 data-nosnippet>1679</a>        <span class="kw">match </span>load_temporal_adjacency_index_with_keyring_and_remap(
-<a href=#1680 id=1680 data-nosnippet>1680</a>            manager.base_path(),
-<a href=#1681 id=1681 data-nosnippet>1681</a>            manager.keyring().as_ref(),
-<a href=#1682 id=1682 data-nosnippet>1682</a>            <span class="kw-2">&amp;</span>interner_remap,
-<a href=#1683 id=1683 data-nosnippet>1683</a>        ) {
-<a href=#1684 id=1684 data-nosnippet>1684</a>            <span class="prelude-val">Ok</span>(adj_index) =&gt; {
-<a href=#1685 id=1685 data-nosnippet>1685</a>                <span class="kw">let </span><span class="kw-2">mut </span>hist_write = historical.write();
-<a href=#1686 id=1686 data-nosnippet>1686</a>                hist_write.set_temporal_adjacency_index(adj_index);
-<a href=#1687 id=1687 data-nosnippet>1687</a>                <span class="macro">eprintln!</span>(<span class="string">"Loaded temporal adjacency index from disk"</span>);
-<a href=#1688 id=1688 data-nosnippet>1688</a>            }
-<a href=#1689 id=1689 data-nosnippet>1689</a>            <span class="prelude-val">Err</span>(e) =&gt; {
-<a href=#1690 id=1690 data-nosnippet>1690</a>                <span class="comment">// File exists but failed to load (corruption, or a missing/
-<a href=#1691 id=1691 data-nosnippet>1691</a>                // wrong encryption key under Issue #481). Warn, then continue
-<a href=#1692 id=1692 data-nosnippet>1692</a>                // without the adjacency index (rebuilt lazily). No key material
-<a href=#1693 id=1693 data-nosnippet>1693</a>                // in the error text.
-<a href=#1694 id=1694 data-nosnippet>1694</a>                </span><span class="macro">eprintln!</span>(
-<a href=#1695 id=1695 data-nosnippet>1695</a>                    <span class="string">"Warning: index 'temporal_adjacency' load failed, recovering from WAL: {e}"
-<a href=#1696 id=1696 data-nosnippet>1696</a>                </span>);
-<a href=#1697 id=1697 data-nosnippet>1697</a>            }
-<a href=#1698 id=1698 data-nosnippet>1698</a>        }
-<a href=#1699 id=1699 data-nosnippet>1699</a>    }
-<a href=#1700 id=1700 data-nosnippet>1700</a>
-<a href=#1701 id=1701 data-nosnippet>1701</a>    <span class="prelude-val">Ok</span>(manifest_lsn)
-<a href=#1702 id=1702 data-nosnippet>1702</a>}
+<a href=#1557 id=1557 data-nosnippet>1557</a>                <span class="kw">match </span>restore_history_sharing(<span class="kw-2">&amp;</span>temporal_data, <span class="kw-2">&amp;mut </span>historical_guard, <span class="prelude-val">Some</span>(current))
+<a href=#1558 id=1558 data-nosnippet>1558</a>                {
+<a href=#1559 id=1559 data-nosnippet>1559</a>                    <span class="prelude-val">Ok</span>(()) =&gt; {
+<a href=#1560 id=1560 data-nosnippet>1560</a>                        <span class="macro">eprintln!</span>(
+<a href=#1561 id=1561 data-nosnippet>1561</a>                            <span class="string">"Temporal index restored: {} node versions, {} edge versions"</span>,
+<a href=#1562 id=1562 data-nosnippet>1562</a>                            temporal_data.node_versions.len(),
+<a href=#1563 id=1563 data-nosnippet>1563</a>                            temporal_data.edge_versions.len()
+<a href=#1564 id=1564 data-nosnippet>1564</a>                        );
+<a href=#1565 id=1565 data-nosnippet>1565</a>                    }
+<a href=#1566 id=1566 data-nosnippet>1566</a>                    <span class="comment">// Part of the history is in storage now. Going on would
+<a href=#1567 id=1567 data-nosnippet>1567</a>                    // serve it, and the next persist would write it over the
+<a href=#1568 id=1568 data-nosnippet>1568</a>                    // complete file.
+<a href=#1569 id=1569 data-nosnippet>1569</a>                    </span><span class="prelude-val">Err</span>(e) =&gt; {
+<a href=#1570 id=1570 data-nosnippet>1570</a>                        <span class="kw">return </span><span class="prelude-val">Err</span>(StorageError::PersistenceError(<span class="macro">format!</span>(
+<a href=#1571 id=1571 data-nosnippet>1571</a>                            <span class="string">"failed to restore version history from {}: {e}"</span>,
+<a href=#1572 id=1572 data-nosnippet>1572</a>                            temporal_path.display()
+<a href=#1573 id=1573 data-nosnippet>1573</a>                        ))
+<a href=#1574 id=1574 data-nosnippet>1574</a>                        .into());
+<a href=#1575 id=1575 data-nosnippet>1575</a>                    }
+<a href=#1576 id=1576 data-nosnippet>1576</a>                }
+<a href=#1577 id=1577 data-nosnippet>1577</a>                drop(historical_guard);
+<a href=#1578 id=1578 data-nosnippet>1578</a>
+<a href=#1579 id=1579 data-nosnippet>1579</a>                <span class="comment">// Seed version_id_gen from temporal index so that new versions don't
+<a href=#1580 id=1580 data-nosnippet>1580</a>                // collide with IDs already present in historical storage.  This is
+<a href=#1581 id=1581 data-nosnippet>1581</a>                // necessary even when the graph index failed to load (corruption
+<a href=#1582 id=1582 data-nosnippet>1582</a>                // recovery): the temporal index still holds valid version IDs and the
+<a href=#1583 id=1583 data-nosnippet>1583</a>                // generator must start above the highest one.
+<a href=#1584 id=1584 data-nosnippet>1584</a>                //
+<a href=#1585 id=1585 data-nosnippet>1585</a>                // Use ensure_at_least (not reset_to) so we take the max of what the
+<a href=#1586 id=1586 data-nosnippet>1586</a>                // graph-index seeding already set and what the temporal data requires.
+<a href=#1587 id=1587 data-nosnippet>1587</a>                // Note: version IDs start at 0, so a single entry with version 0 yields
+<a href=#1588 id=1588 data-nosnippet>1588</a>                // max == 0; we must seed whenever entries exist, not only when max &gt; 0.
+<a href=#1589 id=1589 data-nosnippet>1589</a>                //
+<a href=#1590 id=1590 data-nosnippet>1590</a>                // Review round 2 (PR #3428): the node/edge id generators must
+<a href=#1591 id=1591 data-nosnippet>1591</a>                // ALSO be seeded from historical versions, not only from the
+<a href=#1592 id=1592 data-nosnippet>1592</a>                // live graph snapshot above. Deleted entities are invisible in
+<a href=#1593 id=1593 data-nosnippet>1593</a>                // the live snapshot, and their create/delete WAL entries lie
+<a href=#1594 id=1594 data-nosnippet>1594</a>                // below the manifest LSN (outside the differential replay
+<a href=#1595 id=1595 data-nosnippet>1595</a>                // window), so seeding from the live snapshot alone lets a
+<a href=#1596 id=1596 data-nosnippet>1596</a>                // restarted process REISSUE a deleted entity's id — the next
+<a href=#1597 id=1597 data-nosnippet>1597</a>                // restart's replay then splices the new entity onto the dead
+<a href=#1598 id=1598 data-nosnippet>1598</a>                // entity's version chain (silent bi-temporal corruption).
+<a href=#1599 id=1599 data-nosnippet>1599</a>                // Historical versions (tombstones and superseded versions
+<a href=#1600 id=1600 data-nosnippet>1600</a>                // included) carry the ids of every entity that ever existed in
+<a href=#1601 id=1601 data-nosnippet>1601</a>                // hot-tier history. Cost: one pass over version entries that
+<a href=#1602 id=1602 data-nosnippet>1602</a>                // were already deserialized for the restore above — O(history
+<a href=#1603 id=1603 data-nosnippet>1603</a>                // size) at startup, no extra I/O.
+<a href=#1604 id=1604 data-nosnippet>1604</a>                </span><span class="kw">if </span>!temporal_data.node_versions.is_empty()
+<a href=#1605 id=1605 data-nosnippet>1605</a>                    || !temporal_data.edge_versions.is_empty()
+<a href=#1606 id=1606 data-nosnippet>1606</a>                {
+<a href=#1607 id=1607 data-nosnippet>1607</a>                    <span class="comment">// Strip the tag from each ID first (Issue #3967).
+<a href=#1608 id=1608 data-nosnippet>1608</a>                    </span><span class="kw">let </span><span class="kw-2">mut </span>max_temporal_version = <span class="number">0u64</span>;
+<a href=#1609 id=1609 data-nosnippet>1609</a>                    <span class="kw">let </span><span class="kw-2">mut </span>max_historical_node_id: <span class="prelude-ty">Option</span>&lt;u64&gt; = <span class="prelude-val">None</span>;
+<a href=#1610 id=1610 data-nosnippet>1610</a>                    <span class="kw">let </span><span class="kw-2">mut </span>max_historical_edge_id: <span class="prelude-ty">Option</span>&lt;u64&gt; = <span class="prelude-val">None</span>;
+<a href=#1611 id=1611 data-nosnippet>1611</a>                    <span class="kw">for </span>v <span class="kw">in </span><span class="kw-2">&amp;</span>temporal_data.node_versions {
+<a href=#1612 id=1612 data-nosnippet>1612</a>                        max_temporal_version =
+<a href=#1613 id=1613 data-nosnippet>1613</a>                            max_temporal_version.max(strip_structural_tag(v.version_id));
+<a href=#1614 id=1614 data-nosnippet>1614</a>                        max_historical_node_id =
+<a href=#1615 id=1615 data-nosnippet>1615</a>                            <span class="prelude-val">Some</span>(max_historical_node_id.map_or(v.node_id, |m| m.max(v.node_id)));
+<a href=#1616 id=1616 data-nosnippet>1616</a>                    }
+<a href=#1617 id=1617 data-nosnippet>1617</a>                    <span class="kw">for </span>v <span class="kw">in </span><span class="kw-2">&amp;</span>temporal_data.edge_versions {
+<a href=#1618 id=1618 data-nosnippet>1618</a>                        max_temporal_version =
+<a href=#1619 id=1619 data-nosnippet>1619</a>                            max_temporal_version.max(strip_structural_tag(v.version_id));
+<a href=#1620 id=1620 data-nosnippet>1620</a>                        max_historical_edge_id =
+<a href=#1621 id=1621 data-nosnippet>1621</a>                            <span class="prelude-val">Some</span>(max_historical_edge_id.map_or(v.edge_id, |m| m.max(v.edge_id)));
+<a href=#1622 id=1622 data-nosnippet>1622</a>                    }
+<a href=#1623 id=1623 data-nosnippet>1623</a>                    version_id_gen.ensure_at_least(max_temporal_version + <span class="number">1</span>);
+<a href=#1624 id=1624 data-nosnippet>1624</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(max_nid) = max_historical_node_id {
+<a href=#1625 id=1625 data-nosnippet>1625</a>                        node_id_gen.ensure_at_least(max_nid + <span class="number">1</span>);
+<a href=#1626 id=1626 data-nosnippet>1626</a>                    }
+<a href=#1627 id=1627 data-nosnippet>1627</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(max_eid) = max_historical_edge_id {
+<a href=#1628 id=1628 data-nosnippet>1628</a>                        edge_id_gen.ensure_at_least(max_eid + <span class="number">1</span>);
+<a href=#1629 id=1629 data-nosnippet>1629</a>                    }
+<a href=#1630 id=1630 data-nosnippet>1630</a>                }
+<a href=#1631 id=1631 data-nosnippet>1631</a>            }
+<a href=#1632 id=1632 data-nosnippet>1632</a>            <span class="prelude-val">Err</span>(e) =&gt; {
+<a href=#1633 id=1633 data-nosnippet>1633</a>                <span class="comment">// File exists but failed to load (corruption, or a missing/
+<a href=#1634 id=1634 data-nosnippet>1634</a>                // wrong encryption key under Issue #481). Warn, then fall back
+<a href=#1635 id=1635 data-nosnippet>1635</a>                // to WAL replay for this component. Error text carries no key
+<a href=#1636 id=1636 data-nosnippet>1636</a>                // material.
+<a href=#1637 id=1637 data-nosnippet>1637</a>                </span><span class="macro">eprintln!</span>(<span class="string">"Warning: index 'temporal' load failed, recovering from WAL: {e}"</span>);
+<a href=#1638 id=1638 data-nosnippet>1638</a>            }
+<a href=#1639 id=1639 data-nosnippet>1639</a>        }
+<a href=#1640 id=1640 data-nosnippet>1640</a>    }
+<a href=#1641 id=1641 data-nosnippet>1641</a>
+<a href=#1642 id=1642 data-nosnippet>1642</a>    <span class="comment">// Load vector indexes (parallel, per-index error isolation; Issue #451)
+<a href=#1643 id=1643 data-nosnippet>1643</a>    </span><span class="kw">match </span>load_vector_indexes(current, manager) {
+<a href=#1644 id=1644 data-nosnippet>1644</a>        <span class="prelude-val">Ok</span>(summary) =&gt; {
+<a href=#1645 id=1645 data-nosnippet>1645</a>            <span class="kw">if </span>summary.skipped &gt; <span class="number">0 </span>{
+<a href=#1646 id=1646 data-nosnippet>1646</a>                <span class="macro">eprintln!</span>(
+<a href=#1647 id=1647 data-nosnippet>1647</a>                    <span class="string">"Warning: Skipped {} corrupted/unreadable vector index(es); {} loaded. \
+<a href=#1648 id=1648 data-nosnippet>1648</a>                     Recover each skipped index with \
+<a href=#1649 id=1649 data-nosnippet>1649</a>                     AletheiaDB::rebuild_vector_index(property, config), which re-enables \
+<a href=#1650 id=1650 data-nosnippet>1650</a>                     it and backfills it from node properties. Do NOT just re-enable it: \
+<a href=#1651 id=1651 data-nosnippet>1651</a>                     enable_vector_index creates an empty index that the next persistence \
+<a href=#1652 id=1652 data-nosnippet>1652</a>                     cycle writes over the on-disk files, permanently losing the vectors. \
+<a href=#1653 id=1653 data-nosnippet>1653</a>                     The skipped directory is left in place and this warning repeats on \
+<a href=#1654 id=1654 data-nosnippet>1654</a>                     every startup until the index is rebuilt (and re-persisted)."</span>,
+<a href=#1655 id=1655 data-nosnippet>1655</a>                    summary.skipped, summary.loaded
+<a href=#1656 id=1656 data-nosnippet>1656</a>                );
+<a href=#1657 id=1657 data-nosnippet>1657</a>            }
+<a href=#1658 id=1658 data-nosnippet>1658</a>        }
+<a href=#1659 id=1659 data-nosnippet>1659</a>        <span class="prelude-val">Err</span>(e) =&gt; {
+<a href=#1660 id=1660 data-nosnippet>1660</a>            <span class="macro">eprintln!</span>(<span class="string">"Warning: Failed to load vector indexes: {e}"</span>);
+<a href=#1661 id=1661 data-nosnippet>1661</a>        }
+<a href=#1662 id=1662 data-nosnippet>1662</a>    }
+<a href=#1663 id=1663 data-nosnippet>1663</a>
+<a href=#1664 id=1664 data-nosnippet>1664</a>    <span class="comment">// Load temporal adjacency index.
+<a href=#1665 id=1665 data-nosnippet>1665</a>    // Issue #481: the persisted file may be encrypted at rest and must be
+<a href=#1666 id=1666 data-nosnippet>1666</a>    // decrypted with the configured index cipher.
+<a href=#1667 id=1667 data-nosnippet>1667</a>    // Issue #3490: the persisted edge-type labels are file-space interner ids
+<a href=#1668 id=1668 data-nosnippet>1668</a>    // and MUST be translated through the same remap as the graph/temporal
+<a href=#1669 id=1669 data-nosnippet>1669</a>    // indexes before they are resolved, or AS-OF (#3225) edge-type traversal
+<a href=#1670 id=1670 data-nosnippet>1670</a>    // filtering silently matches the wrong edge type after a reload whose
+<a href=#1671 id=1671 data-nosnippet>1671</a>    // interner order diverged from the saved file. The combined loader decrypts
+<a href=#1672 id=1672 data-nosnippet>1672</a>    // first, then applies the remap to the decoded data.
+<a href=#1673 id=1673 data-nosnippet>1673</a>    </span><span class="kw">use </span><span class="kw">crate</span>::storage::index_persistence::temporal_adjacency::load_temporal_adjacency_index_with_keyring_and_remap;
+<a href=#1674 id=1674 data-nosnippet>1674</a>
+<a href=#1675 id=1675 data-nosnippet>1675</a>    <span class="kw">let </span>adjacency_file = manager
+<a href=#1676 id=1676 data-nosnippet>1676</a>        .base_path()
+<a href=#1677 id=1677 data-nosnippet>1677</a>        .join(<span class="string">"temporal_adjacency"</span>)
+<a href=#1678 id=1678 data-nosnippet>1678</a>        .join(<span class="string">"adjacency.idx"</span>);
+<a href=#1679 id=1679 data-nosnippet>1679</a>    <span class="kw">if </span>adjacency_file.exists() {
+<a href=#1680 id=1680 data-nosnippet>1680</a>        <span class="kw">match </span>load_temporal_adjacency_index_with_keyring_and_remap(
+<a href=#1681 id=1681 data-nosnippet>1681</a>            manager.base_path(),
+<a href=#1682 id=1682 data-nosnippet>1682</a>            manager.keyring().as_ref(),
+<a href=#1683 id=1683 data-nosnippet>1683</a>            <span class="kw-2">&amp;</span>interner_remap,
+<a href=#1684 id=1684 data-nosnippet>1684</a>        ) {
+<a href=#1685 id=1685 data-nosnippet>1685</a>            <span class="prelude-val">Ok</span>(adj_index) =&gt; {
+<a href=#1686 id=1686 data-nosnippet>1686</a>                <span class="kw">let </span><span class="kw-2">mut </span>hist_write = historical.write();
+<a href=#1687 id=1687 data-nosnippet>1687</a>                hist_write.set_temporal_adjacency_index(adj_index);
+<a href=#1688 id=1688 data-nosnippet>1688</a>                <span class="macro">eprintln!</span>(<span class="string">"Loaded temporal adjacency index from disk"</span>);
+<a href=#1689 id=1689 data-nosnippet>1689</a>            }
+<a href=#1690 id=1690 data-nosnippet>1690</a>            <span class="prelude-val">Err</span>(e) =&gt; {
+<a href=#1691 id=1691 data-nosnippet>1691</a>                <span class="comment">// File exists but failed to load (corruption, or a missing/
+<a href=#1692 id=1692 data-nosnippet>1692</a>                // wrong encryption key under Issue #481). Warn, then continue
+<a href=#1693 id=1693 data-nosnippet>1693</a>                // without the adjacency index (rebuilt lazily). No key material
+<a href=#1694 id=1694 data-nosnippet>1694</a>                // in the error text.
+<a href=#1695 id=1695 data-nosnippet>1695</a>                </span><span class="macro">eprintln!</span>(
+<a href=#1696 id=1696 data-nosnippet>1696</a>                    <span class="string">"Warning: index 'temporal_adjacency' load failed, recovering from WAL: {e}"
+<a href=#1697 id=1697 data-nosnippet>1697</a>                </span>);
+<a href=#1698 id=1698 data-nosnippet>1698</a>            }
+<a href=#1699 id=1699 data-nosnippet>1699</a>        }
+<a href=#1700 id=1700 data-nosnippet>1700</a>    }
+<a href=#1701 id=1701 data-nosnippet>1701</a>
+<a href=#1702 id=1702 data-nosnippet>1702</a>    <span class="prelude-val">Ok</span>(manifest_lsn)
+<a href=#1703 id=1703 data-nosnippet>1703</a>}
 </code></pre></div></section></main></body></html>

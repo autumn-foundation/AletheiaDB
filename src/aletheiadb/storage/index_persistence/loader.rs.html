@@ -308,106 +308,104 @@
 <a href=#308 id=308 data-nosnippet>308</a>            <span class="kw">let </span>remap = restore_string_interner(<span class="kw-2">&amp;</span>interner_data)<span class="question-mark">?</span>;
 <a href=#309 id=309 data-nosnippet>309</a>            <span class="comment">// Later saves keep each string at its file position, so the
 <a href=#310 id=310 data-nosnippet>310</a>            // index files on disk keep their meaning (Issue #4021).
-<a href=#311 id=311 data-nosnippet>311</a>            </span><span class="self">self</span>.file_space
-<a href=#312 id=312 data-nosnippet>312</a>                .lock()
-<a href=#313 id=313 data-nosnippet>313</a>                .seed(interner_data.strings.iter().map(|s| Arc::from(s.as_str())));
-<a href=#314 id=314 data-nosnippet>314</a>            (<span class="bool-val">true</span>, remap)
-<a href=#315 id=315 data-nosnippet>315</a>        } <span class="kw">else </span>{
-<a href=#316 id=316 data-nosnippet>316</a>            (<span class="bool-val">false</span>, InternerRemap::identity())
-<a href=#317 id=317 data-nosnippet>317</a>        };
-<a href=#318 id=318 data-nosnippet>318</a>
-<a href=#319 id=319 data-nosnippet>319</a>        <span class="comment">// 2. Check if manifest exists
-<a href=#320 id=320 data-nosnippet>320</a>        </span><span class="kw">let </span>manifest_path = <span class="self">self</span>.manifest_path();
-<a href=#321 id=321 data-nosnippet>321</a>        <span class="kw">if </span>!manifest_path.exists() {
-<a href=#322 id=322 data-nosnippet>322</a>            <span class="comment">// Manifest is missing. If we loaded the interner, we can attempt recovery.
-<a href=#323 id=323 data-nosnippet>323</a>            </span><span class="kw">if </span>interner_was_loaded {
-<a href=#324 id=324 data-nosnippet>324</a>                <span class="comment">// Return a default manifest - best-effort recovery mode
-<a href=#325 id=325 data-nosnippet>325</a>                // The caller (load_indexes_startup) will attempt to load individual index files
-<a href=#326 id=326 data-nosnippet>326</a>                </span><span class="macro">eprintln!</span>(
-<a href=#327 id=327 data-nosnippet>327</a>                    <span class="string">"Warning: Manifest missing but string interner exists - attempting best-effort recovery"
-<a href=#328 id=328 data-nosnippet>328</a>                </span>);
-<a href=#329 id=329 data-nosnippet>329</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>((<span class="kw">super</span>::formats::IndexManifest::new(<span class="number">0</span>), remap));
-<a href=#330 id=330 data-nosnippet>330</a>            }
-<a href=#331 id=331 data-nosnippet>331</a>
-<a href=#332 id=332 data-nosnippet>332</a>            <span class="comment">// No manifest and no interner. With no graph or temporal index
-<a href=#333 id=333 data-nosnippet>333</a>            // either, this is the first open of a new path: the caller treats
-<a href=#334 id=334 data-nosnippet>334</a>            // `MissingIndex` as not-found and stays quiet. Index files without
-<a href=#335 id=335 data-nosnippet>335</a>            // a manifest or interner are a partial save, so say so here.
-<a href=#336 id=336 data-nosnippet>336</a>            </span><span class="kw">if </span><span class="self">self</span>.graph_path().join(<span class="string">"adjacency.idx"</span>).exists()
-<a href=#337 id=337 data-nosnippet>337</a>                || <span class="self">self</span>.temporal_path().join(<span class="string">"versions.idx"</span>).exists()
-<a href=#338 id=338 data-nosnippet>338</a>            {
-<a href=#339 id=339 data-nosnippet>339</a>                <span class="macro">eprintln!</span>(
-<a href=#340 id=340 data-nosnippet>340</a>                    <span class="string">"Warning: Manifest and string interner missing but index files exist - restoring without them"
-<a href=#341 id=341 data-nosnippet>341</a>                </span>);
-<a href=#342 id=342 data-nosnippet>342</a>            }
-<a href=#343 id=343 data-nosnippet>343</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">super</span>::error::IndexPersistenceError::MissingIndex {
-<a href=#344 id=344 data-nosnippet>344</a>                name: <span class="string">"manifest.idx"</span>.to_string(),
-<a href=#345 id=345 data-nosnippet>345</a>            });
-<a href=#346 id=346 data-nosnippet>346</a>        }
-<a href=#347 id=347 data-nosnippet>347</a>
-<a href=#348 id=348 data-nosnippet>348</a>        <span class="comment">// 3. Load manifest
-<a href=#349 id=349 data-nosnippet>349</a>        </span><span class="kw">let </span>manifest = load_manifest_with_keyring(<span class="kw-2">&amp;</span>manifest_path, <span class="self">self</span>.keyring().as_ref())<span class="question-mark">?</span>;
-<a href=#350 id=350 data-nosnippet>350</a>
-<a href=#351 id=351 data-nosnippet>351</a>        <span class="prelude-val">Ok</span>((manifest, remap))
-<a href=#352 id=352 data-nosnippet>352</a>    }
-<a href=#353 id=353 data-nosnippet>353</a>
-<a href=#354 id=354 data-nosnippet>354</a>    <span class="doccomment">/// Save the manifest.
-<a href=#355 id=355 data-nosnippet>355</a>    </span><span class="kw">pub fn </span>save_manifest(<span class="kw-2">&amp;</span><span class="self">self</span>, manifest: <span class="kw-2">&amp;</span>IndexManifest) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
-<a href=#356 id=356 data-nosnippet>356</a>        <span class="self">self</span>.ensure_directories()<span class="question-mark">?</span>;
-<a href=#357 id=357 data-nosnippet>357</a>        save_manifest_with_keyring(manifest, <span class="kw-2">&amp;</span><span class="self">self</span>.manifest_path(), <span class="self">self</span>.keyring().as_ref())
-<a href=#358 id=358 data-nosnippet>358</a>    }
-<a href=#359 id=359 data-nosnippet>359</a>
-<a href=#360 id=360 data-nosnippet>360</a>    <span class="doccomment">/// Save the string interner, returning the exact number of strings written.
-<a href=#361 id=361 data-nosnippet>361</a>    ///
-<a href=#362 id=362 data-nosnippet>362</a>    /// The file keeps every string of the file on disk at its position and
-<a href=#363 id=363 data-nosnippet>363</a>    /// appends the live strings that it lacks (Issue #4021). So an index file
-<a href=#364 id=364 data-nosnippet>364</a>    /// that an earlier process saved still resolves after this save.
-<a href=#365 id=365 data-nosnippet>365</a>    </span><span class="kw">pub fn </span>save_string_interner(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;u64&gt; {
-<a href=#366 id=366 data-nosnippet>366</a>        <span class="self">self</span>.ensure_directories()<span class="question-mark">?</span>;
-<a href=#367 id=367 data-nosnippet>367</a>        <span class="kw">let </span><span class="kw-2">mut </span>space = <span class="self">self</span>.file_space.lock();
-<a href=#368 id=368 data-nosnippet>368</a>        <span class="self">self</span>.seed_file_space(<span class="kw-2">&amp;mut </span>space);
-<a href=#369 id=369 data-nosnippet>369</a>        space.extend_from_live();
-<a href=#370 id=370 data-nosnippet>370</a>        save_string_table_with_keyring(
-<a href=#371 id=371 data-nosnippet>371</a>            <span class="kw-2">&amp;</span>space.data(),
-<a href=#372 id=372 data-nosnippet>372</a>            <span class="kw-2">&amp;</span><span class="self">self</span>.interner_path(),
-<a href=#373 id=373 data-nosnippet>373</a>            <span class="self">self</span>.keyring().as_ref(),
-<a href=#374 id=374 data-nosnippet>374</a>        )
-<a href=#375 id=375 data-nosnippet>375</a>    }
-<a href=#376 id=376 data-nosnippet>376</a>
-<a href=#377 id=377 data-nosnippet>377</a>    <span class="doccomment">/// The remap from live interner ids to the file ids of this directory.
-<a href=#378 id=378 data-nosnippet>378</a>    ///
-<a href=#379 id=379 data-nosnippet>379</a>    /// Apply it to graph, temporal and temporal adjacency data before they
-<a href=#380 id=380 data-nosnippet>380</a>    /// are written (Issue #4021). When a live string is not in the interner
-<a href=#381 id=381 data-nosnippet>381</a>    /// file yet, this saves the file first, so a written id always resolves.
-<a href=#382 id=382 data-nosnippet>382</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>live_to_file_remap(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;InternerRemap&gt; {
-<a href=#383 id=383 data-nosnippet>383</a>        <span class="kw">let </span><span class="kw-2">mut </span>space = <span class="self">self</span>.file_space.lock();
-<a href=#384 id=384 data-nosnippet>384</a>        <span class="self">self</span>.seed_file_space(<span class="kw-2">&amp;mut </span>space);
-<a href=#385 id=385 data-nosnippet>385</a>        <span class="kw">if </span>space.extend_from_live() {
-<a href=#386 id=386 data-nosnippet>386</a>            <span class="self">self</span>.ensure_directories()<span class="question-mark">?</span>;
-<a href=#387 id=387 data-nosnippet>387</a>            save_string_table_with_keyring(
-<a href=#388 id=388 data-nosnippet>388</a>                <span class="kw-2">&amp;</span>space.data(),
-<a href=#389 id=389 data-nosnippet>389</a>                <span class="kw-2">&amp;</span><span class="self">self</span>.interner_path(),
-<a href=#390 id=390 data-nosnippet>390</a>                <span class="self">self</span>.keyring().as_ref(),
-<a href=#391 id=391 data-nosnippet>391</a>            )<span class="question-mark">?</span>;
-<a href=#392 id=392 data-nosnippet>392</a>        }
-<a href=#393 id=393 data-nosnippet>393</a>        <span class="prelude-val">Ok</span>(space.live_to_file())
-<a href=#394 id=394 data-nosnippet>394</a>    }
-<a href=#395 id=395 data-nosnippet>395</a>
-<a href=#396 id=396 data-nosnippet>396</a>    <span class="doccomment">/// Reads the interner file on disk into `space` once. A manager that did
-<a href=#397 id=397 data-nosnippet>397</a>    /// not load the directory still keeps the positions of its files. A
-<a href=#398 id=398 data-nosnippet>398</a>    /// missing or unreadable file seeds an empty table, as before.
-<a href=#399 id=399 data-nosnippet>399</a>    </span><span class="kw">fn </span>seed_file_space(<span class="kw-2">&amp;</span><span class="self">self</span>, space: <span class="kw-2">&amp;mut </span>FileSpace) {
-<a href=#400 id=400 data-nosnippet>400</a>        <span class="kw">if </span>space.is_seeded() {
-<a href=#401 id=401 data-nosnippet>401</a>            <span class="kw">return</span>;
-<a href=#402 id=402 data-nosnippet>402</a>        }
-<a href=#403 id=403 data-nosnippet>403</a>        <span class="kw">let </span>strings =
-<a href=#404 id=404 data-nosnippet>404</a>            load_string_interner_with_keyring(<span class="kw-2">&amp;</span><span class="self">self</span>.interner_path(), <span class="self">self</span>.keyring().as_ref())
-<a href=#405 id=405 data-nosnippet>405</a>                .map(|data| data.strings)
-<a href=#406 id=406 data-nosnippet>406</a>                .unwrap_or_default();
-<a href=#407 id=407 data-nosnippet>407</a>        space.seed(strings.into_iter().map(Arc::from));
-<a href=#408 id=408 data-nosnippet>408</a>    }
-<a href=#409 id=409 data-nosnippet>409</a>}
-<a href=#410 id=410 data-nosnippet>410</a>
-<a href=#411 id=411 data-nosnippet>411</a><span class="attr">#[cfg(test)]
-<a href=#412 id=412 data-nosnippet>412</a></span><span class="kw">mod </span>tests;
+<a href=#311 id=311 data-nosnippet>311</a>            </span><span class="self">self</span>.file_space.lock().seed(<span class="kw-2">&amp;</span>interner_data.strings);
+<a href=#312 id=312 data-nosnippet>312</a>            (<span class="bool-val">true</span>, remap)
+<a href=#313 id=313 data-nosnippet>313</a>        } <span class="kw">else </span>{
+<a href=#314 id=314 data-nosnippet>314</a>            (<span class="bool-val">false</span>, InternerRemap::identity())
+<a href=#315 id=315 data-nosnippet>315</a>        };
+<a href=#316 id=316 data-nosnippet>316</a>
+<a href=#317 id=317 data-nosnippet>317</a>        <span class="comment">// 2. Check if manifest exists
+<a href=#318 id=318 data-nosnippet>318</a>        </span><span class="kw">let </span>manifest_path = <span class="self">self</span>.manifest_path();
+<a href=#319 id=319 data-nosnippet>319</a>        <span class="kw">if </span>!manifest_path.exists() {
+<a href=#320 id=320 data-nosnippet>320</a>            <span class="comment">// Manifest is missing. If we loaded the interner, we can attempt recovery.
+<a href=#321 id=321 data-nosnippet>321</a>            </span><span class="kw">if </span>interner_was_loaded {
+<a href=#322 id=322 data-nosnippet>322</a>                <span class="comment">// Return a default manifest - best-effort recovery mode
+<a href=#323 id=323 data-nosnippet>323</a>                // The caller (load_indexes_startup) will attempt to load individual index files
+<a href=#324 id=324 data-nosnippet>324</a>                </span><span class="macro">eprintln!</span>(
+<a href=#325 id=325 data-nosnippet>325</a>                    <span class="string">"Warning: Manifest missing but string interner exists - attempting best-effort recovery"
+<a href=#326 id=326 data-nosnippet>326</a>                </span>);
+<a href=#327 id=327 data-nosnippet>327</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>((<span class="kw">super</span>::formats::IndexManifest::new(<span class="number">0</span>), remap));
+<a href=#328 id=328 data-nosnippet>328</a>            }
+<a href=#329 id=329 data-nosnippet>329</a>
+<a href=#330 id=330 data-nosnippet>330</a>            <span class="comment">// No manifest and no interner. With no graph or temporal index
+<a href=#331 id=331 data-nosnippet>331</a>            // either, this is the first open of a new path: the caller treats
+<a href=#332 id=332 data-nosnippet>332</a>            // `MissingIndex` as not-found and stays quiet. Index files without
+<a href=#333 id=333 data-nosnippet>333</a>            // a manifest or interner are a partial save, so say so here.
+<a href=#334 id=334 data-nosnippet>334</a>            </span><span class="kw">if </span><span class="self">self</span>.graph_path().join(<span class="string">"adjacency.idx"</span>).exists()
+<a href=#335 id=335 data-nosnippet>335</a>                || <span class="self">self</span>.temporal_path().join(<span class="string">"versions.idx"</span>).exists()
+<a href=#336 id=336 data-nosnippet>336</a>            {
+<a href=#337 id=337 data-nosnippet>337</a>                <span class="macro">eprintln!</span>(
+<a href=#338 id=338 data-nosnippet>338</a>                    <span class="string">"Warning: Manifest and string interner missing but index files exist - restoring without them"
+<a href=#339 id=339 data-nosnippet>339</a>                </span>);
+<a href=#340 id=340 data-nosnippet>340</a>            }
+<a href=#341 id=341 data-nosnippet>341</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">super</span>::error::IndexPersistenceError::MissingIndex {
+<a href=#342 id=342 data-nosnippet>342</a>                name: <span class="string">"manifest.idx"</span>.to_string(),
+<a href=#343 id=343 data-nosnippet>343</a>            });
+<a href=#344 id=344 data-nosnippet>344</a>        }
+<a href=#345 id=345 data-nosnippet>345</a>
+<a href=#346 id=346 data-nosnippet>346</a>        <span class="comment">// 3. Load manifest
+<a href=#347 id=347 data-nosnippet>347</a>        </span><span class="kw">let </span>manifest = load_manifest_with_keyring(<span class="kw-2">&amp;</span>manifest_path, <span class="self">self</span>.keyring().as_ref())<span class="question-mark">?</span>;
+<a href=#348 id=348 data-nosnippet>348</a>
+<a href=#349 id=349 data-nosnippet>349</a>        <span class="prelude-val">Ok</span>((manifest, remap))
+<a href=#350 id=350 data-nosnippet>350</a>    }
+<a href=#351 id=351 data-nosnippet>351</a>
+<a href=#352 id=352 data-nosnippet>352</a>    <span class="doccomment">/// Save the manifest.
+<a href=#353 id=353 data-nosnippet>353</a>    </span><span class="kw">pub fn </span>save_manifest(<span class="kw-2">&amp;</span><span class="self">self</span>, manifest: <span class="kw-2">&amp;</span>IndexManifest) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#354 id=354 data-nosnippet>354</a>        <span class="self">self</span>.ensure_directories()<span class="question-mark">?</span>;
+<a href=#355 id=355 data-nosnippet>355</a>        save_manifest_with_keyring(manifest, <span class="kw-2">&amp;</span><span class="self">self</span>.manifest_path(), <span class="self">self</span>.keyring().as_ref())
+<a href=#356 id=356 data-nosnippet>356</a>    }
+<a href=#357 id=357 data-nosnippet>357</a>
+<a href=#358 id=358 data-nosnippet>358</a>    <span class="doccomment">/// Save the string interner, returning the exact number of strings written.
+<a href=#359 id=359 data-nosnippet>359</a>    ///
+<a href=#360 id=360 data-nosnippet>360</a>    /// The file keeps every string of the file on disk at its position and
+<a href=#361 id=361 data-nosnippet>361</a>    /// appends the live strings that it lacks (Issue #4021). So an index file
+<a href=#362 id=362 data-nosnippet>362</a>    /// that an earlier process saved still resolves after this save.
+<a href=#363 id=363 data-nosnippet>363</a>    </span><span class="kw">pub fn </span>save_string_interner(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;u64&gt; {
+<a href=#364 id=364 data-nosnippet>364</a>        <span class="self">self</span>.ensure_directories()<span class="question-mark">?</span>;
+<a href=#365 id=365 data-nosnippet>365</a>        <span class="kw">let </span><span class="kw-2">mut </span>space = <span class="self">self</span>.file_space.lock();
+<a href=#366 id=366 data-nosnippet>366</a>        <span class="self">self</span>.seed_file_space(<span class="kw-2">&amp;mut </span>space);
+<a href=#367 id=367 data-nosnippet>367</a>        space.extend_from_live();
+<a href=#368 id=368 data-nosnippet>368</a>        save_string_table_with_keyring(
+<a href=#369 id=369 data-nosnippet>369</a>            <span class="kw-2">&amp;</span>space.data(),
+<a href=#370 id=370 data-nosnippet>370</a>            <span class="kw-2">&amp;</span><span class="self">self</span>.interner_path(),
+<a href=#371 id=371 data-nosnippet>371</a>            <span class="self">self</span>.keyring().as_ref(),
+<a href=#372 id=372 data-nosnippet>372</a>        )
+<a href=#373 id=373 data-nosnippet>373</a>    }
+<a href=#374 id=374 data-nosnippet>374</a>
+<a href=#375 id=375 data-nosnippet>375</a>    <span class="doccomment">/// The remap from live interner ids to the file ids of this directory.
+<a href=#376 id=376 data-nosnippet>376</a>    ///
+<a href=#377 id=377 data-nosnippet>377</a>    /// Apply it to graph, temporal and temporal adjacency data before they
+<a href=#378 id=378 data-nosnippet>378</a>    /// are written (Issue #4021). When a live string is not in the interner
+<a href=#379 id=379 data-nosnippet>379</a>    /// file yet, this saves the file first, so a written id always resolves.
+<a href=#380 id=380 data-nosnippet>380</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>live_to_file_remap(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;InternerRemap&gt; {
+<a href=#381 id=381 data-nosnippet>381</a>        <span class="kw">let </span><span class="kw-2">mut </span>space = <span class="self">self</span>.file_space.lock();
+<a href=#382 id=382 data-nosnippet>382</a>        <span class="self">self</span>.seed_file_space(<span class="kw-2">&amp;mut </span>space);
+<a href=#383 id=383 data-nosnippet>383</a>        <span class="kw">if </span>space.extend_from_live() {
+<a href=#384 id=384 data-nosnippet>384</a>            <span class="self">self</span>.ensure_directories()<span class="question-mark">?</span>;
+<a href=#385 id=385 data-nosnippet>385</a>            save_string_table_with_keyring(
+<a href=#386 id=386 data-nosnippet>386</a>                <span class="kw-2">&amp;</span>space.data(),
+<a href=#387 id=387 data-nosnippet>387</a>                <span class="kw-2">&amp;</span><span class="self">self</span>.interner_path(),
+<a href=#388 id=388 data-nosnippet>388</a>                <span class="self">self</span>.keyring().as_ref(),
+<a href=#389 id=389 data-nosnippet>389</a>            )<span class="question-mark">?</span>;
+<a href=#390 id=390 data-nosnippet>390</a>        }
+<a href=#391 id=391 data-nosnippet>391</a>        <span class="prelude-val">Ok</span>(space.live_to_file())
+<a href=#392 id=392 data-nosnippet>392</a>    }
+<a href=#393 id=393 data-nosnippet>393</a>
+<a href=#394 id=394 data-nosnippet>394</a>    <span class="doccomment">/// Reads the interner file on disk into `space` once. A manager that did
+<a href=#395 id=395 data-nosnippet>395</a>    /// not load the directory still keeps the positions of its files. A
+<a href=#396 id=396 data-nosnippet>396</a>    /// missing or unreadable file seeds an empty table, as before.
+<a href=#397 id=397 data-nosnippet>397</a>    </span><span class="kw">fn </span>seed_file_space(<span class="kw-2">&amp;</span><span class="self">self</span>, space: <span class="kw-2">&amp;mut </span>FileSpace) {
+<a href=#398 id=398 data-nosnippet>398</a>        <span class="kw">if </span>space.is_seeded() {
+<a href=#399 id=399 data-nosnippet>399</a>            <span class="kw">return</span>;
+<a href=#400 id=400 data-nosnippet>400</a>        }
+<a href=#401 id=401 data-nosnippet>401</a>        <span class="kw">let </span>strings =
+<a href=#402 id=402 data-nosnippet>402</a>            load_string_interner_with_keyring(<span class="kw-2">&amp;</span><span class="self">self</span>.interner_path(), <span class="self">self</span>.keyring().as_ref())
+<a href=#403 id=403 data-nosnippet>403</a>                .map(|data| data.strings)
+<a href=#404 id=404 data-nosnippet>404</a>                .unwrap_or_default();
+<a href=#405 id=405 data-nosnippet>405</a>        space.seed(strings);
+<a href=#406 id=406 data-nosnippet>406</a>    }
+<a href=#407 id=407 data-nosnippet>407</a>}
+<a href=#408 id=408 data-nosnippet>408</a>
+<a href=#409 id=409 data-nosnippet>409</a><span class="attr">#[cfg(test)]
+<a href=#410 id=410 data-nosnippet>410</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

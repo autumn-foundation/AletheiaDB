@@ -393,203 +393,220 @@
 <a href=#393 id=393 data-nosnippet>393</a>            .map(|entry| <span class="kw-2">*</span>entry.value())
 <a href=#394 id=394 data-nosnippet>394</a>    }
 <a href=#395 id=395 data-nosnippet>395</a>
-<a href=#396 id=396 data-nosnippet>396</a>    <span class="doccomment">/// Get the number of interned strings.
-<a href=#397 id=397 data-nosnippet>397</a>    </span><span class="kw">pub fn </span>len(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
-<a href=#398 id=398 data-nosnippet>398</a>        <span class="self">self</span>.string_to_id.len()
-<a href=#399 id=399 data-nosnippet>399</a>    }
-<a href=#400 id=400 data-nosnippet>400</a>
-<a href=#401 id=401 data-nosnippet>401</a>    <span class="doccomment">/// Check if the interner is empty.
-<a href=#402 id=402 data-nosnippet>402</a>    </span><span class="kw">pub fn </span>is_empty(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#403 id=403 data-nosnippet>403</a>        <span class="self">self</span>.string_to_id.is_empty()
-<a href=#404 id=404 data-nosnippet>404</a>    }
-<a href=#405 id=405 data-nosnippet>405</a>
-<a href=#406 id=406 data-nosnippet>406</a>    <span class="doccomment">/// Clear all interned strings.
-<a href=#407 id=407 data-nosnippet>407</a>    ///
-<a href=#408 id=408 data-nosnippet>408</a>    /// This invalidates all existing InternedString IDs!
-<a href=#409 id=409 data-nosnippet>409</a>    </span><span class="kw">pub fn </span>clear(<span class="kw-2">&amp;</span><span class="self">self</span>) {
-<a href=#410 id=410 data-nosnippet>410</a>        <span class="self">self</span>.string_to_id.clear();
-<a href=#411 id=411 data-nosnippet>411</a>        <span class="self">self</span>.id_to_string.clear();
-<a href=#412 id=412 data-nosnippet>412</a>        <span class="self">self</span>.next_id.store(<span class="number">0</span>, Ordering::Relaxed);
-<a href=#413 id=413 data-nosnippet>413</a>    }
-<a href=#414 id=414 data-nosnippet>414</a>
-<a href=#415 id=415 data-nosnippet>415</a>    <span class="doccomment">/// Get all interned strings in ID order.
-<a href=#416 id=416 data-nosnippet>416</a>    ///
-<a href=#417 id=417 data-nosnippet>417</a>    /// Returns a vector of strings sorted by their InternedString IDs.
-<a href=#418 id=418 data-nosnippet>418</a>    /// This is useful for persistence where we need to save and restore
-<a href=#419 id=419 data-nosnippet>419</a>    /// the interner state.
-<a href=#420 id=420 data-nosnippet>420</a>    ///
-<a href=#421 id=421 data-nosnippet>421</a>    /// This method is thread-safe and consistent. It waits for any concurrent
-<a href=#422 id=422 data-nosnippet>422</a>    /// interning operations to complete to ensure there are no "holes" in the
-<a href=#423 id=423 data-nosnippet>423</a>    /// returned sequence.
-<a href=#424 id=424 data-nosnippet>424</a>    </span><span class="kw">pub fn </span>get_all_strings(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Vec&lt;String&gt; {
-<a href=#425 id=425 data-nosnippet>425</a>        <span class="comment">// Use next_id to estimate the required size.
-<a href=#426 id=426 data-nosnippet>426</a>        </span><span class="kw">let </span>max_id = <span class="self">self</span>.next_id.load(Ordering::Relaxed) <span class="kw">as </span>usize;
-<a href=#427 id=427 data-nosnippet>427</a>
-<a href=#428 id=428 data-nosnippet>428</a>        <span class="comment">// Use Option&lt;String&gt; to track which IDs we've actually found.
-<a href=#429 id=429 data-nosnippet>429</a>        // Initialize with None to distinguish "not found" from "empty string".
-<a href=#430 id=430 data-nosnippet>430</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>strings: Vec&lt;<span class="prelude-ty">Option</span>&lt;String&gt;&gt; = <span class="macro">vec!</span>[<span class="prelude-val">None</span>; max_id];
-<a href=#431 id=431 data-nosnippet>431</a>
-<a href=#432 id=432 data-nosnippet>432</a>        <span class="comment">// First pass: collect all (id, string) pairs currently in the map
-<a href=#433 id=433 data-nosnippet>433</a>        </span><span class="kw">for </span>entry <span class="kw">in </span><span class="self">self</span>.id_to_string.iter() {
-<a href=#434 id=434 data-nosnippet>434</a>            <span class="kw">let </span>id = entry.key().as_u32() <span class="kw">as </span>usize;
-<a href=#435 id=435 data-nosnippet>435</a>
-<a href=#436 id=436 data-nosnippet>436</a>            <span class="kw">if </span>id &lt; strings.len() {
-<a href=#437 id=437 data-nosnippet>437</a>                strings[id] = <span class="prelude-val">Some</span>(entry.value().to_string());
-<a href=#438 id=438 data-nosnippet>438</a>            } <span class="kw">else </span>{
-<a href=#439 id=439 data-nosnippet>439</a>                <span class="comment">// Handle race condition where an ID was added after we read next_id
-<a href=#440 id=440 data-nosnippet>440</a>                </span>strings.resize(id + <span class="number">1</span>, <span class="prelude-val">None</span>);
-<a href=#441 id=441 data-nosnippet>441</a>                strings[id] = <span class="prelude-val">Some</span>(entry.value().to_string());
-<a href=#442 id=442 data-nosnippet>442</a>            }
-<a href=#443 id=443 data-nosnippet>443</a>        }
+<a href=#396 id=396 data-nosnippet>396</a>    <span class="doccomment">/// The interned text of `string`, shared with the interner, if `string`
+<a href=#397 id=397 data-nosnippet>397</a>    /// has been interned.
+<a href=#398 id=398 data-nosnippet>398</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>shared(<span class="kw-2">&amp;</span><span class="self">self</span>, string: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;Arc&lt;str&gt;&gt; {
+<a href=#399 id=399 data-nosnippet>399</a>        <span class="self">self</span>.string_to_id
+<a href=#400 id=400 data-nosnippet>400</a>            .get(string)
+<a href=#401 id=401 data-nosnippet>401</a>            .map(|entry| Arc::clone(entry.key()))
+<a href=#402 id=402 data-nosnippet>402</a>    }
+<a href=#403 id=403 data-nosnippet>403</a>
+<a href=#404 id=404 data-nosnippet>404</a>    <span class="doccomment">/// Get the number of interned strings.
+<a href=#405 id=405 data-nosnippet>405</a>    </span><span class="kw">pub fn </span>len(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
+<a href=#406 id=406 data-nosnippet>406</a>        <span class="self">self</span>.string_to_id.len()
+<a href=#407 id=407 data-nosnippet>407</a>    }
+<a href=#408 id=408 data-nosnippet>408</a>
+<a href=#409 id=409 data-nosnippet>409</a>    <span class="doccomment">/// Check if the interner is empty.
+<a href=#410 id=410 data-nosnippet>410</a>    </span><span class="kw">pub fn </span>is_empty(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#411 id=411 data-nosnippet>411</a>        <span class="self">self</span>.string_to_id.is_empty()
+<a href=#412 id=412 data-nosnippet>412</a>    }
+<a href=#413 id=413 data-nosnippet>413</a>
+<a href=#414 id=414 data-nosnippet>414</a>    <span class="doccomment">/// Clear all interned strings.
+<a href=#415 id=415 data-nosnippet>415</a>    ///
+<a href=#416 id=416 data-nosnippet>416</a>    /// This invalidates all existing InternedString IDs!
+<a href=#417 id=417 data-nosnippet>417</a>    </span><span class="kw">pub fn </span>clear(<span class="kw-2">&amp;</span><span class="self">self</span>) {
+<a href=#418 id=418 data-nosnippet>418</a>        <span class="self">self</span>.string_to_id.clear();
+<a href=#419 id=419 data-nosnippet>419</a>        <span class="self">self</span>.id_to_string.clear();
+<a href=#420 id=420 data-nosnippet>420</a>        <span class="self">self</span>.next_id.store(<span class="number">0</span>, Ordering::Relaxed);
+<a href=#421 id=421 data-nosnippet>421</a>    }
+<a href=#422 id=422 data-nosnippet>422</a>
+<a href=#423 id=423 data-nosnippet>423</a>    <span class="doccomment">/// Get all interned strings in ID order.
+<a href=#424 id=424 data-nosnippet>424</a>    ///
+<a href=#425 id=425 data-nosnippet>425</a>    /// Returns a vector of strings sorted by their InternedString IDs.
+<a href=#426 id=426 data-nosnippet>426</a>    /// This is useful for persistence where we need to save and restore
+<a href=#427 id=427 data-nosnippet>427</a>    /// the interner state.
+<a href=#428 id=428 data-nosnippet>428</a>    ///
+<a href=#429 id=429 data-nosnippet>429</a>    /// This method is thread-safe and consistent. It waits for any concurrent
+<a href=#430 id=430 data-nosnippet>430</a>    /// interning operations to complete to ensure there are no "holes" in the
+<a href=#431 id=431 data-nosnippet>431</a>    /// returned sequence.
+<a href=#432 id=432 data-nosnippet>432</a>    </span><span class="kw">pub fn </span>get_all_strings(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Vec&lt;String&gt; {
+<a href=#433 id=433 data-nosnippet>433</a>        <span class="self">self</span>.get_all_shared()
+<a href=#434 id=434 data-nosnippet>434</a>            .iter()
+<a href=#435 id=435 data-nosnippet>435</a>            .map(|s| s.to_string())
+<a href=#436 id=436 data-nosnippet>436</a>            .collect()
+<a href=#437 id=437 data-nosnippet>437</a>    }
+<a href=#438 id=438 data-nosnippet>438</a>
+<a href=#439 id=439 data-nosnippet>439</a>    <span class="doccomment">/// [`get_all_strings`](Self::get_all_strings) without a copy of the text:
+<a href=#440 id=440 data-nosnippet>440</a>    /// each string is shared with the interner.
+<a href=#441 id=441 data-nosnippet>441</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>get_all_shared(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Vec&lt;Arc&lt;str&gt;&gt; {
+<a href=#442 id=442 data-nosnippet>442</a>        <span class="comment">// Use next_id to estimate the required size.
+<a href=#443 id=443 data-nosnippet>443</a>        </span><span class="kw">let </span>max_id = <span class="self">self</span>.next_id.load(Ordering::Relaxed) <span class="kw">as </span>usize;
 <a href=#444 id=444 data-nosnippet>444</a>
-<a href=#445 id=445 data-nosnippet>445</a>        <span class="comment">// Second pass: Check for holes and resolve them.
-<a href=#446 id=446 data-nosnippet>446</a>        // Holes occur because intern() increments next_id BEFORE inserting into the map.
-<a href=#447 id=447 data-nosnippet>447</a>        // If we see a hole at index i &lt; strings.len(), it means an insert is in progress.
-<a href=#448 id=448 data-nosnippet>448</a>        // We must wait for it to complete to return a consistent snapshot.
-<a href=#449 id=449 data-nosnippet>449</a>        </span><span class="kw">for </span>(id, val) <span class="kw">in </span>strings.iter_mut().enumerate() {
-<a href=#450 id=450 data-nosnippet>450</a>            <span class="kw">if </span>val.is_none() {
-<a href=#451 id=451 data-nosnippet>451</a>                <span class="comment">// Spin-wait for the missing ID to appear.
-<a href=#452 id=452 data-nosnippet>452</a>                // In practice this is very short (just the time for a DashMap insert).
-<a href=#453 id=453 data-nosnippet>453</a>                </span><span class="kw">let </span>started = std::time::Instant::now();
-<a href=#454 id=454 data-nosnippet>454</a>                <span class="kw">loop </span>{
-<a href=#455 id=455 data-nosnippet>455</a>                    <span class="comment">// Check if ID is still within valid range. If next_id has been rolled back
-<a href=#456 id=456 data-nosnippet>456</a>                    // (e.g. due to capacity exceeded), we should stop waiting.
-<a href=#457 id=457 data-nosnippet>457</a>                    // Note: We use relaxed ordering as we are in a spin loop.
-<a href=#458 id=458 data-nosnippet>458</a>                    </span><span class="kw">let </span>current_max_id = <span class="self">self</span>.next_id.load(Ordering::Relaxed) <span class="kw">as </span>usize;
-<a href=#459 id=459 data-nosnippet>459</a>                    <span class="kw">if </span>id &gt;= current_max_id {
-<a href=#460 id=460 data-nosnippet>460</a>                        <span class="comment">// The ID was rolled back or invalid, stop waiting.
-<a href=#461 id=461 data-nosnippet>461</a>                        </span><span class="kw">break</span>;
-<a href=#462 id=462 data-nosnippet>462</a>                    }
-<a href=#463 id=463 data-nosnippet>463</a>
-<a href=#464 id=464 data-nosnippet>464</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(entry) = <span class="self">self</span>.id_to_string.get(<span class="kw-2">&amp;</span>InternedString::from_raw(id <span class="kw">as </span>u32))
-<a href=#465 id=465 data-nosnippet>465</a>                    {
-<a href=#466 id=466 data-nosnippet>466</a>                        <span class="kw-2">*</span>val = <span class="prelude-val">Some</span>(entry.value().to_string());
-<a href=#467 id=467 data-nosnippet>467</a>                        <span class="kw">break</span>;
-<a href=#468 id=468 data-nosnippet>468</a>                    }
-<a href=#469 id=469 data-nosnippet>469</a>
-<a href=#470 id=470 data-nosnippet>470</a>                    <span class="comment">// Yield to allow the writer thread to proceed
-<a href=#471 id=471 data-nosnippet>471</a>                    </span>std::thread::yield_now();
-<a href=#472 id=472 data-nosnippet>472</a>
-<a href=#473 id=473 data-nosnippet>473</a>                    <span class="comment">// Safety valve: don't spin forever if something is truly broken
-<a href=#474 id=474 data-nosnippet>474</a>                    </span><span class="kw">if </span>started.elapsed() &gt; MAX_SPIN_WAIT {
-<a href=#475 id=475 data-nosnippet>475</a>                        <span class="macro">panic!</span>(
-<a href=#476 id=476 data-nosnippet>476</a>                            <span class="string">"Deadlock detected in get_all_strings: ID {id} never appeared after {MAX_SPIN_WAIT:?}. \
-<a href=#477 id=477 data-nosnippet>477</a>                             This indicates a bug in the interner logic (e.g. rolled back ID not properly handled)."
-<a href=#478 id=478 data-nosnippet>478</a>                        </span>);
+<a href=#445 id=445 data-nosnippet>445</a>        <span class="comment">// Use Option to track which IDs we've actually found.
+<a href=#446 id=446 data-nosnippet>446</a>        // Initialize with None to distinguish "not found" from "empty string".
+<a href=#447 id=447 data-nosnippet>447</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>strings: Vec&lt;<span class="prelude-ty">Option</span>&lt;Arc&lt;str&gt;&gt;&gt; = <span class="macro">vec!</span>[<span class="prelude-val">None</span>; max_id];
+<a href=#448 id=448 data-nosnippet>448</a>
+<a href=#449 id=449 data-nosnippet>449</a>        <span class="comment">// First pass: collect all (id, string) pairs currently in the map
+<a href=#450 id=450 data-nosnippet>450</a>        </span><span class="kw">for </span>entry <span class="kw">in </span><span class="self">self</span>.id_to_string.iter() {
+<a href=#451 id=451 data-nosnippet>451</a>            <span class="kw">let </span>id = entry.key().as_u32() <span class="kw">as </span>usize;
+<a href=#452 id=452 data-nosnippet>452</a>
+<a href=#453 id=453 data-nosnippet>453</a>            <span class="kw">if </span>id &lt; strings.len() {
+<a href=#454 id=454 data-nosnippet>454</a>                strings[id] = <span class="prelude-val">Some</span>(Arc::clone(entry.value()));
+<a href=#455 id=455 data-nosnippet>455</a>            } <span class="kw">else </span>{
+<a href=#456 id=456 data-nosnippet>456</a>                <span class="comment">// Handle race condition where an ID was added after we read next_id
+<a href=#457 id=457 data-nosnippet>457</a>                </span>strings.resize(id + <span class="number">1</span>, <span class="prelude-val">None</span>);
+<a href=#458 id=458 data-nosnippet>458</a>                strings[id] = <span class="prelude-val">Some</span>(Arc::clone(entry.value()));
+<a href=#459 id=459 data-nosnippet>459</a>            }
+<a href=#460 id=460 data-nosnippet>460</a>        }
+<a href=#461 id=461 data-nosnippet>461</a>
+<a href=#462 id=462 data-nosnippet>462</a>        <span class="comment">// Second pass: Check for holes and resolve them.
+<a href=#463 id=463 data-nosnippet>463</a>        // Holes occur because intern() increments next_id BEFORE inserting into the map.
+<a href=#464 id=464 data-nosnippet>464</a>        // If we see a hole at index i &lt; strings.len(), it means an insert is in progress.
+<a href=#465 id=465 data-nosnippet>465</a>        // We must wait for it to complete to return a consistent snapshot.
+<a href=#466 id=466 data-nosnippet>466</a>        </span><span class="kw">for </span>(id, val) <span class="kw">in </span>strings.iter_mut().enumerate() {
+<a href=#467 id=467 data-nosnippet>467</a>            <span class="kw">if </span>val.is_none() {
+<a href=#468 id=468 data-nosnippet>468</a>                <span class="comment">// Spin-wait for the missing ID to appear.
+<a href=#469 id=469 data-nosnippet>469</a>                // In practice this is very short (just the time for a DashMap insert).
+<a href=#470 id=470 data-nosnippet>470</a>                </span><span class="kw">let </span>started = std::time::Instant::now();
+<a href=#471 id=471 data-nosnippet>471</a>                <span class="kw">loop </span>{
+<a href=#472 id=472 data-nosnippet>472</a>                    <span class="comment">// Check if ID is still within valid range. If next_id has been rolled back
+<a href=#473 id=473 data-nosnippet>473</a>                    // (e.g. due to capacity exceeded), we should stop waiting.
+<a href=#474 id=474 data-nosnippet>474</a>                    // Note: We use relaxed ordering as we are in a spin loop.
+<a href=#475 id=475 data-nosnippet>475</a>                    </span><span class="kw">let </span>current_max_id = <span class="self">self</span>.next_id.load(Ordering::Relaxed) <span class="kw">as </span>usize;
+<a href=#476 id=476 data-nosnippet>476</a>                    <span class="kw">if </span>id &gt;= current_max_id {
+<a href=#477 id=477 data-nosnippet>477</a>                        <span class="comment">// The ID was rolled back or invalid, stop waiting.
+<a href=#478 id=478 data-nosnippet>478</a>                        </span><span class="kw">break</span>;
 <a href=#479 id=479 data-nosnippet>479</a>                    }
-<a href=#480 id=480 data-nosnippet>480</a>                }
-<a href=#481 id=481 data-nosnippet>481</a>            }
-<a href=#482 id=482 data-nosnippet>482</a>        }
-<a href=#483 id=483 data-nosnippet>483</a>
-<a href=#484 id=484 data-nosnippet>484</a>        <span class="comment">// Return only the strings that were successfully resolved.
-<a href=#485 id=485 data-nosnippet>485</a>        // This implicitly handles rolled-back IDs by filtering out the Nones.
-<a href=#486 id=486 data-nosnippet>486</a>        </span>strings.into_iter().flatten().collect()
-<a href=#487 id=487 data-nosnippet>487</a>    }
-<a href=#488 id=488 data-nosnippet>488</a>
-<a href=#489 id=489 data-nosnippet>489</a>    <span class="doccomment">/// Pre-intern common strings at startup to avoid initial allocation overhead.
-<a href=#490 id=490 data-nosnippet>490</a>    ///
-<a href=#491 id=491 data-nosnippet>491</a>    /// This method interns frequently used property keys and labels that are
-<a href=#492 id=492 data-nosnippet>492</a>    /// commonly accessed throughout the database's operational lifetime. By
-<a href=#493 id=493 data-nosnippet>493</a>    /// pre-interning these strings, we eliminate the "allocation + hash + insert"
-<a href=#494 id=494 data-nosnippet>494</a>    /// penalty on first access, providing predictable startup performance.
-<a href=#495 id=495 data-nosnippet>495</a>    ///
-<a href=#496 id=496 data-nosnippet>496</a>    /// The list of common strings is defined in [`COMMON_STRINGS`] and includes:
-<a href=#497 id=497 data-nosnippet>497</a>    /// - Property keys: "name", "id", "type", "label"
-<a href=#498 id=498 data-nosnippet>498</a>    /// - Timestamps: "created_at", "updated_at"
-<a href=#499 id=499 data-nosnippet>499</a>    /// - Temporal: "valid_from", "valid_to", "tx_from", "tx_to"
-<a href=#500 id=500 data-nosnippet>500</a>    ///
-<a href=#501 id=501 data-nosnippet>501</a>    /// This method is idempotent - calling it multiple times will not duplicate
-<a href=#502 id=502 data-nosnippet>502</a>    /// strings or change their IDs.
-<a href=#503 id=503 data-nosnippet>503</a>    ///
-<a href=#504 id=504 data-nosnippet>504</a>    /// # Performance Impact
-<a href=#505 id=505 data-nosnippet>505</a>    ///
-<a href=#506 id=506 data-nosnippet>506</a>    /// The performance impact is minimal and only affects the initial access cost
-<a href=#507 id=507 data-nosnippet>507</a>    /// for each string. Subsequent accesses remain efficient with O(1) lookups.
-<a href=#508 id=508 data-nosnippet>508</a>    ///
-<a href=#509 id=509 data-nosnippet>509</a>    /// # Example
-<a href=#510 id=510 data-nosnippet>510</a>    ///
-<a href=#511 id=511 data-nosnippet>511</a>    /// ```
-<a href=#512 id=512 data-nosnippet>512</a>    /// use aletheiadb::core::interning::StringInterner;
-<a href=#513 id=513 data-nosnippet>513</a>    ///
-<a href=#514 id=514 data-nosnippet>514</a>    /// let interner = StringInterner::new();
-<a href=#515 id=515 data-nosnippet>515</a>    /// interner.warm_common_strings();
-<a href=#516 id=516 data-nosnippet>516</a>    ///
-<a href=#517 id=517 data-nosnippet>517</a>    /// // These strings are now pre-interned (no allocation on first access)
-<a href=#518 id=518 data-nosnippet>518</a>    /// let id = interner.intern("name").unwrap();
-<a href=#519 id=519 data-nosnippet>519</a>    /// ```
-<a href=#520 id=520 data-nosnippet>520</a>    </span><span class="kw">pub fn </span>warm_common_strings(<span class="kw-2">&amp;</span><span class="self">self</span>) {
-<a href=#521 id=521 data-nosnippet>521</a>        <span class="comment">// Intern each common string using intern_unchecked since these are
-<a href=#522 id=522 data-nosnippet>522</a>        // known-good strings from a trusted internal source
-<a href=#523 id=523 data-nosnippet>523</a>        </span><span class="kw">for </span>s <span class="kw">in </span>COMMON_STRINGS {
-<a href=#524 id=524 data-nosnippet>524</a>            <span class="kw">let </span>_id = <span class="self">self</span>.intern_unchecked(s);
-<a href=#525 id=525 data-nosnippet>525</a>        }
-<a href=#526 id=526 data-nosnippet>526</a>    }
-<a href=#527 id=527 data-nosnippet>527</a>}
-<a href=#528 id=528 data-nosnippet>528</a>
-<a href=#529 id=529 data-nosnippet>529</a><span class="kw">impl </span>Default <span class="kw">for </span>StringInterner {
-<a href=#530 id=530 data-nosnippet>530</a>    <span class="kw">fn </span>default() -&gt; <span class="self">Self </span>{
-<a href=#531 id=531 data-nosnippet>531</a>        <span class="self">Self</span>::new()
-<a href=#532 id=532 data-nosnippet>532</a>    }
-<a href=#533 id=533 data-nosnippet>533</a>}
-<a href=#534 id=534 data-nosnippet>534</a>
-<a href=#535 id=535 data-nosnippet>535</a><span class="doccomment">/// Global string interner instance.
-<a href=#536 id=536 data-nosnippet>536</a>///
-<a href=#537 id=537 data-nosnippet>537</a>/// This can be used throughout the application for interning labels,
-<a href=#538 id=538 data-nosnippet>538</a>/// property keys, and other frequently repeated strings.
-<a href=#539 id=539 data-nosnippet>539</a>///
-<a href=#540 id=540 data-nosnippet>540</a>/// # Example
-<a href=#541 id=541 data-nosnippet>541</a>///
-<a href=#542 id=542 data-nosnippet>542</a>/// ```ignore
-<a href=#543 id=543 data-nosnippet>543</a>/// use aletheiadb::core::interning::GLOBAL_INTERNER;
-<a href=#544 id=544 data-nosnippet>544</a>///
-<a href=#545 id=545 data-nosnippet>545</a>/// let id1 = GLOBAL_INTERNER.intern("Person").unwrap();
-<a href=#546 id=546 data-nosnippet>546</a>/// let id2 = GLOBAL_INTERNER.intern("Person").unwrap();
-<a href=#547 id=547 data-nosnippet>547</a>/// assert_eq!(id1, id2); // Same string gets same ID
-<a href=#548 id=548 data-nosnippet>548</a>///
-<a href=#549 id=549 data-nosnippet>549</a>/// let string = GLOBAL_INTERNER.resolve(id1).unwrap();
-<a href=#550 id=550 data-nosnippet>550</a>/// assert_eq!(string.as_ref(), "Person");
-<a href=#551 id=551 data-nosnippet>551</a>/// ```
-<a href=#552 id=552 data-nosnippet>552</a></span><span class="kw">use </span>std::sync::LazyLock;
-<a href=#553 id=553 data-nosnippet>553</a>
-<a href=#554 id=554 data-nosnippet>554</a><span class="doccomment">/// Environment variable to configure the maximum number of interned strings.
-<a href=#555 id=555 data-nosnippet>555</a>///
-<a href=#556 id=556 data-nosnippet>556</a>/// Set `ALETHEIADB_MAX_INTERNED_STRINGS` to override the default limit of
-<a href=#557 id=557 data-nosnippet>557</a>/// 10,000,000. This seeds the process-global interner for embedded users who
-<a href=#558 id=558 data-nosnippet>558</a>/// never open a database; when a database is opened, `open()` reconfigures the
-<a href=#559 id=559 data-nosnippet>559</a>/// cap from `persistence.max_interned_strings` (which wins).
-<a href=#560 id=560 data-nosnippet>560</a>/// This is useful for large knowledge graphs with many unique labels or property keys.
+<a href=#480 id=480 data-nosnippet>480</a>
+<a href=#481 id=481 data-nosnippet>481</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(entry) = <span class="self">self</span>.id_to_string.get(<span class="kw-2">&amp;</span>InternedString::from_raw(id <span class="kw">as </span>u32))
+<a href=#482 id=482 data-nosnippet>482</a>                    {
+<a href=#483 id=483 data-nosnippet>483</a>                        <span class="kw-2">*</span>val = <span class="prelude-val">Some</span>(Arc::clone(entry.value()));
+<a href=#484 id=484 data-nosnippet>484</a>                        <span class="kw">break</span>;
+<a href=#485 id=485 data-nosnippet>485</a>                    }
+<a href=#486 id=486 data-nosnippet>486</a>
+<a href=#487 id=487 data-nosnippet>487</a>                    <span class="comment">// Yield to allow the writer thread to proceed
+<a href=#488 id=488 data-nosnippet>488</a>                    </span>std::thread::yield_now();
+<a href=#489 id=489 data-nosnippet>489</a>
+<a href=#490 id=490 data-nosnippet>490</a>                    <span class="comment">// Safety valve: don't spin forever if something is truly broken
+<a href=#491 id=491 data-nosnippet>491</a>                    </span><span class="kw">if </span>started.elapsed() &gt; MAX_SPIN_WAIT {
+<a href=#492 id=492 data-nosnippet>492</a>                        <span class="macro">panic!</span>(
+<a href=#493 id=493 data-nosnippet>493</a>                            <span class="string">"Deadlock detected in get_all_strings: ID {id} never appeared after {MAX_SPIN_WAIT:?}. \
+<a href=#494 id=494 data-nosnippet>494</a>                             This indicates a bug in the interner logic (e.g. rolled back ID not properly handled)."
+<a href=#495 id=495 data-nosnippet>495</a>                        </span>);
+<a href=#496 id=496 data-nosnippet>496</a>                    }
+<a href=#497 id=497 data-nosnippet>497</a>                }
+<a href=#498 id=498 data-nosnippet>498</a>            }
+<a href=#499 id=499 data-nosnippet>499</a>        }
+<a href=#500 id=500 data-nosnippet>500</a>
+<a href=#501 id=501 data-nosnippet>501</a>        <span class="comment">// Return only the strings that were successfully resolved.
+<a href=#502 id=502 data-nosnippet>502</a>        // This implicitly handles rolled-back IDs by filtering out the Nones.
+<a href=#503 id=503 data-nosnippet>503</a>        </span>strings.into_iter().flatten().collect()
+<a href=#504 id=504 data-nosnippet>504</a>    }
+<a href=#505 id=505 data-nosnippet>505</a>
+<a href=#506 id=506 data-nosnippet>506</a>    <span class="doccomment">/// Pre-intern common strings at startup to avoid initial allocation overhead.
+<a href=#507 id=507 data-nosnippet>507</a>    ///
+<a href=#508 id=508 data-nosnippet>508</a>    /// This method interns frequently used property keys and labels that are
+<a href=#509 id=509 data-nosnippet>509</a>    /// commonly accessed throughout the database's operational lifetime. By
+<a href=#510 id=510 data-nosnippet>510</a>    /// pre-interning these strings, we eliminate the "allocation + hash + insert"
+<a href=#511 id=511 data-nosnippet>511</a>    /// penalty on first access, providing predictable startup performance.
+<a href=#512 id=512 data-nosnippet>512</a>    ///
+<a href=#513 id=513 data-nosnippet>513</a>    /// The list of common strings is defined in [`COMMON_STRINGS`] and includes:
+<a href=#514 id=514 data-nosnippet>514</a>    /// - Property keys: "name", "id", "type", "label"
+<a href=#515 id=515 data-nosnippet>515</a>    /// - Timestamps: "created_at", "updated_at"
+<a href=#516 id=516 data-nosnippet>516</a>    /// - Temporal: "valid_from", "valid_to", "tx_from", "tx_to"
+<a href=#517 id=517 data-nosnippet>517</a>    ///
+<a href=#518 id=518 data-nosnippet>518</a>    /// This method is idempotent - calling it multiple times will not duplicate
+<a href=#519 id=519 data-nosnippet>519</a>    /// strings or change their IDs.
+<a href=#520 id=520 data-nosnippet>520</a>    ///
+<a href=#521 id=521 data-nosnippet>521</a>    /// # Performance Impact
+<a href=#522 id=522 data-nosnippet>522</a>    ///
+<a href=#523 id=523 data-nosnippet>523</a>    /// The performance impact is minimal and only affects the initial access cost
+<a href=#524 id=524 data-nosnippet>524</a>    /// for each string. Subsequent accesses remain efficient with O(1) lookups.
+<a href=#525 id=525 data-nosnippet>525</a>    ///
+<a href=#526 id=526 data-nosnippet>526</a>    /// # Example
+<a href=#527 id=527 data-nosnippet>527</a>    ///
+<a href=#528 id=528 data-nosnippet>528</a>    /// ```
+<a href=#529 id=529 data-nosnippet>529</a>    /// use aletheiadb::core::interning::StringInterner;
+<a href=#530 id=530 data-nosnippet>530</a>    ///
+<a href=#531 id=531 data-nosnippet>531</a>    /// let interner = StringInterner::new();
+<a href=#532 id=532 data-nosnippet>532</a>    /// interner.warm_common_strings();
+<a href=#533 id=533 data-nosnippet>533</a>    ///
+<a href=#534 id=534 data-nosnippet>534</a>    /// // These strings are now pre-interned (no allocation on first access)
+<a href=#535 id=535 data-nosnippet>535</a>    /// let id = interner.intern("name").unwrap();
+<a href=#536 id=536 data-nosnippet>536</a>    /// ```
+<a href=#537 id=537 data-nosnippet>537</a>    </span><span class="kw">pub fn </span>warm_common_strings(<span class="kw-2">&amp;</span><span class="self">self</span>) {
+<a href=#538 id=538 data-nosnippet>538</a>        <span class="comment">// Intern each common string using intern_unchecked since these are
+<a href=#539 id=539 data-nosnippet>539</a>        // known-good strings from a trusted internal source
+<a href=#540 id=540 data-nosnippet>540</a>        </span><span class="kw">for </span>s <span class="kw">in </span>COMMON_STRINGS {
+<a href=#541 id=541 data-nosnippet>541</a>            <span class="kw">let </span>_id = <span class="self">self</span>.intern_unchecked(s);
+<a href=#542 id=542 data-nosnippet>542</a>        }
+<a href=#543 id=543 data-nosnippet>543</a>    }
+<a href=#544 id=544 data-nosnippet>544</a>}
+<a href=#545 id=545 data-nosnippet>545</a>
+<a href=#546 id=546 data-nosnippet>546</a><span class="kw">impl </span>Default <span class="kw">for </span>StringInterner {
+<a href=#547 id=547 data-nosnippet>547</a>    <span class="kw">fn </span>default() -&gt; <span class="self">Self </span>{
+<a href=#548 id=548 data-nosnippet>548</a>        <span class="self">Self</span>::new()
+<a href=#549 id=549 data-nosnippet>549</a>    }
+<a href=#550 id=550 data-nosnippet>550</a>}
+<a href=#551 id=551 data-nosnippet>551</a>
+<a href=#552 id=552 data-nosnippet>552</a><span class="doccomment">/// Global string interner instance.
+<a href=#553 id=553 data-nosnippet>553</a>///
+<a href=#554 id=554 data-nosnippet>554</a>/// This can be used throughout the application for interning labels,
+<a href=#555 id=555 data-nosnippet>555</a>/// property keys, and other frequently repeated strings.
+<a href=#556 id=556 data-nosnippet>556</a>///
+<a href=#557 id=557 data-nosnippet>557</a>/// # Example
+<a href=#558 id=558 data-nosnippet>558</a>///
+<a href=#559 id=559 data-nosnippet>559</a>/// ```ignore
+<a href=#560 id=560 data-nosnippet>560</a>/// use aletheiadb::core::interning::GLOBAL_INTERNER;
 <a href=#561 id=561 data-nosnippet>561</a>///
-<a href=#562 id=562 data-nosnippet>562</a>/// Example: `ALETHEIADB_MAX_INTERNED_STRINGS=1000000`
-<a href=#563 id=563 data-nosnippet>563</a></span><span class="kw">pub const </span>MAX_INTERNED_STRINGS_ENV: <span class="kw-2">&amp;</span>str = <span class="string">"ALETHEIADB_MAX_INTERNED_STRINGS"</span>;
-<a href=#564 id=564 data-nosnippet>564</a>
-<a href=#565 id=565 data-nosnippet>565</a><span class="doccomment">/// Global string interner for sharing common strings across the database.
-<a href=#566 id=566 data-nosnippet>566</a>///
-<a href=#567 id=567 data-nosnippet>567</a>/// This static provides a single, thread-safe string interner that can be used
-<a href=#568 id=568 data-nosnippet>568</a>/// throughout the application to deduplicate common strings like labels and property keys.
-<a href=#569 id=569 data-nosnippet>569</a>///
-<a href=#570 id=570 data-nosnippet>570</a>/// The global interner is automatically warmed at initialization with common strings
-<a href=#571 id=571 data-nosnippet>571</a>/// such as "name", "id", "type", "label", "created_at", "updated_at", "valid_from",
-<a href=#572 id=572 data-nosnippet>572</a>/// "valid_to", "tx_from", and "tx_to" to provide predictable startup performance.
-<a href=#573 id=573 data-nosnippet>573</a>///
-<a href=#574 id=574 data-nosnippet>574</a>/// ## Configuration
-<a href=#575 id=575 data-nosnippet>575</a>///
-<a href=#576 id=576 data-nosnippet>576</a>/// The maximum capacity can be configured via the `ALETHEIADB_MAX_INTERNED_STRINGS`
-<a href=#577 id=577 data-nosnippet>577</a>/// environment variable. If not set, defaults to 10,000,000. Opening a database
-<a href=#578 id=578 data-nosnippet>578</a>/// further reconfigures it from `persistence.max_interned_strings`.
-<a href=#579 id=579 data-nosnippet>579</a></span><span class="kw">pub static </span>GLOBAL_INTERNER: LazyLock&lt;StringInterner&gt; = LazyLock::new(|| {
-<a href=#580 id=580 data-nosnippet>580</a>    <span class="kw">let </span>max_capacity = std::env::var(MAX_INTERNED_STRINGS_ENV)
-<a href=#581 id=581 data-nosnippet>581</a>        .ok()
-<a href=#582 id=582 data-nosnippet>582</a>        .and_then(|s| s.parse::&lt;usize&gt;().ok())
-<a href=#583 id=583 data-nosnippet>583</a>        .unwrap_or(DEFAULT_MAX_INTERNED_STRINGS);
-<a href=#584 id=584 data-nosnippet>584</a>
-<a href=#585 id=585 data-nosnippet>585</a>    <span class="kw">let </span>interner = StringInterner::with_max_capacity(max_capacity);
-<a href=#586 id=586 data-nosnippet>586</a>    interner.warm_common_strings();
-<a href=#587 id=587 data-nosnippet>587</a>    interner
-<a href=#588 id=588 data-nosnippet>588</a>});
-<a href=#589 id=589 data-nosnippet>589</a>
-<a href=#590 id=590 data-nosnippet>590</a><span class="attr">#[cfg(test)]
-<a href=#591 id=591 data-nosnippet>591</a></span><span class="kw">mod </span>tests;
-<a href=#592 id=592 data-nosnippet>592</a>
-<a href=#593 id=593 data-nosnippet>593</a><span class="attr">#[cfg(test)]
-<a href=#594 id=594 data-nosnippet>594</a></span><span class="kw">mod </span>mutant_kill_tests;
+<a href=#562 id=562 data-nosnippet>562</a>/// let id1 = GLOBAL_INTERNER.intern("Person").unwrap();
+<a href=#563 id=563 data-nosnippet>563</a>/// let id2 = GLOBAL_INTERNER.intern("Person").unwrap();
+<a href=#564 id=564 data-nosnippet>564</a>/// assert_eq!(id1, id2); // Same string gets same ID
+<a href=#565 id=565 data-nosnippet>565</a>///
+<a href=#566 id=566 data-nosnippet>566</a>/// let string = GLOBAL_INTERNER.resolve(id1).unwrap();
+<a href=#567 id=567 data-nosnippet>567</a>/// assert_eq!(string.as_ref(), "Person");
+<a href=#568 id=568 data-nosnippet>568</a>/// ```
+<a href=#569 id=569 data-nosnippet>569</a></span><span class="kw">use </span>std::sync::LazyLock;
+<a href=#570 id=570 data-nosnippet>570</a>
+<a href=#571 id=571 data-nosnippet>571</a><span class="doccomment">/// Environment variable to configure the maximum number of interned strings.
+<a href=#572 id=572 data-nosnippet>572</a>///
+<a href=#573 id=573 data-nosnippet>573</a>/// Set `ALETHEIADB_MAX_INTERNED_STRINGS` to override the default limit of
+<a href=#574 id=574 data-nosnippet>574</a>/// 10,000,000. This seeds the process-global interner for embedded users who
+<a href=#575 id=575 data-nosnippet>575</a>/// never open a database; when a database is opened, `open()` reconfigures the
+<a href=#576 id=576 data-nosnippet>576</a>/// cap from `persistence.max_interned_strings` (which wins).
+<a href=#577 id=577 data-nosnippet>577</a>/// This is useful for large knowledge graphs with many unique labels or property keys.
+<a href=#578 id=578 data-nosnippet>578</a>///
+<a href=#579 id=579 data-nosnippet>579</a>/// Example: `ALETHEIADB_MAX_INTERNED_STRINGS=1000000`
+<a href=#580 id=580 data-nosnippet>580</a></span><span class="kw">pub const </span>MAX_INTERNED_STRINGS_ENV: <span class="kw-2">&amp;</span>str = <span class="string">"ALETHEIADB_MAX_INTERNED_STRINGS"</span>;
+<a href=#581 id=581 data-nosnippet>581</a>
+<a href=#582 id=582 data-nosnippet>582</a><span class="doccomment">/// Global string interner for sharing common strings across the database.
+<a href=#583 id=583 data-nosnippet>583</a>///
+<a href=#584 id=584 data-nosnippet>584</a>/// This static provides a single, thread-safe string interner that can be used
+<a href=#585 id=585 data-nosnippet>585</a>/// throughout the application to deduplicate common strings like labels and property keys.
+<a href=#586 id=586 data-nosnippet>586</a>///
+<a href=#587 id=587 data-nosnippet>587</a>/// The global interner is automatically warmed at initialization with common strings
+<a href=#588 id=588 data-nosnippet>588</a>/// such as "name", "id", "type", "label", "created_at", "updated_at", "valid_from",
+<a href=#589 id=589 data-nosnippet>589</a>/// "valid_to", "tx_from", and "tx_to" to provide predictable startup performance.
+<a href=#590 id=590 data-nosnippet>590</a>///
+<a href=#591 id=591 data-nosnippet>591</a>/// ## Configuration
+<a href=#592 id=592 data-nosnippet>592</a>///
+<a href=#593 id=593 data-nosnippet>593</a>/// The maximum capacity can be configured via the `ALETHEIADB_MAX_INTERNED_STRINGS`
+<a href=#594 id=594 data-nosnippet>594</a>/// environment variable. If not set, defaults to 10,000,000. Opening a database
+<a href=#595 id=595 data-nosnippet>595</a>/// further reconfigures it from `persistence.max_interned_strings`.
+<a href=#596 id=596 data-nosnippet>596</a></span><span class="kw">pub static </span>GLOBAL_INTERNER: LazyLock&lt;StringInterner&gt; = LazyLock::new(|| {
+<a href=#597 id=597 data-nosnippet>597</a>    <span class="kw">let </span>max_capacity = std::env::var(MAX_INTERNED_STRINGS_ENV)
+<a href=#598 id=598 data-nosnippet>598</a>        .ok()
+<a href=#599 id=599 data-nosnippet>599</a>        .and_then(|s| s.parse::&lt;usize&gt;().ok())
+<a href=#600 id=600 data-nosnippet>600</a>        .unwrap_or(DEFAULT_MAX_INTERNED_STRINGS);
+<a href=#601 id=601 data-nosnippet>601</a>
+<a href=#602 id=602 data-nosnippet>602</a>    <span class="kw">let </span>interner = StringInterner::with_max_capacity(max_capacity);
+<a href=#603 id=603 data-nosnippet>603</a>    interner.warm_common_strings();
+<a href=#604 id=604 data-nosnippet>604</a>    interner
+<a href=#605 id=605 data-nosnippet>605</a>});
+<a href=#606 id=606 data-nosnippet>606</a>
+<a href=#607 id=607 data-nosnippet>607</a><span class="attr">#[cfg(test)]
+<a href=#608 id=608 data-nosnippet>608</a></span><span class="kw">mod </span>tests;
+<a href=#609 id=609 data-nosnippet>609</a>
+<a href=#610 id=610 data-nosnippet>610</a><span class="attr">#[cfg(test)]
+<a href=#611 id=611 data-nosnippet>611</a></span><span class="kw">mod </span>mutant_kill_tests;
 </code></pre></div></section></main></body></html>
