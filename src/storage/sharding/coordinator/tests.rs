@@ -211,7 +211,7 @@ fn test_shard_connection() {
 #[test]
 fn test_coordinator_debug() {
     let coordinator = ShardCoordinator::new(test_config());
-    let debug = format!("{:?}", coordinator);
+    let debug = format!("{coordinator:?}");
     assert!(debug.contains("ShardCoordinator"));
     assert!(debug.contains("num_shards"));
 }
@@ -423,7 +423,7 @@ fn test_dead_lettered_transaction_debug() {
         attempt_count: 3,
     };
 
-    let debug = format!("{:?}", tx);
+    let debug = format!("{tx:?}");
     assert!(debug.contains("tx_id"));
     assert!(debug.contains("reason"));
     assert!(debug.contains("attempt_count"));
@@ -436,7 +436,7 @@ fn test_recovery_result_debug() {
         dead_lettered: vec![],
     };
 
-    let debug = format!("{:?}", result);
+    let debug = format!("{result:?}");
     assert!(debug.contains("recovered"));
     assert!(debug.contains("dead_lettered"));
 }
@@ -777,8 +777,8 @@ fn test_havoc_deadlock() {
         let _t = tx1.write().unwrap();
     });
 
-    let tx2 = active_transactions.clone();
-    let conn2 = connections.clone();
+    let tx2 = active_transactions;
+    let conn2 = connections;
     let t2 = thread::spawn(move || {
         let _t = tx2.write().unwrap();
         thread::sleep(Duration::from_millis(50));

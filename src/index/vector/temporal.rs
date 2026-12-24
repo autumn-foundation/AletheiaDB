@@ -850,8 +850,7 @@ impl TemporalVectorIndex {
             .search(&self.hnsw_config, query_embedding, k)
             .map_err(|e| {
                 Error::other(format!(
-                    "Failed to search snapshot at timestamp {}: {}",
-                    timestamp, e
+                    "Failed to search snapshot at timestamp {timestamp}: {e}"
                 ))
             })
     }

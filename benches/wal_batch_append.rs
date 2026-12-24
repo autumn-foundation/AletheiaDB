@@ -40,11 +40,12 @@ fn create_wal() -> (ConcurrentWalSystem, TempDir) {
 fn create_test_operations(count: usize) -> Vec<WalOperation> {
     (0..count)
         .map(|i| WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i as u64 + 1).unwrap(),
-            label: GLOBAL_INTERNER.intern(format!("Node{}", i)).unwrap(),
+            label: GLOBAL_INTERNER.intern(format!("Node{i}")).unwrap(),
             properties: PropertyMapBuilder::new()
                 .insert("id", i as i64)
-                .insert("name", format!("Node {}", i))
+                .insert("name", format!("Node {i}"))
                 .build(),
             valid_from: time::now(),
             provenance: None,
@@ -56,6 +57,7 @@ fn create_test_operations(count: usize) -> Vec<WalOperation> {
 fn create_minimal_operations(count: usize) -> Vec<WalOperation> {
     (0..count)
         .map(|i| WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i as u64 + 1).unwrap(),
             label: GLOBAL_INTERNER.intern("N").unwrap(),
             properties: PropertyMapBuilder::new().build(),

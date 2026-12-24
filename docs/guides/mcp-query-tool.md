@@ -106,6 +106,14 @@ Because an omitted `namespace` argument defaults to `default`-only (fail-closed
 `MATCH`); otherwise the server returns a structured `unsupported_construct` /
 `INVALID_ARGUMENT` error rather than silently running it unscoped.
 
+### Rows of a multi-variable RETURN
+
+A `RETURN` on one variable gives a row with `entity`, `score`, `path` and
+`timestamp`. A `RETURN` on several variables gives a row with one key for each
+item, in AQL and in Cypher: `MATCH (a:A)-[:E]->(b:B) RETURN a, b.name` answers
+`{"a": {"type": "node", ...}, "b.name": "target"}`. The `columns` list names the
+keys.
+
 ## Querying provenance (Issue #3354a)
 
 Write-time provenance (source / confidence / reason, Issue #3224 — the same
@@ -243,11 +251,21 @@ give keeps its value.
 `query` is read-only, but the structured write tools it complements
 (`create_node`, `create_edge`, `update_node`, `update_edge`, `delete_node`,
 `delete_edge`) accept an optional `valid_time` field so an LLM ingesting a
-document can record the fact's real-world effective date — including when it
-stopped being true — in the **same** tool call, instead of defaulting to
-"now". This closes the loop with the bi-temporal `AS OF` queries above:
-without it, every LLM-ingested fact would collapse to "valid as of now" and
-`AS OF VALID_TIME` reads over that data would be wrong.
+document can record the fact's real-world effective date in the **same** tool
+call, instead of defaulting to "now". This closes the loop with the
+bi-temporal `AS OF` queries above: without it, every LLM-ingested fact would
+collapse to "valid as of now" and `AS OF VALID_TIME` reads over that data
+would be wrong.
+
+**To record when a fact stopped being true, use `retract_node` or
+`retract_edge`, not a delete** (see
+[Retracting a fact](#retracting-a-fact-closing-valid-time)). A delete
+withdraws the fact: from its commit on, `AS OF VALID_TIME` reads do not
+return the fact at *any* valid time, including times before the delete's
+`valid_time`. The `valid_time` of a delete only dates the deletion record.
+`get_node_history` / `get_edge_history` show it as the `valid_from` and
+`valid_to` of the last version. To see the fact again, read with
+`AS OF SYSTEM_TIME` before the delete.
 
 On `delete_node`, `valid_time` is not supported together with `detach: true`
 (cascade delete does not support backdating): pass one or the other, or
@@ -319,23 +337,27 @@ to the valid-time **writes** above: those open a fact's valid interval,
 retraction **closes** it. Retracting an entity at valid time `T` records
 "this fact stopped being true in the real world at `T`" **without deleting
 its history** — the correct way to model churn, an employment ending, a
-contract expiring, or a sensor being decommissioned. Compare `delete_node`,
-which is the right tool when the entity should end *now* and disappear as a
-current fact; retraction is the right tool when you need `AS OF VALID_TIME`
-reads before `T` to keep working.
+contract expiring, or a sensor being decommissioned.
+
+Compare the read at each valid time after the write commits, for a fact true
+from 2001:
+
+| Read at valid time | after `retract_*` with `valid_time` 2005 | after `delete_*` with `valid_time` 2005 |
+|---|---|---|
+| 2003 | the fact | not found |
+| 2005 and later | not found | not found |
+
+Delete a fact that should not be in the database, such as a wrong or
+duplicate entry. Retract a fact that was true and ended. Choose before you
+write: a retraction after a delete is a no-op (see **Idempotency** below).
 
 The bi-temporal contract:
 
 - **Valid time:** `AS OF VALID_TIME` queries strictly before `T` still return
   the entity; queries at or after `T` do not (the closed interval is
-  half-open: `[valid_from, T)`). One qualifier for entities that were
-  **updated** before being retracted: with a current `AS OF SYSTEM_TIME`,
-  this visibility extends back to the *current head version's* `valid_from`
-  (the last update's effective date), not all the way to the entity's
-  original creation — earlier valid times were already superseded by the
-  update, and recalling them requires anchoring `AS OF SYSTEM_TIME` before
-  that update (pre-existing supersession semantics, unrelated to
-  retraction).
+  half-open: `[valid_from, T)`). If the entity was **updated** before the
+  retraction, reads before the update still return the earlier properties
+  ([ADR-0061](../adr/0061-append-only-valid-time-supersession.md)).
 - **Transaction time:** retraction is append-only. The pre-retraction record
   keeps its open-ended valid interval with its transaction time closed at the
   retraction's commit, so `AS OF SYSTEM_TIME` queries positioned *before* the
@@ -849,9 +871,16 @@ The framework's headers stay on the response: `Retry-After` and
 `X-Request-Id`. Before #3915 these responses were `application/problem+json`,
 `text/plain`, or empty.
 
-Over MCP, a rate-limited `tools/call` is a JSON-RPC result with
-`isError: true` whose text is this envelope (`RESOURCE_EXHAUSTED`,
-`retriable: true`); a JSON-RPC client never sees an HTTP 429 for it.
+Every failed `tools/call` has `isError: true`, on the stdio server and on the
+daemon's `/mcp` endpoint. On the daemon, the text of the result depends on the
+HTTP status of the tool's REST route:
+
+- **200** (most tool failures, such as `NOT_FOUND`): the text is the envelope,
+  as on stdio.
+- **An error status** (such as a rate limit or a resource limit): the text is
+  `handler returned HTTP <status>: ` and then the envelope. A rate-limited call
+  carries `RESOURCE_EXHAUSTED` with `retriable: true`. A JSON-RPC client never
+  sees the HTTP 429 itself.
 
 ### Recovery loop example (LLM-style)
 
@@ -1806,6 +1835,37 @@ unchanged for backward compatibility and is fine for small, stable, one-shot
 lists where re-planning per page is cheap and concurrent drift is not a
 concern.
 
+## Tools that take no `as_of_*` argument (Issue #4045)
+
+A tool takes `as_of_valid_time` / `as_of_transaction_time` only if its input
+schema lists them, as for `traverse` and `get_schema`. Any other tool refuses
+them, because it would answer with the current state:
+
+```json
+{ "error": {
+    "code": "INVALID_ARGUMENT",
+    "message": "`get_node` does not take `as_of_valid_time`. For a past state, call `get_node_at_time`.",
+    "retriable": false,
+    "details": {
+      "field": "as_of_valid_time",
+      "tool": "get_node",
+      "reason": "as_of_not_supported",
+      "use_instead": ["get_node_at_time"] } } }
+```
+
+| Instead of | For a past state, call |
+|------------|------------------------|
+| `get_node` | `get_node_at_time` |
+| `list_nodes` | `find_nodes_at_time` |
+| `get_edge` | `get_edge_at_time` |
+| `get_outgoing_edges`, `get_incoming_edges`, `list_edges` | `traverse` with `as_of_*` |
+| `count_nodes`, `count_edges` | `get_schema` with `as_of_*` |
+| `query` | the same tool, with an `AS OF` clause |
+
+A `null` value counts as absent. `aletheia-daemon` `/mcp` refuses the keys on
+every tool too. Its plain HTTP routes do so for node, edge, vector, semantic
+and `query` reads.
+
 ## Filtering by provenance (Issue #3348)
 
 Issue #3224 lets every version carry write-time provenance (`source`,
@@ -1833,9 +1893,11 @@ Semantics:
   fails the constraint on the missing field — `include_unattributed` does not
   rescue it.
 - **Per-version, so it composes with time.** The filter is evaluated against the
-  provenance recorded on the exact version a read returns, so combining it with
-  `as_of_valid_time` / `as_of_transaction_time` filters on provenance **as
-  recorded at that coordinate**, not against the latest version.
+  provenance recorded on the exact version a read returns. `traverse` takes
+  `as_of_valid_time` / `as_of_transaction_time`, and there the filter uses the
+  provenance **as recorded at that coordinate**, not the latest version. The
+  other six tools take no `as_of_*` argument
+  ([they refuse one](#tools-that-take-no-as_of_-argument-issue-4045)).
 - **Omitting all four is byte-identical to today.**
 - **Invalid values fail closed.** A confidence outside `[0,1]` (or NaN) or an
   empty source list returns a structured `INVALID_ARGUMENT` naming the offending
@@ -1901,6 +1963,13 @@ The same semantics are available to embedders through the surface-agnostic
 then `.matches(Option<&Provenance>)`), and on the HTTP `/query` endpoint the
 `find_node`, `get_node`, and `find_neighbors` operations accept the same four
 keys inline (invalid values → `400` naming the field).
+
+`aletheia-daemon` accepts the four keys on every tool listed above, over REST
+and `/mcp`, with the answers the stdio server gives. The `GET` routes take them
+in the query string; `provenance_sources` is then a comma-separated list
+(`?provenance_sources=crm-sync,billing`) or a repeated key
+(`?provenance_sources=crm-sync&provenance_sources=billing`). Name a source that
+contains a comma with `provenance_source` or `provenance_sources[]=`.
 
 **HTTP paging is refilled, so a short page means end-of-data.** The HTTP
 `find_node` / `find_neighbors` responses are bare JSON arrays with no

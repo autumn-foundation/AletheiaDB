@@ -194,7 +194,7 @@ mod traverse_and_rank_tests {
                 .create_node(
                     "Spoke",
                     PropertyMapBuilder::new()
-                        .insert("name", format!("Spoke{}", i))
+                        .insert("name", format!("Spoke{i}"))
                         .insert_vector("embedding", emb)
                         .build(),
                 )
@@ -1033,8 +1033,7 @@ mod large_scale_tests {
         assert_eq!(results.len(), 50, "Should return top 50");
         assert!(
             duration.as_millis() < 1000,
-            "Query should complete in under 1 second, took {:?}",
-            duration
+            "Query should complete in under 1 second, took {duration:?}"
         );
 
         // Verify ordering
@@ -1045,10 +1044,7 @@ mod large_scale_tests {
             );
         }
 
-        println!(
-            "✓ Large-scale query (1000 neighbors, k=50) completed in {:?}",
-            duration
-        );
+        println!("✓ Large-scale query (1000 neighbors, k=50) completed in {duration:?}");
     }
 
     /// Test hybrid query with multiple hops and many nodes
@@ -1128,13 +1124,11 @@ mod large_scale_tests {
         assert_eq!(rows.len(), 20, "Should return top 20 grandchildren");
         assert!(
             duration.as_millis() < 500,
-            "Query should complete quickly, took {:?}",
-            duration
+            "Query should complete quickly, took {duration:?}"
         );
 
         println!(
-            "✓ Multi-hop large graph query (111 nodes, 2 hops, k=20) completed in {:?}",
-            duration
+            "✓ Multi-hop large graph query (111 nodes, 2 hops, k=20) completed in {duration:?}"
         );
     }
 
@@ -1269,12 +1263,7 @@ mod concurrent_tests {
                     let results =
                         traverse_and_rank(&*db_clone, center_clone, "LINKS", &query_embedding, 5)
                             .unwrap();
-                    assert_eq!(
-                        results.len(),
-                        5,
-                        "Thread {} should get 5 results",
-                        thread_id
-                    );
+                    assert_eq!(results.len(), 5, "Thread {thread_id} should get 5 results");
                 }
             });
             handles.push(handle);
@@ -1844,7 +1833,7 @@ mod edge_case_tests {
             db.create_node(
                 "Person",
                 PropertyMapBuilder::new()
-                    .insert("name", format!("Person{}", i))
+                    .insert("name", format!("Person{i}"))
                     .insert_vector(
                         "embedding",
                         &make_embedding(&[(i as f32) / 5.0, 0.5, 0.0, 0.0]),
@@ -1858,7 +1847,7 @@ mod edge_case_tests {
             db.create_node(
                 "Document",
                 PropertyMapBuilder::new()
-                    .insert("name", format!("Doc{}", i))
+                    .insert("name", format!("Doc{i}"))
                     .insert_vector(
                         "embedding",
                         &make_embedding(&[0.5, (i as f32) / 5.0, 0.0, 0.0]),

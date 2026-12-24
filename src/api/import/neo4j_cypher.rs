@@ -785,10 +785,10 @@ fn parse_number(cur: &mut Cursor) -> std::result::Result<PropertyValue, String> 
             }
         }
     }
-    if matches!(cur.peek(), Some('e') | Some('E')) {
+    if matches!(cur.peek(), Some('e' | 'E')) {
         is_float = true;
         cur.pos += 1;
-        if matches!(cur.peek(), Some('+') | Some('-')) {
+        if matches!(cur.peek(), Some('+' | '-')) {
             cur.pos += 1;
         }
         while let Some(c) = cur.peek() {
@@ -868,7 +868,7 @@ fn parse_function(
         "datetime" | "localdatetime" | "date" | "zoneddatetime" => {
             cur.skip_ws();
             let arg = match cur.peek() {
-                Some('\'') | Some('"') => parse_string(cur)?,
+                Some('\'' | '"') => parse_string(cur)?,
                 _ => {
                     skip_balanced_parens(cur)?;
                     return unsupported_value(prop_name, &lower, opts, note);
@@ -883,7 +883,7 @@ fn parse_function(
         "time" | "localtime" => {
             cur.skip_ws();
             let arg = match cur.peek() {
-                Some('\'') | Some('"') => parse_string(cur)?,
+                Some('\'' | '"') => parse_string(cur)?,
                 _ => {
                     skip_balanced_parens(cur)?;
                     return unsupported_value(prop_name, &lower, opts, note);
@@ -942,7 +942,7 @@ fn parse_value(
     cur.skip_ws();
     match cur.peek() {
         None => Err("unexpected end of value".to_string()),
-        Some('\'') | Some('"') => Ok(PropOutcome::Value(PropertyValue::string(parse_string(
+        Some('\'' | '"') => Ok(PropOutcome::Value(PropertyValue::string(parse_string(
             cur,
         )?))),
         Some('[') => parse_list_value(cur, prop_name, opts, depth + 1),
@@ -1034,7 +1034,7 @@ fn parse_json_value(
     cur.skip_ws();
     match cur.peek() {
         None => Err("unexpected end of value".to_string()),
-        Some('\'') | Some('"') => Ok(serde_json::Value::String(parse_string(cur)?)),
+        Some('\'' | '"') => Ok(serde_json::Value::String(parse_string(cur)?)),
         Some('{') => parse_json_map(cur, opts, depth + 1),
         Some('[') => {
             cur.pos += 1;
@@ -1077,7 +1077,7 @@ fn parse_json_value(
                     | "localtime" => {
                         cur.skip_ws();
                         let arg = match cur.peek() {
-                            Some('\'') | Some('"') => parse_string(cur)?,
+                            Some('\'' | '"') => parse_string(cur)?,
                             _ => {
                                 skip_balanced_parens(cur)?;
                                 return Ok(serde_json::Value::Null);

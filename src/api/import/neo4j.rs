@@ -1140,7 +1140,7 @@ pub(super) fn provenance_for(path: &Path) -> Result<Provenance> {
         .map_err(|e| Error::other(e.to_string()))
 }
 
-impl<'a> Importer<'a> {
+impl Importer<'_> {
     /// Import Neo4j-CSV nodes from a single file (Issue #3356).
     ///
     /// Parses the self-describing header, derives a coercion plan, and streams

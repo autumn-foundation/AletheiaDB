@@ -202,8 +202,7 @@ fn test_update_performance_intention() {
     // Even with FFI overhead, this should be well under 1 second
     assert!(
         duration.as_secs() < 5,
-        "1000 updates took {:?}, may indicate performance issue",
-        duration
+        "1000 updates took {duration:?}, may indicate performance issue"
     );
 
     println!(

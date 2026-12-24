@@ -115,8 +115,8 @@ fn stress_search_throughput() {
     let elapsed = start.elapsed();
     let qps = 1000.0 / elapsed.as_secs_f64();
 
-    println!("Search throughput: {:.0} queries/second", qps);
+    println!("Search throughput: {qps:.0} queries/second");
 
     // Should achieve at least 100 QPS
-    assert!(qps > 100.0, "Search throughput {:.0} QPS is too low", qps);
+    assert!(qps > 100.0, "Search throughput {qps:.0} QPS is too low");
 }

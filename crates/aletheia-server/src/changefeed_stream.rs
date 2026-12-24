@@ -284,7 +284,7 @@ pub async fn changes_stream(
                 // the SSE at-least-once contract: the client resumes from the
                 // last cursor it actually received via `list_changes` +
                 // `resume_token`, so nothing is silently lost.
-                _ = tx.closed() => return,
+                () = tx.closed() => return,
                 // Server shutdown: say so, then end the stream (dropping `sub`).
                 () = shutdown.cancelled() => {
                     if let Ok(event) = Event::default()

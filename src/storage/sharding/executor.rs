@@ -119,10 +119,10 @@ impl fmt::Display for ExecutorError {
                 write!(f, "No shards available for query")
             }
             ExecutorError::InvalidQuery(msg) => {
-                write!(f, "Invalid query: {}", msg)
+                write!(f, "Invalid query: {msg}")
             }
             ExecutorError::AggregationError(msg) => {
-                write!(f, "Aggregation error: {}", msg)
+                write!(f, "Aggregation error: {msg}")
             }
         }
     }
@@ -585,7 +585,7 @@ impl<C: ShardClient> QueryExecutor<C> {
                 data.extend_from_slice(&(label.len() as u32).to_le_bytes());
                 data.extend_from_slice(label.as_bytes());
             }
-            data.push(if step.may_cross_shard { 1 } else { 0 });
+            data.push(u8::from(step.may_cross_shard));
         }
         data
     }

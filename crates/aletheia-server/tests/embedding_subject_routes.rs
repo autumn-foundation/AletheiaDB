@@ -130,7 +130,7 @@ async fn embedding_routes_match_the_legacy_tools() {
         let (status, got) = post(&client, route, &body, WRITER_TOKEN).await;
         let expected = legacy(&legacy_db, tool, &body);
         assert_eq!(
-            normalize(got.clone()),
+            normalize(got),
             normalize(expected),
             "{route} vs {tool} ({status})"
         );

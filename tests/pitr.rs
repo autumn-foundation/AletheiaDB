@@ -13,9 +13,10 @@
 
 use std::path::{Path, PathBuf};
 
+use aletheiadb::api::transaction::{WriteOps, WriteRequestOptions};
 use aletheiadb::config::{AletheiaDBConfig, WalConfigBuilder};
 use aletheiadb::core::error::Error;
-use aletheiadb::core::id::NodeId;
+use aletheiadb::core::id::{EdgeId, NodeId};
 use aletheiadb::core::interning::GLOBAL_INTERNER;
 use aletheiadb::core::provenance::Provenance;
 use aletheiadb::storage::backup::BackupError;
@@ -738,7 +739,7 @@ fn cli_pitr_dry_run_prints_plan_json() {
         "base-only target applies nothing"
     );
     assert_eq!(json["transactions_discarded"], s.post.len());
-    assert!(json["earliest"]["lsn"].as_u64().unwrap() == s.source_lsn);
+    assert_eq!(json["earliest"]["lsn"].as_u64().unwrap(), s.source_lsn);
 }
 
 #[test]
@@ -1371,4 +1372,237 @@ fn pitr_hlc_seed_stays_monotonic_over_restored_closed_tx_end() {
         "restored HLC seed must clear the restored closed tx end \
          (fresh {fresh_ts:?} must exceed closed end {closed_tx_end:?})"
     );
+}
+
+// ============================================================================
+// #4024: the replay window writes one fact more than once
+// ============================================================================
+
+/// The base graph of the repeated-write tests: `source -[e]-> target`.
+struct Fact {
+    source: NodeId,
+    target: NodeId,
+    edge: EdgeId,
+}
+
+/// One post-backup commit.
+type Write = dyn Fn(&AletheiaDB, &Fact);
+
+/// The value of `k`, if the read found the fact.
+fn k_of(properties: Option<&aletheiadb::PropertyMap>) -> Option<i64> {
+    properties.and_then(|p| p.get("k")).and_then(|v| v.as_int())
+}
+
+/// What one `(valid time, transaction time)` coordinate answers.
+///
+/// `*_index_hits` counts the versions that the temporal index itself returns.
+/// Reads check a candidate against storage, so a wrong interval in the index
+/// does not show in `source_k` or `edge_k`.
+#[derive(Debug, PartialEq)]
+struct Answer {
+    source_k: Option<i64>,
+    edge_k: Option<i64>,
+    outgoing: Vec<EdgeId>,
+    source_index_hits: usize,
+    edge_index_hits: usize,
+}
+
+fn answer(db: &AletheiaDB, fact: &Fact, valid: Timestamp, tx: Timestamp) -> Answer {
+    let node = db.get_node_at_time(fact.source, valid, tx).ok();
+    let edge = db.get_edge_at_time(fact.edge, valid, tx).ok();
+    let indexes = db.__test_temporal_indexes();
+    Answer {
+        source_k: k_of(node.as_ref().map(|n| &n.properties)),
+        edge_k: k_of(edge.as_ref().map(|e| &e.properties)),
+        outgoing: db
+            .__test_historical_storage()
+            .read()
+            .get_outgoing_edges_at_time(fact.source, valid, tx),
+        source_index_hits: indexes
+            .find_node_version_at_point(fact.source, valid, tx)
+            .len(),
+        edge_index_hits: indexes
+            .find_edge_version_at_point(fact.edge, valid, tx)
+            .len(),
+    }
+}
+
+/// Back up the base graph, run each of `writes` as one commit, restore to the
+/// tail, and require the original's answer at every pair of commit
+/// coordinates. Then do the same after a reopen of the restored directory.
+fn assert_pitr_matches_original(writes: &[&Write]) {
+    let k = |v: i64| PropertyMapBuilder::new().insert("k", v).build();
+    let tmp = TempDir::new().unwrap();
+    let wal = tmp.path().join("wal");
+    let db = AletheiaDB::with_unified_config(source_config(&wal)).unwrap();
+    let source = db.create_node("N", k(0)).unwrap();
+    let target = db.create_node("N", k(0)).unwrap();
+    let edge = db.create_edge(source, target, "E", k(0)).unwrap();
+    let fact = Fact {
+        source,
+        target,
+        edge,
+    };
+    let albk = tmp.path().join("base.albk");
+    db.backup(&albk).unwrap();
+
+    // One coordinate between each pair of commits, and one after the last.
+    let mut coords = Vec::new();
+    let mut mark = || {
+        wait_for_clock_tick();
+        coords.push(aletheiadb::core::temporal::time::now());
+        wait_for_clock_tick();
+    };
+    mark();
+    for write in writes {
+        write(&db, &fact);
+        mark();
+    }
+
+    let answers = |db: &AletheiaDB| -> Vec<Answer> {
+        coords
+            .iter()
+            .flat_map(|&tx| coords.iter().map(move |&valid| (valid, tx)))
+            .map(|(valid, tx)| answer(db, &fact, valid, tx))
+            .collect()
+    };
+    let expected = answers(&db);
+    let archive = tmp.path().join("archive");
+    copy_wal_dir(&wal, &archive);
+    drop(db);
+
+    let latest = AletheiaDB::inspect_pitr(&albk, &archive, None)
+        .unwrap()
+        .latest;
+    let data_dir = tmp.path().join("restored");
+    let restored =
+        AletheiaDB::restore_to_data_dir_at(&albk, &archive, PitrTarget::Lsn(latest.lsn), &data_dir)
+            .unwrap();
+    assert_eq!(answers(&restored), expected, "restored database");
+    drop(restored);
+
+    let reopened =
+        AletheiaDB::with_unified_config(aletheiadb::config::durable_config_for_data_dir(data_dir))
+            .unwrap();
+    assert_eq!(answers(&reopened), expected, "reopened database");
+}
+
+fn set_node(v: i64) -> impl Fn(&AletheiaDB, &Fact) {
+    move |db, fact| {
+        let properties = PropertyMapBuilder::new().insert("k", v).build();
+        db.update_node_with_valid_time(fact.source, properties, None)
+            .unwrap();
+    }
+}
+
+fn set_edge(v: i64) -> impl Fn(&AletheiaDB, &Fact) {
+    move |db, fact| {
+        let properties = PropertyMapBuilder::new().insert("k", v).build();
+        db.update_edge_with_valid_time(fact.edge, properties, None)
+            .unwrap();
+    }
+}
+
+#[test]
+#[serial]
+fn pitr_replays_repeated_node_updates() {
+    assert_pitr_matches_original(&[&set_node(1), &set_node(2), &set_node(3)]);
+}
+
+#[test]
+#[serial]
+fn pitr_replays_repeated_edge_updates() {
+    assert_pitr_matches_original(&[&set_edge(1), &set_edge(2), &set_edge(3)]);
+}
+
+#[test]
+#[serial]
+fn pitr_replays_edge_update_then_delete() {
+    assert_pitr_matches_original(&[&set_edge(1), &|db, fact| {
+        db.delete_edge_with_valid_time(fact.edge, None).unwrap();
+    }]);
+}
+
+#[test]
+#[serial]
+fn pitr_replays_node_update_then_cascade_delete() {
+    assert_pitr_matches_original(&[&set_node(1), &|db, fact| {
+        db.delete_node_cascade_with_options(fact.source, WriteRequestOptions::default())
+            .unwrap();
+    }]);
+}
+
+#[test]
+#[serial]
+fn pitr_replays_node_update_then_retract() {
+    assert_pitr_matches_original(&[&set_edge(1), &set_node(1), &|db, fact| {
+        db.delete_edge_with_valid_time(fact.edge, None).unwrap();
+        wait_for_clock_tick();
+        db.retract_node(fact.source, aletheiadb::core::temporal::time::now())
+            .unwrap();
+    }]);
+}
+
+#[test]
+#[serial]
+fn pitr_replays_updates_of_a_base_node_after_a_create() {
+    assert_pitr_matches_original(&[
+        &|db, fact| {
+            let properties = PropertyMapBuilder::new().insert("k", 9i64).build();
+            let other = db.create_node("N", properties.clone()).unwrap();
+            db.create_edge(fact.target, other, "E", properties).unwrap();
+        },
+        &set_node(1),
+        &set_node(2),
+    ]);
+}
+
+/// A restore keeps the version id that each create reported, also when the
+/// ids in the log have gaps and are out of order (Issue #4143).
+#[test]
+#[serial]
+fn pitr_keeps_the_version_id_of_each_create() {
+    let tmp = TempDir::new().unwrap();
+    let wal = tmp.path().join("wal");
+    let albk = tmp.path().join("base.albk");
+    let archive = tmp.path().join("archive");
+    let props = || PropertyMapBuilder::new().insert("k", 1).build();
+    let missing = NodeId::new(998).unwrap();
+
+    let db = AletheiaDB::with_unified_config(source_config(&wal)).unwrap();
+    let base = db.create_node("Doc", props()).unwrap();
+    db.backup(&albk).unwrap();
+    // Refused, but it uses up a version id.
+    db.create_edge(missing, base, "CITES", props()).unwrap_err();
+    let mut early = db.write_transaction().unwrap();
+    let first = early.create_node("Doc", props()).unwrap();
+    let second = db.create_node("Doc", props()).unwrap();
+    let edge = early.create_edge(base, first, "CITES", props()).unwrap();
+    early.commit().unwrap();
+
+    let ids = |db: &AletheiaDB| {
+        [
+            db.get_node(first).unwrap().current_version,
+            db.get_node(second).unwrap().current_version,
+            db.get_edge(edge).unwrap().current_version,
+        ]
+    };
+    let expected = ids(&db);
+    let latest = db
+        .get_edge(edge)
+        .unwrap()
+        .metadata
+        .commit_timestamp
+        .unwrap();
+    copy_wal_dir(&wal, &archive);
+    drop(db);
+
+    let restored = AletheiaDB::restore_to_data_dir_at(
+        &albk,
+        &archive,
+        PitrTarget::AsOf(latest),
+        &tmp.path().join("db"),
+    )
+    .unwrap();
+    assert_eq!(ids(&restored), expected);
 }

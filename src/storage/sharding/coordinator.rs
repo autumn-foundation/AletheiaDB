@@ -412,22 +412,20 @@ impl ShardCoordinator {
             self_heal_clock_skew,
             |error| match error {
                 SendWithSelfHealError::InitialSend(error) => DistributedTxError::Aborted {
-                    reason: format!("Failed to advance HLC frontier: {}", error),
+                    reason: format!("Failed to advance HLC frontier: {error}"),
                 },
                 SendWithSelfHealError::FallbackWallclockOverflow {
                     wallclock,
                     current_logical: _,
                 } => DistributedTxError::Aborted {
                     reason: format!(
-                        "HLC logical counter overflow while self-healing at wallclock={}",
-                        wallclock
+                        "HLC logical counter overflow while self-healing at wallclock={wallclock}"
                     ),
                 },
                 SendWithSelfHealError::FallbackSend(fallback_error) => {
                     DistributedTxError::Aborted {
                         reason: format!(
-                            "HLC timestamp generation failed while self-healing: {}",
-                            fallback_error
+                            "HLC timestamp generation failed while self-healing: {fallback_error}"
                         ),
                     }
                 }
@@ -706,7 +704,7 @@ impl ShardCoordinator {
                     Err(e) => {
                         self.reinsert_transaction(tx_id, transaction);
                         return Err(DistributedTxError::Aborted {
-                            reason: format!("Failed to log commit decision: {}", e),
+                            reason: format!("Failed to log commit decision: {e}"),
                         });
                     }
                 }
@@ -1000,7 +998,7 @@ impl ShardCoordinator {
                             );
                             dead_lettered.push(DeadLetteredTransaction {
                                 tx_id,
-                                reason: format!("Exceeded max recovery attempts: {}", e),
+                                reason: format!("Exceeded max recovery attempts: {e}"),
                                 last_attempt: Instant::now(),
                                 attempt_count: attempts,
                             });
@@ -1056,7 +1054,7 @@ impl ShardCoordinator {
 
         if dlq_entry.is_none() {
             return Err(DistributedTxError::Aborted {
-                reason: format!("Transaction {} not found in dead letter queue", tx_id),
+                reason: format!("Transaction {tx_id} not found in dead letter queue"),
             });
         }
 
@@ -1092,7 +1090,7 @@ impl ShardCoordinator {
             self.commit_distributed_transaction(found_tx_id)
         } else {
             Err(DistributedTxError::Aborted {
-                reason: format!("No commit decision found for transaction {}", tx_id),
+                reason: format!("No commit decision found for transaction {tx_id}"),
             })
         }
     }

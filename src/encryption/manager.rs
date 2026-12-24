@@ -138,7 +138,7 @@ impl EncryptionManager {
             }
             Err(e) => {
                 audit.log(&AuditEvent::KeyAccessDenied {
-                    provider: name.clone(),
+                    provider: name,
                     error: error_category(&e).to_string(),
                 });
                 return Err(e);

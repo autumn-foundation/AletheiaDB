@@ -196,7 +196,7 @@ fn file_basename(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().to_string())
 }
 
-impl<'a> Importer<'a> {
+impl Importer<'_> {
     /// Replay a full XTDB entity-history EDN export, preserving valid-time and
     /// provenance (Issue #3384).
     ///
@@ -492,7 +492,7 @@ fn build_xtdb_node(
     err: &impl Fn(String) -> RowError,
 ) -> std::result::Result<(String, crate::core::property::PropertyMap, usize), RowError> {
     let label = match doc.map_get_local(&opts.label_field) {
-        Some(Edn::Str(s)) => s.to_string(),
+        Some(Edn::Str(s)) => s.clone(),
         Some(Edn::Keyword(k)) => edn::keyword_local(k).to_string(),
         _ => {
             report.note_coerced("default_label", &opts.default_label);

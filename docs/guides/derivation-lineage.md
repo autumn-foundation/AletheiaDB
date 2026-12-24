@@ -307,8 +307,11 @@ new premise versions clears the entry. Each call scans every lineage record.
 
 `StalePremiseQuery::new().as_of(t)` runs the same audit as of transaction time
 `t`: lineage recorded by `t`, revisions committed by `t`, and an entity counts
-as live when it is visible at valid and transaction time `t`. It returns the
-report the audit would have given then.
+as live when it was in current state at `t`. Valid time does not decide
+liveness, here or in the audit now: a fact valid from tomorrow is live today,
+and a fact deleted or retracted from tomorrow is gone from current state as
+soon as that write commits. It returns the report the audit would have given
+then.
 
 `stale_premises_since` diffs the audit at a checkpoint with the audit now.
 Each change is `newly_stale` (with the current entry) or `resolved`, with the

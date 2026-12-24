@@ -454,8 +454,7 @@ fn verify_and_strip_crc(bytes: Vec<u8>, path: &Path) -> Result<Vec<u8>> {
         return Err(IndexPersistenceError::Corrupted {
             path: path.to_path_buf(),
             source: format!(
-                "CRC32 checksum mismatch: expected {}, got {}",
-                stored_checksum, computed_checksum
+                "CRC32 checksum mismatch: expected {stored_checksum}, got {computed_checksum}"
             )
             .into(),
         });

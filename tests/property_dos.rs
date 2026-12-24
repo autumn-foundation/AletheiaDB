@@ -27,7 +27,7 @@ fn test_recursive_array_stack_overflow_protection() {
         Err(e) => {
             let msg = e.to_string();
             if !msg.contains("recursion depth limit exceeded") {
-                panic!("Expected recursion limit error, got: {}", msg);
+                panic!("Expected recursion limit error, got: {msg}");
             }
         }
     }

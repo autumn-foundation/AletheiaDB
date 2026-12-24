@@ -95,7 +95,7 @@ impl<'a> Synergy<'a> {
             return Err(Error::other("Cannot analyze empty node list"));
         }
 
-        let node_set: HashSet<NodeId> = nodes.iter().cloned().collect();
+        let node_set: HashSet<NodeId> = nodes.iter().copied().collect();
         let mut vectors = Vec::new();
         let mut valid_nodes = Vec::new();
         let mut baseline_vector = Vec::new();
@@ -181,7 +181,7 @@ impl<'a> Synergy<'a> {
         // Normalize both vectors for comparison
         ops::normalize_in_place(&mut emergent_vector);
 
-        let mut baseline_normalized = baseline_vector.clone();
+        let mut baseline_normalized = baseline_vector;
         ops::normalize_in_place(&mut baseline_normalized);
 
         // 4. Calculate Synergy Score

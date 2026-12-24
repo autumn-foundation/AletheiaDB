@@ -183,11 +183,12 @@ fn test_estimate_capacity_delete_node_with_large_provenance() {
 fn test_estimate_capacity_create_node_empty_properties() {
     // CreateNode with empty properties, no provenance:
     // Fixed: 24 bytes (LSN + Timestamp + Checksum)
-    // op type (1) + node_id (8) + label ([len:4]["test":4] = 8, #3506)
+    // op type (1) + node_id (8) + version_id (8, #4143) + label ([len:4]["test":4] = 8, #3506)
     // + properties (4 for empty count) + valid_from (12)
     // + provenance presence byte (1, absent)
-    // = 24 + 1 + 8 + 8 + 4 + 12 + 1 = 58 bytes
+    // = 24 + 1 + 8 + 8 + 8 + 4 + 12 + 1 = 66 bytes
     let op = WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(1).unwrap(),
         label: GLOBAL_INTERNER.intern("test").unwrap(),
         properties: PropertyMapBuilder::new().build(),
@@ -197,8 +198,8 @@ fn test_estimate_capacity_create_node_empty_properties() {
 
     let estimated = estimate_entry_capacity(&op);
     assert_eq!(
-        estimated, 58,
-        "CreateNode with empty properties (no provenance) should be 58 bytes \
+        estimated, 66,
+        "CreateNode with empty properties (no provenance) should be 66 bytes \
              (label is now length-prefixed UTF-8, #3506)"
     );
 
@@ -224,6 +225,7 @@ fn test_estimate_capacity_create_node_with_properties() {
         .build();
 
     let op = WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(1).unwrap(),
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties,
@@ -264,6 +266,7 @@ fn test_estimate_capacity_create_edge() {
         .build();
 
     let op = WalOperation::CreateEdge {
+        version_id: None,
         edge_id: EdgeId::new(1).unwrap(),
         source: NodeId::new(1).unwrap(),
         target: NodeId::new(2).unwrap(),
@@ -305,6 +308,7 @@ fn test_estimate_capacity_with_vector_property() {
         .build();
 
     let op = WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(1).unwrap(),
         label: GLOBAL_INTERNER.intern("Document").unwrap(),
         properties,
@@ -340,7 +344,7 @@ fn test_estimate_capacity_large_properties() {
     // Test with large property map to ensure estimate handles it
     let mut builder = PropertyMapBuilder::new();
     for i in 0..50 {
-        builder = builder.insert(&format!("key_{}", i), i);
+        builder = builder.insert(&format!("key_{i}"), i);
     }
     let properties = builder.build();
 
@@ -387,6 +391,7 @@ fn test_estimate_capacity_large_properties() {
 #[test]
 fn create_node_serializes_label_as_utf8_string() {
     let op = WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(1).unwrap(),
         label: GLOBAL_INTERNER.intern("Person3506Node").unwrap(),
         properties: PropertyMapBuilder::new().build(),
@@ -449,6 +454,7 @@ fn estimate_capacity_covers_long_multibyte_label() {
     let long_label = "Ключ-Étiquette-🏷️-VeryLongLabelName-3506";
     let ops = [
         WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(1).unwrap(),
             label: GLOBAL_INTERNER.intern(long_label).unwrap(),
             properties: PropertyMapBuilder::new().build(),
@@ -456,6 +462,7 @@ fn estimate_capacity_covers_long_multibyte_label() {
             provenance: None,
         },
         WalOperation::CreateEdge {
+            version_id: None,
             edge_id: EdgeId::new(1).unwrap(),
             source: NodeId::new(1).unwrap(),
             target: NodeId::new(2).unwrap(),
@@ -509,6 +516,7 @@ fn serialize_operation_rejects_unresolvable_label() {
     // `resolve_with` returns `None`, driving `serialize_label_str`'s error arm.
     let bogus = InternedString::from_raw(u32::MAX);
     let op = WalOperation::CreateNode {
+        version_id: None,
         node_id: NodeId::new(1).unwrap(),
         label: bogus,
         properties: PropertyMapBuilder::new().build(),

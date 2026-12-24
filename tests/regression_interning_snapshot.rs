@@ -19,7 +19,7 @@ fn test_havoc_interner_snapshot_consistency() {
         handles.push(thread::spawn(move || {
             let mut i = 0;
             while !stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
-                let s = format!("t{}_{}", t, i);
+                let s = format!("t{t}_{i}");
                 let _ = interner_clone.intern(s);
                 i += 1;
                 // Yield randomly to encourage race
@@ -31,7 +31,7 @@ fn test_havoc_interner_snapshot_consistency() {
     }
 
     // Reader thread
-    let interner_clone = interner.clone();
+    let interner_clone = interner;
     let stop_clone = stop.clone();
     let reader = thread::spawn(move || {
         while !stop_clone.load(std::sync::atomic::Ordering::Relaxed) {

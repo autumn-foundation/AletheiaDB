@@ -25,7 +25,8 @@
 //! ```
 //!
 //! Env vars: `BOLT_NODES` (default 2000), `BOLT_OUT_DEGREE` (default 6),
-//! `BOLT_QUERY_ITERS` (default 4000).
+//! `BOLT_QUERY_ITERS` (default 4000), `BOLT_FILTER` (`age` (default):
+//! `WHERE n.age = <int>`; `name`: `WHERE n.name = '<string>'`).
 //!
 //! Baseline (2026-12-09, trunk `1cff88a`, `BOLT_QUERY_ITERS=400`, callgrind):
 //! total Ir 2,208,273,826; setup only (`BOLT_QUERY_ITERS=0`) 430,250,482;
@@ -71,6 +72,24 @@
 //! inclusive 890,219,824 (-22.3%); `order_rows` 145.8M -> 80.0M (it sorts
 //! bindings, not binding + row pairs); `project` runs 4,000 times. DHAT:
 //! 337,761,047 bytes (-17.7%) in 901,449 blocks (-15.6%).
+//!
+//! Re-baseline (2026-12-22, trunk `56c4939`, same command):
+//! total Ir 1,257,331,926; `execute_cypher` inclusive 832,278,278, of which
+//! `MultiEval::match_env` is 706,692,006 (84.9%). It tests `n.age = <lit>` on
+//! each of the 2,000 nodes a statement scans (800,000 calls). For each node it
+//! clones the `Node` into the candidate list, moves it into a probe binding,
+//! converts the literal again and drops the clone; 98.75% of the nodes fail
+//! the test. DHAT: 315,533,291 bytes in 796,141 blocks.
+//! With `BOLT_FILTER=name`: total Ir 1,161,516,142; `execute_cypher`
+//! 746,311,918; `match_env` 718,335,169 (96.3%). The literal is an `Arc<str>`
+//! here, so each node also costs a heap block: DHAT 283,359,681 bytes in
+//! 1,253,352 blocks.
+//! After testing the pushed conjuncts on the stored node during the scan and
+//! converting each literal once per statement: `age` total Ir 1,163,829,011
+//! (-7.4%), `execute_cypher` 747,540,774 (-10.2%), DHAT 138,095,683 bytes
+//! (-56.2%) in 793,451 blocks. `name` total Ir 928,493,826 (-20.1%),
+//! `execute_cypher` 514,001,264 (-31.1%), DHAT 84,078,557 bytes (-70.3%) in
+//! 450,153 blocks (-64.1%).
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::property::PropertyMapBuilder;
@@ -86,6 +105,12 @@ fn main() {
     let node_count = env_usize("BOLT_NODES", 2_000);
     let out_degree = env_usize("BOLT_OUT_DEGREE", 6);
     let query_iters = env_usize("BOLT_QUERY_ITERS", 4_000);
+
+    let by_name = match std::env::var("BOLT_FILTER").as_deref() {
+        Ok("name") => true,
+        Ok("age") | Err(_) => false,
+        Ok(other) => panic!("unknown BOLT_FILTER '{other}', expected 'age' or 'name'"),
+    };
 
     let db = AletheiaDB::new().expect("create ephemeral db");
 
@@ -119,9 +144,13 @@ fn main() {
     // shapes documented in CLAUDE.md's `query` tool guide. ---
     let mut sink: u64 = 0;
     for i in 0..query_iters {
-        let age = (i % 80) as i64;
+        let filter = if by_name {
+            format!("n.name = 'Person{}'", i % node_count)
+        } else {
+            format!("n.age = {}", i % 80)
+        };
         let query = format!(
-            "MATCH (n:Person)-[:KNOWS]->(f:Person) WHERE n.age = {age} RETURN f.name, f.age \
+            "MATCH (n:Person)-[:KNOWS]->(f:Person) WHERE {filter} RETURN f.name, f.age \
              ORDER BY f.age DESC LIMIT 10"
         );
         let results = db

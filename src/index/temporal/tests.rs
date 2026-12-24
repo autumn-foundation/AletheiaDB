@@ -669,9 +669,7 @@ fn test_concurrent_entity_writes() {
         assert_eq!(
             results.len(),
             versions_per_thread as usize,
-            "Thread {} should have {} versions",
-            thread_id,
-            versions_per_thread
+            "Thread {thread_id} should have {versions_per_thread} versions"
         );
     }
 
@@ -748,8 +746,7 @@ fn test_concurrent_same_entity_contention() {
     // With 8 threads × 500 ops = 4000 total inserts, should complete in < 1 second
     assert!(
         elapsed.as_secs() < 2,
-        "Should complete in reasonable time despite contention, took {:?}",
-        elapsed
+        "Should complete in reasonable time despite contention, took {elapsed:?}"
     );
 
     // Verify timeline is correctly sorted despite concurrent inserts
@@ -957,7 +954,7 @@ fn test_dos_protection_version_limit_node() {
                 TimeRange::new(0.into(), TIMESTAMP_MAX).unwrap(),
             ),
         );
-        assert!(result.is_ok(), "Insert {} should succeed", i);
+        assert!(result.is_ok(), "Insert {i} should succeed");
     }
 
     // Insert one more - should fail with CapacityExceeded
@@ -976,13 +973,11 @@ fn test_dos_protection_version_limit_node() {
     let err_str = err.to_string();
     assert!(
         err_str.contains("Capacity") || err_str.contains("exceeded"),
-        "Error should mention capacity: {}",
-        err_str
+        "Error should mention capacity: {err_str}"
     );
     assert!(
         err_str.contains("versions for entity"),
-        "Error should identify the entity: {}",
-        err_str
+        "Error should identify the entity: {err_str}"
     );
 
     // Verify the entity still has exactly 10 versions
@@ -1015,7 +1010,7 @@ fn test_dos_protection_version_limit_edge() {
                 TimeRange::new(0.into(), TIMESTAMP_MAX).unwrap(),
             ),
         );
-        assert!(result.is_ok(), "Insert {} should succeed", i);
+        assert!(result.is_ok(), "Insert {i} should succeed");
     }
 
     // Insert one more - should fail
@@ -1033,8 +1028,7 @@ fn test_dos_protection_version_limit_edge() {
     let err_str = result.unwrap_err().to_string();
     assert!(
         err_str.contains("Capacity") || err_str.contains("exceeded"),
-        "Error should mention capacity: {}",
-        err_str
+        "Error should mention capacity: {err_str}"
     );
 }
 
@@ -1076,8 +1070,7 @@ fn test_dos_protection_different_entities_independent() {
         );
         assert!(
             result.is_ok(),
-            "node2 insert {} should succeed (independent limit)",
-            i
+            "node2 insert {i} should succeed (independent limit)"
         );
     }
 
@@ -1148,8 +1141,7 @@ fn test_dos_protection_batch_insert_respects_limit() {
     let err_str = result.unwrap_err().to_string();
     assert!(
         err_str.contains("Capacity") || err_str.contains("exceeded"),
-        "Error should mention capacity: {}",
-        err_str
+        "Error should mention capacity: {err_str}"
     );
 
     // Verify we still have only 8 versions (batch was rejected atomically)
@@ -1196,8 +1188,7 @@ fn test_dos_protection_default_limit_reasonable() {
         );
         assert!(
             result.is_ok(),
-            "Insert {} should succeed with default limit",
-            i
+            "Insert {i} should succeed with default limit"
         );
     }
 }
@@ -1452,7 +1443,7 @@ mod proptests {
 
             // Clear and insert in shuffled order
             indexes.clear();
-            let mut shuffled = versions.clone();
+            let mut shuffled = versions;
             shuffled.sort_by_key(|(vid, _)| *vid); // Sort by version ID (different order)
             for (version_id, temporal) in shuffled {
                 indexes.insert_node_version(node_id, version_id, temporal).unwrap();
@@ -1474,10 +1465,10 @@ mod proptests {
             // Canonicalize order for comparison:
             // Internal order of elements with equal start time depends on insertion order (metadata_idx),
             // which changes when we shuffle the input. To compare sets, we must sort deterministically.
-            let mut t1_sorted = timeline1_entries.clone();
+            let mut t1_sorted = timeline1_entries;
             t1_sorted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
 
-            let mut t2_sorted = timeline2_entries.clone();
+            let mut t2_sorted = timeline2_entries;
             t2_sorted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
 
             // Both timelines should have the same versions
@@ -1514,7 +1505,7 @@ mod proptests {
                 .collect();
 
             // Sort both for comparison (query results may not be in insertion order)
-            let mut results_sorted = results.clone();
+            let mut results_sorted = results;
             results_sorted.sort();
             expected.sort();
 
@@ -1536,7 +1527,7 @@ mod proptests {
 
             // Batch insert
             let indexes2 = TemporalIndexes::new();
-            indexes2.insert_node_versions_batch(node_id, versions.clone()).unwrap();
+            indexes2.insert_node_versions_batch(node_id, versions).unwrap();
 
             // Both should produce identical timelines
             let entity_id = EntityId::Node(node_id);
@@ -3375,4 +3366,42 @@ fn out_of_order_insert_restoring_identity_keeps_exact_map() {
     assert_positions_match_scan(&timeline, 1);
     assert_eq!(timeline.position_of(0), Some(0));
     assert_eq!(timeline.position_of(1), Some(1));
+}
+
+/// Issue #4024: a replay closes a version while the index is detached. The
+/// sync must close the entry that the index already held.
+#[test]
+fn sync_version_inserts_then_closes_ends() {
+    let indexes = TemporalIndexes::new();
+    let node_id = NodeId::new(1).unwrap();
+    let version_id = VersionId::new(7).unwrap();
+    let interval = |valid_end: Timestamp, tx_end: Timestamp| {
+        BiTemporalInterval::new(
+            TimeRange::new(100.into(), valid_end).unwrap(),
+            TimeRange::new(100.into(), tx_end).unwrap(),
+        )
+    };
+    let hits =
+        |valid: i64, tx: i64| indexes.find_node_version_at_point(node_id, valid.into(), tx.into());
+
+    indexes
+        .sync_version(
+            node_id.into(),
+            version_id,
+            interval(TIMESTAMP_MAX, TIMESTAMP_MAX),
+        )
+        .unwrap();
+    assert_eq!(hits(500, 500), vec![version_id]);
+
+    indexes
+        .sync_version(node_id.into(), version_id, interval(300.into(), 400.into()))
+        .unwrap();
+    assert_eq!(indexes.version_count(), 1);
+    assert_eq!(hits(299, 399), vec![version_id]);
+    assert!(hits(300, 399).is_empty(), "valid time is closed");
+    assert!(hits(299, 400).is_empty(), "transaction time is closed");
+
+    let extent = indexes.extent().unwrap();
+    assert_eq!(extent.valid_latest, 300.into());
+    assert_eq!(extent.tx_latest, 400.into());
 }

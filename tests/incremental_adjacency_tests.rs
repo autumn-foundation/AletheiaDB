@@ -941,8 +941,7 @@ mod phase5_background_compaction {
         // so frozen can never exceed 15 -- the loose bound cannot pass while under-compacted.
         assert!(
             index.frozen_edge_count() >= 15,
-            "Compaction should have frozen all edges after resume within {} attempts",
-            attempts
+            "Compaction should have frozen all edges after resume within {attempts} attempts"
         );
 
         // Join the background thread before the exact-count asserts. shutdown() forces a
@@ -1040,8 +1039,7 @@ mod phase5_background_compaction {
         assert_eq!(
             scheduler.panic_count(),
             1,
-            "Expected panic to be caught after {} attempts",
-            attempts
+            "Expected panic to be caught after {attempts} attempts"
         );
 
         // Thread should still be running (panic recovered)
@@ -1072,8 +1070,7 @@ mod phase5_background_compaction {
         // so frozen can never exceed 12 -- the loose bound cannot pass while under-compacted.
         assert!(
             index.frozen_edge_count() >= 12,
-            "Background compaction should have recovered and frozen all edges after {} attempts",
-            attempts
+            "Background compaction should have recovered and frozen all edges after {attempts} attempts"
         );
 
         // Panic count is a one-shot injected panic; it is coherent under the spin-poll

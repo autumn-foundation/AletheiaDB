@@ -351,7 +351,7 @@ impl<'a> Ariadne<'a> {
         val.as_int().ok_or_else(|| {
             crate::core::error::Error::Query(crate::core::error::QueryError::TypeMismatch {
                 expected: "Integer".to_string(),
-                actual: format!("{:?}", val),
+                actual: format!("{val:?}"),
             })
         })
     }

@@ -391,15 +391,15 @@ impl AletheiaDB {
             .map(|entry| {
                 let status = match entry.reference.entity {
                     EntityId::Node(node_id) => {
-                        if !self.current.contains_node(node_id.as_u64()) {
-                            FactStatus::Absent
-                        } else {
+                        if self.current.contains_node(node_id.as_u64()) {
                             match historical.get_current_node_version(node_id) {
                                 Some(current) if current == entry.reference.version => {
                                     FactStatus::Current
                                 }
                                 _ => FactStatus::Superseded,
                             }
+                        } else {
+                            FactStatus::Absent
                         }
                     }
                     EntityId::Edge(edge_id) => {

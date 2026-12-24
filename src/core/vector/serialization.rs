@@ -167,8 +167,7 @@ pub fn deserialize_vector(bytes: &[u8]) -> Result<(Arc<[f32]>, usize)> {
     let tag = bytes[0];
     if tag != TAG_VECTOR {
         return Err(StorageError::CorruptedData(format!(
-            "Expected vector type tag {}, got {}",
-            TAG_VECTOR, tag
+            "Expected vector type tag {TAG_VECTOR}, got {tag}"
         ))
         .into());
     }
@@ -324,8 +323,7 @@ pub fn deserialize_sparse_vector(bytes: &[u8]) -> Result<(Arc<SparseVec>, usize)
     let tag = bytes[0];
     if tag != TAG_SPARSE_VECTOR {
         return Err(StorageError::CorruptedData(format!(
-            "Expected sparse vector type tag {}, got {}",
-            TAG_SPARSE_VECTOR, tag
+            "Expected sparse vector type tag {TAG_SPARSE_VECTOR}, got {tag}"
         ))
         .into());
     }
@@ -336,8 +334,7 @@ pub fn deserialize_sparse_vector(bytes: &[u8]) -> Result<(Arc<SparseVec>, usize)
     // Validate nnz doesn't exceed dimension
     if nnz > dimension as usize {
         return Err(StorageError::CorruptedData(format!(
-            "Sparse vector nnz {} exceeds dimension {}",
-            nnz, dimension
+            "Sparse vector nnz {nnz} exceeds dimension {dimension}"
         ))
         .into());
     }

@@ -90,7 +90,7 @@ pub enum MigrationError {
 impl fmt::Display for MigrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            MigrationError::NetworkError(e) => write!(f, "Network error: {}", e),
+            MigrationError::NetworkError(e) => write!(f, "Network error: {e}"),
             MigrationError::ChecksumMismatch {
                 batch_number,
                 expected,
@@ -98,18 +98,17 @@ impl fmt::Display for MigrationError {
             } => {
                 write!(
                     f,
-                    "Checksum mismatch in batch {}: expected {}, got {}",
-                    batch_number, expected, actual
+                    "Checksum mismatch in batch {batch_number}: expected {expected}, got {actual}"
                 )
             }
             MigrationError::BatchRejected {
                 batch_number,
                 reason,
             } => {
-                write!(f, "Batch {} rejected: {}", batch_number, reason)
+                write!(f, "Batch {batch_number} rejected: {reason}")
             }
             MigrationError::Cancelled(id) => {
-                write!(f, "Migration {} was cancelled", id)
+                write!(f, "Migration {id} was cancelled")
             }
             MigrationError::Timeout {
                 migration_id,
@@ -118,15 +117,14 @@ impl fmt::Display for MigrationError {
             } => {
                 write!(
                     f,
-                    "Migration {} timed out in {:?} phase after {:?}",
-                    migration_id, phase, elapsed
+                    "Migration {migration_id} timed out in {phase:?} phase after {elapsed:?}"
                 )
             }
             MigrationError::SourceUnavailable(shard_id) => {
-                write!(f, "Source shard {} unavailable", shard_id)
+                write!(f, "Source shard {shard_id} unavailable")
             }
             MigrationError::TargetUnavailable(shard_id) => {
-                write!(f, "Target shard {} unavailable", shard_id)
+                write!(f, "Target shard {shard_id} unavailable")
             }
             MigrationError::InvalidState {
                 migration_id,
@@ -135,19 +133,14 @@ impl fmt::Display for MigrationError {
             } => {
                 write!(
                     f,
-                    "Migration {} in invalid state: expected {:?}, got {:?}",
-                    migration_id, expected, actual
+                    "Migration {migration_id} in invalid state: expected {expected:?}, got {actual:?}"
                 )
             }
             MigrationError::VerificationFailed {
                 migration_id,
                 reason,
             } => {
-                write!(
-                    f,
-                    "Migration {} verification failed: {}",
-                    migration_id, reason
-                )
+                write!(f, "Migration {migration_id} verification failed: {reason}")
             }
         }
     }

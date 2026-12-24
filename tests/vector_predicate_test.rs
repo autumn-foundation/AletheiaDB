@@ -90,7 +90,7 @@ fn test_find_similar_with_predicate_dimension_mismatch() -> Result<()> {
             assert_eq!(expected, 2);
             assert_eq!(actual, 3);
         }
-        _ => panic!("Expected DimensionMismatch error, got {:?}", result),
+        _ => panic!("Expected DimensionMismatch error, got {result:?}"),
     }
 
     Ok(())

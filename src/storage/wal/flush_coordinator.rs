@@ -57,8 +57,8 @@ use super::writer_lock::{WriterGuard, WriterLock, WriterPhase, WriterSite};
 use crate::core::error::{Error, Result, StorageError};
 
 use super::segment_reader::{
-    WAL_HEADER_SIZE, WAL_KEYVERSIONED_HEADER_SIZE, WAL_MAGIC, WAL_VERSION_ENCRYPTED_KEYVERSIONED,
-    WAL_VERSION_STRING_LABELS,
+    WAL_HEADER_SIZE, WAL_KEYVERSIONED_HEADER_SIZE, WAL_MAGIC, WAL_VERSION_CREATE_VERSION_ID,
+    WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID, is_keyversioned,
 };
 use crate::encryption::wal_encryption::WalKeyring;
 use arc_swap::ArcSwapOption;
@@ -141,7 +141,7 @@ pub struct FlushCoordinatorConfig {
     ///
     /// When the cell holds a keyring, entries are encrypted (4-byte
     /// length-prefixed) under its CURRENT generation and fresh segments use the
-    /// keyversioned (v16) header stamping that generation's `key_version`; a
+    /// keyversioned (v18) header stamping that generation's `key_version`; a
     /// full-MEK rotation advances the current generation so subsequent segments
     /// are written under the new DEK while legacy/old-DEK segments still replay
     /// under the retained old generation. When empty (`None`), segments use the
@@ -311,8 +311,7 @@ impl FlushCoordinator {
         // Ensure WAL directory exists
         std::fs::create_dir_all(&config.wal_dir).map_err(|e| {
             Error::Storage(StorageError::IoError(format!(
-                "Failed to create WAL directory: {}",
-                e
+                "Failed to create WAL directory: {e}"
             )))
         })?;
 
@@ -425,14 +424,14 @@ impl FlushCoordinator {
 
     /// Get the path for a segment file.
     fn segment_path(&self, segment_id: u64) -> PathBuf {
-        self.config.wal_dir.join(format!("{:06}.log", segment_id))
+        self.config.wal_dir.join(format!("{segment_id:06}.log"))
     }
 
     /// Get the path for a segment's metadata file.
     fn segment_meta_path(&self, segment_id: u64) -> PathBuf {
         self.config
             .wal_dir
-            .join(format!("{:06}.log.meta", segment_id))
+            .join(format!("{segment_id:06}.log.meta"))
     }
 
     /// Write segment metadata to a companion file.
@@ -451,8 +450,7 @@ impl FlushCoordinator {
 
             std::fs::write(&meta_path, bytes).map_err(|e| {
                 Error::Storage(StorageError::IoError(format!(
-                    "Failed to write segment metadata: {}",
-                    e
+                    "Failed to write segment metadata: {e}"
                 )))
             })?;
         }
@@ -475,7 +473,7 @@ impl FlushCoordinator {
     ///
     /// Returns `None` when the file cannot be read, is shorter than a full
     /// header, or does not start with the WAL magic bytes. For a keyversioned
-    /// (v16) segment the second element carries the stamped `key_version`; every
+    /// (v16 or v18) segment the second element carries the stamped `key_version`; every
     /// legacy (5-byte header) segment yields `None` there.
     fn read_segment_header_id(path: &Path) -> Option<(u8, Option<u32>)> {
         let mut header = [0u8; WAL_KEYVERSIONED_HEADER_SIZE];
@@ -487,7 +485,7 @@ impl FlushCoordinator {
             return None;
         }
         let version = header[WAL_HEADER_SIZE - 1];
-        if version == WAL_VERSION_ENCRYPTED_KEYVERSIONED {
+        if is_keyversioned(version) {
             file.read_exact(&mut header[WAL_HEADER_SIZE..WAL_KEYVERSIONED_HEADER_SIZE])
                 .ok()?;
             let kv = u32::from_le_bytes([header[5], header[6], header[7], header[8]]);
@@ -499,8 +497,8 @@ impl FlushCoordinator {
 
     /// The (version, key_version) a freshly created segment is stamped with,
     /// derived from the configured WAL keyring's CURRENT generation (Issue
-    /// #3617). Encrypted → keyversioned (v16) header stamping the current
-    /// generation's `key_version`; plaintext → the string-label (v13) header.
+    /// #3617). Encrypted → keyversioned (v18) header stamping the current
+    /// generation's `key_version`; plaintext → the create-version-id (v17) header.
     ///
     /// Reading the keyring here (rather than caching a version) is what lets a
     /// force-roll pick up the NEW generation the moment the rotation driver
@@ -509,10 +507,10 @@ impl FlushCoordinator {
     fn current_write_format(&self) -> (u8, Option<u32>) {
         match self.config.wal_keyring.load().as_ref() {
             Some(keyring) => (
-                WAL_VERSION_ENCRYPTED_KEYVERSIONED,
+                WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID,
                 Some(keyring.current_version()),
             ),
-            None => (WAL_VERSION_STRING_LABELS, None),
+            None => (WAL_VERSION_CREATE_VERSION_ID, None),
         }
     }
 
@@ -535,13 +533,13 @@ impl FlushCoordinator {
         }
         writer_guard.set_phase(WriterPhase::Open);
 
-        // New segments use the string-label payload format (Issue #3506). For an
-        // ENCRYPTED WAL they are additionally wrapped in the keyversioned (v16)
+        // New segments use the create-version-id payload format (Issue #4143). For an
+        // ENCRYPTED WAL they are additionally wrapped in the keyversioned (v18)
         // container (Issue #3617), whose 9-byte header stamps the WAL DEK
         // generation (`key_version`) the frames are encrypted under, so a
         // full-MEK rotation can advance the write generation while legacy/old-DEK
         // segments still replay under the retained old generation. Plaintext WALs
-        // keep the 5-byte v13 header. The version bump signals the new header so
+        // keep the 5-byte header. The version bump signals the new header so
         // an older reader rejects the segment cleanly rather than misparsing it.
         let (write_version, write_key_version) = self.current_write_format();
         let header_size = if write_key_version.is_some() {
@@ -591,8 +589,7 @@ impl FlushCoordinator {
         // Clone handle for sync
         let sync_file = file.try_clone().map_err(|e| {
             Error::Storage(StorageError::IoError(format!(
-                "Failed to clone WAL file handle: {}",
-                e
+                "Failed to clone WAL file handle: {e}"
             )))
         })?;
 
@@ -602,24 +599,21 @@ impl FlushCoordinator {
         if current_len == 0 {
             writer.write_all(&WAL_MAGIC).map_err(|e| {
                 Error::Storage(StorageError::IoError(format!(
-                    "Failed to write WAL header: {}",
-                    e
+                    "Failed to write WAL header: {e}"
                 )))
             })?;
             writer.write_all(&[write_version]).map_err(|e| {
                 Error::Storage(StorageError::IoError(format!(
-                    "Failed to write WAL version: {}",
-                    e
+                    "Failed to write WAL version: {e}"
                 )))
             })?;
-            // Keyversioned (v16) segments carry the 4-byte key_version (LE) after
+            // Keyversioned segments carry the 4-byte key_version (LE) after
             // the version byte (Issue #3617). Only the integer version is
             // written — never any key material.
             if let Some(kv) = write_key_version {
                 writer.write_all(&kv.to_le_bytes()).map_err(|e| {
                     Error::Storage(StorageError::IoError(format!(
-                        "Failed to write WAL key_version: {}",
-                        e
+                        "Failed to write WAL key_version: {e}"
                     )))
                 })?;
             }
@@ -681,8 +675,7 @@ impl FlushCoordinator {
         if let Some(writer) = writer_guard.as_mut() {
             writer.flush().map_err(|e| {
                 Error::Storage(StorageError::IoError(format!(
-                    "Failed to flush WAL segment: {}",
-                    e
+                    "Failed to flush WAL segment: {e}"
                 )))
             })?;
         }
@@ -715,8 +708,7 @@ impl FlushCoordinator {
             if let Some(ref sync_file) = *sync_guard {
                 sync_file.sync_data().map_err(|e| {
                     Error::Storage(StorageError::IoError(format!(
-                        "Failed to sync WAL segment: {}",
-                        e
+                        "Failed to sync WAL segment: {e}"
                     )))
                 })?;
             }
@@ -1243,8 +1235,7 @@ impl FlushCoordinator {
 
                 writer.write_all(&write_data).map_err(|e| {
                     Error::Storage(StorageError::IoError(format!(
-                        "Failed to write WAL entry: {}",
-                        e
+                        "Failed to write WAL entry: {e}"
                     )))
                 })?;
                 bytes_written += write_data.len();
@@ -1253,8 +1244,7 @@ impl FlushCoordinator {
             // Flush buffer to OS
             writer.flush().map_err(|e| {
                 Error::Storage(StorageError::IoError(format!(
-                    "Failed to flush WAL buffer: {}",
-                    e
+                    "Failed to flush WAL buffer: {e}"
                 )))
             })?;
         }
@@ -1294,8 +1284,7 @@ impl FlushCoordinator {
                         // We can't do much if truncation fails, but we log it critically.
                         super::log_wal_diagnostic(&format!(
                             "CRITICAL: Failed to truncate WAL segment after sync failure. \
-                             Data consistency may be compromised. Error: {}",
-                            trunc_err
+                             Data consistency may be compromised. Error: {trunc_err}"
                         ));
                     } else {
                         // Truncation succeeded. We successfully prevented a phantom commit.
@@ -1307,8 +1296,7 @@ impl FlushCoordinator {
                         if let Err(seek_err) = file.seek(SeekFrom::Start(start_size)) {
                             super::log_wal_diagnostic(&format!(
                                 "CRITICAL: Failed to seek WAL segment after sync failure. \
-                                 Data consistency may be compromised. Error: {}",
-                                seek_err
+                                 Data consistency may be compromised. Error: {seek_err}"
                             ));
                         }
 
@@ -1319,8 +1307,7 @@ impl FlushCoordinator {
                 }
 
                 return Err(Error::Storage(StorageError::IoError(format!(
-                    "Failed to sync WAL: {}",
-                    e
+                    "Failed to sync WAL: {e}"
                 ))));
             }
         }
@@ -1419,7 +1406,7 @@ impl FlushCoordinator {
                     continue;
                 }
                 let is_old_generation = match Self::read_segment_header_id(&path) {
-                    Some((WAL_VERSION_ENCRYPTED_KEYVERSIONED, Some(kv))) => kv != keep_key_version,
+                    Some((_, Some(kv))) => kv != keep_key_version,
                     // Legacy header (pre-#3617) = old generation.
                     Some((_, None)) => true,
                     // Unreadable/empty header: leave it (defensive).
@@ -1457,7 +1444,7 @@ impl FlushCoordinator {
         Ok(removed)
     }
 
-    /// Whether EVERY on-disk `.log` segment is a keyversioned (v16) segment
+    /// Whether EVERY on-disk `.log` segment is a keyversioned segment
     /// stamped with `key_version` (Issue #3617).
     ///
     /// The rotation driver's "old generation fully retired" signal: it returns
@@ -1476,7 +1463,7 @@ impl FlushCoordinator {
                 }
                 match Self::read_segment_header_id(&path) {
                     // A keyversioned segment: old generation iff its version differs.
-                    Some((WAL_VERSION_ENCRYPTED_KEYVERSIONED, Some(kv))) if kv != key_version => {
+                    Some((_, Some(kv))) if kv != key_version => {
                         return false;
                     }
                     // A legacy header (no key_version) is a pre-rotation generation.
@@ -1594,7 +1581,7 @@ impl FlushThread {
                 // Drain and flush under the writer lock, so a concurrent
                 // flush cannot miss entries this thread has drained.
                 if let Err(e) = coordinator.flush_drained_background(true, &drain_fn) {
-                    super::log_wal_diagnostic(&format!("WAL flush error: {:?}", e));
+                    super::log_wal_diagnostic(&format!("WAL flush error: {e:?}"));
                 }
             }
 
