@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The `aletheia` CLI builds again with the `parquet` feature, and `aletheia
+  import --mode history` with no database configured is refused like the other
+  verbs.
 - Source track record (experimental, `semantic-temporal`):
   `AletheiaDB::source_track_record(&TrackRecordQuery)` answers "how often has
   this source been right?". Every property value a write set is a claim that
