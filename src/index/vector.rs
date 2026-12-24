@@ -135,8 +135,7 @@ impl Quantization {
             1 => Ok(Quantization::F16),
             2 => Ok(Quantization::I8),
             _ => Err(crate::core::error::StorageError::CorruptedData(format!(
-                "Invalid quantization encoding: {}",
-                value
+                "Invalid quantization encoding: {value}"
             ))
             .into()),
         }
@@ -281,8 +280,7 @@ impl DistanceMetric {
             4 => Ok(DistanceMetric::Hamming),
             5 => Ok(DistanceMetric::Tanimoto),
             _ => Err(crate::core::error::StorageError::CorruptedData(format!(
-                "Invalid distance metric encoding: {}",
-                value
+                "Invalid distance metric encoding: {value}"
             ))
             .into()),
         }

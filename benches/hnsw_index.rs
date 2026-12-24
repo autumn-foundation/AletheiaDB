@@ -320,7 +320,7 @@ fn bench_distance_metrics(c: &mut Criterion) {
         let query_vector = generate_random_vector(dimensions);
 
         group.bench_with_input(
-            BenchmarkId::new("metric", format!("{:?}", metric)),
+            BenchmarkId::new("metric", format!("{metric:?}")),
             &metric,
             |b, _| {
                 b.iter(|| index.search(black_box(&query_vector), black_box(k)));

@@ -733,7 +733,7 @@ impl std::fmt::Display for QueryResult {
             // Score
             if let Some(scores) = &self.scores {
                 if let Some(score) = scores.get(i) {
-                    let mut cell = comfy_table::Cell::new(format!("{:.4}", score));
+                    let mut cell = comfy_table::Cell::new(format!("{score:.4}"));
                     if f64::from(*score) > HIGH_SCORE_THRESHOLD {
                         cell = cell.fg(comfy_table::Color::Green);
                     } else if f64::from(*score) < LOW_SCORE_THRESHOLD {
@@ -757,7 +757,7 @@ impl std::fmt::Display for QueryResult {
                             let k_str = crate::core::interning::GLOBAL_INTERNER
                                 .resolve_with(*k, |s| s.to_string())
                                 .unwrap_or_else(|| format!("key:{}", k.as_u32()));
-                            format!("{}: {}", k_str, v)
+                            format!("{k_str}: {v}")
                         })
                         .collect();
 
@@ -788,7 +788,7 @@ impl std::fmt::Display for QueryResult {
             // Versions
             if let Some(versions) = &self.versions {
                 if let Some(ver) = versions.get(i) {
-                    row.add_cell(comfy_table::Cell::new(format!("{:?}", ver)));
+                    row.add_cell(comfy_table::Cell::new(format!("{ver:?}")));
                 } else {
                     row.add_cell(comfy_table::Cell::new("-"));
                 }
@@ -797,7 +797,7 @@ impl std::fmt::Display for QueryResult {
             table.add_row(row);
         }
 
-        write!(f, "{}", table)
+        write!(f, "{table}")
     }
 }
 
@@ -1023,10 +1023,7 @@ impl QueryResults {
                         crate::core::error::Error::Query(
                             crate::core::error::QueryError::InvalidParameter {
                                 parameter: "timestamp".to_string(),
-                                reason: format!(
-                                    "Timestamp {} exceeds MAX_VALID_ID: {}",
-                                    timestamp, e
-                                ),
+                                reason: format!("Timestamp {timestamp} exceeds MAX_VALID_ID: {e}"),
                             },
                         )
                     })?;
@@ -1191,10 +1188,7 @@ impl QueryResults {
                         crate::core::error::Error::Query(
                             crate::core::error::QueryError::InvalidParameter {
                                 parameter: "timestamp".to_string(),
-                                reason: format!(
-                                    "Timestamp {} exceeds MAX_VALID_ID: {}",
-                                    timestamp, e
-                                ),
+                                reason: format!("Timestamp {timestamp} exceeds MAX_VALID_ID: {e}"),
                             },
                         )
                     })?;

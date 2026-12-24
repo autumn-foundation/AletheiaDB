@@ -199,7 +199,7 @@ fn tx_time_order_across_and_within_commits() {
     assert_eq!(event_keys, truth_keys);
     // And it is sorted ascending.
     let mut sorted = event_keys.clone();
-    sorted.sort();
+    sorted.sort_unstable();
     assert_eq!(event_keys, sorted);
 }
 
@@ -335,7 +335,7 @@ fn crash_before_notify_recovers_via_cursor() {
         valid_to: None,
         label: None,
         limit: 100_000,
-        cursor: Some(resume.clone()),
+        cursor: Some(resume),
     };
     let recovered = db.list_changes(&q).unwrap().changes;
     assert_eq!(recovered.len(), 5, "all un-pushed commits recovered");

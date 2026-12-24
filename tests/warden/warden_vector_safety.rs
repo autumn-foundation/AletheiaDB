@@ -20,7 +20,7 @@ mod tests {
                 assert_eq!(max_allowed, MAX_VECTOR_DIMENSIONS);
             }
             Ok(_) => panic!("Expected Error, got Ok(_)"),
-            Err(e) => panic!("Expected VectorError::DimensionTooLarge, got {:?}", e),
+            Err(e) => panic!("Expected VectorError::DimensionTooLarge, got {e:?}"),
         }
     }
 
@@ -42,8 +42,8 @@ mod tests {
                 assert_eq!(dimension, MAX_VECTOR_DIMENSIONS + 1);
                 assert_eq!(max_allowed, MAX_VECTOR_DIMENSIONS);
             }
-            Ok(_) => panic!("Expected Error, got Ok(_)"),
-            Err(e) => panic!("Expected VectorError::DimensionTooLarge, got {:?}", e),
+            Ok(()) => panic!("Expected Error, got Ok(_)"),
+            Err(e) => panic!("Expected VectorError::DimensionTooLarge, got {e:?}"),
         }
     }
 }

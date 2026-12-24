@@ -7,7 +7,7 @@ name: Docker Image
 #   - pull_request touching container files -> smoke + durability + scan ONLY
 #     (path-filtered, so it never runs on the normal PR required path)
 #   - push to trunk        -> smoke, then publish `:trunk` + `:sha-<commit>`
-#   - semver tag vX.Y.Z    -> smoke, then publish `:vX.Y.Z`, `:X.Y`, `:latest`,
+#   - semver tag vX.Y.Z    -> smoke, then publish `:X.Y.Z`, `:X.Y`, `:latest`,
 #                             `:sha-<commit>` (multi-arch amd64 + arm64)
 #   - manual workflow_dispatch
 #
@@ -36,10 +36,18 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  # ── Build the image once, smoke + durability test it, scan it ──────────
+  # ── Build, smoke-test and scan on both native architectures ────────────
   smoke-test:
-    name: Build, smoke-test and scan image
-    runs-on: ubuntu-latest
+    name: Build, smoke-test and scan image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -53,18 +61,19 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Build image (amd64, load into local daemon)
+      - name: Build image and load it into the local daemon
         uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
+          platforms: linux/${{ matrix.arch }}
           load: true
           tags: aletheiadb:ci
           build-args: |
             ALETHEIADB_VERSION=${{ github.ref_name }}
             VCS_REF=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=smoke-${{ matrix.arch }}
+          cache-to: type=gha,scope=smoke-${{ matrix.arch }},mode=max
 
       - name: Smoke + durability test
         run: cargo xtask docker-smoke aletheiadb:ci
@@ -131,5 +140,8 @@ jobs:
           # BuildKit cache keyed on the GitHub Actions cache backend. Keeps
           # Cargo's dependency compile cost (usearch, tokio, autumn, etc.)
           # off the critical path for incremental builds.
-          cache-from: type=gha
+          cache-from: |
+            type=gha,scope=smoke-amd64
+            type=gha,scope=smoke-arm64
+            type=gha
           cache-to: type=gha,mode=max

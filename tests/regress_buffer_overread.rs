@@ -45,7 +45,7 @@ fn test_regress_buffer_overread() -> Result<(), Box<dyn std::error::Error>> {
 
     // Shared state to detect anomaly (in case verify fails to catch it)
     let saw_anomaly = Arc::new(Mutex::new(false));
-    let anomaly_clone = saw_anomaly.clone();
+    let anomaly_clone = saw_anomaly;
 
     // 4. Load the "F32" index (which is now F16 binary + F32 mappings)
     println!("Loading corrupted index...");
@@ -77,7 +77,7 @@ fn test_regress_buffer_overread() -> Result<(), Box<dyn std::error::Error>> {
         }
         Err(e) => {
             let msg = e.to_string();
-            println!("Got expected error: {}", msg);
+            println!("Got expected error: {msg}");
             assert!(msg.contains("Index file header mismatch"));
             assert!(msg.contains("expected 64 bytes"));
             assert!(msg.contains("found 32"));

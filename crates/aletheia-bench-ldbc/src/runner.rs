@@ -117,7 +117,7 @@ pub fn run_suite(opts: &RunOptions) -> aletheiadb::Result<BenchmarkReport> {
             // In datagen mode the graph's own label ("datagen") is authoritative;
             // otherwise the requested synthetic scale point.
             scale: if opts.datagen_dir.is_some() {
-                graph.scale.clone()
+                graph.scale
             } else {
                 opts.scale.label().to_string()
             },
@@ -315,8 +315,7 @@ fn short_reads(g: &LoadedGraph, opts: &RunOptions) -> Vec<OperationResult> {
                 let creator = db
                     .get_outgoing_edges_with_label(post, "HAS_CREATOR")
                     .into_iter()
-                    .filter_map(|e| db.get_edge_target(e).ok())
-                    .next();
+                    .find_map(|e| db.get_edge_target(e).ok());
                 if let Some(c) = creator {
                     let _ = black_box(db.get_node(c));
                 }
@@ -336,8 +335,7 @@ fn short_reads(g: &LoadedGraph, opts: &RunOptions) -> Vec<OperationResult> {
                 let forum = db
                     .get_incoming_edges_with_label(post, "CONTAINER_OF")
                     .into_iter()
-                    .filter_map(|e| db.get_edge_source(e).ok())
-                    .next();
+                    .find_map(|e| db.get_edge_source(e).ok());
                 let _ = black_box(forum);
             }
         }),

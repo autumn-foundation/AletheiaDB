@@ -78,8 +78,7 @@ fn read_segment_bytes(file: &File) -> Result<memmap2::Mmap> {
     // prevent out-of-bounds reads.
     unsafe { memmap2::Mmap::map(file) }.map_err(|e| {
         Error::from(StorageError::IoError(format!(
-            "Failed to memory-map WAL segment: {}",
-            e
+            "Failed to memory-map WAL segment: {e}"
         )))
     })
 }
@@ -106,7 +105,7 @@ use crate::core::provenance::Provenance;
 use super::serialization::{
     OP_ABORT_TX, OP_BEGIN_TX, OP_CHECKPOINT, OP_COMMIT_TX, OP_CREATE_EDGE, OP_CREATE_NODE,
     OP_DECLARE_UNIQUE_CONSTRAINT, OP_DELETE_EDGE, OP_DELETE_NODE, OP_DROP_UNIQUE_CONSTRAINT,
-    OP_RETRACT_EDGE, OP_RETRACT_NODE, OP_UPDATE_EDGE, OP_UPDATE_NODE, TOMBSTONE_VERSION_ID_ABSENT,
+    OP_RETRACT_EDGE, OP_RETRACT_NODE, OP_UPDATE_EDGE, OP_UPDATE_NODE, VERSION_ID_ABSENT,
 };
 use super::{LSN, WalEntry, WalOperation};
 
@@ -249,10 +248,8 @@ pub(crate) const WAL_VERSION_STRING_LABELS: u8 = 13;
 /// string-label entry format (i.e. [`WAL_VERSION_STRING_LABELS`], Issue #3506).
 pub(crate) const WAL_VERSION_ENCRYPTED_STRING_LABELS: u8 = 14;
 
-/// Maximum supported WAL version (inclusive) for the *fixed-length* (5-byte)
-/// header families. The `KEYVERSIONED` container (Issue #3617) is a separate,
-/// variable-length header above this and is bounded by
-/// [`WAL_VERSION_KEYVERSIONED_MAX`].
+/// The last version of the contiguous `1..=14` range, which all have the 5-byte
+/// header. The later versions are listed in [`is_supported_segment_version`].
 const WAL_VERSION_MAX: u8 = WAL_VERSION_ENCRYPTED_STRING_LABELS;
 
 /// WAL format version for encrypted segments that carry a 4-byte `key_version`
@@ -264,7 +261,7 @@ const WAL_VERSION_MAX: u8 = WAL_VERSION_ENCRYPTED_STRING_LABELS;
 ///   [magic "GWAL":4][format version:1 = 16][key_version:u32 LE:4][frames…]
 /// ```
 /// (Legacy encrypted/plaintext segments keep the 5-byte header with no
-/// `key_version`.) The decrypted entry payload uses the CURRENT plaintext layout
+/// `key_version`.) The decrypted entry payload uses the string-label layout
 /// ([`WAL_VERSION_STRING_LABELS`], via [`payload_version`]); the `key_version`
 /// selects which WAL DEK generation decrypts the frames, so a rotation can write
 /// new appends under a new DEK while legacy segments still replay under the old
@@ -274,23 +271,36 @@ const WAL_VERSION_MAX: u8 = WAL_VERSION_ENCRYPTED_STRING_LABELS;
 /// # Version-byte parity invariant
 ///
 /// Encrypted WAL versions are EVEN by contract (2,4,…,14) and plaintext ones
-/// ODD (1,3,…,13); the encrypted-segment recovery tests assert every encrypted
+/// ODD (1,3,…,13,17); the encrypted-segment recovery tests assert every encrypted
 /// segment's version byte is even. `WAL_VERSION_MAX + 1` (15) is ODD, so this
-/// keyversioned *encrypted* container uses `WAL_VERSION_MAX + 2` (= 16, even)
-/// to preserve that invariant. Version 15 was never written to disk (this
-/// container is unreleased), so it stays an unused reserved gap between
-/// `WAL_VERSION_MAX` (14) and this value — a v15 segment is correctly rejected
-/// as an unsupported/unknown version.
-pub(crate) const WAL_VERSION_ENCRYPTED_KEYVERSIONED: u8 = WAL_VERSION_MAX + 2;
+/// keyversioned *encrypted* container uses 16. Version 15 was never written to
+/// disk, so it stays an unused gap: a v15 segment is rejected as unsupported.
+pub(crate) const WAL_VERSION_ENCRYPTED_KEYVERSIONED: u8 = 16;
 
-/// Maximum supported WAL version (inclusive), including the variable-length
-/// `KEYVERSIONED` container (Issue #3617). Used only in the "max supported"
-/// diagnostic on the unsupported-version reject; the actual accept/reject
-/// decision is [`is_supported_segment_version`], which additionally rejects the
-/// v15 gap between `WAL_VERSION_MAX` (14) and the keyversioned container (16).
-const WAL_VERSION_KEYVERSIONED_MAX: u8 = WAL_VERSION_ENCRYPTED_KEYVERSIONED;
+/// WAL format version for plaintext segments whose `CreateNode`/`CreateEdge`
+/// payloads carry the `version_id` of the new entity (Issue #4143, ADR-0078).
+///
+/// A strict superset of [`WAL_VERSION_STRING_LABELS`]: it adds a fixed 8-byte
+/// `version_id` after the entity id of the two create payloads. Replay then
+/// gives a create the id that the live database gave it. The reader of an
+/// older build rejects the segment ("Unsupported WAL version").
+///
+/// The value is 17 and not the unused 15, so that the error of a 0.3 or 0.4
+/// build reads "17 (max supported: 16)".
+pub(crate) const WAL_VERSION_CREATE_VERSION_ID: u8 = 17;
 
-/// Number of extra header bytes a [`WAL_VERSION_ENCRYPTED_KEYVERSIONED`] segment
+/// WAL format version for encrypted segments whose decrypted payload uses the
+/// create-version-id entry format ([`WAL_VERSION_CREATE_VERSION_ID`]).
+///
+/// The header is the 9-byte header of [`WAL_VERSION_ENCRYPTED_KEYVERSIONED`].
+/// Only the entry payload differs.
+pub(crate) const WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID: u8 = 18;
+
+/// The newest WAL version, of both header families. The "max supported"
+/// diagnostic names it. [`is_supported_segment_version`] decides.
+const WAL_VERSION_NEWEST: u8 = WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID;
+
+/// Number of extra header bytes a keyversioned segment ([`is_keyversioned`])
 /// carries beyond the 5-byte legacy header: the 4-byte `key_version` (u32 LE).
 pub(crate) const WAL_KEYVERSION_FIELD_SIZE: usize = 4;
 
@@ -298,8 +308,9 @@ pub(crate) const WAL_KEYVERSION_FIELD_SIZE: usize = 4;
 /// decode.
 ///
 /// Supported versions are the contiguous fixed-header families
-/// `1..=WAL_VERSION_MAX` (14) plus the variable-header keyversioned container
-/// [`WAL_VERSION_ENCRYPTED_KEYVERSIONED`] (16). Renumbering the keyversioned
+/// `1..=WAL_VERSION_MAX` (14), the keyversioned container
+/// [`WAL_VERSION_ENCRYPTED_KEYVERSIONED`] (16), and the create-version-id pair
+/// (17 and 18, Issue #4143). Renumbering the keyversioned
 /// container from 15 to 16 — to preserve the encrypted-versions-are-EVEN parity
 /// invariant (Issue #3617) — leaves **15 an unused reserved gap** with no
 /// defined on-disk format; a v15 segment is therefore rejected as unsupported,
@@ -307,7 +318,23 @@ pub(crate) const WAL_KEYVERSION_FIELD_SIZE: usize = 4;
 /// only guards against corruption or a forward-incompatible file.)
 #[inline]
 fn is_supported_segment_version(ver: u8) -> bool {
-    ver <= WAL_VERSION_MAX || ver == WAL_VERSION_ENCRYPTED_KEYVERSIONED
+    ver <= WAL_VERSION_MAX
+        || matches!(
+            ver,
+            WAL_VERSION_ENCRYPTED_KEYVERSIONED
+                | WAL_VERSION_CREATE_VERSION_ID
+                | WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID
+        )
+}
+
+/// Returns `true` if a segment of `version` has the 9-byte header that names
+/// its WAL key generation (Issue #3617).
+#[inline]
+pub(crate) const fn is_keyversioned(version: u8) -> bool {
+    matches!(
+        version,
+        WAL_VERSION_ENCRYPTED_KEYVERSIONED | WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID
+    )
 }
 
 /// Returns `true` if `version` denotes an encrypted segment (the original
@@ -321,7 +348,7 @@ fn is_encrypted_version(version: u8) -> bool {
         || version == WAL_VERSION_ENCRYPTED_DELETE_VERSION_ID
         || version == WAL_VERSION_ENCRYPTED_DESTRUCTIVE_PROVENANCE
         || version == WAL_VERSION_ENCRYPTED_STRING_LABELS
-        || version == WAL_VERSION_ENCRYPTED_KEYVERSIONED
+        || is_keyversioned(version)
 }
 
 /// Returns `true` if `version` (a plaintext/payload version) supports the
@@ -341,6 +368,13 @@ fn is_framed_version(version: u8) -> bool {
 #[inline]
 fn carries_delete_version_id(version: u8) -> bool {
     version >= WAL_VERSION_DELETE_VERSION_ID
+}
+
+/// Returns `true` if `version` (a plaintext/payload version) carries the
+/// `version_id` in create payloads (Issue #4143).
+#[inline]
+fn carries_create_version_id(version: u8) -> bool {
+    version >= WAL_VERSION_CREATE_VERSION_ID
 }
 
 /// Returns `true` if `version` (a plaintext/payload version) carries the
@@ -388,14 +422,15 @@ fn payload_version(version: u8) -> u8 {
         WAL_VERSION_ENCRYPTED_DESTRUCTIVE_PROVENANCE => WAL_VERSION_DESTRUCTIVE_PROVENANCE,
         WAL_VERSION_ENCRYPTED_STRING_LABELS => WAL_VERSION_STRING_LABELS,
         // The keyversioned container (Issue #3617) only prefixes a key_version
-        // to the header; its decrypted entry payload uses the CURRENT plaintext
-        // layout, exactly like WAL_VERSION_ENCRYPTED_STRING_LABELS.
+        // to the header; its decrypted entry payload uses the same layout as
+        // WAL_VERSION_ENCRYPTED_STRING_LABELS.
         WAL_VERSION_ENCRYPTED_KEYVERSIONED => WAL_VERSION_STRING_LABELS,
+        WAL_VERSION_ENCRYPTED_CREATE_VERSION_ID => WAL_VERSION_CREATE_VERSION_ID,
         v => v,
     }
 }
 
-/// The `WAL_VERSION_ENCRYPTED_KEYVERSIONED` header length (Issue #3617): the
+/// The keyversioned header length (Issue #3617): the
 /// 5-byte legacy header plus the 4-byte `key_version`.
 pub(crate) const WAL_KEYVERSIONED_HEADER_SIZE: usize = WAL_HEADER_SIZE + WAL_KEYVERSION_FIELD_SIZE;
 
@@ -403,12 +438,12 @@ pub(crate) const WAL_KEYVERSIONED_HEADER_SIZE: usize = WAL_HEADER_SIZE + WAL_KEY
 ///
 /// Returns `(header_len, key_version)` — the number of leading header bytes
 /// before the first entry frame, and the stamped `key_version` for a
-/// [`WAL_VERSION_ENCRYPTED_KEYVERSIONED`] (v16) segment (`None` for every legacy
+/// keyversioned (v16 or v18) segment (`None` for every legacy
 /// 5-byte header). `buffer` must already have passed the magic + version-bound
-/// checks. Errors only when a v16 header is truncated before its 4-byte
+/// checks. Errors only when a keyversioned header is truncated before its 4-byte
 /// `key_version`.
 fn decode_header_layout(version: u8, buffer: &[u8]) -> Result<(usize, Option<u32>)> {
-    if version == WAL_VERSION_ENCRYPTED_KEYVERSIONED {
+    if is_keyversioned(version) {
         let kv = peek_u32(buffer, WAL_HEADER_SIZE).ok_or_else(|| {
             StorageError::CorruptedData(
                 "Keyversioned WAL segment header truncated before key_version".to_string(),
@@ -468,30 +503,27 @@ impl<'a> From<Option<&'a Arc<dyn crate::encryption::cipher::Cipher>>> for WalCip
     }
 }
 
-/// The newest *plaintext* WAL entry payload version — the exact shape that
+/// The newest *plaintext* WAL entry payload version: the shape that
 /// `serialization::serialize_operation_into` writes and that
-/// `flush_coordinator` stamps on new plaintext segments
-/// (currently [`WAL_VERSION_DELETE_VERSION_ID`], v9).
+/// `flush_coordinator` stamps on new plaintext segments.
 ///
-/// Derived from [`WAL_VERSION_MAX`] (the newest *encrypted* container version,
-/// v10) via [`payload_version`], so it can NEVER lag a format bump: any change
-/// that raises `WAL_VERSION_MAX` and extends `payload_version`'s mapping is
-/// tracked automatically. Round-trip harnesses that serialize a fresh entry and
-/// re-parse it (e.g. the `wal_entry_parsing` fuzz target via
+/// Derived from [`WAL_VERSION_NEWEST`] via [`payload_version`], so it cannot lag
+/// a format bump. Round-trip harnesses that serialize a fresh entry and re-parse
+/// it (e.g. the `wal_entry_parsing` fuzz target via
 /// `crate::fuzzing::wal::parse_current_entry`) MUST parse at this version:
-/// parsing at a stale version skips the framing (#3413, v7) and delete/retract
-/// `version_id` (#3406, v9) bytes the serializer wrote, misaligns the buffer,
+/// a stale version skips bytes that the serializer wrote, misaligns the buffer,
 /// and fails the entry checksum.
 ///
 /// History of the newest plaintext version: #3224→3, #3421→5, #3413→7,
-/// #3406→9, #3427→11, #3506→13. Bump on every WAL plaintext format increase.
+/// #3406→9, #3427→11, #3506→13, #4143→17. Bump on every WAL plaintext format
+/// increase.
 #[inline]
 // Only referenced by the fuzz-only `crate::fuzzing` module, so it is compiled
 // only under `any(fuzzing, feature = "fuzzing")`; on non-fuzzing builds it is
 // omitted entirely (no dead-code hit) while fuzz targets still get it.
 #[cfg(any(fuzzing, feature = "fuzzing"))]
 pub(crate) fn newest_plaintext_wal_version() -> u8 {
-    payload_version(WAL_VERSION_MAX)
+    payload_version(WAL_VERSION_NEWEST)
 }
 
 /// Size of the WAL segment header (magic + version).
@@ -782,7 +814,7 @@ pub fn max_lsn_in_dir(
 /// cipher and is safe to call before the keyring exists. Returns `None` when no
 /// segment carries a stamped key version: an unencrypted WAL, an empty
 /// directory, or only legacy/pre-rotation segments that predate the
-/// [`WAL_VERSION_ENCRYPTED_KEYVERSIONED`] container. The durable `open()` path
+/// keyversioned container. The durable `open()` path
 /// folds this into the provisioned keyring version alongside the index-file
 /// header version. Per-segment I/O errors are swallowed (best-effort, like
 /// [`max_lsn_in_dir`]); a segment whose header does not carry a key version
@@ -839,17 +871,15 @@ fn max_lsn_in_segment(
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
-            return Err(StorageError::IoError(format!(
-                "Failed to open WAL segment {:?}: {}",
-                path, e
-            ))
-            .into());
+            return Err(
+                StorageError::IoError(format!("Failed to open WAL segment {path:?}: {e}")).into(),
+            );
         }
     };
 
     let metadata = file
         .metadata()
-        .map_err(|e| StorageError::IoError(format!("Failed to get file metadata: {}", e)))?;
+        .map_err(|e| StorageError::IoError(format!("Failed to get file metadata: {e}")))?;
 
     // A zero-byte file can occur if a crash happens immediately after segment
     // creation; it trivially contributes no LSNs.
@@ -884,8 +914,7 @@ fn max_lsn_in_segment(
         let ver = buffer[4];
         if !is_supported_segment_version(ver) {
             log_scan_warning(&format!(
-                "Skipping WAL segment {:?} with unsupported version {} (max {}) during LSN seeding scan",
-                path, ver, WAL_VERSION_KEYVERSIONED_MAX
+                "Skipping WAL segment {path:?} with unsupported version {ver} (max {WAL_VERSION_NEWEST}) during LSN seeding scan"
             ));
             return Ok(None);
         }
@@ -895,16 +924,14 @@ fn max_lsn_in_segment(
                 // A keyversioned header truncated before its key_version is a
                 // torn brand-new segment; it contributes no decodable LSNs.
                 log_scan_warning(&format!(
-                    "Skipping WAL segment {:?} with a truncated keyversioned header during LSN seeding scan",
-                    path
+                    "Skipping WAL segment {path:?} with a truncated keyversioned header during LSN seeding scan"
                 ));
                 return Ok(None);
             }
         }
     } else {
         log_scan_warning(&format!(
-            "Skipping WAL segment {:?} without a valid GWAL header during LSN seeding scan",
-            path
+            "Skipping WAL segment {path:?} without a valid GWAL header during LSN seeding scan"
         ));
         return Ok(None);
     };
@@ -917,8 +944,7 @@ fn max_lsn_in_segment(
         let source: WalCipherSource<'_> = cipher.into();
         let Some(cipher) = source.resolve(key_version) else {
             log_scan_warning(&format!(
-                "Skipping encrypted WAL segment {:?} (version {}) during LSN seeding scan: no cipher configured",
-                path, version
+                "Skipping encrypted WAL segment {path:?} (version {version}) during LSN seeding scan: no cipher configured"
             ));
             return Ok(None);
         };
@@ -958,9 +984,8 @@ fn scan_plaintext_max_lsn(
                 // segment, keeping the decodable prefix's max. See the
                 // consistency argument on max_lsn_in_dir.
                 log_scan_warning(&format!(
-                    "Undecodable WAL entry in segment {:?} at offset {} during LSN seeding scan ({}); \
-                     seeding from this segment's decodable prefix",
-                    path, offset, e
+                    "Undecodable WAL entry in segment {path:?} at offset {offset} during LSN seeding scan ({e}); \
+                     seeding from this segment's decodable prefix"
                 ));
                 break;
             }
@@ -999,26 +1024,26 @@ fn scan_encrypted_max_lsn(
         };
         offset += entry_len;
 
-        let decrypted =
-            match crate::encryption::wal_encryption::decrypt_wal_payload(encrypted_entry, cipher) {
-                Ok(d) => d,
-                Err(e) => {
-                    log_scan_warning(&format!(
-                        "Undecryptable WAL entry in segment {:?} during LSN seeding scan ({}); \
-                         seeding from this segment's decodable prefix",
-                        path, e
-                    ));
-                    break;
-                }
-            };
+        let decrypted = match crate::encryption::wal_encryption::decrypt_wal_payload(
+            encrypted_entry,
+            cipher,
+        ) {
+            Ok(d) => d,
+            Err(e) => {
+                log_scan_warning(&format!(
+                    "Undecryptable WAL entry in segment {path:?} during LSN seeding scan ({e}); \
+                         seeding from this segment's decodable prefix"
+                ));
+                break;
+            }
+        };
 
         match parse_entry_at(&decrypted, 0, entry_version) {
             Ok((entry, _bytes_consumed)) => max = max.max(Some(entry.lsn)),
             Err(e) => {
                 log_scan_warning(&format!(
-                    "Undecodable decrypted WAL entry in segment {:?} during LSN seeding scan ({}); \
-                     seeding from this segment's decodable prefix",
-                    path, e
+                    "Undecodable decrypted WAL entry in segment {path:?} during LSN seeding scan ({e}); \
+                     seeding from this segment's decodable prefix"
                 ));
                 break;
             }
@@ -1153,18 +1178,16 @@ fn read_segment_with_cipher_tolerant_flagged(
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), false)),
         Err(e) => {
-            return Err(StorageError::IoError(format!(
-                "Failed to open WAL segment {:?}: {}",
-                path, e
-            ))
-            .into());
+            return Err(
+                StorageError::IoError(format!("Failed to open WAL segment {path:?}: {e}")).into(),
+            );
         }
     };
 
     // Validate file size before mapping to prevent DoS attacks with huge files
     let metadata = file
         .metadata()
-        .map_err(|e| StorageError::IoError(format!("Failed to get file metadata: {}", e)))?;
+        .map_err(|e| StorageError::IoError(format!("Failed to get file metadata: {e}")))?;
 
     if metadata.len() > MAX_SEGMENT_SIZE {
         return Err(StorageError::CorruptedData(format!(
@@ -1194,8 +1217,8 @@ fn read_segment_with_cipher_tolerant_flagged(
     let capacity_hint = (buffer.len() / 128).max(1);
     let mut entries = Vec::with_capacity(capacity_hint);
 
-    // Detect WAL format version and header layout (Issue #3617: a v16
-    // KEYVERSIONED segment carries a 9-byte header with a trailing key_version;
+    // Detect WAL format version and header layout (Issue #3617: a
+    // keyversioned segment carries a 9-byte header with a trailing key_version;
     // all legacy families use the 5-byte header).
     let (version, mut offset, key_version) =
         if buffer.len() >= WAL_HEADER_SIZE && buffer[0..4] == WAL_MAGIC {
@@ -1203,14 +1226,13 @@ fn read_segment_with_cipher_tolerant_flagged(
             let ver = buffer[4];
             if !is_supported_segment_version(ver) {
                 return Err(StorageError::CorruptedData(format!(
-                    "Unsupported WAL version: {} (max supported: {})",
-                    ver, WAL_VERSION_KEYVERSIONED_MAX
+                    "Unsupported WAL version: {ver} (max supported: {WAL_VERSION_NEWEST})"
                 ))
                 .into());
             }
             let (off, kv) = match decode_header_layout(ver, buffer) {
                 Ok(layout) => layout,
-                // A keyversioned (v16) header truncated mid-`key_version` (5..9
+                // A keyversioned header truncated mid-`key_version` (5..9
                 // bytes present) on the FINAL segment, under torn-tail tolerance,
                 // is a crash-torn empty tail — not a hard error. This mirrors the
                 // #3433 torn-tail contract already applied to a torn trailing
@@ -1243,16 +1265,14 @@ fn read_segment_with_cipher_tolerant_flagged(
             Some(c) => Some(c),
             None if source.is_present() => {
                 return Err(StorageError::Encryption(format!(
-                    "Cannot read encrypted WAL segment (version {}, key_version {:?}): \
-                     no matching WAL DEK generation available",
-                    version, key_version
+                    "Cannot read encrypted WAL segment (version {version}, key_version {key_version:?}): \
+                     no matching WAL DEK generation available"
                 ))
                 .into());
             }
             None => {
                 return Err(StorageError::Encryption(format!(
-                    "Cannot read encrypted WAL segment (version {}) without a cipher",
-                    version
+                    "Cannot read encrypted WAL segment (version {version}) without a cipher"
                 ))
                 .into());
             }
@@ -1302,10 +1322,9 @@ fn read_segment_with_cipher_tolerant_flagged(
 /// the log tail was truncated.
 fn log_torn_tail_warning(path: &Path, offset: usize, err: &Error) {
     let msg = format!(
-        "Crash-torn trailing WAL entry in final segment {:?} at byte offset {}: {}; \
+        "Crash-torn trailing WAL entry in final segment {path:?} at byte offset {offset}: {err}; \
          stopping replay here and keeping the decodable prefix (torn entries were never \
-         acknowledged, so discarding them is correct)",
-        path, offset, err
+         acknowledged, so discarding them is correct)"
     );
     #[cfg(feature = "observability")]
     tracing::warn!("{}", msg);
@@ -1570,8 +1589,7 @@ fn parse_encrypted_entries(
                 Ok(d) => d,
                 Err(e) => {
                     let err = Error::Storage(StorageError::Encryption(format!(
-                        "Failed to decrypt WAL entry in segment {:?}: {}",
-                        path, e
+                        "Failed to decrypt WAL entry in segment {path:?}: {e}"
                     )));
                     if tolerate_torn_tail
                         && !encrypted_valid_frame_follows(buffer, *offset, cipher, entry_version)
@@ -1692,11 +1710,9 @@ fn require_bytes(buffer: &[u8], offset: usize, n: usize, context: &str) -> Resul
         ))
     })?;
     if end > buffer.len() {
-        return Err(StorageError::CorruptedData(format!(
-            "Insufficient buffer size for {}",
-            context
-        ))
-        .into());
+        return Err(
+            StorageError::CorruptedData(format!("Insufficient buffer size for {context}")).into(),
+        );
     }
     Ok(())
 }
@@ -1710,7 +1726,7 @@ fn read_opt_string(buffer: &[u8], offset: &mut usize, context: &str) -> Result<O
     }
     let bytes = read_len_prefixed(buffer, offset, context)?;
     let s = std::str::from_utf8(bytes)
-        .map_err(|e| StorageError::CorruptedData(format!("Invalid UTF-8 in {}: {}", context, e)))?
+        .map_err(|e| StorageError::CorruptedData(format!("Invalid UTF-8 in {context}: {e}")))?
         .to_string();
     Ok(Some(s))
 }
@@ -1765,7 +1781,7 @@ fn read_provenance(buffer: &[u8], offset: &mut usize, version: u8) -> Result<Opt
         builder = builder.principal(principal);
     }
     let provenance = builder.build().map_err(|e| {
-        StorageError::CorruptedData(format!("Invalid provenance in WAL entry: {}", e))
+        StorageError::CorruptedData(format!("Invalid provenance in WAL entry: {e}"))
     })?;
     Ok(Some(provenance))
 }
@@ -1827,12 +1843,14 @@ fn parse_create_node_op(
     tx_timestamp: HybridTimestamp,
 ) -> Result<WalOperation> {
     let node_id = read_node_id(buffer, offset, "CreateNode")?;
+    let version_id = parse_opt_create_version_id(buffer, offset, version, "CreateNode")?;
     let label = read_label(buffer, offset, version, "CreateNode label")?;
     let (properties, valid_from) =
         read_props_and_valid_from(buffer, offset, version, tx_timestamp)?;
     let provenance = read_provenance(buffer, offset, version)?;
     Ok(WalOperation::CreateNode {
         node_id,
+        version_id,
         label,
         properties,
         valid_from,
@@ -1847,6 +1865,7 @@ fn parse_create_edge_op(
     tx_timestamp: HybridTimestamp,
 ) -> Result<WalOperation> {
     let edge_id = read_edge_id(buffer, offset, "CreateEdge")?;
+    let version_id = parse_opt_create_version_id(buffer, offset, version, "CreateEdge")?;
     let source = read_node_id(buffer, offset, "CreateEdge source")?;
     let target = read_node_id(buffer, offset, "CreateEdge target")?;
     let label = read_label(buffer, offset, version, "CreateEdge label")?;
@@ -1855,6 +1874,7 @@ fn parse_create_edge_op(
     let provenance = read_provenance(buffer, offset, version)?;
     Ok(WalOperation::CreateEdge {
         edge_id,
+        version_id,
         source,
         target,
         label,
@@ -1936,14 +1956,30 @@ fn parse_update_edge_op(
     })
 }
 
+/// Parse the optional `version_id` of a create payload (Issue #4143).
+///
+/// Segments below [`WAL_VERSION_CREATE_VERSION_ID`] do not have the field, so
+/// this returns `None` and replay makes an id.
+fn parse_opt_create_version_id(
+    buffer: &[u8],
+    offset: &mut usize,
+    version: u8,
+    context: &str,
+) -> Result<Option<VersionId>> {
+    if !carries_create_version_id(version) {
+        return Ok(None);
+    }
+    read_opt_version_id(buffer, offset, context)
+}
+
 /// Parse an optional tombstone/retraction `version_id` trailing a delete/retract
 /// payload (Issue #3406).
 ///
 /// For segments below [`WAL_VERSION_DELETE_VERSION_ID`] the field is absent, so
 /// this returns `None` and replay falls back to synthesizing the id. For v9+
 /// segments it reads a fixed 8-byte LE u64; the
-/// [`TOMBSTONE_VERSION_ID_ABSENT`] sentinel maps back to `None`.
-fn parse_opt_tombstone_version_id(
+/// [`VERSION_ID_ABSENT`] sentinel maps back to `None`.
+fn parse_opt_closing_version_id(
     buffer: &[u8],
     offset: &mut usize,
     version: u8,
@@ -1952,14 +1988,22 @@ fn parse_opt_tombstone_version_id(
     if !carries_delete_version_id(version) {
         return Ok(None);
     }
+    read_opt_version_id(buffer, offset, context)
+}
+
+/// Read a fixed 8-byte LE `version_id`, with [`VERSION_ID_ABSENT`] as `None`.
+fn read_opt_version_id(
+    buffer: &[u8],
+    offset: &mut usize,
+    context: &str,
+) -> Result<Option<VersionId>> {
     let raw = read_u64(buffer, offset, context)?;
-    if raw == TOMBSTONE_VERSION_ID_ABSENT {
+    if raw == VERSION_ID_ABSENT {
         return Ok(None);
     }
     let vid = VersionId::new(raw).map_err(|e| {
         Error::Storage(StorageError::CorruptedData(format!(
-            "Invalid tombstone version ID in WAL {}: {}",
-            context, e
+            "Invalid version ID in WAL {context}: {e}"
         )))
     })?;
     Ok(Some(vid))
@@ -1979,7 +2023,7 @@ fn parse_delete_node_op(
     } else {
         tx_timestamp
     };
-    let version_id = parse_opt_tombstone_version_id(buffer, offset, version, "DeleteNode")?;
+    let version_id = parse_opt_closing_version_id(buffer, offset, version, "DeleteNode")?;
     // Issue #3427: v11+ segments append the same provenance blob create/update
     // carry. Older (v9/v10/legacy) segments stop at the version_id tail and must
     // parse byte-identically, so gate the read on `carries_destructive_provenance`.
@@ -2010,7 +2054,7 @@ fn parse_delete_edge_op(
     } else {
         tx_timestamp
     };
-    let version_id = parse_opt_tombstone_version_id(buffer, offset, version, "DeleteEdge")?;
+    let version_id = parse_opt_closing_version_id(buffer, offset, version, "DeleteEdge")?;
     // Issue #3427: version-gated trailing provenance blob (see parse_delete_node_op).
     let provenance = if carries_destructive_provenance(version) {
         read_provenance(buffer, offset, version)?
@@ -2036,7 +2080,7 @@ fn parse_retract_node_op(buffer: &[u8], offset: &mut usize, version: u8) -> Resu
     let node_id = read_node_id(buffer, offset, "RetractNode")?;
     let (valid_to, ts_len) = HybridTimestamp::deserialize(rest(buffer, *offset))?;
     advance(offset, ts_len)?;
-    let version_id = parse_opt_tombstone_version_id(buffer, offset, version, "RetractNode")?;
+    let version_id = parse_opt_closing_version_id(buffer, offset, version, "RetractNode")?;
     // Issue #3427: version-gated trailing provenance blob (see parse_delete_node_op).
     let provenance = if carries_destructive_provenance(version) {
         read_provenance(buffer, offset, version)?
@@ -2059,7 +2103,7 @@ fn parse_retract_edge_op(buffer: &[u8], offset: &mut usize, version: u8) -> Resu
     let edge_id = read_edge_id(buffer, offset, "RetractEdge")?;
     let (valid_to, ts_len) = HybridTimestamp::deserialize(rest(buffer, *offset))?;
     advance(offset, ts_len)?;
-    let version_id = parse_opt_tombstone_version_id(buffer, offset, version, "RetractEdge")?;
+    let version_id = parse_opt_closing_version_id(buffer, offset, version, "RetractEdge")?;
     // Issue #3427: version-gated trailing provenance blob (see parse_delete_node_op).
     let provenance = if carries_destructive_provenance(version) {
         read_provenance(buffer, offset, version)?
@@ -2158,7 +2202,7 @@ pub(crate) fn parse_entry_at(
     let lsn = LSN(read_u64(buffer, &mut cur, "WAL entry header")?);
 
     let (timestamp, _) = HybridTimestamp::deserialize(rest(buffer, cur)).map_err(|e| {
-        StorageError::CorruptedData(format!("Failed to deserialize timestamp: {}", e))
+        StorageError::CorruptedData(format!("Failed to deserialize timestamp: {e}"))
     })?;
     advance(&mut cur, 12)?;
 
@@ -2195,8 +2239,7 @@ pub(crate) fn parse_entry_at(
         OP_ABORT_TX if is_framed_version(version) => parse_abort_tx_op(buffer, &mut cur)?,
         _ => {
             return Err(StorageError::CorruptedData(format!(
-                "Unknown WAL operation type: {}",
-                op_type
+                "Unknown WAL operation type: {op_type}"
             ))
             .into());
         }

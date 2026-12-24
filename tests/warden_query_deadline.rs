@@ -84,11 +84,6 @@ const CHAIN: &str = "MATCH (a:K)-[]-()-[]-()-[]-()-[]-()-[]-()-[]-()-[]-()-[]-()
 /// [`CHAIN`] in AQL.
 const AQL_CHAIN: &str = "MATCH (a:K)-[:R]-()-[:R]-()-[:R]-()-[:R]-()-[:R]-()-[:R]-()-[:R]-()-[:R]-()-[:R]-()-[:R]-(b:K) WHERE b.missing = 1 RETURN b";
 
-#[cfg(feature = "cypher")]
-fn call(server: &AletheiaMcpServer, query: &str) -> Value {
-    call_in(server, "cypher", query)
-}
-
 fn call_in(server: &AletheiaMcpServer, language: &str, query: &str) -> Value {
     let text = server.dispatch_tool_json(
         "query",
@@ -182,7 +177,7 @@ fn multi_pattern_cypher_binding_cap_bounds_memory() {
     // 50,000 intermediate bindings.
     let query = "MATCH (v0)-[]-(v1)-[]-(v2)-[]-(v3)-[]-(v4)-[]-(v5)-[]-(v6) RETURN v0, v6";
     let before = peak_rss_kib();
-    let answer = call(&server, query);
+    let answer = call_in(&server, "cypher", query);
     let grown_mib = peak_rss_kib().saturating_sub(before) / 1024;
 
     assert_eq!(

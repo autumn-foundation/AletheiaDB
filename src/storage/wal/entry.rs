@@ -42,6 +42,11 @@ pub enum WalOperation {
     CreateNode {
         /// The node ID
         node_id: NodeId,
+        /// The version ID that the live write path gave the node (Issue
+        /// #4143). Replay reuses it, so an id that a client or the provenance
+        /// chain holds stays valid. `None` for segments written before
+        /// `WAL_VERSION_CREATE_VERSION_ID` (v17/v18): replay then makes an id.
+        version_id: Option<VersionId>,
         /// The node label (interned for efficiency)
         label: InternedString,
         /// The node properties
@@ -55,6 +60,9 @@ pub enum WalOperation {
     CreateEdge {
         /// The edge ID
         edge_id: EdgeId,
+        /// The version ID that the live write path gave the edge (Issue
+        /// #4143). See [`WalOperation::CreateNode`]'s `version_id`.
+        version_id: Option<VersionId>,
         /// The source node ID
         source: NodeId,
         /// The target node ID

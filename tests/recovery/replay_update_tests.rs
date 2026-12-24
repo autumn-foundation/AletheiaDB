@@ -57,6 +57,7 @@ fn test_replay_update_node_basic() -> Result<()> {
 
     // Create node
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMapBuilder::new().insert("name", "Alice").build(),
@@ -117,6 +118,7 @@ fn test_replay_update_node_label_change() -> Result<()> {
 
     // Create node with "Person" label
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMap::new(),
@@ -162,6 +164,7 @@ fn test_replay_update_node_with_vector() -> Result<()> {
 
     // Create node with initial embedding
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Document").unwrap(),
         properties: PropertyMapBuilder::new()
@@ -215,6 +218,7 @@ fn test_replay_multiple_updates_same_node() -> Result<()> {
 
     // Create node
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Counter").unwrap(),
         properties: PropertyMapBuilder::new().insert("count", 0_i64).build(),
@@ -271,6 +275,7 @@ fn test_replay_update_edge_basic() -> Result<()> {
 
     // Create nodes
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: source_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMap::new(),
@@ -279,6 +284,7 @@ fn test_replay_update_edge_basic() -> Result<()> {
     })?;
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: target_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMap::new(),
@@ -288,6 +294,7 @@ fn test_replay_update_edge_basic() -> Result<()> {
 
     // Create edge
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: source_id,
         target: target_id,
@@ -350,6 +357,7 @@ fn test_replay_update_edge_label_change() -> Result<()> {
 
     // Create nodes
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: source_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMap::new(),
@@ -358,6 +366,7 @@ fn test_replay_update_edge_label_change() -> Result<()> {
     })?;
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id: target_id,
         label: GLOBAL_INTERNER.intern("Person").unwrap(),
         properties: PropertyMap::new(),
@@ -367,6 +376,7 @@ fn test_replay_update_edge_label_change() -> Result<()> {
 
     // Create edge with "KNOWS" label
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: source_id,
         target: target_id,
@@ -420,6 +430,7 @@ fn test_replay_update_preserves_temporal_intervals() -> Result<()> {
     let vf2 = HybridTimestamp::new(now - 3_600_000_000, 0).unwrap(); // 1h ago
 
     wal.append(WalOperation::CreateNode {
+        version_id: None,
         node_id,
         label: GLOBAL_INTERNER.intern("Counter").unwrap(),
         properties: PropertyMapBuilder::new().insert("count", 1_i64).build(),
@@ -531,6 +542,7 @@ fn test_replay_update_edge_preserves_temporal_intervals() -> Result<()> {
 
     for node_id in [source_id, target_id] {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id,
             label: GLOBAL_INTERNER.intern("Person").unwrap(),
             properties: PropertyMap::new(),
@@ -539,6 +551,7 @@ fn test_replay_update_edge_preserves_temporal_intervals() -> Result<()> {
         })?;
     }
     wal.append(WalOperation::CreateEdge {
+        version_id: None,
         edge_id,
         source: source_id,
         target: target_id,
@@ -646,6 +659,7 @@ fn test_replay_mixed_creates_and_updates() -> Result<()> {
     // Create 3 nodes
     for i in 1..=3 {
         wal.append(WalOperation::CreateNode {
+            version_id: None,
             node_id: NodeId::new(i).unwrap(),
             label: GLOBAL_INTERNER.intern("Node").unwrap(),
             properties: PropertyMapBuilder::new().insert("value", i as i64).build(),
@@ -816,7 +830,7 @@ fn replay_double_update_same_node_in_one_tx_closes_intermediate() -> Result<()> 
 
         // Hard crash: no clean shutdown / persist; the Synchronous WAL is
         // already fsynced.
-        std::mem::forget(db);
+        db.simulate_crash();
         (node_id, start, end)
     };
 

@@ -43,7 +43,7 @@ jobs:
 
       - name: Free disk space (Ubuntu)
         if: runner.os == 'Linux'
-        run: cargo xtask free-disk
+        run: cargo xtask free-disk --aggressive
 
       - name: Cache cargo registry
         uses: actions/cache@v6
@@ -59,12 +59,14 @@ jobs:
 
       # One key per job and toolchain: a target dir built by another job or
       # another rustc is a "hit" that cargo rebuilds from scratch. Only macOS
-      # keeps the cache. Windows skips it: its ~9.9 GB target fills the repo's
-      # cache quota, was never restored (0 hits in 12 sampled jobs), and saving
-      # it cost ~13 min per job on the slowest required check. Linux skips it
-      # too: the save's tar ran the runner's disk out in 22 of 24 ubuntu cells
-      # (2026-12-17..21), never saved once, and twice killed the runner. The
-      # key-sharing rules are checked by `cache_keys_are_per_job` in
+      # saves its target:
+      # - Windows: the ~9.9 GB target fills the repo's cache quota, was never
+      #   restored (0 hits in 12 sampled jobs), and saving it cost ~13 min per
+      #   job on the slowest required check.
+      # - Linux: the archive does not fit on the disk next to the target. The
+      #   save failed in 5 of 5 sampled jobs, so there was never a hit, and
+      #   the full disk could fail a job whose tests had passed.
+      # The key-sharing rules are checked by `cache_keys_are_per_job` in
       # crates/xtask/src/tests.rs.
       - name: Cache cargo build
         if: runner.os == 'macOS'

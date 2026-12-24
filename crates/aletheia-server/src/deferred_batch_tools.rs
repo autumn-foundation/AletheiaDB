@@ -22,7 +22,7 @@
 //! **unconditionally** (feature-invariant catalog), matching the main-crate
 //! registry.
 
-use crate::edge_tools::insert_opt;
+use crate::edge_tools::{insert_budget, insert_opt};
 use crate::security::{Authorized, ReadClass, WriteClass};
 use crate::state::ServerState;
 use autumn_web::prelude::{Json, post};
@@ -97,9 +97,19 @@ pub async fn create_drift_monitor(
     tool_json(server.dispatch_tool_json("create_drift_monitor", Value::Object(args)))
 }
 
-/// Request body for [`list_drift_monitors`] (no arguments).
+/// Request body for [`list_drift_monitors`].
 #[derive(Debug, Default, Deserialize)]
-pub struct ListDriftMonitorsBody {}
+pub struct ListDriftMonitorsBody {
+    /// #3353: cap the response at roughly this many tokens (utf8_bytes / 4).
+    #[serde(default)]
+    pub max_response_tokens: Option<u64>,
+    /// #3353: byte-exact response cap.
+    #[serde(default)]
+    pub max_response_bytes: Option<u64>,
+    /// #3353: property keys to protect first as the response degrades.
+    #[serde(default)]
+    pub priority_properties: Option<Vec<String>>,
+}
 
 /// `list_drift_monitors` — list all declared drift monitors (Issue #3367).
 /// [`ReadClass`]. HTTP + MCP tool. Requires the `semantic-temporal` feature.
@@ -108,10 +118,17 @@ pub struct ListDriftMonitorsBody {}
 pub async fn list_drift_monitors(
     _auth: Authorized<ReadClass>,
     state: ServerState,
-    Json(_req): Json<ListDriftMonitorsBody>,
+    Json(req): Json<ListDriftMonitorsBody>,
 ) -> Json<Value> {
     let server = state.mcp_server();
-    tool_json(server.dispatch_tool_json("list_drift_monitors", json!({})))
+    let mut args = Map::new();
+    insert_budget(
+        &mut args,
+        req.max_response_tokens,
+        req.max_response_bytes,
+        req.priority_properties,
+    );
+    tool_json(server.dispatch_tool_json("list_drift_monitors", Value::Object(args)))
 }
 
 /// Request body for [`delete_drift_monitor`].
@@ -160,6 +177,15 @@ pub struct QueryDriftAlarmsBody {
     /// Maximum alarms to return (clamped to 1000).
     #[serde(default)]
     pub limit: Option<usize>,
+    /// #3353: cap the response at roughly this many tokens (utf8_bytes / 4).
+    #[serde(default)]
+    pub max_response_tokens: Option<u64>,
+    /// #3353: byte-exact response cap.
+    #[serde(default)]
+    pub max_response_bytes: Option<u64>,
+    /// #3353: property keys to protect first as the response degrades.
+    #[serde(default)]
+    pub priority_properties: Option<Vec<String>>,
 }
 
 /// `query_drift_alarms` — query fired drift alarms (Issue #3367). [`ReadClass`].
@@ -190,6 +216,12 @@ pub async fn query_drift_alarms(
         req.time_range_end.map(Value::from),
     );
     insert_opt(&mut args, "limit", req.limit.map(Value::from));
+    insert_budget(
+        &mut args,
+        req.max_response_tokens,
+        req.max_response_bytes,
+        req.priority_properties,
+    );
     tool_json(server.dispatch_tool_json("query_drift_alarms", Value::Object(args)))
 }
 
@@ -257,6 +289,15 @@ pub struct ContradictionGenealogyBody {
     /// Cap on per-source summaries returned.
     #[serde(default)]
     pub max_sources: Option<usize>,
+    /// #3353: cap the response at roughly this many tokens (utf8_bytes / 4).
+    #[serde(default)]
+    pub max_response_tokens: Option<u64>,
+    /// #3353: byte-exact response cap.
+    #[serde(default)]
+    pub max_response_bytes: Option<u64>,
+    /// #3353: property keys to protect first as the response degrades.
+    #[serde(default)]
+    pub priority_properties: Option<Vec<String>>,
 }
 
 /// `contradiction_genealogy` — reconstruct how conflicting claims about one
@@ -297,6 +338,12 @@ pub async fn contradiction_genealogy(
     );
     insert_opt(&mut args, "max_claims", req.max_claims.map(Value::from));
     insert_opt(&mut args, "max_sources", req.max_sources.map(Value::from));
+    insert_budget(
+        &mut args,
+        req.max_response_tokens,
+        req.max_response_bytes,
+        req.priority_properties,
+    );
     tool_json(server.dispatch_tool_json("contradiction_genealogy", Value::Object(args)))
 }
 
@@ -330,6 +377,15 @@ pub struct FindContradictionsBody {
     /// Page offset.
     #[serde(default)]
     pub offset: Option<usize>,
+    /// #3353: cap the response at roughly this many tokens (utf8_bytes / 4).
+    #[serde(default)]
+    pub max_response_tokens: Option<u64>,
+    /// #3353: byte-exact response cap.
+    #[serde(default)]
+    pub max_response_bytes: Option<u64>,
+    /// #3353: property keys to protect first as the response degrades.
+    #[serde(default)]
+    pub priority_properties: Option<Vec<String>>,
 }
 
 /// `find_contradictions` — scan for entity+property pairs holding conflicting
@@ -372,6 +428,12 @@ pub async fn find_contradictions(
     );
     insert_opt(&mut args, "limit", req.limit.map(Value::from));
     insert_opt(&mut args, "offset", req.offset.map(Value::from));
+    insert_budget(
+        &mut args,
+        req.max_response_tokens,
+        req.max_response_bytes,
+        req.priority_properties,
+    );
     tool_json(server.dispatch_tool_json("find_contradictions", Value::Object(args)))
 }
 
@@ -468,6 +530,15 @@ pub struct TrustBreakdownBody {
     /// Optional AS OF transaction-time coordinate.
     #[serde(default)]
     pub as_of_transaction_time: Option<String>,
+    /// #3353: cap the response at roughly this many tokens (utf8_bytes / 4).
+    #[serde(default)]
+    pub max_response_tokens: Option<u64>,
+    /// #3353: byte-exact response cap.
+    #[serde(default)]
+    pub max_response_bytes: Option<u64>,
+    /// #3353: property keys to protect first as the response degrades.
+    #[serde(default)]
+    pub priority_properties: Option<Vec<String>>,
 }
 
 /// `trust_breakdown` — explain a fact's computed confidence as a tree over its
@@ -494,6 +565,12 @@ pub async fn trust_breakdown(
         &mut args,
         "as_of_transaction_time",
         req.as_of_transaction_time.map(Value::from),
+    );
+    insert_budget(
+        &mut args,
+        req.max_response_tokens,
+        req.max_response_bytes,
+        req.priority_properties,
     );
     tool_json(server.dispatch_tool_json("trust_breakdown", Value::Object(args)))
 }

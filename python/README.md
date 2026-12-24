@@ -21,6 +21,7 @@ Pre-built wheels are published for Linux (x86_64, aarch64), macOS (x86_64, arm64
 ## Quickstart
 
 ```python
+from datetime import datetime, timezone
 from aletheiadb import AletheiaDB
 
 db = AletheiaDB()
@@ -34,15 +35,33 @@ node = db.get_node(alice)
 print(node.label, node.properties)        # Person {'name': 'Alice', 'age': 30}
 
 # Update properties (creates a new bi-temporal version under the hood)
+before_update = datetime.now(timezone.utc)
 db.update_node(alice, {"name": "Alice", "age": 31})
 
-# Time-travel: get a node as it existed at a specific point in time
-historical = db.get_node_at_time(alice, valid_time="2026-01-01T00:00:00Z")
+# Time-travel: get a node as it existed at a specific point in time.
+# A time before the node existed raises NodeNotFound.
+historical = db.get_node_at_time(alice, valid_time=before_update)
+print(historical.properties["age"])       # 30
 
 # Inspect the full version history
 for v in db.node_history(alice):
     print(v["version_number"], v["properties"])
 ```
+
+## Persistence
+
+`AletheiaDB()` is in-memory by default. Set `ALETHEIADB_DATA_DIR` to a directory
+to keep the data:
+
+```bash
+ALETHEIADB_DATA_DIR=./my-graph python my_script.py
+```
+
+Only one handle can have a directory open at a time. A second `AletheiaDB()` on
+it, in the same process or another one, raises `AletheiaDBError` with
+`code == "FAILED_PRECONDITION"`. In a notebook, run `del db` before you open the
+directory again. To share one database between processes, run the
+[daemon](https://github.com/autumn-foundation/AletheiaDB/blob/trunk/docs/guides/daemon-mode.md).
 
 ## Graph traversal
 
@@ -80,6 +99,25 @@ rows = db.execute_cypher(
 for row in rows:
     print(row["kind"], row["entity"])
 ```
+
+Computed values, such as aggregates, are in `row["columns"]`:
+
+```python
+rows = db.execute_cypher("MATCH (n:Person) RETURN n.dept, count(*) AS people")
+for row in rows:
+    print(row["columns"]["n.dept"], row["columns"]["people"])
+```
+
+`row["kind"]` says where the data of a row is. `execute_aql` returns the same shape.
+
+| `kind` | Data | Example |
+|---|---|---|
+| `node`, `edge`, `node_id`, `edge_id` | `row["entity"]` | `RETURN n` |
+| `bindings` | `row["bindings"]`, a dict of variable to entity | `RETURN a, b` |
+| `columns` | `row["columns"]`, a dict of name to value | `RETURN count(n)` |
+| `null` | None: an `OPTIONAL MATCH` found no match | |
+
+A row of an entity or `bindings` kind also has `row["columns"]` when the query returns computed values next to the entities (`RETURN a, b.name`), and `row["score"]` for a vector search.
 
 ## API
 

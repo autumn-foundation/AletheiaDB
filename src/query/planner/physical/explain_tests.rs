@@ -308,3 +308,17 @@ fn op_explain_shows_traversal_as_of_context() {
         "{out}"
     );
 }
+
+#[test]
+fn explain_shows_each_variable_step() {
+    use crate::query::ir::VariableOp;
+
+    let root = PhysicalOp::Variables {
+        input: Box::new(edge_scan(None, 1)),
+        op: VariableOp::Save("a".to_string()),
+    };
+    assert_eq!(root.depth(), 2);
+    let text = plan(root, None, false).explain();
+    assert!(text.contains(r#"Variables (Save("a"))"#), "{text}");
+    assert!(text.contains("EdgeScan"), "{text}");
+}

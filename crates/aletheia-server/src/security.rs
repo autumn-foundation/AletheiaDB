@@ -30,10 +30,12 @@ pub mod auth;
 pub mod concurrency;
 pub mod cursor;
 pub mod mcp_gate;
+pub(crate) mod mcp_tool_result;
 pub mod rate_limit;
 pub mod rbac;
 pub mod resource_limits;
 
+use crate::mcp_args::McpArgsLayer;
 use aletheiadb::auth::{AuthMode, AuthStore};
 use autumn_web::config::AutumnConfig;
 use autumn_web::prelude::AppState as AutumnAppState;
@@ -127,7 +129,7 @@ impl SecurityConfig {
             store,
             mode,
             rate_limit: None,
-            query_timeout: Duration::from_millis(30_000),
+            query_timeout: Duration::from_secs(30),
             max_result_rows: 10_000,
             max_response_bytes: 8 * 1024 * 1024,
             max_in_flight_queries: 64,
@@ -480,13 +482,16 @@ pub fn apply_security<A: SecurableApp>(app: A, cfg: &SecurityConfig) -> A {
     //    The gate gets a clone of the app-wide limiter, so both draw from the
     //    same buckets (Issue #3919).
     let limiter = rate_limit::layer(cfg);
+    //    Inside the gate, `McpArgsLayer` gives `/mcp` the stdio server's flat
+    //    argument shape (Issue #4009).
     let mcp_auth =
         McpSecurityLayer::new(cfg.store.clone(), cfg.mode).with_rate_limit(limiter.clone());
+    let endpoint = ServiceBuilder::new().layer(mcp_auth).layer(McpArgsLayer);
     let app = match concurrency::mcp_session_layer(cfg) {
         Some(budget) => {
-            app.secure_mcp_endpoint(ServiceBuilder::new().layer(budget).layer(mcp_auth))
+            app.secure_mcp_endpoint(ServiceBuilder::new().layer(budget).layer(endpoint))
         }
-        None => app.secure_mcp_endpoint(mcp_auth),
+        None => app.secure_mcp_endpoint(endpoint),
     };
 
     // 2. App-wide request-body cap (AC3 / #3108): reject an over-limit body with

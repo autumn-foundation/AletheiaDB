@@ -132,7 +132,7 @@ fn write_fixture(dir: &Path, index_persistence: bool) {
 
     // Crash: `Drop` would write a final checkpoint and remove the WAL tail.
     // The leak (one WAL and its threads per test) is intentional.
-    std::mem::forget(db);
+    db.simulate_crash();
 }
 
 /// The most eager worker policy: every tick is a chance to compact.

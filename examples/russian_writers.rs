@@ -282,8 +282,8 @@ impl Completer for RussianLitCompleter {
                     for name in &self.books {
                         if name.to_lowercase().contains(&arg_prefix) {
                             candidates.push(Pair {
-                                display: format!("\"{}\"", name),
-                                replacement: format!("\"{}\" ", name),
+                                display: format!("\"{name}\""),
+                                replacement: format!("\"{name}\" "),
                             });
                         }
                     }
@@ -302,8 +302,8 @@ impl Completer for RussianLitCompleter {
                     for name in &self.books {
                         if name.to_lowercase().contains(&arg_prefix) {
                             candidates.push(Pair {
-                                display: format!("\"{}\"", name),
-                                replacement: format!("\"{}\" ", name),
+                                display: format!("\"{name}\""),
+                                replacement: format!("\"{name}\" "),
                             });
                         }
                     }
@@ -322,8 +322,8 @@ impl Completer for RussianLitCompleter {
                     for name in &self.books {
                         if name.to_lowercase().contains(&arg_prefix) {
                             candidates.push(Pair {
-                                display: format!("\"{}\"", name),
-                                replacement: format!("\"{}\" ", name),
+                                display: format!("\"{name}\""),
+                                replacement: format!("\"{name}\" "),
                             });
                         }
                     }
@@ -392,7 +392,7 @@ impl DemoData {
 fn label_str(label: InternedString) -> String {
     GLOBAL_INTERNER
         .resolve_with(label, |s| s.to_string())
-        .unwrap_or_else(|| format!("{:?}", label))
+        .unwrap_or_else(|| format!("{label:?}"))
 }
 
 /// Wrap text at word boundaries with indentation for continuation lines
@@ -662,7 +662,7 @@ fn load_json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let content = fs::read_to_string(path).map_err(aletheiadb::Error::Io)?;
 
     serde_json::from_str(&content)
-        .map_err(|e| aletheiadb::Error::other(format!("JSON deserialization failed: {}", e)))
+        .map_err(|e| aletheiadb::Error::other(format!("JSON deserialization failed: {e}")))
 }
 
 fn check_data_files() -> Result<()> {
@@ -1083,7 +1083,7 @@ fn create_temporal_versions(demo: &mut DemoData) -> Result<()> {
 
     for (book_title, stages) in &evolutions {
         if let Some(&book_id) = demo.books.get(*book_title) {
-            println!("  Evolving interpretation: {}", book_title);
+            println!("  Evolving interpretation: {book_title}");
 
             for (year, interpretation) in stages {
                 // Create a new version with updated interpretation
@@ -1108,7 +1108,7 @@ fn create_temporal_versions(demo: &mut DemoData) -> Result<()> {
 
                 // Truncate interpretation for display
                 let truncated: String = interpretation.chars().take(60).collect();
-                println!("    {} → {}", year, truncated);
+                println!("    {year} → {truncated}");
             }
             println!();
         }
@@ -1185,7 +1185,7 @@ fn create_temporal_versions(demo: &mut DemoData) -> Result<()> {
 
     for (character_name, stages) in &character_evolutions {
         if let Some(&character_id) = demo.characters.get(*character_name) {
-            println!("  Evolving understanding: {}", character_name);
+            println!("  Evolving understanding: {character_name}");
 
             // Get original embedding to perturb
             let original_node = demo.db.get_node(character_id)?;
@@ -1233,7 +1233,7 @@ fn create_temporal_versions(demo: &mut DemoData) -> Result<()> {
 
                 // Truncate personality (character-aware)
                 let truncated: String = evolved_personality.chars().take(60).collect();
-                println!("    {} → {}", year, truncated);
+                println!("    {year} → {truncated}");
 
                 // Small delay to ensure distinct timestamps
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1274,16 +1274,16 @@ fn show_entity(demo: &DemoData, name: &str) -> Result<()> {
         for (key, value) in props {
             let key_str = GLOBAL_INTERNER
                 .resolve_with(*key, |s| s.to_string())
-                .unwrap_or_else(|| format!("{:?}", key));
+                .unwrap_or_else(|| format!("{key:?}"));
 
             let value_str = format_value(value);
 
             // Truncate long values (character-aware, not byte-aware)
             if value_str.chars().count() > 100 {
                 let truncated: String = value_str.chars().take(97).collect();
-                println!("  {}: {}...", key_str, truncated);
+                println!("  {key_str}: {truncated}...");
             } else {
-                println!("  {}: {}", key_str, value_str);
+                println!("  {key_str}: {value_str}");
             }
         }
 
@@ -1329,7 +1329,7 @@ fn show_entity(demo: &DemoData, name: &str) -> Result<()> {
             }
         }
     } else {
-        println!("\n❌ Entity not found: {}", name);
+        println!("\n❌ Entity not found: {name}");
         println!("\nTry: list authors, list books, list characters");
     }
 
@@ -1369,7 +1369,7 @@ fn list_entities(demo: &DemoData, entity_type: &str) -> Result<()> {
                             .map(format_value)
                             .unwrap_or_default()
                     );
-                    println!("  • {} ({})", name, years);
+                    println!("  • {name} ({years})");
                 }
                 "books" => {
                     let year = node
@@ -1382,7 +1382,7 @@ fn list_entities(demo: &DemoData, entity_type: &str) -> Result<()> {
                         .get("author")
                         .map(format_value)
                         .unwrap_or_default();
-                    println!("  • {} ({}) - {}", name, year, author);
+                    println!("  • {name} ({year}) - {author}");
                 }
                 "characters" => {
                     let book = node
@@ -1390,10 +1390,10 @@ fn list_entities(demo: &DemoData, entity_type: &str) -> Result<()> {
                         .get("book")
                         .map(format_value)
                         .unwrap_or_default();
-                    println!("  • {} from {}", name, book);
+                    println!("  • {name} from {book}");
                 }
                 "themes" => {
-                    println!("  • {}", name);
+                    println!("  • {name}");
                 }
                 _ => {}
             }
@@ -1454,7 +1454,7 @@ fn find_similar_entities(
         .or_else(|| {
             find_entity_fuzzy(&demo.themes, entity_name).map(|(name, id)| (*id, name.clone()))
         })
-        .ok_or_else(|| aletheiadb::Error::other(format!("Entity not found: {}", entity_name)))?;
+        .ok_or_else(|| aletheiadb::Error::other(format!("Entity not found: {entity_name}")))?;
 
     let query_node = demo.db.get_node(query_id)?;
 
@@ -1469,7 +1469,7 @@ fn find_similar_entities(
         label_str(query_node.label)
     );
     if entity_name.to_lowercase() != query_label.to_lowercase() {
-        println!("  (matched '{}' to '{}')", entity_name, query_label);
+        println!("  (matched '{entity_name}' to '{query_label}')");
     }
 
     // Show relevant property based on entity type
@@ -1495,15 +1495,9 @@ fn find_similar_entities(
     // Find similar entities using vector similarity
     let property_display = property_name.unwrap_or("semantic_embedding");
     if let Some(filter) = type_filter {
-        println!(
-            "\nFinding similar entities (type: {}, property: {})...",
-            filter, property_display
-        );
+        println!("\nFinding similar entities (type: {filter}, property: {property_display})...");
     } else {
-        println!(
-            "\nFinding similar entities (property: {})...",
-            property_display
-        );
+        println!("\nFinding similar entities (property: {property_display})...");
     }
 
     // Validate that the specified property exists on the query node
@@ -1524,17 +1518,14 @@ fn find_similar_entities(
             .map(|(k, _)| k.to_string())
             .collect();
 
-        if !vector_props.is_empty() {
+        if vector_props.is_empty() {
+            println!("\nThis entity has no vector embeddings.");
+        } else {
             println!("\nAvailable vector properties on this entity:");
             for prop in vector_props {
-                println!("  • {}", prop);
+                println!("  • {prop}");
             }
-            println!(
-                "\nTip: Try 'similar {} --in <property>' with one of the above",
-                entity_name
-            );
-        } else {
-            println!("\nThis entity has no vector embeddings.");
+            println!("\nTip: Try 'similar {entity_name} --in <property>' with one of the above");
         }
         return Ok(());
     }
@@ -1587,7 +1578,7 @@ fn find_similar_entities(
                         .unwrap_or_default();
 
                     println!("{}. {} [Character] (similarity: {:.3})", i + 1, name, score);
-                    println!("   from: {}", book);
+                    println!("   from: {book}");
                     println!("   {}", wrap_text(&personality, 60, "   "));
                     println!();
                 }
@@ -1609,7 +1600,7 @@ fn find_similar_entities(
                         .unwrap_or_default();
 
                     println!("{}. {} [Book] (similarity: {:.3})", i + 1, title, score);
-                    println!("   by: {}", author);
+                    println!("   by: {author}");
                     println!("   themes: {}", wrap_text(&themes, 60, "           "));
                     println!();
                 }
@@ -1637,7 +1628,7 @@ fn find_similar_entities(
                         .unwrap_or_default();
 
                     println!("{}. {} [Author] (similarity: {:.3})", i + 1, name, score);
-                    println!("   {}", years);
+                    println!("   {years}");
                     println!("   {}", wrap_text(&style, 60, "   "));
                     println!();
                 }
@@ -1687,7 +1678,7 @@ fn timewarp_book(demo: &DemoData, book_title: &str, year: i64) -> Result<()> {
             .map(format_value)
             .unwrap_or_default();
 
-        println!("\nBook: {}", matched_name);
+        println!("\nBook: {matched_name}");
         println!(
             "Author: {}",
             current
@@ -1705,7 +1696,7 @@ fn timewarp_book(demo: &DemoData, book_title: &str, year: i64) -> Result<()> {
                 .unwrap_or_default()
         );
 
-        println!("\n═══ TEMPORAL QUERY: INTERPRETATION IN {} ═══\n", year);
+        println!("\n═══ TEMPORAL QUERY: INTERPRETATION IN {year} ═══\n");
 
         // Convert year to timestamp
         let query_timestamp = year_to_timestamp(year);
@@ -1735,35 +1726,32 @@ fn timewarp_book(demo: &DemoData, book_title: &str, year: i64) -> Result<()> {
                                         "No interpretation recorded yet".to_string()
                                     });
 
-                                println!("Interpretation in {}:", year);
-                                println!("  {}\n", historical_interp);
+                                println!("Interpretation in {year}:");
+                                println!("  {historical_interp}\n");
 
                                 // Compare with current interpretation
                                 println!("Current interpretation (2024):");
-                                println!("  {}\n", current_interp);
+                                println!("  {current_interp}\n");
 
                                 // Show temporal context
                                 if year < 1900 {
-                                    println!("In {}, literary criticism was still emerging.", year);
+                                    println!("In {year}, literary criticism was still emerging.");
                                     println!(
                                         "The work would have been viewed through a 19th century lens."
                                     );
                                 } else if year < 1950 {
                                     println!(
-                                        "In {}, modernist and early psychoanalytic interpretations",
-                                        year
+                                        "In {year}, modernist and early psychoanalytic interpretations"
                                     );
                                     println!("were beginning to influence literary criticism.");
                                 } else if year < 2000 {
                                     println!(
-                                        "In {}, post-war critical theory and structural analysis",
-                                        year
+                                        "In {year}, post-war critical theory and structural analysis"
                                     );
                                     println!("dominated literary interpretation.");
                                 } else {
                                     println!(
-                                        "In {}, contemporary criticism emphasizes diverse",
-                                        year
+                                        "In {year}, contemporary criticism emphasizes diverse"
                                     );
                                     println!(
                                         "perspectives including trauma studies, postcolonial theory, etc."
@@ -1771,12 +1759,12 @@ fn timewarp_book(demo: &DemoData, book_title: &str, year: i64) -> Result<()> {
                                 }
                             }
                             Err(e) => {
-                                println!("⚠️  Error retrieving version: {}", e);
+                                println!("⚠️  Error retrieving version: {e}");
                             }
                         }
                     }
                     None => {
-                        println!("⚠️  No version of this book exists at year {}", year);
+                        println!("⚠️  No version of this book exists at year {year}");
                         println!(
                             "The book may not have been published yet, or no updates were recorded."
                         );
@@ -1784,15 +1772,15 @@ fn timewarp_book(demo: &DemoData, book_title: &str, year: i64) -> Result<()> {
                 }
             }
             Err(e) => {
-                println!("⚠️  Error getting node history: {}", e);
+                println!("⚠️  Error getting node history: {e}");
             }
         }
 
         println!("\n💡 This query used: db.get_node_history() + version filtering");
-        println!("   Valid Time: Jan 1, {} (approximate)", year);
+        println!("   Valid Time: Jan 1, {year} (approximate)");
         println!("   Transaction Time: now (latest committed state)");
     } else {
-        println!("\n❌ Book not found: {}", book_title);
+        println!("\n❌ Book not found: {book_title}");
         println!("\nTry: list books");
     }
 
@@ -1820,7 +1808,7 @@ fn show_influences(demo: &DemoData, author_name: &str) -> Result<()> {
                 .map(format_value)
                 .unwrap_or_default()
         );
-        println!("\n{} ({})", matched_name, years);
+        println!("\n{matched_name} ({years})");
 
         // === 1. WHO INFLUENCED THIS AUTHOR (Graph Traversal) ===
         println!("\n═══ INFLUENCED BY (Graph Traversal) ═══");
@@ -1852,7 +1840,7 @@ fn show_influences(demo: &DemoData, author_name: &str) -> Result<()> {
                             .get("type")
                             .map(format_value)
                             .unwrap_or_else(|| "general influence".to_string());
-                        println!("  ← {} ({})", influencer_name, influence_type);
+                        println!("  ← {influencer_name} ({influence_type})");
                         break;
                     }
                 }
@@ -1887,7 +1875,7 @@ fn show_influences(demo: &DemoData, author_name: &str) -> Result<()> {
 
                 let similar_author_node = demo.db.get_node(similar_author.id)?;
                 let name = get_entity_name(&similar_author_node)?;
-                println!("  ≈ {} (similarity: {:.3})", name, score);
+                println!("  ≈ {name} (similarity: {score:.3})");
 
                 shown += 1;
                 if shown >= 5 {
@@ -1927,7 +1915,7 @@ fn show_influences(demo: &DemoData, author_name: &str) -> Result<()> {
                             .get("type")
                             .map(format_value)
                             .unwrap_or_else(|| "general influence".to_string());
-                        println!("  → {} ({})", influenced_name, influence_type);
+                        println!("  → {influenced_name} ({influence_type})");
                         break;
                     }
                 }
@@ -1963,14 +1951,14 @@ fn show_influences(demo: &DemoData, author_name: &str) -> Result<()> {
         }
         works.sort_by_key(|(year, _)| *year);
         for (year, title) in works {
-            println!("  • {} ({})", title, year);
+            println!("  • {title} ({year})");
         }
 
         println!("\n💡 This command demonstrates hybrid queries:");
         println!("   • Graph traversal (.traverse, .traverse_in)");
         println!("   • Vector ranking (.rank_by_similarity_builder)");
     } else {
-        println!("\n❌ Author not found: {}", author_name);
+        println!("\n❌ Author not found: {author_name}");
         println!("\nTry: list authors");
     }
 
@@ -1989,18 +1977,18 @@ fn find_semantic_path(
     let concept_entity = find_any_entity(demo, concept_name);
 
     let (from_id, from_display) = match from_entity {
-        Some((name, id, entity_type)) => (id, format!("{} ({})", name, entity_type)),
+        Some((name, id, entity_type)) => (id, format!("{name} ({entity_type})")),
         None => {
-            println!("\n❌ Source entity not found: {}", from_name);
+            println!("\n❌ Source entity not found: {from_name}");
             println!("\nTry: list authors, list books, list characters, or list themes");
             return Ok(());
         }
     };
 
     let (to_id, to_display) = match to_entity {
-        Some((name, id, entity_type)) => (id, format!("{} ({})", name, entity_type)),
+        Some((name, id, entity_type)) => (id, format!("{name} ({entity_type})")),
         None => {
-            println!("\n❌ Target entity not found: {}", to_name);
+            println!("\n❌ Target entity not found: {to_name}");
             println!("\nTry: list authors, list books, list characters, or list themes");
             return Ok(());
         }
@@ -2009,12 +1997,12 @@ fn find_semantic_path(
     println!("\n╔═══════════════════════════════════════════════════════════╗");
     println!("║  SEMANTIC PATHFINDING");
     println!("╚═══════════════════════════════════════════════════════════╝");
-    println!("\n🎯 Finding path from {} to {}", from_display, to_display);
+    println!("\n🎯 Finding path from {from_display} to {to_display}");
 
     // Get concept embedding
     let concept_embedding = match concept_entity {
         Some((concept_display, concept_id, _)) => {
-            println!("🧭 Guided by concept: {}\n", concept_display);
+            println!("🧭 Guided by concept: {concept_display}\n");
             // Try to get semantic_embedding from the concept entity
             let concept_node = demo.db.get_node(concept_id)?;
             if let Some(aletheiadb::PropertyValue::Vector(vec)) =
@@ -2022,15 +2010,12 @@ fn find_semantic_path(
             {
                 vec.clone()
             } else {
-                println!(
-                    "❌ No semantic_embedding found for concept: {}",
-                    concept_display
-                );
+                println!("❌ No semantic_embedding found for concept: {concept_display}");
                 return Ok(());
             }
         }
         None => {
-            println!("❌ Concept entity not found: {}", concept_name);
+            println!("❌ Concept entity not found: {concept_name}");
             println!("\n💡 Tip: Use an existing theme, author, book, or character as the concept.");
             println!("   Try: list themes");
             return Ok(());
@@ -2068,12 +2053,9 @@ fn find_semantic_path(
                 };
 
                 if i == 0 {
-                    println!("  🟢 START: {} [{}]", name, label);
+                    println!("  🟢 START: {name} [{label}]");
                 } else if i == path.len() - 1 {
-                    println!(
-                        "  🎯 END:   {} [{}] (relevance: {:.3})",
-                        name, label, semantic_score
-                    );
+                    println!("  🎯 END:   {name} [{label}] (relevance: {semantic_score:.3})");
                 } else {
                     // Find connecting edge for display
                     let prev_node = path[i - 1];
@@ -2087,8 +2069,7 @@ fn find_semantic_path(
                         }
                     }
                     println!(
-                        "  ↓   {}   {} [{}] (relevance: {:.3})",
-                        edge_label, name, label, semantic_score
+                        "  ↓   {edge_label}   {name} [{label}] (relevance: {semantic_score:.3})"
                     );
                 }
             }
@@ -2097,7 +2078,7 @@ fn find_semantic_path(
             println!("   to the concept, creating a meaningful thematic connection!");
         }
         None => {
-            println!("❌ No path found within {} hops", max_depth);
+            println!("❌ No path found within {max_depth} hops");
             println!("\n💡 Try:");
             println!("   • Entities that are more closely connected in the graph");
             println!("   • A different concept that bridges them better");
@@ -2144,8 +2125,7 @@ fn enrich_provenance(
 
                 let _ = writeln!(
                     enriched,
-                    "     ↳ via {} [{}] -[{}]→",
-                    linking_name, linking_label, edge_label
+                    "     ↳ via {linking_name} [{linking_label}] -[{edge_label}]→"
                 );
                 continue;
             }
@@ -2153,7 +2133,7 @@ fn enrich_provenance(
 
         // Keep other provenance lines as-is
         if !line.is_empty() && !line.contains("Linked from Node Node(") {
-            let _ = writeln!(enriched, "     {}", line);
+            let _ = writeln!(enriched, "     {line}");
         }
     }
 
@@ -2168,7 +2148,7 @@ fn go_fishing(demo: &DemoData, entity_name: &str) -> Result<()> {
     let (entity_id, entity_display, entity_type) = match entity_result {
         Some((name, id, etype)) => (id, name, etype),
         None => {
-            println!("\n❌ Entity not found: {}", entity_name);
+            println!("\n❌ Entity not found: {entity_name}");
             println!("\nTry: list authors, list books, list characters, or list themes");
             return Ok(());
         }
@@ -2177,7 +2157,7 @@ fn go_fishing(demo: &DemoData, entity_name: &str) -> Result<()> {
     println!("\n╔═══════════════════════════════════════════════════════════╗");
     println!("║  🎣 FISHING (ASSOCIATIVE MEMORY RETRIEVAL)");
     println!("╚═══════════════════════════════════════════════════════════╝");
-    println!("\n🎯 Starting from: {} ({})\n", entity_display, entity_type);
+    println!("\n🎯 Starting from: {entity_display} ({entity_type})\n");
 
     // Create fishing configuration
     let config = FishingTrip {
@@ -2232,7 +2212,7 @@ fn go_fishing(demo: &DemoData, entity_name: &str) -> Result<()> {
         if !catch.provenance.is_empty() {
             let enriched = enrich_provenance(&demo.db, entity_id, catch.node_id, &catch.provenance);
             if !enriched.trim().is_empty() {
-                print!("{}", enriched);
+                print!("{enriched}");
             }
         }
     }
@@ -2255,7 +2235,7 @@ fn literary_analogy(demo: &DemoData, a_name: &str, b_name: &str, c_name: &str) -
     let (a_id, a_display, a_type) = match a_result {
         Some((name, id, etype)) => (id, name, etype),
         None => {
-            println!("\n❌ Entity A not found: {}", a_name);
+            println!("\n❌ Entity A not found: {a_name}");
             return Ok(());
         }
     };
@@ -2263,7 +2243,7 @@ fn literary_analogy(demo: &DemoData, a_name: &str, b_name: &str, c_name: &str) -
     let (b_id, b_display, b_type) = match b_result {
         Some((name, id, etype)) => (id, name, etype),
         None => {
-            println!("\n❌ Entity B not found: {}", b_name);
+            println!("\n❌ Entity B not found: {b_name}");
             return Ok(());
         }
     };
@@ -2271,7 +2251,7 @@ fn literary_analogy(demo: &DemoData, a_name: &str, b_name: &str, c_name: &str) -
     let (c_id, c_display, c_type) = match c_result {
         Some((name, id, etype)) => (id, name, etype),
         None => {
-            println!("\n❌ Entity C not found: {}", c_name);
+            println!("\n❌ Entity C not found: {c_name}");
             return Ok(());
         }
     };
@@ -2280,9 +2260,9 @@ fn literary_analogy(demo: &DemoData, a_name: &str, b_name: &str, c_name: &str) -
     println!("║  🧮 CONCEPT ALGEBRA (LITERARY ANALOGY)");
     println!("╚═══════════════════════════════════════════════════════════╝");
     println!("\n📐 Solving: \"A is to B as X is to C\"");
-    println!("   A = {} ({})", a_display, a_type);
-    println!("   B = {} ({})", b_display, b_type);
-    println!("   C = {} ({})", c_display, c_type);
+    println!("   A = {a_display} ({a_type})");
+    println!("   B = {b_display} ({b_type})");
+    println!("   C = {c_display} ({c_type})");
     println!("\n🔍 Computing: A - B + C = X\n");
 
     // Perform the analogy
@@ -2321,8 +2301,8 @@ fn literary_analogy(demo: &DemoData, a_name: &str, b_name: &str, c_name: &str) -
 
         if i == 0 {
             println!("\n     💡 INTERPRETATION:");
-            println!("        \"{}\" is to \"{}\"", a_display, b_display);
-            println!("        as \"{}\" is to \"{}\"", name, c_display);
+            println!("        \"{a_display}\" is to \"{b_display}\"");
+            println!("        as \"{name}\" is to \"{c_display}\"");
             println!();
         }
 
@@ -2332,7 +2312,7 @@ fn literary_analogy(demo: &DemoData, a_name: &str, b_name: &str, c_name: &str) -
     }
 
     println!("\n🧮 Vector Arithmetic:");
-    println!("   {} - {} + {} = Result", a_display, b_display, c_display);
+    println!("   {a_display} - {b_display} + {c_display} = Result");
     println!("\n💡 Example interpretations:");
     println!("   • Crime&Punishment - Dostoevsky + Tolstoy = War&Peace");
     println!("   • Raskolnikov - Guilt + Redemption = Prince Myshkin");
@@ -2343,7 +2323,7 @@ fn literary_analogy(demo: &DemoData, a_name: &str, b_name: &str, c_name: &str) -
 fn show_semantic_drift(demo: &DemoData, character_name: &str) -> Result<()> {
     // Find character with fuzzy matching
     if let Some((name, &character_id)) = find_character_fuzzy(&demo.characters, character_name) {
-        println!("\n=== Semantic Drift: {} ===\n", name);
+        println!("\n=== Semantic Drift: {name} ===\n");
 
         // Get the original (current) embedding
         let current_node = demo.db.get_node(character_id)?;
@@ -2424,7 +2404,7 @@ fn show_semantic_drift(demo: &DemoData, character_name: &str) -> Result<()> {
                                 if personality_text.chars().count() > 50 {
                                     let truncated: String =
                                         personality_text.chars().take(47).collect();
-                                    format!("{}...", truncated)
+                                    format!("{truncated}...")
                                 } else {
                                     personality_text
                                 }
@@ -2436,8 +2416,7 @@ fn show_semantic_drift(demo: &DemoData, character_name: &str) -> Result<()> {
                         };
 
                         println!(
-                            "  ~{:4}                  {:.4}           {}",
-                            year_approx, distance, personality_short
+                            "  ~{year_approx:4}                  {distance:.4}           {personality_short}"
                         );
 
                         prev_distance = Some(distance);
@@ -2459,7 +2438,7 @@ fn show_semantic_drift(demo: &DemoData, character_name: &str) -> Result<()> {
                 }
             }
             Err(e) => {
-                println!("  ⚠️  Error tracking drift: {}", e);
+                println!("  ⚠️  Error tracking drift: {e}");
                 println!(
                     "\n  💡 Note: Character embeddings don't have temporal evolution in this demo."
                 );
@@ -2474,7 +2453,7 @@ fn show_semantic_drift(demo: &DemoData, character_name: &str) -> Result<()> {
             }
         }
     } else {
-        println!("\n❌ Character not found: {}", character_name);
+        println!("\n❌ Character not found: {character_name}");
         println!("\nTry: list characters");
     }
 
@@ -2515,7 +2494,7 @@ fn show_personality_evolution(demo: &DemoData, book_title: &str) -> Result<()> {
                     // Retrieve the actual node at this version
                     match timed!(
                         demo,
-                        &format!("Version lookup (year {})", year),
+                        &format!("Version lookup (year {year})"),
                         demo.db
                             .get_node_at_version(book_id, version_info.version_number)
                     ) {
@@ -2536,19 +2515,18 @@ fn show_personality_evolution(demo: &DemoData, book_title: &str) -> Result<()> {
                                 println!("┌─ {} {}", year, "─".repeat(60 - year.to_string().len()));
                                 println!("│");
                                 let wrapped = wrap_text(&interp_text, 68, "│ ");
-                                println!("{}", wrapped);
+                                println!("{wrapped}");
                                 println!("│");
 
                                 found_any = true;
                             } else {
                                 println!(
-                                    "  Debug: Year {} - no 'interpretation' property found",
-                                    year
+                                    "  Debug: Year {year} - no 'interpretation' property found"
                                 );
                             }
                         }
                         Err(e) => {
-                            println!("  Debug: Year {} - query error: {}", year, e);
+                            println!("  Debug: Year {year} - query error: {e}");
                             continue;
                         }
                     }
@@ -2571,7 +2549,7 @@ fn show_personality_evolution(demo: &DemoData, book_title: &str) -> Result<()> {
             println!("          evolution \"Anna Karenina\"");
         }
     } else {
-        println!("\n❌ Book not found: {}", book_title);
+        println!("\n❌ Book not found: {book_title}");
         println!("\nTry: list books");
     }
 
@@ -2671,7 +2649,7 @@ fn predict_missing_links(demo: &DemoData, args: &str) -> Result<()> {
         println!("   • Vector semantics: Entities with similar embeddings");
         println!("\n   Higher scores indicate more likely missing connections!");
     } else {
-        println!("\n❌ Entity not found: {}", entity_name);
+        println!("\n❌ Entity not found: {entity_name}");
         println!("\nTry: list authors, list books, list characters");
     }
 
@@ -2748,7 +2726,7 @@ fn show_style_similarity(demo: &DemoData, author_name: &str, k: usize) -> Result
                         } else {
                             ""
                         };
-                        println!("   {}{}", truncated, suffix);
+                        println!("   {truncated}{suffix}");
                     }
                     println!();
 
@@ -2764,7 +2742,7 @@ fn show_style_similarity(demo: &DemoData, author_name: &str, k: usize) -> Result
 
         println!("💡 Using vector index: style_embedding (writing style analysis)");
     } else {
-        println!("\n❌ Author not found: {}", author_name);
+        println!("\n❌ Author not found: {author_name}");
         println!("\nTry: list authors");
     }
 
@@ -2781,7 +2759,7 @@ fn show_character_archetypes(demo: &DemoData, character_name: &str, k: usize) ->
         println!("╚═══════════════════════════════════════════════════════════╝");
 
         // Show query character's personality
-        println!("\nCharacter: {}", name);
+        println!("\nCharacter: {name}");
         if let Some(book) = character.properties.get("book") {
             println!("From: {}", format_value(book));
         }
@@ -2824,7 +2802,7 @@ fn show_character_archetypes(demo: &DemoData, character_name: &str, k: usize) ->
                         .unwrap_or_default();
 
                     println!("{}. {} - Similarity: {:.3}", count + 1, char_name, score);
-                    println!("   from: {}", book);
+                    println!("   from: {book}");
 
                     if let Some(personality) = similar_char.properties.get("personality") {
                         let personality_str = format_value(personality);
@@ -2834,7 +2812,7 @@ fn show_character_archetypes(demo: &DemoData, character_name: &str, k: usize) ->
                         } else {
                             ""
                         };
-                        println!("   {}{}", truncated, suffix);
+                        println!("   {truncated}{suffix}");
                     }
                     println!();
 
@@ -2850,7 +2828,7 @@ fn show_character_archetypes(demo: &DemoData, character_name: &str, k: usize) ->
 
         println!("💡 Using vector index: personality_embedding (character archetype analysis)");
     } else {
-        println!("\n❌ Character not found: {}", character_name);
+        println!("\n❌ Character not found: {character_name}");
         println!("\nTry: list characters");
     }
 
@@ -2867,7 +2845,7 @@ fn show_thematic_similarity(demo: &DemoData, entity_name: &str, k: usize) -> Res
                 .map(|(name, id)| (*id, "Theme", name.clone()))
         })
         .ok_or_else(|| {
-            aletheiadb::Error::other(format!("Book or theme not found: {}", entity_name))
+            aletheiadb::Error::other(format!("Book or theme not found: {entity_name}"))
         })?;
 
     let query_entity = demo.db.get_node(query_id)?;
@@ -2876,7 +2854,7 @@ fn show_thematic_similarity(demo: &DemoData, entity_name: &str, k: usize) -> Res
     println!("║  THEMATIC SIMILARITY: {}", matched_name.to_uppercase());
     println!("╚═══════════════════════════════════════════════════════════╝");
 
-    println!("\nQuery entity: {} ({})", matched_name, entity_type);
+    println!("\nQuery entity: {matched_name} ({entity_type})");
 
     // Show themes or description
     if let Some(themes) = query_entity.properties.get("themes") {
@@ -2936,7 +2914,7 @@ fn show_thematic_similarity(demo: &DemoData, entity_name: &str, k: usize) -> Res
                     } else {
                         ""
                     };
-                    println!("   {}{}", truncated, suffix);
+                    println!("   {truncated}{suffix}");
                 } else if label == "Theme"
                     && let Some(description) = similar_entity.properties.get("description")
                 {
@@ -2947,7 +2925,7 @@ fn show_thematic_similarity(demo: &DemoData, entity_name: &str, k: usize) -> Res
                     } else {
                         ""
                     };
-                    println!("   {}{}", truncated, suffix);
+                    println!("   {truncated}{suffix}");
                 }
                 println!();
 
@@ -3115,7 +3093,7 @@ fn main() -> Result<()> {
 
     // Check data files exist
     if let Err(e) = check_data_files() {
-        eprintln!("\n❌ Error: {}", e);
+        eprintln!("\n❌ Error: {e}");
         return Err(e);
     }
 
@@ -3132,7 +3110,7 @@ fn main() -> Result<()> {
     // Initialize rustyline with auto-complete
     let completer = RussianLitCompleter::new(&demo);
     let mut rl = Editor::new()
-        .map_err(|e| aletheiadb::Error::other(format!("Failed to initialize readline: {}", e)))?;
+        .map_err(|e| aletheiadb::Error::other(format!("Failed to initialize readline: {e}")))?;
     rl.set_helper(Some(completer));
 
     println!("\n💡 Tip: Use TAB for auto-complete!");
@@ -3143,7 +3121,7 @@ fn main() -> Result<()> {
         let input = match readline {
             Ok(line) => {
                 rl.add_history_entry(&line).map_err(|e| {
-                    aletheiadb::Error::other(format!("Failed to add history entry: {}", e))
+                    aletheiadb::Error::other(format!("Failed to add history entry: {e}"))
                 })?;
                 line
             }
@@ -3431,10 +3409,7 @@ fn main() -> Result<()> {
                 }
             }
             _ => {
-                println!(
-                    "Unknown command: {}. Type 'help' for available commands.",
-                    command
-                );
+                println!("Unknown command: {command}. Type 'help' for available commands.");
             }
         }
     }

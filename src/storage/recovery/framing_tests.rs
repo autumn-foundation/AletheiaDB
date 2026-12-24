@@ -9,6 +9,7 @@ fn ts(v: i64) -> Timestamp {
 
 fn create_node_op(id: u64) -> WalOperation {
     WalOperation::CreateNode {
+        version_id: None,
         node_id: crate::core::NodeId::new(id).unwrap(),
         label: GLOBAL_INTERNER.intern("FramingTest").unwrap(),
         properties: PropertyMap::new(),

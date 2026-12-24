@@ -12,6 +12,7 @@ use crate::db::AletheiaDB;
 use crate::index::temporal::TemporalIndexes;
 use crate::query::planner::Statistics;
 use crate::storage::current::CurrentStorage;
+use crate::storage::dir_lock::DirLock;
 use crate::storage::historical::HistoricalStorage;
 use crate::storage::wal::DurabilityMode;
 use crate::storage::wal::concurrent_system::{ConcurrentWalSystem, ConcurrentWalSystemConfig};
@@ -20,6 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 mod startup;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::db) use startup::lock_dirs;
 
 /// Validate and clamp a configured `persistence.max_interned_strings` value
 /// before it drives the process-global interner cap (configurable interner cap).
@@ -395,7 +399,7 @@ fn wal_system_config_from(
 }
 
 /// Wire temporal indexes into historical storage in a single write-lock acquisition.
-fn wire_temporal_indexes(db: &AletheiaDB) {
+pub(crate) fn wire_temporal_indexes(db: &AletheiaDB) {
     let mut hist = db.historical.write();
     hist.set_temporal_indexes(Arc::clone(&db.temporal_indexes));
     // Populate both indexes from the versions already in historical storage
@@ -519,9 +523,14 @@ impl AletheiaDB {
     /// defaults. For an ephemeral, tempdir-backed database, use
     /// [`Self::new`] instead.
     ///
+    /// AletheiaDB is single-writer. While one handle has `path` open, a second
+    /// open of it, from this process or another one, is refused. To share one
+    /// database between processes, run the daemon (`docs/guides/daemon-mode.md`).
+    ///
     /// # Errors
     ///
-    /// Returns an error if `path` is not writable, WAL initialization
+    /// Returns [`StorageError::DatabaseLocked`] if another handle has `path`
+    /// open, and an error if `path` is not writable, WAL initialization
     /// fails, or index loading fails. Never falls back to an ephemeral
     /// database on failure.
     ///
@@ -663,14 +672,27 @@ impl AletheiaDB {
     /// ```
     #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
     pub fn with_unified_config(config: AletheiaDBConfig) -> Result<Self> {
-        Self::open_unified(config).record_error_metric()
+        Self::open_unified(config, None).record_error_metric()
+    }
+
+    /// [`Self::with_unified_config`] for a caller that already holds the claim
+    /// on the directories of `config`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn with_unified_config_locked(
+        config: AletheiaDBConfig,
+        dir_lock: Arc<DirLock>,
+    ) -> Result<Self> {
+        Self::open_unified(config, Some(dir_lock)).record_error_metric()
     }
 
     /// Runs the startup phases of [`Self::with_unified_config`] in order.
     ///
     /// Do not change the order. Each phase uses state from the phases before
     /// it. See `startup` for the reason at each step.
-    fn open_unified(mut config: AletheiaDBConfig) -> Result<Self> {
+    ///
+    /// `dir_lock` is the claim of a caller that already wrote to the
+    /// directories (a restore). Without one, open takes its own.
+    fn open_unified(mut config: AletheiaDBConfig, dir_lock: Option<Arc<DirLock>>) -> Result<Self> {
         // The interner cap applies before WAL decode or index load interns a
         // string. A cap of 0 is an error. Process-global: a later open can
         // raise the cap, never lower it (Issue #3724).
@@ -678,6 +700,13 @@ impl AletheiaDB {
             config.persistence.max_interned_strings,
         )?);
         let data_root = startup::data_root(&config);
+
+        // The claim comes before the first read: the steps below read state
+        // that another live handle can change (Issue #4030).
+        let dir_lock = match dir_lock {
+            Some(lock) => lock,
+            None => startup::lock_dirs(&config)?,
+        };
 
         // Encryption: the durable authority wins, then a pending disable or
         // enable sets the at-rest ciphers (Issue #3616).
@@ -692,11 +721,19 @@ impl AletheiaDB {
         let resume = startup::resolve_resume_ciphers(&mut config)?;
         let keys = startup::AtRestKeys::build(&config)?;
 
-        let (wal, entries) = startup::open_wal(&config, &keys)?;
+        let (wal, entries) = startup::open_wal(&config, &keys, &dir_lock)?;
         let persistence = startup::PersistenceParts::build(&config, &resume, &keys);
         let replication_token = startup::resolve_replication_token(&config.replication)?;
         let registries = startup::Registries::open(&config, &data_root)?;
-        let mut db = startup::assemble(&config, wal, &persistence, &keys, registries, &data_root);
+        let mut db = startup::assemble(
+            &config,
+            wal,
+            &persistence,
+            &keys,
+            registries,
+            &data_root,
+            dir_lock,
+        );
         let manager = persistence.manager.as_ref();
 
         // Hold the adjacency worker during replay. Else it can compact a
@@ -763,11 +800,13 @@ impl AletheiaDB {
     ) -> Result<Self> {
         let result = (|| {
             let durability_mode = wal_config.durability_mode;
+            let dir_lock = DirLock::acquire(&[&wal_config.wal_dir])?;
 
             // This construction path never configures a WAL cipher.
             let wal_system_config = wal_system_config_from(wal_config, None, None);
 
             let wal = Arc::new(ConcurrentWalSystem::new(wal_system_config)?);
+            wal.hold_dir_lock(Arc::clone(&dir_lock));
 
             // Issue #3420: seed the LSN allocator from existing WAL segments
             // before any write is accepted (see with_unified_config for details).
@@ -853,6 +892,7 @@ impl AletheiaDB {
                 #[cfg(not(target_arch = "wasm32"))]
                 replication_server: None,
                 remove_dir_on_close: crate::db::close_dir::RemoveDirOnClose::default(),
+                dir_lock,
                 _tempdir: None,
             };
             // Recover what the WAL directory already holds, as the unified
@@ -876,6 +916,23 @@ impl AletheiaDB {
             Ok(db)
         })();
         result.record_error_metric()
+    }
+
+    /// Release the directory claim and run no `Drop`, as a killed process does.
+    ///
+    /// For crash tests in one process: `std::mem::forget` alone keeps the
+    /// claim (Issue #4030), so the reopen after the "crash" would be refused.
+    #[doc(hidden)]
+    pub fn simulate_crash(self) {
+        self.release_dir_lock_for_crash_test();
+        std::mem::forget(self);
+    }
+
+    /// The first half of [`Self::simulate_crash`], for a crash test whose
+    /// handle is in an `Arc`. The caller must leak the handle after it.
+    #[doc(hidden)]
+    pub fn release_dir_lock_for_crash_test(&self) {
+        self.dir_lock.release();
     }
 
     /// Get the default durability mode for this database.

@@ -271,7 +271,7 @@ fn pagination_is_stable_and_replayable() {
     q2a.cursor = page1.next_cursor.clone();
     let page2a = db.list_changes(&q2a).unwrap();
     let mut q2b = query(from, to, 2);
-    q2b.cursor = page1.next_cursor.clone();
+    q2b.cursor = page1.next_cursor;
     let page2b = db.list_changes(&q2b).unwrap();
     assert_eq!(page2a.changes, page2b.changes);
 }

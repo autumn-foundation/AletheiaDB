@@ -16,7 +16,7 @@ fn test_node_id_as_u64() {
 #[test]
 fn test_node_id_display() {
     let node_id = NodeId::new(42).unwrap();
-    assert_eq!(format!("{}", node_id), "Node(42)");
+    assert_eq!(format!("{node_id}"), "Node(42)");
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn test_edge_id_as_u64() {
 #[test]
 fn test_edge_id_display() {
     let edge_id = EdgeId::new(42).unwrap();
-    assert_eq!(format!("{}", edge_id), "Edge(42)");
+    assert_eq!(format!("{edge_id}"), "Edge(42)");
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn test_version_id_as_u64() {
 #[test]
 fn test_version_id_display() {
     let version_id = VersionId::new(42).unwrap();
-    assert_eq!(format!("{}", version_id), "Version(42)");
+    assert_eq!(format!("{version_id}"), "Version(42)");
 }
 
 #[test]
@@ -111,8 +111,8 @@ fn test_entity_id_display() {
     let entity_node: EntityId = node_id.into();
     let edge_id = EdgeId::new(42).unwrap();
     let entity_edge: EntityId = edge_id.into();
-    assert_eq!(format!("{}", entity_node), "Node(42)");
-    assert_eq!(format!("{}", entity_edge), "Edge(42)");
+    assert_eq!(format!("{entity_node}"), "Node(42)");
+    assert_eq!(format!("{entity_edge}"), "Edge(42)");
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn test_tx_id_as_u64() {
 #[test]
 fn test_tx_id_display() {
     let id = TxId::new(5);
-    assert_eq!(format!("{}", id), "TxId(5)");
+    assert_eq!(format!("{id}"), "TxId(5)");
 }
 
 #[test]
