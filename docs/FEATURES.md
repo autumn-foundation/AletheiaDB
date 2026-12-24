@@ -465,10 +465,12 @@ these tools have no per-call `limits` override in v1). Ordering is cursor
 unchanged under the default config, but the zero-overhead inline path applies
 **only** when the effective timeout is `0` (the `disabled()` config); under the
 *default* config the effective timeout is 30_000 ms, so each covered call runs
-on a timeout-race worker (thread-spawn + mpsc + in-flight-CAS, exactly like the
-`query` tool) — response-identical but not free. The per-call worker-spawn cost
-on hot-path reads (including cheap `get_node_at_time`/`get_edge_at_time`) has a
-quantifying micro-benchmark deferred to Lane-2. The `max_in_flight_queries` cap
+on a timeout-race worker (exactly like the `query` tool) — response-identical
+but not free. Workers come from a per-server pool that reuses its threads
+(`src/mcp/server/worker_pool.rs`, Issue #4104,
+[ADR-0079](adr/0079-mcp-read-worker-pool.md)), so a call pays for a handoff to
+another thread and back, not for a new thread; `benches/mcp_timed_reads.rs`
+measures it. The `max_in_flight_queries` cap
 (default 64) is a **single shared pool** across the `query` tool and these
 wrapped read tools, so a flood of slow calls to one can make the others return
 `UNAVAILABLE` (bounded, retriable); a per-class sub-budget is a Lane-2

@@ -947,7 +947,7 @@ default (generous) limits the response is byte-identical to pre-#3368 behavior.
 | Result rows | **Success**, truncated to the cap and flagged | *(none — success)* | n/a | response carries `truncated: true` (the #3226 completeness signal) |
 | Result bytes | Response rejected, structured error | `RESOURCE_EXHAUSTED` (kind `runtime_error`) | `false` — the same query yields the same oversized result | `{dimension:"result_bytes", limit, consumed}` |
 | Over-ceiling override | Rejected before any execution | `INVALID_ARGUMENT` (kind `invalid_params`) | `false` | `{dimension, requested, ceiling}` |
-| In-flight cap reached | Rejected before spawning a worker | `UNAVAILABLE` (kind `runtime_error`) | `true` — transient load; back off and retry | `{reason:"in_flight_query_cap", max_in_flight_queries}` |
+| In-flight cap reached | Rejected before taking a worker | `UNAVAILABLE` (kind `runtime_error`) | `true` — transient load; back off and retry | `{reason:"in_flight_query_cap", max_in_flight_queries}` |
 | Worker died (panic) | Structured error (never a timeout) | `INTERNAL` (kind `runtime_error`) | `false` — a deterministic panic won't fix itself on retry | *(none)* |
 
 **Two distinct timeout `code`s.** The *wall-clock-limit* timeout above — the
@@ -977,15 +977,21 @@ expensive queries and exhaust threads/CPU/memory. The server caps the number of
 configured on the same `AletheiaMcpServer::with_query_limits(...)` path as the
 other limits). At the cap a new timed query is **rejected up front** with a
 retriable `UNAVAILABLE` error (`details.max_in_flight_queries`) instead of
-spawning another worker. A worker holds its slot for its whole lifetime — even
+starting another worker. A worker holds its slot until its query ends — even
 after the caller has timed out and discarded it — so a discarded-but-still-running
 query keeps occupying capacity until it actually finishes. The inline
-unlimited-timeout path (`timeout_ms == 0`) never spawns a worker and is therefore
+unlimited-timeout path (`timeout_ms == 0`) uses no worker and is therefore
 unguarded. (The already-merged HTTP `/query` path (#3446) shares the same
 unbounded-worker weakness; adding an equivalent cap there is a parity follow-up.)
 A worker that **panics** mid-computation is reported as a non-retriable
 `INTERNAL` error (never a retriable timeout), so a deterministic panic can't
 become an invisible, infinitely-retriable "timeout".
+
+Workers are reused (Issue #4104,
+[ADR-0079](../adr/0079-mcp-read-worker-pool.md)). Each server keeps a pool of
+threads: a finished worker takes the next timed call, and a worker that is idle
+for 10 seconds ends. The in-flight cap also bounds the pool, so the default cap
+allows at most 64 worker threads.
 
 ### LLM self-correction path
 
@@ -1063,12 +1069,11 @@ there is deliberately no row-termination counter.
   config.** The inline fast path (no thread, no clone, no guard) runs **only when
   the effective timeout is `0`**, i.e. the `disabled()` config. Under the
   *default* config the effective timeout is 30_000 ms (not `0`), so each covered
-  call takes the timeout-race worker path (thread-spawn + mpsc + in-flight-CAS,
-  exactly like the `query` tool). The **response/output is unchanged** under the
-  default config, but it is **not** zero-overhead — there is a per-call worker
-  spawn on every covered read, including cheap `get_node_at_time` /
-  `get_edge_at_time`. A micro-benchmark quantifying that hot-path overhead is a
-  deferred (Lane-2) follow-up.
+  call takes the timeout-race worker path, exactly like the `query` tool. The
+  **response/output is unchanged** under the default config, but it is **not**
+  zero-overhead — every covered read, including cheap `get_node_at_time` / `get_edge_at_time`, is handed to a
+  pooled worker thread and back. `benches/mcp_timed_reads.rs` measures that cost
+  against the inline path.
 - **Shared in-flight pool.** The `max_in_flight_queries` cap (default 64) is a
   **single shared pool** across the `query` tool and these six wrapped read
   tools. A flood of slow calls to any one of them can push the others to their
