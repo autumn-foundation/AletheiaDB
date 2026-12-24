@@ -15824,6 +15824,131 @@ mod budget_tests {
         );
     }
 
+    /// The kept rows plus the resume call's rows must be the requested page and
+    /// nothing past it, on every offset-paginated tool (Issue #4094).
+    #[test]
+    fn truncated_page_resume_stays_inside_the_requested_page() {
+        let server = create_test_server();
+        let ids = seed_many(&server, "P", 11);
+        for pair in ids.windows(2) {
+            let (edge, e) = dispatch_json(
+                &server,
+                "create_edge",
+                json!({ "source_id": pair[0], "target_id": pair[1], "label": "K",
+                        "properties": {} }),
+            );
+            assert!(!e, "seed edge failed: {edge}");
+        }
+
+        for (tool, mut args) in [
+            ("list_nodes", json!({ "label": "P" })),
+            ("list_nodes", json!({ "label": "P", "namespace": "all" })),
+            (
+                "find_nodes_at_time",
+                json!({ "label": "P", "valid_time": "2999-01-01T00:00:00Z" }),
+            ),
+            (
+                "traverse",
+                json!({ "start_node_id": ids[0], "edge_label": "K", "depth": 10 }),
+            ),
+        ] {
+            args["limit"] = json!(5);
+            args["offset"] = json!(2);
+            let (page, e) = dispatch_json(&server, tool, args.clone());
+            assert!(!e, "{tool}: {page}");
+            let wanted = page_row_ids(&page);
+            assert_eq!(wanted.len(), 5, "{tool}: a full page");
+            assert_eq!(page["has_more"], json!(true), "{tool}: rows past the page");
+
+            let mut truncated_pages = 0;
+            for tokens in (200..1500).step_by(50) {
+                let mut budgeted = args.clone();
+                budgeted["max_response_tokens"] = json!(tokens);
+                let (cut, e) = dispatch_json(&server, tool, budgeted);
+                let Some(handle) = (!e).then(|| truncation_handle(&cut)).flatten() else {
+                    continue;
+                };
+                truncated_pages += 1;
+                let (rest, e) = dispatch_json(&server, tool, handle["arguments"].clone());
+                assert!(!e, "{tool}: resume call failed: {rest}");
+
+                let mut rows = page_row_ids(&cut);
+                rows.extend(page_row_ids(&rest));
+                assert_eq!(rows, wanted, "{tool} at {tokens} tokens: {handle}");
+                assert_eq!(
+                    rest["next_offset"], page["next_offset"],
+                    "{tool}: paging goes on from the end of the requested page"
+                );
+            }
+            assert!(truncated_pages > 0, "{tool}: no budget cut the page");
+        }
+    }
+
+    /// A provenance filter drops rows after the page window is taken, so the
+    /// page holds fewer rows than its window. The resume call must cover the
+    /// rest of the window, not just `omitted_count` candidates (Issue #4094).
+    #[test]
+    fn truncated_filtered_page_resume_loses_no_rows() {
+        let server = create_test_server();
+        for i in 0..24 {
+            let source = if i % 2 == 0 { "noise" } else { "wanted" };
+            let (node, e) = dispatch_json(
+                &server,
+                "create_node",
+                json!({ "label": "P", "properties": { "bio": "x".repeat(400) },
+                        "provenance": { "source": source } }),
+            );
+            assert!(!e, "seed failed: {node}");
+        }
+        let args = json!({ "label": "P", "limit": 12, "provenance_source": "wanted" });
+        let (page, _) = dispatch_json(&server, "list_nodes", args.clone());
+        let wanted = page_row_ids(&page);
+        assert_eq!(wanted.len(), 6, "half of the window matches");
+
+        let mut budgeted = args;
+        budgeted["max_response_tokens"] = json!(700);
+        let (cut, e) = dispatch_json(&server, "list_nodes", budgeted);
+        assert!(!e, "{cut}");
+        let handle = truncation_handle(&cut).expect("the budget must cut the page");
+        let (rest, _) = dispatch_json(&server, "list_nodes", handle["arguments"].clone());
+
+        let mut rows = page_row_ids(&cut);
+        rows.extend(page_row_ids(&rest));
+        rows.sort_unstable();
+        rows.dedup();
+        assert_eq!(rows, wanted, "{handle}");
+    }
+
+    /// The resume call repeats the caller's arguments, so long arguments make a
+    /// long handle. The cut must leave room for it instead of refusing a budget
+    /// that fewer rows would fit.
+    #[test]
+    fn truncation_leaves_room_for_the_resume_arguments() {
+        let server = create_test_server();
+        let label = "L".repeat(400);
+        let _ = seed_many(&server, &label, 12);
+        for cap in (4000..9000).step_by(100) {
+            let (text, is_error) = dispatch_raw(
+                &server,
+                "list_nodes",
+                json!({ "label": label, "limit": 10, "max_response_bytes": cap }),
+            );
+            assert!(!is_error, "{cap} bytes holds a cut page: {text}");
+            assert!(text.len() <= cap, "{cap}: {}", text.len());
+        }
+    }
+
+    /// Row ids of a `nodes` page or a `traverse` page.
+    fn page_row_ids(value: &Value) -> Vec<u64> {
+        match value.get("results").and_then(Value::as_array) {
+            Some(results) => results
+                .iter()
+                .filter_map(|r| r["node"]["id"].as_u64())
+                .collect(),
+            None => collect_node_ids(value),
+        }
+    }
+
     fn collect_node_ids(value: &Value) -> Vec<u64> {
         value
             .get("nodes")
