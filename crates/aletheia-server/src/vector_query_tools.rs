@@ -236,15 +236,16 @@ pub async fn find_similar(
 pub struct HybridQueryBody {
     /// Starting node id (optional, for graph-first queries).
     pub start_node_id: Option<u64>,
-    /// Edge label for traversal (optional).
+    /// Edge label for traversal (optional). Needs `start_node_id`.
     pub traverse_edge: Option<String>,
-    /// Traversal depth (optional, default 1).
+    /// Traversal depth (optional, default 1). Needs `traverse_edge`.
     pub traverse_depth: Option<usize>,
     /// Property name for vector similarity (optional).
     pub vector_property: Option<String>,
     /// Query embedding for vector similarity (optional).
     pub query_embedding: Option<Vec<f32>>,
-    /// Number of similar results for vector search (optional).
+    /// Number of most similar results to keep (optional, default 10). Needs
+    /// `query_embedding`.
     pub top_k: Option<usize>,
     /// Valid time for temporal filtering (optional, ISO 8601).
     pub valid_time: Option<String>,
