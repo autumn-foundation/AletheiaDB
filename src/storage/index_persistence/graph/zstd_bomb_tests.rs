@@ -35,8 +35,7 @@ fn test_zstd_bomb_blocked_by_load_graph_index() {
     let result = load_graph_index(&path);
     assert!(
         matches!(result, Err(IndexPersistenceError::SizeLimitExceeded { .. })),
-        "Expected SizeLimitExceeded, got: {:?}",
-        result,
+        "Expected SizeLimitExceeded, got: {result:?}",
     );
 }
 
@@ -51,8 +50,7 @@ fn test_zstd_bomb_blocked_by_load_graph_index_mmap() {
     let result = load_graph_index_mmap(&path);
     assert!(
         matches!(result, Err(IndexPersistenceError::SizeLimitExceeded { .. })),
-        "Expected SizeLimitExceeded, got: {:?}",
-        result,
+        "Expected SizeLimitExceeded, got: {result:?}",
     );
 }
 
@@ -73,8 +71,7 @@ fn test_zstd_bomb_blocked_by_load_graph_index_with_delta() {
     let result = load_graph_index_with_delta(&base_path, &delta_path, None);
     assert!(
         matches!(result, Err(IndexPersistenceError::SizeLimitExceeded { .. })),
-        "Expected SizeLimitExceeded, got: {:?}",
-        result,
+        "Expected SizeLimitExceeded, got: {result:?}",
     );
 }
 

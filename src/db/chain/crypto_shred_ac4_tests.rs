@@ -298,7 +298,7 @@ fn tamper_of_sealed_envelope_still_detected() {
             .insert("email", PropertyValue::Bytes(Arc::from(env)))
             .build();
         v.data = VersionData::anchor(tampered);
-        hist.insert_restored_node_version(v).unwrap();
+        hist.tamper_node_version(v);
         hist.__test_clear_property_cache();
     }
 

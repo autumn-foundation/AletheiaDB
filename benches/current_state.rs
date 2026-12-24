@@ -75,7 +75,7 @@ fn bench_single_hop_traversal(c: &mut Criterion) {
         let first_node = aletheiadb::NodeId::new(0).unwrap();
 
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}_nodes", graph_size)),
+            BenchmarkId::from_parameter(format!("{graph_size}_nodes")),
             &(storage, first_node),
             |b, (storage, node)| {
                 b.iter(|| {
@@ -460,7 +460,7 @@ fn bench_string_multiple_accesses(c: &mut Criterion) {
 
     let interner = StringInterner::new();
     let ids: Vec<_> = (0..100)
-        .map(|i| interner.intern(format!("string_{}", i)).unwrap())
+        .map(|i| interner.intern(format!("string_{i}")).unwrap())
         .collect();
 
     group.bench_function("resolve_100", |b| {
@@ -622,7 +622,7 @@ fn bench_find_nodes_by_property(c: &mut Criterion) {
         let target = PropertyValue::String(std::sync::Arc::from("cat_0"));
 
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}_nodes", graph_size)),
+            BenchmarkId::from_parameter(format!("{graph_size}_nodes")),
             &(storage, target),
             |b, (storage, target)| {
                 b.iter(|| {
@@ -644,7 +644,7 @@ fn bench_property_lookup_vs_scan(c: &mut Criterion) {
     let storage =
         CurrentStorage::with_adjacency_maintenance(AdjacencyMaintenanceConfig::disabled());
     for i in 0..1000 {
-        let name = format!("user_{}", i);
+        let name = format!("user_{i}");
         storage
             .create_node(
                 "User",
@@ -719,7 +719,7 @@ fn bench_get_outgoing_allocation_overhead(c: &mut Criterion) {
         indexes.compact_adjacency();
 
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("degree_{}", out_degree)),
+            BenchmarkId::from_parameter(format!("degree_{out_degree}")),
             &(indexes, node_id),
             |b, (indexes, node)| {
                 b.iter(|| {

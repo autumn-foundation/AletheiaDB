@@ -48,11 +48,10 @@ fn test_load_mappings_huge_count_small_file() {
             assert!(
                 msg.contains("Mapping file size mismatch")
                     || msg.contains("exceeds maximum allowed"),
-                "Expected size mismatch or max limit error, got: {}",
-                msg
+                "Expected size mismatch or max limit error, got: {msg}"
             );
         }
-        _ => panic!("Expected IndexError, got {:?}", result),
+        _ => panic!("Expected IndexError, got {result:?}"),
     }
 }
 
@@ -90,10 +89,9 @@ fn test_load_mappings_truncated_data() {
         Err(Error::Vector(VectorError::IndexError(msg))) => {
             assert!(
                 msg.contains("Mapping file size mismatch"),
-                "Expected size mismatch error, got: {}",
-                msg
+                "Expected size mismatch error, got: {msg}"
             );
         }
-        _ => panic!("Expected IndexError, got {:?}", result),
+        _ => panic!("Expected IndexError, got {result:?}"),
     }
 }

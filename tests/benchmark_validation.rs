@@ -311,12 +311,11 @@ fn test_performance_targets_benchmark_runtime() {
     }
 
     let elapsed = start.elapsed();
-    println!("Benchmark simulation took: {:?}", elapsed);
+    println!("Benchmark simulation took: {elapsed:?}");
 
     // Verify it completes in reasonable time (should be <<1s without criterion overhead)
     assert!(
         elapsed.as_secs() < 1,
-        "Benchmark simulation should complete in <1s, took {:?}",
-        elapsed
+        "Benchmark simulation should complete in <1s, took {elapsed:?}"
     );
 }

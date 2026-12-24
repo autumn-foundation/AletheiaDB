@@ -58,7 +58,7 @@ fn test_hnsw_race_corruption() {
         if let Err(e) = index.remove(id) {
             // If remove fails, check if search finds it.
             // If search finds it, but remove fails, that's definitely corruption.
-            println!("Remove failed for iteration {}: {}", i, e);
+            println!("Remove failed for iteration {i}: {e}");
         }
 
         // 2. Search should NOT find the node after removal.
@@ -69,8 +69,7 @@ fn test_hnsw_race_corruption() {
         for (found_id, _) in results {
             if found_id == id {
                 panic!(
-                    "CORRUPTION DETECTED at iteration {}: Node {:?} was removed but still found in search! (Zombie Vector)",
-                    i, id
+                    "CORRUPTION DETECTED at iteration {i}: Node {id:?} was removed but still found in search! (Zombie Vector)"
                 );
             }
         }

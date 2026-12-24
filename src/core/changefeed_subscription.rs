@@ -535,10 +535,10 @@ impl Subscription {
 
             tokio::select! {
                 // Woken by a push (or a lagged transition): loop to drain.
-                _ = notified => {}
+                () = notified => {}
                 // Deadline elapsed: re-check once; honestly time out only if still
                 // nothing buffered and not lagged.
-                _ = tokio::time::sleep(remaining) => {
+                () = tokio::time::sleep(remaining) => {
                     let inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
                     if inner.queue.is_empty() && !inner.lagged {
                         return Ok(Vec::new());
@@ -774,7 +774,7 @@ impl ChangefeedBroadcaster {
         // atomically with the counters they govern (Issue #3678).
         let mut reg = self.subscribers.write().unwrap_or_else(|e| e.into_inner());
         reg.max_per_principal = config.max_subscriptions_per_principal.max(1);
-        reg.per_principal_overrides = config.per_principal_overrides.clone();
+        reg.per_principal_overrides = config.per_principal_overrides;
     }
 
     /// Register a new subscription with the given filter.

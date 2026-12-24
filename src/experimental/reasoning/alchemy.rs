@@ -122,7 +122,7 @@ impl<'a> Alchemist<'a> {
         }
 
         // Optimization: Create a set for fast lookup of valid merge targets
-        let candidate_set: HashSet<NodeId> = candidates.iter().cloned().collect();
+        let candidate_set: HashSet<NodeId> = candidates.iter().copied().collect();
 
         // 1. Identify pairs to merge
         // We use a simple greedy scan: for each candidate, find similar nodes.
@@ -183,12 +183,7 @@ impl<'a> Alchemist<'a> {
                         // Create new edge from Survivor -> Target
                         // Avoid self-loops if target happens to be the survivor (merging adjacent nodes)
                         if edge.target != survivor {
-                            tx.create_edge(
-                                survivor,
-                                edge.target,
-                                &label_str,
-                                edge.properties.clone(),
-                            )?;
+                            tx.create_edge(survivor, edge.target, &label_str, edge.properties)?;
                         }
                     }
                 }
@@ -203,12 +198,7 @@ impl<'a> Alchemist<'a> {
 
                         // Create new edge from Source -> Survivor
                         if edge.source != survivor {
-                            tx.create_edge(
-                                edge.source,
-                                survivor,
-                                &label_str,
-                                edge.properties.clone(),
-                            )?;
+                            tx.create_edge(edge.source, survivor, &label_str, edge.properties)?;
                         }
                     }
                 }

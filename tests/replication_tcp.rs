@@ -252,6 +252,53 @@ fn tcp_streaming_parity_over_mixed_transaction_workload() {
     }));
 }
 
+/// A replica gives each create the version id that the primary reported
+/// (Issue #4143).
+#[test]
+#[serial]
+fn replica_keeps_the_version_id_of_each_create() {
+    let (_dir, primary, _wal_dir) = build_durable_primary();
+    let primary = Arc::new(primary);
+    let missing = aletheiadb::NodeId::new(998).unwrap();
+    let mut nodes = Vec::new();
+    for i in 0..5 {
+        // Refused, but it uses up a version id.
+        primary
+            .create_edge(missing, missing, "KNOWS", props("x"))
+            .unwrap_err();
+        nodes.push(
+            primary
+                .create_node("Person", props(&format!("P{i}")))
+                .unwrap(),
+        );
+    }
+    let edge = primary
+        .create_edge(nodes[0], nodes[1], "KNOWS", props("e"))
+        .unwrap();
+
+    let server = ReplicationServer::start(Arc::clone(&primary), "127.0.0.1:0", "tok".into())
+        .expect("start server");
+    let replica = AletheiaDB::new().expect("create replica");
+    let source = TcpSource::new(loopback_addr(server.local_addr()), "tok");
+    replica
+        .start_replication(Box::new(source), fast_opts())
+        .expect("start replication");
+    assert!(wait_until(Duration::from_secs(10), || {
+        replica.get_edge(edge).is_ok()
+    }));
+
+    for id in nodes {
+        assert_eq!(
+            replica.get_node(id).unwrap().current_version,
+            primary.get_node(id).unwrap().current_version
+        );
+    }
+    assert_eq!(
+        replica.get_edge(edge).unwrap().current_version,
+        primary.get_edge(edge).unwrap().current_version
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 3. Snapshot bootstrap over TCP
 // ---------------------------------------------------------------------------
@@ -403,8 +450,7 @@ fn reconnect_after_server_restart_resumes_without_resync() {
     for pair in samples.windows(2) {
         assert!(
             pair[1] >= pair[0],
-            "last_applied_lsn must never regress across a reconnect: {:?}",
-            samples
+            "last_applied_lsn must never regress across a reconnect: {samples:?}"
         );
     }
 }

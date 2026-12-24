@@ -20,7 +20,7 @@ fn test_prophet_diamond_prediction() {
     db.create_edge(a, b, "KNOWS", props.clone()).unwrap();
     db.create_edge(a, c, "KNOWS", props.clone()).unwrap();
     db.create_edge(b, d, "KNOWS", props.clone()).unwrap();
-    db.create_edge(c, d, "KNOWS", props.clone()).unwrap();
+    db.create_edge(c, d, "KNOWS", props).unwrap();
 
     let prophet = Prophet::new(&db);
     let predictions = prophet.predict_links(a, 5).unwrap();
@@ -75,7 +75,7 @@ fn test_prophet_vector_boost() {
     db.create_edge(c, d, "KNOWS", p_x.clone()).unwrap();
 
     db.create_edge(b, e, "KNOWS", p_x.clone()).unwrap();
-    db.create_edge(c, e, "KNOWS", p_x.clone()).unwrap();
+    db.create_edge(c, e, "KNOWS", p_x).unwrap();
 
     let prophet = Prophet::new(&db);
     let predictions = prophet.predict_links(a, 5).unwrap();
@@ -95,8 +95,6 @@ fn test_prophet_vector_boost() {
 
     assert!(
         d_score > e_score,
-        "D should rank higher than E due to vector similarity (D: {}, E: {})",
-        d_score,
-        e_score
+        "D should rank higher than E due to vector similarity (D: {d_score}, E: {e_score})"
     );
 }

@@ -269,19 +269,19 @@ fn test_persistent_log_get_decision() {
 #[test]
 fn test_commit_log_error_display() {
     let err = CommitLogError::IoError("test".to_string());
-    assert!(format!("{}", err).contains("I/O error"));
+    assert!(format!("{err}").contains("I/O error"));
 
     let err = CommitLogError::CorruptedLog("bad data".to_string());
-    assert!(format!("{}", err).contains("Corrupted"));
+    assert!(format!("{err}").contains("Corrupted"));
 
     let err = CommitLogError::TransactionNotFound(TxId::new(42));
-    assert!(format!("{}", err).contains("42"));
+    assert!(format!("{err}").contains("42"));
 
     let err = CommitLogError::ChecksumMismatch {
         expected: 100,
         actual: 200,
     };
-    assert!(format!("{}", err).contains("Checksum"));
+    assert!(format!("{err}").contains("Checksum"));
 }
 
 // ==================== Damaged Entry Tests ====================

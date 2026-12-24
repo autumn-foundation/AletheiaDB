@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use proptest::prelude::*;
 
 use crate::PropertyMapBuilder;
-use crate::api::transaction::WriteOps;
+use crate::api::transaction::{WriteOps, WriteRequestOptions};
 use crate::core::error::{Error, QueryError};
 use crate::core::id::{EdgeId, NodeId};
 use crate::core::property::PropertyMap;
@@ -847,6 +847,162 @@ fn diff_orders_by_version_and_fates_only_resolved() {
     assert_eq!(Resolution::Refreshed.as_str(), "refreshed");
 }
 
+// ---- AS OF agrees with current state when valid time is not "now" (#4088) --
+
+const DAY: i64 = 86_400_000_000;
+
+fn days_from_now(days: i64) -> Timestamp {
+    Timestamp::new(time::now().wallclock() + days * DAY, 0).expect("timestamp")
+}
+
+fn kinds(report: &StalePremiseReport) -> Vec<(VersionId, Vec<&'static str>)> {
+    report
+        .conclusions
+        .iter()
+        .map(|c| {
+            (
+                c.conclusion.version,
+                c.stale.iter().map(|s| s.problem.as_str()).collect(),
+            )
+        })
+        .collect()
+}
+
+/// The audit now, the audit as of the read point, and `since(0)` agree.
+fn assert_paths_agree(db: &AletheiaDB) {
+    let now = audit(db);
+    let delta = since(db, ts(0));
+    assert_eq!(kinds(&audit_as_of(db, delta.until)), kinds(&now));
+    assert_eq!(delta.stale_now, now.conclusions.len());
+    assert_eq!(delta.changes.len(), now.conclusions.len(), "{delta:?}");
+}
+
+#[test]
+fn premise_valid_from_tomorrow_is_fresh_in_every_path() {
+    let db = AletheiaDB::new().expect("db");
+    let id = db
+        .create_node_with_valid_time("Fact", props("a"), Some(days_from_now(1)))
+        .expect("future fact");
+    let a = db.node_lineage_ref(id).expect("ref");
+    conclude(&db, "from a", &[a]);
+
+    assert!(audit(&db).conclusions.is_empty());
+    assert_paths_agree(&db);
+}
+
+#[test]
+fn premise_retracted_from_tomorrow_is_retracted_in_every_path() {
+    let db = AletheiaDB::new().expect("db");
+    let a = fact(&db, "a");
+    let summary = conclude(&db, "from a", &[a]);
+    db.retract_node(node(a), days_from_now(1)).expect("retract");
+
+    let now = audit(&db);
+    assert_eq!(kinds(&now), vec![(summary.version, vec!["retracted"])]);
+    assert_paths_agree(&db);
+}
+
+#[test]
+fn premise_deleted_from_tomorrow_is_retracted_in_every_path() {
+    let db = AletheiaDB::new().expect("db");
+    let a = fact(&db, "a");
+    let summary = conclude(&db, "from a", &[a]);
+    db.delete_node_with_valid_time(node(a), Some(days_from_now(1)))
+        .expect("delete");
+
+    assert_eq!(
+        kinds(&audit(&db)),
+        vec![(summary.version, vec!["retracted"])]
+    );
+    assert_paths_agree(&db);
+}
+
+#[test]
+fn conclusion_valid_from_tomorrow_is_in_force_in_every_path() {
+    let db = AletheiaDB::new().expect("db");
+    let a = fact(&db, "a");
+    db.create_node_with_options_and_lineage(
+        "Conclusion",
+        props("from a"),
+        WriteRequestOptions::new().with_valid_from(days_from_now(1)),
+        &[a],
+    )
+    .expect("future conclusion");
+    revise(&db, a, "a v2");
+
+    assert_eq!(audit(&db).conclusions.len(), 1);
+    assert_paths_agree(&db);
+}
+
+#[test]
+fn edge_retracted_from_tomorrow_is_retracted_in_every_path() {
+    let db = AletheiaDB::new().expect("db");
+    let from = db.create_node("Fact", props("x")).expect("x");
+    let to = db.create_node("Fact", props("y")).expect("y");
+    let edge = db
+        .create_edge(from, to, "KNOWS", PropertyMap::new())
+        .expect("edge");
+    let e = db.edge_lineage_ref(edge).expect("edge ref");
+    let summary = conclude(&db, "from the edge", &[e]);
+    db.retract_edge(edge, days_from_now(1)).expect("retract");
+
+    assert_eq!(
+        kinds(&audit(&db)),
+        vec![(summary.version, vec!["retracted"])]
+    );
+    assert_paths_agree(&db);
+}
+
+#[test]
+fn a_premise_coming_into_force_is_not_a_change() {
+    let db = AletheiaDB::new().expect("db");
+    let soon = Timestamp::new(time::now().wallclock() + 50_000, 0).expect("soon");
+    let id = db
+        .create_node_with_valid_time("Fact", props("a"), Some(soon))
+        .expect("fact from soon");
+    let a = db.node_lineage_ref(id).expect("ref");
+    conclude(&db, "from a", &[a]);
+
+    let first = since(&db, ts(0));
+    assert!(first.changes.is_empty(), "{first:?}");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let second = since(&db, first.until);
+    assert!(second.changes.is_empty(), "{second:?}");
+    assert!(audit(&db).conclusions.is_empty());
+}
+
+#[test]
+fn in_current_state_at_reads_the_head_committed_by_then() {
+    // 5 (open, t=50) -> 4 (closed, t=40) -> 3 (open, t=30)
+    let chain = |v: VersionId| match v.as_u64() {
+        5 => Some(ChainLink {
+            prev: Some(vid(4)),
+            committed: ts(50),
+            open: true,
+        }),
+        4 => Some(ChainLink {
+            prev: Some(vid(3)),
+            committed: ts(40),
+            open: false,
+        }),
+        3 => Some(ChainLink {
+            prev: None,
+            committed: ts(30),
+            open: true,
+        }),
+        _ => None,
+    };
+    let at = |t: i64| in_current_state_at(Some(vid(5)), ts(t), chain);
+    assert!(!at(29), "not written yet");
+    assert!(at(30));
+    assert!(at(39));
+    assert!(!at(40), "closed head: deleted or retracted then");
+    assert!(at(50), "written again");
+    assert!(!in_current_state_at(None, ts(50), chain));
+    // An unknown link ends the walk: not live.
+    assert!(!in_current_state_at(Some(vid(9)), ts(50), chain));
+}
+
 /// One step of a random lineage workload.
 #[derive(Debug, Clone)]
 enum Op {
@@ -856,6 +1012,16 @@ enum Op {
     Rederive(usize, Vec<usize>),
     Delete(usize),
     Retract(usize),
+    /// A fact valid from `n` days ahead (negative: backdated).
+    FactFrom(i64),
+    /// A conclusion valid from `n` days ahead.
+    ConcludeFrom(Vec<usize>, i64),
+    /// A revision valid from `n` days back (a backfill when it predates the head).
+    ReviseFrom(usize, i64),
+    /// A retraction effective `n` days ahead.
+    RetractFrom(usize, i64),
+    /// A deletion effective `n` days ahead.
+    DeleteFrom(usize, i64),
 }
 
 fn op_strategy() -> impl Strategy<Value = Op> {
@@ -867,6 +1033,11 @@ fn op_strategy() -> impl Strategy<Value = Op> {
         2 => (0usize..64, picks()).prop_map(|(i, s)| Op::Rederive(i, s)),
         1 => (0usize..64).prop_map(Op::Delete),
         1 => (0usize..64).prop_map(Op::Retract),
+        1 => (-10i64..=2).prop_map(Op::FactFrom),
+        1 => (picks(), 1i64..3).prop_map(|(p, d)| Op::ConcludeFrom(p, d)),
+        1 => (0usize..64, 0i64..10).prop_map(|(i, d)| Op::ReviseFrom(i, d)),
+        1 => (0usize..64, 1i64..3).prop_map(|(i, d)| Op::RetractFrom(i, d)),
+        1 => (0usize..64, 1i64..3).prop_map(|(i, d)| Op::DeleteFrom(i, d)),
     ]
 }
 
@@ -899,8 +1070,8 @@ fn apply(db: &AletheiaDB, live: &mut Vec<NodeId>, op: &Op) -> bool {
         }
         Op::Revise(i) => {
             let Some(id) = pick(*i) else { return false };
-            db.update_node_with_lineage(id, props("r"), &[])
-                .expect("revise");
+            // Refused for a node whose valid time starts later.
+            return db.update_node_with_lineage(id, props("r"), &[]).is_ok();
         }
         Op::Rederive(i, picks) => {
             let Some(id) = pick(*i) else { return false };
@@ -909,15 +1080,61 @@ fn apply(db: &AletheiaDB, live: &mut Vec<NodeId>, op: &Op) -> bool {
             if sources.is_empty() {
                 return false;
             }
-            db.update_node_with_lineage(id, props("d"), &sources)
-                .expect("rederive");
+            return db
+                .update_node_with_lineage(id, props("d"), &sources)
+                .is_ok();
         }
         Op::Delete(i) | Op::Retract(i) => {
             let Some(id) = pick(*i) else { return false };
-            if matches!(op, Op::Delete(_)) {
-                db.write(|tx| tx.delete_node(id)).expect("delete");
+            // Both are refused for a node whose valid time starts later.
+            let done = if matches!(op, Op::Delete(_)) {
+                db.write(|tx| tx.delete_node(id)).is_ok()
             } else {
-                db.retract_node(id, time::now()).expect("retract");
+                db.retract_node(id, time::now()).is_ok()
+            };
+            if !done {
+                return false;
+            }
+            live.retain(|n| *n != id);
+        }
+        Op::FactFrom(days) => {
+            let id = db
+                .create_node_with_valid_time("Fact", props("f"), Some(days_from_now(*days)))
+                .expect("fact from");
+            live.push(id);
+        }
+        Op::ConcludeFrom(picks, days) => {
+            let sources = refs(picks);
+            if sources.is_empty() {
+                return false;
+            }
+            let (id, _) = db
+                .create_node_with_options_and_lineage(
+                    "Conclusion",
+                    props("c"),
+                    WriteRequestOptions::new().with_valid_from(days_from_now(*days)),
+                    &sources,
+                )
+                .expect("conclude from");
+            live.push(id);
+        }
+        Op::ReviseFrom(i, days) => {
+            let Some(id) = pick(*i) else { return false };
+            // Refused when it would predate the node's own valid start.
+            return db
+                .update_node_with_valid_time(id, props("b"), Some(days_from_now(-days)))
+                .is_ok();
+        }
+        Op::RetractFrom(i, days) | Op::DeleteFrom(i, days) => {
+            let Some(id) = pick(*i) else { return false };
+            let at = days_from_now(*days);
+            let done = if matches!(op, Op::RetractFrom(..)) {
+                db.retract_node(id, at).is_ok()
+            } else {
+                db.delete_node_with_valid_time(id, Some(at)).is_ok()
+            };
+            if !done {
+                return false;
             }
             live.retain(|n| *n != id);
         }
@@ -925,8 +1142,20 @@ fn apply(db: &AletheiaDB, live: &mut Vec<NodeId>, op: &Op) -> bool {
     true
 }
 
+/// [`in_current_state_at`] over the node's real chain.
+fn head_in_current_state(db: &AletheiaDB, id: NodeId, at: Timestamp) -> bool {
+    let historical = db.historical.read();
+    in_current_state_at(historical.get_current_node_version(id), at, |v| {
+        historical.get_node_version(v).map(|n| ChainLink {
+            prev: n.prev_version,
+            committed: n.commit_timestamp,
+            open: n.temporal.valid_time().is_current(),
+        })
+    })
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(24))]
+    #![proptest_config(ProptestConfig::with_cases(48))]
 
     /// AS OF `t` reproduces exactly the report the database gave at `t`, and
     /// `since(t)` is exactly the set difference between that report and now.
@@ -937,8 +1166,24 @@ proptest! {
         let db = AletheiaDB::new().expect("db");
         let mut live = Vec::new();
         let mut seen: Vec<(Timestamp, StalePremiseReport)> = Vec::new();
+        let mut created: Vec<NodeId> = Vec::new();
         for op in &ops {
             if apply(&db, &mut live, op) {
+                for id in &live {
+                    if !created.contains(id) {
+                        created.push(*id);
+                    }
+                }
+                // The rule `as_of` stands on: current-state membership is an
+                // open-ended head (spec for `in_current_state_at`).
+                let at = checkpoint(&db);
+                for id in &created {
+                    prop_assert_eq!(
+                        head_in_current_state(&db, *id, at),
+                        db.current.contains_node(id.as_u64()),
+                        "node {:?} after {:?}", id, op
+                    );
+                }
                 let report = db
                     .stale_premises(&StalePremiseQuery::new().with_limit(MAX_STALE_PREMISE_LIMIT))
                     .expect("audit");

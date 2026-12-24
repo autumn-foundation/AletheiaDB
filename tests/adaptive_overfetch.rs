@@ -25,7 +25,7 @@ fn test_adaptive_overfetch_learns_from_sparse_labels() {
             .create_node(
                 label,
                 PropertyMapBuilder::new()
-                    .insert("name", format!("Node_{}", i))
+                    .insert("name", format!("Node_{i}"))
                     .insert_vector("embedding", &embedding)
                     .build(),
             )
@@ -75,7 +75,7 @@ fn test_adaptive_overfetch_learns_from_dense_labels() {
             .create_node(
                 label,
                 PropertyMapBuilder::new()
-                    .insert("name", format!("Node_{}", i))
+                    .insert("name", format!("Node_{i}"))
                     .insert_vector("embedding", &embedding)
                     .build(),
             )
@@ -117,7 +117,7 @@ fn test_adaptive_overfetch_embedding_search() {
             .create_node(
                 label,
                 PropertyMapBuilder::new()
-                    .insert("name", format!("Node_{}", i))
+                    .insert("name", format!("Node_{i}"))
                     .insert_vector("embedding", &embedding)
                     .build(),
             )
@@ -158,7 +158,7 @@ fn test_adaptive_overfetch_respects_max_cap() {
             .create_node(
                 label,
                 PropertyMapBuilder::new()
-                    .insert("name", format!("Node_{}", i))
+                    .insert("name", format!("Node_{i}"))
                     .insert_vector("embedding", &embedding)
                     .build(),
             )
@@ -196,7 +196,7 @@ fn test_adaptive_overfetch_varying_distributions() {
             .create_node(
                 label,
                 PropertyMapBuilder::new()
-                    .insert("name", format!("Doc_{}", i))
+                    .insert("name", format!("Doc_{i}"))
                     .insert_vector("embedding", &embedding)
                     .build(),
             )
@@ -236,7 +236,7 @@ fn test_adaptive_overfetch_statistics_tracking() {
             .create_node(
                 label,
                 PropertyMapBuilder::new()
-                    .insert("name", format!("Node_{}", i))
+                    .insert("name", format!("Node_{i}"))
                     .insert_vector("embedding", &embedding)
                     .build(),
             )
@@ -268,8 +268,7 @@ fn test_adaptive_overfetch_statistics_tracking() {
     // So expect total_candidates to be around: (3 * 100) + (7 * 70) = 300 + 490 = ~790
     assert!(
         (700..=1000).contains(&total_candidates),
-        "Expected ~790 candidates, got {}",
-        total_candidates
+        "Expected ~790 candidates, got {total_candidates}"
     );
 
     // Pass rate should be close to 50% (results / candidates)
@@ -316,8 +315,7 @@ fn test_adaptive_overfetch_concurrent_safety() {
         Err(_) => {
             let completed = progress.load(Ordering::Relaxed);
             panic!(
-                "Potential deadlock in adaptive overfetch concurrent test: timed out after {}s ({} searches completed)",
-                timeout_secs, completed
+                "Potential deadlock in adaptive overfetch concurrent test: timed out after {timeout_secs}s ({completed} searches completed)"
             );
         }
     }
@@ -345,7 +343,7 @@ fn run_adaptive_overfetch_concurrent_safety(
             .create_node(
                 label,
                 PropertyMapBuilder::new()
-                    .insert("name", format!("Node_{}", i))
+                    .insert("name", format!("Node_{i}"))
                     .insert_vector("embedding", &embedding)
                     .build(),
             )

@@ -29,6 +29,23 @@ def test_invalid_id_is_invalid_argument():
     assert exc.value.retriable is False
 
 
+def test_second_handle_on_one_data_dir_is_refused(tmp_path, monkeypatch):
+    """Two live handles would lose a commit (Issue #4030)."""
+    monkeypatch.setenv("ALETHEIADB_DATA_DIR", str(tmp_path))
+    db = AletheiaDB()
+    first = db.create_node("A", {"by": "first"})
+    with pytest.raises(AletheiaDBError, match="already open") as exc:
+        AletheiaDB()
+    assert exc.value.code == "FAILED_PRECONDITION"
+    assert exc.value.retriable is False
+
+    del db
+    db = AletheiaDB()
+    second = db.create_node("B", {"by": "second"})
+    assert first != second
+    assert db.get_node(first).properties == {"by": "first"}
+
+
 def test_query_without_vector_index_is_failed_precondition():
     db = AletheiaDB()
     nid = db.create_node("Doc", {"n": 1})

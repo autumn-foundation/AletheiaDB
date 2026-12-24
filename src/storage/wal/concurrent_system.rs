@@ -44,8 +44,8 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -59,6 +59,7 @@ use super::monotonic_micros;
 use super::writer_lock::WriterSite;
 use super::{LSN, WalOperation};
 use crate::core::error::{Error, Result, StorageError, WalDrainer};
+use crate::storage::dir_lock::DirLock;
 use crate::storage::wal::DurabilityMode;
 
 /// Outcome of [`ConcurrentWalSystem::append_abort_record`] (Issue #3799).
@@ -510,15 +511,13 @@ impl BackgroundFlusher {
         if let Error::Storage(StorageError::LockPoisoned { .. }) = err {
             panic!(
                 "GroupCommitCoordinator lock poisoned - flush thread cannot continue \
-                 (while {}: {})",
-                what, err
+                 (while {what}: {err})"
             );
         }
 
         self.flush_cycle_errors.fetch_add(1, Ordering::Relaxed);
         log_flush_error(&format!(
-            "WAL flush cycle skipped: {} failed ({}); retrying next interval",
-            what, err
+            "WAL flush cycle skipped: {what} failed ({err}); retrying next interval"
         ));
     }
 
@@ -645,11 +644,10 @@ impl BackgroundFlusher {
                 // `MAX_PENDING_FINISHES` for why neither dropping nor growing
                 // is an acceptable alternative.
                 panic!(
-                    "GroupCommitCoordinator has refused finish_flush for {} consecutive \
-                     epochs (queue depth {}) - the state mutex is unusable and no \
+                    "GroupCommitCoordinator has refused finish_flush for {MAX_PENDING_FINISHES} consecutive \
+                     epochs (queue depth {depth}) - the state mutex is unusable and no \
                      transaction has reached durability in that time; flush thread cannot \
-                     continue",
-                    MAX_PENDING_FINISHES, depth
+                     continue"
                 );
             }
         }
@@ -765,12 +763,11 @@ impl BackgroundFlusher {
                 let errors = self.error_counter.fetch_add(1, Ordering::Relaxed) + 1;
                 if errors == FLUSH_ERROR_WARNING_THRESHOLD {
                     log_flush_error(&format!(
-                        "CRITICAL: WAL flush failed {} consecutive times. \
-                         Data durability may be compromised. Last error: {}",
-                        errors, e
+                        "CRITICAL: WAL flush failed {errors} consecutive times. \
+                         Data durability may be compromised. Last error: {e}"
                     ));
                 } else {
-                    log_flush_error(&format!("WAL flush error: {}", e));
+                    log_flush_error(&format!("WAL flush error: {e}"));
                 }
 
                 // The failure still has to reach this epoch's waiters, so it
@@ -964,6 +961,11 @@ pub struct ConcurrentWalSystem {
     /// Epoch hand-off shared with the flusher. A foreground drain delivers
     /// its outcome through it (Issue #3908).
     epochs: Arc<EpochHandoff>,
+    /// The database's claim on its directories (Issue #4030). A transaction
+    /// can outlive the database handle and still commit through this WAL, so
+    /// the claim lasts as long as the WAL. Declared last: it drops after
+    /// everything that writes.
+    dir_lock: OnceLock<Arc<DirLock>>,
 }
 
 impl ConcurrentWalSystem {
@@ -1168,7 +1170,15 @@ impl ConcurrentWalSystem {
             install_lock: Mutex::new(()),
             commit_membership,
             epochs,
+            dir_lock: OnceLock::new(),
         })
+    }
+
+    /// Keep `lock` until this WAL closes (Issue #4030).
+    pub(crate) fn hold_dir_lock(&self, lock: Arc<DirLock>) {
+        // Open calls this once. A second lock would be a second claim on the
+        // same directories, which `DirLock::acquire` refuses.
+        let _ = self.dir_lock.set(lock);
     }
 
     // ---- flush-thread path: begin ----
@@ -1208,8 +1218,8 @@ impl ConcurrentWalSystem {
             last_beat_micros,
             flush_cycle_errors,
             test_inject_cycle_error,
-            commit_membership,
             epochs,
+            commit_membership,
             #[cfg(test)]
             test_after_drain: None,
         };
@@ -1480,7 +1490,7 @@ impl ConcurrentWalSystem {
             .wait_timeout(std::time::Duration::from_millis(DEFAULT_ACQUIRE_TIMEOUT_MS))
             .map_err(|e| {
                 Error::Storage(StorageError::WalError {
-                    reason: format!("WAL flush failed: {}", e),
+                    reason: format!("WAL flush failed: {e}"),
                 })
             })?;
 
@@ -1555,7 +1565,7 @@ impl ConcurrentWalSystem {
                     .flush_drained(WriterSite::AppendBatch, true, || self.wal.drain_all())
                     .map_err(|e| {
                         Error::Storage(StorageError::WalError {
-                            reason: format!("Failed to flush batch after drain: {}", e),
+                            reason: format!("Failed to flush batch after drain: {e}"),
                         })
                     })?;
 
@@ -1569,7 +1579,7 @@ impl ConcurrentWalSystem {
                         .wait_timeout(std::time::Duration::from_millis(DEFAULT_ACQUIRE_TIMEOUT_MS))
                         .map_err(|e| {
                             Error::Storage(StorageError::WalError {
-                                reason: format!("WAL flush failed: {}", e),
+                                reason: format!("WAL flush failed: {e}"),
                             })
                         })?;
                 }
@@ -2009,7 +2019,7 @@ impl ConcurrentWalSystem {
     ///
     /// # Crash-consistency / concurrency
     ///
-    /// You cannot append encrypted (v16) frames into an already-open plaintext
+    /// You cannot append encrypted (v18) frames into an already-open plaintext
     /// (v13) segment, so the install runs as the `advance` closure inside the
     /// existing seal→reopen hand-off ([`Self::seal_active_segment_for_rotation`]):
     /// it drains + fsyncs in-flight ring-buffer entries into the current plaintext
@@ -2085,7 +2095,7 @@ impl ConcurrentWalSystem {
     /// # Crash-consistency / concurrency
     ///
     /// Symmetric to install: you cannot append plaintext (v13) frames into an
-    /// already-open encrypted (v16) segment, so the uninstall runs as the
+    /// already-open encrypted (v18) segment, so the uninstall runs as the
     /// `advance` closure inside the same seal→reopen hand-off
     /// ([`Self::seal_active_segment_for_rotation`]): it drains + fsyncs in-flight
     /// ring-buffer entries into the current encrypted segment, seals it, stores

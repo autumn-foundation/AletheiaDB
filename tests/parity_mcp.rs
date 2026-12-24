@@ -269,7 +269,7 @@ fn vectors_elided_by_default_and_restorable() {
     let embedding: Vec<f32> = (0..8).map(|i| i as f32 * 0.25).collect();
     let created = create_node(
         &s,
-        json!({ "label": "Document", "properties": { "embedding": embedding.clone() } }),
+        json!({ "label": "Document", "properties": { "embedding": embedding } }),
     );
     let node_id = created["id"].as_u64().expect("node id");
 

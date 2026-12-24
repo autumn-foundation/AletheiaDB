@@ -28,7 +28,7 @@ fn bench_valid_at_query(c: &mut Criterion) {
     // Test with 100, 1K, 10K versions per entity
     for version_count in [100, 1000, 10000] {
         group.bench_with_input(
-            BenchmarkId::from_parameter(format!("{}_versions", version_count)),
+            BenchmarkId::from_parameter(format!("{version_count}_versions")),
             &version_count,
             |b, &count| {
                 b.iter_batched(
@@ -386,8 +386,8 @@ fn bench_concurrent_read_same_entity(c: &mut Criterion) {
         for num_readers in [2, 4, 8, 16] {
             group.bench_with_input(
                 BenchmarkId::new(
-                    format!("{}_versions", version_count),
-                    format!("{}_readers", num_readers),
+                    format!("{version_count}_versions"),
+                    format!("{num_readers}_readers"),
                 ),
                 &(num_readers, Arc::clone(&indexes)),
                 |b, (readers, idx)| {
@@ -441,8 +441,8 @@ fn bench_mixed_read_write_same_entity(c: &mut Criterion) {
 
             group.bench_with_input(
                 BenchmarkId::new(
-                    format!("{}_readers", num_readers),
-                    format!("{}_writers", num_writers),
+                    format!("{num_readers}_readers"),
+                    format!("{num_writers}_writers"),
                 ),
                 &(num_readers, num_writers),
                 |b, (readers, writers)| {
@@ -641,7 +641,7 @@ fn setup_database_with_versions(count: usize) -> AletheiaDB {
     // Batch writes if possible, otherwise individual
     for i in 0..count {
         let props = PropertyMapBuilder::new()
-            .insert("name", format!("Node_{}", i).as_str())
+            .insert("name", format!("Node_{i}").as_str())
             .insert("value", i as i64)
             .build();
 
@@ -651,7 +651,7 @@ fn setup_database_with_versions(count: usize) -> AletheiaDB {
         for version in 1..3 {
             // Reduced versions to speed up setup, still sufficient for testing
             let updated_props = PropertyMapBuilder::new()
-                .insert("name", format!("Node_{}", i).as_str())
+                .insert("name", format!("Node_{i}").as_str())
                 .insert("value", (i * 10 + version) as i64)
                 .insert("version", version as i64)
                 .build();

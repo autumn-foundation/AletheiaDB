@@ -237,17 +237,16 @@ fn parse_single_pattern(text: &str) -> Result<GraphPattern, SqlError> {
     // characters to determine direction.
 
     let bracket_start = text.find('[').ok_or_else(|| {
-        SqlError::ParseError(format!("Invalid MATCH pattern: missing '[' in '{}'", text))
+        SqlError::ParseError(format!("Invalid MATCH pattern: missing '[' in '{text}'"))
     })?;
 
     let bracket_end = text.find(']').ok_or_else(|| {
-        SqlError::ParseError(format!("Invalid MATCH pattern: missing ']' in '{}'", text))
+        SqlError::ParseError(format!("Invalid MATCH pattern: missing ']' in '{text}'"))
     })?;
 
     if bracket_end <= bracket_start {
         return Err(SqlError::ParseError(format!(
-            "Invalid MATCH pattern: ']' before '[' in '{}'",
-            text
+            "Invalid MATCH pattern: ']' before '[' in '{text}'"
         )));
     }
 
@@ -303,8 +302,7 @@ fn determine_direction(
     }
 
     Err(SqlError::ParseError(format!(
-        "Cannot determine direction in MATCH pattern: before='{}', after='{}'",
-        before_bracket, after_bracket
+        "Cannot determine direction in MATCH pattern: before='{before_bracket}', after='{after_bracket}'"
     )))
 }
 
@@ -312,21 +310,18 @@ fn determine_direction(
 fn extract_alias_from_start(text: &str) -> Result<String, SqlError> {
     let open = text.find('(').ok_or_else(|| {
         SqlError::ParseError(format!(
-            "Invalid MATCH pattern: missing '(' for source alias in '{}'",
-            text
+            "Invalid MATCH pattern: missing '(' for source alias in '{text}'"
         ))
     })?;
     let close = text.find(')').ok_or_else(|| {
         SqlError::ParseError(format!(
-            "Invalid MATCH pattern: missing ')' for source alias in '{}'",
-            text
+            "Invalid MATCH pattern: missing ')' for source alias in '{text}'"
         ))
     })?;
 
     if close <= open {
         return Err(SqlError::ParseError(format!(
-            "Invalid MATCH pattern: ')' before '(' in '{}'",
-            text
+            "Invalid MATCH pattern: ')' before '(' in '{text}'"
         )));
     }
 
@@ -344,21 +339,18 @@ fn extract_alias_from_start(text: &str) -> Result<String, SqlError> {
 fn extract_alias_from_end(text: &str) -> Result<String, SqlError> {
     let open = text.rfind('(').ok_or_else(|| {
         SqlError::ParseError(format!(
-            "Invalid MATCH pattern: missing '(' for target alias in '{}'",
-            text
+            "Invalid MATCH pattern: missing '(' for target alias in '{text}'"
         ))
     })?;
     let close = text.rfind(')').ok_or_else(|| {
         SqlError::ParseError(format!(
-            "Invalid MATCH pattern: missing ')' for target alias in '{}'",
-            text
+            "Invalid MATCH pattern: missing ')' for target alias in '{text}'"
         ))
     })?;
 
     if close <= open {
         return Err(SqlError::ParseError(format!(
-            "Invalid MATCH pattern: ')' before '(' for target in '{}'",
-            text
+            "Invalid MATCH pattern: ')' before '(' for target in '{text}'"
         )));
     }
 
@@ -391,8 +383,7 @@ fn parse_edge_spec(content: &str) -> Result<(Option<String>, TraversalDepth), Sq
     // Must start with ':'
     if !content.starts_with(':') {
         return Err(SqlError::ParseError(format!(
-            "Edge type must start with ':' in '[{}]'",
-            content
+            "Edge type must start with ':' in '[{content}]'"
         )));
     }
 
@@ -449,8 +440,7 @@ fn parse_depth_spec(spec: &str) -> Result<TraversalDepth, SqlError> {
         } else {
             min_str.parse::<usize>().map_err(|_| {
                 SqlError::ParseError(format!(
-                    "Invalid minimum depth '{}' in traversal spec",
-                    min_str
+                    "Invalid minimum depth '{min_str}' in traversal spec"
                 ))
             })?
         };
@@ -460,16 +450,14 @@ fn parse_depth_spec(spec: &str) -> Result<TraversalDepth, SqlError> {
         } else {
             max_str.parse::<usize>().map_err(|_| {
                 SqlError::ParseError(format!(
-                    "Invalid maximum depth '{}' in traversal spec",
-                    max_str
+                    "Invalid maximum depth '{max_str}' in traversal spec"
                 ))
             })?
         };
 
         if min > max {
             return Err(SqlError::ParseError(format!(
-                "Invalid depth range: min ({}) > max ({})",
-                min, max
+                "Invalid depth range: min ({min}) > max ({max})"
             )));
         }
 
@@ -477,7 +465,7 @@ fn parse_depth_spec(spec: &str) -> Result<TraversalDepth, SqlError> {
     } else {
         // Exact depth
         let n = spec.parse::<usize>().map_err(|_| {
-            SqlError::ParseError(format!("Invalid depth '{}' in traversal spec", spec))
+            SqlError::ParseError(format!("Invalid depth '{spec}' in traversal spec"))
         })?;
         Ok(TraversalDepth::Exact(n))
     }

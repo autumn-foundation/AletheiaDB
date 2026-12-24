@@ -23,16 +23,16 @@ fn test_router() -> ShardRouter {
 #[test]
 fn test_executor_error_display() {
     let err = ExecutorError::NoShardsAvailable;
-    assert!(format!("{}", err).contains("No shards"));
+    assert!(format!("{err}").contains("No shards"));
 
     let err = ExecutorError::InvalidQuery("bad".into());
-    assert!(format!("{}", err).contains("Invalid"));
+    assert!(format!("{err}").contains("Invalid"));
 
     let err = ExecutorError::AllShardsFailed {
         query_id: 1,
         failures: vec![],
     };
-    assert!(format!("{}", err).contains("failed on all"));
+    assert!(format!("{err}").contains("failed on all"));
 }
 
 // ==================== DistributedQuery Tests ====================

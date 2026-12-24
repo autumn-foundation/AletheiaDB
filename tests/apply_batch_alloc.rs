@@ -17,8 +17,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Arc;
 
-use aletheiadb::AletheiaDB;
-use aletheiadb::mcp::{AletheiaMcpServer, ApplyBatchRequest};
+use aletheiadb::mcp::{AletheiaMcpServer, ApplyBatchRequest, QueryLimitsConfig};
+use aletheiadb::{AletheiaDB, PropertyMap, PropertyMapBuilder};
 use serde_json::json;
 
 struct CountingAlloc;
@@ -154,4 +154,41 @@ fn typed_apply_batch_matches_raw_dispatch() {
     });
     let raw = fresh_server().dispatch_tool_json("apply_batch", raw_args(operations(5)));
     assert_eq!(typed, raw);
+}
+
+/// A `traverse` page prints its rows from their types.
+///
+/// Each row used to be copied into a `serde_json::Value` tree first (57
+/// allocations a row in `examples/bolt_mcp_traverse_workload.rs`). The two
+/// calls below walk the same edges and differ only in the rows they print.
+#[test]
+fn traverse_prints_rows_without_a_value_tree() {
+    let db = Arc::new(AletheiaDB::new().expect("db"));
+    let person = |i: i64| {
+        PropertyMapBuilder::new()
+            .insert("name", format!("Person {i}"))
+            .insert("city", format!("City {i}"))
+            .insert("age", i)
+            .build()
+    };
+    let hub = db.create_node("Person", person(0)).expect("hub");
+    for i in 1..=60 {
+        let other = db.create_node("Person", person(i)).expect("node");
+        db.create_edge(hub, other, "KNOWS", PropertyMap::new())
+            .expect("edge");
+    }
+    // No timeout, so the call runs on this thread and its allocations count.
+    let server = AletheiaMcpServer::new(db).with_query_limits(QueryLimitsConfig::disabled());
+    let page = |limit: usize| {
+        let args = json!({
+            "start_node_id": hub.as_u64(), "edge_label": "KNOWS", "limit": limit,
+        });
+        let (text, allocs) = allocs_during(|| server.dispatch_tool_json("traverse", args));
+        let body: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        assert_eq!(body["count"], json!(limit), "{text}");
+        allocs
+    };
+    page(50); // Warm up thread-locals and caches.
+    let per_row = (page(50) - page(10)) / 40;
+    assert!(per_row < 20, "{per_row} allocations per traverse row");
 }

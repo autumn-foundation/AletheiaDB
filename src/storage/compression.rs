@@ -70,8 +70,7 @@ pub fn decompress(data: &[u8], config: &ColdStorageConfig) -> Result<Vec<u8>> {
         let actual = crc32fast::hash(data_to_decompress);
         if actual != expected {
             return Err(StorageError::corruption(format!(
-                "Checksum mismatch: expected {}, got {}",
-                expected, actual
+                "Checksum mismatch: expected {expected}, got {actual}"
             ))
             .into());
         }
@@ -105,8 +104,7 @@ pub fn decompress(data: &[u8], config: &ColdStorageConfig) -> Result<Vec<u8>> {
 pub fn decompress_with_limit(data: &[u8], limit: usize) -> Result<Vec<u8>> {
     let mut decoder = zstd::stream::read::Decoder::new(data).map_err(|e| {
         crate::core::error::Error::Storage(StorageError::io_error(format!(
-            "Failed to create zstd decoder: {}",
-            e
+            "Failed to create zstd decoder: {e}"
         )))
     })?;
 
@@ -119,8 +117,7 @@ pub fn decompress_with_limit(data: &[u8], limit: usize) -> Result<Vec<u8>> {
     loop {
         let bytes_read = decoder.read(&mut chunk).map_err(|e| {
             crate::core::error::Error::Storage(StorageError::io_error(format!(
-                "Decompression failed: {}",
-                e
+                "Decompression failed: {e}"
             )))
         })?;
 

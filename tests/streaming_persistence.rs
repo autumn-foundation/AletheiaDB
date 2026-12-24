@@ -85,7 +85,7 @@ fn test_streaming_checkpoint_bounded_memory() {
     for i in 0..node_count {
         let props = PropertyMapBuilder::new()
             .insert("id", i as i64)
-            .insert("data", format!("data_{}", i))
+            .insert("data", format!("data_{i}"))
             .build();
         current.create_node("LargeNode", props).unwrap();
     }
@@ -119,7 +119,7 @@ fn test_streaming_checkpoint_recovery_correctness() {
         let props = PropertyMapBuilder::new()
             .insert("id", i as i64)
             .insert("value", i * 100)
-            .insert("name", format!("Node_{}", i))
+            .insert("name", format!("Node_{i}"))
             .build();
         current.create_node("TestNode", props).unwrap();
     }
@@ -393,12 +393,8 @@ fn test_streaming_checkpoint_performance() {
     // Should complete reasonably fast (< 5 seconds even on slow CI for 500 nodes)
     assert!(
         duration.as_secs() < 5,
-        "Checkpoint took too long: {:?}",
-        duration
+        "Checkpoint took too long: {duration:?}"
     );
 
-    println!(
-        "Streaming checkpoint of {} nodes took {:?}",
-        node_count, duration
-    );
+    println!("Streaming checkpoint of {node_count} nodes took {duration:?}");
 }

@@ -129,9 +129,9 @@ fn test_id_display() {
     let edge = EdgeId::new(100).unwrap();
     let version = VersionId::new(1000).unwrap();
 
-    assert_eq!(format!("{}", node), "Node(42)");
-    assert_eq!(format!("{}", edge), "Edge(100)");
-    assert_eq!(format!("{}", version), "Version(1000)");
+    assert_eq!(format!("{node}"), "Node(42)");
+    assert_eq!(format!("{edge}"), "Edge(100)");
+    assert_eq!(format!("{version}"), "Version(1000)");
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn test_id_validation_boundary_cases() {
 fn test_error_message_content() {
     // Verify error messages are properly formatted
     let err = NodeId::new(MAX_VALID_ID + 1).unwrap_err();
-    let msg = format!("{}", err);
+    let msg = format!("{err}");
     assert!(msg.contains("Invalid"));
     assert!(msg.contains("node"));
     assert!(msg.contains("ID"));
@@ -264,8 +264,7 @@ fn test_id_generator_respects_max_valid_id() {
         let id = generator.next().expect("Generator should produce valid ID");
         assert!(
             NodeId::new(id).is_ok(),
-            "Generator produced invalid ID: {}",
-            id
+            "Generator produced invalid ID: {id}"
         );
     }
 
@@ -277,8 +276,7 @@ fn test_id_generator_respects_max_valid_id() {
             .expect("Generator near limit should produce valid ID");
         assert!(
             NodeId::new(id).is_ok(),
-            "Generator near limit produced invalid ID: {}",
-            id
+            "Generator near limit produced invalid ID: {id}"
         );
     }
 
@@ -391,13 +389,9 @@ fn test_id_generator_concurrent_near_limit() {
         match result {
             Ok(id) => {
                 // Verify ID is valid
-                assert!(
-                    id <= MAX_VALID_ID,
-                    "Generated ID {} exceeds MAX_VALID_ID",
-                    id
-                );
+                assert!(id <= MAX_VALID_ID, "Generated ID {id} exceeds MAX_VALID_ID");
                 // Verify no duplicates (critical for concurrency correctness)
-                assert!(successful_ids.insert(id), "Duplicate ID generated: {}", id);
+                assert!(successful_ids.insert(id), "Duplicate ID generated: {id}");
             }
             Err(e) => {
                 // Verify error is the expected overflow error
@@ -409,8 +403,7 @@ fn test_id_generator_concurrent_near_limit() {
                             ..
                         }
                     ),
-                    "Unexpected error type: {:?}",
-                    e
+                    "Unexpected error type: {e:?}"
                 );
                 error_count += 1;
             }
@@ -422,8 +415,7 @@ fn test_id_generator_concurrent_near_limit() {
     assert_eq!(
         successful_ids.len(),
         ids_before_limit as usize,
-        "Expected exactly {} successful ID generations",
-        ids_before_limit
+        "Expected exactly {ids_before_limit} successful ID generations"
     );
     assert_eq!(
         error_count,
@@ -444,11 +436,11 @@ fn test_id_generator_concurrent_near_limit() {
     }
 
     println!("\nConcurrent ID Generation Test Results:");
-    println!("  Threads: {}", num_threads);
-    println!("  Attempts per thread: {}", ids_per_thread);
-    println!("  Total attempts: {}", total_attempts);
+    println!("  Threads: {num_threads}");
+    println!("  Attempts per thread: {ids_per_thread}");
+    println!("  Total attempts: {total_attempts}");
     println!("  Successful: {} (no duplicates)", successful_ids.len());
-    println!("  Errors: {}", error_count);
+    println!("  Errors: {error_count}");
     println!(
         "  ID range: {} - {}",
         successful_ids.iter().min().unwrap(),
@@ -478,7 +470,7 @@ fn test_id_generator_concurrent_uniqueness() {
                 for _ in 0..ids_per_thread {
                     match gen_clone.next() {
                         Ok(id) => thread_ids.push(id),
-                        Err(e) => panic!("Thread {} failed to generate ID: {:?}", thread_id, e),
+                        Err(e) => panic!("Thread {thread_id} failed to generate ID: {e:?}"),
                     }
                 }
                 thread_ids
@@ -515,9 +507,7 @@ fn test_id_generator_concurrent_uniqueness() {
     for id in &all_ids {
         assert!(
             *id < total_ids as u64,
-            "ID {} is unexpectedly large (expected < {})",
-            id,
-            total_ids
+            "ID {id} is unexpectedly large (expected < {total_ids})"
         );
     }
 
@@ -527,14 +517,13 @@ fn test_id_generator_concurrent_uniqueness() {
     for (i, id) in sorted_ids.iter().enumerate() {
         assert_eq!(
             *id, i as u64,
-            "Expected ID {} at position {} but found {}",
-            i, i, id
+            "Expected ID {i} at position {i} but found {id}"
         );
     }
 
     println!("\nConcurrent ID Uniqueness Test Results:");
-    println!("  Threads: {}", num_threads);
-    println!("  IDs per thread: {}", ids_per_thread);
+    println!("  Threads: {num_threads}");
+    println!("  IDs per thread: {ids_per_thread}");
     println!("  Total IDs generated: {}", all_ids.len());
     println!("  Unique IDs: {}", unique_ids.len());
     println!("  Duplicates: 0 ✓");
@@ -562,9 +551,7 @@ fn test_current_approximate_basic() {
     // Due to relaxed ordering, it might be slightly behind
     assert!(
         approximate <= exact,
-        "Approximate {} should be <= exact {}",
-        approximate,
-        exact
+        "Approximate {approximate} should be <= exact {exact}"
     );
 }
 
@@ -665,9 +652,7 @@ fn test_current_approximate_concurrent_with_writes() {
     let last_reading = all_readings[all_readings.len() - 1];
     assert!(
         last_reading >= first_reading,
-        "Last reading {} should be >= first reading {}",
-        last_reading,
-        first_reading
+        "Last reading {last_reading} should be >= first reading {first_reading}"
     );
 }
 
@@ -685,10 +670,7 @@ fn test_current_approximate_vs_current_consistency() {
         // Approximate should never exceed exact
         assert!(
             approximate <= exact,
-            "At iteration {}: approximate {} should be <= exact {}",
-            i,
-            approximate,
-            exact
+            "At iteration {i}: approximate {approximate} should be <= exact {exact}"
         );
 
         // In a single-threaded context, `approximate` should always equal `exact` because
@@ -696,8 +678,7 @@ fn test_current_approximate_vs_current_consistency() {
         // Relaxed ordering only affects cross-thread visibility, not same-thread ordering.
         assert_eq!(
             approximate, exact,
-            "At iteration {}: approximate {} should be equal to exact {}",
-            i, approximate, exact
+            "At iteration {i}: approximate {approximate} should be equal to exact {exact}"
         );
     }
 }
@@ -733,9 +714,9 @@ fn test_current_approximate_performance_characteristic() {
     let approx_ns = approximate_duration.as_nanos() / iterations as u128;
     let current_ns = current_duration.as_nanos() / iterations as u128;
 
-    println!("\nPerformance Comparison ({} iterations):", iterations);
-    println!("  current_approximate(): {} ns/op", approx_ns);
-    println!("  current():             {} ns/op", current_ns);
+    println!("\nPerformance Comparison ({iterations} iterations):");
+    println!("  current_approximate(): {approx_ns} ns/op");
+    println!("  current():             {current_ns} ns/op");
     if current_ns > 0 && approx_ns > 0 {
         println!(
             "  Speedup:               {:.2}x",

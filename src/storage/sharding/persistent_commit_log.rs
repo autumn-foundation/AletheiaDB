@@ -78,18 +78,14 @@ pub enum CommitLogError {
 impl std::fmt::Display for CommitLogError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CommitLogError::IoError(msg) => write!(f, "I/O error: {}", msg),
-            CommitLogError::CorruptedLog(msg) => write!(f, "Corrupted log: {}", msg),
-            CommitLogError::InvalidEntry(msg) => write!(f, "Invalid entry: {}", msg),
+            CommitLogError::IoError(msg) => write!(f, "I/O error: {msg}"),
+            CommitLogError::CorruptedLog(msg) => write!(f, "Corrupted log: {msg}"),
+            CommitLogError::InvalidEntry(msg) => write!(f, "Invalid entry: {msg}"),
             CommitLogError::TransactionNotFound(tx_id) => {
-                write!(f, "Transaction {} not found", tx_id)
+                write!(f, "Transaction {tx_id} not found")
             }
             CommitLogError::ChecksumMismatch { expected, actual } => {
-                write!(
-                    f,
-                    "Checksum mismatch: expected {}, got {}",
-                    expected, actual
-                )
+                write!(f, "Checksum mismatch: expected {expected}, got {actual}")
             }
         }
     }
@@ -260,8 +256,7 @@ impl CommitLogEntry {
             ENTRY_TYPE_COMPLETE => EntryType::Complete,
             other => {
                 return Err(CommitLogError::InvalidEntry(format!(
-                    "Unknown entry type: {}",
-                    other
+                    "Unknown entry type: {other}"
                 )));
             }
         };
@@ -336,8 +331,7 @@ impl CommitLogEntry {
             let shard_id_val = u16::from_le_bytes([entry_data[offset], entry_data[offset + 1]]);
             let shard_id = ShardId::new(shard_id_val).map_err(|_| {
                 CommitLogError::InvalidEntry(format!(
-                    "Invalid shard ID {} exceeds maximum allowed value",
-                    shard_id_val
+                    "Invalid shard ID {shard_id_val} exceeds maximum allowed value"
                 ))
             })?;
             participants.push(shard_id);
@@ -453,9 +447,8 @@ impl PersistentCommitLog {
 
         // Ensure parent directory exists
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                CommitLogError::IoError(format!("Failed to create directory: {}", e))
-            })?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| CommitLogError::IoError(format!("Failed to create directory: {e}")))?;
         }
 
         let (writer, lsn, pending, max_tx_id) = if path.exists() {
@@ -488,23 +481,22 @@ impl PersistentCommitLog {
                 .write(true)
                 .truncate(false) // Explicitly disable truncate on open, as we handle it manually below
                 .open(&path)
-                .map_err(|e| CommitLogError::IoError(format!("Failed to open log: {}", e)))?;
+                .map_err(|e| CommitLogError::IoError(format!("Failed to open log: {e}")))?;
 
             // Truncate any garbage/partial writes at the end
             let current_len = file
                 .metadata()
-                .map_err(|e| CommitLogError::IoError(format!("Failed to get metadata: {}", e)))?
+                .map_err(|e| CommitLogError::IoError(format!("Failed to get metadata: {e}")))?
                 .len();
 
             if valid_len < current_len {
-                file.set_len(valid_len).map_err(|e| {
-                    CommitLogError::IoError(format!("Failed to truncate log: {}", e))
-                })?;
+                file.set_len(valid_len)
+                    .map_err(|e| CommitLogError::IoError(format!("Failed to truncate log: {e}")))?;
             }
 
             // Seek to the end (which is now valid_len) to prepare for appending new entries
             file.seek(SeekFrom::End(0))
-                .map_err(|e| CommitLogError::IoError(format!("Failed to seek to end: {}", e)))?;
+                .map_err(|e| CommitLogError::IoError(format!("Failed to seek to end: {e}")))?;
 
             (
                 Some(BufWriter::new(file)),
@@ -519,7 +511,7 @@ impl PersistentCommitLog {
                 .write(true)
                 .truncate(true)
                 .open(&path)
-                .map_err(|e| CommitLogError::IoError(format!("Failed to create log: {}", e)))?;
+                .map_err(|e| CommitLogError::IoError(format!("Failed to create log: {e}")))?;
 
             let mut writer = BufWriter::new(file);
             Self::write_header(&mut writer)?;
@@ -693,12 +685,12 @@ impl PersistentCommitLog {
         {
             writer
                 .flush()
-                .map_err(|e| CommitLogError::IoError(format!("Flush failed: {}", e)))?;
+                .map_err(|e| CommitLogError::IoError(format!("Flush failed: {e}")))?;
 
             writer
                 .get_ref()
                 .sync_all()
-                .map_err(|e| CommitLogError::IoError(format!("Sync failed: {}", e)))?;
+                .map_err(|e| CommitLogError::IoError(format!("Sync failed: {e}")))?;
         }
         Ok(())
     }
@@ -723,11 +715,11 @@ impl PersistentCommitLog {
 
         writer
             .write_all(&header)
-            .map_err(|e| CommitLogError::IoError(format!("Failed to write header: {}", e)))?;
+            .map_err(|e| CommitLogError::IoError(format!("Failed to write header: {e}")))?;
 
         writer
             .flush()
-            .map_err(|e| CommitLogError::IoError(format!("Failed to flush header: {}", e)))?;
+            .map_err(|e| CommitLogError::IoError(format!("Failed to flush header: {e}")))?;
 
         Ok(())
     }
@@ -740,17 +732,17 @@ impl PersistentCommitLog {
             if let Some(ref mut writer) = *writer_guard {
                 writer
                     .write_all(&data)
-                    .map_err(|e| CommitLogError::IoError(format!("Write failed: {}", e)))?;
+                    .map_err(|e| CommitLogError::IoError(format!("Write failed: {e}")))?;
 
                 if self.config.sync_on_write {
                     writer
                         .flush()
-                        .map_err(|e| CommitLogError::IoError(format!("Flush failed: {}", e)))?;
+                        .map_err(|e| CommitLogError::IoError(format!("Flush failed: {e}")))?;
 
                     writer
                         .get_ref()
                         .sync_all()
-                        .map_err(|e| CommitLogError::IoError(format!("Sync failed: {}", e)))?;
+                        .map_err(|e| CommitLogError::IoError(format!("Sync failed: {e}")))?;
                 }
 
                 self.entries_written.fetch_add(1, Ordering::Relaxed);
@@ -767,14 +759,14 @@ impl PersistentCommitLog {
 
     fn read_entries(path: &Path) -> CommitLogResult<(Vec<CommitLogEntry>, u64, u64, u64)> {
         let file = File::open(path)
-            .map_err(|e| CommitLogError::IoError(format!("Failed to open log: {}", e)))?;
+            .map_err(|e| CommitLogError::IoError(format!("Failed to open log: {e}")))?;
 
         let mut reader = BufReader::new(file);
         let mut buffer = Vec::new();
 
         reader
             .read_to_end(&mut buffer)
-            .map_err(|e| CommitLogError::IoError(format!("Failed to read log: {}", e)))?;
+            .map_err(|e| CommitLogError::IoError(format!("Failed to read log: {e}")))?;
 
         // Verify header
         if buffer.len() < HEADER_SIZE {
@@ -788,8 +780,7 @@ impl PersistentCommitLog {
         let version = buffer[4];
         if version > COMMIT_LOG_VERSION {
             return Err(CommitLogError::CorruptedLog(format!(
-                "Unsupported version: {}",
-                version
+                "Unsupported version: {version}"
             )));
         }
 

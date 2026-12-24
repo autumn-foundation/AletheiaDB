@@ -165,36 +165,6 @@ coverage work has a target. (Add a row to the table above when one lands.)
   extent, is not directly exercised here.
 - **Concurrent recovery / reads during replay.** No test drives reads or writes
   concurrently with an in-progress replay.
-- **⚠️ Known bug, discovered by the Issue #3355 Slice D chaos test, NOT YET
-  FIXED: `CreateNode` replay-time `version_id` reinvention can collide under
-  concurrent multi-threaded writers.** `WalOperation::CreateNode` carries no
-  logged `version_id` of its own (unlike `UpdateNode`/`DeleteNode`, which log
-  the primary's real, globally-unique `version_id`); replay
-  (`replay_entries_into_storage_with_constraints` in `src/storage/recovery.rs`,
-  shared by ordinary crash recovery, PITR, and the replica applier) reinvents
-  one from a local monotonic counter, implicitly assuming that stepping
-  through the WAL in LSN order reconstructs the exact same `version_id`
-  sequence the writer originally assigned. That assumption silently breaks
-  under genuinely concurrent multi-threaded writers (a `version_id` is
-  allocated at a different instant than that same write's LSN, so the two
-  orderings are not guaranteed to co-vary across threads): a replayed
-  `CreateNode` can invent a `version_id` that collides with a *different*,
-  later write's real logged `version_id`, silently corrupting that later
-  write's historical version (current state ends up right; the historical
-  version recorded under the colliding id keeps the wrong -- typically the
-  create's own -- properties). Reproduced with a standalone, replication-free
-  repro (3 threads x 300 creates with interleaved updates each, plain
-  `mem::forget` crash + reopen, no replica involved at all): ~2.8% of
-  entities end up with the wrong historical property value; 0 mismatches
-  with a single writer thread over the same op count. This is a pre-existing
-  defect in the shared WAL replay engine, unrelated to replication --
-  `tests/replication_chaos.rs` documents the finding and works around it by
-  using a single writer thread (see that file's module doc comment) pending a
-  real fix (almost certainly: give `CreateNode` its own logged `version_id`,
-  mirroring `UpdateNode`/`DeleteNode`, plus a WAL wire-version bump and a
-  recovery migration path). **No dedicated regression test exists for this
-  yet** -- add one (e.g. `tests/concurrent_create_update_version_id_collision.rs`)
-  alongside the real fix.
 
 ## Related
 

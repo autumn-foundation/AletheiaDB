@@ -22,7 +22,7 @@ fn label_str(label: InternedString) -> String {
     GLOBAL_INTERNER
         .resolve(label)
         .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("{:?}", label))
+        .unwrap_or_else(|| format!("{label:?}"))
 }
 
 /// Helper to format property values nicely
@@ -72,7 +72,7 @@ fn chrono_lite_format(unix_secs: i64) -> String {
     if diff < 1 {
         "just now".to_string()
     } else if diff < 60 {
-        format!("{} seconds ago", diff)
+        format!("{diff} seconds ago")
     } else if diff < 3600 {
         format!("{} minutes ago", diff / 60)
     } else {
@@ -594,7 +594,7 @@ fn print_node_details(demo: &DemoData, name: &str) -> Result<()> {
             let key_str = GLOBAL_INTERNER
                 .resolve(*key)
                 .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("{:?}", key));
+                .unwrap_or_else(|| format!("{key:?}"));
             println!("  {}: {}", key_str, format_value(value));
         }
 
@@ -631,7 +631,7 @@ fn print_node_details(demo: &DemoData, name: &str) -> Result<()> {
             }
         }
     } else {
-        println!("Unknown entity: {}", name);
+        println!("Unknown entity: {name}");
         println!("Available: doctor, master, romana, rose, donna, amy, rory, clara, bill, ruby,");
         println!("           daleks, cybermen, weeping_angels, silence, davros,");
         println!("           gallifrey, earth, skaro, tardis");
@@ -655,7 +655,7 @@ fn list_all_nodes(demo: &DemoData) {
     labels.sort();
 
     for label in labels {
-        println!("{}:", label);
+        println!("{label}:");
         let mut entities = by_label[&label].clone();
         entities.sort_by_key(|(name, _)| name.clone());
         for (name, id) in entities {
@@ -665,7 +665,7 @@ fn list_all_nodes(demo: &DemoData) {
                     .get("name")
                     .map(format_value)
                     .unwrap_or_else(|| name.clone());
-                println!("  {} (key: {})", display_name, name);
+                println!("  {display_name} (key: {name})");
             }
         }
         println!();
@@ -693,7 +693,7 @@ fn show_companions(demo: &DemoData) -> Result<()> {
                     .get("era")
                     .map(format_value)
                     .unwrap_or_else(|| "Unknown era".to_string());
-                println!("  {} - {}", name, era);
+                println!("  {name} - {era}");
             }
         }
     }
@@ -721,7 +721,7 @@ fn show_enemies(demo: &DemoData) -> Result<()> {
                     .get("threat_level")
                     .map(|v| format!("(Threat Level: {})", format_value(v)))
                     .unwrap_or_default();
-                println!("  {} {}", name, threat);
+                println!("  {name} {threat}");
             }
         }
     }
@@ -751,7 +751,7 @@ fn ordinal_name(n: i64) -> String {
         18 => "Eighteenth".to_string(),
         19 => "Nineteenth".to_string(),
         20 => "Twentieth".to_string(),
-        _ => format!("{}th", n),
+        _ => format!("{n}th"),
     }
 }
 
@@ -818,10 +818,7 @@ fn update_doctor_incarnation(
         );
 
         println!("\n>>> REGENERATION EVENT!");
-        println!(
-            ">>> {} ({}) --> {} ({})",
-            prev_actor, prev_incarnation, new_actor, incarnation_final
-        );
+        println!(">>> {prev_actor} ({prev_incarnation}) --> {new_actor} ({incarnation_final})");
         println!(">>> Regeneration #{}", regen_count + 1);
         println!("\n>>> A new temporal version was created!");
         println!(
@@ -1098,10 +1095,7 @@ fn main() -> Result<()> {
                 }
             }
             _ => {
-                println!(
-                    "Unknown command: {}. Type 'help' for available commands.",
-                    command
-                );
+                println!("Unknown command: {command}. Type 'help' for available commands.");
             }
         }
     }

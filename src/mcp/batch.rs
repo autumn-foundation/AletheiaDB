@@ -59,6 +59,7 @@ use crate::core::{EdgeId, NodeId, PropertyMap};
 
 use super::error::{McpError, McpErrorCode};
 use super::server::AletheiaMcpServer;
+use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::ProvenanceRequest;
 
 // ============================================================================
@@ -252,10 +253,11 @@ pub enum BatchOperation {
         detach: Option<bool>,
         /// Optional valid time. Not supported together with `detach: true`.
         #[schemars(
-            description = "Optional valid time: when this fact stopped being true in the real \
-                           world (ISO 8601 / RFC 3339 or integer microseconds since epoch). Not \
-                           supported together with detach:true (cascade delete does not support \
-                           backdating)."
+            description = "Optional valid time that dates the deletion record (ISO 8601 / RFC \
+                           3339 or integer microseconds since epoch). It does not keep the fact \
+                           readable before this time: to record when the fact ended, use the \
+                           retract_node tool. Not supported together with detach:true (cascade \
+                           delete does not support backdating)."
         )]
         valid_time: Option<String>,
     },
@@ -266,9 +268,10 @@ pub enum BatchOperation {
         edge_id: u64,
         /// Optional valid time (ISO 8601 or microseconds since epoch).
         #[schemars(
-            description = "Optional valid time: when this relationship stopped being true in \
-                           the real world (ISO 8601 / RFC 3339 or integer microseconds since \
-                           epoch)"
+            description = "Optional valid time that dates the deletion record (ISO 8601 / RFC \
+                           3339 or integer microseconds since epoch). It does not keep the \
+                           relationship readable before this time: to record when it ended, use \
+                           the retract_edge tool."
         )]
         valid_time: Option<String>,
     },
@@ -383,7 +386,7 @@ enum PlannedOp {
 
 /// A phase-1 result. The error is boxed to keep the happy path small
 /// (clippy `result_large_err`).
-type PlanResult<T> = Result<T, Box<CallToolResult>>;
+type PlanResult<T> = Result<T, ToolError>;
 
 /// The per-op results (input order) and the alias -> real-id map.
 type BatchOutput = (
@@ -491,38 +494,34 @@ impl AletheiaMcpServer {
     /// The request already holds the raw operation values, so they move
     /// straight into the run: no round trip through a `serde_json::Value`.
     pub fn apply_batch(&self, req: ApplyBatchRequest) -> String {
-        Self::extract_text(self.run_apply_batch(req))
+        Self::extract_text(self.run_apply_batch(req).into_call_result())
     }
 
     /// Single dispatch entry for the `apply_batch` tool.
     pub(crate) fn handle_apply_batch(&self, args: serde_json::Value) -> CallToolResult {
-        match serde_json::from_value(args) {
-            Ok(req) => self.run_apply_batch(req),
-            Err(e) => self.invalid_argument(&format!("Invalid arguments: {}", e)),
-        }
+        self.parse_args(args)
+            .and_then(|req| self.run_apply_batch(req))
+            .into_call_result()
     }
 
     /// Run a parsed batch: the one path both entry points share.
-    fn run_apply_batch(&self, req: ApplyBatchRequest) -> CallToolResult {
+    fn run_apply_batch(&self, req: ApplyBatchRequest) -> ToolResult<CallToolResult> {
         // AUTHZ SEAM: a future authorization check / principal stamp for
         // batched writes belongs here — one choke point before any operation
         // is parsed, validated, or executed.
 
         // Phase 1: static pre-validation. No database access; a rejected
         // batch never opens a transaction and never burns entity IDs.
-        let planned = match self.prevalidate_batch(req.operations) {
-            Ok(p) => p,
-            Err(result) => return *result,
-        };
+        let planned = self.prevalidate_batch(req.operations)?;
 
         // An empty batch is a harmless, idempotent no-op success.
         if planned.is_empty() {
-            return self.success_json(json!({
+            return Ok(self.success_json(json!({
                 "success": true,
                 "operation_count": 0,
                 "results": [],
                 "ref_map": {}
-            }));
+            })));
         }
 
         // Phase 2: execute all operations in one write transaction. Any
@@ -532,18 +531,16 @@ impl AletheiaMcpServer {
             BatchRun::new(tx, planned.len()).run(&planned)
         });
 
-        match outcome {
-            Ok((results, ref_map)) => {
-                // Built by hand: `json!` would serialize `results` and
-                // `ref_map` into fresh copies instead of moving them.
-                let mut body = serde_json::Map::new();
-                body.insert("success".to_owned(), true.into());
-                body.insert("operation_count".to_owned(), planned.len().into());
-                body.insert("results".to_owned(), serde_json::Value::Array(results));
-                body.insert("ref_map".to_owned(), serde_json::Value::Object(ref_map));
-                self.success_json(serde_json::Value::Object(body))
-            }
-            Err(abort) => self.batch_abort_result(abort),
+        let (results, ref_map) = outcome.map_err(|abort| self.batch_abort_result(abort))?;
+        {
+            // Built by hand: `json!` would serialize `results` and
+            // `ref_map` into fresh copies instead of moving them.
+            let mut body = serde_json::Map::new();
+            body.insert("success".to_owned(), true.into());
+            body.insert("operation_count".to_owned(), planned.len().into());
+            body.insert("results".to_owned(), serde_json::Value::Array(results));
+            body.insert("ref_map".to_owned(), serde_json::Value::Object(ref_map));
+            Ok(self.success_json(serde_json::Value::Object(body)))
         }
     }
 
@@ -554,12 +551,10 @@ impl AletheiaMcpServer {
     /// Statically validate the raw operation array into executable
     /// [`PlannedOp`]s, or produce the structured rejection.
     ///
-    /// Boxed error to keep the happy-path return small (clippy
-    /// result_large_err).
     fn prevalidate_batch(
         &self,
         raw_ops: Vec<serde_json::Value>,
-    ) -> Result<Vec<PlannedOp>, Box<CallToolResult>> {
+    ) -> Result<Vec<PlannedOp>, ToolError> {
         self.check_batch_size(raw_ops.len())?;
         let ops = self.parse_batch_ops(raw_ops)?;
         let aliases = self.collect_batch_aliases(&ops)?;
@@ -573,28 +568,26 @@ impl AletheiaMcpServer {
     }
 
     /// Reject a batch over the per-call cap (Issue #3226: echo the limit).
-    fn check_batch_size(&self, submitted: usize) -> Result<(), Box<CallToolResult>> {
+    fn check_batch_size(&self, submitted: usize) -> Result<(), ToolError> {
         let limit = self.max_batch_operations;
         if submitted <= limit {
             return Ok(());
         }
-        Err(Box::new(
-            self.error_result(
-                McpError::new(
-                    McpErrorCode::InvalidArgument,
-                    format!(
-                        "Batch of {submitted} operations exceeds the maximum of {limit} per \
+        Err(self.error_result(
+            McpError::new(
+                McpErrorCode::InvalidArgument,
+                format!(
+                    "Batch of {submitted} operations exceeds the maximum of {limit} per \
                      apply_batch call; split it into smaller batches."
-                    ),
-                )
-                .details(json!({
-                    "limit": limit,
-                    "submitted": submitted,
-                    // No single op is at fault; null keeps the details shape
-                    // uniform with every other apply_batch error.
-                    "failed_op_index": serde_json::Value::Null
-                })),
-            ),
+                ),
+            )
+            .details(json!({
+                "limit": limit,
+                "submitted": submitted,
+                // No single op is at fault; null keeps the details shape
+                // uniform with every other apply_batch error.
+                "failed_op_index": serde_json::Value::Null
+            })),
         ))
     }
 
@@ -604,7 +597,7 @@ impl AletheiaMcpServer {
     fn parse_batch_ops(
         &self,
         raw_ops: Vec<serde_json::Value>,
-    ) -> Result<Vec<BatchOperation>, Box<CallToolResult>> {
+    ) -> Result<Vec<BatchOperation>, ToolError> {
         let mut ops = Vec::with_capacity(raw_ops.len());
         for (index, raw) in raw_ops.into_iter().enumerate() {
             match serde_json::from_value::<BatchOperation>(raw) {
@@ -625,7 +618,7 @@ impl AletheiaMcpServer {
     fn collect_batch_aliases<'o>(
         &self,
         ops: &'o [BatchOperation],
-    ) -> Result<HashMap<&'o str, usize>, Box<CallToolResult>> {
+    ) -> Result<HashMap<&'o str, usize>, ToolError> {
         let mut aliases: HashMap<&str, usize> = HashMap::new();
         for (index, op) in ops.iter().enumerate() {
             let BatchOperation::CreateNode {
@@ -661,13 +654,11 @@ impl AletheiaMcpServer {
         index: usize,
         message: String,
         mut details: serde_json::Map<String, serde_json::Value>,
-    ) -> Box<CallToolResult> {
+    ) -> ToolError {
         details.insert("failed_op_index".to_string(), json!(index));
-        Box::new(
-            self.error_result(
-                McpError::new(McpErrorCode::InvalidArgument, message)
-                    .details(serde_json::Value::Object(details)),
-            ),
+        self.error_result(
+            McpError::new(McpErrorCode::InvalidArgument, message)
+                .details(serde_json::Value::Object(details)),
         )
     }
 
@@ -676,7 +667,7 @@ impl AletheiaMcpServer {
         &self,
         index: usize,
         valid_time: &Option<String>,
-    ) -> Result<Option<Timestamp>, Box<CallToolResult>> {
+    ) -> Result<Option<Timestamp>, ToolError> {
         match valid_time {
             None => Ok(None),
             Some(s) => match self.parse_timestamp(s) {
@@ -695,7 +686,7 @@ impl AletheiaMcpServer {
         &self,
         index: usize,
         properties: Option<&HashMap<String, serde_json::Value>>,
-    ) -> Result<PropertyMap, Box<CallToolResult>> {
+    ) -> Result<PropertyMap, ToolError> {
         match properties {
             None => Ok(PropertyMap::default()),
             Some(p) => crate::core::property::json::json_to_property_map(p).map_err(|e| {
@@ -719,7 +710,7 @@ impl AletheiaMcpServer {
                     &e,
                     Error::Storage(crate::core::error::StorageError::CapacityExceeded { .. })
                 ) {
-                    Box::new(self.batch_db_error(Some(index), &e))
+                    self.batch_db_error(Some(index), &e)
                 } else {
                     let (message, details) = Self::property_error_parts(&e);
                     self.batch_invalid(index, format!("Operation {index}: {message}"), details)
@@ -739,7 +730,7 @@ impl AletheiaMcpServer {
         &self,
         index: usize,
         provenance: Option<ProvenanceRequest>,
-    ) -> Result<Option<Provenance>, Box<CallToolResult>> {
+    ) -> Result<Option<Provenance>, ToolError> {
         self.parse_opt_provenance(provenance).map_err(|result| {
             let text = Self::extract_text(result.into_result());
             let detail = serde_json::from_str::<serde_json::Value>(&text)
@@ -762,7 +753,7 @@ impl AletheiaMcpServer {
         aliases: &HashMap<&str, usize>,
         ops: &[BatchOperation],
         deleted_nodes: &HashMap<u64, (usize, bool)>,
-    ) -> Result<ResolvedNode, Box<CallToolResult>> {
+    ) -> Result<ResolvedNode, ToolError> {
         match node_ref {
             BatchNodeRef::Id(id) => {
                 let node_id = NodeId::new(*id).map_err(|e| {
@@ -869,7 +860,7 @@ impl AletheiaMcpServer {
         node_ref: &BatchNodeRef,
         verb: &str,
         written_nodes: &mut HashMap<u64, usize>,
-    ) -> Result<NodeId, Box<CallToolResult>> {
+    ) -> Result<NodeId, ToolError> {
         let id = match node_ref {
             BatchNodeRef::Id(id) => *id,
             // Only '$'-prefixed strings are local refs and get the v1-scope
@@ -931,7 +922,7 @@ impl AletheiaMcpServer {
         index: usize,
         id: u64,
         written_edges: &mut HashMap<u64, usize>,
-    ) -> Result<EdgeId, Box<CallToolResult>> {
+    ) -> Result<EdgeId, ToolError> {
         let edge_id = EdgeId::new(id).map_err(|e| {
             self.batch_invalid(
                 index,
@@ -964,7 +955,7 @@ impl AletheiaMcpServer {
     /// Map a [`BatchAbort`] to the structured error response. Every shape
     /// carries `details.failed_op_index` (JSON `null` for commit-phase
     /// failures, which have no attributable op).
-    fn batch_abort_result(&self, abort: BatchAbort) -> CallToolResult {
+    fn batch_abort_result(&self, abort: BatchAbort) -> ToolError {
         match abort {
             BatchAbort::Op { index, source } => self.batch_db_error(Some(index), &source),
             BatchAbort::Commit { source } => self.batch_db_error(None, &source),
@@ -1076,7 +1067,7 @@ impl AletheiaMcpServer {
     /// Classify a database error per #3234, augmented with the batch's
     /// `failed_op_index`. Mirrors `db_error`'s unique-violation enrichment
     /// (structured details plus legacy top-level fields).
-    fn batch_db_error(&self, index: Option<usize>, e: &Error) -> CallToolResult {
+    fn batch_db_error(&self, index: Option<usize>, e: &Error) -> ToolError {
         // `with_detail` MERGES (rather than replaces), so any structured details
         // the classifier already attached survive — e.g. a configurable
         // interner-cap `CapacityExceeded` keeps its `{resource, current, limit}`

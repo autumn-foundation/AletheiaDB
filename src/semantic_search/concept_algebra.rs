@@ -85,8 +85,7 @@ impl<'a> ConceptAlgebra<'a> {
 
         let val = node.properties.get(property).ok_or_else(|| {
             Error::Vector(VectorError::IndexError(format!(
-                "Node {} does not have vector property '{}'",
-                node_id, property
+                "Node {node_id} does not have vector property '{property}'"
             )))
         })?;
 
@@ -94,8 +93,7 @@ impl<'a> ConceptAlgebra<'a> {
             Ok(vec.to_vec())
         } else {
             Err(Error::Vector(VectorError::IndexError(format!(
-                "Property '{}' on node {} is not a vector",
-                property, node_id
+                "Property '{property}' on node {node_id} is not a vector"
             ))))
         }
     }
@@ -225,10 +223,10 @@ impl<'a> ConceptAlgebra<'a> {
         if vec_a.len() != vec_b.len() || vec_a.len() != vec_c.len() {
             return Err(Error::Vector(VectorError::DimensionMismatch {
                 expected: vec_a.len(),
-                actual: if vec_a.len() != vec_b.len() {
-                    vec_b.len()
-                } else {
+                actual: if vec_a.len() == vec_b.len() {
                     vec_c.len()
+                } else {
+                    vec_b.len()
                 },
             }));
         }
