@@ -665,7 +665,7 @@ section. Every elision/truncation site carries a **fetch handle**: a concrete
 `get_node`/`get_edge` call with `include_vectors: true` for an elided entity, a
 `get_node_at_time`/`get_edge_at_time` call for an elided history version (parent
 id + that version's own coordinates, not the current state), and for a truncated
-array a concrete `offset`-advancing resume call on paginated tools
+array a concrete resume call for the rest of the requested page on paginated tools
 (`list_nodes`/`traverse`/`find_nodes_at_time`) or an honest "re-request with a
 larger budget" disclosure on non-paginated ones — so nothing is lost: an agent
 following handles reconstructs the full response. `priority_properties` names

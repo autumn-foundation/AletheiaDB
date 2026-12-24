@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- MCP token budgets: the resume call of a cut `list_nodes`, `traverse` or
+  `find_nodes_at_time` page returned rows past the page the caller asked for,
+  because it kept the original `limit`. It now stops where that page stopped
+  (Issue #4094).
+- MCP token budgets: a request with long arguments (a long label or filter
+  value) could be refused as too small a budget although fewer rows would have
+  fit. The cut now counts the resume call at its real size.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`
