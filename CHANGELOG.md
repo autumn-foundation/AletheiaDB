@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A Cypher `RETURN` with a vector score alias answers with every item. Through
+  the MCP `query` tool, `RETURN d, vector.cosine(d.embedding, $q) AS score ORDER
+  BY score DESC` gave the score without the node, and `d.n` beside a score was
+  lost on every surface. An item that the row cannot hold (a literal, `id(d)`, a
+  second vector function, a variable that is not the matched node, a repeated
+  column name) is now an error. The public `QueryRow` has a new field,
+  `entity_names`, so code that builds one without a constructor must add it
+  (Issue #4147).
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

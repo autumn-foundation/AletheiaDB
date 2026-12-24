@@ -248,7 +248,8 @@ pub enum QueryOp {
 
     /// Keep or read a named `MATCH` variable on each row (Issue #4001). The
     /// AQL converter emits it only when `RETURN`, `ORDER BY` or `COUNT(v.key)`
-    /// reads a variable other than the last node of the pattern.
+    /// reads a variable other than the last node of the pattern. The Cypher
+    /// converter emits it only for a `RETURN` with an aliased vector score.
     Variables(VariableOp),
 }
 
@@ -267,6 +268,16 @@ pub enum VariableOp {
     Select(String),
     /// Replace the saved entities with the items `RETURN` names.
     Return(Vec<ReturnedItem>),
+    /// Name what `RETURN` gives beside an aliased vector score (Issue #4147).
+    /// Every item reads the row's own entity, so no variable is saved. The row
+    /// keeps that entity: a bare variable adds its name to it, and a property
+    /// adds a column.
+    ReturnScored {
+        /// The items beside the score, in `RETURN` order.
+        items: Vec<ReturnedItem>,
+        /// How many of `items` come before the score.
+        score_at: usize,
+    },
 }
 
 /// One `RETURN` item: a variable, or a property of one (Issue #4001).
