@@ -22,6 +22,7 @@
 
 use crate::core::interning::StringInterner;
 use crate::core::{GLOBAL_INTERNER, InternedString};
+use bitcode::Encode;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -259,6 +260,18 @@ pub(crate) fn for_each_temporal_id(data: &mut TemporalIndexData, mut f: impl FnM
     }
 }
 
+/// [`StringInternerData`] with borrowed text, for a save.
+///
+/// It must encode to the same bytes: the fields, their types and their order
+/// are those of [`StringInternerData`].
+#[derive(Debug, Encode)]
+pub(crate) struct StringTable<'a> {
+    magic: [u8; 4],
+    version: u16,
+    string_count: u64,
+    strings: Vec<&'a str>,
+}
+
 /// The string table of one index directory, in file order (Issue #4021).
 ///
 /// Every index file of a directory stores interner ids. Those ids must mean
@@ -296,12 +309,20 @@ impl FileSpace {
     }
 
     /// Replaces the table with `strings`, in file order.
-    pub(crate) fn seed(&mut self, strings: impl IntoIterator<Item = Arc<str>>) {
+    ///
+    /// A string that the live interner holds shares its text, so a table of
+    /// a restored directory costs pointers, not a second copy of each string.
+    pub(crate) fn seed<S: AsRef<str>>(&mut self, strings: impl IntoIterator<Item = S>) {
         self.strings.clear();
         self.ids.clear();
         self.scanned_to = 0;
         for string in strings {
-            self.push(string);
+            let string = string.as_ref();
+            self.push(
+                GLOBAL_INTERNER
+                    .shared(string)
+                    .unwrap_or_else(|| Arc::from(string)),
+            );
         }
         self.seeded = true;
     }
@@ -349,13 +370,14 @@ impl FileSpace {
         self.strings.len() != before
     }
 
-    /// The table as an interner file.
-    pub(crate) fn data(&self) -> StringInternerData {
-        StringInternerData {
+    /// The table as an interner file. It borrows the text, so a save of a
+    /// large table does not hold a second copy of each string.
+    pub(crate) fn data(&self) -> StringTable<'_> {
+        StringTable {
             magic: INTERNER_MAGIC,
             version: MANIFEST_VERSION,
             string_count: self.strings.len() as u64,
-            strings: self.strings.iter().map(|s| s.to_string()).collect(),
+            strings: self.strings.iter().map(AsRef::as_ref).collect(),
         }
     }
 
@@ -424,7 +446,7 @@ pub fn save_string_interner_with_cipher(
 
 /// Saves `data` as the interner file at `path`, returning its string count.
 pub(crate) fn save_string_table_with_keyring(
-    data: &StringInternerData,
+    data: &StringTable<'_>,
     path: &Path,
     keyring: Option<&super::common::IndexKeyring>,
 ) -> Result<u64> {

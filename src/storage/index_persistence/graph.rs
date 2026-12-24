@@ -221,6 +221,68 @@ pub fn restore_property_map(persisted: &PersistedPropertyMap) -> Result<Property
     Ok(builder.build())
 }
 
+/// Restores `persisted`, or shares `live` when it holds the same properties.
+///
+/// A record that the store holds in its current state has the same properties
+/// in its newest version. The writes that made both shared one map. A restore
+/// that builds each side from its own file would keep two.
+///
+/// # Errors
+///
+/// Returns an error if a property key or value cannot be restored.
+pub(crate) fn restore_or_share_property_map(
+    persisted: &PersistedPropertyMap,
+    live: Option<&PropertyMap>,
+) -> Result<PropertyMap> {
+    match live {
+        Some(live) if holds_exactly(live, persisted) => Ok(live.clone()),
+        _ => restore_property_map(persisted),
+    }
+}
+
+/// Whether `live` is what `persisted` restores to, bit for bit.
+///
+/// `PropertyMap` equality is too loose here: it takes `0.0` for `-0.0`. A
+/// float compares by its bits, so a shared map never changes a value. An
+/// answer of `false` is always safe: the caller then builds its own map.
+fn holds_exactly(live: &PropertyMap, persisted: &PersistedPropertyMap) -> bool {
+    let bits = |live: &[f32], saved: &[f32]| {
+        live.len() == saved.len()
+            && live
+                .iter()
+                .zip(saved)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+    };
+    // A corrupt file can repeat one key and lack another. The counts are
+    // equal then, so the keys must be distinct as well.
+    let distinct = || {
+        let mut keys: Vec<u32> = persisted.entries.iter().map(|(key, _)| *key).collect();
+        keys.sort_unstable();
+        keys.windows(2).all(|pair| pair[0] != pair[1])
+    };
+    live.len() == persisted.entries.len()
+        && persisted.entries.iter().all(|(key, saved)| {
+            let key = crate::core::InternedString::from_raw(*key);
+            match (live.get_by_interned_key(&key), saved) {
+                (Some(PropertyValue::Null), PersistedPropertyValue::Null) => true,
+                (Some(PropertyValue::Bool(a)), PersistedPropertyValue::Bool(b)) => a == b,
+                (Some(PropertyValue::Int(a)), PersistedPropertyValue::Int(b)) => a == b,
+                (Some(PropertyValue::Float(a)), PersistedPropertyValue::Float(b)) => {
+                    a.to_bits() == b.to_bits()
+                }
+                (Some(PropertyValue::String(a)), PersistedPropertyValue::String(b)) => {
+                    GLOBAL_INTERNER
+                        .resolve_with(crate::core::InternedString::from_raw(*b), |b| **a == *b)
+                        .unwrap_or(false)
+                }
+                (Some(PropertyValue::Bytes(a)), PersistedPropertyValue::Bytes(b)) => **a == **b,
+                (Some(PropertyValue::Vector(a)), PersistedPropertyValue::Vector(b)) => bits(a, b),
+                _ => false,
+            }
+        })
+        && distinct()
+}
+
 /// Extract `GraphIndexData` from a `CurrentStorageSnapshot`.
 ///
 /// Shared by the checkpoint and backup code paths so the conversion logic
