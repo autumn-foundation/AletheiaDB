@@ -1638,8 +1638,11 @@ call (`tool` + `arguments`) that retrieves exactly the omitted content.
   the point-in-time tool instead.
 - A **truncated array** on an offset-paginated tool
   (`list_nodes`/`traverse`/`find_nodes_at_time`) carries a concrete resume call:
-  the original arguments with the budget knobs stripped and `offset` advanced to
-  the cut point (composing with the #3226 `next_offset` completeness signal). On
+  the original arguments with the budget knobs stripped, `offset` advanced to
+  the cut point and, when more rows follow the page, `limit` reduced to what is
+  left of the page. The call stops where the requested page stopped, and its
+  `next_offset` is the start of the next page (composing with the #3226
+  completeness signal). To page on past it, use your own `limit` again. On
   a tool that does **not** page by offset (e.g. `get_outgoing_edges`,
   `get_schema`, `query`) the handle honestly discloses the truncation and tells
   the caller to re-request with a larger budget — it never fabricates an `offset`
