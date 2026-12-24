@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
+  worker threads instead of starting one per call. With four concurrent
+  callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and
+  one caller waits about half as long. The timeout, the in-flight cap and every
+  response are unchanged. See ADR-0081 (Issue #4104).
+### Fixed
+
+- A Cypher `RETURN` with a vector score alias answers with every item. Through
+  the MCP `query` tool, `RETURN d, vector.cosine(d.embedding, $q) AS score ORDER
+  BY score DESC` gave the score without the node, and `d.n` beside a score was
+  lost on every surface. An item that the row cannot hold (a literal, `id(d)`, a
+  second vector function, a variable that is not the matched node, a repeated
+  column name) is now an error. The public `QueryRow` has a new field,
+  `entity_names` (Issue #4147).
+### Changed
+
+- **Breaking:** `QueryOp::VectorSearch.metric` and
+  `QueryOp::RankBySimilarity.metric` (and their logical-plan forms) are now
+  `Option`: `None` means the metric of the vector index. AQL `RankClause` has a
+  new `metric` field.
+- `rank_by_similarity`, `traverse_and_rank` and AQL `RANK BY SIMILARITY` score
+  with the metric of the vector index. They used cosine on every index. On an
+  index with a Haversine, Hamming, Tanimoto or custom metric they are refused
+  unless the query names a metric.
+
+### Added
+
+- AQL `RANK BY SIMILARITY TO <embedding> USING <metric>`, and
+  `RankBySimilarityBuilder::metric`.
+
+### Fixed
+
+- A vector search that names a metric the index does not have gives the rows of
+  that metric (Issue #4119). AQL `SIMILAR TO ... USING`, SQL `<=>` / `<->` and
+  `find_similar_with_metric` ignored it and returned the index's order. Such a
+  search is now exact: it scans the nodes, and the plan shows
+  `ExactVectorSearch`.
+- A query on the default vector property reads `embedding`. With several vector
+  indexes it read the property that is first in the alphabet.
+### Fixed
+
+- MCP token budgets: the resume call of a cut `list_nodes`, `traverse` or
+  `find_nodes_at_time` page returned rows past the page the caller asked for,
+  because it kept the original `limit`. It now stops where that page stopped
+  (Issue #4094).
+- MCP token budgets: a request with long arguments (a long label or filter
+  value) could be refused as too small a budget although fewer rows would have
+  fit. The cut now counts the resume call at its real size.
+- `aletheia-daemon` refuses an `as_of_valid_time` / `as_of_transaction_time`
+  that a tool does not take on every plain HTTP tool route, writes included.
+  History, lineage, `/changes`, the `at_time` and `diff` routes and others
+  dropped the key and answered as if it was not sent (#4150).
+
 ### Added
 
 - `QueryBuilder::distinct()` keeps one row per entity.
@@ -23,6 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `QueryBuilder::distinct()` for one row per node. `traverse_and_rank`,
   `traverse_and_rank_at_time` and the MCP `hybrid_query` tool still give each
   node once. Variable-length patterns do not change.
+  `QueryRow` has a new private field: build a row with a constructor, then set
+  its public fields.
 
 ## [0.5.0] - 2026-12-23
 

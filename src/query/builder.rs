@@ -218,12 +218,16 @@ impl QueryBuilder<state::Initial> {
         self.add_op(QueryOp::VectorSearch {
             embedding: Arc::from(embedding),
             k,
-            metric: DistanceMetric::Cosine,
+            metric: None,
             property_key: None,
         })
     }
 
-    /// Start with a vector similarity search using a specific metric
+    /// Start with a vector similarity search using a specific metric.
+    ///
+    /// The vector index answers the search when it has this metric. For
+    /// another metric the search is exact: it scans and scores every node with
+    /// the property.
     #[must_use]
     pub fn find_similar_with_metric(
         self,
@@ -234,7 +238,7 @@ impl QueryBuilder<state::Initial> {
         self.add_op(QueryOp::VectorSearch {
             embedding: Arc::from(embedding),
             k,
-            metric,
+            metric: Some(metric),
             property_key: None,
         })
     }
@@ -375,7 +379,7 @@ impl QueryBuilder<state::HasNodes> {
             embedding: Arc::from(embedding),
             top_k: Some(top_k),
             property_key: None,
-            metric: VectorMetric::Cosine,
+            metric: None,
             threshold: None,
             score_alias: None,
         })
@@ -557,7 +561,7 @@ impl QueryBuilder<state::HasTraversalResults> {
             embedding: Arc::from(embedding),
             top_k: Some(top_k),
             property_key: None,
-            metric: VectorMetric::Cosine,
+            metric: None,
             threshold: None,
             score_alias: None,
         })
@@ -1163,6 +1167,7 @@ pub struct RankBySimilarityBuilder<S: QueryState> {
     embedding: Arc<[f32]>,
     top_k: usize,
     property_key: Option<String>,
+    metric: Option<VectorMetric>,
     query_builder: QueryBuilder<S>,
 }
 
@@ -1172,6 +1177,7 @@ impl<S: QueryState> RankBySimilarityBuilder<S> {
             embedding: Arc::from(embedding),
             top_k,
             property_key: None,
+            metric: None,
             query_builder,
         }
     }
@@ -1202,13 +1208,40 @@ impl<S: QueryState> RankBySimilarityBuilder<S> {
         self
     }
 
+    /// Specify the metric that scores each row.
+    ///
+    /// Default: the metric of the property's vector index.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// # use aletheiadb::query::QueryBuilder;
+    /// # use aletheiadb::core::NodeId;
+    /// use aletheiadb::core::vector::DistanceMetric;
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let alice_id = NodeId::new(1)?;
+    /// # let embedding = vec![0.1, 0.2, 0.3];
+    /// QueryBuilder::new()
+    ///     .start(alice_id)
+    ///     .traverse("KNOWS")
+    ///     .rank_by_similarity_builder(&embedding, 10)
+    ///     .metric(DistanceMetric::Euclidean)
+    ///     .finish();
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn metric(mut self, metric: VectorMetric) -> Self {
+        self.metric = Some(metric);
+        self
+    }
+
     /// Finish building and add the RankBySimilarity operation to the query.
     pub fn finish(self) -> QueryBuilder<state::HasVectorResults> {
         self.query_builder.add_op(QueryOp::RankBySimilarity {
             embedding: self.embedding,
             top_k: Some(self.top_k),
             property_key: self.property_key,
-            metric: VectorMetric::Cosine,
+            metric: self.metric,
             threshold: None,
             score_alias: None,
         })
@@ -1238,7 +1271,7 @@ impl<S: QueryState> RankBySimilarityBuilder<S> {
 pub struct FindSimilarBuilder {
     embedding: Arc<[f32]>,
     k: usize,
-    metric: DistanceMetric,
+    metric: Option<DistanceMetric>,
     property_key: Option<String>,
     query_builder: QueryBuilder<state::Initial>,
 }
@@ -1248,7 +1281,7 @@ impl FindSimilarBuilder {
         FindSimilarBuilder {
             embedding: Arc::from(embedding),
             k,
-            metric: DistanceMetric::Cosine,
+            metric: None,
             property_key: None,
             query_builder,
         }
@@ -1277,7 +1310,8 @@ impl FindSimilarBuilder {
 
     /// Specify the distance metric to use.
     ///
-    /// Default: Cosine
+    /// Default: the metric of the vector index. Another metric is scored
+    /// exactly, with a scan of the nodes, because an index has one metric.
     ///
     /// # Example
     ///
@@ -1293,7 +1327,7 @@ impl FindSimilarBuilder {
     /// # }
     /// ```
     pub fn metric(mut self, metric: DistanceMetric) -> Self {
-        self.metric = metric;
+        self.metric = Some(metric);
         self
     }
 

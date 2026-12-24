@@ -216,6 +216,14 @@ pub struct QueryRow {
     ///
     /// Set only by a hop of a multi-hop pattern. `None` on every other row.
     pub(crate) crossed: Option<Arc<CrossedEdge>>,
+    /// The names `RETURN` gives [`entity`](Self::entity) in a row that also has
+    /// [`columns`](Self::columns), such as `d` in
+    /// `RETURN d, vector.cosine(d.embedding, $q) AS score` (Issue #4147).
+    ///
+    /// Empty when `RETURN` does not name the entity beside its columns
+    /// (`RETURN d.n, vector.cosine(...) AS score`), and for every row without
+    /// such a score.
+    pub entity_names: Vec<String>,
 }
 
 /// One edge that a row's pattern crossed, linked to the edges before it.
@@ -247,6 +255,7 @@ impl QueryRow {
             bindings: None,
             edge: None,
             crossed: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -279,6 +288,7 @@ impl QueryRow {
             bindings: None,
             edge: None,
             crossed: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -305,6 +315,7 @@ impl QueryRow {
             bindings: Some(bindings),
             edge: None,
             crossed: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -331,6 +342,7 @@ impl QueryRow {
             bindings: None,
             edge: None,
             crossed: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -346,6 +358,7 @@ impl QueryRow {
             bindings: None,
             edge: None,
             crossed: None,
+            entity_names: Vec::new(),
         }
     }
 
@@ -997,6 +1010,7 @@ impl QueryResults {
                 bindings: _,
                 edge: _,
                 crossed: _,
+                entity_names: _,
             } = row;
 
             // Extract computed aggregation columns (padding rows without any
@@ -1154,6 +1168,7 @@ impl QueryResults {
                 bindings: _,
                 edge: _,
                 crossed: _,
+                entity_names: _,
             } = row;
 
             // Only edge-bearing rows contribute; node/null rows are dropped (edge-only,
