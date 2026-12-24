@@ -57,7 +57,7 @@ pub const DEFAULT_MAX_QUERY_MEMORY_BYTES_CEILING: usize = 0;
 /// documented retriable-timeout retry loop — could pile up unbounded still-
 /// running expensive queries and exhaust threads/CPU/memory. This caps the
 /// number of live workers; at the cap a new timed query is rejected
-/// `UNAVAILABLE` (retriable) instead of spawning. `0` = unbounded.
+/// `UNAVAILABLE` (retriable) instead of taking a worker. `0` = unbounded.
 pub const DEFAULT_MAX_IN_FLIGHT_QUERIES: usize = 64;
 
 /// Which per-query resource-limit dimension a value applies to (Issue #3368).
@@ -262,8 +262,8 @@ pub struct QueryLimitsConfig {
     ///
     /// This is a server-level (not per-call) bound: it is not part of
     /// [`EffectiveQueryLimits`] and cannot be overridden per request. It only
-    /// affects the spawned-worker path taken when a wall-clock timeout is in
-    /// force; the inline `timeout_ms == 0` path never spawns and is unguarded.
+    /// affects the worker path taken when a wall-clock timeout is in
+    /// force; the inline `timeout_ms == 0` path uses no worker and is unguarded.
     pub max_in_flight_queries: usize,
 }
 
