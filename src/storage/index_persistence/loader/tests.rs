@@ -377,3 +377,22 @@ fn index_files_without_manifest_or_interner_still_report_missing_manifest() {
         "unexpected error: {err}"
     );
 }
+
+/// The interner keeps every string for the life of the process, so the file
+/// table must use the interner's copy and not make a second one.
+#[test]
+#[allow(deprecated)]
+fn loaded_string_table_shares_text_with_the_interner() {
+    let dir = tempdir().unwrap();
+    let manager = IndexPersistenceManager::new(dir.path());
+    let text = "loader_shares_text_with_interner";
+    let id = GLOBAL_INTERNER.intern(text).unwrap();
+    manager.save_string_interner().unwrap();
+    manager.save_manifest(&IndexManifest::new(1)).unwrap();
+
+    let reopened = IndexPersistenceManager::new(dir.path());
+    reopened.load_manifest_and_strings_with_remap().unwrap();
+    let live = GLOBAL_INTERNER.resolve(id).unwrap();
+    let table = reopened.file_space.lock();
+    assert!(table.shared_strings().any(|s| Arc::ptr_eq(s, &live)));
+}

@@ -3405,3 +3405,14 @@ fn sync_version_inserts_then_closes_ends() {
     assert_eq!(extent.valid_latest, 300.into());
     assert_eq!(extent.tx_latest, 400.into());
 }
+
+/// Most entities have one version, so its lists have no space for more.
+#[test]
+fn one_version_takes_one_slot_in_each_list() {
+    let mut timelines = EntityTimelines::default();
+    let metadata = TimelineVersionMetadata::new(VersionId::new(1).unwrap());
+    let index = timelines.add_version_metadata(metadata).unwrap();
+    timelines.valid.insert(1.into(), 2.into(), index);
+    assert_eq!(timelines.version_metadata.capacity(), 1);
+    assert_eq!(timelines.valid.versions.capacity(), 1);
+}

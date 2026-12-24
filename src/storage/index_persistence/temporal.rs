@@ -663,24 +663,11 @@ pub fn restore_into_historical_storage(
     // Pre-allocate capacity for better performance during bulk restoration
     historical.reserve_restoration_capacity(data.node_versions.len(), data.edge_versions.len());
 
-    // Restore node versions
     for entry in &data.node_versions {
-        let version = restore_node_version(entry)?;
-        historical
-            .insert_restored_node_version(version)
-            .map_err(|e| {
-                IndexPersistenceError::Serialization(format!("Failed to insert node version: {e}"))
-            })?;
+        insert_node_version(historical, restore_node_version(entry)?)?;
     }
-
-    // Restore edge versions
     for entry in &data.edge_versions {
-        let version = restore_edge_version(entry)?;
-        historical
-            .insert_restored_edge_version(version)
-            .map_err(|e| {
-                IndexPersistenceError::Serialization(format!("Failed to insert edge version: {e}"))
-            })?;
+        insert_edge_version(historical, restore_edge_version(entry)?)?;
     }
 
     // Rebuild version chains now that all versions are loaded.
@@ -689,6 +676,79 @@ pub fn restore_into_historical_storage(
     historical.rebuild_version_chains();
 
     Ok(())
+}
+
+/// Like [`restore_into_historical_storage`], for a store whose `current` state
+/// is loaded already.
+///
+/// The version that is current now and its entity in `current` hold the same
+/// properties. A write shares one [`PropertyMap`] between them, but the two
+/// index files each have a copy. This makes the version share the map in
+/// `current` again, which halves the property memory of a store with one
+/// version per entity.
+///
+/// The properties of `data` are released entry by entry, so the file data and
+/// the restored history are not both in memory in full. The rest of each
+/// entry stays.
+///
+/// # Errors
+///
+/// Same as [`restore_into_historical_storage`].
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn restore_history_of_current(
+    data: &mut TemporalIndexData,
+    historical: &mut crate::storage::historical::HistoricalStorage,
+    current: &crate::storage::current::CurrentStorage,
+) -> Result<()> {
+    historical.reserve_restoration_capacity(data.node_versions.len(), data.edge_versions.len());
+
+    for entry in &mut data.node_versions {
+        let mut version = restore_node_version(entry)?;
+        entry.properties.entries = Vec::new();
+        if let VersionData::Anchor { properties, .. } = &mut version.data
+            && let Ok(node) = current.get_node(version.node_id)
+            && node.current_version == version.id
+        {
+            properties.share_if_equal(&node.properties);
+        }
+        insert_node_version(historical, version)?;
+    }
+    for entry in &mut data.edge_versions {
+        let mut version = restore_edge_version(entry)?;
+        entry.properties.entries = Vec::new();
+        if let VersionData::Anchor { properties, .. } = &mut version.data
+            && let Ok(edge) = current.get_edge(version.edge_id)
+            && edge.current_version == version.id
+        {
+            properties.share_if_equal(&edge.properties);
+        }
+        insert_edge_version(historical, version)?;
+    }
+
+    historical.rebuild_version_chains();
+    Ok(())
+}
+
+fn insert_node_version(
+    historical: &mut crate::storage::historical::HistoricalStorage,
+    version: NodeVersion,
+) -> Result<()> {
+    historical
+        .insert_restored_node_version(version)
+        .map_err(|e| {
+            IndexPersistenceError::Serialization(format!("Failed to insert node version: {e}"))
+        })
+}
+
+fn insert_edge_version(
+    historical: &mut crate::storage::historical::HistoricalStorage,
+    version: EdgeVersion,
+) -> Result<()> {
+    historical
+        .insert_restored_edge_version(version)
+        .map_err(|e| {
+            IndexPersistenceError::Serialization(format!("Failed to insert edge version: {e}"))
+        })
 }
 
 /// Save temporal index data to disk with CRC32 checksum using atomic write.

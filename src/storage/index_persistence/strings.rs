@@ -319,6 +319,12 @@ impl FileSpace {
         self.strings.len() != before
     }
 
+    /// The strings of the table, at their file positions.
+    #[cfg(test)]
+    pub(crate) fn shared_strings(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.strings.iter()
+    }
+
     /// The table as an interner file.
     pub(crate) fn data(&self) -> StringInternerData {
         StringInternerData {

@@ -198,7 +198,7 @@ pub fn persist_property_map(props: &PropertyMap) -> Result<PersistedPropertyMap>
 /// - Any property key cannot be resolved (data corruption)
 /// - Any property value fails to restore
 pub fn restore_property_map(persisted: &PersistedPropertyMap) -> Result<PropertyMap> {
-    let mut builder = PropertyMapBuilder::new();
+    let mut builder = PropertyMapBuilder::with_capacity(persisted.entries.len());
     for (key_idx, value) in &persisted.entries {
         let key_id = crate::core::InternedString::from_raw(*key_idx);
         let val = restore_property_value(value)?;

@@ -721,8 +721,8 @@ impl AletheiaDB {
         let resume = startup::resolve_resume_ciphers(&mut config)?;
         let keys = startup::AtRestKeys::build(&config)?;
 
-        let (wal, entries) = startup::open_wal(&config, &keys, &dir_lock)?;
         let persistence = startup::PersistenceParts::build(&config, &resume, &keys);
+        let (wal, entries) = startup::open_wal(&config, &resume, &keys, &persistence, &dir_lock)?;
         let replication_token = startup::resolve_replication_token(&config.replication)?;
         let registries = startup::Registries::open(&config, &data_root)?;
         let mut db = startup::assemble(

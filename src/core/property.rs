@@ -77,6 +77,9 @@ pub use value::PropertyValue;
 pub mod map;
 pub use map::{PropertyMap, PropertyMapBuilder};
 
+/// The table behind [`PropertyMap`].
+mod table;
+
 /// JSON to property conversion.
 pub(crate) mod json;
 

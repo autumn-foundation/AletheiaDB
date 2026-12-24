@@ -110,11 +110,14 @@ pub mod schema;
 
 #[cfg(all(test, not(miri), not(target_arch = "wasm32")))]
 mod recovery_adjacency_tests;
+
 pub mod schema_constraint;
 /// Unified vector similarity query builder.
 pub mod similarity_query;
 /// Named snapshots for reproducible reads (Issue #3370).
 pub mod snapshot;
+#[cfg(all(test, not(miri), not(target_arch = "wasm32")))]
+mod startup_memory_tests;
 /// Database-wide statistics snapshot (Issue #3222).
 pub mod stats;
 /// Temporal query operations.

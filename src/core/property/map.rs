@@ -2,20 +2,19 @@
 
 use super::*;
 use crate::core::error::{Result, StorageError};
-use crate::core::hasher::IdentityHasher;
+use crate::core::property::table::PropertyTable;
 use crate::core::property::value::PropertyValue;
-use std::collections::HashMap;
 use std::fmt;
-use std::hash::BuildHasherDefault;
 use std::sync::Arc;
 
+/// A map from property keys to values.
 ///
-/// The underlying HashMap is wrapped in an Arc, making clones very cheap
+/// The underlying table is wrapped in an Arc, making clones very cheap
 /// (just incrementing a reference count). This enables efficient sharing
 /// of unchanged properties across versions.
 #[derive(Clone)]
 pub struct PropertyMap {
-    pub(crate) inner: Arc<HashMap<PropertyKey, PropertyValue, BuildHasherDefault<IdentityHasher>>>,
+    pub(crate) inner: Arc<PropertyTable>,
     /// Cached serialized size in bytes.
     ///
     /// # Invariants
@@ -32,7 +31,7 @@ pub struct PropertyMap {
     /// `cached_size`.
     ///
     /// While `inner` is wrapped in an `Arc` for cheap cloning, `cached_size` is
-    /// copied by value. This is safe because the underlying `HashMap` is never
+    /// copied by value. This is safe because the underlying table is never
     /// mutated in place through shared references. The crate-private
     /// [`edit`](PropertyMap::edit) copies a shared `inner` first. Then it
     /// updates `cached_size` with each edit.
@@ -43,7 +42,7 @@ impl PropertyMap {
     /// Create a new empty property map.
     pub fn new() -> Self {
         PropertyMap {
-            inner: Arc::new(HashMap::with_hasher(BuildHasherDefault::default())),
+            inner: Arc::new(PropertyTable::new()),
             cached_size: 4, // 4 bytes for the count field (0)
         }
     }
@@ -51,10 +50,7 @@ impl PropertyMap {
     /// Create a property map with the specified capacity.
     pub fn with_capacity(capacity: usize) -> Self {
         PropertyMap {
-            inner: Arc::new(HashMap::with_capacity_and_hasher(
-                capacity,
-                BuildHasherDefault::default(),
-            )),
+            inner: Arc::new(PropertyTable::with_capacity(capacity)),
             cached_size: 4, // 4 bytes for the count field (0)
         }
     }
@@ -99,6 +95,22 @@ impl PropertyMap {
         self.inner.contains_key(key)
     }
 
+    /// Take the storage of `other` if both maps hold the same properties.
+    ///
+    /// A restore builds the current state and the history of an entity from
+    /// two files. This makes one table serve both again, as before the restart.
+    pub(crate) fn share_if_equal(&mut self, other: &Self) {
+        if self == other {
+            self.inner = Arc::clone(&other.inner);
+        }
+    }
+
+    /// Whether both handles use one table in memory.
+    #[cfg(test)]
+    pub(crate) fn shares_storage_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Get the number of properties.
     #[inline]
     pub fn len(&self) -> usize {
@@ -118,18 +130,18 @@ impl PropertyMap {
 
     /// Get all property keys.
     pub fn keys(&self) -> impl Iterator<Item = &PropertyKey> {
-        self.inner.keys()
+        self.iter().map(|(key, _)| key)
     }
 
     /// Get all property values.
     pub fn values(&self) -> impl Iterator<Item = &PropertyValue> {
-        self.inner.values()
+        self.iter().map(|(_, value)| value)
     }
 
     /// Create a builder for modifying this property map.
     ///
     /// This enables copy-on-write: if the Arc has multiple references,
-    /// the HashMap will be cloned before modification.
+    /// the table will be cloned before modification.
     pub fn builder(self) -> PropertyMapBuilder {
         PropertyMapBuilder::from_map(self)
     }
@@ -144,8 +156,7 @@ impl PropertyMap {
     /// a supported use case in the current implementation).
     #[inline]
     pub fn contains_vector(&self) -> bool {
-        self.inner
-            .values()
+        self.values()
             .any(|v| matches!(v, PropertyValue::Vector(_) | PropertyValue::SparseVector(_)))
     }
 
@@ -193,8 +204,8 @@ impl PropertyMap {
         buffer.extend_from_slice(&(self.inner.len() as u32).to_le_bytes());
 
         // Sort by interned key ID to produce a deterministic byte order.
-        // HashMap iteration order is not stable across insertions, so without
-        // sorting, serialize → deserialize → serialize can produce different
+        // A large map iterates in hash order, which is not stable across
+        // insertions, so without sorting, serialize → deserialize → serialize can produce different
         // bytes (keys in a different sequence), breaking WAL round-trip fidelity.
         let mut entries: Vec<(&PropertyKey, &PropertyValue)> = self.inner.iter().collect();
         entries.sort_unstable_by_key(|(k, _)| **k);
@@ -261,7 +272,7 @@ impl PropertyMap {
             .into());
         }
 
-        let mut map = HashMap::with_capacity_and_hasher(count, BuildHasherDefault::default());
+        let mut map = PropertyTable::with_capacity(count);
         // Track the actual logical size of the map to validate against consumed bytes
         let mut calculated_size: usize = 4;
 
@@ -348,17 +359,7 @@ impl PropertyMap {
     pub(crate) fn edit(&mut self, new_keys: impl FnOnce(&Self) -> usize) -> PropertyMapEdit<'_> {
         if Arc::get_mut(&mut self.inner).is_none() {
             let needed = self.inner.len().saturating_add(new_keys(self));
-            let map = if needed <= self.inner.capacity() {
-                // A table clone copies slot for slot. It does not rehash.
-                (*self.inner).clone()
-            } else {
-                // The clone is too small. Make one table of the full size.
-                let mut map =
-                    HashMap::with_capacity_and_hasher(needed, BuildHasherDefault::default());
-                map.extend(self.inner.iter().map(|(k, v)| (*k, v.clone())));
-                map
-            };
-            self.inner = Arc::new(map);
+            self.inner = Arc::new(self.inner.clone_with_capacity(needed));
         }
         PropertyMapEdit {
             // The map is unique now, so `make_mut` does not copy it.
@@ -372,19 +373,17 @@ impl PropertyMap {
     /// This provides a rough estimate of heap allocations, useful for memory
     /// accounting in tiered storage migration decisions. The estimate includes:
     ///
-    /// - HashMap internal storage overhead
+    /// - Table storage overhead
     /// - PropertyKey storage (interned, so minimal)
     /// - PropertyValue heap allocations (strings, vectors, etc.)
     ///
     /// Note: Due to Arc sharing, actual memory usage may be lower if this
     /// PropertyMap shares its underlying data with other instances.
     pub fn estimated_heap_size(&self) -> usize {
-        // HashMap overhead: capacity * (key_size + value_size + ~8 bytes overhead per entry)
-        let mut size = self.inner.capacity()
-            * (std::mem::size_of::<PropertyKey>() + std::mem::size_of::<PropertyValue>() + 8);
+        let mut size = self.inner.table_size();
 
         // Add heap sizes of individual values
-        for value in self.inner.values() {
+        for value in self.values() {
             let value: &PropertyValue = value;
             size += value.estimated_heap_size();
         }
@@ -489,7 +488,7 @@ impl FromIterator<(PropertyKey, PropertyValue)> for PropertyMap {
     fn from_iter<I: IntoIterator<Item = (PropertyKey, PropertyValue)>>(iter: I) -> Self {
         let iter = iter.into_iter();
         let (lower, _) = iter.size_hint();
-        let mut map = HashMap::with_capacity_and_hasher(lower, BuildHasherDefault::default());
+        let mut map = PropertyTable::with_capacity(lower);
         let mut size: usize = 4; // Count field
 
         for (key, value) in iter {
@@ -507,6 +506,7 @@ impl FromIterator<(PropertyKey, PropertyValue)> for PropertyMap {
             }
         }
 
+        map.shrink_to_fit();
         PropertyMap {
             inner: Arc::new(map),
             cached_size: size,
@@ -519,7 +519,7 @@ impl FromIterator<(PropertyKey, PropertyValue)> for PropertyMap {
 /// Each edit updates the map's `cached_size` with the same rule as
 /// `FromIterator`. Get one from [`PropertyMap::edit`].
 pub(crate) struct PropertyMapEdit<'a> {
-    map: &'a mut HashMap<PropertyKey, PropertyValue, BuildHasherDefault<IdentityHasher>>,
+    map: &'a mut PropertyTable,
     size: &'a mut usize,
 }
 
@@ -560,7 +560,7 @@ impl PropertyMapEdit<'_> {
 
 /// Builder for creating or modifying property maps with copy-on-write semantics.
 pub struct PropertyMapBuilder {
-    pub(crate) map: HashMap<PropertyKey, PropertyValue, BuildHasherDefault<IdentityHasher>>,
+    pub(crate) map: PropertyTable,
     current_size: usize,
 }
 
@@ -568,14 +568,22 @@ impl PropertyMapBuilder {
     /// Create a new builder with an empty map.
     pub fn new() -> Self {
         PropertyMapBuilder {
-            map: HashMap::with_hasher(BuildHasherDefault::default()),
+            map: PropertyTable::new(),
+            current_size: 4, // Count field
+        }
+    }
+
+    /// Create a builder with space for `capacity` properties.
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        PropertyMapBuilder {
+            map: PropertyTable::with_capacity(capacity),
             current_size: 4, // Count field
         }
     }
 
     /// Create a builder from an existing PropertyMap.
     ///
-    /// This will clone the underlying HashMap if the Arc has multiple references,
+    /// This will clone the underlying table if the Arc has multiple references,
     /// implementing copy-on-write semantics.
     pub fn from_map(prop_map: PropertyMap) -> Self {
         let current_size = prop_map.cached_size;
@@ -761,7 +769,9 @@ impl PropertyMapBuilder {
     }
 
     /// Build the final PropertyMap.
-    pub fn build(self) -> PropertyMap {
+    pub fn build(mut self) -> PropertyMap {
+        // The map can live as long as the entity, so keep no growth slack.
+        self.map.shrink_to_fit();
         PropertyMap {
             inner: Arc::new(self.map),
             cached_size: self.current_size,

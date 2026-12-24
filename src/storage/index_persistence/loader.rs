@@ -58,6 +58,24 @@ pub struct IndexPersistenceManager {
     file_space: parking_lot::Mutex<FileSpace>,
 }
 
+/// The saved `strings`, in file order, each as the interner's own `Arc`.
+///
+/// The interner holds each string for the life of the process, so this table
+/// adds no second copy of the text.
+fn shared_strings(strings: Vec<String>, remap: &InternerRemap) -> impl Iterator<Item = Arc<str>> {
+    strings.into_iter().zip(0u32..).map(|(string, file_id)| {
+        // An owned `Arc` is the point here: the table keeps it.
+        #[allow(deprecated)]
+        let interned = remap
+            .resolve(file_id)
+            .and_then(|live| crate::core::GLOBAL_INTERNER.resolve(live));
+        match interned {
+            Some(interned) if *interned == *string => interned,
+            _ => Arc::from(string),
+        }
+    })
+}
+
 impl IndexPersistenceManager {
     /// Create a new persistence manager (no encryption).
     pub fn new(base_path: impl Into<PathBuf>) -> Self {
@@ -310,7 +328,7 @@ impl IndexPersistenceManager {
             // index files on disk keep their meaning (Issue #4021).
             self.file_space
                 .lock()
-                .seed(interner_data.strings.iter().map(|s| Arc::from(s.as_str())));
+                .seed(shared_strings(interner_data.strings, &remap));
             (true, remap)
         } else {
             (false, InternerRemap::identity())
@@ -349,6 +367,19 @@ impl IndexPersistenceManager {
         let manifest = load_manifest_with_keyring(&manifest_path, self.keyring().as_ref())?;
 
         Ok((manifest, remap))
+    }
+
+    /// The LSN of the manifest on disk, before anything else is loaded.
+    ///
+    /// Returns `None` if there is no readable manifest.
+    pub(crate) fn manifest_lsn_on_disk(&self) -> Option<u64> {
+        let path = self.manifest_path();
+        if !path.exists() {
+            return None;
+        }
+        load_manifest_with_keyring(&path, self.keyring().as_ref())
+            .ok()
+            .map(|manifest| manifest.lsn)
     }
 
     /// Save the manifest.

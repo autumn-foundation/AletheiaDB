@@ -1855,14 +1855,14 @@ fn test_project_iterator_handles_recursion_error_gracefully() {
     }
 
     // We can create a Node by bypassing try_insert. Since PropertyMap uses Arc<HashMap...>, let's just make one.
-    let mut map = std::collections::HashMap::default();
+    let mut map = std::collections::HashMap::new();
     let key = crate::core::interning::GLOBAL_INTERNER
         .intern("deep")
         .unwrap();
     map.insert(key, deep_val);
 
     let props = crate::core::PropertyMap {
-        inner: std::sync::Arc::new(map),
+        inner: std::sync::Arc::new(map.into_iter().collect()),
         cached_size: 100, // Lie about size to avoid computing it
     };
 

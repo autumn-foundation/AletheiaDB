@@ -19,6 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the confidence its record supports. Read-only.
 ### Changed
 
+- **A reopened database takes less memory.** The current state and the history
+  of an entity share one property map again after a restart, as they did when
+  they were written; each had a copy before. A property map of up to 64
+  properties is a sorted list with one slot per property, not a hash table
+  with a power-of-two number of buckets. The per-entity lists of the temporal
+  indexes start with one slot, and the loaded string table uses the
+  interner's text and not a second copy of it.
+- **Startup reads the WAL without holding all of it.** With an index snapshot
+  on disk and no encryption, an entry below the snapshot LSN is decoded,
+  checked and released segment by segment. All of them stayed in memory while
+  the snapshot loaded before.
+- `PropertyMapBuilder::build` keeps no unused capacity.
+
 - **Point-in-time finds make far fewer allocations.** Every as-of read of a
   node or edge put the version it found in a one-element heap list.
   `TemporalIndexes` now keeps up to two visible versions inline. On the
@@ -42,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Read-only.
 ### Fixed
 
+- The temporal adjacency index loads up to the size limit of the version
+  history file (2 GB). The limit was 10 MB, so a graph of a few hundred
+  thousand edges printed a load failure on every start, and lost the AS OF
+  edges of versions that are only in the cold tier.
 - The `aletheia` CLI uses the same check as the servers to decide whether a
   live daemon owns a data directory. On Windows its own copy ran whichever
   `tasklist` came first in the search order, and read a failed run as "no

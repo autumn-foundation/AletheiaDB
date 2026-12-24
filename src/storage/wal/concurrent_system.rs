@@ -2248,6 +2248,24 @@ impl ConcurrentWalSystem {
         )
     }
 
+    /// Read the entries that `keep` accepts, from the first LSN on.
+    ///
+    /// Same recovery policy as [`read_from`](Self::read_from). `keep` sees
+    /// each entry one time, in file order, and the refused entries are released
+    /// segment by segment.
+    pub(crate) fn read_kept(
+        &self,
+        keep: impl FnMut(&super::WalEntry) -> bool,
+    ) -> Result<Vec<super::WalEntry>> {
+        let keyring_guard = self.wal_keyring.load();
+        crate::storage::wal::segment_reader::read_kept_entries_from_dir(
+            self.wal_dir(),
+            keyring_guard.as_ref().map(|k| k.as_ref()),
+            self.tolerate_torn_tail,
+            keep,
+        )
+    }
+
     /// Shutdown the WAL system gracefully.
     ///
     /// This signals the background thread to stop, waits for it to finish,
