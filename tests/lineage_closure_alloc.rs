@@ -1,10 +1,15 @@
-//! Allocation guard for lineage closure walks (Issue #3371 lineage, Bolt).
+//! Allocation guards for reads that visit many facts: lineage closure walks
+//! (Issue #3371 lineage, Bolt) and point-in-time finds.
 //!
 //! A downstream closure (the retraction blast-radius report) visits every
 //! fact derived from the root. Each visited fact must not cost a heap
 //! allocation of its own: the walk reads each neighbour list into buffers it
 //! reuses, so allocations grow with the buffers' doubling (logarithmic in the
 //! closure size), not with the number of facts visited.
+//!
+//! A point-in-time find resolves the version of every candidate node at the
+//! queried point. That lookup answers with at most one version, so it must not
+//! put its answer on the heap.
 //!
 //! Counts allocations made on the calling thread only, so the database's
 //! background WAL flusher does not disturb the count.
@@ -15,6 +20,7 @@ use std::cell::Cell;
 use aletheiadb::AletheiaDB;
 use aletheiadb::core::PropertyMapBuilder;
 use aletheiadb::core::lineage::{LineageQueryOptions, LineageRef};
+use aletheiadb::core::temporal::time;
 
 struct CountingAlloc;
 
@@ -106,5 +112,34 @@ fn downstream_closure_allocations_do_not_grow_per_visited_fact() {
         allocs < 64,
         "downstream closure over {expected} facts made {allocs} allocations; \
          expected them not to scale with the number of facts visited"
+    );
+}
+
+#[test]
+fn point_in_time_find_allocations_do_not_grow_per_candidate_node() {
+    let db = AletheiaDB::new().expect("db");
+    let candidates = 400;
+    let create = |label: &str| {
+        db.create_node(label, PropertyMapBuilder::new().insert("k", 1_i64).build())
+            .expect("node")
+    };
+    for _ in 0..candidates {
+        create("Person");
+    }
+    let company = create("Company");
+    let now = time::now();
+    // Warm any lazily-initialised per-thread state outside the count.
+    let _ = db.find_nodes_at_time("Company", now, now);
+
+    let (found, allocs) = allocs_during(|| db.find_nodes_at_time("Company", now, now));
+    let found = found.expect("find").nodes;
+    assert_eq!(found.iter().map(|n| n.id).collect::<Vec<_>>(), [company]);
+
+    // The label test runs after the version lookup, so every node is a
+    // candidate. Each lookup used to allocate a one-element list.
+    assert!(
+        allocs < 40,
+        "a find over {candidates} candidate nodes made {allocs} allocations; \
+         expected them not to scale with the number of candidates"
     );
 }
