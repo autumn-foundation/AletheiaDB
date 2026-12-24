@@ -28,7 +28,7 @@
 <a href=#28 id=28 data-nosnippet>28</a><span class="kw">use </span><span class="kw">crate</span>::core::temporal::Timestamp;
 <a href=#29 id=29 data-nosnippet>29</a><span class="kw">use </span><span class="kw">crate</span>::db::AletheiaDB;
 <a href=#30 id=30 data-nosnippet>30</a><span class="kw">use </span><span class="kw">crate</span>::db::ops::NodesAtTime;
-<a href=#31 id=31 data-nosnippet>31</a><span class="kw">use </span>std::collections::{BTreeSet, HashSet, VecDeque};
+<a href=#31 id=31 data-nosnippet>31</a><span class="kw">use </span>std::collections::{BTreeSet, VecDeque};
 <a href=#32 id=32 data-nosnippet>32</a>
 <a href=#33 id=33 data-nosnippet>33</a><span class="doccomment">/// The direction a namespace-scoped traversal follows edges (Issue #3349, PR3d).
 <a href=#34 id=34 data-nosnippet>34</a>///
@@ -382,383 +382,361 @@
 <a href=#382 id=382 data-nosnippet>382</a>        out
 <a href=#383 id=383 data-nosnippet>383</a>    }
 <a href=#384 id=384 data-nosnippet>384</a>
-<a href=#385 id=385 data-nosnippet>385</a>    <span class="doccomment">/// The set of current node ids in an **explicit** scope, drawn from the
-<a href=#386 id=386 data-nosnippet>386</a>    /// membership index; `None` for [`NamespaceScope::All`] (no filter needed).
+<a href=#385 id=385 data-nosnippet>385</a>    <span class="doccomment">/// Filter-complete k-NN from an existing node's embedding, restricted to
+<a href=#386 id=386 data-nosnippet>386</a>    /// `scope` (Issue #3349, PR2 / test T6).
 <a href=#387 id=387 data-nosnippet>387</a>    ///
-<a href=#388 id=388 data-nosnippet>388</a>    /// Used to build a cheap `Fn(&amp;NodeId) -&gt; bool` scope predicate for
-<a href=#389 id=389 data-nosnippet>389</a>    /// filter-complete vector search (T6) without a per-candidate property load.
-<a href=#390 id=390 data-nosnippet>390</a>    </span><span class="kw">fn </span>scope_allowed_node_ids(<span class="kw-2">&amp;</span><span class="self">self</span>, scope: <span class="kw-2">&amp;</span>NamespaceScope) -&gt; <span class="prelude-ty">Option</span>&lt;HashSet&lt;NodeId&gt;&gt; {
-<a href=#391 id=391 data-nosnippet>391</a>        scope.explicit_namespaces().map(|namespaces| {
-<a href=#392 id=392 data-nosnippet>392</a>            <span class="kw">let </span><span class="kw-2">mut </span>allowed = HashSet::new();
-<a href=#393 id=393 data-nosnippet>393</a>            <span class="kw">for </span>ns <span class="kw">in </span><span class="kw-2">&amp;</span>namespaces {
-<a href=#394 id=394 data-nosnippet>394</a>                allowed.extend(<span class="self">self</span>.current.namespace_node_ids(ns));
-<a href=#395 id=395 data-nosnippet>395</a>            }
-<a href=#396 id=396 data-nosnippet>396</a>            allowed
-<a href=#397 id=397 data-nosnippet>397</a>        })
-<a href=#398 id=398 data-nosnippet>398</a>    }
-<a href=#399 id=399 data-nosnippet>399</a>
-<a href=#400 id=400 data-nosnippet>400</a>    <span class="doccomment">/// Filter-complete k-NN from an existing node's embedding, restricted to
-<a href=#401 id=401 data-nosnippet>401</a>    /// `scope` (Issue #3349, PR2 / test T6).
+<a href=#388 id=388 data-nosnippet>388</a>    /// Returns the top-`k` most-similar nodes whose (immutable) namespace ∈
+<a href=#389 id=389 data-nosnippet>389</a>    /// `scope`. The search **over-fetches** candidates until it has `k` genuinely
+<a href=#390 id=390 data-nosnippet>390</a>    /// in-scope results (or the index is exhausted) — never "take `k`, then drop
+<a href=#391 id=391 data-nosnippet>391</a>    /// the out-of-scope ones leaving fewer than `k`". Scores and ordering of the
+<a href=#392 id=392 data-nosnippet>392</a>    /// returned in-scope results are identical to an unscoped search. The query
+<a href=#393 id=393 data-nosnippet>393</a>    /// node is excluded.
+<a href=#394 id=394 data-nosnippet>394</a>    ///
+<a href=#395 id=395 data-nosnippet>395</a>    /// The namespace filter is applied only to candidates the vector index
+<a href=#396 id=396 data-nosnippet>396</a>    /// actually returns; it makes **no assumption about why a vector might be
+<a href=#397 id=397 data-nosnippet>397</a>    /// absent** from the index (e.g. a crypto-shredded embedding is simply never
+<a href=#398 id=398 data-nosnippet>398</a>    /// a candidate). For [`NamespaceScope::All`] this is exactly the unscoped
+<a href=#399 id=399 data-nosnippet>399</a>    /// search.
+<a href=#400 id=400 data-nosnippet>400</a>    ///
+<a href=#401 id=401 data-nosnippet>401</a>    /// # Errors
 <a href=#402 id=402 data-nosnippet>402</a>    ///
-<a href=#403 id=403 data-nosnippet>403</a>    /// Returns the top-`k` most-similar nodes whose (immutable) namespace ∈
-<a href=#404 id=404 data-nosnippet>404</a>    /// `scope`. The search **over-fetches** candidates until it has `k` genuinely
-<a href=#405 id=405 data-nosnippet>405</a>    /// in-scope results (or the index is exhausted) — never "take `k`, then drop
-<a href=#406 id=406 data-nosnippet>406</a>    /// the out-of-scope ones leaving fewer than `k`". Scores and ordering of the
-<a href=#407 id=407 data-nosnippet>407</a>    /// returned in-scope results are identical to an unscoped search. The query
-<a href=#408 id=408 data-nosnippet>408</a>    /// node is excluded.
-<a href=#409 id=409 data-nosnippet>409</a>    ///
-<a href=#410 id=410 data-nosnippet>410</a>    /// The namespace filter is applied only to candidates the vector index
-<a href=#411 id=411 data-nosnippet>411</a>    /// actually returns; it makes **no assumption about why a vector might be
-<a href=#412 id=412 data-nosnippet>412</a>    /// absent** from the index (e.g. a crypto-shredded embedding is simply never
-<a href=#413 id=413 data-nosnippet>413</a>    /// a candidate). For [`NamespaceScope::All`] this is exactly the unscoped
-<a href=#414 id=414 data-nosnippet>414</a>    /// search.
-<a href=#415 id=415 data-nosnippet>415</a>    ///
-<a href=#416 id=416 data-nosnippet>416</a>    /// # Errors
-<a href=#417 id=417 data-nosnippet>417</a>    ///
-<a href=#418 id=418 data-nosnippet>418</a>    /// - `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
-<a href=#419 id=419 data-nosnippet>419</a>    /// - The vector-search errors of the underlying index (no index enabled,
-<a href=#420 id=420 data-nosnippet>420</a>    ///   query node missing or lacking the indexed vector).
-<a href=#421 id=421 data-nosnippet>421</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#422 id=422 data-nosnippet>422</a>    </span><span class="kw">pub fn </span>find_similar_scoped(
-<a href=#423 id=423 data-nosnippet>423</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#424 id=424 data-nosnippet>424</a>        query_node_id: NodeId,
-<a href=#425 id=425 data-nosnippet>425</a>        k: usize,
-<a href=#426 id=426 data-nosnippet>426</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
-<a href=#427 id=427 data-nosnippet>427</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;(NodeId, f32)&gt;&gt; {
-<a href=#428 id=428 data-nosnippet>428</a>        <span class="self">self</span>.validate_scope(scope)<span class="question-mark">?</span>;
-<a href=#429 id=429 data-nosnippet>429</a>        <span class="kw">match </span><span class="self">self</span>.scope_allowed_node_ids(scope) {
-<a href=#430 id=430 data-nosnippet>430</a>            <span class="prelude-val">Some</span>(allowed) =&gt; {
-<a href=#431 id=431 data-nosnippet>431</a>                <span class="self">self</span>.current
-<a href=#432 id=432 data-nosnippet>432</a>                    .find_similar_by_node_with_predicate(query_node_id, k, <span class="kw">move </span>|id| {
-<a href=#433 id=433 data-nosnippet>433</a>                        allowed.contains(id)
-<a href=#434 id=434 data-nosnippet>434</a>                    })
-<a href=#435 id=435 data-nosnippet>435</a>            }
-<a href=#436 id=436 data-nosnippet>436</a>            <span class="comment">// `All`: no namespace filter (identical to the unscoped search).
-<a href=#437 id=437 data-nosnippet>437</a>            </span><span class="prelude-val">None </span>=&gt; <span class="self">self
-<a href=#438 id=438 data-nosnippet>438</a>                </span>.current
-<a href=#439 id=439 data-nosnippet>439</a>                .find_similar_by_node_with_predicate(query_node_id, k, |<span class="kw">_</span>| <span class="bool-val">true</span>),
-<a href=#440 id=440 data-nosnippet>440</a>        }
-<a href=#441 id=441 data-nosnippet>441</a>    }
-<a href=#442 id=442 data-nosnippet>442</a>
-<a href=#443 id=443 data-nosnippet>443</a>    <span class="doccomment">/// Filter-complete k-NN from a raw embedding, restricted to `scope`
-<a href=#444 id=444 data-nosnippet>444</a>    /// (Issue #3349, PR2 / test T6). The embedding counterpart of
-<a href=#445 id=445 data-nosnippet>445</a>    /// [`find_similar_scoped`](Self::find_similar_scoped) — see it for the
-<a href=#446 id=446 data-nosnippet>446</a>    /// filter-completeness and absent-vector guarantees.
-<a href=#447 id=447 data-nosnippet>447</a>    ///
-<a href=#448 id=448 data-nosnippet>448</a>    /// # Errors
-<a href=#449 id=449 data-nosnippet>449</a>    ///
-<a href=#450 id=450 data-nosnippet>450</a>    /// - `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
-<a href=#451 id=451 data-nosnippet>451</a>    /// - The vector-search errors of the underlying index (no index enabled,
-<a href=#452 id=452 data-nosnippet>452</a>    ///   embedding dimension mismatch).
-<a href=#453 id=453 data-nosnippet>453</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#454 id=454 data-nosnippet>454</a>    </span><span class="kw">pub fn </span>find_similar_by_embedding_scoped(
-<a href=#455 id=455 data-nosnippet>455</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#456 id=456 data-nosnippet>456</a>        embedding: <span class="kw-2">&amp;</span>[f32],
-<a href=#457 id=457 data-nosnippet>457</a>        k: usize,
-<a href=#458 id=458 data-nosnippet>458</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
-<a href=#459 id=459 data-nosnippet>459</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;(NodeId, f32)&gt;&gt; {
-<a href=#460 id=460 data-nosnippet>460</a>        <span class="self">self</span>.validate_scope(scope)<span class="question-mark">?</span>;
-<a href=#461 id=461 data-nosnippet>461</a>        <span class="kw">match </span><span class="self">self</span>.scope_allowed_node_ids(scope) {
-<a href=#462 id=462 data-nosnippet>462</a>            <span class="prelude-val">Some</span>(allowed) =&gt; {
-<a href=#463 id=463 data-nosnippet>463</a>                <span class="self">self</span>.current
-<a href=#464 id=464 data-nosnippet>464</a>                    .find_similar_by_embedding_with_predicate(embedding, k, <span class="kw">move </span>|id| {
-<a href=#465 id=465 data-nosnippet>465</a>                        allowed.contains(id)
-<a href=#466 id=466 data-nosnippet>466</a>                    })
-<a href=#467 id=467 data-nosnippet>467</a>            }
-<a href=#468 id=468 data-nosnippet>468</a>            <span class="prelude-val">None </span>=&gt; <span class="self">self
-<a href=#469 id=469 data-nosnippet>469</a>                </span>.current
-<a href=#470 id=470 data-nosnippet>470</a>                .find_similar_by_embedding_with_predicate(embedding, k, |<span class="kw">_</span>| <span class="bool-val">true</span>),
-<a href=#471 id=471 data-nosnippet>471</a>        }
-<a href=#472 id=472 data-nosnippet>472</a>    }
-<a href=#473 id=473 data-nosnippet>473</a>
-<a href=#474 id=474 data-nosnippet>474</a>    <span class="doccomment">/// Get a node reconstructed at a bi-temporal point, visible only in `scope`
-<a href=#475 id=475 data-nosnippet>475</a>    /// (Issue #3349, PR2 / test T7).
-<a href=#476 id=476 data-nosnippet>476</a>    ///
-<a href=#477 id=477 data-nosnippet>477</a>    /// The point-in-time reconstruction runs **first**, then the namespace filter
-<a href=#478 id=478 data-nosnippet>478</a>    /// applies to the reconstructed node. Because a namespace is immutable across
-<a href=#479 id=479 data-nosnippet>479</a>    /// an entity's whole history, membership is constant — the reconstructed node
-<a href=#480 id=480 data-nosnippet>480</a>    /// carries exactly the namespace it was created in, so a past query is
-<a href=#481 id=481 data-nosnippet>481</a>    /// unaffected by later writes.
-<a href=#482 id=482 data-nosnippet>482</a>    ///
-<a href=#483 id=483 data-nosnippet>483</a>    /// # Errors
-<a href=#484 id=484 data-nosnippet>484</a>    ///
-<a href=#485 id=485 data-nosnippet>485</a>    /// - `NOT_FOUND` if the node did not exist at that point or is not in `scope`.
-<a href=#486 id=486 data-nosnippet>486</a>    /// - `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
-<a href=#487 id=487 data-nosnippet>487</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#488 id=488 data-nosnippet>488</a>    </span><span class="kw">pub fn </span>get_node_at_time_scoped(
-<a href=#489 id=489 data-nosnippet>489</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#490 id=490 data-nosnippet>490</a>        node_id: NodeId,
-<a href=#491 id=491 data-nosnippet>491</a>        valid_time: Timestamp,
-<a href=#492 id=492 data-nosnippet>492</a>        transaction_time: Timestamp,
-<a href=#493 id=493 data-nosnippet>493</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
-<a href=#494 id=494 data-nosnippet>494</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Node&gt; {
-<a href=#495 id=495 data-nosnippet>495</a>        <span class="self">self</span>.validate_scope(scope)<span class="question-mark">?</span>;
-<a href=#496 id=496 data-nosnippet>496</a>        <span class="kw">let </span>node = <span class="self">self</span>.get_node_at_time(node_id, valid_time, transaction_time)<span class="question-mark">?</span>;
-<a href=#497 id=497 data-nosnippet>497</a>        <span class="kw">if </span>scope.contains(<span class="kw-2">&amp;</span>node.namespace()) {
-<a href=#498 id=498 data-nosnippet>498</a>            <span class="prelude-val">Ok</span>(node)
-<a href=#499 id=499 data-nosnippet>499</a>        } <span class="kw">else </span>{
-<a href=#500 id=500 data-nosnippet>500</a>            <span class="prelude-val">Err</span>(StorageError::NodeNotFound(node_id).into())
-<a href=#501 id=501 data-nosnippet>501</a>        }
-<a href=#502 id=502 data-nosnippet>502</a>    }
-<a href=#503 id=503 data-nosnippet>503</a>
-<a href=#504 id=504 data-nosnippet>504</a>    <span class="doccomment">/// Get an edge reconstructed at a bi-temporal point, visible only in `scope`
-<a href=#505 id=505 data-nosnippet>505</a>    /// (Issue #3349, PR2 / test T7). See
-<a href=#506 id=506 data-nosnippet>506</a>    /// [`get_node_at_time_scoped`](Self::get_node_at_time_scoped).
-<a href=#507 id=507 data-nosnippet>507</a>    ///
-<a href=#508 id=508 data-nosnippet>508</a>    /// # Errors
-<a href=#509 id=509 data-nosnippet>509</a>    ///
-<a href=#510 id=510 data-nosnippet>510</a>    /// - `NOT_FOUND` if the edge did not exist at that point or is not in `scope`.
-<a href=#511 id=511 data-nosnippet>511</a>    /// - `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
-<a href=#512 id=512 data-nosnippet>512</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#513 id=513 data-nosnippet>513</a>    </span><span class="kw">pub fn </span>get_edge_at_time_scoped(
-<a href=#514 id=514 data-nosnippet>514</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#515 id=515 data-nosnippet>515</a>        edge_id: EdgeId,
-<a href=#516 id=516 data-nosnippet>516</a>        valid_time: Timestamp,
-<a href=#517 id=517 data-nosnippet>517</a>        transaction_time: Timestamp,
-<a href=#518 id=518 data-nosnippet>518</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
-<a href=#519 id=519 data-nosnippet>519</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Edge&gt; {
-<a href=#520 id=520 data-nosnippet>520</a>        <span class="self">self</span>.validate_scope(scope)<span class="question-mark">?</span>;
-<a href=#521 id=521 data-nosnippet>521</a>        <span class="kw">let </span>edge = <span class="self">self</span>.get_edge_at_time(edge_id, valid_time, transaction_time)<span class="question-mark">?</span>;
-<a href=#522 id=522 data-nosnippet>522</a>        <span class="kw">if </span>scope.contains(<span class="kw-2">&amp;</span>edge.namespace()) {
-<a href=#523 id=523 data-nosnippet>523</a>            <span class="prelude-val">Ok</span>(edge)
-<a href=#524 id=524 data-nosnippet>524</a>        } <span class="kw">else </span>{
-<a href=#525 id=525 data-nosnippet>525</a>            <span class="prelude-val">Err</span>(StorageError::EdgeNotFound(edge_id).into())
-<a href=#526 id=526 data-nosnippet>526</a>        }
-<a href=#527 id=527 data-nosnippet>527</a>    }
-<a href=#528 id=528 data-nosnippet>528</a>
-<a href=#529 id=529 data-nosnippet>529</a>    <span class="doccomment">/// Point-in-time node find by label, restricted to `scope` (Issue #3349,
-<a href=#530 id=530 data-nosnippet>530</a>    /// PR2 / test T7). The scoped counterpart of
-<a href=#531 id=531 data-nosnippet>531</a>    /// [`find_nodes_at_time`](Self::find_nodes_at_time): each candidate is
-<a href=#532 id=532 data-nosnippet>532</a>    /// reconstructed at `(valid_time, transaction_time)` first, then filtered by
-<a href=#533 id=533 data-nosnippet>533</a>    /// its (immutable) namespace.
-<a href=#534 id=534 data-nosnippet>534</a>    ///
-<a href=#535 id=535 data-nosnippet>535</a>    /// # Errors
-<a href=#536 id=536 data-nosnippet>536</a>    ///
-<a href=#537 id=537 data-nosnippet>537</a>    /// `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
-<a href=#538 id=538 data-nosnippet>538</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#539 id=539 data-nosnippet>539</a>    </span><span class="kw">pub fn </span>find_nodes_at_time_scoped(
-<a href=#540 id=540 data-nosnippet>540</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#541 id=541 data-nosnippet>541</a>        label: <span class="kw-2">&amp;</span>str,
-<a href=#542 id=542 data-nosnippet>542</a>        valid_time: Timestamp,
-<a href=#543 id=543 data-nosnippet>543</a>        transaction_time: Timestamp,
-<a href=#544 id=544 data-nosnippet>544</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
-<a href=#545 id=545 data-nosnippet>545</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;NodesAtTime&gt; {
-<a href=#546 id=546 data-nosnippet>546</a>        <span class="self">self</span>.validate_scope(scope)<span class="question-mark">?</span>;
-<a href=#547 id=547 data-nosnippet>547</a>        <span class="kw">let </span><span class="kw-2">mut </span>result = <span class="self">self</span>.find_nodes_at_time(label, valid_time, transaction_time)<span class="question-mark">?</span>;
-<a href=#548 id=548 data-nosnippet>548</a>        <span class="kw">if </span>!<span class="macro">matches!</span>(scope, NamespaceScope::All) {
-<a href=#549 id=549 data-nosnippet>549</a>            result
-<a href=#550 id=550 data-nosnippet>550</a>                .nodes
-<a href=#551 id=551 data-nosnippet>551</a>                .retain(|node| scope.contains(<span class="kw-2">&amp;</span>node.namespace()));
-<a href=#552 id=552 data-nosnippet>552</a>        }
-<a href=#553 id=553 data-nosnippet>553</a>        <span class="prelude-val">Ok</span>(result)
-<a href=#554 id=554 data-nosnippet>554</a>    }
-<a href=#555 id=555 data-nosnippet>555</a>
-<a href=#556 id=556 data-nosnippet>556</a>    <span class="doccomment">/// Point-in-time node find by label + property, restricted to `scope`
-<a href=#557 id=557 data-nosnippet>557</a>    /// (Issue #3349, PR2 / test T7). See
-<a href=#558 id=558 data-nosnippet>558</a>    /// [`find_nodes_at_time_scoped`](Self::find_nodes_at_time_scoped).
-<a href=#559 id=559 data-nosnippet>559</a>    ///
-<a href=#560 id=560 data-nosnippet>560</a>    /// # Errors
-<a href=#561 id=561 data-nosnippet>561</a>    ///
-<a href=#562 id=562 data-nosnippet>562</a>    /// `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
-<a href=#563 id=563 data-nosnippet>563</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#564 id=564 data-nosnippet>564</a>    </span><span class="kw">pub fn </span>find_nodes_by_property_at_scoped(
-<a href=#565 id=565 data-nosnippet>565</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#566 id=566 data-nosnippet>566</a>        label: <span class="kw-2">&amp;</span>str,
-<a href=#567 id=567 data-nosnippet>567</a>        property_key: <span class="kw-2">&amp;</span>str,
-<a href=#568 id=568 data-nosnippet>568</a>        property_value: <span class="kw-2">&amp;</span><span class="kw">crate</span>::core::property::PropertyValue,
-<a href=#569 id=569 data-nosnippet>569</a>        valid_time: Timestamp,
-<a href=#570 id=570 data-nosnippet>570</a>        transaction_time: Timestamp,
-<a href=#571 id=571 data-nosnippet>571</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
-<a href=#572 id=572 data-nosnippet>572</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;NodesAtTime&gt; {
-<a href=#573 id=573 data-nosnippet>573</a>        <span class="self">self</span>.validate_scope(scope)<span class="question-mark">?</span>;
-<a href=#574 id=574 data-nosnippet>574</a>        <span class="kw">let </span><span class="kw-2">mut </span>result = <span class="self">self</span>.find_nodes_by_property_at(
-<a href=#575 id=575 data-nosnippet>575</a>            label,
-<a href=#576 id=576 data-nosnippet>576</a>            property_key,
-<a href=#577 id=577 data-nosnippet>577</a>            property_value,
-<a href=#578 id=578 data-nosnippet>578</a>            valid_time,
-<a href=#579 id=579 data-nosnippet>579</a>            transaction_time,
-<a href=#580 id=580 data-nosnippet>580</a>        )<span class="question-mark">?</span>;
-<a href=#581 id=581 data-nosnippet>581</a>        <span class="kw">if </span>!<span class="macro">matches!</span>(scope, NamespaceScope::All) {
-<a href=#582 id=582 data-nosnippet>582</a>            result
-<a href=#583 id=583 data-nosnippet>583</a>                .nodes
-<a href=#584 id=584 data-nosnippet>584</a>                .retain(|node| scope.contains(<span class="kw-2">&amp;</span>node.namespace()));
-<a href=#585 id=585 data-nosnippet>585</a>        }
-<a href=#586 id=586 data-nosnippet>586</a>        <span class="prelude-val">Ok</span>(result)
-<a href=#587 id=587 data-nosnippet>587</a>    }
-<a href=#588 id=588 data-nosnippet>588</a>
-<a href=#589 id=589 data-nosnippet>589</a>    <span class="doccomment">/// Breadth-first traversal from `start` **as of** a bi-temporal point,
-<a href=#590 id=590 data-nosnippet>590</a>    /// honoring the namespace scope boundary (Issue #3349, PR2 / test T7).
-<a href=#591 id=591 data-nosnippet>591</a>    ///
-<a href=#592 id=592 data-nosnippet>592</a>    /// Composes [`traverse_scoped`](Self::traverse_scoped)'s boundary semantics
-<a href=#593 id=593 data-nosnippet>593</a>    /// with point-in-time reconstruction: an edge is crossed only if it existed
-<a href=#594 id=594 data-nosnippet>594</a>    /// at `(valid_time, transaction_time)` AND its namespace ∈ `scope` AND the
-<a href=#595 id=595 data-nosnippet>595</a>    /// target node, reconstructed at that point, exists and has namespace ∈
-<a href=#596 id=596 data-nosnippet>596</a>    /// `scope`. Node/edge state (including namespace, which is immutable) reflects
-<a href=#597 id=597 data-nosnippet>597</a>    /// that coordinate, so a past query is unaffected by later writes.
-<a href=#598 id=598 data-nosnippet>598</a>    ///
-<a href=#599 id=599 data-nosnippet>599</a>    /// Candidate edges come from the current adjacency index and are then
-<a href=#600 id=600 data-nosnippet>600</a>    /// filtered by point-in-time visibility (mirroring the executor's AS OF
-<a href=#601 id=601 data-nosnippet>601</a>    /// traversal, #3225): recalling a since-deleted edge requires anchoring both
-<a href=#602 id=602 data-nosnippet>602</a>    /// dimensions before its deletion.
-<a href=#603 id=603 data-nosnippet>603</a>    ///
-<a href=#604 id=604 data-nosnippet>604</a>    /// # Errors
-<a href=#605 id=605 data-nosnippet>605</a>    ///
-<a href=#606 id=606 data-nosnippet>606</a>    /// - `NOT_FOUND` if `start` did not exist at that point or is outside `scope`.
-<a href=#607 id=607 data-nosnippet>607</a>    /// - `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
-<a href=#608 id=608 data-nosnippet>608</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#609 id=609 data-nosnippet>609</a>    </span><span class="kw">pub fn </span>traverse_scoped_as_of(
-<a href=#610 id=610 data-nosnippet>610</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#611 id=611 data-nosnippet>611</a>        start: NodeId,
-<a href=#612 id=612 data-nosnippet>612</a>        edge_label: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
-<a href=#613 id=613 data-nosnippet>613</a>        max_depth: usize,
-<a href=#614 id=614 data-nosnippet>614</a>        valid_time: Timestamp,
-<a href=#615 id=615 data-nosnippet>615</a>        transaction_time: Timestamp,
-<a href=#616 id=616 data-nosnippet>616</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
-<a href=#617 id=617 data-nosnippet>617</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;NodeId&gt;&gt; {
-<a href=#618 id=618 data-nosnippet>618</a>        <span class="self">self</span>.traverse_scoped_as_of_directed(
-<a href=#619 id=619 data-nosnippet>619</a>            start,
-<a href=#620 id=620 data-nosnippet>620</a>            edge_label,
-<a href=#621 id=621 data-nosnippet>621</a>            TraverseDirection::Outgoing,
-<a href=#622 id=622 data-nosnippet>622</a>            max_depth,
-<a href=#623 id=623 data-nosnippet>623</a>            valid_time,
-<a href=#624 id=624 data-nosnippet>624</a>            transaction_time,
-<a href=#625 id=625 data-nosnippet>625</a>            scope,
-<a href=#626 id=626 data-nosnippet>626</a>        )
-<a href=#627 id=627 data-nosnippet>627</a>    }
-<a href=#628 id=628 data-nosnippet>628</a>
-<a href=#629 id=629 data-nosnippet>629</a>    <span class="doccomment">/// Breadth-first traversal from `start` in a chosen `direction` **as of** a
-<a href=#630 id=630 data-nosnippet>630</a>    /// bi-temporal point, honoring the namespace scope boundary (Issue #3349,
-<a href=#631 id=631 data-nosnippet>631</a>    /// PR3d). Composes
-<a href=#632 id=632 data-nosnippet>632</a>    /// [`traverse_scoped_directed`](Self::traverse_scoped_directed)'s symmetric
-<a href=#633 id=633 data-nosnippet>633</a>    /// boundary semantics with point-in-time reconstruction: a hop is crossed
-<a href=#634 id=634 data-nosnippet>634</a>    /// only if the edge existed at `(valid_time, transaction_time)` AND its
-<a href=#635 id=635 data-nosnippet>635</a>    /// namespace ∈ `scope` AND the node on the other end, reconstructed at that
-<a href=#636 id=636 data-nosnippet>636</a>    /// point, exists and has namespace ∈ `scope`. Node/edge state (including
-<a href=#637 id=637 data-nosnippet>637</a>    /// namespace, which is immutable) reflects that coordinate.
-<a href=#638 id=638 data-nosnippet>638</a>    ///
-<a href=#639 id=639 data-nosnippet>639</a>    /// # Errors
-<a href=#640 id=640 data-nosnippet>640</a>    ///
-<a href=#641 id=641 data-nosnippet>641</a>    /// - `NOT_FOUND` if `start` did not exist at that point or is outside `scope`.
-<a href=#642 id=642 data-nosnippet>642</a>    /// - `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
-<a href=#643 id=643 data-nosnippet>643</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#644 id=644 data-nosnippet>644</a>    #[allow(clippy::too_many_arguments)]
-<a href=#645 id=645 data-nosnippet>645</a>    </span><span class="kw">pub fn </span>traverse_scoped_as_of_directed(
-<a href=#646 id=646 data-nosnippet>646</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#647 id=647 data-nosnippet>647</a>        start: NodeId,
-<a href=#648 id=648 data-nosnippet>648</a>        edge_label: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
-<a href=#649 id=649 data-nosnippet>649</a>        direction: TraverseDirection,
-<a href=#650 id=650 data-nosnippet>650</a>        max_depth: usize,
-<a href=#651 id=651 data-nosnippet>651</a>        valid_time: Timestamp,
-<a href=#652 id=652 data-nosnippet>652</a>        transaction_time: Timestamp,
-<a href=#653 id=653 data-nosnippet>653</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
-<a href=#654 id=654 data-nosnippet>654</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;NodeId&gt;&gt; {
-<a href=#655 id=655 data-nosnippet>655</a>        <span class="self">self</span>.validate_scope(scope)<span class="question-mark">?</span>;
-<a href=#656 id=656 data-nosnippet>656</a>        <span class="comment">// The start node must exist at the coordinate AND be in scope.
-<a href=#657 id=657 data-nosnippet>657</a>        </span><span class="kw">let </span>start_node = <span class="self">self</span>.get_node_at_time(start, valid_time, transaction_time)<span class="question-mark">?</span>;
-<a href=#658 id=658 data-nosnippet>658</a>        <span class="kw">if </span>!scope.contains(<span class="kw-2">&amp;</span>start_node.namespace()) {
-<a href=#659 id=659 data-nosnippet>659</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(StorageError::NodeNotFound(start).into());
-<a href=#660 id=660 data-nosnippet>660</a>        }
-<a href=#661 id=661 data-nosnippet>661</a>
-<a href=#662 id=662 data-nosnippet>662</a>        <span class="kw">let </span><span class="kw-2">mut </span>seen: BTreeSet&lt;NodeId&gt; = BTreeSet::new();
-<a href=#663 id=663 data-nosnippet>663</a>        seen.insert(start);
-<a href=#664 id=664 data-nosnippet>664</a>        <span class="kw">let </span><span class="kw-2">mut </span>queue: VecDeque&lt;(NodeId, usize)&gt; = VecDeque::new();
-<a href=#665 id=665 data-nosnippet>665</a>        queue.push_back((start, <span class="number">0</span>));
-<a href=#666 id=666 data-nosnippet>666</a>
-<a href=#667 id=667 data-nosnippet>667</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>((node, depth)) = queue.pop_front() {
-<a href=#668 id=668 data-nosnippet>668</a>            <span class="kw">if </span>depth &gt;= max_depth {
-<a href=#669 id=669 data-nosnippet>669</a>                <span class="kw">continue</span>;
-<a href=#670 id=670 data-nosnippet>670</a>            }
-<a href=#671 id=671 data-nosnippet>671</a>            <span class="kw">let </span><span class="kw-2">mut </span>candidate_edges: Vec&lt;EdgeId&gt; = Vec::new();
-<a href=#672 id=672 data-nosnippet>672</a>            <span class="kw">if </span>direction.follows_outgoing() {
-<a href=#673 id=673 data-nosnippet>673</a>                candidate_edges.extend(<span class="kw">match </span>edge_label {
-<a href=#674 id=674 data-nosnippet>674</a>                    <span class="prelude-val">Some</span>(label) =&gt; <span class="self">self</span>.get_outgoing_edges_with_label(node, label),
-<a href=#675 id=675 data-nosnippet>675</a>                    <span class="prelude-val">None </span>=&gt; <span class="self">self</span>.get_outgoing_edges(node),
-<a href=#676 id=676 data-nosnippet>676</a>                });
-<a href=#677 id=677 data-nosnippet>677</a>            }
-<a href=#678 id=678 data-nosnippet>678</a>            <span class="kw">if </span>direction.follows_incoming() {
-<a href=#679 id=679 data-nosnippet>679</a>                candidate_edges.extend(<span class="kw">match </span>edge_label {
-<a href=#680 id=680 data-nosnippet>680</a>                    <span class="prelude-val">Some</span>(label) =&gt; <span class="self">self</span>.get_incoming_edges_with_label(node, label),
-<a href=#681 id=681 data-nosnippet>681</a>                    <span class="prelude-val">None </span>=&gt; <span class="self">self</span>.get_incoming_edges(node),
-<a href=#682 id=682 data-nosnippet>682</a>                });
-<a href=#683 id=683 data-nosnippet>683</a>            }
-<a href=#684 id=684 data-nosnippet>684</a>            <span class="kw">for </span>edge_id <span class="kw">in </span>candidate_edges {
-<a href=#685 id=685 data-nosnippet>685</a>                <span class="comment">// Point-in-time edge reconstruction: an edge not visible at the
-<a href=#686 id=686 data-nosnippet>686</a>                // coordinate is skipped, exactly like the AS OF executor.
-<a href=#687 id=687 data-nosnippet>687</a>                </span><span class="kw">let </span><span class="prelude-val">Ok</span>(edge) = <span class="self">self</span>.get_edge_at_time(edge_id, valid_time, transaction_time) <span class="kw">else </span>{
-<a href=#688 id=688 data-nosnippet>688</a>                    <span class="kw">continue</span>;
-<a href=#689 id=689 data-nosnippet>689</a>                };
-<a href=#690 id=690 data-nosnippet>690</a>                <span class="kw">if </span>!scope.contains(<span class="kw-2">&amp;</span>edge.namespace()) {
-<a href=#691 id=691 data-nosnippet>691</a>                    <span class="kw">continue</span>;
-<a href=#692 id=692 data-nosnippet>692</a>                }
-<a href=#693 id=693 data-nosnippet>693</a>                <span class="comment">// The node on the *other* end of this edge relative to `node`:
-<a href=#694 id=694 data-nosnippet>694</a>                // the target when we arrived via an outgoing edge, the source
-<a href=#695 id=695 data-nosnippet>695</a>                // when via an incoming edge. `Both` may surface the same edge
-<a href=#696 id=696 data-nosnippet>696</a>                // from either side; the `seen` set dedups the resulting nodes.
-<a href=#697 id=697 data-nosnippet>697</a>                </span><span class="kw">let </span>neighbor = <span class="kw">if </span>edge.source == node {
-<a href=#698 id=698 data-nosnippet>698</a>                    edge.target
-<a href=#699 id=699 data-nosnippet>699</a>                } <span class="kw">else </span>{
-<a href=#700 id=700 data-nosnippet>700</a>                    edge.source
-<a href=#701 id=701 data-nosnippet>701</a>                };
-<a href=#702 id=702 data-nosnippet>702</a>                <span class="kw">let </span><span class="prelude-val">Ok</span>(neighbor_node) =
-<a href=#703 id=703 data-nosnippet>703</a>                    <span class="self">self</span>.get_node_at_time(neighbor, valid_time, transaction_time)
-<a href=#704 id=704 data-nosnippet>704</a>                <span class="kw">else </span>{
-<a href=#705 id=705 data-nosnippet>705</a>                    <span class="kw">continue</span>;
-<a href=#706 id=706 data-nosnippet>706</a>                };
-<a href=#707 id=707 data-nosnippet>707</a>                <span class="kw">if </span>!scope.contains(<span class="kw-2">&amp;</span>neighbor_node.namespace()) {
-<a href=#708 id=708 data-nosnippet>708</a>                    <span class="kw">continue</span>;
-<a href=#709 id=709 data-nosnippet>709</a>                }
-<a href=#710 id=710 data-nosnippet>710</a>                <span class="kw">if </span>seen.insert(neighbor) {
-<a href=#711 id=711 data-nosnippet>711</a>                    queue.push_back((neighbor, depth + <span class="number">1</span>));
-<a href=#712 id=712 data-nosnippet>712</a>                }
-<a href=#713 id=713 data-nosnippet>713</a>            }
-<a href=#714 id=714 data-nosnippet>714</a>        }
-<a href=#715 id=715 data-nosnippet>715</a>        seen.remove(<span class="kw-2">&amp;</span>start);
-<a href=#716 id=716 data-nosnippet>716</a>        <span class="prelude-val">Ok</span>(seen.into_iter().collect())
-<a href=#717 id=717 data-nosnippet>717</a>    }
-<a href=#718 id=718 data-nosnippet>718</a>
-<a href=#719 id=719 data-nosnippet>719</a>    <span class="doccomment">/// Per-namespace current node/edge counts (Issue #3349, design §8).
-<a href=#720 id=720 data-nosnippet>720</a>    ///
-<a href=#721 id=721 data-nosnippet>721</a>    /// Returns one entry per namespace that is either **registered** or holds
-<a href=#722 id=722 data-nosnippet>722</a>    /// at least one entity, sorted by namespace name (the implicit `default`
-<a href=#723 id=723 data-nosnippet>723</a>    /// sorts first only if its name sorts first — it is included whenever it
-<a href=#724 id=724 data-nosnippet>724</a>    /// has members or is listed). Counts are O(1) membership-index reads.
-<a href=#725 id=725 data-nosnippet>725</a>    </span><span class="attr">#[must_use]
-<a href=#726 id=726 data-nosnippet>726</a>    </span><span class="kw">pub fn </span>namespace_counts(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Vec&lt;NamespaceCount&gt; {
-<a href=#727 id=727 data-nosnippet>727</a>        <span class="comment">// Union of registered namespaces and namespaces that currently hold
-<a href=#728 id=728 data-nosnippet>728</a>        // entities, so an empty-but-registered namespace still appears and a
-<a href=#729 id=729 data-nosnippet>729</a>        // populated-but-unregistered one is never dropped.
-<a href=#730 id=730 data-nosnippet>730</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>names: BTreeSet&lt;Namespace&gt; = <span class="self">self</span>.current.populated_namespaces();
-<a href=#731 id=731 data-nosnippet>731</a>        <span class="kw">for </span>info <span class="kw">in </span><span class="self">self</span>.namespaces.list() {
-<a href=#732 id=732 data-nosnippet>732</a>            <span class="comment">// Every registered name (including the implicit `default`) is a valid
-<a href=#733 id=733 data-nosnippet>733</a>            // namespace, so `Namespace::new` always succeeds here; a malformed
-<a href=#734 id=734 data-nosnippet>734</a>            // registry entry is simply skipped rather than panicking.
-<a href=#735 id=735 data-nosnippet>735</a>            </span><span class="kw">if let </span><span class="prelude-val">Ok</span>(ns) = Namespace::new(<span class="kw-2">&amp;</span>info.name) {
-<a href=#736 id=736 data-nosnippet>736</a>                names.insert(ns);
-<a href=#737 id=737 data-nosnippet>737</a>            }
-<a href=#738 id=738 data-nosnippet>738</a>        }
-<a href=#739 id=739 data-nosnippet>739</a>        names
-<a href=#740 id=740 data-nosnippet>740</a>            .into_iter()
-<a href=#741 id=741 data-nosnippet>741</a>            .map(|ns| NamespaceCount {
-<a href=#742 id=742 data-nosnippet>742</a>                node_count: <span class="self">self</span>.current.namespace_node_count(<span class="kw-2">&amp;</span>ns),
-<a href=#743 id=743 data-nosnippet>743</a>                edge_count: <span class="self">self</span>.current.namespace_edge_count(<span class="kw-2">&amp;</span>ns),
-<a href=#744 id=744 data-nosnippet>744</a>                name: ns.into_string(),
-<a href=#745 id=745 data-nosnippet>745</a>            })
-<a href=#746 id=746 data-nosnippet>746</a>            .collect()
-<a href=#747 id=747 data-nosnippet>747</a>    }
-<a href=#748 id=748 data-nosnippet>748</a>}
-<a href=#749 id=749 data-nosnippet>749</a>
-<a href=#750 id=750 data-nosnippet>750</a><span class="doccomment">/// Per-namespace current entity counts (Issue #3349), produced by
-<a href=#751 id=751 data-nosnippet>751</a>/// [`AletheiaDB::namespace_counts`] and surfaced in
-<a href=#752 id=752 data-nosnippet>752</a>/// [`DatabaseStats`](crate::db::DatabaseStats) / schema.
-<a href=#753 id=753 data-nosnippet>753</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Eq)]
-<a href=#754 id=754 data-nosnippet>754</a>#[cfg_attr(feature = <span class="string">"serde"</span>, derive(serde::Serialize))]
-<a href=#755 id=755 data-nosnippet>755</a>#[non_exhaustive]
-<a href=#756 id=756 data-nosnippet>756</a></span><span class="kw">pub struct </span>NamespaceCount {
-<a href=#757 id=757 data-nosnippet>757</a>    <span class="doccomment">/// The namespace name.
-<a href=#758 id=758 data-nosnippet>758</a>    </span><span class="kw">pub </span>name: String,
-<a href=#759 id=759 data-nosnippet>759</a>    <span class="doccomment">/// Current-state node count in this namespace (O(1) membership read).
-<a href=#760 id=760 data-nosnippet>760</a>    </span><span class="kw">pub </span>node_count: usize,
-<a href=#761 id=761 data-nosnippet>761</a>    <span class="doccomment">/// Current-state edge count in this namespace (O(1) membership read).
-<a href=#762 id=762 data-nosnippet>762</a>    </span><span class="kw">pub </span>edge_count: usize,
-<a href=#763 id=763 data-nosnippet>763</a>}
+<a href=#403 id=403 data-nosnippet>403</a>    /// - `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
+<a href=#404 id=404 data-nosnippet>404</a>    /// - The vector-search errors of the underlying index (no index enabled,
+<a href=#405 id=405 data-nosnippet>405</a>    ///   query node missing or lacking the indexed vector).
+<a href=#406 id=406 data-nosnippet>406</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#407 id=407 data-nosnippet>407</a>    </span><span class="kw">pub fn </span>find_similar_scoped(
+<a href=#408 id=408 data-nosnippet>408</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#409 id=409 data-nosnippet>409</a>        query_node_id: NodeId,
+<a href=#410 id=410 data-nosnippet>410</a>        k: usize,
+<a href=#411 id=411 data-nosnippet>411</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
+<a href=#412 id=412 data-nosnippet>412</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;(NodeId, f32)&gt;&gt; {
+<a href=#413 id=413 data-nosnippet>413</a>        <span class="self">self</span>.validate_scope(scope)<span class="question-mark">?</span>;
+<a href=#414 id=414 data-nosnippet>414</a>        <span class="comment">// The predicate probes each candidate the index returns (O(1) per
+<a href=#415 id=415 data-nosnippet>415</a>        // candidate) rather than collecting every member of the scope first,
+<a href=#416 id=416 data-nosnippet>416</a>        // which made each query O(members): a 10K-node default namespace put
+<a href=#417 id=417 data-nosnippet>417</a>        // MCP `find_similar` at 2.6x its committed p50 baseline. `All` matches
+<a href=#418 id=418 data-nosnippet>418</a>        // every candidate.
+<a href=#419 id=419 data-nosnippet>419</a>        </span><span class="kw">let </span>resolved = scope.resolve();
+<a href=#420 id=420 data-nosnippet>420</a>        <span class="self">self</span>.current
+<a href=#421 id=421 data-nosnippet>421</a>            .find_similar_by_node_with_predicate(query_node_id, k, |id| {
+<a href=#422 id=422 data-nosnippet>422</a>                <span class="self">self</span>.scope_contains_current_node(<span class="kw-2">*</span>id, <span class="kw-2">&amp;</span>resolved)
+<a href=#423 id=423 data-nosnippet>423</a>            })
+<a href=#424 id=424 data-nosnippet>424</a>    }
+<a href=#425 id=425 data-nosnippet>425</a>
+<a href=#426 id=426 data-nosnippet>426</a>    <span class="doccomment">/// Filter-complete k-NN from a raw embedding, restricted to `scope`
+<a href=#427 id=427 data-nosnippet>427</a>    /// (Issue #3349, PR2 / test T6). The embedding counterpart of
+<a href=#428 id=428 data-nosnippet>428</a>    /// [`find_similar_scoped`](Self::find_similar_scoped) — see it for the
+<a href=#429 id=429 data-nosnippet>429</a>    /// filter-completeness and absent-vector guarantees.
+<a href=#430 id=430 data-nosnippet>430</a>    ///
+<a href=#431 id=431 data-nosnippet>431</a>    /// # Errors
+<a href=#432 id=432 data-nosnippet>432</a>    ///
+<a href=#433 id=433 data-nosnippet>433</a>    /// - `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
+<a href=#434 id=434 data-nosnippet>434</a>    /// - The vector-search errors of the underlying index (no index enabled,
+<a href=#435 id=435 data-nosnippet>435</a>    ///   embedding dimension mismatch).
+<a href=#436 id=436 data-nosnippet>436</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#437 id=437 data-nosnippet>437</a>    </span><span class="kw">pub fn </span>find_similar_by_embedding_scoped(
+<a href=#438 id=438 data-nosnippet>438</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#439 id=439 data-nosnippet>439</a>        embedding: <span class="kw-2">&amp;</span>[f32],
+<a href=#440 id=440 data-nosnippet>440</a>        k: usize,
+<a href=#441 id=441 data-nosnippet>441</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
+<a href=#442 id=442 data-nosnippet>442</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;(NodeId, f32)&gt;&gt; {
+<a href=#443 id=443 data-nosnippet>443</a>        <span class="self">self</span>.validate_scope(scope)<span class="question-mark">?</span>;
+<a href=#444 id=444 data-nosnippet>444</a>        <span class="comment">// Per-candidate O(1) membership probe; see `find_similar_scoped`.
+<a href=#445 id=445 data-nosnippet>445</a>        </span><span class="kw">let </span>resolved = scope.resolve();
+<a href=#446 id=446 data-nosnippet>446</a>        <span class="self">self</span>.current
+<a href=#447 id=447 data-nosnippet>447</a>            .find_similar_by_embedding_with_predicate(embedding, k, |id| {
+<a href=#448 id=448 data-nosnippet>448</a>                <span class="self">self</span>.scope_contains_current_node(<span class="kw-2">*</span>id, <span class="kw-2">&amp;</span>resolved)
+<a href=#449 id=449 data-nosnippet>449</a>            })
+<a href=#450 id=450 data-nosnippet>450</a>    }
+<a href=#451 id=451 data-nosnippet>451</a>
+<a href=#452 id=452 data-nosnippet>452</a>    <span class="doccomment">/// Get a node reconstructed at a bi-temporal point, visible only in `scope`
+<a href=#453 id=453 data-nosnippet>453</a>    /// (Issue #3349, PR2 / test T7).
+<a href=#454 id=454 data-nosnippet>454</a>    ///
+<a href=#455 id=455 data-nosnippet>455</a>    /// The point-in-time reconstruction runs **first**, then the namespace filter
+<a href=#456 id=456 data-nosnippet>456</a>    /// applies to the reconstructed node. Because a namespace is immutable across
+<a href=#457 id=457 data-nosnippet>457</a>    /// an entity's whole history, membership is constant — the reconstructed node
+<a href=#458 id=458 data-nosnippet>458</a>    /// carries exactly the namespace it was created in, so a past query is
+<a href=#459 id=459 data-nosnippet>459</a>    /// unaffected by later writes.
+<a href=#460 id=460 data-nosnippet>460</a>    ///
+<a href=#461 id=461 data-nosnippet>461</a>    /// # Errors
+<a href=#462 id=462 data-nosnippet>462</a>    ///
+<a href=#463 id=463 data-nosnippet>463</a>    /// - `NOT_FOUND` if the node did not exist at that point or is not in `scope`.
+<a href=#464 id=464 data-nosnippet>464</a>    /// - `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
+<a href=#465 id=465 data-nosnippet>465</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#466 id=466 data-nosnippet>466</a>    </span><span class="kw">pub fn </span>get_node_at_time_scoped(
+<a href=#467 id=467 data-nosnippet>467</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#468 id=468 data-nosnippet>468</a>        node_id: NodeId,
+<a href=#469 id=469 data-nosnippet>469</a>        valid_time: Timestamp,
+<a href=#470 id=470 data-nosnippet>470</a>        transaction_time: Timestamp,
+<a href=#471 id=471 data-nosnippet>471</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
+<a href=#472 id=472 data-nosnippet>472</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Node&gt; {
+<a href=#473 id=473 data-nosnippet>473</a>        <span class="self">self</span>.validate_scope(scope)<span class="question-mark">?</span>;
+<a href=#474 id=474 data-nosnippet>474</a>        <span class="kw">let </span>node = <span class="self">self</span>.get_node_at_time(node_id, valid_time, transaction_time)<span class="question-mark">?</span>;
+<a href=#475 id=475 data-nosnippet>475</a>        <span class="kw">if </span>scope.contains(<span class="kw-2">&amp;</span>node.namespace()) {
+<a href=#476 id=476 data-nosnippet>476</a>            <span class="prelude-val">Ok</span>(node)
+<a href=#477 id=477 data-nosnippet>477</a>        } <span class="kw">else </span>{
+<a href=#478 id=478 data-nosnippet>478</a>            <span class="prelude-val">Err</span>(StorageError::NodeNotFound(node_id).into())
+<a href=#479 id=479 data-nosnippet>479</a>        }
+<a href=#480 id=480 data-nosnippet>480</a>    }
+<a href=#481 id=481 data-nosnippet>481</a>
+<a href=#482 id=482 data-nosnippet>482</a>    <span class="doccomment">/// Get an edge reconstructed at a bi-temporal point, visible only in `scope`
+<a href=#483 id=483 data-nosnippet>483</a>    /// (Issue #3349, PR2 / test T7). See
+<a href=#484 id=484 data-nosnippet>484</a>    /// [`get_node_at_time_scoped`](Self::get_node_at_time_scoped).
+<a href=#485 id=485 data-nosnippet>485</a>    ///
+<a href=#486 id=486 data-nosnippet>486</a>    /// # Errors
+<a href=#487 id=487 data-nosnippet>487</a>    ///
+<a href=#488 id=488 data-nosnippet>488</a>    /// - `NOT_FOUND` if the edge did not exist at that point or is not in `scope`.
+<a href=#489 id=489 data-nosnippet>489</a>    /// - `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
+<a href=#490 id=490 data-nosnippet>490</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#491 id=491 data-nosnippet>491</a>    </span><span class="kw">pub fn </span>get_edge_at_time_scoped(
+<a href=#492 id=492 data-nosnippet>492</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#493 id=493 data-nosnippet>493</a>        edge_id: EdgeId,
+<a href=#494 id=494 data-nosnippet>494</a>        valid_time: Timestamp,
+<a href=#495 id=495 data-nosnippet>495</a>        transaction_time: Timestamp,
+<a href=#496 id=496 data-nosnippet>496</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
+<a href=#497 id=497 data-nosnippet>497</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Edge&gt; {
+<a href=#498 id=498 data-nosnippet>498</a>        <span class="self">self</span>.validate_scope(scope)<span class="question-mark">?</span>;
+<a href=#499 id=499 data-nosnippet>499</a>        <span class="kw">let </span>edge = <span class="self">self</span>.get_edge_at_time(edge_id, valid_time, transaction_time)<span class="question-mark">?</span>;
+<a href=#500 id=500 data-nosnippet>500</a>        <span class="kw">if </span>scope.contains(<span class="kw-2">&amp;</span>edge.namespace()) {
+<a href=#501 id=501 data-nosnippet>501</a>            <span class="prelude-val">Ok</span>(edge)
+<a href=#502 id=502 data-nosnippet>502</a>        } <span class="kw">else </span>{
+<a href=#503 id=503 data-nosnippet>503</a>            <span class="prelude-val">Err</span>(StorageError::EdgeNotFound(edge_id).into())
+<a href=#504 id=504 data-nosnippet>504</a>        }
+<a href=#505 id=505 data-nosnippet>505</a>    }
+<a href=#506 id=506 data-nosnippet>506</a>
+<a href=#507 id=507 data-nosnippet>507</a>    <span class="doccomment">/// Point-in-time node find by label, restricted to `scope` (Issue #3349,
+<a href=#508 id=508 data-nosnippet>508</a>    /// PR2 / test T7). The scoped counterpart of
+<a href=#509 id=509 data-nosnippet>509</a>    /// [`find_nodes_at_time`](Self::find_nodes_at_time): each candidate is
+<a href=#510 id=510 data-nosnippet>510</a>    /// reconstructed at `(valid_time, transaction_time)` first, then filtered by
+<a href=#511 id=511 data-nosnippet>511</a>    /// its (immutable) namespace.
+<a href=#512 id=512 data-nosnippet>512</a>    ///
+<a href=#513 id=513 data-nosnippet>513</a>    /// # Errors
+<a href=#514 id=514 data-nosnippet>514</a>    ///
+<a href=#515 id=515 data-nosnippet>515</a>    /// `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
+<a href=#516 id=516 data-nosnippet>516</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#517 id=517 data-nosnippet>517</a>    </span><span class="kw">pub fn </span>find_nodes_at_time_scoped(
+<a href=#518 id=518 data-nosnippet>518</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#519 id=519 data-nosnippet>519</a>        label: <span class="kw-2">&amp;</span>str,
+<a href=#520 id=520 data-nosnippet>520</a>        valid_time: Timestamp,
+<a href=#521 id=521 data-nosnippet>521</a>        transaction_time: Timestamp,
+<a href=#522 id=522 data-nosnippet>522</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
+<a href=#523 id=523 data-nosnippet>523</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;NodesAtTime&gt; {
+<a href=#524 id=524 data-nosnippet>524</a>        <span class="self">self</span>.validate_scope(scope)<span class="question-mark">?</span>;
+<a href=#525 id=525 data-nosnippet>525</a>        <span class="kw">let </span><span class="kw-2">mut </span>result = <span class="self">self</span>.find_nodes_at_time(label, valid_time, transaction_time)<span class="question-mark">?</span>;
+<a href=#526 id=526 data-nosnippet>526</a>        <span class="kw">if </span>!<span class="macro">matches!</span>(scope, NamespaceScope::All) {
+<a href=#527 id=527 data-nosnippet>527</a>            result
+<a href=#528 id=528 data-nosnippet>528</a>                .nodes
+<a href=#529 id=529 data-nosnippet>529</a>                .retain(|node| scope.contains(<span class="kw-2">&amp;</span>node.namespace()));
+<a href=#530 id=530 data-nosnippet>530</a>        }
+<a href=#531 id=531 data-nosnippet>531</a>        <span class="prelude-val">Ok</span>(result)
+<a href=#532 id=532 data-nosnippet>532</a>    }
+<a href=#533 id=533 data-nosnippet>533</a>
+<a href=#534 id=534 data-nosnippet>534</a>    <span class="doccomment">/// Point-in-time node find by label + property, restricted to `scope`
+<a href=#535 id=535 data-nosnippet>535</a>    /// (Issue #3349, PR2 / test T7). See
+<a href=#536 id=536 data-nosnippet>536</a>    /// [`find_nodes_at_time_scoped`](Self::find_nodes_at_time_scoped).
+<a href=#537 id=537 data-nosnippet>537</a>    ///
+<a href=#538 id=538 data-nosnippet>538</a>    /// # Errors
+<a href=#539 id=539 data-nosnippet>539</a>    ///
+<a href=#540 id=540 data-nosnippet>540</a>    /// `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
+<a href=#541 id=541 data-nosnippet>541</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#542 id=542 data-nosnippet>542</a>    </span><span class="kw">pub fn </span>find_nodes_by_property_at_scoped(
+<a href=#543 id=543 data-nosnippet>543</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#544 id=544 data-nosnippet>544</a>        label: <span class="kw-2">&amp;</span>str,
+<a href=#545 id=545 data-nosnippet>545</a>        property_key: <span class="kw-2">&amp;</span>str,
+<a href=#546 id=546 data-nosnippet>546</a>        property_value: <span class="kw-2">&amp;</span><span class="kw">crate</span>::core::property::PropertyValue,
+<a href=#547 id=547 data-nosnippet>547</a>        valid_time: Timestamp,
+<a href=#548 id=548 data-nosnippet>548</a>        transaction_time: Timestamp,
+<a href=#549 id=549 data-nosnippet>549</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
+<a href=#550 id=550 data-nosnippet>550</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;NodesAtTime&gt; {
+<a href=#551 id=551 data-nosnippet>551</a>        <span class="self">self</span>.validate_scope(scope)<span class="question-mark">?</span>;
+<a href=#552 id=552 data-nosnippet>552</a>        <span class="kw">let </span><span class="kw-2">mut </span>result = <span class="self">self</span>.find_nodes_by_property_at(
+<a href=#553 id=553 data-nosnippet>553</a>            label,
+<a href=#554 id=554 data-nosnippet>554</a>            property_key,
+<a href=#555 id=555 data-nosnippet>555</a>            property_value,
+<a href=#556 id=556 data-nosnippet>556</a>            valid_time,
+<a href=#557 id=557 data-nosnippet>557</a>            transaction_time,
+<a href=#558 id=558 data-nosnippet>558</a>        )<span class="question-mark">?</span>;
+<a href=#559 id=559 data-nosnippet>559</a>        <span class="kw">if </span>!<span class="macro">matches!</span>(scope, NamespaceScope::All) {
+<a href=#560 id=560 data-nosnippet>560</a>            result
+<a href=#561 id=561 data-nosnippet>561</a>                .nodes
+<a href=#562 id=562 data-nosnippet>562</a>                .retain(|node| scope.contains(<span class="kw-2">&amp;</span>node.namespace()));
+<a href=#563 id=563 data-nosnippet>563</a>        }
+<a href=#564 id=564 data-nosnippet>564</a>        <span class="prelude-val">Ok</span>(result)
+<a href=#565 id=565 data-nosnippet>565</a>    }
+<a href=#566 id=566 data-nosnippet>566</a>
+<a href=#567 id=567 data-nosnippet>567</a>    <span class="doccomment">/// Breadth-first traversal from `start` **as of** a bi-temporal point,
+<a href=#568 id=568 data-nosnippet>568</a>    /// honoring the namespace scope boundary (Issue #3349, PR2 / test T7).
+<a href=#569 id=569 data-nosnippet>569</a>    ///
+<a href=#570 id=570 data-nosnippet>570</a>    /// Composes [`traverse_scoped`](Self::traverse_scoped)'s boundary semantics
+<a href=#571 id=571 data-nosnippet>571</a>    /// with point-in-time reconstruction: an edge is crossed only if it existed
+<a href=#572 id=572 data-nosnippet>572</a>    /// at `(valid_time, transaction_time)` AND its namespace ∈ `scope` AND the
+<a href=#573 id=573 data-nosnippet>573</a>    /// target node, reconstructed at that point, exists and has namespace ∈
+<a href=#574 id=574 data-nosnippet>574</a>    /// `scope`. Node/edge state (including namespace, which is immutable) reflects
+<a href=#575 id=575 data-nosnippet>575</a>    /// that coordinate, so a past query is unaffected by later writes.
+<a href=#576 id=576 data-nosnippet>576</a>    ///
+<a href=#577 id=577 data-nosnippet>577</a>    /// Candidate edges come from the current adjacency index and are then
+<a href=#578 id=578 data-nosnippet>578</a>    /// filtered by point-in-time visibility (mirroring the executor's AS OF
+<a href=#579 id=579 data-nosnippet>579</a>    /// traversal, #3225): recalling a since-deleted edge requires anchoring both
+<a href=#580 id=580 data-nosnippet>580</a>    /// dimensions before its deletion.
+<a href=#581 id=581 data-nosnippet>581</a>    ///
+<a href=#582 id=582 data-nosnippet>582</a>    /// # Errors
+<a href=#583 id=583 data-nosnippet>583</a>    ///
+<a href=#584 id=584 data-nosnippet>584</a>    /// - `NOT_FOUND` if `start` did not exist at that point or is outside `scope`.
+<a href=#585 id=585 data-nosnippet>585</a>    /// - `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
+<a href=#586 id=586 data-nosnippet>586</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#587 id=587 data-nosnippet>587</a>    </span><span class="kw">pub fn </span>traverse_scoped_as_of(
+<a href=#588 id=588 data-nosnippet>588</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#589 id=589 data-nosnippet>589</a>        start: NodeId,
+<a href=#590 id=590 data-nosnippet>590</a>        edge_label: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#591 id=591 data-nosnippet>591</a>        max_depth: usize,
+<a href=#592 id=592 data-nosnippet>592</a>        valid_time: Timestamp,
+<a href=#593 id=593 data-nosnippet>593</a>        transaction_time: Timestamp,
+<a href=#594 id=594 data-nosnippet>594</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
+<a href=#595 id=595 data-nosnippet>595</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;NodeId&gt;&gt; {
+<a href=#596 id=596 data-nosnippet>596</a>        <span class="self">self</span>.traverse_scoped_as_of_directed(
+<a href=#597 id=597 data-nosnippet>597</a>            start,
+<a href=#598 id=598 data-nosnippet>598</a>            edge_label,
+<a href=#599 id=599 data-nosnippet>599</a>            TraverseDirection::Outgoing,
+<a href=#600 id=600 data-nosnippet>600</a>            max_depth,
+<a href=#601 id=601 data-nosnippet>601</a>            valid_time,
+<a href=#602 id=602 data-nosnippet>602</a>            transaction_time,
+<a href=#603 id=603 data-nosnippet>603</a>            scope,
+<a href=#604 id=604 data-nosnippet>604</a>        )
+<a href=#605 id=605 data-nosnippet>605</a>    }
+<a href=#606 id=606 data-nosnippet>606</a>
+<a href=#607 id=607 data-nosnippet>607</a>    <span class="doccomment">/// Breadth-first traversal from `start` in a chosen `direction` **as of** a
+<a href=#608 id=608 data-nosnippet>608</a>    /// bi-temporal point, honoring the namespace scope boundary (Issue #3349,
+<a href=#609 id=609 data-nosnippet>609</a>    /// PR3d). Composes
+<a href=#610 id=610 data-nosnippet>610</a>    /// [`traverse_scoped_directed`](Self::traverse_scoped_directed)'s symmetric
+<a href=#611 id=611 data-nosnippet>611</a>    /// boundary semantics with point-in-time reconstruction: a hop is crossed
+<a href=#612 id=612 data-nosnippet>612</a>    /// only if the edge existed at `(valid_time, transaction_time)` AND its
+<a href=#613 id=613 data-nosnippet>613</a>    /// namespace ∈ `scope` AND the node on the other end, reconstructed at that
+<a href=#614 id=614 data-nosnippet>614</a>    /// point, exists and has namespace ∈ `scope`. Node/edge state (including
+<a href=#615 id=615 data-nosnippet>615</a>    /// namespace, which is immutable) reflects that coordinate.
+<a href=#616 id=616 data-nosnippet>616</a>    ///
+<a href=#617 id=617 data-nosnippet>617</a>    /// # Errors
+<a href=#618 id=618 data-nosnippet>618</a>    ///
+<a href=#619 id=619 data-nosnippet>619</a>    /// - `NOT_FOUND` if `start` did not exist at that point or is outside `scope`.
+<a href=#620 id=620 data-nosnippet>620</a>    /// - `NOT_FOUND` / `INVALID_ARGUMENT` if `scope` is invalid.
+<a href=#621 id=621 data-nosnippet>621</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#622 id=622 data-nosnippet>622</a>    #[allow(clippy::too_many_arguments)]
+<a href=#623 id=623 data-nosnippet>623</a>    </span><span class="kw">pub fn </span>traverse_scoped_as_of_directed(
+<a href=#624 id=624 data-nosnippet>624</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#625 id=625 data-nosnippet>625</a>        start: NodeId,
+<a href=#626 id=626 data-nosnippet>626</a>        edge_label: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#627 id=627 data-nosnippet>627</a>        direction: TraverseDirection,
+<a href=#628 id=628 data-nosnippet>628</a>        max_depth: usize,
+<a href=#629 id=629 data-nosnippet>629</a>        valid_time: Timestamp,
+<a href=#630 id=630 data-nosnippet>630</a>        transaction_time: Timestamp,
+<a href=#631 id=631 data-nosnippet>631</a>        scope: <span class="kw-2">&amp;</span>NamespaceScope,
+<a href=#632 id=632 data-nosnippet>632</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;NodeId&gt;&gt; {
+<a href=#633 id=633 data-nosnippet>633</a>        <span class="self">self</span>.validate_scope(scope)<span class="question-mark">?</span>;
+<a href=#634 id=634 data-nosnippet>634</a>        <span class="comment">// The start node must exist at the coordinate AND be in scope.
+<a href=#635 id=635 data-nosnippet>635</a>        </span><span class="kw">let </span>start_node = <span class="self">self</span>.get_node_at_time(start, valid_time, transaction_time)<span class="question-mark">?</span>;
+<a href=#636 id=636 data-nosnippet>636</a>        <span class="kw">if </span>!scope.contains(<span class="kw-2">&amp;</span>start_node.namespace()) {
+<a href=#637 id=637 data-nosnippet>637</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(StorageError::NodeNotFound(start).into());
+<a href=#638 id=638 data-nosnippet>638</a>        }
+<a href=#639 id=639 data-nosnippet>639</a>
+<a href=#640 id=640 data-nosnippet>640</a>        <span class="kw">let </span><span class="kw-2">mut </span>seen: BTreeSet&lt;NodeId&gt; = BTreeSet::new();
+<a href=#641 id=641 data-nosnippet>641</a>        seen.insert(start);
+<a href=#642 id=642 data-nosnippet>642</a>        <span class="kw">let </span><span class="kw-2">mut </span>queue: VecDeque&lt;(NodeId, usize)&gt; = VecDeque::new();
+<a href=#643 id=643 data-nosnippet>643</a>        queue.push_back((start, <span class="number">0</span>));
+<a href=#644 id=644 data-nosnippet>644</a>
+<a href=#645 id=645 data-nosnippet>645</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>((node, depth)) = queue.pop_front() {
+<a href=#646 id=646 data-nosnippet>646</a>            <span class="kw">if </span>depth &gt;= max_depth {
+<a href=#647 id=647 data-nosnippet>647</a>                <span class="kw">continue</span>;
+<a href=#648 id=648 data-nosnippet>648</a>            }
+<a href=#649 id=649 data-nosnippet>649</a>            <span class="kw">let </span><span class="kw-2">mut </span>candidate_edges: Vec&lt;EdgeId&gt; = Vec::new();
+<a href=#650 id=650 data-nosnippet>650</a>            <span class="kw">if </span>direction.follows_outgoing() {
+<a href=#651 id=651 data-nosnippet>651</a>                candidate_edges.extend(<span class="kw">match </span>edge_label {
+<a href=#652 id=652 data-nosnippet>652</a>                    <span class="prelude-val">Some</span>(label) =&gt; <span class="self">self</span>.get_outgoing_edges_with_label(node, label),
+<a href=#653 id=653 data-nosnippet>653</a>                    <span class="prelude-val">None </span>=&gt; <span class="self">self</span>.get_outgoing_edges(node),
+<a href=#654 id=654 data-nosnippet>654</a>                });
+<a href=#655 id=655 data-nosnippet>655</a>            }
+<a href=#656 id=656 data-nosnippet>656</a>            <span class="kw">if </span>direction.follows_incoming() {
+<a href=#657 id=657 data-nosnippet>657</a>                candidate_edges.extend(<span class="kw">match </span>edge_label {
+<a href=#658 id=658 data-nosnippet>658</a>                    <span class="prelude-val">Some</span>(label) =&gt; <span class="self">self</span>.get_incoming_edges_with_label(node, label),
+<a href=#659 id=659 data-nosnippet>659</a>                    <span class="prelude-val">None </span>=&gt; <span class="self">self</span>.get_incoming_edges(node),
+<a href=#660 id=660 data-nosnippet>660</a>                });
+<a href=#661 id=661 data-nosnippet>661</a>            }
+<a href=#662 id=662 data-nosnippet>662</a>            <span class="kw">for </span>edge_id <span class="kw">in </span>candidate_edges {
+<a href=#663 id=663 data-nosnippet>663</a>                <span class="comment">// Point-in-time edge reconstruction: an edge not visible at the
+<a href=#664 id=664 data-nosnippet>664</a>                // coordinate is skipped, exactly like the AS OF executor.
+<a href=#665 id=665 data-nosnippet>665</a>                </span><span class="kw">let </span><span class="prelude-val">Ok</span>(edge) = <span class="self">self</span>.get_edge_at_time(edge_id, valid_time, transaction_time) <span class="kw">else </span>{
+<a href=#666 id=666 data-nosnippet>666</a>                    <span class="kw">continue</span>;
+<a href=#667 id=667 data-nosnippet>667</a>                };
+<a href=#668 id=668 data-nosnippet>668</a>                <span class="kw">if </span>!scope.contains(<span class="kw-2">&amp;</span>edge.namespace()) {
+<a href=#669 id=669 data-nosnippet>669</a>                    <span class="kw">continue</span>;
+<a href=#670 id=670 data-nosnippet>670</a>                }
+<a href=#671 id=671 data-nosnippet>671</a>                <span class="comment">// The node on the *other* end of this edge relative to `node`:
+<a href=#672 id=672 data-nosnippet>672</a>                // the target when we arrived via an outgoing edge, the source
+<a href=#673 id=673 data-nosnippet>673</a>                // when via an incoming edge. `Both` may surface the same edge
+<a href=#674 id=674 data-nosnippet>674</a>                // from either side; the `seen` set dedups the resulting nodes.
+<a href=#675 id=675 data-nosnippet>675</a>                </span><span class="kw">let </span>neighbor = <span class="kw">if </span>edge.source == node {
+<a href=#676 id=676 data-nosnippet>676</a>                    edge.target
+<a href=#677 id=677 data-nosnippet>677</a>                } <span class="kw">else </span>{
+<a href=#678 id=678 data-nosnippet>678</a>                    edge.source
+<a href=#679 id=679 data-nosnippet>679</a>                };
+<a href=#680 id=680 data-nosnippet>680</a>                <span class="kw">let </span><span class="prelude-val">Ok</span>(neighbor_node) =
+<a href=#681 id=681 data-nosnippet>681</a>                    <span class="self">self</span>.get_node_at_time(neighbor, valid_time, transaction_time)
+<a href=#682 id=682 data-nosnippet>682</a>                <span class="kw">else </span>{
+<a href=#683 id=683 data-nosnippet>683</a>                    <span class="kw">continue</span>;
+<a href=#684 id=684 data-nosnippet>684</a>                };
+<a href=#685 id=685 data-nosnippet>685</a>                <span class="kw">if </span>!scope.contains(<span class="kw-2">&amp;</span>neighbor_node.namespace()) {
+<a href=#686 id=686 data-nosnippet>686</a>                    <span class="kw">continue</span>;
+<a href=#687 id=687 data-nosnippet>687</a>                }
+<a href=#688 id=688 data-nosnippet>688</a>                <span class="kw">if </span>seen.insert(neighbor) {
+<a href=#689 id=689 data-nosnippet>689</a>                    queue.push_back((neighbor, depth + <span class="number">1</span>));
+<a href=#690 id=690 data-nosnippet>690</a>                }
+<a href=#691 id=691 data-nosnippet>691</a>            }
+<a href=#692 id=692 data-nosnippet>692</a>        }
+<a href=#693 id=693 data-nosnippet>693</a>        seen.remove(<span class="kw-2">&amp;</span>start);
+<a href=#694 id=694 data-nosnippet>694</a>        <span class="prelude-val">Ok</span>(seen.into_iter().collect())
+<a href=#695 id=695 data-nosnippet>695</a>    }
+<a href=#696 id=696 data-nosnippet>696</a>
+<a href=#697 id=697 data-nosnippet>697</a>    <span class="doccomment">/// Per-namespace current node/edge counts (Issue #3349, design §8).
+<a href=#698 id=698 data-nosnippet>698</a>    ///
+<a href=#699 id=699 data-nosnippet>699</a>    /// Returns one entry per namespace that is either **registered** or holds
+<a href=#700 id=700 data-nosnippet>700</a>    /// at least one entity, sorted by namespace name (the implicit `default`
+<a href=#701 id=701 data-nosnippet>701</a>    /// sorts first only if its name sorts first — it is included whenever it
+<a href=#702 id=702 data-nosnippet>702</a>    /// has members or is listed). Counts are O(1) membership-index reads.
+<a href=#703 id=703 data-nosnippet>703</a>    </span><span class="attr">#[must_use]
+<a href=#704 id=704 data-nosnippet>704</a>    </span><span class="kw">pub fn </span>namespace_counts(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Vec&lt;NamespaceCount&gt; {
+<a href=#705 id=705 data-nosnippet>705</a>        <span class="comment">// Union of registered namespaces and namespaces that currently hold
+<a href=#706 id=706 data-nosnippet>706</a>        // entities, so an empty-but-registered namespace still appears and a
+<a href=#707 id=707 data-nosnippet>707</a>        // populated-but-unregistered one is never dropped.
+<a href=#708 id=708 data-nosnippet>708</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>names: BTreeSet&lt;Namespace&gt; = <span class="self">self</span>.current.populated_namespaces();
+<a href=#709 id=709 data-nosnippet>709</a>        <span class="kw">for </span>info <span class="kw">in </span><span class="self">self</span>.namespaces.list() {
+<a href=#710 id=710 data-nosnippet>710</a>            <span class="comment">// Every registered name (including the implicit `default`) is a valid
+<a href=#711 id=711 data-nosnippet>711</a>            // namespace, so `Namespace::new` always succeeds here; a malformed
+<a href=#712 id=712 data-nosnippet>712</a>            // registry entry is simply skipped rather than panicking.
+<a href=#713 id=713 data-nosnippet>713</a>            </span><span class="kw">if let </span><span class="prelude-val">Ok</span>(ns) = Namespace::new(<span class="kw-2">&amp;</span>info.name) {
+<a href=#714 id=714 data-nosnippet>714</a>                names.insert(ns);
+<a href=#715 id=715 data-nosnippet>715</a>            }
+<a href=#716 id=716 data-nosnippet>716</a>        }
+<a href=#717 id=717 data-nosnippet>717</a>        names
+<a href=#718 id=718 data-nosnippet>718</a>            .into_iter()
+<a href=#719 id=719 data-nosnippet>719</a>            .map(|ns| NamespaceCount {
+<a href=#720 id=720 data-nosnippet>720</a>                node_count: <span class="self">self</span>.current.namespace_node_count(<span class="kw-2">&amp;</span>ns),
+<a href=#721 id=721 data-nosnippet>721</a>                edge_count: <span class="self">self</span>.current.namespace_edge_count(<span class="kw-2">&amp;</span>ns),
+<a href=#722 id=722 data-nosnippet>722</a>                name: ns.into_string(),
+<a href=#723 id=723 data-nosnippet>723</a>            })
+<a href=#724 id=724 data-nosnippet>724</a>            .collect()
+<a href=#725 id=725 data-nosnippet>725</a>    }
+<a href=#726 id=726 data-nosnippet>726</a>}
+<a href=#727 id=727 data-nosnippet>727</a>
+<a href=#728 id=728 data-nosnippet>728</a><span class="doccomment">/// Per-namespace current entity counts (Issue #3349), produced by
+<a href=#729 id=729 data-nosnippet>729</a>/// [`AletheiaDB::namespace_counts`] and surfaced in
+<a href=#730 id=730 data-nosnippet>730</a>/// [`DatabaseStats`](crate::db::DatabaseStats) / schema.
+<a href=#731 id=731 data-nosnippet>731</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Eq)]
+<a href=#732 id=732 data-nosnippet>732</a>#[cfg_attr(feature = <span class="string">"serde"</span>, derive(serde::Serialize))]
+<a href=#733 id=733 data-nosnippet>733</a>#[non_exhaustive]
+<a href=#734 id=734 data-nosnippet>734</a></span><span class="kw">pub struct </span>NamespaceCount {
+<a href=#735 id=735 data-nosnippet>735</a>    <span class="doccomment">/// The namespace name.
+<a href=#736 id=736 data-nosnippet>736</a>    </span><span class="kw">pub </span>name: String,
+<a href=#737 id=737 data-nosnippet>737</a>    <span class="doccomment">/// Current-state node count in this namespace (O(1) membership read).
+<a href=#738 id=738 data-nosnippet>738</a>    </span><span class="kw">pub </span>node_count: usize,
+<a href=#739 id=739 data-nosnippet>739</a>    <span class="doccomment">/// Current-state edge count in this namespace (O(1) membership read).
+<a href=#740 id=740 data-nosnippet>740</a>    </span><span class="kw">pub </span>edge_count: usize,
+<a href=#741 id=741 data-nosnippet>741</a>}
 </code></pre></div></section></main></body></html>

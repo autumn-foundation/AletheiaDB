@@ -750,7 +750,7 @@ carries an engine-reserved key.</li>
 <li><code>INVALID_ARGUMENT</code> if <code>namespace</code> fails validation or <code>properties</code>
 carries an engine-reserved key.</li>
 </ul>
-</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-15" class="impl"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#64-748">Source</a><a href="#impl-AletheiaDB-15" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.get_node_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#140-148">Source</a><h4 class="code-header">pub fn <a href="#method.get_node_scoped" class="fn">get_node_scoped</a>(
+</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-15" class="impl"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#64-726">Source</a><a href="#impl-AletheiaDB-15" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.get_node_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#140-148">Source</a><h4 class="code-header">pub fn <a href="#method.get_node_scoped" class="fn">get_node_scoped</a>(
     &amp;self,
     node_id: <a class="struct" href="../core/id/struct.NodeId.html" title="struct aletheiadb::core::id::NodeId">NodeId</a>,
     scope: &amp;<a class="enum" href="../core/namespace/enum.NamespaceScope.html" title="enum aletheiadb::core::namespace::NamespaceScope">NamespaceScope</a>,
@@ -837,7 +837,7 @@ reachable <em>set</em> (per-path detail — <code>path</code>/<code>depth</code>
 <li><code>NOT_FOUND</code> if <code>start</code> does not exist or is itself outside <code>scope</code>.</li>
 <li><code>NOT_FOUND</code> / <code>INVALID_ARGUMENT</code> if <code>scope</code> is invalid.</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.find_similar_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#422-441">Source</a><h4 class="code-header">pub fn <a href="#method.find_similar_scoped" class="fn">find_similar_scoped</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.find_similar_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#407-424">Source</a><h4 class="code-header">pub fn <a href="#method.find_similar_scoped" class="fn">find_similar_scoped</a>(
     &amp;self,
     query_node_id: <a class="struct" href="../core/id/struct.NodeId.html" title="struct aletheiadb::core::id::NodeId">NodeId</a>,
     k: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.usize.html">usize</a>,
@@ -861,7 +861,7 @@ search.</p>
 <li>The vector-search errors of the underlying index (no index enabled,
 query node missing or lacking the indexed vector).</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.find_similar_by_embedding_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#454-472">Source</a><h4 class="code-header">pub fn <a href="#method.find_similar_by_embedding_scoped" class="fn">find_similar_by_embedding_scoped</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.find_similar_by_embedding_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#437-450">Source</a><h4 class="code-header">pub fn <a href="#method.find_similar_by_embedding_scoped" class="fn">find_similar_by_embedding_scoped</a>(
     &amp;self,
     embedding: &amp;[<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.f32.html">f32</a>],
     k: <a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.usize.html">usize</a>,
@@ -876,7 +876,7 @@ filter-completeness and absent-vector guarantees.</p>
 <li>The vector-search errors of the underlying index (no index enabled,
 embedding dimension mismatch).</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.get_node_at_time_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#488-502">Source</a><h4 class="code-header">pub fn <a href="#method.get_node_at_time_scoped" class="fn">get_node_at_time_scoped</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.get_node_at_time_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#466-480">Source</a><h4 class="code-header">pub fn <a href="#method.get_node_at_time_scoped" class="fn">get_node_at_time_scoped</a>(
     &amp;self,
     node_id: <a class="struct" href="../core/id/struct.NodeId.html" title="struct aletheiadb::core::id::NodeId">NodeId</a>,
     valid_time: <a class="type" href="../core/temporal/type.Timestamp.html" title="type aletheiadb::core::temporal::Timestamp">Timestamp</a>,
@@ -894,7 +894,7 @@ unaffected by later writes.</p>
 <li><code>NOT_FOUND</code> if the node did not exist at that point or is not in <code>scope</code>.</li>
 <li><code>NOT_FOUND</code> / <code>INVALID_ARGUMENT</code> if <code>scope</code> is invalid.</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.get_edge_at_time_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#513-527">Source</a><h4 class="code-header">pub fn <a href="#method.get_edge_at_time_scoped" class="fn">get_edge_at_time_scoped</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.get_edge_at_time_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#491-505">Source</a><h4 class="code-header">pub fn <a href="#method.get_edge_at_time_scoped" class="fn">get_edge_at_time_scoped</a>(
     &amp;self,
     edge_id: <a class="struct" href="../core/id/struct.EdgeId.html" title="struct aletheiadb::core::id::EdgeId">EdgeId</a>,
     valid_time: <a class="type" href="../core/temporal/type.Timestamp.html" title="type aletheiadb::core::temporal::Timestamp">Timestamp</a>,
@@ -908,7 +908,7 @@ unaffected by later writes.</p>
 <li><code>NOT_FOUND</code> if the edge did not exist at that point or is not in <code>scope</code>.</li>
 <li><code>NOT_FOUND</code> / <code>INVALID_ARGUMENT</code> if <code>scope</code> is invalid.</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.find_nodes_at_time_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#539-554">Source</a><h4 class="code-header">pub fn <a href="#method.find_nodes_at_time_scoped" class="fn">find_nodes_at_time_scoped</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.find_nodes_at_time_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#517-532">Source</a><h4 class="code-header">pub fn <a href="#method.find_nodes_at_time_scoped" class="fn">find_nodes_at_time_scoped</a>(
     &amp;self,
     label: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.str.html">str</a>,
     valid_time: <a class="type" href="../core/temporal/type.Timestamp.html" title="type aletheiadb::core::temporal::Timestamp">Timestamp</a>,
@@ -921,7 +921,7 @@ reconstructed at <code>(valid_time, transaction_time)</code> first, then filtere
 its (immutable) namespace.</p>
 <h5 id="errors-41"><a class="doc-anchor" href="#errors-41">§</a>Errors</h5>
 <p><code>NOT_FOUND</code> / <code>INVALID_ARGUMENT</code> if <code>scope</code> is invalid.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.find_nodes_by_property_at_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#564-587">Source</a><h4 class="code-header">pub fn <a href="#method.find_nodes_by_property_at_scoped" class="fn">find_nodes_by_property_at_scoped</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.find_nodes_by_property_at_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#542-565">Source</a><h4 class="code-header">pub fn <a href="#method.find_nodes_by_property_at_scoped" class="fn">find_nodes_by_property_at_scoped</a>(
     &amp;self,
     label: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.str.html">str</a>,
     property_key: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.str.html">str</a>,
@@ -934,7 +934,7 @@ its (immutable) namespace.</p>
 <a href="struct.AletheiaDB.html#method.find_nodes_at_time_scoped" title="method aletheiadb::db::AletheiaDB::find_nodes_at_time_scoped"><code>find_nodes_at_time_scoped</code></a>.</p>
 <h5 id="errors-42"><a class="doc-anchor" href="#errors-42">§</a>Errors</h5>
 <p><code>NOT_FOUND</code> / <code>INVALID_ARGUMENT</code> if <code>scope</code> is invalid.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.traverse_scoped_as_of" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#609-627">Source</a><h4 class="code-header">pub fn <a href="#method.traverse_scoped_as_of" class="fn">traverse_scoped_as_of</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.traverse_scoped_as_of" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#587-605">Source</a><h4 class="code-header">pub fn <a href="#method.traverse_scoped_as_of" class="fn">traverse_scoped_as_of</a>(
     &amp;self,
     start: <a class="struct" href="../core/id/struct.NodeId.html" title="struct aletheiadb::core::id::NodeId">NodeId</a>,
     edge_label: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;&amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.str.html">str</a>&gt;,
@@ -959,7 +959,7 @@ dimensions before its deletion.</p>
 <li><code>NOT_FOUND</code> if <code>start</code> did not exist at that point or is outside <code>scope</code>.</li>
 <li><code>NOT_FOUND</code> / <code>INVALID_ARGUMENT</code> if <code>scope</code> is invalid.</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.traverse_scoped_as_of_directed" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#645-717">Source</a><h4 class="code-header">pub fn <a href="#method.traverse_scoped_as_of_directed" class="fn">traverse_scoped_as_of_directed</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.traverse_scoped_as_of_directed" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#623-695">Source</a><h4 class="code-header">pub fn <a href="#method.traverse_scoped_as_of_directed" class="fn">traverse_scoped_as_of_directed</a>(
     &amp;self,
     start: <a class="struct" href="../core/id/struct.NodeId.html" title="struct aletheiadb::core::id::NodeId">NodeId</a>,
     edge_label: <a class="enum" href="https://doc.rust-lang.org/1.100.1/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;&amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.1/std/primitive.str.html">str</a>&gt;,
@@ -982,7 +982,7 @@ namespace, which is immutable) reflects that coordinate.</p>
 <li><code>NOT_FOUND</code> if <code>start</code> did not exist at that point or is outside <code>scope</code>.</li>
 <li><code>NOT_FOUND</code> / <code>INVALID_ARGUMENT</code> if <code>scope</code> is invalid.</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.namespace_counts" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#726-747">Source</a><h4 class="code-header">pub fn <a href="#method.namespace_counts" class="fn">namespace_counts</a>(&amp;self) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.1/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="struct" href="namespace_query/struct.NamespaceCount.html" title="struct aletheiadb::db::namespace_query::NamespaceCount">NamespaceCount</a>&gt;</h4></section></summary><div class="docblock"><p>Per-namespace current node/edge counts (Issue #3349, design §8).</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.namespace_counts" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#704-725">Source</a><h4 class="code-header">pub fn <a href="#method.namespace_counts" class="fn">namespace_counts</a>(&amp;self) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.1/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="struct" href="namespace_query/struct.NamespaceCount.html" title="struct aletheiadb::db::namespace_query::NamespaceCount">NamespaceCount</a>&gt;</h4></section></summary><div class="docblock"><p>Per-namespace current node/edge counts (Issue #3349, design §8).</p>
 <p>Returns one entry per namespace that is either <strong>registered</strong> or holds
 at least one entity, sorted by namespace name (the implicit <code>default</code>
 sorts first only if its name sorts first — it is included whenever it

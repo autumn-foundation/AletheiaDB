@@ -11,7 +11,7 @@ chain append-only-extends it (rollback/fork detection).</li>
 </ul>
 <p><code>--json</code> emits machine-readable output. Verification failure (or a
 disabled chain) exits non-zero.</p>
-<p>The database is opened via <a href="fn.open_db.html" title="fn aletheia::native_cli::open_db"><code>open_db</code></a>, which honours <code>ALETHEIADB_CONFIG</code>
+<p>The database is opened via <a href="fn.open_configured_db.html" title="fn aletheia::native_cli::open_configured_db"><code>open_configured_db</code></a>, which honours <code>ALETHEIADB_CONFIG</code>
 (a TOML file that can enable the chain with <code>[chain] enabled = true</code>) or
 <code>ALETHEIADB_DATA_DIR</code>. Note that opening by data dir alone does NOT enable
 the chain — a chain-enabled TOML config is required for <code>verify</code> to have a
