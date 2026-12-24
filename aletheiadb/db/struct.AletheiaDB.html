@@ -750,7 +750,7 @@ carries an engine-reserved key.</li>
 <li><code>INVALID_ARGUMENT</code> if <code>namespace</code> fails validation or <code>properties</code>
 carries an engine-reserved key.</li>
 </ul>
-</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-15" class="impl"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#64-726">Source</a><a href="#impl-AletheiaDB-15" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.get_node_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#140-148">Source</a><h4 class="code-header">pub fn <a href="#method.get_node_scoped" class="fn">get_node_scoped</a>(
+</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-15" class="impl"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#64-761">Source</a><a href="#impl-AletheiaDB-15" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.get_node_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#140-148">Source</a><h4 class="code-header">pub fn <a href="#method.get_node_scoped" class="fn">get_node_scoped</a>(
     &amp;self,
     node_id: <a class="struct" href="../core/id/struct.NodeId.html" title="struct aletheiadb::core::id::NodeId">NodeId</a>,
     scope: &amp;<a class="enum" href="../core/namespace/enum.NamespaceScope.html" title="enum aletheiadb::core::namespace::NamespaceScope">NamespaceScope</a>,
@@ -876,7 +876,7 @@ filter-completeness and absent-vector guarantees.</p>
 <li>The vector-search errors of the underlying index (no index enabled,
 embedding dimension mismatch).</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.get_node_at_time_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#466-480">Source</a><h4 class="code-header">pub fn <a href="#method.get_node_at_time_scoped" class="fn">get_node_at_time_scoped</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.get_node_at_time_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#501-515">Source</a><h4 class="code-header">pub fn <a href="#method.get_node_at_time_scoped" class="fn">get_node_at_time_scoped</a>(
     &amp;self,
     node_id: <a class="struct" href="../core/id/struct.NodeId.html" title="struct aletheiadb::core::id::NodeId">NodeId</a>,
     valid_time: <a class="type" href="../core/temporal/type.Timestamp.html" title="type aletheiadb::core::temporal::Timestamp">Timestamp</a>,
@@ -894,7 +894,7 @@ unaffected by later writes.</p>
 <li><code>NOT_FOUND</code> if the node did not exist at that point or is not in <code>scope</code>.</li>
 <li><code>NOT_FOUND</code> / <code>INVALID_ARGUMENT</code> if <code>scope</code> is invalid.</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.get_edge_at_time_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#491-505">Source</a><h4 class="code-header">pub fn <a href="#method.get_edge_at_time_scoped" class="fn">get_edge_at_time_scoped</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.get_edge_at_time_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#526-540">Source</a><h4 class="code-header">pub fn <a href="#method.get_edge_at_time_scoped" class="fn">get_edge_at_time_scoped</a>(
     &amp;self,
     edge_id: <a class="struct" href="../core/id/struct.EdgeId.html" title="struct aletheiadb::core::id::EdgeId">EdgeId</a>,
     valid_time: <a class="type" href="../core/temporal/type.Timestamp.html" title="type aletheiadb::core::temporal::Timestamp">Timestamp</a>,
@@ -908,7 +908,7 @@ unaffected by later writes.</p>
 <li><code>NOT_FOUND</code> if the edge did not exist at that point or is not in <code>scope</code>.</li>
 <li><code>NOT_FOUND</code> / <code>INVALID_ARGUMENT</code> if <code>scope</code> is invalid.</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.find_nodes_at_time_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#517-532">Source</a><h4 class="code-header">pub fn <a href="#method.find_nodes_at_time_scoped" class="fn">find_nodes_at_time_scoped</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.find_nodes_at_time_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#552-567">Source</a><h4 class="code-header">pub fn <a href="#method.find_nodes_at_time_scoped" class="fn">find_nodes_at_time_scoped</a>(
     &amp;self,
     label: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.str.html">str</a>,
     valid_time: <a class="type" href="../core/temporal/type.Timestamp.html" title="type aletheiadb::core::temporal::Timestamp">Timestamp</a>,
@@ -921,7 +921,7 @@ reconstructed at <code>(valid_time, transaction_time)</code> first, then filtere
 its (immutable) namespace.</p>
 <h5 id="errors-41"><a class="doc-anchor" href="#errors-41">§</a>Errors</h5>
 <p><code>NOT_FOUND</code> / <code>INVALID_ARGUMENT</code> if <code>scope</code> is invalid.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.find_nodes_by_property_at_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#542-565">Source</a><h4 class="code-header">pub fn <a href="#method.find_nodes_by_property_at_scoped" class="fn">find_nodes_by_property_at_scoped</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.find_nodes_by_property_at_scoped" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#577-600">Source</a><h4 class="code-header">pub fn <a href="#method.find_nodes_by_property_at_scoped" class="fn">find_nodes_by_property_at_scoped</a>(
     &amp;self,
     label: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.str.html">str</a>,
     property_key: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.str.html">str</a>,
@@ -934,7 +934,7 @@ its (immutable) namespace.</p>
 <a href="struct.AletheiaDB.html#method.find_nodes_at_time_scoped" title="method aletheiadb::db::AletheiaDB::find_nodes_at_time_scoped"><code>find_nodes_at_time_scoped</code></a>.</p>
 <h5 id="errors-42"><a class="doc-anchor" href="#errors-42">§</a>Errors</h5>
 <p><code>NOT_FOUND</code> / <code>INVALID_ARGUMENT</code> if <code>scope</code> is invalid.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.traverse_scoped_as_of" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#587-605">Source</a><h4 class="code-header">pub fn <a href="#method.traverse_scoped_as_of" class="fn">traverse_scoped_as_of</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.traverse_scoped_as_of" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#622-640">Source</a><h4 class="code-header">pub fn <a href="#method.traverse_scoped_as_of" class="fn">traverse_scoped_as_of</a>(
     &amp;self,
     start: <a class="struct" href="../core/id/struct.NodeId.html" title="struct aletheiadb::core::id::NodeId">NodeId</a>,
     edge_label: <a class="enum" href="https://doc.rust-lang.org/1.101.0/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;&amp;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.str.html">str</a>&gt;,
@@ -959,7 +959,7 @@ dimensions before its deletion.</p>
 <li><code>NOT_FOUND</code> if <code>start</code> did not exist at that point or is outside <code>scope</code>.</li>
 <li><code>NOT_FOUND</code> / <code>INVALID_ARGUMENT</code> if <code>scope</code> is invalid.</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.traverse_scoped_as_of_directed" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#623-695">Source</a><h4 class="code-header">pub fn <a href="#method.traverse_scoped_as_of_directed" class="fn">traverse_scoped_as_of_directed</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.traverse_scoped_as_of_directed" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#658-730">Source</a><h4 class="code-header">pub fn <a href="#method.traverse_scoped_as_of_directed" class="fn">traverse_scoped_as_of_directed</a>(
     &amp;self,
     start: <a class="struct" href="../core/id/struct.NodeId.html" title="struct aletheiadb::core::id::NodeId">NodeId</a>,
     edge_label: <a class="enum" href="https://doc.rust-lang.org/1.101.0/core/option/enum.Option.html" title="enum core::option::Option">Option</a>&lt;&amp;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.str.html">str</a>&gt;,
@@ -982,12 +982,12 @@ namespace, which is immutable) reflects that coordinate.</p>
 <li><code>NOT_FOUND</code> if <code>start</code> did not exist at that point or is outside <code>scope</code>.</li>
 <li><code>NOT_FOUND</code> / <code>INVALID_ARGUMENT</code> if <code>scope</code> is invalid.</li>
 </ul>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.namespace_counts" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#704-725">Source</a><h4 class="code-header">pub fn <a href="#method.namespace_counts" class="fn">namespace_counts</a>(&amp;self) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.101.0/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="struct" href="namespace_query/struct.NamespaceCount.html" title="struct aletheiadb::db::namespace_query::NamespaceCount">NamespaceCount</a>&gt;</h4></section></summary><div class="docblock"><p>Per-namespace current node/edge counts (Issue #3349, design §8).</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.namespace_counts" class="method"><a class="src rightside" href="../../src/aletheiadb/db/namespace_query.rs.html#739-760">Source</a><h4 class="code-header">pub fn <a href="#method.namespace_counts" class="fn">namespace_counts</a>(&amp;self) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.101.0/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="struct" href="namespace_query/struct.NamespaceCount.html" title="struct aletheiadb::db::namespace_query::NamespaceCount">NamespaceCount</a>&gt;</h4></section></summary><div class="docblock"><p>Per-namespace current node/edge counts (Issue #3349, design §8).</p>
 <p>Returns one entry per namespace that is either <strong>registered</strong> or holds
 at least one entity, sorted by namespace name (the implicit <code>default</code>
 sorts first only if its name sorts first — it is included whenever it
 has members or is listed). Counts are O(1) membership-index reads.</p>
-</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-16" class="impl"><a class="src rightside" href="../../src/aletheiadb/db/ops.rs.html#48-1786">Source</a><a href="#impl-AletheiaDB-16" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.create_node" class="method"><a class="src rightside" href="../../src/aletheiadb/db/ops.rs.html#78-80">Source</a><h4 class="code-header">pub fn <a href="#method.create_node" class="fn">create_node</a>(
+</div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-16" class="impl"><a class="src rightside" href="../../src/aletheiadb/db/ops.rs.html#48-1794">Source</a><a href="#impl-AletheiaDB-16" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.create_node" class="method"><a class="src rightside" href="../../src/aletheiadb/db/ops.rs.html#78-80">Source</a><h4 class="code-header">pub fn <a href="#method.create_node" class="fn">create_node</a>(
     &amp;self,
     label: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.str.html">str</a>,
     properties: <a class="struct" href="../core/property/map/struct.PropertyMap.html" title="struct aletheiadb::core::property::map::PropertyMap">PropertyMap</a>,
@@ -1767,7 +1767,7 @@ candidate set.</p>
 reconstruction runs only for candidates whose at-time label matches.
 A dedicated temporal label index is a deliberate follow-up if this
 path proves too slow at scale.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.find_nodes_by_property_at" class="method"><a class="src rightside" href="../../src/aletheiadb/db/ops.rs.html#1536-1550">Source</a><h4 class="code-header">pub fn <a href="#method.find_nodes_by_property_at" class="fn">find_nodes_by_property_at</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.find_nodes_by_property_at" class="method"><a class="src rightside" href="../../src/aletheiadb/db/ops.rs.html#1544-1558">Source</a><h4 class="code-header">pub fn <a href="#method.find_nodes_by_property_at" class="fn">find_nodes_by_property_at</a>(
     &amp;self,
     label: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.str.html">str</a>,
     property_key: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.str.html">str</a>,
@@ -1791,14 +1791,14 @@ until its valid time arrives.</p>
 <p>See <a href="struct.AletheiaDB.html#method.find_nodes_at_time" title="method aletheiadb::db::AletheiaDB::find_nodes_at_time"><code>find_nodes_at_time</code></a> for ordering,
 completeness (including the candidate cap and
 <a href="ops/struct.NodesAtTime.html#structfield.sampled" title="field aletheiadb::db::ops::NodesAtTime::sampled"><code>NodesAtTime::sampled</code></a>), and performance characteristics.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.unique_constraint" class="method"><a class="src rightside" href="../../src/aletheiadb/db/ops.rs.html#1654-1660">Source</a><h4 class="code-header">pub fn <a href="#method.unique_constraint" class="fn">unique_constraint</a>(
+</div></details><details class="toggle method-toggle" open><summary><section id="method.unique_constraint" class="method"><a class="src rightside" href="../../src/aletheiadb/db/ops.rs.html#1662-1668">Source</a><h4 class="code-header">pub fn <a href="#method.unique_constraint" class="fn">unique_constraint</a>(
     &amp;self,
     label: impl <a class="trait" href="https://doc.rust-lang.org/1.101.0/core/convert/trait.Into.html" title="trait core::convert::Into">Into</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.101.0/alloc/string/struct.String.html" title="struct alloc::string::String">String</a>&gt;,
     property: impl <a class="trait" href="https://doc.rust-lang.org/1.101.0/core/convert/trait.Into.html" title="trait core::convert::Into">Into</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.101.0/alloc/string/struct.String.html" title="struct alloc::string::String">String</a>&gt;,
 ) -&gt; <a class="struct" href="constraint_builder/struct.UniqueConstraintBuilder.html" title="struct aletheiadb::db::constraint_builder::UniqueConstraintBuilder">UniqueConstraintBuilder</a>&lt;'_&gt;</h4></section></summary><div class="docblock"><p>Begin building a uniqueness constraint for a label+property pair.</p>
 <p>Call <code>.enable()</code> on the returned builder to activate the constraint.</p>
 <h5 id="example-13"><a class="doc-anchor" href="#example-13">§</a>Example</h5>
-<div class="example-wrap"><pre class="rust rust-example-rendered"><code>db.unique_constraint(<span class="string">"Person"</span>, <span class="string">"email"</span>).enable()<span class="question-mark">?</span>;</code></pre></div></div></details><details class="toggle method-toggle" open><summary><section id="method.disable_unique_constraint" class="method"><a class="src rightside" href="../../src/aletheiadb/db/ops.rs.html#1718-1750">Source</a><h4 class="code-header">pub fn <a href="#method.disable_unique_constraint" class="fn">disable_unique_constraint</a>(
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code>db.unique_constraint(<span class="string">"Person"</span>, <span class="string">"email"</span>).enable()<span class="question-mark">?</span>;</code></pre></div></div></details><details class="toggle method-toggle" open><summary><section id="method.disable_unique_constraint" class="method"><a class="src rightside" href="../../src/aletheiadb/db/ops.rs.html#1726-1758">Source</a><h4 class="code-header">pub fn <a href="#method.disable_unique_constraint" class="fn">disable_unique_constraint</a>(
     &amp;self,
     label: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.str.html">str</a>,
     property: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.101.0/std/primitive.str.html">str</a>,
@@ -1807,7 +1807,7 @@ completeness (including the candidate cap and
 <h5 id="errors-52"><a class="doc-anchor" href="#errors-52">§</a>Errors</h5>
 <p><code>TransactionError::ReadOnlyReplica</code> on a replica, or a WAL error if the
 drop record is not confirmed durable.</p>
-</div></details><details class="toggle method-toggle" open><summary><section id="method.list_unique_constraints" class="method"><a class="src rightside" href="../../src/aletheiadb/db/ops.rs.html#1783-1785">Source</a><h4 class="code-header">pub fn <a href="#method.list_unique_constraints" class="fn">list_unique_constraints</a>(&amp;self) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.101.0/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;(<a class="struct" href="https://doc.rust-lang.org/1.101.0/alloc/string/struct.String.html" title="struct alloc::string::String">String</a>, <a class="struct" href="https://doc.rust-lang.org/1.101.0/alloc/string/struct.String.html" title="struct alloc::string::String">String</a>)&gt;</h4></section></summary><div class="docblock"><p>List all active uniqueness constraints as <code>(label, property)</code> string pairs.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.list_unique_constraints" class="method"><a class="src rightside" href="../../src/aletheiadb/db/ops.rs.html#1791-1793">Source</a><h4 class="code-header">pub fn <a href="#method.list_unique_constraints" class="fn">list_unique_constraints</a>(&amp;self) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.101.0/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;(<a class="struct" href="https://doc.rust-lang.org/1.101.0/alloc/string/struct.String.html" title="struct alloc::string::String">String</a>, <a class="struct" href="https://doc.rust-lang.org/1.101.0/alloc/string/struct.String.html" title="struct alloc::string::String">String</a>)&gt;</h4></section></summary><div class="docblock"><p>List all active uniqueness constraints as <code>(label, property)</code> string pairs.</p>
 </div></details></div></details><details class="toggle implementors-toggle" open><summary><section id="impl-AletheiaDB-17" class="impl"><a class="src rightside" href="../../src/aletheiadb/db/pitr.rs.html#653-1001">Source</a><a href="#impl-AletheiaDB-17" class="anchor">§</a><h3 class="code-header">impl <a class="struct" href="struct.AletheiaDB.html" title="struct aletheiadb::db::AletheiaDB">AletheiaDB</a></h3></section></summary><div class="impl-items"><details class="toggle method-toggle" open><summary><section id="method.restore_to_data_dir_at" class="method"><a class="src rightside" href="../../src/aletheiadb/db/pitr.rs.html#680-846">Source</a><h4 class="code-header">pub fn <a href="#method.restore_to_data_dir_at" class="fn">restore_to_data_dir_at</a>(
     albk: &amp;<a class="struct" href="https://doc.rust-lang.org/1.101.0/std/path/struct.Path.html" title="struct std::path::Path">Path</a>,
     wal_archive: &amp;<a class="struct" href="https://doc.rust-lang.org/1.101.0/std/path/struct.Path.html" title="struct std::path::Path">Path</a>,
