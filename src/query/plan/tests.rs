@@ -49,7 +49,7 @@ fn test_has_traversal() {
     let traverse = LogicalOp::unary(
         UnaryOp::Traverse {
             direction: Direction::Outgoing,
-            label: None,
+            labels: vec![],
             depth: TraversalDepth::Exact(1),
         },
         LogicalOp::Scan(ScanOp::NodeLookup(vec![])),

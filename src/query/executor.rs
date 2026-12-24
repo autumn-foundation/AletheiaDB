@@ -811,7 +811,7 @@ impl QueryExecutor {
     ) -> Result<Box<dyn ResultIterator>> {
         let PhysicalOp::IndexedTraversal {
             direction,
-            label,
+            labels,
             min_depth,
             depth,
             temporal_context,
@@ -823,7 +823,7 @@ impl QueryExecutor {
         let mut traversal = iterators::TraversalIterator::new(
             input_iter,
             *direction,
-            label.clone(),
+            labels.clone(),
             *min_depth,
             *depth,
             Arc::clone(&self.current),

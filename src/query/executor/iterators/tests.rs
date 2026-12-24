@@ -3466,7 +3466,7 @@ fn test_optional_apply_matched_rows_pass_through() {
         input,
         vec![OptionalPhysicalStep::Traverse {
             direction: Direction::Outgoing,
-            label: Some("KNOWS".to_string()),
+            labels: vec!["KNOWS".to_string()],
             min_depth: 1,
             depth: 1,
             temporal_context: None,
@@ -3538,7 +3538,7 @@ fn test_optional_apply_inner_error_abandons_seed() {
         input,
         vec![OptionalPhysicalStep::Traverse {
             direction: Direction::Outgoing,
-            label: Some("KNOWS".to_string()),
+            labels: vec!["KNOWS".to_string()],
             min_depth: 1,
             depth: 1,
             temporal_context: None,
@@ -3674,7 +3674,7 @@ fn temporal_hop_at(
     let mut iter = TraversalIterator::new(
         input,
         direction,
-        label.map(str::to_string),
+        label.map(str::to_string).into_iter().collect(),
         1,
         1,
         Arc::clone(&storages.0),

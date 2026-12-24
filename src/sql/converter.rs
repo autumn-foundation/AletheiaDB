@@ -647,6 +647,7 @@ impl SqlConverter {
                         QueryOp::TraverseOut { .. }
                             | QueryOp::TraverseIn { .. }
                             | QueryOp::TraverseBoth { .. }
+                            | QueryOp::TraverseAnyOf { .. }
                     )
                 });
 
