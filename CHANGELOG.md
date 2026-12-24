@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Source track record (experimental, `semantic-temporal`):
+  `AletheiaDB::source_track_record(&TrackRecordQuery)` answers "how often has
+  this source been right?". Every property value a write set is a claim that
+  later writes leave standing (`holds`), overtake (`outdated`), correct
+  (`mistaken`) or delete (`withdrawn`). Per source: the counts, the mistakes
+  with the write that corrected each, stated confidence against outcome, and
+  the confidence its record supports. Read-only.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`
