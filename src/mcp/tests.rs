@@ -16030,6 +16030,49 @@ mod budget_tests {
         assert_eq!(retry["id"], json!(id));
     }
 
+    /// Issue #4093: with a few small nodes the token re-issue of a `query` fits
+    /// with no bytes to spare, and the byte re-issue used to be refused with a
+    /// minimum 4 bytes higher.
+    #[test]
+    fn reissue_at_min_viable_bytes_succeeds() {
+        for nodes in 1..=12 {
+            let server = create_test_server();
+            for i in 0..nodes {
+                let (created, is_error) = dispatch_json(
+                    &server,
+                    "create_node",
+                    json!({
+                        "label": "P",
+                        "properties": { "name": format!("n{i}"), "bio": "z".repeat(100) }
+                    }),
+                );
+                assert!(!is_error, "{created}");
+            }
+            let query = |budget: Value| {
+                let mut args = json!({ "language": "aql", "query": "MATCH (n:P) RETURN n" });
+                args.as_object_mut()
+                    .unwrap()
+                    .extend(budget.as_object().unwrap().clone());
+                dispatch_json(&server, "query", args)
+            };
+
+            let (value, is_error) = query(json!({ "max_response_tokens": 1 }));
+            assert!(is_error, "tiny budget must error first: {value}");
+            let details = &value["error"]["details"];
+            let tokens = details["min_viable_tokens"].as_u64().unwrap();
+            let bytes = details["min_viable_bytes"].as_u64().unwrap();
+
+            for budget in [
+                json!({ "max_response_tokens": tokens }),
+                json!({ "max_response_bytes": bytes }),
+                json!({ "max_response_tokens": tokens, "max_response_bytes": bytes }),
+            ] {
+                let (retry, is_error) = query(budget.clone());
+                assert!(!is_error, "{nodes} nodes, re-issue at {budget}: {retry}");
+            }
+        }
+    }
+
     // ---- T5: byte budget holds for multibyte/unicode property payloads -----
 
     #[test]
