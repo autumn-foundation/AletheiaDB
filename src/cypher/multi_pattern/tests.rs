@@ -1293,3 +1293,58 @@ proptest::proptest! {
         );
     }
 }
+
+/// One `P` node per value of `ks`, plus one `Q` node to pair them with.
+fn numeric_db(ks: &[PropertyValue]) -> AletheiaDB {
+    let db = AletheiaDB::new().unwrap();
+    for k in ks {
+        let props = crate::core::property::PropertyMapBuilder::new()
+            .insert("k", k.clone())
+            .build();
+        db.create_node("P", props).unwrap();
+    }
+    db.create_node(
+        "Q",
+        crate::core::property::PropertyMapBuilder::new().build(),
+    )
+    .unwrap();
+    db
+}
+
+#[test]
+fn distinct_merges_equal_numbers_of_either_type() {
+    use PropertyValue::{Float, Int};
+    for (a, b) in [
+        (Int(2), Float(2.0)),
+        (Float(2.0), Int(2)),
+        (Int(0), Float(-0.0)),
+        (Float(0.0), Float(-0.0)),
+    ] {
+        let db = numeric_db(&[a.clone(), b.clone()]);
+        let rows = db
+            .execute_cypher("MATCH (n:P), (m:Q) RETURN DISTINCT n.k")
+            .unwrap()
+            .collect_all()
+            .unwrap();
+        assert_eq!(rows.len(), 1, "{a:?} and {b:?} are one value");
+    }
+}
+
+#[test]
+fn distinct_keeps_different_values_and_entities_apart() {
+    let db = numeric_db(&[
+        PropertyValue::Int(2),
+        PropertyValue::Float(2.5),
+        PropertyValue::from("2"),
+        PropertyValue::Bool(true),
+        PropertyValue::Null,
+    ]);
+    let count = |query: &str| {
+        let rows = db.execute_cypher(query).unwrap().collect_all().unwrap();
+        rows.len()
+    };
+    assert_eq!(count("MATCH (n:P), (m:Q) RETURN DISTINCT n.k"), 5);
+    // The node is part of the row, so equal `m.k` values do not merge rows.
+    assert_eq!(count("MATCH (n:P), (m:Q) RETURN DISTINCT n, m.k"), 5);
+    assert_eq!(count("MATCH (n:P), (m:Q) RETURN DISTINCT m.k"), 1);
+}

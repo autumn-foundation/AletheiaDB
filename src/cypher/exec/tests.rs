@@ -767,6 +767,24 @@ fn unwind_distinct_dedups() {
 }
 
 #[test]
+fn unwind_distinct_merges_equal_numbers_of_either_type() {
+    // The first occurrence names the row.
+    assert_eq!(
+        run_unwind("UNWIND [2, 2.0, 0.0, 0, 2.5] AS x RETURN DISTINCT x"),
+        vec![
+            PropertyValue::Int(2),
+            PropertyValue::Float(0.0),
+            PropertyValue::Float(2.5)
+        ]
+    );
+    // Elements of a nested list compare the same way.
+    assert_eq!(
+        run_unwind("UNWIND [[1, 2], [1.0, 2.0], [2, 1]] AS x RETURN DISTINCT x").len(),
+        2
+    );
+}
+
+#[test]
 fn unwind_skip_and_limit_paginate() {
     assert_eq!(
         run_unwind("UNWIND [1, 2, 3, 4] AS x RETURN x SKIP 1 LIMIT 2"),

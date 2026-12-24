@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `RETURN DISTINCT` in multi-variable Cypher `MATCH`, in Cypher `UNWIND` and in
+  AQL that returns properties of several variables no longer keeps equal
+  numbers of different types apart (#4076). `2` and `2.0` are one value, and so
+  are `0` and `-0.0`, as grouping and `count(DISTINCT ...)` already said. The
+  first occurrence is the one returned. Lists inside a row or a grouping key
+  compare the same way, element by element.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`

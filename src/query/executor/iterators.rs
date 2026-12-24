@@ -4161,46 +4161,6 @@ fn compare_property(a: &PropertyValue, b: &PropertyValue) -> std::cmp::Ordering 
     }
 }
 
-/// A hashable, `Eq` projection of a scalar property value used both for
-/// grouping keys and for `DISTINCT` deduplication of aggregate arguments.
-/// Floats are keyed by their bit pattern (total order); non-scalar values fall
-/// back to their debug representation. A string shares the property's
-/// allocation, so building a key for a row copies no text.
-#[derive(PartialEq, Eq, Hash)]
-enum GroupKeyValue {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Float(u64),
-    Str(Arc<str>),
-    Other(String),
-}
-
-impl GroupKeyValue {
-    fn from_property(value: Option<&PropertyValue>) -> Self {
-        match value {
-            None | Some(PropertyValue::Null) => GroupKeyValue::Null,
-            Some(PropertyValue::Bool(b)) => GroupKeyValue::Bool(*b),
-            Some(PropertyValue::Int(i)) => GroupKeyValue::Int(*i),
-            Some(PropertyValue::Float(f)) => Self::float_key(*f),
-            Some(PropertyValue::String(s)) => GroupKeyValue::Str(Arc::clone(s)),
-            Some(other) => GroupKeyValue::Other(format!("{other:?}")),
-        }
-    }
-
-    /// Map a float to a grouping/DISTINCT key, canonicalizing `-0.0 -> 0.0`
-    /// (signed zeros group together) and unifying an integral float with the
-    /// equal integer (so `1` and `1.0` land in the same group / distinct set).
-    fn float_key(f: f64) -> Self {
-        let f = if f == 0.0 { 0.0 } else { f };
-        if f.is_finite() && f.fract() == 0.0 && f >= i64::MIN as f64 && f <= i64::MAX as f64 {
-            GroupKeyValue::Int(f as i64)
-        } else {
-            GroupKeyValue::Float(f.to_bits())
-        }
-    }
-}
-
 /// The resolved per-row input to one aggregate, computed once per row in
 /// [`AggregateIterator::drain`].
 enum AggInput<'a> {
@@ -4218,7 +4178,7 @@ struct AggAccumulator {
     func: AggregateFunc,
     distinct: bool,
     /// Values already counted, for the `DISTINCT` quantifier.
-    seen: HashSet<GroupKeyValue>,
+    seen: HashSet<ValueKey>,
     count: i64,
     /// Integer running sum (i128 headroom against overflow) for all-integer sums.
     sum_i: i128,
@@ -4273,7 +4233,7 @@ impl AggAccumulator {
         };
 
         if self.distinct {
-            let key = GroupKeyValue::from_property(Some(v));
+            let key = ValueKey::from_property(Some(v));
             if !self.seen.insert(key) {
                 return;
             }
@@ -4406,7 +4366,7 @@ impl AggregateIterator {
 
         // Groups in discovery order, and each key tuple's position in it.
         let mut groups: Vec<AggGroup> = Vec::new();
-        let mut positions: HashMap<Vec<GroupKeyValue>, usize> = HashMap::new();
+        let mut positions: HashMap<Vec<ValueKey>, usize> = HashMap::new();
         let new_accumulators = || self.aggregates.iter().map(AggAccumulator::new).collect();
 
         // A global aggregation always yields exactly one row, even over empty
@@ -4420,7 +4380,7 @@ impl AggregateIterator {
         }
 
         // One buffer for the current row's key. Only a new group keeps it.
-        let mut key: Vec<GroupKeyValue> = Vec::with_capacity(self.group_keys.len());
+        let mut key: Vec<ValueKey> = Vec::with_capacity(self.group_keys.len());
         while let Some(row) = input.next() {
             let row = row?;
             let value_of = |name: &str| {
@@ -4431,7 +4391,7 @@ impl AggregateIterator {
             key.extend(
                 self.group_keys
                     .iter()
-                    .map(|gk| GroupKeyValue::from_property(value_of(&gk.property_key))),
+                    .map(|gk| ValueKey::from_property(value_of(&gk.property_key))),
             );
 
             let position = match positions.get(key.as_slice()) {
@@ -5154,8 +5114,9 @@ enum DistinctRowKey {
     /// Keyed by the row's entity identity (node/edge id, or `None` for a null
     /// binding).
     Entity(Option<EntityId>),
-    /// A computed row, keyed by its bound entities and its rendered columns.
-    Computed(Vec<Option<EntityId>>, String),
+    /// A computed row, keyed by its bound entities and its column values. Every
+    /// row of one query has the same columns, so their names add nothing.
+    Computed(Vec<Option<EntityId>>, Vec<ValueKey>),
 }
 
 /// `RETURN DISTINCT` iterator: yields each distinct row once, preserving first
@@ -5184,7 +5145,13 @@ impl DistinctIterator {
             .flatten()
             .map(|(_, entity)| entity.id())
             .collect();
-        DistinctRowKey::Computed(bound, format!("{:?}", row.columns))
+        let columns = row
+            .columns
+            .iter()
+            .flatten()
+            .map(|(_, value)| ValueKey::new(value))
+            .collect();
+        DistinctRowKey::Computed(bound, columns)
     }
 }
 
@@ -5909,7 +5876,9 @@ impl ResultIterator for CountIterator {
     }
 }
 
+mod value_key;
 mod variables;
+pub(crate) use value_key::ValueKey;
 pub use variables::VariableIterator;
 
 #[cfg(test)]

@@ -220,6 +220,9 @@ can be produced. The suite pins the exact variant and a message substring.
   (`DEFAULT_MAX_TRAVERSAL_DEPTH`).
 - **`RETURN DISTINCT <scalar projection>`** deduplicates by entity id, not the
   projected value (property projection is not yet lowered into the row model).
+  Multi-variable `MATCH` and `UNWIND` compare the projected values. They use
+  the grouping rules: `2` and `2.0` are one value, and so are `0` and `-0.0`
+  (#4076).
 - **Multi-variable `MATCH`** (`MATCH (a),(b) RETURN a, b`, #549) uses its own
   evaluator (`src/cypher/multi_pattern.rs`). It rejects `OPTIONAL MATCH`,
   `WITH`, `AS OF`, aggregates, and variable-length relationships. The number

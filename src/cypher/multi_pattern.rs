@@ -82,7 +82,7 @@ use crate::core::hasher::IdHashBuilder;
 use crate::core::id::{EdgeId, NodeId};
 use crate::core::property::PropertyValue;
 use crate::db::AletheiaDB;
-use crate::query::executor::iterators::ResolvedKeys;
+use crate::query::executor::iterators::{ResolvedKeys, ValueKey};
 use crate::query::executor::{EntityResult, QueryResults, QueryRow, ResultIterator};
 use crate::query::limits::{LimitDimension, QueryResourceLimits};
 
@@ -2177,26 +2177,18 @@ fn compare_order_keys(
     Ordering::Equal
 }
 
-/// Compute a stable string identity for a projected row, used for `DISTINCT`
-/// dedup: bound entity ids plus scalar column values.
-///
-/// A string key is used because [`PropertyValue`] contains float/vector
-/// payloads and does not implement `Hash`/`Eq`; the `{:?}` rendering is
-/// deterministic, so equal rows produce equal keys.
-fn row_dedup_key(row: &QueryRow) -> String {
-    let mut key = String::new();
-    if let Some(bindings) = &row.bindings {
-        for (name, entity) in bindings {
-            let (kind, id) = entity_kind_id(entity);
-            key.push_str(&format!("b:{name}={kind}:{id};"));
-        }
-    }
-    if let Some(columns) = &row.columns {
-        for (name, value) in columns {
-            key.push_str(&format!("c:{name}={value:?};"));
-        }
-    }
-    key
+/// The identity of a projected row for `DISTINCT`: its bound entities, then
+/// its column values. Every row of one statement has the same bindings and
+/// columns in the same order, so their names add nothing.
+type RowKey = (Vec<(u8, u64)>, Vec<ValueKey>);
+
+fn row_dedup_key(row: &QueryRow) -> RowKey {
+    let entities = row.bindings.iter().flatten();
+    let columns = row.columns.iter().flatten();
+    (
+        entities.map(|(_, e)| entity_kind_id(e)).collect(),
+        columns.map(|(_, v)| ValueKey::new(v)).collect(),
+    )
 }
 
 /// A `(kind_tag, id)` identity for an entity result.
@@ -2213,7 +2205,7 @@ fn entity_kind_id(entity: &EntityResult) -> (u8, u64) {
 /// Deduplicate projected rows by their stable key (first occurrence wins),
 /// using a [`HashSet`] for O(n) total work (FIX #8).
 fn distinct_rows(rows: Vec<(Binding, QueryRow)>) -> Vec<(Binding, QueryRow)> {
-    let mut seen: HashSet<String> = HashSet::with_capacity(rows.len());
+    let mut seen: HashSet<RowKey> = HashSet::with_capacity(rows.len());
     let mut out = Vec::with_capacity(rows.len());
     for (binding, row) in rows {
         if seen.insert(row_dedup_key(&row)) {

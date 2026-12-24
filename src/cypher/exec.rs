@@ -45,6 +45,7 @@ use std::sync::Arc;
 use crate::core::error::Result as CoreResult;
 use crate::core::property::PropertyValue;
 use crate::query::Query;
+use crate::query::executor::iterators::ValueKey;
 use crate::query::executor::{QueryResults, QueryRow, ResultIterator};
 
 use super::ast::{
@@ -793,18 +794,15 @@ fn project_element(
 
 /// Deduplicate projected rows by their output column tuple (first wins).
 ///
-/// Equality is `PropertyValue`'s, so `Int(1)` and `Float(1.0)` are treated as
-/// *distinct* rows -- an intentional divergence from openCypher numeric
-/// coercion, consistent with AletheiaDB's DB-wide `PropertyValue` equality.
-fn distinct_rows(rows: Vec<UnwindRow>) -> Vec<UnwindRow> {
-    let mut out: Vec<UnwindRow> = Vec::with_capacity(rows.len());
-    for (value, columns) in rows {
-        if out.iter().any(|(_, existing)| existing == &columns) {
-            continue;
-        }
-        out.push((value, columns));
-    }
-    out
+/// Values compare as grouping compares them, so `1` and `1.0` are one row
+/// (Issue #4076).
+fn distinct_rows(mut rows: Vec<UnwindRow>) -> Vec<UnwindRow> {
+    let mut seen: HashSet<Vec<ValueKey>> = HashSet::with_capacity(rows.len());
+    rows.retain(|(_, columns)| {
+        let key = columns.iter().map(|(_, value)| ValueKey::new(value));
+        seen.insert(key.collect())
+    });
+    rows
 }
 
 /// Sort projected rows by their unwound value.
