@@ -376,7 +376,7 @@ just worktree-pr "Title" "Desc"   # Create PR from worktree
 ```bash
 just build             # Build debug
 just build-release     # Build release
-just run               # Run debug build
+cargo run --bin aletheia  # Run the CLI (debug build)
 ```
 
 ### Benchmarking & Profiling
@@ -390,15 +390,14 @@ just flamegraph        # Generate flamegraph
 ### Documentation
 
 ```bash
-just doc               # Generate docs
-just doc-open          # Generate and open docs
+just doc               # Generate and open API docs
+just doc-check         # Build docs without opening them
 ```
 
 ### Clean
 
 ```bash
-just clean             # Clean build artifacts
-just clean-all         # Clean everything (including caches)
+just clean             # Clean build artifacts (cargo clean)
 ```
 
 See `justfile` for complete list of commands.

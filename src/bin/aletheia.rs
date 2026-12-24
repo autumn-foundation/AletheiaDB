@@ -47,11 +47,6 @@ mod native_cli {
     const DAEMON_BIN_NAME: &str = "aletheia-daemon";
     /// The stdio proxy MCP clients run in daemon-client mode.
     const MCP_PROXY_BIN_NAME: &str = "aletheia-mcp";
-    /// The daemon's single-owner lock inside the data directory. Must match
-    /// `aletheia_server::daemon::LOCK_FILE_NAME`; the CLI cannot depend on that
-    /// crate (it would be a dependency cycle), so the name is duplicated here
-    /// and pinned by a test.
-    const DAEMON_LOCK_FILE_NAME: &str = "daemon.lock";
 
     /// Which server binary the daemon runs.
     ///
@@ -2458,13 +2453,7 @@ Usage:\n\
         if let Some(dir) = aletheiadb::config::data_dir_from_env()
             && let Some(pid) = live_daemon_owner(&dir)
         {
-            return Err(format!(
-                "data directory '{}' is owned by a running AletheiaDB daemon (pid {pid}). \
-                 Opening it here would make this command a second writer. Use the daemon's \
-                 HTTP or MCP surface (`aletheia daemon status` shows the URLs), or stop it \
-                 first with `aletheia daemon stop`.",
-                dir.display()
-            ));
+            return Err(aletheiadb::daemon_lock::already_owned_message(&dir, pid));
         }
         AletheiaDB::open_from_env().map_err(|e| format!("failed to initialize database: {e}"))
     }
@@ -2473,44 +2462,11 @@ Usage:\n\
     ///
     /// Returns `None` for an absent, unreadable, malformed, or stale lock file:
     /// a lock left behind by a crashed daemon must never brick the CLI, so
-    /// liveness is checked rather than mere file existence.
+    /// liveness is checked rather than mere file existence. A lock that records
+    /// this process's own pid is also stale: the CLI never claims a directory,
+    /// so the pid of a dead daemon was reused.
     fn live_daemon_owner(data_dir: &Path) -> Option<u32> {
-        let raw = fs::read_to_string(data_dir.join(DAEMON_LOCK_FILE_NAME)).ok()?;
-        let pid = raw.trim().parse::<u32>().ok()?;
-        (pid != std::process::id() && pid_is_alive(pid)).then_some(pid)
-    }
-
-    /// Whether a process id currently exists.
-    ///
-    /// `kill(pid, 0)` delivers no signal; it performs only the existence and
-    /// permission check, and unlike `/proc` it works on every Unix.
-    #[cfg(unix)]
-    fn pid_is_alive(pid: u32) -> bool {
-        // SAFETY: `libc::kill` with signal 0 accesses no memory (both arguments
-        // are plain integers) and delivers no signal. A nonexistent pid returns
-        // -1 with ESRCH, which maps to `false`.
-        if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
-            return true;
-        }
-        // EPERM means the process exists but is owned by another user.
-        io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-
-    /// Windows counterpart of [`pid_is_alive`] — there is no `/proc` and no
-    /// `kill`, so the task list is the available existence check.
-    #[cfg(windows)]
-    fn pid_is_alive(pid: u32) -> bool {
-        Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-            .output()
-            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains(&pid.to_string()))
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    fn pid_is_alive(_pid: u32) -> bool {
-        // Unknown platform: assume the recorded owner is live, so the guard
-        // fails closed rather than admitting a second writer.
-        true
+        aletheiadb::daemon_lock::live_owner(data_dir).filter(|&pid| pid != std::process::id())
     }
 
     /// Handles all subcommands under `aletheia node`.

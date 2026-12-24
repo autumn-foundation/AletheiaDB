@@ -62,6 +62,32 @@
 //!
 //! Plan: `docs/plans/2026-12-15-corroboration-audit.md`.
 //!
+//! # Breaking sets
+//!
+//! [`AletheiaDB::breaking_sets`] asks the follow-up question: independent or
+//! not, **how many premises must be wrong before this conclusion falls below a
+//! line**, and which ones? It is the minimal-cut-set question of fault tree
+//! analysis, asked of a derivation.
+//!
+//! 1. The **premises** are the live leaves the trust evaluator reads for the
+//!    conclusion, at one transaction time and valid time (now).
+//! 2. A premise is **discredited** when its head is read as if it had declared
+//!    confidence `0.0`: what
+//!    [`computed_confidence`](AletheiaDB::computed_confidence) reports once the
+//!    premise is rewritten at `0.0`. This is milder than a retraction, which
+//!    zeroes every direct dependent even under noisy-OR and so hides
+//!    corroboration.
+//! 3. A **breaking set** is a set of premises that, discredited together, puts
+//!    the conclusion strictly below the threshold. It is **minimal** when no
+//!    proper subset breaks the conclusion. Discrediting a premise never raises
+//!    a confidence, so every superset of a breaking set breaks too, and the
+//!    minimal sets describe all of them.
+//! 4. Sets are searched by size, smallest first, up to `max_size` premises and
+//!    `max_evaluations` what-if evaluations. `searched_size` is the largest
+//!    size searched completely: every minimal set up to that size is listed.
+//!
+//! Plan: `docs/plans/2026-12-22-breaking-sets.md`.
+//!
 //! # Example
 //!
 //! ```rust
@@ -87,11 +113,12 @@
 //! # fn main() {}
 //! ```
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::AletheiaDB;
 use crate::core::error::{Error, QueryError, Result};
-use crate::core::id::EntityId;
+use crate::core::id::{EntityId, VersionId};
 use crate::core::lineage::LineageRef;
 use crate::core::temporal::{Timestamp, time};
 use crate::experimental::reasoning::trust_propagation::{TrustCombinator, clamp01, combine_values};
@@ -100,6 +127,15 @@ use crate::experimental::reasoning::trust_propagation::{TrustCombinator, clamp01
 pub const DEFAULT_CORROBORATION_LIMIT: usize = 100;
 /// Largest number of findings a caller may ask for.
 pub const MAX_CORROBORATION_LIMIT: usize = 10_000;
+
+/// Largest breaking set searched for when the caller sets no size.
+pub const DEFAULT_BREAKING_SIZE: usize = 3;
+/// Largest breaking set a caller may search for.
+pub const MAX_BREAKING_SIZE: usize = 8;
+/// What-if evaluations spent when the caller sets no budget.
+pub const DEFAULT_BREAKING_EVALUATIONS: usize = 10_000;
+/// Largest number of what-if evaluations a caller may ask for.
+pub const MAX_BREAKING_EVALUATIONS: usize = 1_000_000;
 
 /// One premise of a derived fact and what it contributed.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -210,6 +246,174 @@ pub struct CorroborationAudit {
     pub facts_checked: usize,
     /// More findings passed the threshold than `limit` allowed.
     pub truncated: bool,
+}
+
+/// What to break, and how hard to search (see
+/// [`AletheiaDB::breaking_sets`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BreakingSetQuery {
+    /// The conclusion under test.
+    pub conclusion: EntityId,
+    /// The line it must fall strictly below (`0.0 < threshold <= 1.0`).
+    pub threshold: f64,
+    /// Largest set searched for (`1..=MAX_BREAKING_SIZE`).
+    pub max_size: usize,
+    /// Most what-if evaluations spent (`1..=MAX_BREAKING_EVALUATIONS`).
+    pub max_evaluations: usize,
+}
+
+impl BreakingSetQuery {
+    /// The sets that put `conclusion` below `threshold`, default bounds.
+    #[must_use]
+    pub const fn new(conclusion: EntityId, threshold: f64) -> Self {
+        Self {
+            conclusion,
+            threshold,
+            max_size: DEFAULT_BREAKING_SIZE,
+            max_evaluations: DEFAULT_BREAKING_EVALUATIONS,
+        }
+    }
+
+    /// Search for sets of at most `max_size` premises.
+    #[must_use]
+    pub const fn with_max_size(mut self, max_size: usize) -> Self {
+        self.max_size = max_size;
+        self
+    }
+
+    /// Spend at most `max_evaluations` what-if evaluations.
+    #[must_use]
+    pub const fn with_max_evaluations(mut self, max_evaluations: usize) -> Self {
+        self.max_evaluations = max_evaluations;
+        self
+    }
+
+    fn validate(&self) -> Result<()> {
+        if !(self.threshold > 0.0 && self.threshold <= 1.0) {
+            return Err(invalid(
+                "threshold",
+                format!("must be in (0.0, 1.0], got {}", self.threshold),
+            ));
+        }
+        for (name, value, max) in [
+            ("max_size", self.max_size, MAX_BREAKING_SIZE),
+            (
+                "max_evaluations",
+                self.max_evaluations,
+                MAX_BREAKING_EVALUATIONS,
+            ),
+        ] {
+            if value == 0 || value > max {
+                return Err(invalid(
+                    name,
+                    format!("must be between 1 and {max}, got {value}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Premises that, discredited together, put the conclusion below the line,
+/// none of which can be left out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BreakingSet {
+    /// The premises, as their visible heads, ascending by entity. Empty when
+    /// the conclusion is already below the line.
+    pub premises: Vec<LineageRef>,
+    /// The conclusion's computed confidence with them discredited.
+    pub confidence: f64,
+}
+
+/// The answer to [`AletheiaDB::breaking_sets`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct BreakingSets {
+    /// The conclusion's computed confidence now.
+    pub confidence: f64,
+    /// Live leaves the evaluator reads for the conclusion.
+    pub premises: Vec<LineageRef>,
+    /// Minimal breaking sets found, fewest premises first, then in premise
+    /// order.
+    pub sets: Vec<BreakingSet>,
+    /// Every set of this many premises or fewer was accounted for. Below
+    /// `max_size` only when the evaluation budget ran out.
+    pub searched_size: usize,
+    /// The evaluator hit its hard depth backstop: premises beyond it are not
+    /// listed, and the values treat the cut facts as leaves.
+    pub truncated: bool,
+}
+
+impl BreakingSets {
+    /// The fewest premises that must be wrong for the conclusion to fall below
+    /// the line: `Some(0)` when it is already below it, `Some(1)` when a single
+    /// premise carries it. `None` when no such set was found, which proves
+    /// that more than `searched_size` premises must be wrong.
+    ///
+    /// When the budget runs out part-way through a size, sets of that size may
+    /// already be listed; the answer is still the minimum, because every
+    /// smaller size was searched completely.
+    #[must_use]
+    pub fn resilience(&self) -> Option<usize> {
+        self.sets.first().map(|set| set.premises.len())
+    }
+}
+
+/// What [`minimal_breaking_sets`] found: each minimal set as ascending
+/// indexes with the value its evaluation returned, and the largest size
+/// searched completely.
+type SetSearch = (Vec<(Vec<usize>, f64)>, usize);
+
+/// Every minimal subset of `0..n` with at most `max_size` members for which
+/// `breaks` returns a value, by size and then lexicographically, spending at
+/// most `budget` calls. The empty set is not tried.
+///
+/// `breaks` must be monotone (a superset of a breaking set breaks). A
+/// candidate that contains a found set is then skipped without a call, and
+/// whatever is found has no smaller breaking subset, because all smaller sizes
+/// were searched first.
+fn minimal_breaking_sets(
+    n: usize,
+    max_size: usize,
+    budget: usize,
+    mut breaks: impl FnMut(&[usize]) -> Result<Option<f64>>,
+) -> Result<SetSearch> {
+    let mut found: Vec<(Vec<usize>, f64)> = Vec::new();
+    let mut spent = 0;
+    for size in 1..=max_size.min(n) {
+        let mut candidate: Vec<usize> = (0..size).collect();
+        loop {
+            let covered = found
+                .iter()
+                .any(|(set, _)| set.iter().all(|i| candidate.binary_search(i).is_ok()));
+            if !covered {
+                if spent == budget {
+                    return Ok((found, size - 1));
+                }
+                spent += 1;
+                if let Some(value) = breaks(&candidate)? {
+                    found.push((candidate.clone(), value));
+                }
+            }
+            if !next_combination(&mut candidate, n) {
+                break;
+            }
+        }
+    }
+    Ok((found, max_size))
+}
+
+/// Advance `candidate` (ascending indexes below `n`) to the next combination
+/// of the same size in lexicographic order; `false` after the last one.
+fn next_combination(candidate: &mut [usize], n: usize) -> bool {
+    let size = candidate.len();
+    let Some(slot) = (0..size).rfind(|&i| candidate[i] < n - size + i) else {
+        return false;
+    };
+    let first = candidate[slot] + 1;
+    for (offset, index) in candidate[slot..].iter_mut().enumerate() {
+        *index = first + offset;
+    }
+    true
 }
 
 /// Partition premises into evidence groups: connected components of "their
@@ -323,24 +527,12 @@ impl AletheiaDB {
     /// A not-found storage error if `fact` does not exist.
     #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
     pub fn corroboration(&self, fact: EntityId) -> Result<Option<Corroboration>> {
-        let head = match fact {
-            EntityId::Node(id) => self
-                .get_node_history(id)?
-                .versions
-                .last()
-                .map(|v| v.version_id),
-            EntityId::Edge(id) => self
-                .get_edge_history(id)?
-                .versions
-                .last()
-                .map(|v| v.version_id),
-        };
-        let Some(version) = head else {
+        let Some(head) = self.newest_version(fact)? else {
             return Ok(None);
         };
         let tt = time::now();
         let reads = self.trust_reads(tt);
-        Ok(self.corroboration_at(LineageRef::new(fact, version), &reads, tt))
+        Ok(self.corroboration_at(head, &reads, tt))
     }
 
     /// Every live derived fact whose computed confidence counts shared
@@ -394,6 +586,115 @@ impl AletheiaDB {
             facts_checked,
             truncated,
         })
+    }
+
+    /// The smallest sets of premises that, if they all turned out to be
+    /// worthless, would put `query.conclusion` below `query.threshold` (see
+    /// [Breaking sets](self#breaking-sets) for the rule). Nothing is written.
+    ///
+    /// A conclusion with no lineage is its own single premise. One that is
+    /// already below the line, or is retracted or deleted (it scores `0.0`),
+    /// reports one empty set.
+    ///
+    /// Each what-if walks the conclusion's lineage closure again, and `p`
+    /// premises have `p choose k` sets of size `k`, so `max_evaluations` is
+    /// what bounds the cost. The `historical` read guard is taken per
+    /// evaluation, not held across the search.
+    ///
+    /// # Errors
+    ///
+    /// - `QueryError::InvalidParameter` (`INVALID_ARGUMENT`) when `threshold`
+    ///   is not in `(0.0, 1.0]`, or `max_size` or `max_evaluations` is `0` or
+    ///   above its maximum.
+    /// - A not-found storage error if the conclusion does not exist.
+    #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
+    pub fn breaking_sets(&self, query: &BreakingSetQuery) -> Result<BreakingSets> {
+        query.validate()?;
+        let Some(conclusion) = self.newest_version(query.conclusion)? else {
+            return Err(invalid("conclusion", "has no recorded version".to_string()));
+        };
+        let tt = time::now();
+
+        // The evaluator asks about every live leaf it reads, so recording the
+        // questions yields its premises without a second walk to keep in step.
+        let read: RefCell<BTreeSet<VersionId>> = RefCell::default();
+        let (confidence, _, truncated) =
+            self.computed_confidence_if_rerated(conclusion, tt, &|version| {
+                read.borrow_mut().insert(version);
+                None
+            })?;
+        let premises = self.version_refs(&read.into_inner());
+
+        let (sets, searched_size) = if confidence < query.threshold {
+            (vec![(Vec::new(), confidence)], query.max_size)
+        } else {
+            minimal_breaking_sets(
+                premises.len(),
+                query.max_size,
+                query.max_evaluations,
+                |members| {
+                    let discredited: HashSet<VersionId> =
+                        members.iter().map(|&i| premises[i].version).collect();
+                    let (_, after, _) =
+                        self.computed_confidence_if_rerated(conclusion, tt, &|version| {
+                            discredited.contains(&version).then_some(0.0)
+                        })?;
+                    Ok((after < query.threshold).then_some(after))
+                },
+            )?
+        };
+        let sets = sets
+            .into_iter()
+            .map(|(members, confidence)| BreakingSet {
+                premises: members.iter().map(|&i| premises[i]).collect(),
+                confidence,
+            })
+            .collect();
+        Ok(BreakingSets {
+            confidence,
+            premises,
+            sets,
+            searched_size,
+            truncated,
+        })
+    }
+
+    /// Each version with the entity it belongs to, ascending by entity.
+    fn version_refs(&self, versions: &BTreeSet<VersionId>) -> Vec<LineageRef> {
+        let historical = self.historical.read();
+        let mut refs: Vec<LineageRef> = versions
+            .iter()
+            .filter_map(|&version| {
+                let entity = historical
+                    .get_node_version(version)
+                    .map(|v| EntityId::Node(v.node_id))
+                    .or_else(|| {
+                        historical
+                            .get_edge_version(version)
+                            .map(|v| EntityId::Edge(v.edge_id))
+                    })?;
+                Some(LineageRef::new(entity, version))
+            })
+            .collect();
+        refs.sort_unstable_by_key(|r| r.entity);
+        refs
+    }
+
+    /// The newest listed version of `fact`.
+    fn newest_version(&self, fact: EntityId) -> Result<Option<LineageRef>> {
+        let version = match fact {
+            EntityId::Node(id) => self
+                .get_node_history(id)?
+                .versions
+                .last()
+                .map(|v| v.version_id),
+            EntityId::Edge(id) => self
+                .get_edge_history(id)?
+                .versions
+                .last()
+                .map(|v| v.version_id),
+        };
+        Ok(version.map(|version| LineageRef::new(fact, version)))
     }
 
     /// The evaluator's reads graph at `tt`: each live derived fact -> the
@@ -485,5 +786,7 @@ fn shared_leaves(
         .collect()
 }
 
+#[cfg(test)]
+mod breaking_tests;
 #[cfg(test)]
 mod tests;
