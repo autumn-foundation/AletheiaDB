@@ -844,6 +844,24 @@ fn verify_without_database_is_refused() {
     assert_refused_without_database(&["verify"]);
 }
 
+#[cfg(feature = "parquet")]
+#[test]
+fn history_import_without_database_is_refused() {
+    // The file is never opened: the guard runs first.
+    assert_refused_without_database(&[
+        "import",
+        "x.node_history.parquet",
+        "--format",
+        "parquet",
+        "--mode",
+        "history",
+        "--label-column",
+        "label",
+        "--key",
+        "id",
+    ]);
+}
+
 #[test]
 fn empty_data_dir_variable_counts_as_unset() {
     // `ALETHEIADB_DATA_DIR=` (empty) opens the throwaway database in the
