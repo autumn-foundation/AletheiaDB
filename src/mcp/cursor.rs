@@ -228,38 +228,44 @@ impl CursorManager {
     /// only refreshes its expiry, so the cap counts distinct *scans*, not
     /// pages -- a thousand-page scan holds exactly one slot. The refreshed
     /// expiry makes the TTL an idle timeout between successive pages.
-    pub(crate) fn issue(&self, mut payload: CursorPayload) -> Result<String, McpError> {
+    ///
+    /// Returns the token and the id of its scan.
+    pub(crate) fn issue(&self, mut payload: CursorPayload) -> Result<(String, String), McpError> {
         let now = time::now().wallclock();
-        let expiry = now.saturating_add(self.ttl.as_micros() as i64);
-
-        {
-            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            // Reclaim expired cursors first: expired cursors never pin a slot.
-            live.retain(|_, &mut e| e > now);
-            if payload.cid.is_empty() {
-                // First page: enforce the cap and mint a fresh scan id.
-                if live.len() >= self.max_live {
-                    return Err(McpError::new(
-                        McpErrorCode::FailedPrecondition,
-                        format!(
-                            "Too many live cursors (cap {}). Finish or abandon an open scan, or \
-                             re-issue the query without use_cursor.",
-                            self.max_live
-                        ),
-                    )
-                    .details(serde_json::json!({
-                        "max_live_cursors": self.max_live,
-                        "live_cursors": live.len(),
-                    })));
-                }
-                payload.cid = Self::random_id();
-            }
-            // Register (first page) or refresh (continuation) this scan's slot.
-            live.insert(payload.cid.clone(), expiry);
+        let opens_scan = payload.cid.is_empty();
+        if opens_scan {
+            payload.cid = Self::random_id();
         }
+        self.register(&payload.cid, opens_scan, now)?;
         payload.iat = now;
 
-        Ok(self.encode(&payload))
+        Ok((self.encode(&payload), payload.cid))
+    }
+
+    /// Give the scan `cid` a live slot from `now`, or refresh the slot it has.
+    /// Only a scan that `opens_scan` counts against the cap (see
+    /// [`issue`](Self::issue)).
+    pub(super) fn register(&self, cid: &str, opens_scan: bool, now: i64) -> Result<(), McpError> {
+        let expiry = now.saturating_add(self.ttl.as_micros() as i64);
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        // Reclaim expired cursors first: expired cursors never pin a slot.
+        live.retain(|_, &mut e| e > now);
+        if opens_scan && live.len() >= self.max_live {
+            return Err(McpError::new(
+                McpErrorCode::FailedPrecondition,
+                format!(
+                    "Too many live cursors (cap {}). Finish or abandon an open scan, or \
+                     re-issue the query without use_cursor.",
+                    self.max_live
+                ),
+            )
+            .details(serde_json::json!({
+                "max_live_cursors": self.max_live,
+                "live_cursors": live.len(),
+            })));
+        }
+        live.insert(cid.to_string(), expiry);
+        Ok(())
     }
 
     /// Decode, verify and lifecycle-check a token presented for `expected_tool`.
@@ -331,7 +337,7 @@ impl CursorManager {
     }
 
     /// Encode + sign a fully-stamped payload into an opaque token string.
-    fn encode(&self, payload: &CursorPayload) -> String {
+    pub(super) fn encode(&self, payload: &CursorPayload) -> String {
         let json = serde_json::to_vec(payload).expect("cursor payload serialization is infallible");
         let payload_b64 = B64.encode(json);
         let sig = self.sign(payload_b64.as_bytes());
@@ -344,7 +350,7 @@ impl CursorManager {
         hmac_sha256(&self.secret, msg)
     }
 
-    fn random_id() -> String {
+    pub(super) fn random_id() -> String {
         let mut bytes = [0u8; 12];
         rand::rng().fill_bytes(&mut bytes);
         B64.encode(bytes)

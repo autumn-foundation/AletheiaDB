@@ -738,10 +738,8 @@ the token) with only a tiny in-process registry for cap enforcement. Cursor
 composition with #3353 token budgets is **live** (both features have landed):
 within one call the cursor page is produced first, then the token budget shapes
 that page, so a budget-limited page ends smaller while the cursor still resumes
-the same snapshot-anchored scan (v1 caveat: the continuation key advances by the
-underlying scan, not the last budget-trimmed row, so page a budgeted cursor scan
-losslessly via the budget ladder's offset handle or a larger budget — see the
-guide). Offset paging (#3226)
+the same snapshot-anchored scan. When the budget drops rows, the `cursor` resumes
+at the first dropped row (Issue #4164). Offset paging (#3226)
 remains unchanged for backward compatibility. The `query` tool returns a structured
 `unsupported_construct` error for cursor requests in v1 (no silent fallback);
 `list_edges` is not cursorable (it does not enumerate edges — use the

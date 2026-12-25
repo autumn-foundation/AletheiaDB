@@ -349,3 +349,149 @@ fn the_live_cursor_cap_refuses_a_new_scan() {
     let token = open["cursor"].as_str().expect("token");
     ok(&server, "list_nodes", json!({"cursor": token}));
 }
+
+/// A hub with twelve neighbours, all with a bulky property, for pages a token budget has to cut.
+fn seed_bulky_hub(db: &AletheiaDB) -> NodeId {
+    let bulky = || {
+        PropertyMapBuilder::new()
+            .insert("bio", "x".repeat(400))
+            .build()
+    };
+    let node = || db.create_node("P", bulky()).expect("node");
+    let hub = node();
+    for _ in 0..12 {
+        let other = node();
+        db.create_edge(hub, other, "K", bulky()).expect("out edge");
+        db.create_edge(other, hub, "K", bulky()).expect("in edge");
+    }
+    hub
+}
+
+fn row_ids(page: &Value) -> Vec<u64> {
+    let rows = ["nodes", "edges", "results"]
+        .iter()
+        .find_map(|key| page[key].as_array())
+        .expect("rows");
+    rows.iter()
+        .map(|row| row["id"].as_u64().or_else(|| row["node"]["id"].as_u64()))
+        .collect::<Option<_>>()
+        .expect("row ids")
+}
+
+/// The resume call of the array a token budget cut, if it cut one.
+fn cut_handle(page: &Value) -> Option<Value> {
+    page["budget"]["sections"]
+        .as_array()?
+        .iter()
+        .find(|s| s["rung"] == "counts_and_handles")
+        .map(|s| s["fetch"].clone())
+}
+
+/// The first page of a cursored scan of every cursor tool.
+fn bulky_scans(hub: NodeId) -> [(&'static str, Value); 5] {
+    let hub = hub.as_u64();
+    [
+        ("list_nodes", json!({"label": "P"})),
+        (
+            "find_nodes_at_time",
+            json!({"label": "P", "valid_time": AT}),
+        ),
+        ("get_outgoing_edges", json!({"node_id": hub})),
+        ("get_incoming_edges", json!({"node_id": hub})),
+        ("traverse", json!({"start_node_id": hub, "edge_label": "K"})),
+    ]
+    .map(|(tool, mut args)| {
+        args["use_cursor"] = json!(true);
+        (tool, args)
+    })
+}
+
+/// A cut cursor page keeps a prefix. Its `cursor` and its resume call must
+/// both start at the first dropped row, on every page of the scan and also on
+/// the last page, which has no cursor before the cut (Issue #4164).
+#[test]
+fn a_budget_cut_cursor_page_resumes_at_the_first_dropped_row() {
+    let (db, server) = setup();
+    let hub = seed_bulky_hub(&db);
+    for (tool, scan) in bulky_scans(hub) {
+        let all = row_ids(&ok(&server, tool, scan.clone()));
+        assert!(all.len() >= 12, "{tool}: {all:?}");
+        for limit in [5, 100] {
+            let (mut cuts, mut cut_last_page) = (0, false);
+            let mut args = scan.clone();
+            args["limit"] = json!(limit);
+            let mut seen = Vec::new();
+            loop {
+                args["max_response_bytes"] = json!(3600);
+                let page = ok(&server, tool, args);
+                let kept = row_ids(&page);
+                assert!(!kept.is_empty(), "{tool}: no progress: {page}");
+                assert_eq!(page["count"], kept.len(), "{tool}: {page}");
+                assert!(page["next_offset"].is_null(), "{tool}: {page}");
+                seen.extend(kept);
+                if let Some(handle) = cut_handle(&page) {
+                    cuts += 1;
+                    assert_eq!(page["has_more"], true, "{tool}: {page}");
+                    assert!(page["cursor_ttl_seconds"].is_u64(), "{tool}: {page}");
+                    assert_eq!(handle["tool"], tool);
+                    assert_eq!(handle["arguments"], json!({"cursor": page["cursor"]}));
+                    let rest = row_ids(&ok(&server, tool, handle["arguments"].clone()));
+                    let next = &all[seen.len()..];
+                    assert_eq!(rest, next[..next.len().min(limit)], "{tool}: {page}");
+                    cut_last_page |= next.len() + row_ids(&page).len() <= limit;
+                }
+                let Some(token) = page["cursor"].as_str() else {
+                    assert_eq!(page["has_more"], false, "{tool}: {page}");
+                    break;
+                };
+                args = json!({"cursor": token});
+            }
+            assert_eq!(seen, all, "{tool} at limit {limit}");
+            assert!(cuts > 0, "{tool} at limit {limit}: no page was cut");
+            assert!(cut_last_page || limit == 5, "{tool}: no last page was cut");
+        }
+    }
+    // Two scans per tool with a token, however many pages each one took.
+    assert_eq!(server.cursors.live_count(), 10);
+}
+
+/// A cut that has to open a scan counts against the live-cursor cap, like a
+/// first page with more rows does.
+#[test]
+fn a_cut_of_a_single_page_scan_respects_the_cursor_cap() {
+    let (db, server) = setup();
+    seed_bulky_hub(&db);
+    let server = server.with_cursor_config(Duration::from_secs(60), 1);
+    let scan = json!({"label": "P", "use_cursor": true});
+    ok(&server, "list_nodes", scan.clone());
+    assert_eq!(
+        server.cursors.live_count(),
+        0,
+        "a complete page has no cursor"
+    );
+
+    let mut cut = scan;
+    cut["max_response_bytes"] = json!(3600);
+    let page = ok(&server, "list_nodes", cut.clone());
+    assert!(page["cursor"].is_string(), "{page}");
+    assert_eq!(server.cursors.live_count(), 1);
+    assert_eq!(
+        code(&err(&server, "list_nodes", cut)),
+        "FAILED_PRECONDITION"
+    );
+}
+
+/// How a page's rows map to scan positions is for the budget shaper. It is not
+/// part of the response.
+#[test]
+fn row_positions_do_not_reach_the_client() {
+    let (db, server) = setup();
+    let hub = seed_bulky_hub(&db);
+    for (tool, scan) in bulky_scans(hub) {
+        for bytes in [None, Some(3600), Some(1_000_000)] {
+            let mut args = scan.clone();
+            args["max_response_bytes"] = json!(bytes);
+            assert_eq!(server.dispatch_tool(tool, args).meta, None, "{tool}");
+        }
+    }
+}

@@ -50,6 +50,7 @@ use std::collections::HashSet;
 use serde_json::{Map, Value, json};
 
 use super::error::{McpError, McpErrorCode};
+use super::resume::{PageRows, PageSource, ResumeAt};
 
 /// Bytes-per-token divisor. See the module docs for the estimation basis.
 pub(crate) const BYTES_PER_TOKEN: u64 = 4;
@@ -330,20 +331,21 @@ struct ShapeCtx {
 /// Shape a successful response value to fit `budget`, attaching a disclosed
 /// `budget` metadata block describing the rung applied.
 ///
-/// `tool` is the tool name; it selects the entity fetch-handle tool and whether
-/// the tool is *ranked* (ranked tools never reach the counts-and-handles rung).
-/// `args` is the original request arguments, threaded so the rung-4 truncation
-/// handle can emit a concrete `offset`-based resume call for paginated tools.
+/// `source.tool` is the tool name; it selects the entity fetch-handle tool and
+/// whether the tool is *ranked* (ranked tools never reach the
+/// counts-and-handles rung). `source.args` (the original request arguments) and
+/// `source.rows` let the rung-4 truncation handle emit a concrete resume call
+/// for paginated tools.
 ///
 /// Returns the shaped value on success, or a structured `INVALID_ARGUMENT`
 /// error naming the minimum viable budget when even the minimal rung cannot fit
 /// (Issue #3353 AC6) — never a silently emptied success.
-pub(crate) fn shape_response(
+pub(super) fn shape_response(
     mut value: Value,
     budget: &BudgetRequest,
-    tool: &str,
-    args: &Value,
+    source: &PageSource<'_>,
 ) -> Result<Value, McpError> {
+    let tool = source.tool;
     let ranked = is_ranked_tool(tool);
     let cap = budget.effective_bytes();
     let ctx = derive_ctx(&value, tool);
@@ -414,8 +416,7 @@ pub(crate) fn shape_response(
         Rung::CountsAndHandles
     };
     if !ranked {
-        let candidate =
-            minimal_candidate(&value, minimal_rung, summarized, budget, tool, args, cap);
+        let candidate = minimal_candidate(&value, minimal_rung, summarized, budget, source, cap);
         if measured_bytes(&candidate) as u64 <= cap {
             return Ok(candidate);
         }
@@ -434,8 +435,7 @@ pub(crate) fn shape_response(
             minimal_rung,
             summarized,
             request,
-            tool,
-            args,
+            source,
             request.effective_bytes,
         )) as u64
     };
@@ -527,8 +527,7 @@ fn minimal_candidate(
     rung: Rung,
     summarized: bool,
     budget: &BudgetRequest,
-    tool: &str,
-    args: &Value,
+    source: &PageSource<'_>,
     cap: u64,
 ) -> Value {
     let mut value = summaries.clone();
@@ -538,7 +537,7 @@ fn minimal_candidate(
         // budget/disclosure block) against `cap`, so the finalized response
         // is guaranteed to fit even though the budget block is appended
         // afterward (Issue #3353 F4).
-        let truncations = truncate_arrays_to_fit(&mut value, tool, args, cap, budget, &sections);
+        let truncations = truncate_arrays_to_fit(&mut value, source, cap, budget, &sections);
         sections.extend(truncations);
     }
     attach_budget_block(&mut value, rung, budget, cap, sections);
@@ -799,8 +798,7 @@ fn child_ctx(map: &Map<String, Value>, inherited: &ShapeCtx) -> ShapeCtx {
 /// The page a rung-4 cut is made in: what the resume call must repeat, and
 /// where it must stop.
 struct RequestedPage<'a> {
-    tool: &'a str,
-    args: &'a Value,
+    source: &'a PageSource<'a>,
     /// Offset of the page's first row.
     offset: u64,
     /// Offset just past the page's window, when more rows follow the page.
@@ -810,25 +808,39 @@ struct RequestedPage<'a> {
 }
 
 impl<'a> RequestedPage<'a> {
-    fn new(map: &Map<String, Value>, tool: &'a str, args: &'a Value) -> Self {
+    fn new(map: &Map<String, Value>, source: &'a PageSource<'a>) -> Self {
         // Prefer the echoed response `offset` (the server clamps it), falling
         // back to the request argument, defaulting to 0.
         let offset = map
             .get("offset")
             .and_then(Value::as_u64)
-            .or_else(|| args.get("offset").and_then(Value::as_u64))
+            .or_else(|| source.args.get("offset").and_then(Value::as_u64))
             .unwrap_or(0);
         Self {
-            tool,
-            args,
+            source,
             offset,
             end: map.get("next_offset").and_then(Value::as_u64),
         }
     }
 
-    /// Offset of the first row dropped when `retained` rows are kept.
-    fn cut_point(&self, retained: usize) -> u64 {
-        self.offset.saturating_add(retained as u64)
+    /// Where the scan goes on when `retained` rows are kept: the first dropped
+    /// row.
+    fn cut_point(&self, retained: usize) -> ResumeAt {
+        let offset = match &self.source.rows {
+            PageRows::Cursor(cursor) => {
+                return ResumeAt::Cursor {
+                    token: cursor.token_after(retained),
+                    ttl_seconds: cursor.ttl_seconds(),
+                };
+            }
+            PageRows::Offsets(offsets) => offsets.get(retained).copied(),
+            PageRows::Contiguous => None,
+        };
+        if is_offset_paginated_tool(self.source.tool) {
+            ResumeAt::Offset(offset.unwrap_or_else(|| self.offset.saturating_add(retained as u64)))
+        } else {
+            ResumeAt::Unsupported
+        }
     }
 }
 
@@ -840,8 +852,7 @@ impl<'a> RequestedPage<'a> {
 /// tail is dropped.
 fn truncate_arrays_to_fit(
     value: &mut Value,
-    tool: &str,
-    args: &Value,
+    source: &PageSource<'_>,
     cap: u64,
     budget: &BudgetRequest,
     base_sections: &[Value],
@@ -851,7 +862,7 @@ fn truncate_arrays_to_fit(
         _ => return Vec::new(),
     };
     // Read before any cut, because a cut rewrites `next_offset`.
-    let page = RequestedPage::new(map, tool, args);
+    let page = RequestedPage::new(map, source);
     let mut sections = base_sections.to_vec();
 
     // Identify top-level fields that are arrays of entity objects, largest first
@@ -894,8 +905,9 @@ fn truncate_arrays_to_fit(
         set_array_prefix(map, &field, lo);
         let omitted = original_len - lo;
         if omitted > 0 {
-            sections.push(truncation_section(&page, &field, lo, omitted));
-            rewrite_pagination_siblings(map, &field, lo, &page);
+            let resume = page.cut_point(lo);
+            sections.push(truncation_section(&page, &field, lo, omitted, &resume));
+            rewrite_pagination_siblings(map, &field, lo, &resume);
         }
     }
     sections.split_off(base_sections.len())
@@ -907,13 +919,14 @@ fn truncation_section(
     field: &str,
     retained: usize,
     omitted: usize,
+    resume: &ResumeAt,
 ) -> Value {
     json!({
         "section": field,
         "rung": "counts_and_handles",
         "returned": retained,
         "omitted_count": omitted,
-        "fetch": truncation_fetch_handle(page, retained, omitted),
+        "fetch": truncation_fetch_handle(page, resume, omitted),
     })
 }
 
@@ -950,24 +963,18 @@ fn assembled_len(
     let omitted = suffix.as_ref().map_or(0, Vec::len);
 
     // Snapshot the small scalar siblings `rewrite_pagination_siblings` may
-    // overwrite, so they can be restored byte-for-byte after measuring. Only
-    // `next_offset` can be a new key.
-    let count_key = match field {
-        "nodes" | "edges" | "results" => Some("count"),
-        "rows" => Some("row_count"),
-        _ => None,
-    };
-    let saved_count = count_key.and_then(|k| map.get(k).cloned());
-    let saved_truncated = map.get("truncated").cloned();
-    let saved_has_more = map.get("has_more").cloned();
-    let saved_next_offset = map.get("next_offset").cloned();
+    // write, so they can be restored byte-for-byte after measuring.
+    let saved_siblings = PAGINATION_SIBLINGS.map(|key| (key, map.get(key).cloned()));
 
     let mut sections: Vec<Value> = prior_sections.to_vec();
     if omitted > 0 {
-        rewrite_pagination_siblings(map, field, prefix_len, page);
+        let resume = page.cut_point(prefix_len);
+        rewrite_pagination_siblings(map, field, prefix_len, &resume);
         // The disclosure that will be emitted, not an estimate: the resume
         // call repeats the caller's arguments, which can be any length.
-        sections.push(truncation_section(page, field, prefix_len, omitted));
+        sections.push(truncation_section(
+            page, field, prefix_len, omitted, &resume,
+        ));
     }
     map.insert(
         "budget".to_string(),
@@ -980,21 +987,14 @@ fn assembled_len(
     // caller left it once this probe returns.
     map.remove("budget");
     if omitted > 0 {
-        if let (Some(k), Some(v)) = (count_key, saved_count) {
-            map.insert(k.to_string(), v);
-        }
-        if let Some(v) = saved_truncated {
-            map.insert("truncated".to_string(), v);
-        }
-        if let Some(v) = saved_has_more {
-            map.insert("has_more".to_string(), v);
-        }
-        match saved_next_offset {
-            Some(v) => {
-                map.insert("next_offset".to_string(), v);
-            }
-            None => {
-                map.remove("next_offset");
+        for (key, saved) in saved_siblings {
+            match saved {
+                Some(v) => {
+                    map.insert(key.to_string(), v);
+                }
+                None => {
+                    map.remove(key);
+                }
             }
         }
     }
@@ -1009,41 +1009,49 @@ fn assembled_len(
 
 /// Build the rung-4 truncation fetch handle. Paginated tools (those that accept
 /// an `offset`) get a concrete resume call for the rest of the requested page:
-/// `offset` moves past the retained prefix and, when more rows follow the page,
-/// `limit` shrinks so the call stops where the page did (Issue #4094).
+/// `offset` moves to the first dropped row and, when more rows follow the page,
+/// `limit` shrinks so the call stops where the page did (Issue #4094). A cursor
+/// page gets the call that continues its scan there (Issue #4164).
 /// Non-paginated tools get an honest disclosure that does not reference an
 /// offset they do not have (Issue #3353 F5).
-fn truncation_fetch_handle(page: &RequestedPage<'_>, retained: usize, omitted: usize) -> Value {
-    let tool = page.tool;
-    if is_offset_paginated_tool(tool) {
-        let cut = page.cut_point(retained);
-        let mut resume_args = page.args.as_object().cloned().unwrap_or_default();
-        // Strip the budget knobs so the resume call returns the full remainder.
-        resume_args.remove("max_response_tokens");
-        resume_args.remove("max_response_bytes");
-        resume_args.remove("priority_properties");
-        resume_args.insert("offset".to_string(), json!(cut));
-        if let Some(end) = page.end {
-            // The rest of the page's window, not `omitted`: a provenance filter
-            // or a deleted node leaves a page with fewer rows than its window,
-            // and a limit of `omitted` would then stop before the last of them.
-            let limit = end.saturating_sub(cut).max(omitted as u64);
-            resume_args.insert("limit".to_string(), json!(limit));
+fn truncation_fetch_handle(page: &RequestedPage<'_>, resume: &ResumeAt, omitted: usize) -> Value {
+    let tool = page.source.tool;
+    match resume {
+        ResumeAt::Offset(cut) => {
+            let mut resume_args = page.source.args.as_object().cloned().unwrap_or_default();
+            // Strip the budget knobs so the resume call returns the full remainder.
+            resume_args.remove("max_response_tokens");
+            resume_args.remove("max_response_bytes");
+            resume_args.remove("priority_properties");
+            resume_args.insert("offset".to_string(), json!(cut));
+            if let Some(end) = page.end {
+                // The rest of the page's window, not `omitted`: a provenance filter
+                // or a deleted node leaves a page with fewer rows than its window,
+                // and a limit of `omitted` would then stop before the last of them.
+                let limit = end.saturating_sub(*cut).max(omitted as u64);
+                resume_args.insert("limit".to_string(), json!(limit));
+            }
+            json!({
+                "tool": tool,
+                "arguments": Value::Object(resume_args),
+                "reason": "budget_truncated",
+                "hint": "call this to retrieve the omitted results, then continue paging with \
+                         `next_offset`",
+            })
         }
-        json!({
+        ResumeAt::Cursor { token, .. } => json!({
             "tool": tool,
-            "arguments": Value::Object(resume_args),
+            "arguments": { "cursor": token },
             "reason": "budget_truncated",
-            "hint": "call this to retrieve the omitted results, then continue paging with \
-                     `next_offset`",
-        })
-    } else {
-        json!({
+            "hint": "call this to continue the scan at the first omitted result; it is the same \
+                     call as following this response's `cursor`",
+        }),
+        ResumeAt::Unsupported => json!({
             "tool": tool,
             "reason": "budget_truncated",
             "hint": "re-request with a larger max_response_tokens/max_response_bytes to retrieve \
                      the omitted results (this tool does not page by offset)",
-        })
+        }),
     }
 }
 
@@ -1053,15 +1061,26 @@ fn is_offset_paginated_tool(tool: &str) -> bool {
     matches!(tool, "list_nodes" | "traverse" | "find_nodes_at_time")
 }
 
+/// The keys [`rewrite_pagination_siblings`] may write.
+const PAGINATION_SIBLINGS: [&str; 7] = [
+    "count",
+    "row_count",
+    "truncated",
+    "has_more",
+    "next_offset",
+    "cursor",
+    "cursor_ttl_seconds",
+];
+
 /// After truncating `field` to `retained` elements, rewrite the object's own
 /// pagination/count siblings so they describe the retained prefix rather than
 /// the original (untruncated) page (Issue #3353 F1). This prevents the
-/// disclosed `next_offset` from skipping the dropped rows.
+/// disclosed `next_offset` or `cursor` from skipping the dropped rows.
 fn rewrite_pagination_siblings(
     map: &mut Map<String, Value>,
     field: &str,
     retained: usize,
-    page: &RequestedPage<'_>,
+    resume: &ResumeAt,
 ) {
     // The count sibling co-located with each known array shape.
     let count_key = match field {
@@ -1080,14 +1099,20 @@ fn rewrite_pagination_siblings(
         map.insert("truncated".to_string(), json!(true));
     }
 
-    // Pagination cursor: mark `has_more` and, for offset-paginated tools,
-    // advance `next_offset` past the retained prefix so a paginating caller
-    // resumes exactly where the page was cut.
+    // Mark `has_more` and set the position of the next page, so a paginating
+    // caller resumes exactly where the page was cut.
     if map.contains_key("has_more") {
         map.insert("has_more".to_string(), json!(true));
     }
-    if is_offset_paginated_tool(page.tool) {
-        map.insert("next_offset".to_string(), json!(page.cut_point(retained)));
+    match resume {
+        ResumeAt::Offset(cut) => {
+            map.insert("next_offset".to_string(), json!(cut));
+        }
+        ResumeAt::Cursor { token, ttl_seconds } => {
+            map.insert("cursor".to_string(), json!(token));
+            map.insert("cursor_ttl_seconds".to_string(), json!(ttl_seconds));
+        }
+        ResumeAt::Unsupported => {}
     }
     // `total_matching`, when present, already counts the full matching set and
     // remains correct; it is deliberately left unchanged.

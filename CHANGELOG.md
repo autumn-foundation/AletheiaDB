@@ -213,6 +213,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `find_nodes_at_time` page returned rows past the page the caller asked for,
   because it kept the original `limit`. It now stops where that page stopped
   (Issue #4094).
+- MCP token budgets: a cut page resumes at the first dropped row in two more
+  cases (Issue #4164). The resume call of a page with a provenance filter
+  returned rows again that the page had kept. On a cursor page, the resume call
+  started the page over, and the page's `cursor` skipped the dropped rows. Both
+  now carry on from the cut, and a cut last page gets a `cursor` too.
 - **Breaking:** `ORDER BY` on a `RETURN` alias sorts by what the alias names, in
   Cypher and AQL (Issue #4074). `RETURN n.age AS a ORDER BY a DESC LIMIT 1` kept
   insertion order, and `RETURN n.age AS name ORDER BY name` sorted by `n.name`.
