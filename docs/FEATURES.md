@@ -735,10 +735,8 @@ the token) with only a tiny in-process registry for cap enforcement. Cursor
 composition with #3353 token budgets is **live** (both features have landed):
 within one call the cursor page is produced first, then the token budget shapes
 that page, so a budget-limited page ends smaller while the cursor still resumes
-the same snapshot-anchored scan (v1 caveat: the continuation key advances by the
-underlying scan, not the last budget-trimmed row, so page a budgeted cursor scan
-losslessly via the budget ladder's offset handle or a larger budget — see the
-guide). Offset paging (#3226)
+the same snapshot-anchored scan. When the budget drops rows, the `cursor` resumes
+at the first dropped row (Issue #4164). Offset paging (#3226)
 remains unchanged for backward compatibility. `query` pages unsorted results
 only: `ORDER BY`, `DISTINCT`, aggregates and vector ranking return a structured
 `unsupported_construct` error (no silent fallback);
@@ -1085,6 +1083,13 @@ is a claim that `holds`, is `outdated`, `mistaken` or `withdrawn`. Per source it
 gives the counts, the mistakes, stated confidence against outcome, and the
 confidence the record supports. See
 [belief-revision.md](guides/belief-revision.md#source-track-record-how-often-has-this-source-been-right).
+
+**Recheck schedule (experimental, `semantic-temporal`):**
+`recheck_schedule(&RecheckQuery)` answers "which facts should I check again, and
+when?". It joins knowledge half-life and version history: each fact is dated by
+when the probability that it is still true, given when it was last confirmed,
+falls to a floor. Writing a value again confirms it and moves its date. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#recheck-schedule-which-facts-should-i-check-again-and-when).
 
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version

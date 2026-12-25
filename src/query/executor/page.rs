@@ -42,6 +42,8 @@ pub(crate) struct PagePosition {
 #[derive(Debug)]
 pub(crate) struct QueryPage {
     pub(crate) rows: Vec<QueryRow>,
+    /// For each row, the position of a page that starts with it.
+    pub(crate) starts: Vec<PagePosition>,
     /// Where the next page starts. `None` when this page is the last one.
     pub(crate) next: Option<PagePosition>,
 }
@@ -140,6 +142,7 @@ impl QueryExecutor {
         let mut results = self.execute(PhysicalPlan { root, ..plan })?;
 
         let mut rows = Vec::new();
+        let mut starts = Vec::new();
         let mut returned_before = at.skip;
         at.skip = 0;
         while at.remaining > 0 {
@@ -150,13 +153,14 @@ impl QueryExecutor {
                     skip: 0,
                     ..at
                 });
-                return Ok(QueryPage { rows, next });
+                return Ok(QueryPage { rows, starts, next });
             };
             let row = row?;
             if rows.len() >= limit {
                 // This row proves that the page is not the last one.
                 return Ok(QueryPage {
                     rows,
+                    starts,
                     next: Some(at),
                 });
             }
@@ -165,6 +169,7 @@ impl QueryExecutor {
                 at.from = node;
                 at.skip = 0;
             }
+            let start = at;
             at.skip += 1;
             if returned_before > 0 {
                 returned_before -= 1;
@@ -175,9 +180,14 @@ impl QueryExecutor {
                     at.remaining -= 1;
                 }
                 rows.push(row);
+                starts.push(start);
             }
         }
-        Ok(QueryPage { rows, next: None })
+        Ok(QueryPage {
+            rows,
+            starts,
+            next: None,
+        })
     }
 }
 

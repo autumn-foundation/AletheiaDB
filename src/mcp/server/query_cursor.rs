@@ -5,13 +5,14 @@
 //! [`AletheiaDB::execute_query_page`](crate::db::AletheiaDB::execute_query_page).
 
 use rmcp::model::{CallToolResult, ContentBlock};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, json};
 
-use super::{AletheiaMcpServer, CursorPage, ToolResult};
+use super::{AletheiaMcpServer, CursorPage};
 use crate::core::namespace::NamespaceScope;
 use crate::core::temporal::Timestamp;
 use crate::mcp::error::{McpError, McpErrorCode};
 use crate::mcp::limits::EffectiveQueryLimits;
+use crate::mcp::resume::{CursorRows, QueryRowStart};
 use crate::mcp::tool_error::ToolResultExt;
 use crate::mcp::tools::QueryRequest;
 use crate::query::Query;
@@ -98,46 +99,44 @@ impl AletheiaMcpServer {
             Err(e) => return self.map_query_error(e, language),
         };
 
+        let has_more = page.next.is_some();
         let mut paging = Map::new();
         paging.insert("paging".to_string(), json!("cursor"));
-        paging.insert("has_more".to_string(), json!(page.next.is_some()));
+        paging.insert("has_more".to_string(), json!(has_more));
         Self::insert_cursor_snapshot(&mut paging, snapshot);
-        if let Some(next) = page.next
-            && let Err(result) =
-                self.attach_query_cursor(&mut paging, req, limit, snapshot, scan.parent_cid, next)
-        {
-            return result.into();
-        }
-        self.query_rows_response(effective, language, page.rows, page.next.is_some(), paging)
-    }
 
-    fn attach_query_cursor(
-        &self,
-        paging: &mut Map<String, Value>,
-        req: &QueryRequest,
-        limit: usize,
-        snapshot: (Timestamp, Timestamp),
-        parent_cid: String,
-        next: PagePosition,
-    ) -> ToolResult<()> {
-        let page = CursorPage {
+        let mut cursor_page = CursorPage {
             tool: "query",
             snapshot,
             after: None,
             total: None,
             limit,
             include_vectors: false,
-            parent_cid,
+            parent_cid: scan.parent_cid,
         };
-        let filters = json!({
-            "request": req,
-            "offset": next.offset,
-            "remaining": next.remaining,
-        });
-        self.attach_cursor(paging, &page, filters, |payload| {
-            payload.after = next.from.checked_sub(1);
-            payload.off = next.skip as u64;
-        })
+        let row_start = |at: &PagePosition| QueryRowStart {
+            after: at.from.checked_sub(1),
+            off: at.skip as u64,
+            offset: at.offset,
+            remaining: at.remaining,
+        };
+        let filters = json!({ "request": req });
+        if let Some(next) = &page.next {
+            let next = row_start(next);
+            // A token budget that cuts the page replaces the cursor (see
+            // `resume.rs`).
+            match self.attach_cursor(&mut paging, &cursor_page, &filters, |payload| {
+                next.position(payload);
+            }) {
+                Ok(cid) => cursor_page.parent_cid = cid,
+                Err(result) => return result.into(),
+            }
+        }
+        let starts = page.starts.iter().map(row_start).collect();
+        let positions = Self::cursor_positions(&cursor_page, filters, CursorRows::Query(starts));
+        let mut result = self.query_rows_response(effective, language, page.rows, has_more, paging);
+        positions.attach_to(&mut result);
+        result
     }
 
     /// Parse the statement of a cursor scan into a plannable query.

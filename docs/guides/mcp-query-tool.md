@@ -1583,7 +1583,7 @@ request at the same budget on the same data always degrades **identically**:
    object's own pagination/count siblings are rewritten** to describe the
    retained prefix — `count`/`row_count` become the retained length,
    `has_more`/`truncated` become `true`, and `next_offset` (on offset-paginated
-   tools) advances to exactly the cut point. This keeps a paginating caller
+   tools) or `cursor` (on a cursor page) moves to exactly the cut point. This keeps a paginating caller
    gap-free and duplicate-free: following the disclosed resume call yields the
    dropped rows and nothing else. (`total_matching`, when present, still counts
    the full matching set and is left unchanged.)
@@ -1639,11 +1639,15 @@ call (`tool` + `arguments`) that retrieves exactly the omitted content.
 - A **truncated array** on an offset-paginated tool
   (`list_nodes`/`traverse`/`find_nodes_at_time`) carries a concrete resume call:
   the original arguments with the budget knobs stripped, `offset` advanced to
-  the cut point and, when more rows follow the page, `limit` reduced to what is
-  left of the page. The call stops where the requested page stopped, and its
+  the first dropped row and, when more rows follow the page, `limit` reduced to
+  what is left of the page. The offset counts the scan's rows before a
+  provenance filter, so on a filtered page it can move by more than the number of
+  rows kept. The call stops where the requested page stopped, and its
   `next_offset` is the start of the next page (composing with the #3226
-  completeness signal). To page on past it, use your own `limit` again. On
-  a tool that does **not** page by offset (e.g. `get_outgoing_edges`,
+  completeness signal). To page on past it, use your own `limit` again. A
+  cut **cursor page** of any cursorable tool carries `{ "cursor": ... }` instead
+  (see [Composing with token budgets](#composing-with-token-budgets-issue-3353)).
+  On a tool that does **not** page by offset (e.g. `get_outgoing_edges`,
   `get_schema`, `query`) the handle honestly discloses the truncation and tells
   the caller to re-request with a larger budget — it never fabricates an `offset`
   argument the tool does not accept.
@@ -1814,6 +1818,8 @@ their own. `limit` is the page size.
   to each page.
 - A page may be short or empty and still carry a `cursor`. Follow the cursor
   until it is absent.
+- When a token budget cuts a page, the `cursor` resumes at the first dropped
+  row, as on the other cursor tools.
 - If one start node has more rows than fit on a page, the next page reads that
   node's rows again and skips the ones already returned.
 - These return `unsupported_construct`, because a page of them needs the whole
@@ -1859,15 +1865,26 @@ budget shapes **that page** — a budget-constrained page simply ends up smaller
 same consistent scan on the next call. Budgeting shapes *one* call; cursors move
 data *across* calls; the snapshot is unchanged between pages.
 
-Caveat for v1: the cursor continuation key is derived from the underlying keyset
-scan (or, for `traverse`, the internal DFS offset), not from the last row that
-*survived* a budget trim. So if a token budget truncates a cursor page's entity
-array below the rows the scan actually advanced past, following the returned
-`cursor` can skip the trimmed-off rows. To page a large scan losslessly, either
-resume via the budget ladder's own offset-advancing fetch handle, or re-request
-the page with a larger budget so the whole page is retained before advancing the
-cursor. Deriving the continuation key from the last *emitted* row after budget
-trim is a tracked follow-up.
+When a budget drops rows from a cursor page (rung `counts_and_handles`), the
+response's `cursor` resumes at the first dropped row (Issue #4164). Following it
+gives every row of the scan exactly once, at any budget that keeps at least one
+row per page. This also holds for the last page of a scan: it has no `cursor`
+until a cut gives it one, with `has_more: true`. The fetch handle of the cut is
+that same call, so follow either one, not both:
+
+```jsonc
+// tools/call -> "list_nodes"
+{ "label": "P", "limit": 5, "use_cursor": true, "max_response_tokens": 900 }
+// -> { "nodes": [ ...2 of the 5 rows... ], "count": 2, "has_more": true,
+//      "cursor": "aletheiadb.cursor.v1.…",          // resumes at the third row
+//      "budget": { "sections": [ { "section": "nodes", "omitted_count": 3,
+//        "fetch": { "tool": "list_nodes",
+//                   "arguments": { "cursor": "aletheiadb.cursor.v1.…" } } } ] } }
+```
+
+The cursor keeps the page size of the scan, so the next page can hold up to
+`limit` rows, not just the dropped ones. It does not keep the budget: pass
+`max_response_tokens` again if the next page must fit it too.
 
 ### When to prefer cursors over offsets
 

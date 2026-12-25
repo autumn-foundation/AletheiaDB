@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `aletheia` CLI builds again with the `parquet` feature, and `aletheia
   import --mode history` with no database configured is refused like the other
   verbs.
+- Recheck schedule (experimental, `semantic-temporal`):
+  `AletheiaDB::recheck_schedule(&RecheckQuery)` answers "which facts should I
+  check again, and when?". Each fact of a cohort is dated by when the
+  probability that it is still true, given when it was last confirmed, falls to
+  a floor. Writing a value again confirms it and moves its date. A future
+  as-of time forecasts what will be overdue. Read-only.
 - Source track record (experimental, `semantic-temporal`):
   `AletheiaDB::source_track_record(&TrackRecordQuery)` answers "how often has
   this source been right?". Every property value a write set is a claim that
@@ -215,6 +221,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `find_nodes_at_time` page returned rows past the page the caller asked for,
   because it kept the original `limit`. It now stops where that page stopped
   (Issue #4094).
+- MCP token budgets: a cut page resumes at the first dropped row in two more
+  cases (Issue #4164). The resume call of a page with a provenance filter
+  returned rows again that the page had kept. On a cursor page, the resume call
+  started the page over, and the page's `cursor` skipped the dropped rows. Both
+  now carry on from the cut, and a cut last page gets a `cursor` too.
 - **Breaking:** `ORDER BY` on a `RETURN` alias sorts by what the alias names, in
   Cypher and AQL (Issue #4074). `RETURN n.age AS a ORDER BY a DESC LIMIT 1` kept
   insertion order, and `RETURN n.age AS name ORDER BY name` sorted by `n.name`.

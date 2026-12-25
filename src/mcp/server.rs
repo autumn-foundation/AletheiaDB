@@ -173,6 +173,7 @@ use super::limits::{
     EffectiveQueryLimits, LimitCounters, LimitCountsSnapshot, LimitDimension, QueryLimitsConfig,
 };
 use super::page::{ChangeRow, PageBody, ScopedTraversalResult, VersionRow};
+use super::resume::{CursorRows, PagePositions, PageRows, PageSource};
 use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::*;
 use super::version_id_hint;
@@ -2674,7 +2675,7 @@ impl AletheiaMcpServer {
     /// still carries a cursor, so it can have fewer than `limit` rows.
     fn emit_node_cursor_page(
         &self,
-        page: CursorPage<'_>,
+        mut page: CursorPage<'_>,
         filters: serde_json::Value,
         found: crate::db::ops::NodesPage,
         now: Timestamp,
@@ -2683,6 +2684,7 @@ impl AletheiaMcpServer {
         let (total_matching, sampled) = page
             .total
             .unwrap_or((nodes.len(), found.resume_from.is_some()));
+        page.total = Some((total_matching, sampled));
         let done_with = if nodes.len() > page.limit {
             nodes.truncate(page.limit);
             nodes.last().map(|n| n.id.as_u64())
@@ -2707,13 +2709,16 @@ impl AletheiaMcpServer {
         obj.insert("paging".to_string(), json!("cursor"));
 
         if let Some(done_with) = done_with {
-            self.attach_cursor(&mut obj, &page, filters, |payload| {
+            // A token budget that cuts the page replaces the cursor (see
+            // `resume.rs`).
+            page.parent_cid = self.attach_cursor(&mut obj, &page, &filters, |payload| {
                 payload.after = Some(done_with);
-                payload.total = Some((total_matching, sampled));
             })?;
         }
 
-        self.success_page(serde_json::Value::Object(obj), "nodes", &responses)
+        let ids = nodes.iter().map(|n| n.id.as_u64()).collect();
+        let positions = Self::cursor_positions(&page, filters, CursorRows::Ids(ids));
+        self.positioned_page(obj, "nodes", &responses, &positions)
     }
 
     /// The coordinate a cursor scan of the current state is pinned to.
@@ -2739,18 +2744,18 @@ impl AletheiaMcpServer {
 
     /// Issue the continuation cursor for `page` and insert it, with its TTL,
     /// into the response. `position` sets where the next page resumes
-    /// (`after` for a keyset scan, `off` for traverse).
+    /// (`after` for a keyset scan, `off` for traverse). Returns the cursor id
+    /// of the scan.
     fn attach_cursor(
         &self,
         obj: &mut serde_json::Map<String, serde_json::Value>,
         page: &CursorPage<'_>,
-        filters: serde_json::Value,
+        filters: &serde_json::Value,
         position: impl FnOnce(&mut CursorPayload),
-    ) -> ToolResult<()> {
-        let mut payload = CursorPayload::seed(page.tool, page.snapshot, page.limit, filters);
+    ) -> ToolResult<String> {
+        let mut payload = Self::cursor_payload(page, filters.clone());
         position(&mut payload);
-        payload.cid = page.parent_cid.clone();
-        let token = self
+        let (token, cid) = self
             .cursors
             .issue(payload)
             .map_err(|e| self.error_result(e))?;
@@ -2759,7 +2764,63 @@ impl AletheiaMcpServer {
             "cursor_ttl_seconds".to_string(),
             json!(self.cursors.ttl().as_secs()),
         );
-        Ok(())
+        Ok(cid)
+    }
+
+    /// The payload of a cursor on `page`'s scan. The caller sets its position.
+    fn cursor_payload(page: &CursorPage<'_>, filters: serde_json::Value) -> CursorPayload {
+        let mut payload = CursorPayload::seed(page.tool, page.snapshot, page.limit, filters);
+        payload.cid = page.parent_cid.clone();
+        payload.total = page.total;
+        payload
+    }
+
+    /// The positions of a cursor page's rows, for a token budget that cuts it
+    /// (Issue #4164).
+    fn cursor_positions(
+        page: &CursorPage<'_>,
+        filters: serde_json::Value,
+        rows: CursorRows,
+    ) -> PagePositions {
+        let mut start = Self::cursor_payload(page, filters);
+        start.after = page.after;
+        PagePositions::Cursor { start, rows }
+    }
+
+    /// [`Self::success_page`] with the scan position of each row.
+    fn positioned_page<T: serde::Serialize + ?Sized>(
+        &self,
+        fields: serde_json::Map<String, serde_json::Value>,
+        key: &'static str,
+        rows: &T,
+        positions: &PagePositions,
+    ) -> ToolResult<CallToolResult> {
+        let mut result = self.success_page(serde_json::Value::Object(fields), key, rows)?;
+        positions.attach_to(&mut result);
+        Ok(result)
+    }
+
+    /// [`Self::success_page`] for an offset page that starts at `offset` and
+    /// may have dropped rows after its window was taken. `offsets` are the
+    /// scan offsets of the rows it kept (Issue #4164).
+    fn success_offset_page<T: serde::Serialize>(
+        &self,
+        fields: serde_json::Value,
+        key: &'static str,
+        rows: &[T],
+        offset: usize,
+        offsets: Vec<u64>,
+    ) -> ToolResult<CallToolResult> {
+        let mut result = self.success_page(fields, key, rows)?;
+        // Without a gap before the last row, row `n` is at `offset + n`, which
+        // is what the shaper assumes.
+        if offsets
+            .last()
+            .is_some_and(|&last| last >= (offset + rows.len()) as u64)
+        {
+            PagePositions::Offsets(offsets).attach_to(&mut result);
+        }
+        Ok(result)
     }
 
     /// Decode a continuation token bound to `tool` into the page it resumes
@@ -2853,7 +2914,7 @@ impl AletheiaMcpServer {
     /// edges it returns, and one more.
     fn emit_adjacency_cursor_page(
         &self,
-        page: CursorPage<'_>,
+        mut page: CursorPage<'_>,
         node_id: NodeId,
         incoming: bool,
         label: Option<&str>,
@@ -2877,6 +2938,7 @@ impl AletheiaMcpServer {
             .take(page.wanted())
             .collect();
         let (total_matching, _) = page.total.unwrap_or((edges.len(), false));
+        page.total = Some((total_matching, false));
         let has_more = edges.len() > page.limit;
         edges.truncate(page.limit);
         let last_id = edges.last().map(|e| e.id.as_u64());
@@ -2893,20 +2955,23 @@ impl AletheiaMcpServer {
         Self::insert_cursor_snapshot(&mut obj, page.snapshot);
         obj.insert("paging".to_string(), json!("cursor"));
 
+        let filters = json!({
+            "node_id": node_id.as_u64(),
+            "label": label,
+            "incoming": incoming,
+            "include_vectors": page.include_vectors,
+        });
         if has_more && let Some(last_id) = last_id {
-            let filters = json!({
-                "node_id": node_id.as_u64(),
-                "label": label,
-                "incoming": incoming,
-                "include_vectors": page.include_vectors,
-            });
-            self.attach_cursor(&mut obj, &page, filters, |payload| {
+            // A token budget that cuts the page replaces the cursor (see
+            // `resume.rs`).
+            page.parent_cid = self.attach_cursor(&mut obj, &page, &filters, |payload| {
                 payload.after = Some(last_id);
-                payload.total = Some((total_matching, false));
             })?;
         }
 
-        self.success_page(serde_json::Value::Object(obj), "edges", &responses)
+        let ids = edges.iter().map(|e| e.id.as_u64()).collect();
+        let positions = Self::cursor_positions(&page, filters, CursorRows::Ids(ids));
+        self.positioned_page(obj, "edges", &responses, &positions)
     }
 
     /// Cursor-mode dispatch shared by `get_outgoing_edges` /
@@ -3630,7 +3695,8 @@ impl AletheiaMcpServer {
             let total_matching = node_ids.len();
             let include_vectors = req.include_vectors.unwrap_or(false);
             let mut nodes = Vec::with_capacity(limit);
-            for node_id in node_ids.into_iter().skip(offset).take(limit) {
+            let mut offsets = Vec::with_capacity(limit);
+            for (at, node_id) in node_ids.into_iter().enumerate().skip(offset).take(limit) {
                 if let Ok(node) = self.db.get_node(node_id) {
                     let resp = self.node_to_response(&node, include_vectors, now);
                     // Issue #3348: the provenance filter is applied per-page.
@@ -3639,6 +3705,7 @@ impl AletheiaMcpServer {
                     // candidate window, so paging stays gap-free/dup-free (a
                     // page may therefore hold fewer than `limit` rows).
                     if prov_filter.is_none_or(|f| f.matches(resp.provenance.as_ref())) {
+                        offsets.push(at as u64);
                         nodes.push(resp);
                     }
                 }
@@ -3666,7 +3733,7 @@ impl AletheiaMcpServer {
                 Some(total_matching)
             };
             Self::attach_completeness(&mut response, offset, limit, has_more, reported_total);
-            return self.success_page(response, "nodes", &nodes);
+            return self.success_offset_page(response, "nodes", &nodes, offset, offsets);
         }
 
         // Without a label filter, we cannot efficiently list all nodes.
@@ -3699,6 +3766,7 @@ impl AletheiaMcpServer {
         // Use iterator-based approach to avoid allocating full Vec
         let include_vectors = req.include_vectors.unwrap_or(false);
         let mut nodes = Vec::with_capacity(limit);
+        let mut offsets = Vec::with_capacity(limit);
         let mut skipped = 0;
         let mut has_more = false;
 
@@ -3719,10 +3787,12 @@ impl AletheiaMcpServer {
                     has_more = true;
                     break;
                 }
+                let at = offset + page_window;
                 page_window += 1;
                 let resp = self.node_to_response(&node, include_vectors, now);
                 // Issue #3348: per-page provenance filter.
                 if prov_filter.is_none_or(|f| f.matches(resp.provenance.as_ref())) {
+                    offsets.push(at as u64);
                     nodes.push(resp);
                 }
             }
@@ -3739,7 +3809,7 @@ impl AletheiaMcpServer {
             "limit": limit
         });
         Self::attach_completeness(&mut response, offset, page_window, has_more, None);
-        self.success_page(response, "nodes", &nodes)
+        self.success_offset_page(response, "nodes", &nodes, offset, offsets)
     }
 
     /// Namespace-scoped `list_nodes` page (Issue #3349): candidates come from
@@ -3803,11 +3873,14 @@ impl AletheiaMcpServer {
         .map_err(|e| self.db_error(e))?;
 
         let total_matching = node_ids.len();
-        let mut nodes = Vec::with_capacity(limit.min(total_matching.saturating_sub(offset)));
-        for node_id in node_ids.into_iter().skip(offset).take(limit) {
+        let page_rows = limit.min(total_matching.saturating_sub(offset));
+        let mut nodes = Vec::with_capacity(page_rows);
+        let mut offsets = Vec::with_capacity(page_rows);
+        for (at, node_id) in node_ids.into_iter().enumerate().skip(offset).take(limit) {
             if let Ok(node) = self.db.get_node(node_id) {
                 let resp = self.node_to_response(&node, include_vectors, now);
                 if prov_filter.is_none_or(|f| f.matches(resp.provenance.as_ref())) {
+                    offsets.push(at as u64);
                     nodes.push(resp);
                 }
             }
@@ -3832,7 +3905,7 @@ impl AletheiaMcpServer {
             Some(total_matching)
         };
         Self::attach_completeness(&mut response, offset, limit, has_more, reported_total);
-        self.success_page(response, "nodes", &nodes)
+        self.success_offset_page(response, "nodes", &nodes, offset, offsets)
     }
 
     fn handle_count_nodes(&self, args: serde_json::Value) -> CallToolResult {
@@ -4518,19 +4591,24 @@ impl AletheiaMcpServer {
         // boundary-enforcing scoped BFS above (all directions, PR3d), which never
         // crosses an out-of-scope edge/node; the two paths differ in shape by
         // design (see `run_traverse_scoped`).
-        if default_only {
-            results.retain(|r| r.node.namespace.is_none());
-        }
-        if let Some(filter) = prov_filter {
-            results.retain(|r| filter.matches(r.node.provenance.as_ref()));
-        }
+        let mut offsets = Vec::with_capacity(page_window);
+        let mut at = page.offset as u64;
+        results.retain(|r| {
+            let keep = (!default_only || r.node.namespace.is_none())
+                && prov_filter.is_none_or(|f| f.matches(r.node.provenance.as_ref()));
+            if keep {
+                offsets.push(at);
+            }
+            at += 1;
+            keep
+        });
 
         let mut response = Self::traverse_page_json(results.len(), temporal);
         // The matching total would require exhausting the traversal, so
         // `total_matching` is omitted; `has_more`/`next_offset` carry the
         // completeness signal.
         Self::attach_completeness(&mut response, page.offset, page_window, has_more, None);
-        self.success_page(response, "results", &results)
+        self.success_offset_page(response, "results", &results, page.offset, offsets)
     }
 
     /// The `{count, as_of_*?}` fields shared by the scoped and unscoped
@@ -4614,7 +4692,13 @@ impl AletheiaMcpServer {
         let total = reachable.len();
         let include_vectors = req.include_vectors.unwrap_or(false);
         let mut results: Vec<ScopedTraversalResult> = Vec::new();
-        for node_id in reachable.into_iter().skip(page.offset).take(page.limit) {
+        let mut offsets = Vec::new();
+        let window = reachable
+            .into_iter()
+            .enumerate()
+            .skip(page.offset)
+            .take(page.limit);
+        for (at, node_id) in window {
             let node = match page.temporal {
                 Some((vt, tt)) => self.db.get_node_at_time(node_id, vt, tt),
                 None => self.db.get_node(node_id),
@@ -4622,6 +4706,7 @@ impl AletheiaMcpServer {
             if let Ok(node) = node {
                 let resp = self.node_to_response(&node, include_vectors, page.now);
                 if prov_filter.is_none_or(|f| f.matches(resp.provenance.as_ref())) {
+                    offsets.push(at as u64);
                     results.push(ScopedTraversalResult { node: resp });
                 }
             }
@@ -4636,7 +4721,7 @@ impl AletheiaMcpServer {
             has_more,
             Some(total),
         );
-        self.success_page(response, "results", &results)
+        self.success_offset_page(response, "results", &results, page.offset, offsets)
     }
 
     /// The DFS core of `traverse`, shared by the offset path and the
@@ -4761,7 +4846,7 @@ impl AletheiaMcpServer {
 
         // Resolve page parameters, start node, and pinned snapshot, from the
         // token when resuming or from the request on the first page.
-        let (walk, page) = match args.get("cursor").and_then(|v| v.as_str()) {
+        let (walk, mut page) = match args.get("cursor").and_then(|v| v.as_str()) {
             Some(token) => self.resume_traverse_cursor(token, now)?,
             None => self.first_traverse_cursor(args, now)?,
         };
@@ -4775,25 +4860,31 @@ impl AletheiaMcpServer {
         obj.insert("has_more".to_string(), json!(has_more));
         obj.insert("paging".to_string(), json!("cursor"));
 
+        let filters = json!({
+            "start_node_id": walk.start_id.as_u64(),
+            "edge_label": walk.edge_label,
+            "direction": walk.direction,
+            "depth": page.window.depth,
+            "include_vectors": walk.include_vectors,
+        });
         if has_more {
-            let filters = json!({
-                "start_node_id": walk.start_id.as_u64(),
-                "edge_label": walk.edge_label,
-                "direction": walk.direction,
-                "depth": page.window.depth,
-                "include_vectors": walk.include_vectors,
-            });
-            // Continuation offset advances by the number of rows ACTUALLY
-            // EMITTED (`count`). When #3353 token budgets land and can trim a
-            // page short of `limit`, `off` MUST advance by the post-trim row
-            // count (not `limit`), or the next page would skip trimmed rows.
+            // The continuation offset advances by the number of rows emitted.
+            // A token budget that cuts the page replaces the cursor (see
+            // `resume.rs`).
             let off = (page.window.offset + count) as u64;
-            self.attach_cursor(&mut obj, &page.cursor, filters, |payload| {
-                payload.off = off;
-            })?;
+            page.cursor.parent_cid =
+                self.attach_cursor(&mut obj, &page.cursor, &filters, |payload| {
+                    payload.off = off;
+                })?;
         }
 
-        self.success_page(serde_json::Value::Object(obj), "results", &results)
+        let mut start = Self::cursor_payload(&page.cursor, filters);
+        start.off = page.window.offset as u64;
+        let positions = PagePositions::Cursor {
+            start,
+            rows: CursorRows::Offset,
+        };
+        self.positioned_page(obj, "results", &results, &positions)
     }
 
     /// Rebuild a cursor-mode `traverse` page from its continuation token.
@@ -10233,8 +10324,8 @@ impl AletheiaMcpServer {
             match budget::parse_budget(&args, self.max_priority_properties) {
                 Ok(Some(budget_req)) => {
                     // Retain the original arguments so the rung-4 truncation
-                    // handle can emit a concrete offset-based resume call
-                    // (Issue #3353 F1/F5).
+                    // handle can emit a concrete resume call (Issue #3353
+                    // F1/F5).
                     let orig_args = args.clone();
                     // Resource limits (#3368) run first — the byte cap short-
                     // circuits an oversized response to an error before the
@@ -10247,7 +10338,10 @@ impl AletheiaMcpServer {
                 Err(err) => return self.error_result(err).into(),
             }
         }
-        self.dispatch_read_tool_limited(name, args)
+        let mut result = self.dispatch_read_tool_limited(name, args);
+        // Only the budget shaper reads the row positions.
+        PagePositions::strip(&mut result);
+        result
     }
 
     /// Apply the parsed token budget to a handler's result. Errors pass through
@@ -10260,10 +10354,11 @@ impl AletheiaMcpServer {
     fn apply_budget(
         &self,
         name: &str,
-        result: CallToolResult,
+        mut result: CallToolResult,
         budget_req: &budget::BudgetRequest,
         args: &serde_json::Value,
     ) -> CallToolResult {
+        let positions = PagePositions::take_from(&mut result);
         if result.is_error.unwrap_or(false) {
             return result;
         }
@@ -10292,7 +10387,24 @@ impl AletheiaMcpServer {
                 Err(err) => self.error_result(err).into(),
             };
         }
-        match budget::shape_response(value, budget_req, name, args) {
+        let had_cursor = value.get("cursor").is_some();
+        let source = PageSource {
+            tool: name,
+            args,
+            rows: PageRows::new(positions, &self.cursors),
+        };
+        let shaped = budget::shape_response(value, budget_req, &source).and_then(|shaped| {
+            // A cut gave a cursor to a page that had none, so its scan needs a
+            // live-cursor slot.
+            if let PageRows::Cursor(cursor) = &source.rows
+                && !had_cursor
+                && shaped.get("cursor").is_some()
+            {
+                cursor.register()?;
+            }
+            Ok(shaped)
+        });
+        match shaped {
             Ok(shaped) => self.success_json(shaped),
             Err(err) => self.error_result(err).into(),
         }

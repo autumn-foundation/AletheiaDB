@@ -341,3 +341,38 @@ fn cypher_queries_page_with_their_parameters() {
     let bad = cypher("MATCH (n:P) RETURN n", json!({"x": {"a": 1}}));
     assert_eq!(bad["error"]["kind"], "invalid_params", "{bad}");
 }
+
+/// A token budget that cuts a page hands out a cursor to the first dropped
+/// row, also inside the rows of one start node and with a `SKIP` and `LIMIT`.
+#[test]
+fn a_budget_cut_page_resumes_at_the_first_dropped_row() {
+    let Graph { server, _dir, .. } = graph(1_000);
+    for query in [
+        "MATCH (a:P)-[:NEXT]->(b:P) RETURN a, b",
+        "MATCH (a:P)-[:NEXT]->(b:P) RETURN b SKIP 4 LIMIT 21",
+    ] {
+        let expected = unpaged(&server, query);
+        for limit in [15, 100] {
+            let first = json!({"use_cursor": true, "limit": limit, "max_response_bytes": 4_000});
+            let mut page = aql(&server, query, first);
+            let (mut seen, mut cuts) = (Vec::new(), 0);
+            loop {
+                let rows = page["rows"].as_array().unwrap_or_else(|| panic!("{page}"));
+                assert!(!rows.is_empty(), "{query}: no progress: {page}");
+                seen.extend(identities(rows));
+                cuts += usize::from(
+                    page["budget"]["sections"]
+                        .to_string()
+                        .contains("omitted_count"),
+                );
+                let Some(token) = page["cursor"].as_str() else {
+                    break;
+                };
+                let next = json!({"cursor": token, "max_response_bytes": 4_000});
+                page = call(&server, "query", next);
+            }
+            assert_eq!(seen, expected, "{query} by {limit}");
+            assert!(cuts > 0, "{query} by {limit}: no page was cut");
+        }
+    }
+}

@@ -47,10 +47,14 @@ carries the logical part of the timestamps, so a page reads the same point.
 
 ## Consequences
 
+- `benches/mcp_cursor_paging.rs`, 40,000 nodes, 100 per page: a `list_nodes`
+  page took 17 to 20 ms before and takes 0.19 ms at any depth. A `query` page
+  takes 0.5 to 0.6 ms. The same middle page read with `SKIP` takes 2.9 ms.
 - Page cost no longer grows with depth, except for `traverse`, whose position
   is a depth-first walk that does not fit in a token.
 - A start node with many rows is read again from its first row when a page
   ends inside it.
 - A client must follow the cursor until it is absent. A short or empty page is
   not the end.
-- A token budget that cuts a page still lets the cursor pass the cut rows.
+- A page reports the position of each row, so a token budget that cuts it can
+  sign a cursor for the first dropped row (Issue #4164).
