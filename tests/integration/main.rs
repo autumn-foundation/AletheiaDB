@@ -15,6 +15,8 @@ mod aql_similarity_metric;
 mod aql_where_node_scope;
 mod cascade_same_transaction;
 #[cfg(feature = "cypher")]
+mod cypher_vector_paging;
+#[cfg(feature = "cypher")]
 mod order_by_alias;
 mod persist_on_shutdown;
 mod query_float_equality;

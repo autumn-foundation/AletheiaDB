@@ -667,7 +667,7 @@ impl CostModel {
                 * self.operation_costs.hnsw_log_factor
                 * filter_overhead,
             io: 0.0,
-            memory: k * std::mem::size_of::<(u64, f32)>(),
+            memory: k.saturating_mul(std::mem::size_of::<(u64, f32)>()),
             network: 0.0,
         }
     }
