@@ -617,7 +617,7 @@
 <a href=#617 id=617 data-nosnippet>617</a>}
 <a href=#618 id=618 data-nosnippet>618</a>
 <a href=#619 id=619 data-nosnippet>619</a><span class="doccomment">/// Does this object look like a bi-temporal history *version* (as emitted by
-<a href=#620 id=620 data-nosnippet>620</a>/// `VersionRow`) rather than a live entity? A version carries
+<a href=#620 id=620 data-nosnippet>620</a>/// `version_info_to_response`) rather than a live entity? A version carries
 <a href=#621 id=621 data-nosnippet>621</a>/// `version_id` and its own valid/transaction coordinates, but no `id`.
 <a href=#622 id=622 data-nosnippet>622</a></span><span class="kw">fn </span>is_history_version(map: <span class="kw-2">&amp;</span>Map&lt;String, Value&gt;) -&gt; bool {
 <a href=#623 id=623 data-nosnippet>623</a>    map.contains_key(<span class="string">"version_id"</span>)
