@@ -155,6 +155,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   second vector function, a variable that is not the matched node, a repeated
   column name) is now an error. The public `QueryRow` has a new field,
   `entity_names` (Issue #4147).
+- `belief_revisions` and the `get_belief_revisions` MCP tool report a backdated
+  update as a `correction` when a later value already exists (#4195). They
+  reported a `retraction` that removed every property. A revision after such an
+  update is now compared with the entity's current state, not with the backdated
+  value. `contradiction_genealogy` gives the same claim origin.
+  `knowledge_half_life`, `fact_freshness` and `staleness_inventory` no longer
+  end a lifespan at a backdated update, or date the current fact from it.
 - A Cypher query that starts with `OPTIONAL MATCH` honors `AS OF` and
   `BETWEEN` (#4148). Its first node was read from the current state, so a
   question about the past got today's nodes with no error. It now reads the
