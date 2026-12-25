@@ -308,9 +308,7 @@ impl IndexPersistenceManager {
             let remap = restore_string_interner(&interner_data)?;
             // Later saves keep each string at its file position, so the
             // index files on disk keep their meaning (Issue #4021).
-            self.file_space
-                .lock()
-                .seed(interner_data.strings.iter().map(|s| Arc::from(s.as_str())));
+            self.file_space.lock().seed(&interner_data.strings);
             (true, remap)
         } else {
             (false, InternerRemap::identity())
@@ -349,6 +347,19 @@ impl IndexPersistenceManager {
         let manifest = load_manifest_with_keyring(&manifest_path, self.keyring().as_ref())?;
 
         Ok((manifest, remap))
+    }
+
+    /// The LSN of the manifest on disk, before anything else is loaded.
+    ///
+    /// Returns `None` if there is no readable manifest.
+    pub(crate) fn manifest_lsn_on_disk(&self) -> Option<u64> {
+        let path = self.manifest_path();
+        if !path.exists() {
+            return None;
+        }
+        load_manifest_with_keyring(&path, self.keyring().as_ref())
+            .ok()
+            .map(|manifest| manifest.lsn)
     }
 
     /// Save the manifest.
@@ -404,7 +415,7 @@ impl IndexPersistenceManager {
             load_string_interner_with_keyring(&self.interner_path(), self.keyring().as_ref())
                 .map(|data| data.strings)
                 .unwrap_or_default();
-        space.seed(strings.into_iter().map(Arc::from));
+        space.seed(strings);
     }
 }
 

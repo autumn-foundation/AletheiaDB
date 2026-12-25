@@ -66,7 +66,7 @@ tempfile = "3.27"
 tokio = "1.52"
 toml = "1.1"
 tower = "0.5"
-tower-http = "0.6"
+tower-http = "0.7"
 tracing = "0.1"
 zeroize = "1.8"
 
@@ -737,6 +737,12 @@ required-features = ["mcp-server"]
 # JSON rendering through `AletheiaMcpServer::dispatch_tool_json`.
 [[example]]
 name = "bolt_mcp_traverse_workload"
+required-features = ["mcp-server"]
+
+# Bolt profiling workload for the MCP "what changed?" session: `list_changes`,
+# `get_node_history`, `diff_node_versions` and `get_node_at_time`.
+[[example]]
+name = "bolt_mcp_history_workload"
 required-features = ["mcp-server"]
 
 # Bolt profiling workload for the token-budget response shaper's rung-4

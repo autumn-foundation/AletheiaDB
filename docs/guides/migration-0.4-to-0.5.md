@@ -359,6 +359,7 @@ These are in 0.4.0 too:
   alias (#4147). `RETURN d ORDER BY vector.cosine(...)` returns both.
 - One transaction holds at most about 1,022 writes with the default WAL
   configuration (#4106). Raise `stripe_capacity` or split the batch.
+  Fixed after 0.5.0.
 
 ---
 

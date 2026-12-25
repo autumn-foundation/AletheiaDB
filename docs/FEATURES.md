@@ -853,6 +853,10 @@ let results = db.execute_cypher_with_params("MATCH (n:Person {name: $name}) RETU
   earlier variable is rejected, and comma-separated patterns per optional
   clause are rejected (no variable-binding analysis yet -- all three would
   silently produce wrong rows)
+- Single hop: `-[:KNOWS]->` gives one row per matching relationship, as in
+  openCypher. Parallel relationships give one row each and a self-loop gives one
+  row, whether or not the query names the relationship. The hops of one pattern
+  never use the same relationship twice (Issue #4100)
 - Variable-depth: `-[:KNOWS*1..3]->` -- binds the far node to every node
   reachable within the range (Issue #548); `*min..max`, `*..max`, `*min..`,
   `*n`, and bare `*` are all honored. **Known v1 limitations**: (1) matching is
@@ -1083,6 +1087,13 @@ is a claim that `holds`, is `outdated`, `mistaken` or `withdrawn`. Per source it
 gives the counts, the mistakes, stated confidence against outcome, and the
 confidence the record supports. See
 [belief-revision.md](guides/belief-revision.md#source-track-record-how-often-has-this-source-been-right).
+
+**Recheck schedule (experimental, `semantic-temporal`):**
+`recheck_schedule(&RecheckQuery)` answers "which facts should I check again, and
+when?". It joins knowledge half-life and version history: each fact is dated by
+when the probability that it is still true, given when it was last confirmed,
+falls to a floor. Writing a value again confirms it and moves its date. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#recheck-schedule-which-facts-should-i-check-again-and-when).
 
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version

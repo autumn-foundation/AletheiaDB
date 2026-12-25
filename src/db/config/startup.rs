@@ -32,7 +32,7 @@ use crate::storage::redb_cold_storage::{RedbColdStorage, RedbConfig};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::storage::tiered_storage::{TieredStorage, TieredStorageConfig};
 use crate::storage::wal::concurrent_system::ConcurrentWalSystem;
-use crate::storage::wal::{LSN, WalEntry};
+use crate::storage::wal::{LSN, WalEntry, WalOperation};
 use parking_lot::RwLock;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -275,17 +275,66 @@ impl AtRestKeys {
     }
 }
 
+/// The WAL entries that startup needs, sorted by LSN.
+pub(super) struct StartupEntries {
+    /// Every entry at or after `complete_from`, and every constraint
+    /// declaration before it.
+    entries: Vec<WalEntry>,
+    /// The first LSN with no entry left out.
+    complete_from: LSN,
+}
+
+/// Whether the entry declares or drops a unique constraint. The snapshot does
+/// not hold these, so startup folds them from the whole log (Issue #3429).
+fn is_constraint_declaration(entry: &WalEntry) -> bool {
+    matches!(
+        entry.operation,
+        WalOperation::DeclareUniqueConstraint { .. } | WalOperation::DropUniqueConstraint { .. }
+    )
+}
+
+/// The LSN below which the index snapshot replaces the WAL entries.
+///
+/// `LSN::initial()` means that startup keeps the whole log. That is so with no
+/// snapshot to load, and with encryption: a pending key change can remove WAL
+/// segments before the snapshot loads, so the log cannot be read a second time.
+fn snapshot_floor(
+    config: &AletheiaDBConfig,
+    resume: &ResumeCiphers,
+    persistence: &PersistenceParts,
+) -> LSN {
+    #[cfg(not(target_arch = "wasm32"))]
+    let resuming = resume.enable.is_some() || resume.disable.is_some();
+    #[cfg(target_arch = "wasm32")]
+    let resuming = {
+        let _ = resume;
+        false
+    };
+    if config.encryption.enabled || resuming || !config.persistence.load_on_startup {
+        return LSN::initial();
+    }
+    persistence
+        .manager
+        .as_ref()
+        .and_then(|manager| manager.manifest_lsn_on_disk())
+        .map_or(LSN::initial(), LSN)
+}
+
 /// Opens the WAL, reads it once, and seeds the LSN allocator.
 ///
-/// Returns the WAL and all its entries, sorted by LSN. The startup passes use
-/// this one read (Issue #3429). Pending key generations go into the keyring
+/// Returns the WAL and the entries that startup needs. The startup passes use
+/// this one read (Issue #3429). An entry below the snapshot LSN is decoded,
+/// checked and released, not held while the snapshot loads: after a bulk load
+/// the log can be larger than the graph. Pending key generations go into the keyring
 /// before the read, so a half-rotated, half-enabled, or half-disabled WAL
 /// decrypts (Issues #3617 PR2, #3616 PR3/PR4).
 pub(super) fn open_wal(
     config: &AletheiaDBConfig,
+    resume: &ResumeCiphers,
     keys: &AtRestKeys,
+    persistence: &PersistenceParts,
     dir_lock: &Arc<DirLock>,
-) -> Result<(Arc<ConcurrentWalSystem>, Vec<WalEntry>)> {
+) -> Result<(Arc<ConcurrentWalSystem>, StartupEntries)> {
     let wal_system_config = wal_system_config_from(
         config.wal.clone(),
         keys.wal_cipher.clone(),
@@ -316,22 +365,33 @@ pub(super) fn open_wal(
         )?;
     }
 
-    let entries = wal.read_from(LSN::initial())?;
+    let complete_from = snapshot_floor(config, resume, persistence);
+    let mut max_read_lsn = None;
+    let entries = wal.read_kept(|entry| {
+        max_read_lsn = max_read_lsn.max(Some(entry.lsn));
+        entry.lsn >= complete_from || is_constraint_declaration(entry)
+    })?;
 
     // Issue #3420: seed the allocator past every durable LSN before any write.
-    // `read_from` does not see encrypted segments, so with a cipher use the
-    // cipher-aware directory scan (#3430). Without one, `read_from` is sorted
-    // by LSN, so the last entry has the max LSN.
+    // The read does not see encrypted segments, so with a cipher use the
+    // cipher-aware directory scan (#3430). Without one, use the max LSN of the
+    // read, which includes the entries that it released.
     let max_lsn = if keys.wal_cipher.is_some() {
         crate::storage::wal::segment_reader::max_lsn_in_dir(
             wal.wal_dir(),
             keys.wal_cipher.as_ref(),
         )?
     } else {
-        entries.last().map(|e| e.lsn)
+        max_read_lsn
     };
     seed_lsn_allocator_from_max(&wal, max_lsn);
-    Ok((wal, entries))
+    Ok((
+        wal,
+        StartupEntries {
+            entries,
+            complete_from,
+        },
+    ))
 }
 
 impl PersistenceParts {
@@ -575,7 +635,7 @@ impl AletheiaDB {
         &self,
         config: &AletheiaDBConfig,
         persistence: &PersistenceParts,
-        entries: Vec<WalEntry>,
+        entries: StartupEntries,
     ) -> Result<()> {
         if let Some(manager) = &persistence.manager
             && config.persistence.load_on_startup
@@ -584,7 +644,7 @@ impl AletheiaDB {
         } else if persistence.manager.is_none() {
             // WAL only: replay from LSN 0. The replay loop also restores the
             // constraint declarations.
-            self.replay_startup_entries(entries)
+            self.replay_startup_entries(entries.entries)
         } else {
             Ok(())
         }
@@ -596,8 +656,12 @@ impl AletheiaDB {
         &self,
         manager: &Arc<IndexPersistenceManager>,
         tracker: Option<&Arc<PersistenceTracker>>,
-        mut entries: Vec<WalEntry>,
+        entries: StartupEntries,
     ) -> Result<()> {
+        let StartupEntries {
+            mut entries,
+            complete_from,
+        } = entries;
         #[cfg(not(target_arch = "wasm32"))]
         let loaded_lsn = crate::storage::index_persistence::operations::load_indexes_startup(
             manager,
@@ -619,7 +683,7 @@ impl AletheiaDB {
         }
 
         // Constraint declarations can be below the snapshot LSN, so fold them
-        // from the full WAL first (Issue #3429). Refuse a pre-v13 declaration
+        // from the whole log first (Issue #3429). Refuse a pre-v13 declaration
         // before any interning (Issue #3746, Finding A).
         refuse_pre_v13_constraint_declarations(&entries)?;
         crate::storage::recovery::apply_constraint_declarations(
@@ -627,9 +691,15 @@ impl AletheiaDB {
             &self.constraint_registry,
         );
 
+        let start_lsn = self.replay_start_lsn(loaded_lsn);
+        if start_lsn < complete_from {
+            // The manifest was readable before the load, but the snapshot did
+            // not load. Read what the first read released.
+            drop(entries);
+            return self.replay_startup_entries(self.wal.read_from(start_lsn)?);
+        }
         // `entries` is sorted by LSN, so this keeps exactly the suffix that
         // `read_from(start_lsn)` gives. If that sort goes, this split breaks.
-        let start_lsn = self.replay_start_lsn(loaded_lsn);
         let split = entries.partition_point(|entry| entry.lsn < start_lsn);
         entries.drain(..split);
         self.replay_startup_entries(entries)

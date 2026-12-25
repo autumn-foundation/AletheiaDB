@@ -7,7 +7,7 @@
 //! of temporal SQL clauses like `FOR SYSTEM_TIME AS OF`.
 
 use super::*;
-use crate::query::ir::{Predicate, PredicateValue, QueryOp, SortKey};
+use crate::query::ir::{Predicate, PredicateValue, QueryOp, ScoreComparison, SortKey};
 
 // ============================================================================
 // PHASE 1: Basic SQL Parsing Tests
@@ -1473,6 +1473,7 @@ mod integration {
 
 mod phase4_vector {
     use super::*;
+    use crate::query::ir::VariableOp;
     use crate::sql::converter::SqlParameterValue;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -1512,6 +1513,45 @@ mod phase4_vector {
                 .ops
                 .iter()
                 .any(|op| matches!(op, QueryOp::VectorSearch { .. }))
+        );
+    }
+
+    #[test]
+    fn test_match_returns_variables_only_when_the_row_needs_them() {
+        let returns = |sql: &str| {
+            let query = parse_sql(sql).unwrap();
+            query
+                .ops
+                .iter()
+                .any(|op| matches!(op, QueryOp::Variables(VariableOp::Return(_))))
+        };
+        let hop = "SELECT * FROM person AS a MATCH (a)-[:KNOWS]->(b)";
+        // The row already is the last node.
+        assert!(!returns(hop));
+        assert!(!returns(&format!("{hop} MATCH (b)-[:KNOWS]->(c)")));
+        // A fork saves a node on the row, and `Return` takes it off.
+        assert!(returns(&format!("{hop} MATCH (a)-[:KNOWS]->(c)")));
+    }
+
+    #[test]
+    fn test_vector_search_follows_the_scan() {
+        let query = parse_sql(
+            "SELECT * FROM Documents WHERE year > 2000 \
+             ORDER BY embedding <=> '[0.1, 0.2]'::vector LIMIT 5",
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                query.ops.as_slice(),
+                [
+                    QueryOp::ScanNodes { .. },
+                    QueryOp::VectorSearch { .. },
+                    QueryOp::Filter(_),
+                    ..
+                ]
+            ),
+            "{:?}",
+            query.ops
         );
     }
 
@@ -1705,13 +1745,14 @@ mod phase4_vector {
         )
         .unwrap();
 
-        // SIMILAR_TO currently maps to a VectorSearch op
-        assert!(
-            query
-                .ops
-                .iter()
-                .any(|op| matches!(op, QueryOp::VectorSearch { .. }))
-        );
+        // It filters the scanned rows; it does not search the index.
+        assert!(matches!(
+            query.ops.as_slice(),
+            [
+                QueryOp::ScanNodes { .. },
+                QueryOp::RankBySimilarity { top_k: None, .. }
+            ]
+        ));
     }
 
     #[test]
@@ -1752,25 +1793,35 @@ mod phase4_vector {
         )
         .unwrap();
 
-        // Should have a VectorSearch followed by a Filter(Gte score 0.8)
+        let [_, QueryOp::RankBySimilarity { threshold, .. }] = query.ops.as_slice() else {
+            panic!("Expected a scan and a rank, got: {:?}", query.ops);
+        };
+        let threshold = threshold.expect("threshold");
+        assert_eq!(threshold.op, ScoreComparison::Ge);
+        assert!((threshold.value - 0.8).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn test_similar_to_filters_the_rows_of_knn_function() {
+        let query = parse_sql(
+            "SELECT name FROM KNN('Documents', 'embedding', '[0.1, 0.2]'::vector, 10) \
+             WHERE price < 100 AND SIMILAR_TO(embedding, '[0.1, 0.2]'::vector, 0.8) LIMIT 5",
+        )
+        .unwrap();
+
         assert!(
-            query
-                .ops
-                .iter()
-                .any(|op| matches!(op, QueryOp::VectorSearch { .. }))
-        );
-        let has_score_filter = query.ops.iter().any(|op| {
             matches!(
-                op,
-                QueryOp::Filter(Predicate::Gte {
-                    key,
-                    value: PredicateValue::Float(t),
-                }) if key == "score" && (*t - 0.8).abs() < f64::EPSILON
-            )
-        });
-        assert!(
-            has_score_filter,
-            "Expected a Filter(Gte score >= 0.8) op, got: {:?}",
+                query.ops.as_slice(),
+                [
+                    QueryOp::VectorSearch { .. },
+                    QueryOp::FilterLabel(_),
+                    QueryOp::Filter(_),
+                    QueryOp::RankBySimilarity { .. },
+                    QueryOp::Project(_),
+                    QueryOp::Limit(5),
+                ]
+            ),
+            "got: {:?}",
             query.ops
         );
     }

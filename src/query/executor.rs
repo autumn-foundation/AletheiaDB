@@ -17,6 +17,7 @@ use crate::query::limits::{LimitCounters, QueryResourceLimits};
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 
+use super::planner::DEFAULT_EMBEDDING_PROPERTY;
 use super::planner::physical::{PhysicalOp, PhysicalPlan};
 
 pub use iterators::EdgeScanIterator;
@@ -664,10 +665,7 @@ impl QueryExecutor {
                 timestamp,
                 property_key,
             } => {
-                // Always name the property. The default-property rule picks
-                // the alphabetically first temporal index, which is wrong
-                // when there are many temporal indexes.
-                let prop = property_key.as_deref().unwrap_or("embedding");
+                let prop = embedding_property(property_key.as_deref());
                 let results = self
                     .current
                     .find_similar_as_of_in(prop, embedding, *k, *timestamp)?;
@@ -732,7 +730,7 @@ impl QueryExecutor {
                 embedding.clone(),
                 *k,
                 Arc::clone(&self.current),
-                property_key.clone(),
+                Some(embedding_property(property_key.as_deref()).to_owned()),
                 *metric,
                 *threshold,
                 score_alias.clone(),
@@ -767,23 +765,8 @@ impl QueryExecutor {
                 group_keys.clone(),
                 aggregates.clone(),
             )),
-            // The historical storage gives each entity's valid-time history
-            // for each window (Issue #3363).
-            PhysicalOp::TemporalWindowAggregate { spec, .. } => {
-                Box::new(iterators::TemporalWindowAggregateIterator::new(
-                    input_iter,
-                    spec.clone(),
-                    Arc::clone(&self.historical),
-                ))
-            }
-            // The historical storage gives each participant's valid-time
-            // history and edge validity at the alignment points (Issue #3379).
-            PhysicalOp::TemporalAlign { spec, .. } => {
-                Box::new(iterators::TemporalJoinIterator::new(
-                    input_iter,
-                    spec.clone(),
-                    Arc::clone(&self.historical),
-                ))
+            PhysicalOp::TemporalWindowAggregate { .. } | PhysicalOp::TemporalAlign { .. } => {
+                self.build_temporal_pipe(op, input_iter)?
             }
             PhysicalOp::Distinct { .. } => Box::new(iterators::DistinctIterator::new(input_iter)),
             PhysicalOp::ProjectProvenance { projection, .. } => {
@@ -797,6 +780,40 @@ impl QueryExecutor {
                 Box::new(iterators::VariableIterator::new(input_iter, op.clone()))
             }
             PhysicalOp::Count { .. } => Box::new(iterators::CountIterator::new(input_iter)),
+            _ => return Err(unsupported_op_error(op)),
+        })
+    }
+
+    /// Build a temporal window/align operator. Both reconstruct valid-time
+    /// history from the historical storage, and both poll the query deadline
+    /// inside the drain so a timed-out query drops the `historical` read lock
+    /// instead of starving writers (Issue #3363, Issue #3379).
+    fn build_temporal_pipe(
+        &self,
+        op: &PhysicalOp,
+        input_iter: Box<dyn ResultIterator>,
+    ) -> Result<Box<dyn ResultIterator>> {
+        Ok(match op {
+            // The historical storage gives each entity's valid-time history
+            // for each window (Issue #3363).
+            PhysicalOp::TemporalWindowAggregate { spec, .. } => Box::new(
+                iterators::TemporalWindowAggregateIterator::new(
+                    input_iter,
+                    spec.clone(),
+                    Arc::clone(&self.historical),
+                )
+                .with_deadline_poll(self.deadline_poll()),
+            ),
+            // The historical storage gives each participant's valid-time
+            // history and edge validity at the alignment points (Issue #3379).
+            PhysicalOp::TemporalAlign { spec, .. } => Box::new(
+                iterators::TemporalJoinIterator::new(
+                    input_iter,
+                    spec.clone(),
+                    Arc::clone(&self.historical),
+                )
+                .with_deadline_poll(self.deadline_poll()),
+            ),
             _ => return Err(unsupported_op_error(op)),
         })
     }
@@ -833,6 +850,7 @@ impl QueryExecutor {
             *temporal_context,
         )
         .bind_edges(needs.bind_edge)
+        .record_crossed(needs.crossed)
         .emit_paths(needs.paths);
         if self.scope_is_restricting()
             && let Some(scope) = &self.scope
@@ -907,21 +925,14 @@ impl QueryExecutor {
         label_filter: Option<&str>,
         property_key: Option<&str>,
     ) -> Result<Box<dyn ResultIterator>> {
-        let results = match (property_key, label_filter) {
-            // Property-specific with label filter
-            (Some(prop), Some(label)) => self
+        let prop = embedding_property(property_key);
+        let results = match label_filter {
+            Some(label) => self
                 .current
                 .find_similar_by_embedding_in_with_label(prop, embedding, label, k)?,
-            // Property-specific without label filter
-            (Some(prop), None) => self
+            None => self
                 .current
                 .find_similar_by_embedding_in(prop, embedding, k)?,
-            // Default property with label filter
-            (None, Some(label)) => self
-                .current
-                .find_similar_by_embedding_with_label(embedding, label, k)?,
-            // Default property without label filter
-            (None, None) => self.current.find_similar_by_embedding(embedding, k)?,
         };
 
         Ok(Box::new(iterators::VectorResultIterator::new(
@@ -937,20 +948,13 @@ impl QueryExecutor {
         k: usize,
         label_filter: Option<&str>,
     ) -> Result<Box<dyn ResultIterator>> {
-        // 1. Validate that property_key matches the indexed property
-        let indexed_property = self.current.get_indexed_property_name().ok_or_else(|| {
-            crate::core::error::Error::Query(crate::core::error::QueryError::ExecutionError {
-                message: "No vector index is enabled. Call db.vector_index(\"...\").hnsw(...).enable() first."
-                    .to_string(),
-            })
-        })?;
-
-        if property_key != indexed_property {
+        // 1. The property must have an index
+        if !self.current.is_vector_index_enabled_for(property_key) {
             return Err(crate::core::error::Error::Query(
                 crate::core::error::QueryError::ExecutionError {
                     message: format!(
-                        "Property key '{property_key}' does not match indexed property '{indexed_property}'. \
-                         Vector index was built on '{indexed_property}', so similar_to queries must use the same property."
+                        "No vector index is enabled for property '{property_key}'. Call \
+                         db.vector_index(\"{property_key}\").hnsw(...).enable() first."
                     ),
                 },
             ));
@@ -981,11 +985,15 @@ impl QueryExecutor {
         // Use checked_add to prevent overflow (though k=usize::MAX is extremely unlikely).
         let k_with_source = k.checked_add(1).unwrap_or(k);
         let mut results = if let Some(label) = label_filter {
-            self.current
-                .find_similar_by_embedding_with_label(embedding, label, k_with_source)?
+            self.current.find_similar_by_embedding_in_with_label(
+                property_key,
+                embedding,
+                label,
+                k_with_source,
+            )?
         } else {
             self.current
-                .find_similar_by_embedding(embedding, k_with_source)?
+                .find_similar_by_embedding_in(property_key, embedding, k_with_source)?
         };
 
         // Remove source node from results. In vector similarity with cosine distance,
@@ -1001,6 +1009,13 @@ impl QueryExecutor {
             Arc::clone(&self.current),
         )))
     }
+}
+
+/// The property a vector operator reads. The storage default is the
+/// alphabetically first index, which is wrong when there are many vector
+/// indexes, so an operator always names its property.
+fn embedding_property(property_key: Option<&str>) -> &str {
+    property_key.unwrap_or(DEFAULT_EMBEDDING_PROPERTY)
 }
 
 /// The error for an operator the executor does not support.
@@ -1075,6 +1090,9 @@ struct RowNeeds {
     /// Some reader sees `QueryRow::path` (see [`plan_reads_paths`]). When
     /// `false`, `IndexedTraversal` does not build a path for each row.
     paths: bool,
+    /// The plan has more than one hop, so a hop must skip the edges that the
+    /// earlier hops crossed (Issue #4100).
+    crossed: bool,
 }
 
 impl RowNeeds {
@@ -1082,6 +1100,7 @@ impl RowNeeds {
         Self {
             bind_edge: plan_needs_edge_binding(&plan.root),
             paths: plan.include_provenance || plan_reads_paths(&plan.root),
+            crossed: plan_hop_count(&plan.root) > 1,
         }
     }
 }
@@ -1136,13 +1155,55 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
     }
 }
 
+/// The largest number of `IndexedTraversal` operators on one root-to-leaf path
+/// of the plan.
+fn plan_hop_count(op: &PhysicalOp) -> usize {
+    match op {
+        PhysicalOp::IndexedTraversal { input, .. } => 1 + plan_hop_count(input),
+        PhysicalOp::TemporalAlign { input, .. }
+        | PhysicalOp::Filter { input, .. }
+        | PhysicalOp::Sort { input, .. }
+        | PhysicalOp::Limit { input, .. }
+        | PhysicalOp::Project { input, .. }
+        | PhysicalOp::ProjectProvenance { input, .. }
+        | PhysicalOp::Variables { input, .. }
+        | PhysicalOp::Distinct { input, .. }
+        | PhysicalOp::Count { input, .. }
+        | PhysicalOp::Aggregate { input, .. }
+        | PhysicalOp::VectorRerank { input, .. }
+        | PhysicalOp::ExactVectorSearch { input, .. }
+        | PhysicalOp::TemporalTrack { input, .. }
+        | PhysicalOp::TemporalWindowAggregate { input, .. }
+        | PhysicalOp::Materialize { input, .. }
+        | PhysicalOp::OptionalApply { input, .. } => plan_hop_count(input),
+        PhysicalOp::HashJoin { left, right, .. }
+        | PhysicalOp::Union { left, right, .. }
+        | PhysicalOp::Intersect { left, right, .. }
+        | PhysicalOp::Except { left, right, .. } => plan_hop_count(left).max(plan_hop_count(right)),
+        // Exhaustive, as in `plan_needs_edge_binding`: a new input-bearing
+        // operator must pass its input's hops up.
+        PhysicalOp::Empty
+        | PhysicalOp::NodeLookup { .. }
+        | PhysicalOp::NodeScan { .. }
+        | PhysicalOp::EdgeScan { .. }
+        | PhysicalOp::HnswSearch { .. }
+        | PhysicalOp::TemporalNodeLookup { .. }
+        | PhysicalOp::TemporalVectorSearch { .. }
+        | PhysicalOp::TemporalNodeScan { .. }
+        | PhysicalOp::TemporalNodeRangeScan { .. }
+        | PhysicalOp::SimilarToNode { .. }
+        | PhysicalOp::PropertyScan { .. } => 0,
+    }
+}
+
 /// Whether the physical plan references an edge variable -- i.e. contains a
 /// [`Predicate::EdgeScoped`] leaf in any `Filter` or a [`SortKey::EdgeProperty`]
 /// key in any `Sort` (Issue #3622), or saves the edge under its variable name
 /// ([`VariableOp::SaveEdge`](crate::query::ir::VariableOp::SaveEdge), Issue
 /// #4001). Computed once at the plan root so the `IndexedTraversal` iterator
 /// only attaches the traversed edge to its rows (an extra reconstruct per row)
-/// when a clause actually needs it; otherwise traversal behavior is byte-identical.
+/// when a clause actually needs it. It never changes which rows the traversal
+/// emits (Issue #4100).
 fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
     use crate::query::ir::{Predicate, SortKey, VariableOp};
 

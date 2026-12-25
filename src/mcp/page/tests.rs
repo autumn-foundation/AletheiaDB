@@ -10,8 +10,15 @@ use super::super::tools::{
     EdgeResponse, HybridQueryResult, NodeResponse, SimilarityResult, TemporalBounds,
     TraversalResult,
 };
-use super::{PageBody, ScopedTraversalResult};
+use super::{ChangeRow, PageBody, ScopedTraversalResult, VersionRow};
+use crate::core::changefeed::{ChangeType, EntityKind};
+use crate::core::namespace::Namespace;
 use crate::core::provenance::Provenance;
+use crate::core::temporal::{
+    BiTemporalInterval, MAX_VALID_TIMESTAMP, TIMESTAMP_MAX, TimeRange, Timestamp, time,
+};
+use crate::core::{ChangeRecord, PropertyMap, VersionId};
+use crate::query::VersionInfo;
 
 /// Whether `serde_json` keeps insertion order. A dependency of the KMS
 /// feature turns that on, and then the key order is not comparable.
@@ -21,10 +28,19 @@ fn insertion_ordered() -> bool {
 
 /// Assert that `rows` print the same directly and through a `Value`.
 fn assert_same_text<T: Serialize>(key: &'static str, rows: &[T]) {
+    assert_text_of(
+        key,
+        rows,
+        serde_json::to_value(rows).expect("rows to value"),
+    );
+}
+
+/// Assert that `rows` print as the `Value` `expected_rows` does.
+fn assert_text_of<T: Serialize + ?Sized>(key: &'static str, rows: &T, expected_rows: Value) {
     // Fields that sort before and after every row key.
-    let fields = json!({"count": rows.len(), "has_more": true, "total_matching": 7});
+    let fields = json!({"count": 3, "has_more": true, "zone": 7});
     let mut expected = fields.clone();
-    expected[key] = serde_json::to_value(rows).expect("rows to value");
+    expected[key] = expected_rows;
 
     let actual = serde_json::to_string_pretty(&PageBody::new(fields, key, rows)).expect("page");
     if insertion_ordered() {
@@ -101,6 +117,110 @@ prop_compose! {
     }
 }
 
+fn timestamp() -> impl Strategy<Value = Timestamp> {
+    prop_oneof![
+        4 => (0..4_102_444_800_000_000_i64).prop_map(Timestamp::from),
+        // Outside the calendar range.
+        1 => Just(Timestamp::from(MAX_VALID_TIMESTAMP)),
+    ]
+}
+
+/// Open, closed and empty ranges.
+fn time_range() -> impl Strategy<Value = TimeRange> {
+    (timestamp(), timestamp(), any::<bool>()).prop_map(|(a, b, open)| {
+        let end = if open { TIMESTAMP_MAX } else { a.max(b) };
+        TimeRange::between(a.min(b), end).expect("ordered range")
+    })
+}
+
+prop_compose! {
+    fn change()(
+        entity_id in any::<u64>(),
+        version_id in any::<u64>(),
+        is_node in any::<bool>(),
+        change_type in prop::sample::select(vec![
+            ChangeType::Created, ChangeType::Modified, ChangeType::Deleted,
+        ]),
+        label in ".*",
+        transaction_time_range in time_range(),
+        valid_time_range in time_range(),
+        namespace in "[a-z]{1,8}",
+    ) -> ChangeRecord {
+        ChangeRecord {
+            entity_id,
+            version_id,
+            kind: if is_node { EntityKind::Node } else { EntityKind::Edge },
+            change_type,
+            label,
+            transaction_time_range,
+            valid_time_range,
+            namespace: Namespace::new(namespace).expect("valid namespace"),
+        }
+    }
+}
+
+prop_compose! {
+    fn version()(
+        version_number in any::<u64>(),
+        version_id in 0..1_000_000_u64,
+        valid_time in time_range(),
+        transaction_time in time_range(),
+        label in ".*",
+        provenance in prop::option::of(provenance()),
+    ) -> VersionInfo {
+        VersionInfo {
+            version_number,
+            version_id: VersionId::new(version_id).expect("valid id"),
+            temporal: BiTemporalInterval::new(valid_time, transaction_time),
+            properties: PropertyMap::new(),
+            label,
+            provenance,
+        }
+    }
+}
+
+/// The object that `list_changes` documents for a change.
+fn change_value(record: &ChangeRecord) -> Value {
+    let range = |range: &TimeRange| {
+        json!({
+            "start": time::to_iso8601(range.start()),
+            "end": time::to_iso8601(range.end()),
+        })
+    };
+    json!({
+        "entity_id": record.entity_id,
+        "version_id": record.version_id,
+        "kind": record.kind.as_str(),
+        "change_type": record.change_type.as_str(),
+        "label": record.label,
+        "namespace": record.namespace.as_str(),
+        "transaction_time": time::to_iso8601(record.transaction_time()),
+        "transaction_time_range": range(&record.transaction_time_range),
+        "valid_time_range": range(&record.valid_time_range),
+    })
+}
+
+/// The object that the history tools document for a version.
+fn version_value(info: &VersionInfo, properties: &HashMap<String, Value>) -> Value {
+    let end = |end: Timestamp| (end != TIMESTAMP_MAX).then(|| end.wallclock().to_string());
+    let valid_time = info.temporal.valid_time();
+    let transaction_time = info.temporal.transaction_time();
+    let mut value = json!({
+        "version_number": info.version_number,
+        "version_id": info.version_id.as_u64(),
+        "valid_from": valid_time.start().wallclock().to_string(),
+        "valid_to": end(valid_time.end()),
+        "transaction_from": transaction_time.start().wallclock().to_string(),
+        "transaction_to": end(transaction_time.end()),
+        "properties": properties,
+        "label": info.label,
+    });
+    if let Some(provenance) = &info.provenance {
+        value["provenance"] = json!(provenance);
+    }
+    value
+}
+
 fn edge_from(node: NodeResponse, source_id: u64, target_id: u64) -> EdgeResponse {
     EdgeResponse {
         id: node.id,
@@ -146,6 +266,35 @@ proptest! {
                 traversal_path: Some(path.clone()),
             }]);
         }
+    }
+
+    #[test]
+    fn changes_print_like_their_value(changes in prop::collection::vec(change(), 0..4)) {
+        let rows: Vec<ChangeRow<'_>> = changes.iter().map(ChangeRow::from).collect();
+        assert_text_of("changes", &rows, changes.iter().map(change_value).collect());
+    }
+
+    #[test]
+    fn versions_print_like_their_value(
+        versions in prop::collection::vec(
+            (version(), prop::collection::hash_map(".*", json_value(), 0..6)),
+            0..4,
+        ),
+    ) {
+        let rows: Vec<VersionRow<'_>> = versions
+            .iter()
+            .map(|(info, properties)| VersionRow::new(info, properties.clone()))
+            .collect();
+        let expected = versions
+            .iter()
+            .map(|(info, properties)| version_value(info, properties))
+            .collect();
+        assert_text_of("versions", &rows, expected);
+    }
+
+    #[test]
+    fn one_entity_prints_like_its_value(node in node()) {
+        assert_text_of("node", &node, json!(node));
     }
 }
 

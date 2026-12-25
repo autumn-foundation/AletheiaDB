@@ -4,10 +4,10 @@ use super::*;
 fn shard_count_rounds_up_and_caps() {
     assert_eq!(shard_count(0), (0, false));
     assert_eq!(shard_count(1), (1, false));
-    assert_eq!(shard_count(8), (1, false));
-    assert_eq!(shard_count(9), (2, false));
-    assert_eq!(shard_count(200), (25, false));
-    assert_eq!(shard_count(201), (25, true));
+    assert_eq!(shard_count(7), (1, false));
+    assert_eq!(shard_count(8), (2, false));
+    assert_eq!(shard_count(175), (25, false));
+    assert_eq!(shard_count(176), (25, true));
 }
 
 #[test]

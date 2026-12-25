@@ -18,7 +18,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use aletheiadb::mcp::{AletheiaMcpServer, ApplyBatchRequest, QueryLimitsConfig};
-use aletheiadb::{AletheiaDB, PropertyMap, PropertyMapBuilder};
+use aletheiadb::{AletheiaDB, PropertyMap, PropertyMapBuilder, WriteOps};
 use serde_json::json;
 
 struct CountingAlloc;
@@ -191,4 +191,60 @@ fn traverse_prints_rows_without_a_value_tree() {
     page(50); // Warm up thread-locals and caches.
     let per_row = (page(50) - page(10)) / 40;
     assert!(per_row < 20, "{per_row} allocations per traverse row");
+}
+
+/// The history tools print their rows from their types too.
+///
+/// The rows used to be `serde_json::Value` trees that `json!` copied into a
+/// second tree: 57 allocations a change and 45 a version here.
+#[test]
+fn history_tools_print_rows_without_a_value_tree() {
+    let db = Arc::new(AletheiaDB::new().expect("db"));
+    let task = |version: usize| {
+        PropertyMapBuilder::new()
+            .insert("status", format!("status {version}"))
+            .insert("assignee", format!("agent {version}"))
+            .build()
+    };
+    let write = |versions: usize| {
+        let id = db.create_node("Task", task(0)).expect("node");
+        for version in 1..versions {
+            db.write(|tx| tx.update_node(id, task(version)))
+                .expect("update");
+        }
+        id.as_u64()
+    };
+    let (short, long) = (write(10), write(50));
+    // No timeout, so the calls run on this thread and their allocations count.
+    let server =
+        AletheiaMcpServer::new(db.clone()).with_query_limits(QueryLimitsConfig::disabled());
+    let per_row = |tool: &str, few: serde_json::Value, many: serde_json::Value, rows: &str| {
+        let count = |args: serde_json::Value, expected: usize| {
+            let (text, allocs) = allocs_during(|| server.dispatch_tool_json(tool, args));
+            let body: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+            assert_eq!(
+                body[rows].as_array().map(Vec::len),
+                Some(expected),
+                "{text}"
+            );
+            allocs
+        };
+        count(many.clone(), 50); // Warm up thread-locals and caches.
+        (count(many, 50) - count(few, 10)) / 40
+    };
+
+    let feed =
+        |limit: usize| json!({"tx_from": "0", "tx_to": "2100-01-01T00:00:00Z", "limit": limit});
+    let per_change = per_row("list_changes", feed(10), feed(50), "changes");
+    let history = |id: u64| json!({"node_id": id});
+    let per_version = per_row(
+        "get_node_history",
+        history(short),
+        history(long),
+        "versions",
+    );
+    assert!(
+        per_change < 16 && per_version < 25,
+        "{per_change} allocations per change, {per_version} per version"
+    );
 }
