@@ -90,6 +90,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   live daemon owns a data directory. On Windows its own copy ran whichever
   `tasklist` came first in the search order, and read a failed run as "no
   daemon" (Issue #4061).
+- `aletheia restore --wal-archive <dir> --latest` keeps a unique constraint
+  that was declared or dropped after the last committed transaction. The
+  restore exited 0 without it, so the restored database accepted duplicates.
+  The window that `--dry-run` reports now ends at such a change (Issue #4192).
+  A point-in-time restore also keeps a constraint that the base backup holds
+  when the archive lacks the older segment that declared it.
 - `Archetype::analyze` (experimental, `semantic-characterization`) no longer
   panics when a node's vector contains NaN or infinity. It returns
   `VectorError::InvalidVector`, which names the node and the property. It
