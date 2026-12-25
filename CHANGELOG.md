@@ -64,6 +64,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Read-only.
 ### Fixed
 
+- A variable-length hop with a minimum of 0 includes the start node, in Cypher
+  and AQL. `MATCH (c)-[:PARENT_OF*0..3]->(d)` left out `c` itself, and `*0`
+  matched nothing (Issue #4202).
+- The Cypher example with `FOR SYSTEM_TIME AS OF` in the MCP `query` guide
+  parses. It had `WHERE` after the temporal clause, which the parser refuses.
 - The temporal adjacency index loads up to the size limit of the version
   history file (2 GB). The limit was 10 MB, so a graph of a few hundred
   thousand edges printed a load failure on every start, and lost the AS OF
