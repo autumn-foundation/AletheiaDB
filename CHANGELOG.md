@@ -141,6 +141,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A transaction with more than about 1,022 writes commits with the default WAL
+  configuration (#4106). The commit failed with `CapacityExceeded` when the
+  transaction had more WAL entries than one stripe has slots
+  (`stripe_capacity`, default 1,024). The limit is now
+  the 50,000 operations that a transaction accepts. Applies to
+  the `Synchronous`, `GroupCommit` and `AsyncBatched` modes; `Async` was not
+  affected.
 - A vector search that names a metric the index does not have gives the rows of
   that metric (Issue #4119). AQL `SIMILAR TO ... USING`, SQL `<=>` / `<->` and
   `find_similar_with_metric` ignored it and returned the index's order. Such a
