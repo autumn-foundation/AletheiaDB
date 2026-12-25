@@ -24,7 +24,7 @@ use crate::index::vector::temporal::search::index_score;
 use crate::query::ir::{
     AggregateArg, AggregateFunc, AggregateGroupKey, AggregateSpec, Direction, Predicate,
     PredicateValue, ProvenanceField, ProvenancePredicate, ProvenanceProjection, ScoreThreshold,
-    SortKey, TemporalWindowSpec, WindowAggArg, WindowAggFunc,
+    SortKey, TemporalWindowSpec, WindowAggArg, WindowAggFunc, WindowAggregateSpec,
 };
 use crate::query::ir::{AlignNodeSource, TemporalAlignSpec};
 use crate::query::metric::to_index_metric;
@@ -4570,6 +4570,13 @@ struct BelievedVersion {
     properties: crate::core::property::PropertyMap,
 }
 
+impl BelievedVersion {
+    /// The version's value for an interned property, if it has both.
+    fn value(&self, key: Option<&PropertyKey>) -> Option<&PropertyValue> {
+        self.properties.get_by_interned_key(key?)
+    }
+}
+
 /// Per-window, per-aggregate accumulator for temporal window aggregation.
 struct WindowAcc {
     func: WindowAggFunc,
@@ -4747,6 +4754,17 @@ impl TemporalWindowAggregateIterator {
 
         {
             let hist = self.historical.read();
+            // Resolved under the read guard: a key that is not interned here is
+            // in no version the guard can show.
+            let keys: Vec<Option<PropertyKey>> = self
+                .spec
+                .aggregates
+                .iter()
+                .map(|a| match &a.arg {
+                    WindowAggArg::Star => None,
+                    WindowAggArg::Property(key) => GLOBAL_INTERNER.get_id(key),
+                })
+                .collect();
             for node_id in &node_ids {
                 // Stop and drop the read lock if the query deadline has passed,
                 // rather than reconstructing every entity's history first.
@@ -4798,46 +4816,7 @@ impl TemporalWindowAggregateIterator {
                     Err(_) => continue,
                 };
 
-                for (w_idx, window) in windows.iter().enumerate() {
-                    // Value sample: the value in effect at the window start --
-                    // the change-point with the greatest `valid_from <= start`.
-                    // `None` => the entity did not yet exist at the window start.
-                    let sample = believed
-                        .iter()
-                        .rev()
-                        .find(|b| b.valid_from <= window.start_micros);
-
-                    for (a_idx, agg) in self.spec.aggregates.iter().enumerate() {
-                        let acc = &mut accs[w_idx][a_idx];
-                        match (agg.func, &agg.arg) {
-                            (WindowAggFunc::Changes, arg) => {
-                                acc.count += changes_in_window(&believed, window, arg);
-                            }
-                            (WindowAggFunc::Count, WindowAggArg::Star) => {
-                                if sample.is_some() {
-                                    acc.count += 1;
-                                }
-                            }
-                            (WindowAggFunc::Count, WindowAggArg::Property(key)) => {
-                                if let Some(v) = sample.and_then(|b| b.properties.get(key.as_str()))
-                                    && property_as_f64(v).is_some()
-                                {
-                                    acc.count += 1;
-                                }
-                            }
-                            // Value aggregates (SUM/AVG/MIN/MAX) over a property.
-                            (_, WindowAggArg::Property(key)) => {
-                                if let Some(v) = sample.and_then(|b| b.properties.get(key.as_str()))
-                                {
-                                    acc.fold_value(v);
-                                }
-                            }
-                            // SUM/AVG/MIN/MAX with a `*` argument is rejected at
-                            // convert time; nothing to fold if it slips through.
-                            (_, WindowAggArg::Star) => {}
-                        }
-                    }
-                }
+                fold_timeline(&believed, &windows, &self.spec.aggregates, &keys, &mut accs);
             }
         }
 
@@ -4868,40 +4847,94 @@ impl TemporalWindowAggregateIterator {
     }
 }
 
-/// Count the versions whose valid interval *starts* within `window`
-/// (`[start, end)`), among the believed versions, for a `CHANGES` aggregate.
+/// Fold one entity's believed timeline into the accumulators of every window.
 ///
-/// - `CHANGES(*)` / `CHANGES(v)` counts every entity version starting in the
-///   window.
-/// - `CHANGES(v.prop)` counts only versions whose value for `prop` differs from
-///   the immediately-preceding believed version's value (a genuine property
-///   change; the first believed version counts as a change from "absent").
-fn changes_in_window(
+/// `believed` and `windows` are both sorted by start, so one pass over the
+/// versions finds, for each version, the windows it matters to:
+///
+/// - It is the **sample** of every window that starts while it holds, that is
+///   from its `valid_from` until the next version's. A window that starts
+///   before the first version has no sample: the entity did not exist yet.
+/// - It is a **change** in the window that contains its `valid_from`.
+///   `CHANGES(*)` / `CHANGES(v)` counts every version. `CHANGES(v.prop)` counts
+///   a version whose value for `prop` differs from the preceding believed
+///   version's (the first version differs from "absent").
+///
+/// `keys[i]` is the interned property of `aggregates[i]`: `None` for `*`, and
+/// for a name that no stored version has.
+fn fold_timeline(
     believed: &[BelievedVersion],
-    window: &crate::query::temporal_window::Window,
-    arg: &WindowAggArg,
-) -> i64 {
-    let in_window = |vf: i64| vf >= window.start_micros && vf < window.end_micros;
-    match arg {
-        WindowAggArg::Star => believed.iter().filter(|b| in_window(b.valid_from)).count() as i64,
-        WindowAggArg::Property(key) => {
-            let mut count = 0i64;
-            for (i, b) in believed.iter().enumerate() {
-                if !in_window(b.valid_from) {
-                    continue;
-                }
-                let cur = b.properties.get(key.as_str());
-                let prev = if i == 0 {
-                    None
-                } else {
-                    believed[i - 1].properties.get(key.as_str())
+    windows: &[crate::query::temporal_window::Window],
+    aggregates: &[WindowAggregateSpec],
+    keys: &[Option<PropertyKey>],
+    accs: &mut [Vec<WindowAcc>],
+) {
+    // The first window at or after `from` that starts at `micros` or later.
+    let first_start = |from: usize, micros: i64| {
+        from + windows[from..].partition_point(|w| w.start_micros < micros)
+    };
+    let mut previous: Option<&BelievedVersion> = None;
+    let mut sampled_from = believed
+        .first()
+        .map_or(0, |first| first_start(0, first.valid_from));
+    for (i, version) in believed.iter().enumerate() {
+        let sampled_to = believed.get(i + 1).map_or(windows.len(), |next| {
+            first_start(sampled_from, next.valid_from)
+        });
+        // The window that contains `valid_from` starts there, or is the one
+        // before. There is none for a version outside the range.
+        let vf = version.valid_from;
+        let changed_in = [Some(sampled_from), sampled_from.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .find(|&w| {
+                windows
+                    .get(w)
+                    .is_some_and(|w| w.start_micros <= vf && vf < w.end_micros)
+            });
+
+        for (a_idx, (agg, key)) in aggregates.iter().zip(keys).enumerate() {
+            if agg.func == WindowAggFunc::Changes {
+                let Some(w_idx) = changed_in else { continue };
+                let counts = match agg.arg {
+                    WindowAggArg::Star => true,
+                    WindowAggArg::Property(_) => {
+                        let before = previous.and_then(|p| p.value(key.as_ref()));
+                        !property_values_equal(version.value(key.as_ref()), before)
+                    }
                 };
-                if !property_values_equal(cur, prev) {
-                    count += 1;
-                }
+                accs[w_idx][a_idx].count += i64::from(counts);
+                continue;
             }
-            count
+            if sampled_from == sampled_to {
+                continue;
+            }
+            let sampled = accs[sampled_from..sampled_to]
+                .iter_mut()
+                .map(|window| &mut window[a_idx]);
+            match (agg.func, &agg.arg) {
+                (WindowAggFunc::Count, WindowAggArg::Star) => sampled.for_each(|a| a.count += 1),
+                (WindowAggFunc::Count, WindowAggArg::Property(_)) => {
+                    if version
+                        .value(key.as_ref())
+                        .is_some_and(|v| property_as_f64(v).is_some())
+                    {
+                        sampled.for_each(|a| a.count += 1);
+                    }
+                }
+                // Value aggregates (SUM/AVG/MIN/MAX) over a property.
+                (_, WindowAggArg::Property(_)) => {
+                    if let Some(v) = version.value(key.as_ref()) {
+                        sampled.for_each(|a| a.fold_value(v));
+                    }
+                }
+                // SUM/AVG/MIN/MAX with a `*` argument is rejected at convert
+                // time; nothing to fold if it slips through.
+                (_, WindowAggArg::Star) => {}
+            }
         }
+        previous = Some(version);
+        sampled_from = sampled_to;
     }
 }
 
