@@ -1617,7 +1617,6 @@ impl CurrentStorage {
     /// Such a predicate runs under the read lock of the index. A replica apply
     /// holds the gate while it writes to the index, so a gated read here could
     /// deadlock with it.
-    #[cfg(feature = "mcp-server")]
     #[inline]
     pub(crate) fn node_has_label_ungated(
         &self,
@@ -1738,8 +1737,8 @@ impl CurrentStorage {
         let stats = self.get_or_create_filter_stats(label);
         let multiplier = stats.get_adaptive_multiplier();
         let candidates = ((k as f64 * multiplier) as usize)
-            .max(k + MIN_ABSOLUTE_OVERFETCH)
-            .min(k + MAX_ABSOLUTE_OVERFETCH);
+            .max(k.saturating_add(MIN_ABSOLUTE_OVERFETCH))
+            .min(k.saturating_add(MAX_ABSOLUTE_OVERFETCH));
 
         (candidates, stats)
     }

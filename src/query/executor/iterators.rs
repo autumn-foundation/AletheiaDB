@@ -6039,8 +6039,10 @@ impl ResultIterator for CountIterator {
 
 mod value_key;
 mod variables;
+mod vector_score;
 pub(crate) use value_key::ValueKey;
 pub use variables::VariableIterator;
+pub use vector_score::VectorScoreIterator;
 
 #[cfg(test)]
 mod aggregate_tests;

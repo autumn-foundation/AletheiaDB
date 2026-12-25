@@ -114,12 +114,15 @@ item, in AQL and in Cypher: `MATCH (a:A)-[:E]->(b:B) RETURN a, b.name` answers
 `{"a": {"type": "node", ...}, "b.name": "target"}`. The `columns` list names the
 keys.
 
-A Cypher `RETURN` with a vector score alias, sorted by that score, has the same
-shape, also on one variable:
+A Cypher `RETURN` with a vector score alias has the same shape, also on one
+variable:
 `RETURN d, d.title, vector.cosine(d.embedding, $q) AS score ORDER BY score DESC`
 answers `{"d": {"type": "node", ...}, "d.title": "...", "score": 0.93}`. A
 property that the node does not have is `null`. An item that the row cannot hold,
 such as a literal, is refused with `INVALID_ARGUMENT`.
+
+`ORDER BY score` ranks: a node with no vector is not in the answer. Without it,
+every matched node has a row, and `score` is `null` for a node with no vector.
 
 ## Querying provenance (Issue #3354a)
 

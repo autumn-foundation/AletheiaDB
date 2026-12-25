@@ -297,7 +297,14 @@ impl QueryPlanner {
         }
 
         // Check if it is a source operation (starts a new pipeline)
-        if let Some(source_op) = self.apply_source_op(op)? {
+        if let Some(mut source_op) = self.apply_source_op(op)? {
+            // A vector search right after a label scan searches that label
+            // (Issue #4168).
+            if let LogicalOp::Scan(ScanOp::VectorSearch { label_filter, .. }) = &mut source_op
+                && let Some(LogicalOp::Scan(ScanOp::NodeScan { label, .. })) = current
+            {
+                *label_filter = label;
+            }
             return Ok(source_op);
         }
 
@@ -486,6 +493,21 @@ impl QueryPlanner {
                 input,
             )),
 
+            QueryOp::ScoreBySimilarity {
+                embedding,
+                property_key,
+                metric,
+                score_alias,
+            } => Ok(LogicalOp::unary(
+                UnaryOp::VectorScore {
+                    embedding: embedding.clone(),
+                    property_key: property_key.clone(),
+                    metric: *metric,
+                    score_alias: score_alias.clone(),
+                },
+                input,
+            )),
+
             // Filter operations
             QueryOp::Filter(predicate) => {
                 Ok(LogicalOp::unary(UnaryOp::Filter(predicate.clone()), input))
@@ -582,6 +604,7 @@ impl QueryPlanner {
             QueryOp::Variables(_) => "Variables",
             QueryOp::Sort { .. } => "Sort",
             QueryOp::RankBySimilarity { .. } => "RankBySimilarity",
+            QueryOp::ScoreBySimilarity { .. } => "ScoreBySimilarity",
             QueryOp::GetEdges { .. } => "GetEdges",
             _ => "Operation",
         };
@@ -763,15 +786,16 @@ impl QueryPlanner {
         })
     }
 
-    /// Lower a vector search whose metric the index does not have.
+    /// Lower a vector search that the index cannot answer: the index has
+    /// another metric, or the search is `AS OF` a time within one label.
     ///
     /// An HNSW index finds neighbors for its own metric only, so a re-score of
-    /// its candidates can miss the nearest ones. The search scans the nodes
-    /// and scores each one instead.
+    /// its candidates can miss the nearest ones. The temporal vector index does
+    /// not know labels. The search scans the nodes and scores each one instead.
     fn exact_vector_search(
         &self,
         scan: &ScanOp,
-        metric: DistanceMetric,
+        metric: Option<DistanceMetric>,
         config: &HnswConfig,
         property_key: String,
         temporal: &Option<TemporalContext>,
@@ -787,11 +811,12 @@ impl QueryPlanner {
                 message: "exact vector search needs a vector search".to_string(),
             }));
         };
-        let Some(metric) = exact_metric(metric) else {
+        let Some(metric) = metric.and_then(exact_metric) else {
+            let name = metric.map_or_else(|| "custom metric".to_string(), |m| format!("{m:?}"));
             return Err(Error::Query(QueryError::UnsupportedFeature {
                 feature: format!(
-                    "{metric:?} search on '{property_key}', whose vector index has another \
-                     metric; exact search supports cosine, euclidean and dot product"
+                    "{name} search on '{property_key}', which its vector index cannot answer; \
+                     exact search supports cosine, euclidean and dot product"
                 ),
             }));
         };
@@ -926,6 +951,24 @@ impl QueryPlanner {
                     && let Some(config) = self.search_index_config(&property, as_of.is_some())
                     && index_metric(&config) != Some(metric)
                 {
+                    return self.exact_vector_search(
+                        scan,
+                        Some(metric),
+                        &config,
+                        property,
+                        temporal,
+                    );
+                }
+
+                // The temporal vector index would count nodes of other labels
+                // toward `k`.
+                if label_filter.is_some()
+                    && as_of.is_some()
+                    && let Some(config) = self
+                        .search_index_config(&property, true)
+                        .or_else(|| self.search_index_config(&property, false))
+                {
+                    let metric = metric.or_else(|| index_metric(&config));
                     return self.exact_vector_search(scan, metric, &config, property, temporal);
                 }
 
@@ -1128,6 +1171,19 @@ impl QueryPlanner {
                     score_alias: score_alias.clone(),
                 })
             }
+
+            UnaryOp::VectorScore {
+                embedding,
+                property_key,
+                metric,
+                score_alias,
+            } => Ok(PhysicalOp::VectorScore {
+                input: Box::new(input),
+                embedding: embedding.clone(),
+                property_key: property_key.clone(),
+                metric: *metric,
+                score_alias: score_alias.clone(),
+            }),
 
             // A lone Sort (not part of a chain intercepted by the fold in
             // `to_physical_op`) lowers to a single-key multi-key Sort.

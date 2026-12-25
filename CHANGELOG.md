@@ -98,6 +98,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   live daemon owns a data directory. On Windows its own copy ran whichever
   `tasklist` came first in the search order, and read a failed run as "no
   daemon" (Issue #4061).
+- `aletheia restore --wal-archive <dir> --latest` keeps a unique constraint
+  that was declared or dropped after the last committed transaction. The
+  restore exited 0 without it, so the restored database accepted duplicates.
+  The window that `--dry-run` reports now ends at such a change (Issue #4192).
+  A point-in-time restore also keeps a constraint that the base backup holds
+  when the archive lacks the older segment that declared it.
 - `Archetype::analyze` (experimental, `semantic-characterization`) no longer
   panics when a node's vector contains NaN or infinity. It returns
   `VectorError::InvalidVector`, which names the node and the property. It
@@ -135,6 +141,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`UnaryOp::Traverse`, `OptionalStep::Traverse`,
   `PhysicalOp::IndexedTraversal`, `OptionalPhysicalStep::Traverse`) is now
   `labels: Vec<String>`, where empty means every edge (Issue #4120).
+- Cypher `SKIP` with `LIMIT` pages a vector `ORDER BY`. The ranking kept only
+  `LIMIT` rows and `SKIP` then dropped them, so page 2 of a ranked search was
+  always empty (#4186).
 - Unique constraints bind after replica promotion (#4059). A promoted replica
   accepted a duplicate of a replicated value, and could refuse a value that
   replication had freed. Promotion now rebuilds the reservations from current
@@ -149,6 +158,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it would round to. A property index answers these predicates, and now also
   holds floats, so `ValueKey` has a new `Float` variant.
   `find_nodes_by_property` and `list_nodes` keep their type-strict match.
+- The changefeed works on a read replica (#4184). A read on the replica moved
+  the resume token of the next subscription past commits that had not arrived
+  yet, so the catch-up loop lost them, and nothing was delivered live. The
+  token now comes from the newest replicated commit, and the replica delivers
+  each replicated batch to `subscribe_changes`, MCP `await_changes`, and HTTP
+  `/changes/await` and `/changes/stream`.
 - Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
   worker threads instead of starting one per call. With four concurrent
   callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and
@@ -163,6 +178,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   second vector function, a variable that is not the matched node, a repeated
   column name) is now an error. The public `QueryRow` has a new field,
   `entity_names` (Issue #4147).
+- A Cypher `RETURN` gives its vector score without an `ORDER BY` on that score.
+  `RETURN d, vector.cosine(d.embedding, $q) AS s` lost `s` with no error, as did
+  the same query with `ORDER BY d.n`. Each matched node keeps its row, and a
+  node with no vector has a null score. Two vector functions in one `RETURN`, or
+  one that differs from the `ORDER BY` function, are now an error also without
+  an alias. The public plan enums have a new step: `QueryOp::ScoreBySimilarity`,
+  `UnaryOp::VectorScore` and `PhysicalOp::VectorScore` (Issue #4187).
 - A Cypher query that starts with `OPTIONAL MATCH` honors `AS OF` and
   `BETWEEN` (#4148). Its first node was read from the current state, so a
   question about the past got today's nodes with no error. It now reads the
@@ -318,6 +340,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the alias or a column that `SELECT` does not name. **Behavior change:**
   `SIMILAR_TO` under `OR` or `NOT`, or over `FROM edges`, is now always an
   error.
+- SQL `ORDER BY vec <=> ...` and `<->` without `MATCH` rank the rows of the
+  query (Issue #4168). The table was ignored, and `LIMIT` applied before
+  `WHERE`, so `FROM thing ORDER BY vec <=> $v` returned other labels and a
+  selective `WHERE` could return nothing. `FROM KNN('table', ...)` now finds the
+  `k` nearest rows of the table, not those of the table among the `k` nearest
+  nodes. Without a `WHERE` the vector index still answers the search. With one,
+  every row that passes is scored, and a `<->` score is `1 / (1 + distance)`, as
+  in a `MATCH` query. In the query plan, a `VectorSearch` right after a
+  `ScanNodes` searches the label of the scan. **Behavior change:** both forms
+  over `FROM edges` are now an error; they returned nodes.
 - Vector searches use the index of the property the caller names. The MCP tools
   `find_similar`, `semantic_search`, and `find_duplicate_candidates` searched
   the alphabetically first vector index whatever `property_name` said, so a

@@ -122,7 +122,8 @@ impl LogicalOp {
         match self {
             LogicalOp::Scan(scan) => matches!(scan, ScanOp::VectorSearch { .. }),
             LogicalOp::Unary { op, input } => {
-                matches!(op, UnaryOp::VectorRank { .. }) || input.has_vector_ops()
+                matches!(op, UnaryOp::VectorRank { .. } | UnaryOp::VectorScore { .. })
+                    || input.has_vector_ops()
             }
             LogicalOp::Binary { left, right, .. } => {
                 left.has_vector_ops() || right.has_vector_ops()
@@ -281,6 +282,19 @@ pub enum UnaryOp {
         /// Optional similarity-score threshold (keeps only passing rows).
         threshold: Option<ScoreThreshold>,
         /// Optional output-column alias for the materialized similarity score.
+        score_alias: Option<String>,
+    },
+
+    /// Score each row without a reorder. Mirrors
+    /// [`super::ir::QueryOp::ScoreBySimilarity`].
+    VectorScore {
+        /// Query embedding
+        embedding: Arc<[f32]>,
+        /// Property that holds the vectors
+        property_key: String,
+        /// Metric that scores each row
+        metric: VectorMetric,
+        /// Column that also gets the score, if any
         score_alias: Option<String>,
     },
 
