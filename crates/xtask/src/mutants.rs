@@ -29,7 +29,7 @@ pub const FEATURES: &str = "config-toml,mcp-server,sharding-rpc,sql,cypher,http-
 pub const PR_MUTANTS_PER_SHARD: usize = 7;
 
 /// PR mode: the most shard jobs one PR may start.
-pub const PR_MAX_SHARDS: usize = 20;
+pub const PR_MAX_SHARDS: usize = 25;
 
 /// Weekly mode: round-robin shards the whole mutant set is split into.
 pub const TOTAL_SHARDS: u64 = 96;

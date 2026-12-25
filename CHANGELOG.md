@@ -77,6 +77,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Read-only.
 ### Fixed
 
+- **Security (provenance hash chain):** `verify_chain` now fails when the files
+  on disk were edited where no sealed leaf looks. Before, three kinds of edit
+  changed what the database answers and still verified as `PASS`: a forged
+  version dated before the chain head, a changed carry-forward version (what
+  the database answers for a valid time before the latest update), and a
+  changed current-state copy (what `get_node`, listings and traversals
+  answer). Verification now derives that state from the sealed versions and
+  compares. A chain created by an earlier release can name a genuine version
+  as never sealed: check it, then start a new chain
+  ([guide](docs/guides/provenance-hash-chain.md#v1-limitations)).
+- Transactions committed with `WriteTransaction::commit`, and transactions a
+  replica applied before its promotion, are now sealed into the provenance hash
+  chain. Before, only `AletheiaDB::write` sealed a transaction at once; the
+  others waited for the next open, or were never sealed.
+- `verify_chain` no longer reports tampering after a backfill followed by an
+  ordinary update of the same entity. A chain rebuilt after a crash no longer
+  seals carry-forward versions, which the live chain never holds.
 - A variable-length hop with a minimum of 0 includes the start node, in Cypher
   and AQL. `MATCH (c)-[:PARENT_OF*0..3]->(d)` left out `c` itself, and `*0`
   matched nothing (Issue #4202).

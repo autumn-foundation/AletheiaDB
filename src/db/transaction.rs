@@ -222,7 +222,8 @@ impl AletheiaDB {
             .with_write_admission(self.write_admission.get().cloned())
             .with_in_flight_tracker(Arc::clone(&self.in_flight))
             .with_role_cell(Arc::clone(&self.role))
-            .with_changefeed(Arc::clone(&self.changefeed));
+            .with_changefeed(Arc::clone(&self.changefeed))
+            .with_provenance_chain(self.chain.clone());
             // GDPR crypto-shred (Issue #3359, PR-1b): attach the seal context when
             // the database has active designations (fail-closed on cipher-build).
             #[cfg(feature = "audit-export")]
@@ -289,12 +290,8 @@ impl AletheiaDB {
     {
         let mut tx = self.write_transaction().map_err(E::from)?;
         let result = f(&mut tx)?;
-        // Provenance-chain capture (Issue #3351): only when the chain is
-        // enabled; a disabled chain adds nothing beyond this Option check.
-        let chain_capture = self.chain.as_ref().map(|_| self.precapture_chain(&tx));
         record_tx_mutations(self.persistence_tracker.as_ref(), &tx);
-        let commit_ts = tx.commit_with_timestamp().map_err(E::from)?;
-        self.enqueue_chain_commit(chain_capture, commit_ts);
+        tx.commit_with_timestamp().map_err(E::from)?;
         Ok(result)
     }
 
@@ -348,10 +345,8 @@ impl AletheiaDB {
     {
         let mut tx = self.write_transaction().map_err(E::from)?;
         let result = f(&mut tx)?;
-        let chain_capture = self.chain.as_ref().map(|_| self.precapture_chain(&tx));
         record_tx_mutations(self.persistence_tracker.as_ref(), &tx);
         let commit_ts = tx.commit_with_timestamp().map_err(E::from)?;
-        self.enqueue_chain_commit(chain_capture, commit_ts);
         Ok((result, commit_ts))
     }
 
@@ -416,10 +411,8 @@ impl AletheiaDB {
             .write_transaction_with_options(options)
             .map_err(E::from)?;
         let result = f(&mut tx)?;
-        let chain_capture = self.chain.as_ref().map(|_| self.precapture_chain(&tx));
         record_tx_mutations(self.persistence_tracker.as_ref(), &tx);
-        let commit_ts = tx.commit_with_timestamp().map_err(E::from)?;
-        self.enqueue_chain_commit(chain_capture, commit_ts);
+        tx.commit_with_timestamp().map_err(E::from)?;
         Ok(result)
     }
 
@@ -482,7 +475,8 @@ impl AletheiaDB {
             .with_write_admission(self.write_admission.get().cloned())
             .with_in_flight_tracker(Arc::clone(&self.in_flight))
             .with_role_cell(Arc::clone(&self.role))
-            .with_changefeed(Arc::clone(&self.changefeed));
+            .with_changefeed(Arc::clone(&self.changefeed))
+            .with_provenance_chain(self.chain.clone());
             // GDPR crypto-shred (Issue #3359, PR-1b): attach the seal context when
             // the database has active designations (fail-closed on cipher-build).
             #[cfg(feature = "audit-export")]
