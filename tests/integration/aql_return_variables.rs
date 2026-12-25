@@ -199,6 +199,28 @@ fn every_node_of_a_multi_hop_pattern_can_be_returned() {
     assert_eq!(names(&db, q), ["m1", "m2"]);
 }
 
+/// `2` and `2.0` are one value, as they are for `count(DISTINCT ...)`
+/// (Issue #4076).
+#[test]
+fn distinct_merges_equal_int_and_float_columns() {
+    let db = AletheiaDB::new().unwrap();
+    db.write(|tx| {
+        let b = tx.create_node("B", PropertyMapBuilder::new().insert("k", 1i64).build())?;
+        for k in [
+            PropertyValue::Int(2),
+            PropertyValue::Float(2.0),
+            PropertyValue::Float(2.5),
+        ] {
+            let a = tx.create_node("A", PropertyMapBuilder::new().insert("k", k).build())?;
+            tx.create_edge(a, b, "E", PropertyMapBuilder::new().build())?;
+        }
+        Ok::<_, Error>(())
+    })
+    .unwrap();
+    let q = "MATCH (a:A)-[:E]->(b:B) RETURN DISTINCT a.k, b.k";
+    assert_eq!(rows(&db, q).len(), 2);
+}
+
 #[test]
 fn a_variable_length_hop_keeps_its_anchor() {
     let db = chain();
