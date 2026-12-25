@@ -47,7 +47,11 @@ fn aql_large_traversal_depth_does_not_panic_the_planner() {
         .expect("plan and execute")
         .collect_all()
         .expect("collect");
-    assert_eq!(rows.len(), 1, "a->b is reachable at depth 1 within *1..1000000");
+    assert_eq!(
+        rows.len(),
+        1,
+        "a->b is reachable at depth 1 within *1..1000000"
+    );
 }
 
 /// A large depth combined with an ORDER BY reaches a second overflow site
