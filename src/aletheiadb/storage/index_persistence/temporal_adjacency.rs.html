@@ -113,12 +113,12 @@
 <a href=#113 id=113 data-nosnippet>113</a>    <span class="prelude-val">Ok</span>(())
 <a href=#114 id=114 data-nosnippet>114</a>}
 <a href=#115 id=115 data-nosnippet>115</a>
-<a href=#116 id=116 data-nosnippet>116</a><span class="doccomment">/// Maximum file size for temporal adjacency index (10 MB)
+<a href=#116 id=116 data-nosnippet>116</a><span class="doccomment">/// Maximum file size for the temporal adjacency index (DoS protection).
 <a href=#117 id=117 data-nosnippet>117</a>///
-<a href=#118 id=118 data-nosnippet>118</a>/// With 64 bytes per entry, this allows ~163K entries total.
-<a href=#119 id=119 data-nosnippet>119</a>/// At 1M entries/node limit and assuming moderate node connectivity,
-<a href=#120 id=120 data-nosnippet>120</a>/// this provides protection against DoS while allowing typical workloads.
-<a href=#121 id=121 data-nosnippet>121</a></span><span class="kw">const </span>MAX_ADJACENCY_FILE_SIZE: u64 = <span class="number">10 </span>* <span class="number">1024 </span>* <span class="number">1024</span>;
+<a href=#118 id=118 data-nosnippet>118</a>/// The file has one entry per edge version, so it has the limit of the version
+<a href=#119 id=119 data-nosnippet>119</a>/// history file. A smaller limit refuses the file of a store that loads
+<a href=#120 id=120 data-nosnippet>120</a>/// otherwise, and the edges that are only in the cold tier then have no entry.
+<a href=#121 id=121 data-nosnippet>121</a></span><span class="kw">const </span>MAX_ADJACENCY_FILE_SIZE: u64 = <span class="kw">super</span>::MAX_TEMPORAL_INDEX_FILE_SIZE;
 <a href=#122 id=122 data-nosnippet>122</a>
 <a href=#123 id=123 data-nosnippet>123</a><span class="doccomment">/// Load temporal adjacency index from disk.
 <a href=#124 id=124 data-nosnippet>124</a>///
