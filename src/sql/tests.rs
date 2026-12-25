@@ -29,7 +29,7 @@ mod phase1_basic_sql {
         let query = parse_sql("SELECT * FROM Person").unwrap();
         assert!(matches!(
             &query.ops[0],
-            QueryOp::ScanNodes { label: Some(l) } if l == "person"
+            QueryOp::ScanNodes { label: Some(l) } if l == "Person"
         ));
     }
 
@@ -645,7 +645,7 @@ mod phase2_temporal {
         // Must also have label scan (Person)
         assert!(query.ops.iter().any(|op| matches!(
             op,
-            QueryOp::ScanNodes { label: Some(l) } if l == "person"
+            QueryOp::ScanNodes { label: Some(l) } if l == "Person"
         )));
     }
 
@@ -1126,7 +1126,7 @@ mod phase3_graph {
 
         assert!(query.ops.iter().any(|op| matches!(
             op,
-            QueryOp::ScanNodes { label: Some(l) } if l == "person"
+            QueryOp::ScanNodes { label: Some(l) } if l == "Person"
         )));
         assert!(
             query
@@ -1897,14 +1897,14 @@ mod phase4_vector {
         // VectorSearch should be first
         assert!(matches!(&query.ops[0], QueryOp::VectorSearch { .. }));
 
-        // FilterLabel should follow to scope results to 'documents'
+        // FilterLabel should follow to scope results to 'Documents'
         let has_label_filter = query
             .ops
             .iter()
-            .any(|op| matches!(op, QueryOp::FilterLabel(l) if l == "documents"));
+            .any(|op| matches!(op, QueryOp::FilterLabel(l) if l == "Documents"));
         assert!(
             has_label_filter,
-            "Expected FilterLabel('documents'), got: {:?}",
+            "Expected FilterLabel('Documents'), got: {:?}",
             query.ops
         );
 

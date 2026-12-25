@@ -24,6 +24,7 @@ mod query_range_comparisons;
 mod relationship_rows;
 mod single_writer_lock;
 mod sql_match_aliases;
+mod sql_table_labels;
 mod temporal_adjacency_reopen;
 mod version_id_seed_reopen;
 mod wal_config_reopen;

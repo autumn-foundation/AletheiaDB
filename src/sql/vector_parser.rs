@@ -148,8 +148,9 @@ fn extract_knn_function(sql: &mut String, ops: &mut Vec<VectorOp>) -> Result<(),
         k,
     });
 
-    // Replace `KNN(...)` with the label name as a plain table reference
-    let replacement = label.to_lowercase();
+    // Replace `KNN(...)` with the label as a quoted table name, which can hold
+    // any label.
+    let replacement = format!("\"{}\"", label.replace('"', "\"\""));
     sql.replace_range(knn_pos..=close_paren, &replacement);
 
     Ok(())
@@ -283,7 +284,7 @@ fn rfind_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
     last
 }
 
-/// Find a substring outside of single-quoted string literals.
+/// Find a substring outside of string literals and quoted identifiers.
 /// Returns the byte position of the first match, or None.
 fn find_outside_strings(sql: &str, needle: &str) -> Option<usize> {
     let chars: Vec<char> = sql.chars().collect();
@@ -292,12 +293,12 @@ fn find_outside_strings(sql: &str, needle: &str) -> Option<usize> {
 
     let mut i = 0;
     while i < chars.len() {
-        // Skip single-quoted strings
-        if chars[i] == '\'' {
+        let quote = chars[i];
+        if matches!(quote, '\'' | '"') {
             i += 1;
             while i < chars.len() {
-                if chars[i] == '\'' {
-                    if i + 1 < chars.len() && chars[i + 1] == '\'' {
+                if chars[i] == quote {
+                    if i + 1 < chars.len() && chars[i + 1] == quote {
                         i += 2; // escaped quote
                     } else {
                         i += 1;
@@ -421,13 +422,14 @@ fn split_args(args: &str) -> Result<Vec<String>, SqlError> {
 /// Remove surrounding single or double quotes from a string literal.
 fn unquote_string(s: &str) -> Result<String, SqlError> {
     let s = s.trim();
-    if (s.starts_with('\'') && s.ends_with('\'')) || (s.starts_with('"') && s.ends_with('"')) {
-        Ok(s[1..s.len() - 1].to_string())
-    } else {
-        Err(SqlError::ParseError(format!(
-            "Expected quoted string, got: '{s}'"
-        )))
+    for (quote, doubled) in [("'", "''"), ("\"", "\"\"")] {
+        if let Some(inner) = s.strip_prefix(quote).and_then(|s| s.strip_suffix(quote)) {
+            return Ok(inner.replace(doubled, quote));
+        }
     }
+    Err(SqlError::ParseError(format!(
+        "Expected quoted string, got: '{s}'"
+    )))
 }
 
 /// Parse an embedding reference — either `$param_name` or `'[0.1, 0.2]'::vector`.

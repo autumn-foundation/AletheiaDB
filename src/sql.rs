@@ -37,7 +37,9 @@
 //!
 //! ## Phase 1: Basic SQL
 //! - `SELECT` with column projection
-//! - `FROM nodes` / `FROM edges` table references
+//! - `FROM nodes` / `FROM edges` table references, in any case
+//! - `FROM Person` reads the nodes with the label `Person`. Labels are
+//!   case-sensitive. Quote a label that is not an identifier: `FROM "Order Line"`
 //! - `WHERE` with comparison and logical operators
 //! - `ORDER BY` with ASC/DESC
 //! - `LIMIT` and `OFFSET`

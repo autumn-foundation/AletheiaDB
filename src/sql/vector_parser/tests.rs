@@ -144,8 +144,7 @@ fn test_extract_knn_function() {
     ));
 
     // KNN(...) should be replaced with the label name
-    assert!(result.cleaned_sql.contains("documents"));
-    assert!(!result.cleaned_sql.to_uppercase().contains("KNN("));
+    assert_eq!(result.cleaned_sql, r#"SELECT * FROM "Documents""#);
 }
 
 #[test]
