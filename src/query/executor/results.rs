@@ -214,7 +214,8 @@ pub struct QueryRow {
     /// The edges that the earlier hops of this row's pattern crossed. A later
     /// hop does not cross them again (relationship uniqueness, Issue #4100).
     ///
-    /// Set only by a hop of a multi-hop pattern. `None` on every other row.
+    /// Set only by a hop of a multi-hop pattern. `None` on every other row, and
+    /// again at the start of another `MATCH` clause.
     pub(crate) crossed: Option<Arc<CrossedEdge>>,
     /// The names `RETURN` gives [`entity`](Self::entity) in a row that also has
     /// [`columns`](Self::columns), such as `d` in

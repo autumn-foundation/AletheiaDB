@@ -241,7 +241,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   edge property, so `RETURN COUNT(r)` was too low and an always-true `WHERE`
   raised it. An undirected hop gives a self-loop once. The single hops of one
   pattern no longer cross the same edge twice, so `(a)-[:R]->(b)<-[:R]-(c)` does
-  not bind `c` to `a` through one edge. Use `RETURN DISTINCT` or
+  not bind `c` to `a` through one edge. Each SQL `MATCH` clause is separate, so
+  it can cross an edge that an earlier one crossed. Use `RETURN DISTINCT` or
   `QueryBuilder::distinct()` for one row per node. `traverse_and_rank`,
   `traverse_and_rank_at_time` and the MCP `hybrid_query` tool still give each
   node once. Variable-length patterns do not change.
