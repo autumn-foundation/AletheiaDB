@@ -1910,6 +1910,17 @@ impl HistoricalStorage {
         acc.into_vec()
     }
 
+    /// The newest transaction start of any version in the hot tier, or `None` if
+    /// there is none. An O(V) walk.
+    pub(crate) fn newest_transaction_start(&self) -> Option<Timestamp> {
+        let nodes = self.node_versions.values().map(|v| &v.temporal);
+        let edges = self.edge_versions.values().map(|v| &v.temporal);
+        nodes
+            .chain(edges)
+            .map(|temporal| temporal.transaction_time().start())
+            .max()
+    }
+
     /// Derive the interned [`NamespaceId`] of a node version (Issue #3349, PR3c).
     ///
     /// The namespace is immutable and rides along the property map under

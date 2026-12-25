@@ -147,6 +147,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it would round to. A property index answers these predicates, and now also
   holds floats, so `ValueKey` has a new `Float` variant.
   `find_nodes_by_property` and `list_nodes` keep their type-strict match.
+- The changefeed works on a read replica (#4184). A read on the replica moved
+  the resume token of the next subscription past commits that had not arrived
+  yet, so the catch-up loop lost them, and nothing was delivered live. The
+  token now comes from the newest replicated commit, and the replica delivers
+  each replicated batch to `subscribe_changes`, MCP `await_changes`, and HTTP
+  `/changes/await` and `/changes/stream`.
 - Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
   worker threads instead of starting one per call. With four concurrent
   callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and
@@ -161,6 +167,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   second vector function, a variable that is not the matched node, a repeated
   column name) is now an error. The public `QueryRow` has a new field,
   `entity_names` (Issue #4147).
+- A Cypher `RETURN` gives its vector score without an `ORDER BY` on that score.
+  `RETURN d, vector.cosine(d.embedding, $q) AS s` lost `s` with no error, as did
+  the same query with `ORDER BY d.n`. Each matched node keeps its row, and a
+  node with no vector has a null score. Two vector functions in one `RETURN`, or
+  one that differs from the `ORDER BY` function, are now an error also without
+  an alias. The public plan enums have a new step: `QueryOp::ScoreBySimilarity`,
+  `UnaryOp::VectorScore` and `PhysicalOp::VectorScore` (Issue #4187).
 - A Cypher query that starts with `OPTIONAL MATCH` honors `AS OF` and
   `BETWEEN` (#4148). Its first node was read from the current state, so a
   question about the past got today's nodes with no error. It now reads the
