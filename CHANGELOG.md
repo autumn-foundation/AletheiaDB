@@ -127,6 +127,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`UnaryOp::Traverse`, `OptionalStep::Traverse`,
   `PhysicalOp::IndexedTraversal`, `OptionalPhysicalStep::Traverse`) is now
   `labels: Vec<String>`, where empty means every edge (Issue #4120).
+- A commit that returns an error after its writes are visible is now treated
+  as applied everywhere. This happens when a `GroupCommit` flush wait fails or
+  a temporal vector snapshot fails. Changefeed subscribers never got such a
+  commit, and their resume token moved past it. A unique constraint also
+  accepted a duplicate of its values, and a tenant's quota did not count its
+  nodes and edges (Issue #4183).
 - Unique constraints bind after replica promotion (#4059). A promoted replica
   accepted a duplicate of a replicated value, and could refuse a value that
   replication had freed. Promotion now rebuilds the reservations from current

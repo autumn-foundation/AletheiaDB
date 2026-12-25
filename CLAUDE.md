@@ -267,7 +267,9 @@ feature.
   Merged path: delta, then frozen, then the publish window. Each reader
   documents its order (ADR-0060).
 - **The changefeed broadcast runs outside every write-path lock**, after the
-  write is durable and visible. A subscription registers under
+  write is visible and its flush wait is over. A commit that fails after
+  `publish_applied` still broadcasts, keeps its constraint reservations and its
+  quota, and only then returns the error (Issue #4183). A subscription registers under
   `current_timestamp`, so no commit is in flight at that moment (Issue #3375,
   Issue #4063).
 - **Structural versions** (`VersionId::is_structural`) are skipped by history,

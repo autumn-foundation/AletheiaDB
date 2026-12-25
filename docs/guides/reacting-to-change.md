@@ -167,6 +167,13 @@ commit that is in progress, so when it returns, every commit is on one side of t
 subscription: already visible to `list_changes`, or delivered live. **Subscribe first, then
 pull.** A pull made before the subscribe can miss a commit that lands between the two.
 
+### A commit that returns an error can still be delivered
+
+In `GroupCommit` mode, a commit can return an error after its writes are visible, for
+example when its flush wait times out. `list_changes` returns those writes, so live
+subscribers get them too. The error text says that the durability status is UNKNOWN: if the
+process crashes before the write reaches the disk, the change is gone after the restart.
+
 ### Duplicates on resume, and the dedup key
 
 Because a resume re-pulls from a cursor at or before some already-seen events, **duplicate
