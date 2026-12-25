@@ -4940,13 +4940,28 @@ impl ResultIterator for TemporalWindowAggregateIterator {
     }
 }
 
+/// A participant node's believed timeline, kept between the matched rows that
+/// share the node.
+///
+/// Within one [`TemporalJoinIterator`] drain, a timeline depends on the node
+/// id alone: the transaction-time coordinate is fixed by the spec, and one
+/// `historical` read guard spans every row. A timeline is dropped after the
+/// last row that needs it, so a node matched once is never kept.
+struct SharedTimeline {
+    /// Participant slots, in rows not aligned yet, that name this node.
+    uses_left: usize,
+    /// `None` before the first read and while a row holds the timeline.
+    timeline: Option<crate::query::temporal_join::Timeline>,
+}
+
 /// Temporal join / align iterator (Issue #3379).
 ///
 /// On the first `next()` it drains the upstream matched-participant stream. For
 /// each matched row it extracts each participant's node id (and any gating edge
 /// id) per the spec, reconstructs each participant's believed valid-time
-/// timeline (and gating-edge presence intervals) as of the spec's
-/// transaction-time coordinate, and runs the storage-free
+/// timeline (once per node, not once per row) and gating-edge presence
+/// intervals as of the spec's transaction-time coordinate, and runs the
+/// storage-free
 /// [`crate::query::temporal_join`] alignment for the requested mode. Each
 /// resulting alignment coordinate becomes one computed-column [`QueryRow`]
 /// carrying the coordinate (RFC 3339) followed by the resolved `RETURN` items.
@@ -5148,6 +5163,19 @@ impl TemporalJoinIterator {
             }
         }
 
+        // How many participant slots name each node, so that phase 2 reads the
+        // history of a node many rows share (the customer of 300 orders) once.
+        let mut shared: HashMap<NodeId, SharedTimeline> = HashMap::new();
+        for r in resolved_rows.iter().flatten() {
+            shared
+                .entry(r.node_id)
+                .or_insert(SharedTimeline {
+                    uses_left: 0,
+                    timeline: None,
+                })
+                .uses_left += 1;
+        }
+
         // Phase 2: acquire the `historical` read guard in a scoped block and
         // reconstruct each participant's believed timeline / gating-edge
         // presence, run the storage-free alignment, and materialize rows. No
@@ -5159,7 +5187,16 @@ impl TemporalJoinIterator {
             let mut participants: Vec<Participant> = Vec::with_capacity(resolved.len());
             for (p, r) in self.spec.participants.iter().zip(resolved) {
                 node_ids.push(r.node_id);
-                let timeline = Self::node_timeline(&hist, r.node_id, as_of)?;
+                // A second slot of this row that names the same node (a
+                // self-loop) finds the timeline taken, and reads its own.
+                let kept = shared.get_mut(&r.node_id).and_then(|s| {
+                    s.uses_left -= 1;
+                    s.timeline.take()
+                });
+                let timeline = match kept {
+                    Some(timeline) => timeline,
+                    None => Self::node_timeline(&hist, r.node_id, as_of)?,
+                };
                 let gate: Option<PresenceIntervals> = match (p.edge_gate_path_index, r.gate_edge_id)
                 {
                     (Some(_), Some(eid)) => Some(Self::edge_presence(&hist, eid, as_of)?),
@@ -5223,6 +5260,15 @@ impl TemporalJoinIterator {
                 }
 
                 rows.push(QueryRow::from_columns(columns));
+            }
+
+            // Hand each timeline to the next row that needs it.
+            for (node_id, participant) in node_ids.iter().zip(participants) {
+                if let Some(s) = shared.get_mut(node_id)
+                    && s.uses_left > 0
+                {
+                    s.timeline = Some(participant.timeline);
+                }
             }
         }
         drop(hist);
@@ -5991,5 +6037,7 @@ mod project_tests;
 mod sort_limit_tests;
 #[cfg(test)]
 mod sort_model_tests;
+#[cfg(test)]
+mod temporal_join_tests;
 #[cfg(test)]
 mod tests;

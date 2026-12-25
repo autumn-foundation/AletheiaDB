@@ -308,9 +308,7 @@ impl IndexPersistenceManager {
             let remap = restore_string_interner(&interner_data)?;
             // Later saves keep each string at its file position, so the
             // index files on disk keep their meaning (Issue #4021).
-            self.file_space
-                .lock()
-                .seed(interner_data.strings.iter().map(|s| Arc::from(s.as_str())));
+            self.file_space.lock().seed(&interner_data.strings);
             (true, remap)
         } else {
             (false, InternerRemap::identity())
@@ -404,7 +402,7 @@ impl IndexPersistenceManager {
             load_string_interner_with_keyring(&self.interner_path(), self.keyring().as_ref())
                 .map(|data| data.strings)
                 .unwrap_or_default();
-        space.seed(strings.into_iter().map(Arc::from));
+        space.seed(strings);
     }
 }
 
