@@ -5726,6 +5726,26 @@ mod explain_profile {
     }
 
     #[test]
+    fn explain_shows_a_score_that_does_not_rank() {
+        let db = AletheiaDB::new().unwrap();
+        let text = plan_text(
+            &db,
+            "EXPLAIN MATCH (n:Doc) RETURN n, vector.cosine(n.e, [1.0, 0.0]) AS s LIMIT 5",
+        );
+        assert!(
+            text.contains("VectorScore (property=e, metric=Cosine)"),
+            "{text}"
+        );
+        assert!(!text.contains("VectorRerank"), "{text}");
+        assert!(text.contains("NodeScan"), "the input is shown: {text}");
+        let score = text.find("VectorScore").unwrap();
+        assert!(
+            score < text.find("Limit").unwrap(),
+            "scores the page: {text}"
+        );
+    }
+
+    #[test]
     fn explain_shows_property_scan_optimization() {
         // AC-5: a property-filtered label match lowers to a PropertyScan; the
         // EXPLAIN output must surface that optimized operator.
@@ -6390,6 +6410,115 @@ fn test_e2e_score_alias_materialized_column() {
         }
         other => panic!("score column should be a Float, got {other:?}"),
     }
+}
+
+/// The `(node, score)` pairs of a scored `RETURN`. The score in the row and
+/// the one in column `s` must agree.
+fn scores_by_node(
+    db: &AletheiaDB,
+    cypher: &str,
+) -> std::collections::HashMap<Option<crate::NodeId>, Option<f32>> {
+    let params = query_embedding_param(&[1.0f32, 0.0, 0.0]);
+    collect_rows(db.execute_cypher_with_params(cypher, params).unwrap())
+        .into_iter()
+        .map(|row| {
+            let columns = row.columns.as_ref().expect("the score is a column");
+            let (_, value) = columns.iter().find(|(name, _)| name == "s").expect("s");
+            match value {
+                PropertyValue::Float(s) => assert_eq!(row.score(), Some(*s as f32)),
+                other => {
+                    assert_eq!(*other, PropertyValue::Null);
+                    assert_eq!(row.score(), None);
+                }
+            }
+            (row.entity.node_id(), row.score())
+        })
+        .collect()
+}
+
+/// A score that nothing sorts by equals the score of the rank, for each metric
+/// (Issue #4187).
+#[test]
+fn test_e2e_unordered_score_equals_the_ranked_score() {
+    let (db, ..) = vector_test_db();
+    for (function, direction) in [
+        ("cosine", "DESC"),
+        ("similarity", "DESC"),
+        ("dot_product", "DESC"),
+        ("euclidean", "ASC"),
+    ] {
+        let query = format!("MATCH (d:Document) RETURN d, vector.{function}(d.embedding, $q) AS s");
+        let unordered = scores_by_node(&db, &query);
+        assert_eq!(unordered.len(), 3, "{function}");
+        let ranked = scores_by_node(&db, &format!("{query} ORDER BY s {direction}"));
+        assert_eq!(unordered, ranked, "{function}");
+    }
+}
+
+/// The score of a row with no vector is null: no property, a property of
+/// another type, or no node at all (Issue #4187).
+#[test]
+fn test_e2e_unordered_score_is_null_without_a_vector() {
+    let (db, alpha, ..) = vector_test_db();
+    let text = PropertyMapBuilder::new().insert("embedding", "x").build();
+    for props in [PropertyMapBuilder::new().build(), text] {
+        db.create_node("Odd", props).unwrap();
+    }
+    let score = "vector.cosine(d.embedding, $q) AS s";
+    let odd = scores_by_node(&db, &format!("MATCH (d:Odd) RETURN d, {score}"));
+    assert_eq!(odd.len(), 2);
+    assert!(odd.values().all(Option::is_none), "{odd:?}");
+
+    let hop = format!("MATCH (a:Document) OPTIONAL MATCH (a)-[:CITES]->(d) RETURN d, {score}");
+    assert_eq!(scores_by_node(&db, &hop), [(None, None)].into());
+
+    // The WHERE rank scores with another metric; RETURN gives its own score.
+    let filtered = scores_by_node(
+        &db,
+        &format!(
+            "MATCH (d:Document) WHERE vector.euclidean(d.embedding, $q) > 0.99 RETURN d, {score}"
+        ),
+    );
+    assert_eq!(filtered.keys().collect::<Vec<_>>(), [&Some(alpha)]);
+}
+
+/// A vector of another dimension is an error, as it is for a rank.
+#[test]
+fn test_e2e_unordered_score_dimension_mismatch_is_an_error() {
+    let (db, ..) = vector_test_db();
+    let result = db
+        .execute_cypher("MATCH (d:Document) RETURN d, vector.cosine(d.embedding, [1.0]) AS s")
+        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>());
+    assert!(result.is_err(), "{result:?}");
+}
+
+/// Without an alias the score is in `QueryRow::score`, as it is for a rank.
+#[test]
+fn test_e2e_unordered_score_without_an_alias() {
+    let (db, alpha, ..) = vector_test_db();
+    let rows = collect_rows(
+        db.execute_cypher(
+            "MATCH (d:Document) RETURN d, vector.cosine(d.embedding, [1.0, 0.0, 0.0])",
+        )
+        .unwrap(),
+    );
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.score().is_some()));
+    let best = rows.iter().find(|row| row.entity.node_id() == Some(alpha));
+    assert_eq!(best.and_then(crate::QueryRow::score), Some(1.0));
+}
+
+/// A score on one of several returned variables is refused, not dropped.
+#[test]
+fn test_e2e_unordered_score_beside_another_variable_is_refused() {
+    let (db, alpha, beta, _gamma) = vector_test_db();
+    db.create_edge(alpha, beta, "CITES", PropertyMapBuilder::new().build())
+        .unwrap();
+    let result = db.execute_cypher(
+        "MATCH (a:Document)-[:CITES]->(d) \
+         RETURN a, vector.cosine(d.embedding, [1.0, 0.0, 0.0]) AS s",
+    );
+    assert!(result.is_err());
 }
 
 #[test]
