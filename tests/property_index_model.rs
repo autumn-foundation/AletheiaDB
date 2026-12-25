@@ -8,8 +8,8 @@
 //! The model covers two labels with two keys each, so one label can have more
 //! than one enabled key. It also covers label changes through `replace_node`.
 //! An update is a PATCH and a replace is a full overwrite. Values are `Int`,
-//! `String`, `Bool`, and `Float`. `Float` is not indexable, so a change to
-//! `Float` must remove the node from its old bucket.
+//! `String`, `Bool`, `Float`, and NaN. NaN is not indexable, so a change to NaN
+//! must remove the node from its old bucket.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -21,16 +21,21 @@ use proptest::prelude::*;
 const LABELS: [&str; 2] = ["Alpha", "Beta"];
 const KEYS: [&str; 2] = ["k0", "k1"];
 /// Value codes. See [`value`].
-const VALUES: u8 = 6;
+const VALUES: u8 = 8;
+/// The code for NaN, which equals nothing.
+const NAN: u8 = 7;
 
 /// Map a value code to a property value. Codes 0-1 are `Int`, 2-3 are
-/// `String`, 4 is `Bool`, and 5 is `Float`.
+/// `String`, 4 is `Bool`, 5-6 are `Float` (6 is the number that code 1
+/// holds as an `Int`), and 7 is NaN.
 fn value(code: u8) -> PropertyValue {
     match code {
         0 | 1 => PropertyValue::Int(i64::from(code)),
         2 | 3 => PropertyValue::from(format!("s{code}")),
         4 => PropertyValue::Bool(true),
-        _ => PropertyValue::Float(0.5),
+        5 => PropertyValue::Float(0.5),
+        6 => PropertyValue::Float(1.0),
+        _ => PropertyValue::Float(f64::NAN),
     }
 }
 
@@ -90,7 +95,7 @@ impl Model {
         let mut ids: Vec<u64> = self
             .nodes
             .iter()
-            .filter(|(_, (l, v))| *l == label && v[key] == Some(value))
+            .filter(|(_, (l, v))| value != NAN && *l == label && v[key] == Some(value))
             .map(|(id, _)| id.as_u64())
             .collect();
         ids.sort_unstable();
