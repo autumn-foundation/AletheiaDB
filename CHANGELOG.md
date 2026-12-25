@@ -141,6 +141,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it would round to. A property index answers these predicates, and now also
   holds floats, so `ValueKey` has a new `Float` variant.
   `find_nodes_by_property` and `list_nodes` keep their type-strict match.
+- The changefeed works on a read replica (#4184). A read on the replica moved
+  the resume token of the next subscription past commits that had not arrived
+  yet, so the catch-up loop lost them, and nothing was delivered live. The
+  token now comes from the newest replicated commit, and the replica delivers
+  each replicated batch to `subscribe_changes`, MCP `await_changes`, and HTTP
+  `/changes/await` and `/changes/stream`.
 - Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
   worker threads instead of starting one per call. With four concurrent
   callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and
