@@ -617,7 +617,7 @@ fn is_entity_object(map: &Map<String, Value>) -> bool {
 }
 
 /// Does this object look like a bi-temporal history *version* (as emitted by
-/// `version_info_to_response`) rather than a live entity? A version carries
+/// `VersionRow`) rather than a live entity? A version carries
 /// `version_id` and its own valid/transaction coordinates, but no `id`.
 fn is_history_version(map: &Map<String, Value>) -> bool {
     map.contains_key("version_id")

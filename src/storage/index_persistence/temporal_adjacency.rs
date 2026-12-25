@@ -113,12 +113,12 @@ pub(crate) fn save_temporal_adjacency_index_with_keyring(
     Ok(())
 }
 
-/// Maximum file size for temporal adjacency index (10 MB)
+/// Maximum file size for the temporal adjacency index (DoS protection).
 ///
-/// With 64 bytes per entry, this allows ~163K entries total.
-/// At 1M entries/node limit and assuming moderate node connectivity,
-/// this provides protection against DoS while allowing typical workloads.
-const MAX_ADJACENCY_FILE_SIZE: u64 = 10 * 1024 * 1024;
+/// The file has one entry per edge version, so it has the limit of the version
+/// history file. A smaller limit refuses the file of a store that loads
+/// otherwise, and the edges that are only in the cold tier then have no entry.
+const MAX_ADJACENCY_FILE_SIZE: u64 = super::MAX_TEMPORAL_INDEX_FILE_SIZE;
 
 /// Load temporal adjacency index from disk.
 ///

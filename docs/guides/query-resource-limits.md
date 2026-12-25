@@ -145,6 +145,17 @@ no precise window: a clock read on every pull of every operator costs a few
 percent on ordinary queries. A breach is the same retriable
 `wall_clock_timeout` error, recorded once.
 
+The temporal-window (`WINDOW`) and temporal-join (`ALIGN`) operators
+reconstruct every matched entity's history on the first pull, holding the
+`historical` read lock for the whole drain. Each polls the deadline once per
+matched entity (window) or row (align) inside that loop, so a timed-out query
+stops and releases the lock rather than finishing under a detached worker. The
+`WINDOW` operator also allocates one accumulator per (window × aggregate)
+before it reads any data; the converter caps that product at `MAX_WINDOWS` and
+refuses an over-cap query with `INVALID_ARGUMENT`, so the grid stays within the
+same memory envelope as a single aggregate over the full window cap regardless
+of how many aggregates the query names.
+
 Cypher `PROFILE` executes and drains the plan under the same limits as the
 plain query. The Cypher multi-variable `MATCH` evaluator
 (`src/cypher/multi_pattern.rs`), which materializes its bindings before it

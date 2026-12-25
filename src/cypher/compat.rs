@@ -459,6 +459,12 @@ fn supported_execute_cases() -> Vec<Case> {
             "MATCH (a:Person {name: 'Alice'})-[:KNOWS*..2]->(b) RETURN b",
             Executes(2),
         ),
+        Case::new(
+            "varlength",
+            "min_zero_includes_start",
+            "MATCH (a:Person {name: 'Alice'})-[:KNOWS*0..2]->(b) RETURN b",
+            Executes(3),
+        ),
         // ---- projection ----------------------------------------------------
         Case::new(
             "projection",
