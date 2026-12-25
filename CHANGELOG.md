@@ -117,6 +117,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A label filter that runs after the scan matches. AQL
   `MATCH (n:Person {id: 0})`, the query builder's `.with_label()` and SQL
   `KNN('table', ...)` returned no rows (#4121).
+- Knowledge half-life (experimental, `semantic-temporal`): writing a record's
+  current values again no longer ends its lifespan in a label or edge-type
+  cohort, so facts that are checked often no longer look volatile.
+  `fact_freshness` and `staleness_inventory` measure age from when the fact
+  began, not from the last time it was written (Issue #4204).
 - Cypher `[:A|B]` follows edges of every listed type in single-variable
   queries (`RETURN y`, `count(*)`, `OPTIONAL MATCH`, `AS OF`,
   variable-length). It followed only the first type, so rows were missing and

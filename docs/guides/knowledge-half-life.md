@@ -49,9 +49,15 @@ smallest `t` at which the survival curve `Ŝ(t) ≤ 0.5`.
 
 One *observation* is one lifespan of a fact version. The terminating-event
 oracle is reused verbatim from the [belief-revision audit](belief-revision.md):
-a `WorldChange` or `Retraction` **terminates** a lifespan (a completed event);
-a `Correction` or `Reaffirmation` does **not** (record churn, not
-change-in-world); an open valid interval is a **right-censored** observation.
+a `WorldChange` that changes a value or a `Retraction` **terminates** a lifespan
+(a completed event); a `Correction` or `Reaffirmation` does **not** (record
+churn, not change-in-world); an open valid interval is a **right-censored**
+observation.
+
+Stating the same values again from a later valid time does not end a lifespan,
+whoever states them: the fact was checked and had not changed. The age that
+`fact_freshness` and `staleness_inventory` report also runs from when the fact
+began, not from when it was last stated.
 
 ## Rust API
 

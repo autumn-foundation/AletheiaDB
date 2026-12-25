@@ -55,14 +55,12 @@ nothing new about the present, so it does not move the date.
 The two read the same history, but `recheck_schedule` derives its own lifespans,
 and reports them in `stats`:
 
-- A write that restates the same record ends a lifespan in `knowledge_half_life`
-  for a label or edge-type cohort. Here that would be self-defeating: the more
-  often facts are checked, the shorter they would seem to live, and the more often
-  they would come due (Issue #4204).
 - A backdated correction is read there as a retraction (Issue #4195). Here it
   rewrites the past.
 
-`knowledge_half_life` keeps its behavior; this change does not touch its rules.
+Both agree that a write that restates the same record does not end a lifespan.
+`knowledge_half_life` used to end one for a label or edge-type cohort (fixed in
+Issue #4204).
 
 ## Limits
 

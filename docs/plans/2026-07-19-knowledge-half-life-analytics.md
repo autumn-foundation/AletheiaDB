@@ -123,9 +123,10 @@ write-path hook) backs the sub-millisecond freshness path.
   Below the floor → a structured `insufficient_data` result (a **normal** result,
   never a number, never an error).
 - **one observation** = one version's valid-time lifespan, terminated by the next
-  WorldChange/Retraction; Correction/Reaffirmation continue it; an open valid
+  WorldChange/Retraction; Correction/Reaffirmation continue it, and so does a
+  WorldChange that states the same values again (Issue #4204); an open valid
   interval = right-censored.
-- **freshness:** `age` = current valid age; `age_in_half_lives = age / half_life`
+- **freshness:** `age` = time since the running lifespan began; `age_in_half_lives = age / half_life`
   (`None` if no half-life); `survival_probability = Ŝ_cohort(age)` read from the
   cached curve, else exponential fallback.
 - **as_of_transaction_time:** consider only versions as recorded by that
