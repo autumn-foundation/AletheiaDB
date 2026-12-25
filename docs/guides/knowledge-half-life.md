@@ -13,7 +13,7 @@ over AletheiaDB's full supersession history — per node label, per edge type,
 per property — to answer *how long does a fact of this kind survive before it
 is superseded?*
 
-Three read-only products fall out of that one measurement:
+Four read-only products fall out of that one measurement:
 
 - **Volatility statistics** (`knowledge_half_life`) — the median survival time
   (the "half-life"), a dispersion measure, and observation / event / censored
@@ -24,6 +24,9 @@ Three read-only products fall out of that one measurement:
 - **Staleness inventories** (`staleness_inventory`) — the operator's
   re-verification worklist: facts in a scope exceeding an age threshold,
   paginated.
+- **Recheck schedules** (`recheck_schedule`) — which facts to check again, and
+  when, given when each was last confirmed. See
+  [below](#recheck-schedule-which-facts-should-i-check-again-and-when).
 
 It is a **pure read** over already-stored history: no writes, no storage-format
 change. Its result is fully determined by `(cohort, options, as-of transaction
@@ -89,6 +92,48 @@ let page = db.staleness_inventory(
 Errors follow the structured code contract: `INVALID_ARGUMENT` for a `limit` of
 0 or a non-finite / negative `HalfLives` threshold.
 
+## Recheck schedule: which facts should I check again, and when?
+
+Freshness and the staleness inventory go by age. A ten-year-old address reads as
+stale even if someone checked it yesterday, and checking it does not take it off
+the list. The recheck schedule starts from the last time the fact was confirmed:
+it was true then, so how likely is it to have lasted since?
+
+```rust
+use aletheiadb::experimental::temporal::half_life::{Cohort, RecheckQuery};
+
+let query = RecheckQuery::new(Cohort::NodeProperty {
+    label: "Person".into(),
+    key: "email".into(),
+})
+.with_floor(0.8); // due once it is 80% likely to still be true
+
+let schedule = db.recheck_schedule(&query)?;
+println!("{} of {} are overdue", schedule.overdue, schedule.scheduled);
+for item in &schedule.items {
+    // item.fact, item.confirmed_at, item.still_true, item.due_at
+}
+```
+
+Items come earliest due first. `unscheduled` counts the facts with no date: the
+cohort has too little data, or too few of its facts have been seen to change at
+that age to tell.
+
+- **To confirm a fact, write its value again** (`update_node` with the same
+  value). The write moves its date and does not end its lifespan.
+- For a property, a write that changes a *different* property confirms nothing:
+  an update is a patch, so it says nothing about the values it leaves alone. A
+  write that changes nothing confirms the whole record.
+- Set `as_of_transaction_time` to a future time for a forecast: what will be
+  overdue next Friday if nobody checks anything.
+- The dates assume that changes get recorded. If nobody notices when a fact of
+  this kind changes, the cohort looks longer-lived than it is, and dates come
+  late.
+- `schedule.stats` can differ from `knowledge_half_life` for the same cohort. See
+  the [design plan](../plans/2026-12-25-recheck-schedule.md#differences-from-knowledge_half_life).
+
+It reads across namespaces and costs as much as a cold `knowledge_half_life`.
+
 ## Semantics & caveats
 
 - Cohort statistics are computed once per `(cohort, as-of)` and served from a
@@ -101,7 +146,8 @@ Errors follow the structured code contract: `INVALID_ARGUMENT` for a `limit` of
 
 ## See also
 
-- Source: `src/experimental/temporal/half_life.rs`
+- Source: `src/experimental/temporal/half_life.rs`,
+  `src/experimental/temporal/half_life/recheck.rs`
 - Design plan: [../plans/2026-07-19-knowledge-half-life-analytics.md](../plans/2026-07-19-knowledge-half-life-analytics.md)
 - [Belief-Revision Audit](belief-revision.md) — the shared event oracle
 - [Temporal Drift Alarms demo](drift-alarms-demo.md)

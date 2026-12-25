@@ -144,6 +144,10 @@ use crate::core::history::{EntityHistory, VersionInfo};
 use crate::core::id::EntityId;
 use crate::core::temporal::{Timestamp, time};
 
+pub mod recheck;
+
+pub use recheck::{RecheckItem, RecheckQuery, RecheckSchedule};
+
 /// The minimum number of **observations** (events *plus* right-censored) a
 /// cohort must have before a half-life is estimated at all. Below this floor the
 /// analysis returns [`VolatilityStats`] with `insufficient_data == true` and no
@@ -488,15 +492,10 @@ impl KmCurve {
     pub fn survival_at(&self, t: i64) -> f64 {
         // Right-continuous step: S(t) is the survival of the last step whose
         // event time is <= t; 1.0 before the first step. Steps are ascending.
-        let mut survival = 1.0;
-        for (event_time, step_survival) in &self.steps {
-            if *event_time <= t {
-                survival = *step_survival;
-            } else {
-                break;
-            }
-        }
-        survival
+        let passed = self
+            .steps
+            .partition_point(|&(event_time, _)| event_time <= t);
+        passed.checked_sub(1).map_or(1.0, |last| self.steps[last].1)
     }
 }
 
@@ -1096,6 +1095,49 @@ impl AletheiaDB {
             coverage: CoverageScope::hot_only(),
         })
     }
+
+    /// List the facts of a cohort in the order to check them again: earliest
+    /// first, dated by when the probability that the fact is still true, given
+    /// when it was last confirmed, falls to [`RecheckQuery::floor`].
+    ///
+    /// To confirm a fact, write its value again; its date moves. See
+    /// [`recheck`] for the rules and their limits.
+    ///
+    /// Reads across namespaces, and rebuilds the history of every entity in the
+    /// cohort, so it costs as much as a cold
+    /// [`knowledge_half_life`](Self::knowledge_half_life).
+    ///
+    /// # Errors
+    ///
+    /// - `INVALID_ARGUMENT` for a `floor` outside `(0, 1)`, a zero `limit`,
+    ///   `min_events` or `max_entities`, or an empty cohort name.
+    /// - A storage error if a version's properties cannot be rebuilt.
+    pub fn recheck_schedule(&self, query: &RecheckQuery) -> Result<RecheckSchedule> {
+        query.validate()?;
+        validate_scan(&query.cohort, &query.options)?;
+        let [nodes, edges] = self.labelled_entities(
+            Some(cohort_label(&query.cohort)),
+            query.options.max_entities,
+        );
+        let (entities, sampled) = match query.cohort {
+            Cohort::EdgeType(_) => edges,
+            Cohort::NodeLabel(_) | Cohort::NodeProperty { .. } => nodes,
+        };
+        let now = analysis_now_us(query.options.as_of_transaction_time);
+        let mut scheduler = recheck::Scheduler::new(query, now);
+        scheduler.sampled = sampled;
+        for entity in entities {
+            let Some((history, _)) = self.complete_history(entity)? else {
+                scheduler.entities_skipped += 1;
+                continue;
+            };
+            #[cfg(feature = "audit-export")]
+            scheduler.add(entity, history, Self::is_sealed);
+            #[cfg(not(feature = "audit-export"))]
+            scheduler.add(entity, history, |_| false);
+        }
+        Ok(scheduler.finish())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1128,36 +1170,7 @@ impl AletheiaDB {
     /// caller mistake, whereas a cohort with no members is a legitimate empty
     /// result.
     fn scan_cohort(&self, cohort: &Cohort, options: &HalfLifeOptions) -> Result<CohortScan> {
-        // Reject a structurally-invalid cohort (an empty label/type/key).
-        match cohort {
-            Cohort::NodeLabel(label) | Cohort::EdgeType(label) if label.is_empty() => {
-                return Err(invalid_argument("cohort", "cohort label must not be empty"));
-            }
-            Cohort::NodeProperty { label, key } if label.is_empty() || key.is_empty() => {
-                return Err(invalid_argument(
-                    "cohort",
-                    "node-property cohort label and key must not be empty",
-                ));
-            }
-            _ => {}
-        }
-
-        // Reject degenerate options: `min_events == 0` would defeat the AC3
-        // insufficiency floor (an empty cohort would read as "heavy censoring"
-        // rather than insufficient), and `max_entities == 0` would truncate the
-        // entire scan away (Fix-A L2).
-        if options.min_events == 0 {
-            return Err(invalid_argument(
-                "min_events",
-                "min_events must be greater than 0",
-            ));
-        }
-        if options.max_entities == 0 {
-            return Err(invalid_argument(
-                "max_entities",
-                "max_entities must be greater than 0",
-            ));
-        }
+        validate_scan(cohort, options)?;
 
         let as_of = options.as_of_transaction_time;
         // Pin the analysis clock to `as_of` when scoped to a past tx-time so the
@@ -1235,6 +1248,41 @@ impl AletheiaDB {
             sampled,
         })
     }
+}
+
+/// Refuse a cohort or options that no scan can answer.
+fn validate_scan(cohort: &Cohort, options: &HalfLifeOptions) -> Result<()> {
+    // Reject a structurally-invalid cohort (an empty label/type/key).
+    match cohort {
+        Cohort::NodeLabel(label) | Cohort::EdgeType(label) if label.is_empty() => {
+            return Err(invalid_argument("cohort", "cohort label must not be empty"));
+        }
+        Cohort::NodeProperty { label, key } if label.is_empty() || key.is_empty() => {
+            return Err(invalid_argument(
+                "cohort",
+                "node-property cohort label and key must not be empty",
+            ));
+        }
+        _ => {}
+    }
+
+    // Reject degenerate options: `min_events == 0` would defeat the AC3
+    // insufficiency floor (an empty cohort would read as "heavy censoring"
+    // rather than insufficient), and `max_entities == 0` would truncate the
+    // entire scan away (Fix-A L2).
+    if options.min_events == 0 {
+        return Err(invalid_argument(
+            "min_events",
+            "min_events must be greater than 0",
+        ));
+    }
+    if options.max_entities == 0 {
+        return Err(invalid_argument(
+            "max_entities",
+            "max_entities must be greater than 0",
+        ));
+    }
+    Ok(())
 }
 
 /// The versions of `history` visible at `as_of` transaction time (all versions

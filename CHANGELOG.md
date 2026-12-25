@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `aletheia` CLI builds again with the `parquet` feature, and `aletheia
   import --mode history` with no database configured is refused like the other
   verbs.
+- Recheck schedule (experimental, `semantic-temporal`):
+  `AletheiaDB::recheck_schedule(&RecheckQuery)` answers "which facts should I
+  check again, and when?". Each fact of a cohort is dated by when the
+  probability that it is still true, given when it was last confirmed, falls to
+  a floor. Writing a value again confirms it and moves its date. A future
+  as-of time forecasts what will be overdue. Read-only.
 - Source track record (experimental, `semantic-temporal`):
   `AletheiaDB::source_track_record(&TrackRecordQuery)` answers "how often has
   this source been right?". Every property value a write set is a claim that
