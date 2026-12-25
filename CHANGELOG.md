@@ -19,6 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the confidence its record supports. Read-only.
 ### Changed
 
+- **AQL temporal joins read a shared entity's history once per query.** An
+  `ALIGN` query rebuilt the history of every participant for every matched
+  row, so a customer with 300 orders was read 300 times, under the history
+  read lock. It is now read once. On the temporal join workload, the queries
+  run 60% fewer instructions and rebuild 82% fewer versions. Results are
+  unchanged.
+- **A restart no longer holds properties and strings twice.** A write gives
+  the current state and the newest version one property map, but a start
+  built one for each from its own file. The string table of the directory
+  also kept its own copy of every interned string. Both now share. On a
+  store of 173,000 nodes and 592,000 edges, a restarted process holds 18%
+  less memory (3,865 to 3,182 MiB).
 - **Point-in-time finds make far fewer allocations.** Every as-of read of a
   node or edge put the version it found in a one-element heap list.
   `TemporalIndexes` now keeps up to two visible versions inline. On the
@@ -89,6 +101,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state and writes the replicated constraint set to the local WAL, so that it
   also survives a restart. A debug build no longer panics when it promotes a
   replica that was bootstrapped from a snapshot with a unique constraint.
+- **Breaking:** AQL, SQL and single-pattern Cypher `WHERE` compare an integer
+  and a float by value for `=`, `<>` and `IN`, as openCypher, multi-pattern
+  Cypher and `<=`/`>=` already did (#4068). A stored `30.0` did not match
+  `n.x = 30` and did match `n.x <> 30`. The comparison is exact in every
+  evaluator, ranges included: above 2^53 an integer no longer equals the float
+  it would round to. A property index answers these predicates, and now also
+  holds floats, so `ValueKey` has a new `Float` variant.
+  `find_nodes_by_property` and `list_nodes` keep their type-strict match.
 - Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
   worker threads instead of starting one per call. With four concurrent
   callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and
@@ -102,8 +122,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lost on every surface. An item that the row cannot hold (a literal, `id(d)`, a
   second vector function, a variable that is not the matched node, a repeated
   column name) is now an error. The public `QueryRow` has a new field,
-  `entity_names`, so code that builds one without a constructor must add it
-  (Issue #4147).
+  `entity_names` (Issue #4147).
 - A Cypher query that starts with `OPTIONAL MATCH` honors `AS OF` and
   `BETWEEN` (#4148). Its first node was read from the current state, so a
   question about the past got today's nodes with no error. It now reads the
@@ -129,6 +148,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A transaction with more than about 1,022 writes commits with the default WAL
+  configuration (#4106). The commit failed with `CapacityExceeded` when the
+  transaction had more WAL entries than one stripe has slots
+  (`stripe_capacity`, default 1,024). The limit is now
+  the 50,000 operations that a transaction accepts. Applies to
+  the `Synchronous`, `GroupCommit` and `AsyncBatched` modes; `Async` was not
+  affected.
 - A vector search that names a metric the index does not have gives the rows of
   that metric (Issue #4119). AQL `SIMILAR TO ... USING`, SQL `<=>` / `<->` and
   `find_similar_with_metric` ignored it and returned the index's order. Such a
@@ -182,6 +208,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order. `UNWIND ... ORDER BY` accepts a mixed list instead of refusing it
   (Issue #4075).
 
+### Added
+
+- `QueryBuilder::distinct()` keeps one row per entity.
+
+### Fixed
+
+- A single-hop pattern in AQL, Cypher, SQL `MATCH` and `QueryBuilder` gives one
+  row per matching edge, as in openCypher (Issue #4100). Before, parallel edges
+  to one node gave one row and a self-loop gave none, unless the query read an
+  edge property, so `RETURN COUNT(r)` was too low and an always-true `WHERE`
+  raised it. An undirected hop gives a self-loop once. The single hops of one
+  pattern no longer cross the same edge twice, so `(a)-[:R]->(b)<-[:R]-(c)` does
+  not bind `c` to `a` through one edge. Use `RETURN DISTINCT` or
+  `QueryBuilder::distinct()` for one row per node. `traverse_and_rank`,
+  `traverse_and_rank_at_time` and the MCP `hybrid_query` tool still give each
+  node once. Variable-length patterns do not change.
+  `QueryRow` has a new private field: build a row with a constructor, then set
+  its public fields.
+- SQL `MATCH` queries read the node that each alias names (Issue #4146). In
+  `FROM person AS a MATCH (a)-[:KNOWS]->(b)`, the `a` in `WHERE a.age = 30`,
+  `ORDER BY a.age` and `SELECT a.*` was ignored and the last node was read, so
+  the query returned wrong rows. A second `MATCH (a)-[...]->(c)` now starts
+  from `a`, `ORDER BY a.embedding <=> ...` ranks by `a`, `<->` ranks by
+  Euclidean distance, `OFFSET` counts ranked rows, and `SIMILAR_TO` works in
+  a `MATCH` query, where it matched nothing. `*` and a column without an alias
+  still read the last node. **Behavior change:** an unknown alias, a condition
+  on two nodes joined with `OR` or `NOT`, a pattern that ends at a bound node,
+  a label inside a pattern node, `MATCH` over `FROM edges`, and a `SELECT` item
+  that is not a column (such as `COUNT(*)`) are now errors in a `MATCH` query
+  instead of wrong rows.
+
+- SQL queries without `MATCH`: `SIMILAR_TO` and `SELECT column AS alias` return
+  the right rows (Issue #4158). `WHERE SIMILAR_TO(vec, ..., 0.5)` matched
+  nothing. It now tests every row, not the nearest 100, and can be joined with
+  `AND` on either side. `SELECT name AS n` dropped the value. The returned node
+  now keeps the property, under its stored name `name`, and `ORDER BY` can read
+  the alias or a column that `SELECT` does not name. **Behavior change:**
+  `SIMILAR_TO` under `OR` or `NOT`, or over `FROM edges`, is now always an
+  error.
+
 ### Fixed
 
 - A relationship pattern under `BETWEEN` now follows the edges that were valid
@@ -189,7 +255,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so it missed edges that had ended and returned edges that began later. A
   path matches if all its nodes and edges are valid together at one instant of
   the range or more. The same holds for `OPTIONAL MATCH` hops and
-  variable-length patterns.
+  variable-length patterns. A single hop gives one row for each state of each
+  edge and target node in the range.
 - A lookup by node id under `BETWEEN` now reads the range (#4149). It returned
   the current node, whatever the range.
 - `BETWEEN` with an explicit transaction time (`QueryBuilder`) kept only the

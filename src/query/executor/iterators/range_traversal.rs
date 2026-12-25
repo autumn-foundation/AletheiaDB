@@ -13,7 +13,7 @@ use crate::core::interning::{GLOBAL_INTERNER, InternedString};
 use crate::core::namespace::ResolvedScope;
 use crate::core::{EdgeId, NodeId, TimeRange, Timestamp, VersionId};
 use crate::query::executor::instants::ValidInstants;
-use crate::query::executor::results::{EntityId, EntityResult, QueryRow};
+use crate::query::executor::results::{CrossedEdge, EntityId, EntityResult, QueryRow};
 use crate::query::ir::Direction;
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
@@ -42,10 +42,15 @@ pub(crate) struct RangeHops {
 /// its nodes and edges are all valid together at one instant or more. This is
 /// the meaning the `BETWEEN` label scan already has.
 ///
-/// An input row gives one row for each distinct target node *version*, however
-/// many edges lead to it. With a bound edge it gives one row for each pair of
-/// edge version and target version. A row's `timestamp` is the start of the
-/// target version's valid time, as in the label scan.
+/// A single fixed-length hop gives one row for each pair of edge version and
+/// target node version (Issue #4100), whether or not the query reads the edge.
+/// A variable-length hop gives one row for each target version, however many
+/// paths lead to it. A row's `timestamp` is the start of the target version's
+/// valid time, as in the label scan.
+///
+/// As in [`TraversalIterator`](super::TraversalIterator), an undirected hop
+/// crosses a self-loop once, and a hop skips the edges that the earlier single
+/// hops of its row crossed.
 ///
 /// # Instants
 ///
@@ -70,6 +75,11 @@ pub(crate) struct RangeTraversalIterator {
     /// Attach the traversed edge to each row (see
     /// [`TraversalIterator::bind_edges`](super::TraversalIterator::bind_edges)).
     bind_edge: bool,
+    /// Record on each row the edges it crossed, for the later hops (see
+    /// [`TraversalIterator::record_crossed`](super::TraversalIterator::record_crossed)).
+    record_crossed: bool,
+    /// The edges that the earlier hops crossed to reach the current input row.
+    crossed: Option<Arc<CrossedEdge>>,
     emit_paths: bool,
     /// Edges and nodes outside this scope are not crossed.
     scope: ResolvedScope,
@@ -95,6 +105,8 @@ struct Step {
 struct Target {
     node_version: VersionId,
     /// The last edge of the first path found.
+    edge: EdgeId,
+    /// The version of `edge`.
     edge_version: VersionId,
     path_head: usize,
     instants: ValidInstants,
@@ -123,6 +135,8 @@ impl RangeTraversalIterator {
             current,
             historical,
             bind_edge: false,
+            record_crossed: false,
+            crossed: None,
             emit_paths: true,
             scope: ResolvedScope::All,
             deadline: None,
@@ -137,6 +151,18 @@ impl RangeTraversalIterator {
     pub(crate) fn bind_edges(mut self, enabled: bool) -> Self {
         self.bind_edge = enabled;
         self
+    }
+
+    #[must_use]
+    pub(crate) fn record_crossed(mut self, enabled: bool) -> Self {
+        self.record_crossed = enabled;
+        self
+    }
+
+    /// Whether this is a single fixed-length hop, which gives one row per edge
+    /// version and target version.
+    fn is_single_hop(&self) -> bool {
+        self.hops.min_depth == 1 && self.hops.max_depth == 1
     }
 
     #[must_use]
@@ -194,9 +220,9 @@ impl RangeTraversalIterator {
         if labels.is_empty() && !self.hops.labels.is_empty() {
             return Ok(Vec::new());
         }
-        // A bound edge gives one row per edge, so parallel edges and self-loops
-        // must not be skipped. Only a one-hop search can do this and still end.
-        let per_edge = self.bind_edge && self.hops.max_depth == 1;
+        // One row per edge: parallel edges and self-loops are not skipped. The
+        // search ends without `reached`, because it takes one step only.
+        let per_edge = self.is_single_hop();
 
         let mut targets: Vec<Target> = Vec::new();
         let mut target_of: HashMap<(VersionId, Option<VersionId>), usize> = HashMap::new();
@@ -237,6 +263,7 @@ impl RangeTraversalIterator {
                                 target_of.insert(key, targets.len());
                                 targets.push(Target {
                                     node_version: hop.node_version,
+                                    edge: hop.edge,
                                     edge_version: hop.edge_version,
                                     path_head,
                                     instants: hop.instants.clone(),
@@ -345,6 +372,10 @@ impl RangeTraversalIterator {
         edges.sort_unstable();
         edges.dedup();
         for edge_id in edges {
+            // An earlier hop of this pattern crossed this edge (Issue #4100).
+            if CrossedEdge::contains(self.crossed.as_ref(), edge_id) {
+                continue;
+            }
             let mut edge_versions: Vec<_> = historical
                 .edge_versions_during(edge_id, range, transaction_time)
                 .collect();
@@ -361,6 +392,10 @@ impl RangeTraversalIterator {
                     continue;
                 }
                 let far = if outgoing { edge.target } else { edge.source };
+                // The outgoing half of an undirected hop gave this self-loop.
+                if !outgoing && far == step.node && self.hops.direction == Direction::Both {
+                    continue;
+                }
                 let mut node_versions: Vec<_> = historical
                     .node_versions_during(far, range, transaction_time)
                     .collect();
@@ -421,6 +456,16 @@ impl RangeTraversalIterator {
             ));
         }
         row.bindings.clone_from(&self.saved_variables);
+        if self.record_crossed {
+            row.crossed = if self.is_single_hop() {
+                Some(Arc::new(CrossedEdge {
+                    edge: target.edge,
+                    earlier: self.crossed.clone(),
+                }))
+            } else {
+                self.crossed.clone()
+            };
+        }
         row.valid_instants = Some(Box::new(target.instants));
         Ok(row)
     }
@@ -447,6 +492,7 @@ impl ResultIterator for RangeTraversalIterator {
                 continue;
             }
             self.saved_variables = row.bindings;
+            self.crossed = row.crossed;
             self.paths.clear();
             match self.search(start, instants) {
                 Ok(targets) => self.targets = targets.into_iter(),

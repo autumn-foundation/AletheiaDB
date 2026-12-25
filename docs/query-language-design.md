@@ -249,7 +249,8 @@ label scans, lookups by id, and patterns with relationships:
   instant of the range or more. An edge that ended in 2002 and an edge that
   began in 2004 do not make a path.
 - A node that changed in the range gives one row for each state it had while
-  the path was valid. `RETURN DISTINCT` gives each node once.
+  the path was valid. A single hop also gives one row for each edge, and for
+  each state of that edge. `RETURN DISTINCT` gives each node once.
 - A lookup by id gives no row if the node is not valid in the range. `AS OF`
   reports `NodeNotFoundAtTime` for the same case.
 - `OPTIONAL MATCH` gives its null row only if nothing matches in the whole
@@ -509,6 +510,11 @@ property is a null column.
 | `RETURN b`, `b` the last node | no operation: the row's entity is `b` |
 | `RETURN b.x`, `b` the last node | `QueryOp::Project(vec!["x"])` |
 | `RETURN` or `ORDER BY` on another variable | `QueryOp::Variables(...)` (see [Returned Variables](#returned-variables-issue-4001)) |
+
+A single hop gives one row per matching edge. Parallel edges give one row each
+and a self-loop gives one row, whether or not the query names the edge. The
+single hops of one pattern never cross the same edge twice. A hop with a depth
+range gives each reachable node once, at its shortest distance.
 
 ### Predicate Mapping
 

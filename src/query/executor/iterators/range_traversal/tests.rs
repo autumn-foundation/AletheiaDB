@@ -198,10 +198,12 @@ fn a_path_needs_one_instant_for_all_its_edges() {
     assert!(names(&db, query(a, &two_hops, between(1, 900))).is_empty());
     assert!(names(&db, query(a, &exact, between(1, 900))).is_empty());
 
-    // A second a->b edge that meets b->c makes the path valid. The target b
-    // is found once, and it keeps the instants of both edges.
+    // A second a->b edge that meets b->c makes the path valid.
     edge(&db, "E", (a, b), 400, Some(500));
-    assert_eq!(names(&db, query(a, &[out("E")], between(1, 900))), ["b"]);
+    assert_eq!(
+        names(&db, query(a, &[out("E")], between(1, 900))),
+        ["b", "b"]
+    );
     assert_eq!(names(&db, query(a, &two_hops, between(1, 900))), ["c"]);
     assert_eq!(names(&db, query(a, &exact, between(1, 900))), ["c"]);
     assert!(names(&db, query(a, &two_hops, between(1, 400))).is_empty());
@@ -321,6 +323,82 @@ fn a_bound_edge_is_the_edge_of_the_range() {
     assert_eq!(run(1, 300, "changed"), 0);
     assert_eq!(run(400, 600, "E"), 0);
     assert_eq!(run(350, 700, "E"), 1);
+}
+
+/// A single hop gives one row per edge state, whether or not the query reads
+/// the edge. A variable-length hop gives each target state once (Issue #4100).
+#[test]
+fn a_single_hop_gives_a_row_per_edge() {
+    let db = AletheiaDB::new().unwrap();
+    let (a, b) = (node(&db, "a"), node(&db, "b"));
+    edge(&db, "E", (a, b), 100, Some(200));
+    let second = edge(&db, "E", (a, b), 150, None);
+    edge(&db, "E", (a, a), 100, None);
+
+    let count = |hop: &str, tail: &str, (start, end): (i64, i64)| {
+        let q =
+            format!("BETWEEN {start} AND {end} MATCH (x:P {{n: \"a\"}}){hop}(y) {tail} RETURN y");
+        db.execute_aql(&q).unwrap().count()
+    };
+    let always_true = "WHERE r.n = \"E\"";
+    for (hop, range, want) in [
+        ("-[r:E]->", (1, 900), 3),
+        ("-[r:E]->", (100, 150), 2),
+        // An undirected hop crosses the self-loop once.
+        ("-[r:E]-", (1, 900), 3),
+        ("<-[r:E]-", (1, 900), 1),
+    ] {
+        assert_eq!(count(hop, "", range), want, "{hop} {range:?}");
+        assert_eq!(count(hop, always_true, range), want, "{hop} {range:?}");
+    }
+    // The start node is reached at depth 0, so only `b` is left.
+    assert_eq!(count("-[:E*1..2]->", "", (1, 900)), 1);
+
+    db.update_edge_with_valid_time(second, props("E"), Some(300.into()))
+        .unwrap();
+    assert_eq!(count("-[r:E]->", "", (1, 900)), 4);
+    assert_eq!(count("-[r:E]->", always_true, (1, 900)), 4);
+}
+
+/// The hops of one pattern cross an edge once. A new clause may cross it again
+/// (Issue #4100).
+#[test]
+fn a_pattern_crosses_an_edge_once() {
+    let db = AletheiaDB::new().unwrap();
+    let [a, b, c] = ["a", "b", "c"].map(|n| node(&db, n));
+    edge(&db, "E", (a, b), 100, Some(300));
+    edge(&db, "E", (c, b), 200, None);
+
+    let one = TraversalDepth::Exact(1);
+    let back = hop(Direction::Incoming, Some("E"), one);
+    let far = hop(
+        Direction::Incoming,
+        Some("E"),
+        TraversalDepth::Range { min: 1, max: 2 },
+    );
+    let run = |hops: &[QueryOp], start, end| names(&db, query(a, hops, between(start, end)));
+
+    let there_and_back = [out("E"), back.clone()];
+    assert_eq!(run(&there_and_back, 1, 900), ["c"]);
+    assert!(run(&there_and_back, 100, 200).is_empty());
+    // A variable-length hop skips the earlier edge too.
+    assert_eq!(run(&[out("E"), far], 1, 900), ["c"]);
+    assert!(run(&[out("E"), back.clone(), out("E")], 1, 900).is_empty());
+
+    let optional = |ops: &[QueryOp]| QueryOp::Optional { ops: ops.to_vec() };
+    assert_eq!(run(&[optional(&there_and_back)], 1, 900), ["c"]);
+    assert_eq!(run(&[optional(&there_and_back)], 100, 200), ["null"]);
+    assert_eq!(run(&[out("E"), optional(&[back])], 1, 900), ["a", "c"]);
+
+    // A variable-length hop passes the earlier edge on: it comes back to `a`,
+    // and the last hop does not cross a->b again. Only c->b is left.
+    edge(&db, "F", (c, a), 100, None);
+    let around = hop(
+        Direction::Both,
+        None,
+        TraversalDepth::Range { min: 1, max: 2 },
+    );
+    assert_eq!(run(&[out("E"), around, out("E")], 1, 900), ["b"]);
 }
 
 /// A traversal does not cross an edge or node outside the namespace scope.
@@ -462,22 +540,48 @@ fn build(writes: &[Write]) -> (AletheiaDB, Vec<NodeId>) {
     (db, nodes)
 }
 
-fn versions(rows: &[QueryRow]) -> Vec<VersionId> {
+/// The target version of each row and, if every hop is a single hop, the path
+/// of the last one. The path to a target of a longer hop is any of several.
+fn found(rows: &[QueryRow], hops: &[QueryOp]) -> BTreeSet<(VersionId, String)> {
+    let longer = |op: &QueryOp| {
+        matches!(op, QueryOp::TraverseOut { depth, .. }
+            | QueryOp::TraverseIn { depth, .. }
+            | QueryOp::TraverseBoth { depth, .. }
+            | QueryOp::TraverseAnyOf { depth, .. }
+            if *depth != TraversalDepth::Exact(1))
+    };
+    let with_path = !hops.iter().any(longer);
     rows.iter()
-        .map(|row| row.entity.as_node().unwrap().current_version)
+        .map(|row| {
+            let path = row.path.as_ref().filter(|_| with_path);
+            let version = row.entity.as_node().unwrap().current_version;
+            (version, format!("{path:?}"))
+        })
         .collect()
 }
 
-/// The target versions `AS OF` finds at the valid time `t`. The start node may
-/// not be valid then, which a lookup reports as an error.
-fn as_of(db: &AletheiaDB, start: NodeId, hops: &[QueryOp], t: i64) -> Vec<VersionId> {
+/// A query whose rows keep their path.
+fn with_path(start: NodeId, hops: &[QueryOp], context: TemporalContext) -> Query {
+    let mut query = query(start, hops, context);
+    query.hints.include_provenance = true;
+    query
+}
+
+/// What `AS OF` finds at the valid time `t`. The start node may not be valid
+/// then, which a lookup reports as an error.
+fn as_of(
+    db: &AletheiaDB,
+    start: NodeId,
+    hops: &[QueryOp],
+    t: i64,
+) -> BTreeSet<(VersionId, String)> {
     let context = TemporalContext::as_of_valid_time(t.into());
     let rows: Result<Vec<_>> = db
-        .execute_query(query(start, hops, context))
+        .execute_query(with_path(start, hops, context))
         .and_then(|rows| rows.collect());
     match rows {
-        Ok(rows) => versions(&rows),
-        Err(Error::Temporal(TemporalError::NodeNotFoundAtTime { .. })) => Vec::new(),
+        Ok(rows) => found(&rows, hops),
+        Err(Error::Temporal(TemporalError::NodeNotFoundAtTime { .. })) => BTreeSet::new(),
         Err(error) => panic!("{error}"),
     }
 }
@@ -492,6 +596,10 @@ fn patterns() -> Vec<Vec<QueryOp>> {
             vec![one(None)],
             vec![one(Some("E")), one(Some("F"))],
             vec![one(None), one(None)],
+            vec![
+                one(None),
+                hop(Direction::Both, None, TraversalDepth::Exact(1)),
+            ],
             vec![any_of(direction, &["E", UNKNOWN], TraversalDepth::Exact(1))],
             vec![any_of(direction, &["F", "E", "F"], range(1, 3))],
             vec![hop(direction, None, range(1, 3))],
@@ -504,8 +612,9 @@ fn patterns() -> Vec<Vec<QueryOp>> {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    /// For random histories, a pattern under `BETWEEN` finds a target state if
-    /// and only if `AS OF` finds it at some instant of the range.
+    /// For random histories, a pattern under `BETWEEN` finds a target state
+    /// through an edge if and only if `AS OF` does so at some instant of the
+    /// range.
     #[test]
     fn between_is_the_union_of_as_of(
         writes in prop::collection::vec(write(), 1..14),
@@ -518,8 +627,8 @@ proptest! {
             let want: BTreeSet<_> = (from..to)
                 .flat_map(|t| as_of(&db, nodes[start], &hops, t))
                 .collect();
-            let found = rows(&db, query(nodes[start], &hops, between(from, to)));
-            let got: BTreeSet<_> = versions(&found).into_iter().collect();
+            let rows = rows(&db, with_path(nodes[start], &hops, between(from, to)));
+            let got = found(&rows, &hops);
             prop_assert_eq!(&got, &want, "[{}, {}) {:?}", from, to, &hops);
         }
     }

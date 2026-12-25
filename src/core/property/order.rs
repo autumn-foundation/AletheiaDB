@@ -8,6 +8,7 @@
 //! This is not the order of `WHERE`. There, `1 < 'a'` has no answer (null).
 
 use super::PropertyValue;
+use super::numeric::cmp_int_float;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -60,8 +61,8 @@ fn cmp_flat(a: &PropertyValue, b: &PropertyValue) -> Ordering {
     match (a, b) {
         (PropertyValue::Int(x), PropertyValue::Int(y)) => x.cmp(y),
         (PropertyValue::Float(x), PropertyValue::Float(y)) => cmp_floats(*x, *y),
-        (PropertyValue::Int(x), PropertyValue::Float(y)) => cmp_int_float(*x, *y),
-        (PropertyValue::Float(x), PropertyValue::Int(y)) => cmp_int_float(*y, *x).reverse(),
+        (PropertyValue::Int(x), PropertyValue::Float(y)) => order_int_float(*x, *y),
+        (PropertyValue::Float(x), PropertyValue::Int(y)) => order_int_float(*y, *x).reverse(),
         (PropertyValue::String(x), PropertyValue::String(y)) => x.cmp(y),
         (PropertyValue::Bool(x), PropertyValue::Bool(y)) => x.cmp(y),
         (PropertyValue::Bytes(x), PropertyValue::Bytes(y)) => x.cmp(y),
@@ -121,24 +122,9 @@ fn cmp_floats(a: f64, b: f64) -> Ordering {
         .unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
 }
 
-/// Order an integer and a float by exact value.
-///
-/// Converting the integer to `f64` rounds it above 2^53. Then 2^53 and
-/// 2^53 + 1 both equal the float 2^53 but not each other, which is not a
-/// total order.
-fn cmp_int_float(int: i64, float: f64) -> Ordering {
-    /// 2^63: the first float above every `i64`. Its negation is `i64::MIN`.
-    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
-    if float.is_nan() || float >= LIMIT {
-        return Ordering::Less;
-    }
-    if float < -LIMIT {
-        return Ordering::Greater;
-    }
-    // In range, so the cast is exact.
-    let whole = float.trunc();
-    int.cmp(&(whole as i64))
-        .then_with(|| cmp_floats(0.0, float - whole))
+/// Order an integer and a float by exact value, NaN above every integer.
+fn order_int_float(int: i64, float: f64) -> Ordering {
+    cmp_int_float(int, float).unwrap_or(Ordering::Less)
 }
 
 #[cfg(test)]

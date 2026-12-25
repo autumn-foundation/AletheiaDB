@@ -81,6 +81,7 @@ use crate::core::graph::{Edge, Node};
 use crate::core::hasher::IdHashBuilder;
 use crate::core::id::{EdgeId, NodeId};
 use crate::core::property::PropertyValue;
+use crate::core::property::numeric::{cmp_int_float, query_eq};
 use crate::db::AletheiaDB;
 use crate::query::executor::iterators::ResolvedKeys;
 use crate::query::executor::{EntityResult, QueryResults, QueryRow, ResultIterator};
@@ -1043,8 +1044,9 @@ impl MultiEval<'_> {
     ///
     /// Not an anchor:
     ///
-    /// - a number: `=` coerces `Int` and `Float` and the index has no
-    ///   `Float`s, so the bucket can miss a node the scan keeps;
+    /// - a number: `=` coerces `Int` and `Float`, but
+    ///   `find_nodes_by_property` is type-strict, so it can miss a node the
+    ///   scan keeps;
     /// - `null` and other types, which the index does not hold;
     /// - a conjunct when pushdown is off ([`WhereFilter::Post`]): the full
     ///   predicate then runs after the match on every candidate, and a
@@ -2060,23 +2062,17 @@ fn is_aggregate_name(name: &str) -> bool {
 /// Equality with int/float numeric coercion; other types use `PropertyValue`'s
 /// own equality.
 pub(crate) fn loosely_equal(a: &PropertyValue, b: &PropertyValue) -> bool {
-    if is_numeric(a) && is_numeric(b) {
-        return partial_cmp(a, b) == Some(Ordering::Equal);
-    }
-    a == b
-}
-
-/// Whether a value is an integer or float.
-fn is_numeric(v: &PropertyValue) -> bool {
-    matches!(v, PropertyValue::Int(_) | PropertyValue::Float(_))
+    query_eq(a, b)
 }
 
 /// Partial ordering over comparable scalar values (numeric, string, bool).
 fn partial_cmp(a: &PropertyValue, b: &PropertyValue) -> Option<Ordering> {
     match (a, b) {
         (PropertyValue::Int(x), PropertyValue::Int(y)) => Some(x.cmp(y)),
-        (PropertyValue::Int(x), PropertyValue::Float(y)) => (*x as f64).partial_cmp(y),
-        (PropertyValue::Float(x), PropertyValue::Int(y)) => x.partial_cmp(&(*y as f64)),
+        (PropertyValue::Int(x), PropertyValue::Float(y)) => cmp_int_float(*x, *y),
+        (PropertyValue::Float(x), PropertyValue::Int(y)) => {
+            cmp_int_float(*y, *x).map(Ordering::reverse)
+        }
         (PropertyValue::Float(x), PropertyValue::Float(y)) => x.partial_cmp(y),
         (PropertyValue::String(x), PropertyValue::String(y)) => Some(x.as_ref().cmp(y.as_ref())),
         (PropertyValue::Bool(x), PropertyValue::Bool(y)) => Some(x.cmp(y)),

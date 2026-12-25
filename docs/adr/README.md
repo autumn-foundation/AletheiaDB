@@ -92,6 +92,7 @@ What other options were evaluated?
 | [ADR-0078](0078-log-the-version-id-of-a-create.md) | Log the Version Id of a Create in the WAL | 2026-12-23 | wal, durability, distributed |
 | [ADR-0079](0079-between-is-the-union-of-as-of.md) | `BETWEEN` Is the Union of `AS OF` Over the Range | 2026-12-24 | query-engine, temporal |
 | [ADR-0081](0081-mcp-read-worker-pool.md) | Timed MCP Reads Run on a Per-Server Worker Pool | 2026-12-24 | performance, concurrency, api |
+| [ADR-0082](0082-oversized-frames-bypass-the-ring.md) | A Frame Larger Than One Stripe Bypasses the Ring | 2026-12-24 | wal, concurrency, durability |
 
 ### Proposed
 

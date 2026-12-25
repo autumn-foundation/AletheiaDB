@@ -10,8 +10,9 @@
 //! the same entities in the same order, a full path with provenance and none
 //! without.
 //!
-//! The same counter also guards grouped aggregation (Ledger, last test): a row
-//! that joins an existing group must not allocate a group key.
+//! The same counter also guards two more operators (Ledger, last two tests): a
+//! row that joins an existing group must not allocate a group key, and a
+//! temporal join must not read a shared participant's history once per row.
 //!
 //! Counts allocations made on the calling thread only, so the database's
 //! background WAL flusher does not disturb the count.
@@ -20,6 +21,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use aletheiadb::AletheiaDB;
+use aletheiadb::api::transaction::WriteRequestOptions;
+use aletheiadb::core::temporal::Timestamp;
 use aletheiadb::core::{NodeId, PropertyMapBuilder};
 use aletheiadb::query::executor::{EntityId, QueryRow};
 use proptest::prelude::*;
@@ -213,5 +216,64 @@ fn grouped_aggregation_allocates_no_key_per_row() {
         extra < 100,
         "1,000 more rows in the same 4 groups must not allocate per row: \
          {allocs_small} allocations for 100 rows, {allocs_large} for 1,100"
+    );
+}
+
+/// `ALIGN` reads a customer's history once per query, not once per order: 40
+/// more orders of a customer with 60 versions must not allocate for each
+/// version again (reading a history copies one label per version).
+#[test]
+fn temporal_join_reads_a_shared_participant_once() {
+    const VERSIONS: i64 = 60;
+    const FEW: usize = 5;
+    const MANY: usize = 45;
+    let day = |d: i64| {
+        let start = 1_672_531_200_000_000; // 2023-01-01T00:00:00Z
+        WriteRequestOptions::new().with_valid_from(Timestamp::from(start + d * 86_400_000_000))
+    };
+    let shop = |orders: usize| {
+        let db = AletheiaDB::new().expect("db");
+        let tier = |v: i64| PropertyMapBuilder::new().insert("tier", v).build();
+        let customer = db
+            .create_node_with_options("Customer", tier(0), day(0))
+            .expect("customer");
+        for v in 1..VERSIONS {
+            db.update_node_with_options(customer, tier(v), day(v))
+                .expect("tier change");
+        }
+        for i in 0..orders {
+            let props = PropertyMapBuilder::new().insert("total", i as i64).build();
+            let order = db
+                .create_node_with_options("Purchase", props, day(70 + i as i64))
+                .expect("order");
+            let none = PropertyMapBuilder::new().build();
+            db.create_edge_with_options(order, customer, "PLACED_BY", none, day(0))
+                .expect("edge");
+        }
+        db
+    };
+    let align = |db: &AletheiaDB, orders: usize| {
+        let rows = db
+            .execute_aql(
+                "MATCH (o:Purchase)-[:PLACED_BY]->(c:Customer) ALIGN EVENTS DRIVER o \
+                 OVER VALID_TIME FROM '2023-01-01T00:00:00Z' TO '2024-01-01T00:00:00Z' \
+                 RETURN o.total, c.tier",
+            )
+            .and_then(|r| r.collect_all())
+            .expect("execute");
+        assert_eq!(rows.len(), orders, "one event per order");
+    };
+    let (few, many) = (shop(FEW), shop(MANY));
+    // Warm up so lazily built state is not counted.
+    align(&few, FEW);
+    align(&many, MANY);
+
+    let ((), allocs_few) = allocs_during(|| align(&few, FEW));
+    let ((), allocs_many) = allocs_during(|| align(&many, MANY));
+    let per_order = allocs_many.saturating_sub(allocs_few) / (MANY - FEW);
+    assert!(
+        per_order < VERSIONS as usize,
+        "an order must not read all {VERSIONS} customer versions again: {per_order} allocations \
+         per order ({allocs_few} for {FEW} orders, {allocs_many} for {MANY})"
     );
 }

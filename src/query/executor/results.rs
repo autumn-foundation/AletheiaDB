@@ -35,6 +35,8 @@
 //! # }
 //! ```
 
+use std::sync::Arc;
+
 use crate::core::error::Result;
 use crate::core::graph::{Edge, Node};
 use crate::core::id::VersionId;
@@ -214,6 +216,11 @@ pub struct QueryRow {
     /// so far is valid (Issue #4149). A traversal under a range sets it, and
     /// the next hop starts from it. `None` before the first such hop.
     pub(crate) valid_instants: Option<Box<ValidInstants>>,
+    /// The edges that the earlier hops of this row's pattern crossed. A later
+    /// hop does not cross them again (relationship uniqueness, Issue #4100).
+    ///
+    /// Set only by a hop of a multi-hop pattern. `None` on every other row.
+    pub(crate) crossed: Option<Arc<CrossedEdge>>,
     /// The names `RETURN` gives [`entity`](Self::entity) in a row that also has
     /// [`columns`](Self::columns), such as `d` in
     /// `RETURN d, vector.cosine(d.embedding, $q) AS score` (Issue #4147).
@@ -222,6 +229,22 @@ pub struct QueryRow {
     /// (`RETURN d.n, vector.cosine(...) AS score`), and for every row without
     /// such a score.
     pub entity_names: Vec<String>,
+}
+
+/// One edge that a row's pattern crossed, linked to the edges before it.
+///
+/// Rows that share a prefix share its links, so a hop adds one link per row.
+#[derive(Debug)]
+pub(crate) struct CrossedEdge {
+    pub(crate) edge: EdgeId,
+    pub(crate) earlier: Option<Arc<CrossedEdge>>,
+}
+
+impl CrossedEdge {
+    /// Whether `edge` is in the chain that starts at `last`.
+    pub(crate) fn contains(last: Option<&Arc<Self>>, edge: EdgeId) -> bool {
+        std::iter::successors(last, |link| link.earlier.as_ref()).any(|link| link.edge == edge)
+    }
 }
 
 impl QueryRow {
@@ -237,6 +260,7 @@ impl QueryRow {
             bindings: None,
             edge: None,
             valid_instants: None,
+            crossed: None,
             entity_names: Vec::new(),
         }
     }
@@ -270,6 +294,7 @@ impl QueryRow {
             bindings: None,
             edge: None,
             valid_instants: None,
+            crossed: None,
             entity_names: Vec::new(),
         }
     }
@@ -297,6 +322,7 @@ impl QueryRow {
             bindings: Some(bindings),
             edge: None,
             valid_instants: None,
+            crossed: None,
             entity_names: Vec::new(),
         }
     }
@@ -324,6 +350,7 @@ impl QueryRow {
             bindings: None,
             edge: None,
             valid_instants: None,
+            crossed: None,
             entity_names: Vec::new(),
         }
     }
@@ -340,6 +367,7 @@ impl QueryRow {
             bindings: None,
             edge: None,
             valid_instants: None,
+            crossed: None,
             entity_names: Vec::new(),
         }
     }
@@ -992,6 +1020,7 @@ impl QueryResults {
                 bindings: _,
                 edge: _,
                 valid_instants: _,
+                crossed: _,
                 entity_names: _,
             } = row;
 
@@ -1150,6 +1179,7 @@ impl QueryResults {
                 bindings: _,
                 edge: _,
                 valid_instants: _,
+                crossed: _,
                 entity_names: _,
             } = row;
 

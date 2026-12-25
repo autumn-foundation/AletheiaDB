@@ -4,7 +4,7 @@
 **Date:** 2026-12-24
 **Deciders:** AletheiaDB Core Team
 **Categories:** query-engine, temporal
-**Related:** Issue #4149, Issue #552, Issue #4003
+**Related:** Issue #4149, Issue #552, Issue #4003, Issue #4100
 
 ## Context
 
@@ -24,7 +24,10 @@ every instant `v` of the range. The label scan already has this meaning. It
 settles both rules:
 
 - All nodes and edges of a path must be valid together at one instant or more.
-- The target gives one row for each state it had while the path was valid.
+- The target gives one row for each state it had while the path was valid. On a
+  single hop, each state of each edge gives its own row, because `AS OF` gives
+  one row per edge (Issue #4100). An edge that was updated in the range thus
+  gives two rows, whether or not the query reads the edge.
 
 `RangeTraversalIterator` keeps, for each path, the set of instants at which the
 whole path is valid. A hop intersects the set with the valid time of the edge

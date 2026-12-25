@@ -105,11 +105,11 @@ fn wal_backpressure_timeout_with_unhealthy_flusher_is_internal() {
 }
 
 #[test]
-fn wal_batch_that_cannot_fit_is_failed_precondition() {
-    // Issue #3800: a batch larger than a ring that nothing drains during
-    // the append fails at once as CapacityExceeded. A retry cannot help.
+fn transaction_over_the_operation_limit_is_failed_precondition() {
+    // A transaction with more operations than the write buffer allows fails
+    // as CapacityExceeded. A retry cannot help.
     let e: Error = crate::core::error::StorageError::CapacityExceeded {
-        resource: "WAL batch entries per stripe ring buffer".to_string(),
+        resource: "transaction operations".to_string(),
         current: 5,
         limit: 4,
     }
