@@ -178,7 +178,7 @@ fn model_window(
         .iter()
         .filter_map(|t| {
             let held = t.iter().filter(|(from, _)| *from <= window.start_micros);
-            held.map(|(_, p)| p).last()
+            held.map(|(_, p)| p).next_back()
         })
         .collect();
     if agg.func == WindowAggFunc::Count && agg.arg == WindowAggArg::Star {
