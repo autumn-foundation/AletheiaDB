@@ -61,14 +61,19 @@ const ESTIMATED_FIELDS_PER_TEMPORAL_NODE: usize = 20;
 /// A cost estimate only has to *order* plans, so an estimate beyond any real
 /// result size can be clamped without changing which plan wins. The clamp
 /// keeps every derived figure (a memory term multiplies a cardinality by a
-/// per-row size) far below `usize::MAX`, so the arithmetic cannot overflow —
-/// `2^48 * 64 < usize::MAX`. Without it a variable-length traversal with a
-/// large declared depth estimates `average_out_degree.powi(depth)`, which
-/// overflows an `f64` to `+inf`; `inf as usize` then saturates to `usize::MAX`
-/// and `usize::MAX * size_of::<u64>()` panics under overflow-checks (and wraps
-/// to a meaningless cost otherwise). The depth is caller-controlled query text,
-/// so this must never panic.
-const MAX_CARDINALITY_ESTIMATE: usize = 1 << 48;
+/// per-row size) far below `usize::MAX`, so the arithmetic cannot overflow.
+/// Without it a variable-length traversal with a large declared depth
+/// estimates `average_out_degree.powi(depth)`, which overflows an `f64` to
+/// `+inf`; `inf as usize` then saturates to `usize::MAX` and
+/// `usize::MAX * size_of::<u64>()` panics under overflow-checks (and wraps to
+/// a meaningless cost otherwise). The depth is caller-controlled query text, so
+/// this must never panic.
+///
+/// The cap is `2^(usize::BITS / 2)` so it is valid and leaves ample headroom on
+/// both 64-bit targets (`2^32`) and 32-bit ones such as wasm (`2^16`): even the
+/// largest per-row multiplier in this module keeps `cap * multiplier` well
+/// below `usize::MAX` on either width.
+const MAX_CARDINALITY_ESTIMATE: usize = 1 << (usize::BITS / 2);
 
 /// Convert an estimated (fractional, possibly non-finite) cardinality to a
 /// bounded `usize` in `[0, MAX_CARDINALITY_ESTIMATE]`.
