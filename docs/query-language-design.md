@@ -454,7 +454,6 @@ property is a null column.
   name, so `RETURN n.name ORDER BY n.age DESC LIMIT 10` returns the names of the
   10 oldest. With `DISTINCT` too: it keeps one row for each returned entity, and
   that entity has one value for each key.
-- `ORDER BY a` reads `v.x` when `RETURN` names `v.x AS a`.
 - `COUNT(v.x)` counts the non-null `x` values of `v`.
 - `RANK BY SIMILARITY` ranks the returned node. When `RETURN` names several
   variables, it ranks the last node of the pattern.
@@ -462,6 +461,10 @@ property is a null column.
   multi-hop or variable-length pattern it is refused with
   `unsupported_construct`.
 - An undeclared variable is an error.
+- A bare name in `ORDER BY` is a `RETURN` alias first, then the built-in key
+  `score` or `timestamp`. In a `MATCH` query any other name is an error: to sort
+  by a property, write `n.age`, not `age`. `ORDER BY n` on a whole node or
+  relationship is refused. (Issue #4074)
 - In a comma-separated `MATCH`, only the variables of the last pattern can be
   returned. Use Cypher for a cartesian product.
 

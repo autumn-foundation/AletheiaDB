@@ -2387,22 +2387,17 @@ impl AstConverter {
         scope: &EdgeScope,
     ) -> Result<()> {
         for item in &order_clause.items {
-            let mut key = Self::convert_sort_key(&item.expression, scope)?;
-            if let Expression::Identifier(_) = item.expression
-                && let SortKey::Property(name) = &key
-                && let Some(prop) = variables::aliased_property(return_clause, name)
-            {
-                key = SortKey::Property(prop.property.clone());
-            }
+            let expression = order_by::resolve_aliases(&item.expression, return_clause)?;
             ops.push(QueryOp::Sort {
-                key,
+                key: Self::convert_sort_key(&expression, scope)?,
                 descending: item.descending,
             });
         }
         Ok(())
     }
 
-    /// Convert one ORDER BY expression to a sort key.
+    /// Convert one ORDER BY expression to a sort key. The caller has already
+    /// replaced the `RETURN` aliases in it ([`order_by::resolve_aliases`]).
     fn convert_sort_key(expression: &Expression, scope: &EdgeScope) -> Result<SortKey> {
         Ok(match expression {
             // A property key on the single-hop relationship variable orders
@@ -2413,14 +2408,7 @@ impl AstConverter {
                 SortKey::EdgeProperty(prop.property.clone())
             }
             Expression::Property(prop) => SortKey::Property(prop.property.clone()),
-            Expression::Identifier(name) => {
-                // Special identifiers for built-in sort keys
-                match name.as_str() {
-                    "score" => SortKey::Score,
-                    "timestamp" => SortKey::Timestamp,
-                    _ => SortKey::Property(name.clone()),
-                }
-            }
+            Expression::Identifier(name) => scope.bare_sort_key(name)?,
             // ORDER BY a provenance accessor (Issue #3354): the value is
             // resolved per row from the row entity's write-time provenance.
             Expression::FunctionCall { name, args } if provenance_field_name(name).is_some() => {
@@ -2431,7 +2419,10 @@ impl AstConverter {
                     }));
                 };
                 match args.as_slice() {
-                    [Expression::Identifier(_)] => SortKey::Provenance(field),
+                    [Expression::Identifier(var)] => {
+                        scope.check_known_var(var)?;
+                        SortKey::Provenance(field)
+                    }
                     _ => {
                         return Err(Error::Query(QueryError::SyntaxError {
                             message: format!(
@@ -2625,6 +2616,7 @@ pub fn parse_query_with_params(
     converter.convert(&ast)
 }
 
+mod order_by;
 mod variables;
 
 #[cfg(test)]

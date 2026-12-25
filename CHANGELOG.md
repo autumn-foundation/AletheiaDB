@@ -101,6 +101,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state and writes the replicated constraint set to the local WAL, so that it
   also survives a restart. A debug build no longer panics when it promotes a
   replica that was bootstrapped from a snapshot with a unique constraint.
+- **Breaking:** AQL, SQL and single-pattern Cypher `WHERE` compare an integer
+  and a float by value for `=`, `<>` and `IN`, as openCypher, multi-pattern
+  Cypher and `<=`/`>=` already did (#4068). A stored `30.0` did not match
+  `n.x = 30` and did match `n.x <> 30`. The comparison is exact in every
+  evaluator, ranges included: above 2^53 an integer no longer equals the float
+  it would round to. A property index answers these predicates, and now also
+  holds floats, so `ValueKey` has a new `Float` variant.
+  `find_nodes_by_property` and `list_nodes` keep their type-strict match.
 - Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
   worker threads instead of starting one per call. With four concurrent
   callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and
@@ -154,6 +162,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExactVectorSearch`.
 - A query on the default vector property reads `embedding`. With several vector
   indexes it read the property that is first in the alphabet.
+- `RETURN DISTINCT` in multi-variable Cypher `MATCH`, in Cypher `UNWIND` and in
+  AQL that returns properties of several variables no longer keeps equal
+  numbers of different types apart (#4076). `2` and `2.0` are one value, and so
+  are `0` and `-0.0`, as grouping and `count(DISTINCT ...)` already said. The
+  first occurrence is the one returned. Lists inside a row or a grouping key
+  compare the same way, element by element.
 - The changefeed catch-up loop no longer skips changes that commit while a
   subscription is being created (#4063). `subscribe_changes` now waits for a
   commit in progress, so each commit is either visible to `list_changes` or
@@ -167,6 +181,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `find_nodes_at_time` page returned rows past the page the caller asked for,
   because it kept the original `limit`. It now stops where that page stopped
   (Issue #4094).
+- **Breaking:** `ORDER BY` on a `RETURN` alias sorts by what the alias names, in
+  Cypher and AQL (Issue #4074). `RETURN n.age AS a ORDER BY a DESC LIMIT 1` kept
+  insertion order, and `RETURN n.age AS name ORDER BY name` sorted by `n.name`.
+  These keys gave wrong rows and are now errors:
+  - a name that is neither an alias nor a variable, such as `ORDER BY age`
+    (write `ORDER BY n.age`), or `ORDER BY zz.age` with no `zz`;
+  - an alias that `RETURN` gives to two different expressions;
+  - a whole node or relationship (`ORDER BY n`);
+  - in Cypher, a key that an aggregating `RETURN` does not return, and a
+    variable other than the last node after `OPTIONAL MATCH`.
 - MCP and HTTP `hybrid_query` applies every argument to every combination
   (Issue #4118). It used to read only the arguments of one entry point and
   silently ignored the rest:
@@ -187,8 +211,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AQL `ORDER BY` reads a property that `RETURN` does not name (Issue #4084).
   `MATCH (n:P) RETURN n.name ORDER BY n.age DESC LIMIT 10` ignored the sort and
   returned 10 arbitrary rows; it now returns the names of the 10 oldest, also
-  with `DISTINCT`. `ORDER BY` on an alias sorts by the property that `RETURN`
-  gives that alias, not by a property with the same name as the alias.
+  with `DISTINCT`.
 - `aletheia-daemon` refuses an `as_of_valid_time` / `as_of_transaction_time`
   that a tool does not take on every plain HTTP tool route, writes included.
   History, lineage, `/changes`, the `at_time` and `diff` routes and others
