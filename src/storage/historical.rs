@@ -3818,6 +3818,7 @@ impl HistoricalStorage {
                 (tx.start(), tx.end()),
             );
         }
+        rebuilt.shrink_to_fit();
         self.temporal_adjacency_index = Some(Arc::new(rebuilt));
     }
 

@@ -544,3 +544,37 @@ fn during_finds_the_entries_that_overlap_the_range() {
     assert_eq!(during(None, (1, 50), 100).len(), 2);
     assert!(during(None, (1, 50), 200).is_empty());
 }
+
+/// Most nodes have few edges, so their lists keep no unused space.
+#[test]
+fn entry_lists_keep_no_slack_after_a_bulk_build() {
+    let index = TemporalAdjacencyIndex::new(TemporalAdjacencyConfig::default());
+    let node = |id| NodeId::new(id).unwrap();
+    let label = InternedString::from_raw(0);
+    let insert = |edge, source, target| {
+        index
+            .insert_edge(
+                EdgeId::new(edge).unwrap(),
+                node(source),
+                node(target),
+                label,
+                1.into(),
+                9.into(),
+                1.into(),
+                9.into(),
+            )
+            .unwrap();
+    };
+    insert(0, 1, 2);
+    assert_eq!(index.outgoing.get(&node(1)).unwrap().capacity(), 1);
+    insert(1, 1, 3);
+    insert(2, 1, 4);
+    index.shrink_to_fit();
+    assert_eq!(index.outgoing.get(&node(1)).unwrap().capacity(), 3);
+    assert_eq!(
+        index
+            .get_outgoing_at_time(node(1), 5.into(), 5.into())
+            .len(),
+        3
+    );
+}
