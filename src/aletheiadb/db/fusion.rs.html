@@ -516,7 +516,7 @@
 <a href=#516 id=516 data-nosnippet>516</a>        // true only for Cosine (HIGH-2). Reject other metrics rather than
 <a href=#517 id=517 data-nosnippet>517</a>        // clamping their (negative / unbounded) scores and silently nullifying
 <a href=#518 id=518 data-nosnippet>518</a>        // or distorting the similarity term.
-<a href=#519 id=519 data-nosnippet>519</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(metric) = <span class="self">self</span>.fused_index_metric()
+<a href=#519 id=519 data-nosnippet>519</a>        </span><span class="kw">if let </span><span class="prelude-val">Some</span>(metric) = <span class="self">self</span>.fused_index_metric(query.property_name())
 <a href=#520 id=520 data-nosnippet>520</a>            &amp;&amp; metric != DistanceMetric::Cosine
 <a href=#521 id=521 data-nosnippet>521</a>        {
 <a href=#522 id=522 data-nosnippet>522</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(FusionError::UnsupportedMetric { metric }.into());
@@ -562,48 +562,51 @@
 <a href=#562 id=562 data-nosnippet>562</a>
 <a href=#563 id=563 data-nosnippet>563</a>    <span class="doccomment">/// The distance metric of the vector index a fused search would query.
 <a href=#564 id=564 data-nosnippet>564</a>    ///
-<a href=#565 id=565 data-nosnippet>565</a>    /// A fused (current-state) search routes through the *default* vector
-<a href=#566 id=566 data-nosnippet>566</a>    /// property (alphabetically first), so we report that index's metric.
-<a href=#567 id=567 data-nosnippet>567</a>    /// Returns `None` when no vector index is configured (the subsequent
-<a href=#568 id=568 data-nosnippet>568</a>    /// `similarity_search` then surfaces its own "no index" error).
-<a href=#569 id=569 data-nosnippet>569</a>    </span><span class="kw">fn </span>fused_index_metric(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;DistanceMetric&gt; {
-<a href=#570 id=570 data-nosnippet>570</a>        <span class="kw">let </span>property = <span class="self">self</span>.current.get_indexed_property_name()<span class="question-mark">?</span>;
-<a href=#571 id=571 data-nosnippet>571</a>        <span class="self">self</span>.list_vector_indexes()
-<a href=#572 id=572 data-nosnippet>572</a>            .into_iter()
-<a href=#573 id=573 data-nosnippet>573</a>            .find(|info| info.property_name == property)
-<a href=#574 id=574 data-nosnippet>574</a>            .map(|info| info.distance_metric)
-<a href=#575 id=575 data-nosnippet>575</a>    }
-<a href=#576 id=576 data-nosnippet>576</a>
-<a href=#577 id=577 data-nosnippet>577</a>    <span class="doccomment">/// Read a candidate node's confidence (if recorded) and validity start from
-<a href=#578 id=578 data-nosnippet>578</a>    /// its current version, for fusion scoring.
-<a href=#579 id=579 data-nosnippet>579</a>    ///
-<a href=#580 id=580 data-nosnippet>580</a>    /// Returns `Ok(None)` when the node no longer exists. When the version
-<a href=#581 id=581 data-nosnippet>581</a>    /// metadata cannot be loaded, `recency_defaulted` is set so the caller
-<a href=#582 id=582 data-nosnippet>582</a>    /// substitutes a **neutral** recency (not a maximum-recency boost).
-<a href=#583 id=583 data-nosnippet>583</a>    </span><span class="kw">fn </span>node_fusion_metadata(<span class="kw-2">&amp;</span><span class="self">self</span>, node_id: NodeId) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;CandidateMetadata&gt;&gt; {
-<a href=#584 id=584 data-nosnippet>584</a>        <span class="kw">let </span>node = <span class="kw">match </span><span class="self">self</span>.get_node(node_id) {
-<a href=#585 id=585 data-nosnippet>585</a>            <span class="prelude-val">Ok</span>(node) =&gt; node,
-<a href=#586 id=586 data-nosnippet>586</a>            <span class="prelude-val">Err</span>(<span class="kw">_</span>) =&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
-<a href=#587 id=587 data-nosnippet>587</a>        };
-<a href=#588 id=588 data-nosnippet>588</a>        <span class="kw">match </span><span class="self">self</span>.get_node_version_read_metadata(node.current_version)<span class="question-mark">? </span>{
-<a href=#589 id=589 data-nosnippet>589</a>            <span class="prelude-val">Some</span>((provenance, interval)) =&gt; {
-<a href=#590 id=590 data-nosnippet>590</a>                <span class="kw">let </span>confidence = provenance.and_then(|p| p.confidence());
-<a href=#591 id=591 data-nosnippet>591</a>                <span class="kw">let </span>valid_from = interval.valid_time().start().wallclock();
-<a href=#592 id=592 data-nosnippet>592</a>                <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(CandidateMetadata {
-<a href=#593 id=593 data-nosnippet>593</a>                    confidence,
-<a href=#594 id=594 data-nosnippet>594</a>                    valid_from_micros: valid_from,
-<a href=#595 id=595 data-nosnippet>595</a>                    recency_defaulted: <span class="bool-val">false</span>,
-<a href=#596 id=596 data-nosnippet>596</a>                }))
-<a href=#597 id=597 data-nosnippet>597</a>            }
-<a href=#598 id=598 data-nosnippet>598</a>            <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(CandidateMetadata {
-<a href=#599 id=599 data-nosnippet>599</a>                confidence: <span class="prelude-val">None</span>,
-<a href=#600 id=600 data-nosnippet>600</a>                valid_from_micros: <span class="number">0</span>,
-<a href=#601 id=601 data-nosnippet>601</a>                recency_defaulted: <span class="bool-val">true</span>,
-<a href=#602 id=602 data-nosnippet>602</a>            })),
-<a href=#603 id=603 data-nosnippet>603</a>        }
-<a href=#604 id=604 data-nosnippet>604</a>    }
-<a href=#605 id=605 data-nosnippet>605</a>}
-<a href=#606 id=606 data-nosnippet>606</a>
-<a href=#607 id=607 data-nosnippet>607</a><span class="attr">#[cfg(test)]
-<a href=#608 id=608 data-nosnippet>608</a></span><span class="kw">mod </span>tests;
+<a href=#565 id=565 data-nosnippet>565</a>    /// That is the index of `property`, or of the default vector property
+<a href=#566 id=566 data-nosnippet>566</a>    /// (alphabetically first) when the query names none. Returns `None` when
+<a href=#567 id=567 data-nosnippet>567</a>    /// there is no such index (the subsequent `similarity_search` then surfaces
+<a href=#568 id=568 data-nosnippet>568</a>    /// its own "no index" error).
+<a href=#569 id=569 data-nosnippet>569</a>    </span><span class="kw">fn </span>fused_index_metric(<span class="kw-2">&amp;</span><span class="self">self</span>, property: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;) -&gt; <span class="prelude-ty">Option</span>&lt;DistanceMetric&gt; {
+<a href=#570 id=570 data-nosnippet>570</a>        <span class="kw">let </span>property = <span class="kw">match </span>property {
+<a href=#571 id=571 data-nosnippet>571</a>            <span class="prelude-val">Some</span>(property) =&gt; property.to_string(),
+<a href=#572 id=572 data-nosnippet>572</a>            <span class="prelude-val">None </span>=&gt; <span class="self">self</span>.current.get_indexed_property_name()<span class="question-mark">?</span>,
+<a href=#573 id=573 data-nosnippet>573</a>        };
+<a href=#574 id=574 data-nosnippet>574</a>        <span class="self">self</span>.list_vector_indexes()
+<a href=#575 id=575 data-nosnippet>575</a>            .into_iter()
+<a href=#576 id=576 data-nosnippet>576</a>            .find(|info| info.property_name == property)
+<a href=#577 id=577 data-nosnippet>577</a>            .map(|info| info.distance_metric)
+<a href=#578 id=578 data-nosnippet>578</a>    }
+<a href=#579 id=579 data-nosnippet>579</a>
+<a href=#580 id=580 data-nosnippet>580</a>    <span class="doccomment">/// Read a candidate node's confidence (if recorded) and validity start from
+<a href=#581 id=581 data-nosnippet>581</a>    /// its current version, for fusion scoring.
+<a href=#582 id=582 data-nosnippet>582</a>    ///
+<a href=#583 id=583 data-nosnippet>583</a>    /// Returns `Ok(None)` when the node no longer exists. When the version
+<a href=#584 id=584 data-nosnippet>584</a>    /// metadata cannot be loaded, `recency_defaulted` is set so the caller
+<a href=#585 id=585 data-nosnippet>585</a>    /// substitutes a **neutral** recency (not a maximum-recency boost).
+<a href=#586 id=586 data-nosnippet>586</a>    </span><span class="kw">fn </span>node_fusion_metadata(<span class="kw-2">&amp;</span><span class="self">self</span>, node_id: NodeId) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;CandidateMetadata&gt;&gt; {
+<a href=#587 id=587 data-nosnippet>587</a>        <span class="kw">let </span>node = <span class="kw">match </span><span class="self">self</span>.get_node(node_id) {
+<a href=#588 id=588 data-nosnippet>588</a>            <span class="prelude-val">Ok</span>(node) =&gt; node,
+<a href=#589 id=589 data-nosnippet>589</a>            <span class="prelude-val">Err</span>(<span class="kw">_</span>) =&gt; <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>),
+<a href=#590 id=590 data-nosnippet>590</a>        };
+<a href=#591 id=591 data-nosnippet>591</a>        <span class="kw">match </span><span class="self">self</span>.get_node_version_read_metadata(node.current_version)<span class="question-mark">? </span>{
+<a href=#592 id=592 data-nosnippet>592</a>            <span class="prelude-val">Some</span>((provenance, interval)) =&gt; {
+<a href=#593 id=593 data-nosnippet>593</a>                <span class="kw">let </span>confidence = provenance.and_then(|p| p.confidence());
+<a href=#594 id=594 data-nosnippet>594</a>                <span class="kw">let </span>valid_from = interval.valid_time().start().wallclock();
+<a href=#595 id=595 data-nosnippet>595</a>                <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(CandidateMetadata {
+<a href=#596 id=596 data-nosnippet>596</a>                    confidence,
+<a href=#597 id=597 data-nosnippet>597</a>                    valid_from_micros: valid_from,
+<a href=#598 id=598 data-nosnippet>598</a>                    recency_defaulted: <span class="bool-val">false</span>,
+<a href=#599 id=599 data-nosnippet>599</a>                }))
+<a href=#600 id=600 data-nosnippet>600</a>            }
+<a href=#601 id=601 data-nosnippet>601</a>            <span class="prelude-val">None </span>=&gt; <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>(CandidateMetadata {
+<a href=#602 id=602 data-nosnippet>602</a>                confidence: <span class="prelude-val">None</span>,
+<a href=#603 id=603 data-nosnippet>603</a>                valid_from_micros: <span class="number">0</span>,
+<a href=#604 id=604 data-nosnippet>604</a>                recency_defaulted: <span class="bool-val">true</span>,
+<a href=#605 id=605 data-nosnippet>605</a>            })),
+<a href=#606 id=606 data-nosnippet>606</a>        }
+<a href=#607 id=607 data-nosnippet>607</a>    }
+<a href=#608 id=608 data-nosnippet>608</a>}
+<a href=#609 id=609 data-nosnippet>609</a>
+<a href=#610 id=610 data-nosnippet>610</a><span class="attr">#[cfg(test)]
+<a href=#611 id=611 data-nosnippet>611</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

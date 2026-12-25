@@ -2216,479 +2216,474 @@
 <a href=#2216 id=2216 data-nosnippet>2216</a>    </span><span class="attr">#[schemars(description = <span class="string">"The node id whose near-duplicate candidates are sought."</span>)]
 <a href=#2217 id=2217 data-nosnippet>2217</a>    </span><span class="kw">pub </span>node_id: u64,
 <a href=#2218 id=2218 data-nosnippet>2218</a>
-<a href=#2219 id=2219 data-nosnippet>2219</a>    <span class="doccomment">/// The property whose vector index is used.
-<a href=#2220 id=2220 data-nosnippet>2220</a>    ///
-<a href=#2221 id=2221 data-nosnippet>2221</a>    /// v1 note: the underlying similarity query resolves against the node's own
-<a href=#2222 id=2222 data-nosnippet>2222</a>    /// indexed embedding; `property_name` selects the index whose existence is
-<a href=#2223 id=2223 data-nosnippet>2223</a>    /// validated. A per-property selector is a documented follow-up.
-<a href=#2224 id=2224 data-nosnippet>2224</a>    </span><span class="attr">#[schemars(
-<a href=#2225 id=2225 data-nosnippet>2225</a>        description = <span class="string">"The property name whose vector index is validated (e.g. 'embedding'). v1 \
-<a href=#2226 id=2226 data-nosnippet>2226</a>                       note: the search uses the node's indexed embedding; property_name selects \
-<a href=#2227 id=2227 data-nosnippet>2227</a>                       the index to validate rather than an arbitrary property vector."
-<a href=#2228 id=2228 data-nosnippet>2228</a>    </span>)]
-<a href=#2229 id=2229 data-nosnippet>2229</a>    </span><span class="kw">pub </span>property_name: String,
-<a href=#2230 id=2230 data-nosnippet>2230</a>
-<a href=#2231 id=2231 data-nosnippet>2231</a>    <span class="doccomment">/// Minimum cosine similarity for a candidate to be reported.
-<a href=#2232 id=2232 data-nosnippet>2232</a>    </span><span class="attr">#[schemars(
-<a href=#2233 id=2233 data-nosnippet>2233</a>        description = <span class="string">"Minimum cosine similarity in [0, 1] for a candidate to be reported \
-<a href=#2234 id=2234 data-nosnippet>2234</a>                       (default 0.9)."
-<a href=#2235 id=2235 data-nosnippet>2235</a>    </span>)]
-<a href=#2236 id=2236 data-nosnippet>2236</a>    </span><span class="kw">pub </span>threshold: <span class="prelude-ty">Option</span>&lt;f32&gt;,
-<a href=#2237 id=2237 data-nosnippet>2237</a>
-<a href=#2238 id=2238 data-nosnippet>2238</a>    <span class="doccomment">/// Maximum number of candidates to return (clamped to the server maximum).
-<a href=#2239 id=2239 data-nosnippet>2239</a>    </span><span class="attr">#[schemars(
-<a href=#2240 id=2240 data-nosnippet>2240</a>        description = <span class="string">"Maximum number of candidates to return (default 10, clamped to 1000)."
-<a href=#2241 id=2241 data-nosnippet>2241</a>    </span>)]
-<a href=#2242 id=2242 data-nosnippet>2242</a>    </span><span class="kw">pub </span>limit: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#2243 id=2243 data-nosnippet>2243</a>}
-<a href=#2244 id=2244 data-nosnippet>2244</a>
-<a href=#2245 id=2245 data-nosnippet>2245</a><span class="doccomment">/// Request for `semantic_horizon` — semantic event-horizon mapping.
-<a href=#2246 id=2246 data-nosnippet>2246</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-<a href=#2247 id=2247 data-nosnippet>2247</a></span><span class="kw">pub struct </span>SemanticHorizonRequest {
-<a href=#2248 id=2248 data-nosnippet>2248</a>    <span class="doccomment">/// The seed node the horizon is mapped from.
-<a href=#2249 id=2249 data-nosnippet>2249</a>    </span><span class="attr">#[schemars(description = <span class="string">"The seed node id the semantic event horizon is mapped from."</span>)]
-<a href=#2250 id=2250 data-nosnippet>2250</a>    </span><span class="kw">pub </span>seed: u64,
-<a href=#2251 id=2251 data-nosnippet>2251</a>
-<a href=#2252 id=2252 data-nosnippet>2252</a>    <span class="doccomment">/// The property holding the vector embedding.
-<a href=#2253 id=2253 data-nosnippet>2253</a>    </span><span class="attr">#[schemars(
-<a href=#2254 id=2254 data-nosnippet>2254</a>        description = <span class="string">"The property name holding the vector embedding (e.g. 'embedding'). A vector \
-<a href=#2255 id=2255 data-nosnippet>2255</a>                       index must be enabled for this property."
-<a href=#2256 id=2256 data-nosnippet>2256</a>    </span>)]
-<a href=#2257 id=2257 data-nosnippet>2257</a>    </span><span class="kw">pub </span>property_name: String,
-<a href=#2258 id=2258 data-nosnippet>2258</a>
-<a href=#2259 id=2259 data-nosnippet>2259</a>    <span class="doccomment">/// Similarity threshold in [0, 1]; neighbours below it form the horizon.
-<a href=#2260 id=2260 data-nosnippet>2260</a>    </span><span class="attr">#[schemars(
-<a href=#2261 id=2261 data-nosnippet>2261</a>        description = <span class="string">"Similarity threshold in [0, 1]. Neighbours at or above it are interior; \
-<a href=#2262 id=2262 data-nosnippet>2262</a>                       the first neighbours to fall below form the horizon (boundary)."
-<a href=#2263 id=2263 data-nosnippet>2263</a>    </span>)]
-<a href=#2264 id=2264 data-nosnippet>2264</a>    </span><span class="kw">pub </span>threshold: f32,
-<a href=#2265 id=2265 data-nosnippet>2265</a>
-<a href=#2266 id=2266 data-nosnippet>2266</a>    <span class="doccomment">/// Optional maximum traversal depth (clamped to the server maximum).
-<a href=#2267 id=2267 data-nosnippet>2267</a>    </span><span class="attr">#[schemars(
-<a href=#2268 id=2268 data-nosnippet>2268</a>        description = <span class="string">"Optional maximum traversal depth from the seed (default 20, clamped to 20)."
-<a href=#2269 id=2269 data-nosnippet>2269</a>    </span>)]
-<a href=#2270 id=2270 data-nosnippet>2270</a>    </span><span class="kw">pub </span>max_depth: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#2271 id=2271 data-nosnippet>2271</a>}
-<a href=#2272 id=2272 data-nosnippet>2272</a>
-<a href=#2273 id=2273 data-nosnippet>2273</a><span class="doccomment">/// Request for `context_aspects` — disentangled neighbourhood aspects.
-<a href=#2274 id=2274 data-nosnippet>2274</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-<a href=#2275 id=2275 data-nosnippet>2275</a></span><span class="kw">pub struct </span>ContextAspectsRequest {
-<a href=#2276 id=2276 data-nosnippet>2276</a>    <span class="doccomment">/// The node whose neighbourhood is decomposed.
-<a href=#2277 id=2277 data-nosnippet>2277</a>    </span><span class="attr">#[schemars(description = <span class="string">"The node id whose local context (neighbourhood) is decomposed."</span>)]
-<a href=#2278 id=2278 data-nosnippet>2278</a>    </span><span class="kw">pub </span>node_id: u64,
-<a href=#2279 id=2279 data-nosnippet>2279</a>
-<a href=#2280 id=2280 data-nosnippet>2280</a>    <span class="doccomment">/// The property holding the vector embedding.
-<a href=#2281 id=2281 data-nosnippet>2281</a>    </span><span class="attr">#[schemars(
-<a href=#2282 id=2282 data-nosnippet>2282</a>        description = <span class="string">"The property name holding the vector embedding (e.g. 'embedding'). A vector \
-<a href=#2283 id=2283 data-nosnippet>2283</a>                       index must be enabled for this property."
-<a href=#2284 id=2284 data-nosnippet>2284</a>    </span>)]
-<a href=#2285 id=2285 data-nosnippet>2285</a>    </span><span class="kw">pub </span>property_name: String,
-<a href=#2286 id=2286 data-nosnippet>2286</a>
-<a href=#2287 id=2287 data-nosnippet>2287</a>    <span class="doccomment">/// Number of aspects (clusters) to extract (clamped to the server maximum).
-<a href=#2288 id=2288 data-nosnippet>2288</a>    </span><span class="attr">#[schemars(
-<a href=#2289 id=2289 data-nosnippet>2289</a>        description = <span class="string">"Number of semantic aspects (clusters) to extract (default 10, clamped to 1000)."
-<a href=#2290 id=2290 data-nosnippet>2290</a>    </span>)]
-<a href=#2291 id=2291 data-nosnippet>2291</a>    </span><span class="kw">pub </span>k: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#2292 id=2292 data-nosnippet>2292</a>
-<a href=#2293 id=2293 data-nosnippet>2293</a>    <span class="doccomment">/// When true, return each aspect's full centroid vector instead of the
-<a href=#2294 id=2294 data-nosnippet>2294</a>    /// elided descriptor.
-<a href=#2295 id=2295 data-nosnippet>2295</a>    </span><span class="attr">#[schemars(
-<a href=#2296 id=2296 data-nosnippet>2296</a>        description = <span class="string">"When true, return each aspect's full centroid float array instead of the \
-<a href=#2297 id=2297 data-nosnippet>2297</a>                       elided {type, dim, elided:true} descriptor (default false)."
-<a href=#2298 id=2298 data-nosnippet>2298</a>    </span>)]
-<a href=#2299 id=2299 data-nosnippet>2299</a>    </span><span class="kw">pub </span>include_vectors: <span class="prelude-ty">Option</span>&lt;bool&gt;,
-<a href=#2300 id=2300 data-nosnippet>2300</a>}
-<a href=#2301 id=2301 data-nosnippet>2301</a>
-<a href=#2302 id=2302 data-nosnippet>2302</a><span class="comment">// ============================================================================
-<a href=#2303 id=2303 data-nosnippet>2303</a>// Temporal drift-alarm management (Issue #3367, `semantic-temporal`)
-<a href=#2304 id=2304 data-nosnippet>2304</a>// ============================================================================
-<a href=#2305 id=2305 data-nosnippet>2305</a>
-<a href=#2306 id=2306 data-nosnippet>2306</a></span><span class="doccomment">/// Request to declare a drift monitor (`create_drift_monitor`, Write).
-<a href=#2307 id=2307 data-nosnippet>2307</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-<a href=#2308 id=2308 data-nosnippet>2308</a></span><span class="kw">pub struct </span>CreateDriftMonitorRequest {
-<a href=#2309 id=2309 data-nosnippet>2309</a>    <span class="doccomment">/// The vector property key to watch (e.g. `"embedding"`).
-<a href=#2310 id=2310 data-nosnippet>2310</a>    </span><span class="attr">#[schemars(
-<a href=#2311 id=2311 data-nosnippet>2311</a>        description = <span class="string">"The vector property key to watch (e.g. 'embedding'). A vector \
-<a href=#2312 id=2312 data-nosnippet>2312</a>                             index must be enabled for this property."
-<a href=#2313 id=2313 data-nosnippet>2313</a>    </span>)]
-<a href=#2314 id=2314 data-nosnippet>2314</a>    </span><span class="kw">pub </span>property_key: String,
-<a href=#2315 id=2315 data-nosnippet>2315</a>
-<a href=#2316 id=2316 data-nosnippet>2316</a>    <span class="doccomment">/// Optional node-label restriction. Required when `target` is
-<a href=#2317 id=2317 data-nosnippet>2317</a>    /// `label_centroid`.
-<a href=#2318 id=2318 data-nosnippet>2318</a>    </span><span class="attr">#[serde(default)]
-<a href=#2319 id=2319 data-nosnippet>2319</a>    #[schemars(
-<a href=#2320 id=2320 data-nosnippet>2320</a>        description = <span class="string">"Optional node-label restriction. Required when target is \
-<a href=#2321 id=2321 data-nosnippet>2321</a>                             'label_centroid'."
-<a href=#2322 id=2322 data-nosnippet>2322</a>    </span>)]
-<a href=#2323 id=2323 data-nosnippet>2323</a>    </span><span class="kw">pub </span>label: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#2324 id=2324 data-nosnippet>2324</a>
-<a href=#2325 id=2325 data-nosnippet>2325</a>    <span class="doccomment">/// Optional explicit set of node ids to watch.
-<a href=#2326 id=2326 data-nosnippet>2326</a>    </span><span class="attr">#[serde(default)]
-<a href=#2327 id=2327 data-nosnippet>2327</a>    #[schemars(
-<a href=#2328 id=2328 data-nosnippet>2328</a>        description = <span class="string">"Optional explicit set of node ids to watch. An empty array is \
-<a href=#2329 id=2329 data-nosnippet>2329</a>                             an INVALID_ARGUMENT."
-<a href=#2330 id=2330 data-nosnippet>2330</a>    </span>)]
-<a href=#2331 id=2331 data-nosnippet>2331</a>    </span><span class="kw">pub </span>entities: <span class="prelude-ty">Option</span>&lt;Vec&lt;u64&gt;&gt;,
-<a href=#2332 id=2332 data-nosnippet>2332</a>
-<a href=#2333 id=2333 data-nosnippet>2333</a>    <span class="doccomment">/// Distance metric: `cosine`, `euclidean`, or `angular`. Must match the
-<a href=#2334 id=2334 data-nosnippet>2334</a>    /// property's vector-index metric.
-<a href=#2335 id=2335 data-nosnippet>2335</a>    </span><span class="attr">#[schemars(
-<a href=#2336 id=2336 data-nosnippet>2336</a>        description = <span class="string">"Distance metric: 'cosine', 'euclidean', or 'angular'. Must be \
-<a href=#2337 id=2337 data-nosnippet>2337</a>                             consistent with the property's vector-index metric."
-<a href=#2338 id=2338 data-nosnippet>2338</a>    </span>)]
-<a href=#2339 id=2339 data-nosnippet>2339</a>    </span><span class="kw">pub </span>metric: String,
-<a href=#2340 id=2340 data-nosnippet>2340</a>
-<a href=#2341 id=2341 data-nosnippet>2341</a>    <span class="doccomment">/// Firing threshold (strict `&gt;`); must be positive and finite.
-<a href=#2342 id=2342 data-nosnippet>2342</a>    </span><span class="attr">#[schemars(description = <span class="string">"Firing threshold (strict &gt;). Must be positive and finite."</span>)]
-<a href=#2343 id=2343 data-nosnippet>2343</a>    </span><span class="kw">pub </span>threshold: f32,
-<a href=#2344 id=2344 data-nosnippet>2344</a>
-<a href=#2345 id=2345 data-nosnippet>2345</a>    <span class="doccomment">/// Comparison window in microseconds: current embedding vs the embedding as
-<a href=#2346 id=2346 data-nosnippet>2346</a>    /// of `now - window`.
-<a href=#2347 id=2347 data-nosnippet>2347</a>    </span><span class="attr">#[schemars(
-<a href=#2348 id=2348 data-nosnippet>2348</a>        description = <span class="string">"Comparison window in microseconds: the current embedding is \
-<a href=#2349 id=2349 data-nosnippet>2349</a>                             compared against the embedding as of (now - window). Must be \
-<a href=#2350 id=2350 data-nosnippet>2350</a>                             non-zero."
-<a href=#2351 id=2351 data-nosnippet>2351</a>    </span>)]
-<a href=#2352 id=2352 data-nosnippet>2352</a>    </span><span class="kw">pub </span>window_micros: u64,
-<a href=#2353 id=2353 data-nosnippet>2353</a>
-<a href=#2354 id=2354 data-nosnippet>2354</a>    <span class="doccomment">/// Firing target: `per_entity` or `label_centroid`.
-<a href=#2355 id=2355 data-nosnippet>2355</a>    </span><span class="attr">#[serde(default = <span class="string">"default_drift_target"</span>)]
-<a href=#2356 id=2356 data-nosnippet>2356</a>    #[schemars(
-<a href=#2357 id=2357 data-nosnippet>2357</a>        description = <span class="string">"Firing target: 'per_entity' (default) fires per drifted entity; \
-<a href=#2358 id=2358 data-nosnippet>2358</a>                             'label_centroid' fires once for the label's population centroid \
-<a href=#2359 id=2359 data-nosnippet>2359</a>                             (requires label)."
-<a href=#2360 id=2360 data-nosnippet>2360</a>    </span>)]
-<a href=#2361 id=2361 data-nosnippet>2361</a>    </span><span class="kw">pub </span>target: String,
-<a href=#2362 id=2362 data-nosnippet>2362</a>
-<a href=#2363 id=2363 data-nosnippet>2363</a>    <span class="doccomment">/// Evaluation mode: `on_write` or `scheduled`.
-<a href=#2364 id=2364 data-nosnippet>2364</a>    </span><span class="attr">#[serde(default = <span class="string">"default_drift_mode"</span>)]
-<a href=#2365 id=2365 data-nosnippet>2365</a>    #[schemars(
-<a href=#2366 id=2366 data-nosnippet>2366</a>        description = <span class="string">"Evaluation mode: 'on_write' (default, reactive) or 'scheduled' \
-<a href=#2367 id=2367 data-nosnippet>2367</a>                             (fixed cadence; provide scheduled_interval_micros)."
-<a href=#2368 id=2368 data-nosnippet>2368</a>    </span>)]
-<a href=#2369 id=2369 data-nosnippet>2369</a>    </span><span class="kw">pub </span>mode: String,
-<a href=#2370 id=2370 data-nosnippet>2370</a>
-<a href=#2371 id=2371 data-nosnippet>2371</a>    <span class="doccomment">/// Evaluation interval in microseconds when `mode` is `scheduled`.
-<a href=#2372 id=2372 data-nosnippet>2372</a>    </span><span class="attr">#[serde(default)]
-<a href=#2373 id=2373 data-nosnippet>2373</a>    #[schemars(
-<a href=#2374 id=2374 data-nosnippet>2374</a>        description = <span class="string">"Evaluation interval in microseconds; required when mode is \
-<a href=#2375 id=2375 data-nosnippet>2375</a>                             'scheduled', ignored otherwise."
-<a href=#2376 id=2376 data-nosnippet>2376</a>    </span>)]
-<a href=#2377 id=2377 data-nosnippet>2377</a>    </span><span class="kw">pub </span>scheduled_interval_micros: <span class="prelude-ty">Option</span>&lt;u64&gt;,
-<a href=#2378 id=2378 data-nosnippet>2378</a>}
-<a href=#2379 id=2379 data-nosnippet>2379</a>
-<a href=#2380 id=2380 data-nosnippet>2380</a><span class="kw">fn </span>default_drift_target() -&gt; String {
-<a href=#2381 id=2381 data-nosnippet>2381</a>    <span class="string">"per_entity"</span>.to_string()
-<a href=#2382 id=2382 data-nosnippet>2382</a>}
-<a href=#2383 id=2383 data-nosnippet>2383</a><span class="kw">fn </span>default_drift_mode() -&gt; String {
-<a href=#2384 id=2384 data-nosnippet>2384</a>    <span class="string">"on_write"</span>.to_string()
-<a href=#2385 id=2385 data-nosnippet>2385</a>}
-<a href=#2386 id=2386 data-nosnippet>2386</a>
-<a href=#2387 id=2387 data-nosnippet>2387</a><span class="doccomment">/// Request to list all declared drift monitors (`list_drift_monitors`, Read).
-<a href=#2388 id=2388 data-nosnippet>2388</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-<a href=#2389 id=2389 data-nosnippet>2389</a></span><span class="kw">pub struct </span>ListDriftMonitorsRequest {}
-<a href=#2390 id=2390 data-nosnippet>2390</a>
-<a href=#2391 id=2391 data-nosnippet>2391</a><span class="doccomment">/// Request to delete a drift monitor (`delete_drift_monitor`, Write).
-<a href=#2392 id=2392 data-nosnippet>2392</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-<a href=#2393 id=2393 data-nosnippet>2393</a></span><span class="kw">pub struct </span>DeleteDriftMonitorRequest {
-<a href=#2394 id=2394 data-nosnippet>2394</a>    <span class="doccomment">/// The id of the monitor to delete.
-<a href=#2395 id=2395 data-nosnippet>2395</a>    </span><span class="attr">#[schemars(
-<a href=#2396 id=2396 data-nosnippet>2396</a>        description = <span class="string">"The id of the drift monitor to delete (from create/list). \
-<a href=#2397 id=2397 data-nosnippet>2397</a>                             An unknown id is a NOT_FOUND."
-<a href=#2398 id=2398 data-nosnippet>2398</a>    </span>)]
-<a href=#2399 id=2399 data-nosnippet>2399</a>    </span><span class="kw">pub </span>id: u64,
-<a href=#2400 id=2400 data-nosnippet>2400</a>}
-<a href=#2401 id=2401 data-nosnippet>2401</a>
-<a href=#2402 id=2402 data-nosnippet>2402</a><span class="doccomment">/// Request to query fired drift alarms (`query_drift_alarms`, Read).
-<a href=#2403 id=2403 data-nosnippet>2403</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-<a href=#2404 id=2404 data-nosnippet>2404</a></span><span class="kw">pub struct </span>QueryDriftAlarmsRequest {
-<a href=#2405 id=2405 data-nosnippet>2405</a>    <span class="doccomment">/// Restrict to a single monitor id.
+<a href=#2219 id=2219 data-nosnippet>2219</a>    <span class="doccomment">/// The property whose embeddings are compared.
+<a href=#2220 id=2220 data-nosnippet>2220</a>    </span><span class="attr">#[schemars(
+<a href=#2221 id=2221 data-nosnippet>2221</a>        description = <span class="string">"The property whose embeddings are compared (e.g. 'embedding'). It must \
+<a href=#2222 id=2222 data-nosnippet>2222</a>                       have a vector index, and the node must have a vector under it."
+<a href=#2223 id=2223 data-nosnippet>2223</a>    </span>)]
+<a href=#2224 id=2224 data-nosnippet>2224</a>    </span><span class="kw">pub </span>property_name: String,
+<a href=#2225 id=2225 data-nosnippet>2225</a>
+<a href=#2226 id=2226 data-nosnippet>2226</a>    <span class="doccomment">/// Minimum cosine similarity for a candidate to be reported.
+<a href=#2227 id=2227 data-nosnippet>2227</a>    </span><span class="attr">#[schemars(
+<a href=#2228 id=2228 data-nosnippet>2228</a>        description = <span class="string">"Minimum cosine similarity in [0, 1] for a candidate to be reported \
+<a href=#2229 id=2229 data-nosnippet>2229</a>                       (default 0.9)."
+<a href=#2230 id=2230 data-nosnippet>2230</a>    </span>)]
+<a href=#2231 id=2231 data-nosnippet>2231</a>    </span><span class="kw">pub </span>threshold: <span class="prelude-ty">Option</span>&lt;f32&gt;,
+<a href=#2232 id=2232 data-nosnippet>2232</a>
+<a href=#2233 id=2233 data-nosnippet>2233</a>    <span class="doccomment">/// Maximum number of candidates to return (clamped to the server maximum).
+<a href=#2234 id=2234 data-nosnippet>2234</a>    </span><span class="attr">#[schemars(
+<a href=#2235 id=2235 data-nosnippet>2235</a>        description = <span class="string">"Maximum number of candidates to return (default 10, clamped to 1000)."
+<a href=#2236 id=2236 data-nosnippet>2236</a>    </span>)]
+<a href=#2237 id=2237 data-nosnippet>2237</a>    </span><span class="kw">pub </span>limit: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#2238 id=2238 data-nosnippet>2238</a>}
+<a href=#2239 id=2239 data-nosnippet>2239</a>
+<a href=#2240 id=2240 data-nosnippet>2240</a><span class="doccomment">/// Request for `semantic_horizon` — semantic event-horizon mapping.
+<a href=#2241 id=2241 data-nosnippet>2241</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+<a href=#2242 id=2242 data-nosnippet>2242</a></span><span class="kw">pub struct </span>SemanticHorizonRequest {
+<a href=#2243 id=2243 data-nosnippet>2243</a>    <span class="doccomment">/// The seed node the horizon is mapped from.
+<a href=#2244 id=2244 data-nosnippet>2244</a>    </span><span class="attr">#[schemars(description = <span class="string">"The seed node id the semantic event horizon is mapped from."</span>)]
+<a href=#2245 id=2245 data-nosnippet>2245</a>    </span><span class="kw">pub </span>seed: u64,
+<a href=#2246 id=2246 data-nosnippet>2246</a>
+<a href=#2247 id=2247 data-nosnippet>2247</a>    <span class="doccomment">/// The property holding the vector embedding.
+<a href=#2248 id=2248 data-nosnippet>2248</a>    </span><span class="attr">#[schemars(
+<a href=#2249 id=2249 data-nosnippet>2249</a>        description = <span class="string">"The property name holding the vector embedding (e.g. 'embedding'). A vector \
+<a href=#2250 id=2250 data-nosnippet>2250</a>                       index must be enabled for this property."
+<a href=#2251 id=2251 data-nosnippet>2251</a>    </span>)]
+<a href=#2252 id=2252 data-nosnippet>2252</a>    </span><span class="kw">pub </span>property_name: String,
+<a href=#2253 id=2253 data-nosnippet>2253</a>
+<a href=#2254 id=2254 data-nosnippet>2254</a>    <span class="doccomment">/// Similarity threshold in [0, 1]; neighbours below it form the horizon.
+<a href=#2255 id=2255 data-nosnippet>2255</a>    </span><span class="attr">#[schemars(
+<a href=#2256 id=2256 data-nosnippet>2256</a>        description = <span class="string">"Similarity threshold in [0, 1]. Neighbours at or above it are interior; \
+<a href=#2257 id=2257 data-nosnippet>2257</a>                       the first neighbours to fall below form the horizon (boundary)."
+<a href=#2258 id=2258 data-nosnippet>2258</a>    </span>)]
+<a href=#2259 id=2259 data-nosnippet>2259</a>    </span><span class="kw">pub </span>threshold: f32,
+<a href=#2260 id=2260 data-nosnippet>2260</a>
+<a href=#2261 id=2261 data-nosnippet>2261</a>    <span class="doccomment">/// Optional maximum traversal depth (clamped to the server maximum).
+<a href=#2262 id=2262 data-nosnippet>2262</a>    </span><span class="attr">#[schemars(
+<a href=#2263 id=2263 data-nosnippet>2263</a>        description = <span class="string">"Optional maximum traversal depth from the seed (default 20, clamped to 20)."
+<a href=#2264 id=2264 data-nosnippet>2264</a>    </span>)]
+<a href=#2265 id=2265 data-nosnippet>2265</a>    </span><span class="kw">pub </span>max_depth: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#2266 id=2266 data-nosnippet>2266</a>}
+<a href=#2267 id=2267 data-nosnippet>2267</a>
+<a href=#2268 id=2268 data-nosnippet>2268</a><span class="doccomment">/// Request for `context_aspects` — disentangled neighbourhood aspects.
+<a href=#2269 id=2269 data-nosnippet>2269</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+<a href=#2270 id=2270 data-nosnippet>2270</a></span><span class="kw">pub struct </span>ContextAspectsRequest {
+<a href=#2271 id=2271 data-nosnippet>2271</a>    <span class="doccomment">/// The node whose neighbourhood is decomposed.
+<a href=#2272 id=2272 data-nosnippet>2272</a>    </span><span class="attr">#[schemars(description = <span class="string">"The node id whose local context (neighbourhood) is decomposed."</span>)]
+<a href=#2273 id=2273 data-nosnippet>2273</a>    </span><span class="kw">pub </span>node_id: u64,
+<a href=#2274 id=2274 data-nosnippet>2274</a>
+<a href=#2275 id=2275 data-nosnippet>2275</a>    <span class="doccomment">/// The property holding the vector embedding.
+<a href=#2276 id=2276 data-nosnippet>2276</a>    </span><span class="attr">#[schemars(
+<a href=#2277 id=2277 data-nosnippet>2277</a>        description = <span class="string">"The property name holding the vector embedding (e.g. 'embedding'). A vector \
+<a href=#2278 id=2278 data-nosnippet>2278</a>                       index must be enabled for this property."
+<a href=#2279 id=2279 data-nosnippet>2279</a>    </span>)]
+<a href=#2280 id=2280 data-nosnippet>2280</a>    </span><span class="kw">pub </span>property_name: String,
+<a href=#2281 id=2281 data-nosnippet>2281</a>
+<a href=#2282 id=2282 data-nosnippet>2282</a>    <span class="doccomment">/// Number of aspects (clusters) to extract (clamped to the server maximum).
+<a href=#2283 id=2283 data-nosnippet>2283</a>    </span><span class="attr">#[schemars(
+<a href=#2284 id=2284 data-nosnippet>2284</a>        description = <span class="string">"Number of semantic aspects (clusters) to extract (default 10, clamped to 1000)."
+<a href=#2285 id=2285 data-nosnippet>2285</a>    </span>)]
+<a href=#2286 id=2286 data-nosnippet>2286</a>    </span><span class="kw">pub </span>k: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#2287 id=2287 data-nosnippet>2287</a>
+<a href=#2288 id=2288 data-nosnippet>2288</a>    <span class="doccomment">/// When true, return each aspect's full centroid vector instead of the
+<a href=#2289 id=2289 data-nosnippet>2289</a>    /// elided descriptor.
+<a href=#2290 id=2290 data-nosnippet>2290</a>    </span><span class="attr">#[schemars(
+<a href=#2291 id=2291 data-nosnippet>2291</a>        description = <span class="string">"When true, return each aspect's full centroid float array instead of the \
+<a href=#2292 id=2292 data-nosnippet>2292</a>                       elided {type, dim, elided:true} descriptor (default false)."
+<a href=#2293 id=2293 data-nosnippet>2293</a>    </span>)]
+<a href=#2294 id=2294 data-nosnippet>2294</a>    </span><span class="kw">pub </span>include_vectors: <span class="prelude-ty">Option</span>&lt;bool&gt;,
+<a href=#2295 id=2295 data-nosnippet>2295</a>}
+<a href=#2296 id=2296 data-nosnippet>2296</a>
+<a href=#2297 id=2297 data-nosnippet>2297</a><span class="comment">// ============================================================================
+<a href=#2298 id=2298 data-nosnippet>2298</a>// Temporal drift-alarm management (Issue #3367, `semantic-temporal`)
+<a href=#2299 id=2299 data-nosnippet>2299</a>// ============================================================================
+<a href=#2300 id=2300 data-nosnippet>2300</a>
+<a href=#2301 id=2301 data-nosnippet>2301</a></span><span class="doccomment">/// Request to declare a drift monitor (`create_drift_monitor`, Write).
+<a href=#2302 id=2302 data-nosnippet>2302</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+<a href=#2303 id=2303 data-nosnippet>2303</a></span><span class="kw">pub struct </span>CreateDriftMonitorRequest {
+<a href=#2304 id=2304 data-nosnippet>2304</a>    <span class="doccomment">/// The vector property key to watch (e.g. `"embedding"`).
+<a href=#2305 id=2305 data-nosnippet>2305</a>    </span><span class="attr">#[schemars(
+<a href=#2306 id=2306 data-nosnippet>2306</a>        description = <span class="string">"The vector property key to watch (e.g. 'embedding'). A vector \
+<a href=#2307 id=2307 data-nosnippet>2307</a>                             index must be enabled for this property."
+<a href=#2308 id=2308 data-nosnippet>2308</a>    </span>)]
+<a href=#2309 id=2309 data-nosnippet>2309</a>    </span><span class="kw">pub </span>property_key: String,
+<a href=#2310 id=2310 data-nosnippet>2310</a>
+<a href=#2311 id=2311 data-nosnippet>2311</a>    <span class="doccomment">/// Optional node-label restriction. Required when `target` is
+<a href=#2312 id=2312 data-nosnippet>2312</a>    /// `label_centroid`.
+<a href=#2313 id=2313 data-nosnippet>2313</a>    </span><span class="attr">#[serde(default)]
+<a href=#2314 id=2314 data-nosnippet>2314</a>    #[schemars(
+<a href=#2315 id=2315 data-nosnippet>2315</a>        description = <span class="string">"Optional node-label restriction. Required when target is \
+<a href=#2316 id=2316 data-nosnippet>2316</a>                             'label_centroid'."
+<a href=#2317 id=2317 data-nosnippet>2317</a>    </span>)]
+<a href=#2318 id=2318 data-nosnippet>2318</a>    </span><span class="kw">pub </span>label: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2319 id=2319 data-nosnippet>2319</a>
+<a href=#2320 id=2320 data-nosnippet>2320</a>    <span class="doccomment">/// Optional explicit set of node ids to watch.
+<a href=#2321 id=2321 data-nosnippet>2321</a>    </span><span class="attr">#[serde(default)]
+<a href=#2322 id=2322 data-nosnippet>2322</a>    #[schemars(
+<a href=#2323 id=2323 data-nosnippet>2323</a>        description = <span class="string">"Optional explicit set of node ids to watch. An empty array is \
+<a href=#2324 id=2324 data-nosnippet>2324</a>                             an INVALID_ARGUMENT."
+<a href=#2325 id=2325 data-nosnippet>2325</a>    </span>)]
+<a href=#2326 id=2326 data-nosnippet>2326</a>    </span><span class="kw">pub </span>entities: <span class="prelude-ty">Option</span>&lt;Vec&lt;u64&gt;&gt;,
+<a href=#2327 id=2327 data-nosnippet>2327</a>
+<a href=#2328 id=2328 data-nosnippet>2328</a>    <span class="doccomment">/// Distance metric: `cosine`, `euclidean`, or `angular`. Must match the
+<a href=#2329 id=2329 data-nosnippet>2329</a>    /// property's vector-index metric.
+<a href=#2330 id=2330 data-nosnippet>2330</a>    </span><span class="attr">#[schemars(
+<a href=#2331 id=2331 data-nosnippet>2331</a>        description = <span class="string">"Distance metric: 'cosine', 'euclidean', or 'angular'. Must be \
+<a href=#2332 id=2332 data-nosnippet>2332</a>                             consistent with the property's vector-index metric."
+<a href=#2333 id=2333 data-nosnippet>2333</a>    </span>)]
+<a href=#2334 id=2334 data-nosnippet>2334</a>    </span><span class="kw">pub </span>metric: String,
+<a href=#2335 id=2335 data-nosnippet>2335</a>
+<a href=#2336 id=2336 data-nosnippet>2336</a>    <span class="doccomment">/// Firing threshold (strict `&gt;`); must be positive and finite.
+<a href=#2337 id=2337 data-nosnippet>2337</a>    </span><span class="attr">#[schemars(description = <span class="string">"Firing threshold (strict &gt;). Must be positive and finite."</span>)]
+<a href=#2338 id=2338 data-nosnippet>2338</a>    </span><span class="kw">pub </span>threshold: f32,
+<a href=#2339 id=2339 data-nosnippet>2339</a>
+<a href=#2340 id=2340 data-nosnippet>2340</a>    <span class="doccomment">/// Comparison window in microseconds: current embedding vs the embedding as
+<a href=#2341 id=2341 data-nosnippet>2341</a>    /// of `now - window`.
+<a href=#2342 id=2342 data-nosnippet>2342</a>    </span><span class="attr">#[schemars(
+<a href=#2343 id=2343 data-nosnippet>2343</a>        description = <span class="string">"Comparison window in microseconds: the current embedding is \
+<a href=#2344 id=2344 data-nosnippet>2344</a>                             compared against the embedding as of (now - window). Must be \
+<a href=#2345 id=2345 data-nosnippet>2345</a>                             non-zero."
+<a href=#2346 id=2346 data-nosnippet>2346</a>    </span>)]
+<a href=#2347 id=2347 data-nosnippet>2347</a>    </span><span class="kw">pub </span>window_micros: u64,
+<a href=#2348 id=2348 data-nosnippet>2348</a>
+<a href=#2349 id=2349 data-nosnippet>2349</a>    <span class="doccomment">/// Firing target: `per_entity` or `label_centroid`.
+<a href=#2350 id=2350 data-nosnippet>2350</a>    </span><span class="attr">#[serde(default = <span class="string">"default_drift_target"</span>)]
+<a href=#2351 id=2351 data-nosnippet>2351</a>    #[schemars(
+<a href=#2352 id=2352 data-nosnippet>2352</a>        description = <span class="string">"Firing target: 'per_entity' (default) fires per drifted entity; \
+<a href=#2353 id=2353 data-nosnippet>2353</a>                             'label_centroid' fires once for the label's population centroid \
+<a href=#2354 id=2354 data-nosnippet>2354</a>                             (requires label)."
+<a href=#2355 id=2355 data-nosnippet>2355</a>    </span>)]
+<a href=#2356 id=2356 data-nosnippet>2356</a>    </span><span class="kw">pub </span>target: String,
+<a href=#2357 id=2357 data-nosnippet>2357</a>
+<a href=#2358 id=2358 data-nosnippet>2358</a>    <span class="doccomment">/// Evaluation mode: `on_write` or `scheduled`.
+<a href=#2359 id=2359 data-nosnippet>2359</a>    </span><span class="attr">#[serde(default = <span class="string">"default_drift_mode"</span>)]
+<a href=#2360 id=2360 data-nosnippet>2360</a>    #[schemars(
+<a href=#2361 id=2361 data-nosnippet>2361</a>        description = <span class="string">"Evaluation mode: 'on_write' (default, reactive) or 'scheduled' \
+<a href=#2362 id=2362 data-nosnippet>2362</a>                             (fixed cadence; provide scheduled_interval_micros)."
+<a href=#2363 id=2363 data-nosnippet>2363</a>    </span>)]
+<a href=#2364 id=2364 data-nosnippet>2364</a>    </span><span class="kw">pub </span>mode: String,
+<a href=#2365 id=2365 data-nosnippet>2365</a>
+<a href=#2366 id=2366 data-nosnippet>2366</a>    <span class="doccomment">/// Evaluation interval in microseconds when `mode` is `scheduled`.
+<a href=#2367 id=2367 data-nosnippet>2367</a>    </span><span class="attr">#[serde(default)]
+<a href=#2368 id=2368 data-nosnippet>2368</a>    #[schemars(
+<a href=#2369 id=2369 data-nosnippet>2369</a>        description = <span class="string">"Evaluation interval in microseconds; required when mode is \
+<a href=#2370 id=2370 data-nosnippet>2370</a>                             'scheduled', ignored otherwise."
+<a href=#2371 id=2371 data-nosnippet>2371</a>    </span>)]
+<a href=#2372 id=2372 data-nosnippet>2372</a>    </span><span class="kw">pub </span>scheduled_interval_micros: <span class="prelude-ty">Option</span>&lt;u64&gt;,
+<a href=#2373 id=2373 data-nosnippet>2373</a>}
+<a href=#2374 id=2374 data-nosnippet>2374</a>
+<a href=#2375 id=2375 data-nosnippet>2375</a><span class="kw">fn </span>default_drift_target() -&gt; String {
+<a href=#2376 id=2376 data-nosnippet>2376</a>    <span class="string">"per_entity"</span>.to_string()
+<a href=#2377 id=2377 data-nosnippet>2377</a>}
+<a href=#2378 id=2378 data-nosnippet>2378</a><span class="kw">fn </span>default_drift_mode() -&gt; String {
+<a href=#2379 id=2379 data-nosnippet>2379</a>    <span class="string">"on_write"</span>.to_string()
+<a href=#2380 id=2380 data-nosnippet>2380</a>}
+<a href=#2381 id=2381 data-nosnippet>2381</a>
+<a href=#2382 id=2382 data-nosnippet>2382</a><span class="doccomment">/// Request to list all declared drift monitors (`list_drift_monitors`, Read).
+<a href=#2383 id=2383 data-nosnippet>2383</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+<a href=#2384 id=2384 data-nosnippet>2384</a></span><span class="kw">pub struct </span>ListDriftMonitorsRequest {}
+<a href=#2385 id=2385 data-nosnippet>2385</a>
+<a href=#2386 id=2386 data-nosnippet>2386</a><span class="doccomment">/// Request to delete a drift monitor (`delete_drift_monitor`, Write).
+<a href=#2387 id=2387 data-nosnippet>2387</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+<a href=#2388 id=2388 data-nosnippet>2388</a></span><span class="kw">pub struct </span>DeleteDriftMonitorRequest {
+<a href=#2389 id=2389 data-nosnippet>2389</a>    <span class="doccomment">/// The id of the monitor to delete.
+<a href=#2390 id=2390 data-nosnippet>2390</a>    </span><span class="attr">#[schemars(
+<a href=#2391 id=2391 data-nosnippet>2391</a>        description = <span class="string">"The id of the drift monitor to delete (from create/list). \
+<a href=#2392 id=2392 data-nosnippet>2392</a>                             An unknown id is a NOT_FOUND."
+<a href=#2393 id=2393 data-nosnippet>2393</a>    </span>)]
+<a href=#2394 id=2394 data-nosnippet>2394</a>    </span><span class="kw">pub </span>id: u64,
+<a href=#2395 id=2395 data-nosnippet>2395</a>}
+<a href=#2396 id=2396 data-nosnippet>2396</a>
+<a href=#2397 id=2397 data-nosnippet>2397</a><span class="doccomment">/// Request to query fired drift alarms (`query_drift_alarms`, Read).
+<a href=#2398 id=2398 data-nosnippet>2398</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+<a href=#2399 id=2399 data-nosnippet>2399</a></span><span class="kw">pub struct </span>QueryDriftAlarmsRequest {
+<a href=#2400 id=2400 data-nosnippet>2400</a>    <span class="doccomment">/// Restrict to a single monitor id.
+<a href=#2401 id=2401 data-nosnippet>2401</a>    </span><span class="attr">#[serde(default)]
+<a href=#2402 id=2402 data-nosnippet>2402</a>    #[schemars(description = <span class="string">"Optional: restrict to alarms fired by this monitor id."</span>)]
+<a href=#2403 id=2403 data-nosnippet>2403</a>    </span><span class="kw">pub </span>monitor_id: <span class="prelude-ty">Option</span>&lt;u64&gt;,
+<a href=#2404 id=2404 data-nosnippet>2404</a>
+<a href=#2405 id=2405 data-nosnippet>2405</a>    <span class="doccomment">/// Restrict to a single label.
 <a href=#2406 id=2406 data-nosnippet>2406</a>    </span><span class="attr">#[serde(default)]
-<a href=#2407 id=2407 data-nosnippet>2407</a>    #[schemars(description = <span class="string">"Optional: restrict to alarms fired by this monitor id."</span>)]
-<a href=#2408 id=2408 data-nosnippet>2408</a>    </span><span class="kw">pub </span>monitor_id: <span class="prelude-ty">Option</span>&lt;u64&gt;,
+<a href=#2407 id=2407 data-nosnippet>2407</a>    #[schemars(description = <span class="string">"Optional: restrict to alarms carrying this label."</span>)]
+<a href=#2408 id=2408 data-nosnippet>2408</a>    </span><span class="kw">pub </span>label: <span class="prelude-ty">Option</span>&lt;String&gt;,
 <a href=#2409 id=2409 data-nosnippet>2409</a>
-<a href=#2410 id=2410 data-nosnippet>2410</a>    <span class="doccomment">/// Restrict to a single label.
+<a href=#2410 id=2410 data-nosnippet>2410</a>    <span class="doccomment">/// Restrict by resolved state (omit for both).
 <a href=#2411 id=2411 data-nosnippet>2411</a>    </span><span class="attr">#[serde(default)]
-<a href=#2412 id=2412 data-nosnippet>2412</a>    #[schemars(description = <span class="string">"Optional: restrict to alarms carrying this label."</span>)]
-<a href=#2413 id=2413 data-nosnippet>2413</a>    </span><span class="kw">pub </span>label: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2412 id=2412 data-nosnippet>2412</a>    #[schemars(description = <span class="string">"Optional: restrict by resolved state (true/false). Omit for both."</span>)]
+<a href=#2413 id=2413 data-nosnippet>2413</a>    </span><span class="kw">pub </span>resolved: <span class="prelude-ty">Option</span>&lt;bool&gt;,
 <a href=#2414 id=2414 data-nosnippet>2414</a>
-<a href=#2415 id=2415 data-nosnippet>2415</a>    <span class="doccomment">/// Restrict by resolved state (omit for both).
+<a href=#2415 id=2415 data-nosnippet>2415</a>    <span class="doccomment">/// Inclusive lower bound (transaction time) on fire time.
 <a href=#2416 id=2416 data-nosnippet>2416</a>    </span><span class="attr">#[serde(default)]
-<a href=#2417 id=2417 data-nosnippet>2417</a>    #[schemars(description = <span class="string">"Optional: restrict by resolved state (true/false). Omit for both."</span>)]
-<a href=#2418 id=2418 data-nosnippet>2418</a>    </span><span class="kw">pub </span>resolved: <span class="prelude-ty">Option</span>&lt;bool&gt;,
-<a href=#2419 id=2419 data-nosnippet>2419</a>
-<a href=#2420 id=2420 data-nosnippet>2420</a>    <span class="doccomment">/// Inclusive lower bound (transaction time) on fire time.
-<a href=#2421 id=2421 data-nosnippet>2421</a>    </span><span class="attr">#[serde(default)]
-<a href=#2422 id=2422 data-nosnippet>2422</a>    #[schemars(
-<a href=#2423 id=2423 data-nosnippet>2423</a>        description = <span class="string">"Optional inclusive lower bound (ISO 8601 / RFC 3339 or integer \
-<a href=#2424 id=2424 data-nosnippet>2424</a>                             microseconds since epoch) on the alarm fire (transaction) time. \
-<a href=#2425 id=2425 data-nosnippet>2425</a>                             Both time-range bounds must be supplied together."
-<a href=#2426 id=2426 data-nosnippet>2426</a>    </span>)]
-<a href=#2427 id=2427 data-nosnippet>2427</a>    </span><span class="kw">pub </span>time_range_start: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#2428 id=2428 data-nosnippet>2428</a>
-<a href=#2429 id=2429 data-nosnippet>2429</a>    <span class="doccomment">/// Exclusive upper bound (transaction time) on fire time.
-<a href=#2430 id=2430 data-nosnippet>2430</a>    </span><span class="attr">#[serde(default)]
-<a href=#2431 id=2431 data-nosnippet>2431</a>    #[schemars(
-<a href=#2432 id=2432 data-nosnippet>2432</a>        description = <span class="string">"Optional exclusive upper bound (ISO 8601 / RFC 3339 or integer \
-<a href=#2433 id=2433 data-nosnippet>2433</a>                             microseconds since epoch) on the alarm fire (transaction) time."
-<a href=#2434 id=2434 data-nosnippet>2434</a>    </span>)]
-<a href=#2435 id=2435 data-nosnippet>2435</a>    </span><span class="kw">pub </span>time_range_end: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#2436 id=2436 data-nosnippet>2436</a>
-<a href=#2437 id=2437 data-nosnippet>2437</a>    <span class="doccomment">/// Maximum alarms to return (clamped to 1000).
-<a href=#2438 id=2438 data-nosnippet>2438</a>    </span><span class="attr">#[serde(default)]
-<a href=#2439 id=2439 data-nosnippet>2439</a>    #[schemars(description = <span class="string">"Maximum alarms to return (default 100, clamped to 1000)."</span>)]
-<a href=#2440 id=2440 data-nosnippet>2440</a>    </span><span class="kw">pub </span>limit: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#2441 id=2441 data-nosnippet>2441</a>}
-<a href=#2442 id=2442 data-nosnippet>2442</a>
-<a href=#2443 id=2443 data-nosnippet>2443</a><span class="doccomment">/// Request to resolve a drift alarm (`resolve_drift_alarm`, Write).
-<a href=#2444 id=2444 data-nosnippet>2444</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-<a href=#2445 id=2445 data-nosnippet>2445</a></span><span class="kw">pub struct </span>ResolveDriftAlarmRequest {
-<a href=#2446 id=2446 data-nosnippet>2446</a>    <span class="doccomment">/// The graph node id of the alarm to resolve.
-<a href=#2447 id=2447 data-nosnippet>2447</a>    </span><span class="attr">#[schemars(
-<a href=#2448 id=2448 data-nosnippet>2448</a>        description = <span class="string">"The node id of the drift alarm to resolve (a recorded, AS OF-stable \
-<a href=#2449 id=2449 data-nosnippet>2449</a>                             update; the alarm is never deleted)."
-<a href=#2450 id=2450 data-nosnippet>2450</a>    </span>)]
-<a href=#2451 id=2451 data-nosnippet>2451</a>    </span><span class="kw">pub </span>alarm_id: u64,
-<a href=#2452 id=2452 data-nosnippet>2452</a>}
-<a href=#2453 id=2453 data-nosnippet>2453</a>
-<a href=#2454 id=2454 data-nosnippet>2454</a><span class="comment">// ============================================================================
-<a href=#2455 id=2455 data-nosnippet>2455</a>// Contradiction genealogy (Issue #3352, `semantic-temporal`)
-<a href=#2456 id=2456 data-nosnippet>2456</a>// ============================================================================
-<a href=#2457 id=2457 data-nosnippet>2457</a>
-<a href=#2458 id=2458 data-nosnippet>2458</a></span><span class="doccomment">/// A version-pinned competing-claim reference for `contradiction_genealogy`.
-<a href=#2459 id=2459 data-nosnippet>2459</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-<a href=#2460 id=2460 data-nosnippet>2460</a></span><span class="kw">pub struct </span>ClaimRefRequest {
-<a href=#2461 id=2461 data-nosnippet>2461</a>    <span class="doccomment">/// Whether the claim belongs to a node or an edge.
-<a href=#2462 id=2462 data-nosnippet>2462</a>    </span><span class="attr">#[schemars(description = <span class="string">"The claim's entity kind: 'node' or 'edge'."</span>)]
-<a href=#2463 id=2463 data-nosnippet>2463</a>    </span><span class="kw">pub </span>entity_kind: String,
-<a href=#2464 id=2464 data-nosnippet>2464</a>    <span class="doccomment">/// The entity id the claim belongs to.
-<a href=#2465 id=2465 data-nosnippet>2465</a>    </span><span class="attr">#[schemars(description = <span class="string">"The entity id the claim belongs to (node id or edge id)."</span>)]
-<a href=#2466 id=2466 data-nosnippet>2466</a>    </span><span class="kw">pub </span>id: u64,
-<a href=#2467 id=2467 data-nosnippet>2467</a>    <span class="doccomment">/// The version id that asserted the claim.
-<a href=#2468 id=2468 data-nosnippet>2468</a>    </span><span class="attr">#[schemars(description = <span class="string">"The version id that asserted the claim."</span>)]
-<a href=#2469 id=2469 data-nosnippet>2469</a>    </span><span class="kw">pub </span>version: u64,
-<a href=#2470 id=2470 data-nosnippet>2470</a>}
-<a href=#2471 id=2471 data-nosnippet>2471</a>
-<a href=#2472 id=2472 data-nosnippet>2472</a><span class="doccomment">/// Request to reconstruct a contradiction genealogy (`contradiction_genealogy`,
-<a href=#2473 id=2473 data-nosnippet>2473</a>/// Read). Provide EITHER `entity_kind` + `id` + `property` (a single entity's
-<a href=#2474 id=2474 data-nosnippet>2474</a>/// property) OR an explicit `claims` set.
-<a href=#2475 id=2475 data-nosnippet>2475</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-<a href=#2476 id=2476 data-nosnippet>2476</a></span><span class="kw">pub struct </span>ContradictionGenealogyRequest {
-<a href=#2477 id=2477 data-nosnippet>2477</a>    <span class="doccomment">/// The entity kind when targeting one entity's property: 'node' or 'edge'.
-<a href=#2478 id=2478 data-nosnippet>2478</a>    </span><span class="attr">#[serde(default)]
-<a href=#2479 id=2479 data-nosnippet>2479</a>    #[schemars(
-<a href=#2480 id=2480 data-nosnippet>2480</a>        description = <span class="string">"Entity kind ('node' or 'edge') when targeting a single entity's \
-<a href=#2481 id=2481 data-nosnippet>2481</a>                             property. Provide with id and property, or use claims instead."
-<a href=#2482 id=2482 data-nosnippet>2482</a>    </span>)]
-<a href=#2483 id=2483 data-nosnippet>2483</a>    </span><span class="kw">pub </span>entity_kind: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2417 id=2417 data-nosnippet>2417</a>    #[schemars(
+<a href=#2418 id=2418 data-nosnippet>2418</a>        description = <span class="string">"Optional inclusive lower bound (ISO 8601 / RFC 3339 or integer \
+<a href=#2419 id=2419 data-nosnippet>2419</a>                             microseconds since epoch) on the alarm fire (transaction) time. \
+<a href=#2420 id=2420 data-nosnippet>2420</a>                             Both time-range bounds must be supplied together."
+<a href=#2421 id=2421 data-nosnippet>2421</a>    </span>)]
+<a href=#2422 id=2422 data-nosnippet>2422</a>    </span><span class="kw">pub </span>time_range_start: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2423 id=2423 data-nosnippet>2423</a>
+<a href=#2424 id=2424 data-nosnippet>2424</a>    <span class="doccomment">/// Exclusive upper bound (transaction time) on fire time.
+<a href=#2425 id=2425 data-nosnippet>2425</a>    </span><span class="attr">#[serde(default)]
+<a href=#2426 id=2426 data-nosnippet>2426</a>    #[schemars(
+<a href=#2427 id=2427 data-nosnippet>2427</a>        description = <span class="string">"Optional exclusive upper bound (ISO 8601 / RFC 3339 or integer \
+<a href=#2428 id=2428 data-nosnippet>2428</a>                             microseconds since epoch) on the alarm fire (transaction) time."
+<a href=#2429 id=2429 data-nosnippet>2429</a>    </span>)]
+<a href=#2430 id=2430 data-nosnippet>2430</a>    </span><span class="kw">pub </span>time_range_end: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2431 id=2431 data-nosnippet>2431</a>
+<a href=#2432 id=2432 data-nosnippet>2432</a>    <span class="doccomment">/// Maximum alarms to return (clamped to 1000).
+<a href=#2433 id=2433 data-nosnippet>2433</a>    </span><span class="attr">#[serde(default)]
+<a href=#2434 id=2434 data-nosnippet>2434</a>    #[schemars(description = <span class="string">"Maximum alarms to return (default 100, clamped to 1000)."</span>)]
+<a href=#2435 id=2435 data-nosnippet>2435</a>    </span><span class="kw">pub </span>limit: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#2436 id=2436 data-nosnippet>2436</a>}
+<a href=#2437 id=2437 data-nosnippet>2437</a>
+<a href=#2438 id=2438 data-nosnippet>2438</a><span class="doccomment">/// Request to resolve a drift alarm (`resolve_drift_alarm`, Write).
+<a href=#2439 id=2439 data-nosnippet>2439</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+<a href=#2440 id=2440 data-nosnippet>2440</a></span><span class="kw">pub struct </span>ResolveDriftAlarmRequest {
+<a href=#2441 id=2441 data-nosnippet>2441</a>    <span class="doccomment">/// The graph node id of the alarm to resolve.
+<a href=#2442 id=2442 data-nosnippet>2442</a>    </span><span class="attr">#[schemars(
+<a href=#2443 id=2443 data-nosnippet>2443</a>        description = <span class="string">"The node id of the drift alarm to resolve (a recorded, AS OF-stable \
+<a href=#2444 id=2444 data-nosnippet>2444</a>                             update; the alarm is never deleted)."
+<a href=#2445 id=2445 data-nosnippet>2445</a>    </span>)]
+<a href=#2446 id=2446 data-nosnippet>2446</a>    </span><span class="kw">pub </span>alarm_id: u64,
+<a href=#2447 id=2447 data-nosnippet>2447</a>}
+<a href=#2448 id=2448 data-nosnippet>2448</a>
+<a href=#2449 id=2449 data-nosnippet>2449</a><span class="comment">// ============================================================================
+<a href=#2450 id=2450 data-nosnippet>2450</a>// Contradiction genealogy (Issue #3352, `semantic-temporal`)
+<a href=#2451 id=2451 data-nosnippet>2451</a>// ============================================================================
+<a href=#2452 id=2452 data-nosnippet>2452</a>
+<a href=#2453 id=2453 data-nosnippet>2453</a></span><span class="doccomment">/// A version-pinned competing-claim reference for `contradiction_genealogy`.
+<a href=#2454 id=2454 data-nosnippet>2454</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+<a href=#2455 id=2455 data-nosnippet>2455</a></span><span class="kw">pub struct </span>ClaimRefRequest {
+<a href=#2456 id=2456 data-nosnippet>2456</a>    <span class="doccomment">/// Whether the claim belongs to a node or an edge.
+<a href=#2457 id=2457 data-nosnippet>2457</a>    </span><span class="attr">#[schemars(description = <span class="string">"The claim's entity kind: 'node' or 'edge'."</span>)]
+<a href=#2458 id=2458 data-nosnippet>2458</a>    </span><span class="kw">pub </span>entity_kind: String,
+<a href=#2459 id=2459 data-nosnippet>2459</a>    <span class="doccomment">/// The entity id the claim belongs to.
+<a href=#2460 id=2460 data-nosnippet>2460</a>    </span><span class="attr">#[schemars(description = <span class="string">"The entity id the claim belongs to (node id or edge id)."</span>)]
+<a href=#2461 id=2461 data-nosnippet>2461</a>    </span><span class="kw">pub </span>id: u64,
+<a href=#2462 id=2462 data-nosnippet>2462</a>    <span class="doccomment">/// The version id that asserted the claim.
+<a href=#2463 id=2463 data-nosnippet>2463</a>    </span><span class="attr">#[schemars(description = <span class="string">"The version id that asserted the claim."</span>)]
+<a href=#2464 id=2464 data-nosnippet>2464</a>    </span><span class="kw">pub </span>version: u64,
+<a href=#2465 id=2465 data-nosnippet>2465</a>}
+<a href=#2466 id=2466 data-nosnippet>2466</a>
+<a href=#2467 id=2467 data-nosnippet>2467</a><span class="doccomment">/// Request to reconstruct a contradiction genealogy (`contradiction_genealogy`,
+<a href=#2468 id=2468 data-nosnippet>2468</a>/// Read). Provide EITHER `entity_kind` + `id` + `property` (a single entity's
+<a href=#2469 id=2469 data-nosnippet>2469</a>/// property) OR an explicit `claims` set.
+<a href=#2470 id=2470 data-nosnippet>2470</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+<a href=#2471 id=2471 data-nosnippet>2471</a></span><span class="kw">pub struct </span>ContradictionGenealogyRequest {
+<a href=#2472 id=2472 data-nosnippet>2472</a>    <span class="doccomment">/// The entity kind when targeting one entity's property: 'node' or 'edge'.
+<a href=#2473 id=2473 data-nosnippet>2473</a>    </span><span class="attr">#[serde(default)]
+<a href=#2474 id=2474 data-nosnippet>2474</a>    #[schemars(
+<a href=#2475 id=2475 data-nosnippet>2475</a>        description = <span class="string">"Entity kind ('node' or 'edge') when targeting a single entity's \
+<a href=#2476 id=2476 data-nosnippet>2476</a>                             property. Provide with id and property, or use claims instead."
+<a href=#2477 id=2477 data-nosnippet>2477</a>    </span>)]
+<a href=#2478 id=2478 data-nosnippet>2478</a>    </span><span class="kw">pub </span>entity_kind: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2479 id=2479 data-nosnippet>2479</a>
+<a href=#2480 id=2480 data-nosnippet>2480</a>    <span class="doccomment">/// The entity id when targeting one entity's property.
+<a href=#2481 id=2481 data-nosnippet>2481</a>    </span><span class="attr">#[serde(default)]
+<a href=#2482 id=2482 data-nosnippet>2482</a>    #[schemars(description = <span class="string">"Entity id when targeting a single entity's property."</span>)]
+<a href=#2483 id=2483 data-nosnippet>2483</a>    </span><span class="kw">pub </span>id: <span class="prelude-ty">Option</span>&lt;u64&gt;,
 <a href=#2484 id=2484 data-nosnippet>2484</a>
-<a href=#2485 id=2485 data-nosnippet>2485</a>    <span class="doccomment">/// The entity id when targeting one entity's property.
+<a href=#2485 id=2485 data-nosnippet>2485</a>    <span class="doccomment">/// The property key when targeting one entity's property.
 <a href=#2486 id=2486 data-nosnippet>2486</a>    </span><span class="attr">#[serde(default)]
-<a href=#2487 id=2487 data-nosnippet>2487</a>    #[schemars(description = <span class="string">"Entity id when targeting a single entity's property."</span>)]
-<a href=#2488 id=2488 data-nosnippet>2488</a>    </span><span class="kw">pub </span>id: <span class="prelude-ty">Option</span>&lt;u64&gt;,
+<a href=#2487 id=2487 data-nosnippet>2487</a>    #[schemars(description = <span class="string">"Property key when targeting a single entity's property."</span>)]
+<a href=#2488 id=2488 data-nosnippet>2488</a>    </span><span class="kw">pub </span>property: <span class="prelude-ty">Option</span>&lt;String&gt;,
 <a href=#2489 id=2489 data-nosnippet>2489</a>
-<a href=#2490 id=2490 data-nosnippet>2490</a>    <span class="doccomment">/// The property key when targeting one entity's property.
-<a href=#2491 id=2491 data-nosnippet>2491</a>    </span><span class="attr">#[serde(default)]
-<a href=#2492 id=2492 data-nosnippet>2492</a>    #[schemars(description = <span class="string">"Property key when targeting a single entity's property."</span>)]
-<a href=#2493 id=2493 data-nosnippet>2493</a>    </span><span class="kw">pub </span>property: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#2494 id=2494 data-nosnippet>2494</a>
-<a href=#2495 id=2495 data-nosnippet>2495</a>    <span class="doccomment">/// An explicit competing-claim set (may span entities); alternative to
-<a href=#2496 id=2496 data-nosnippet>2496</a>    /// `entity_kind`/`id`/`property`.
-<a href=#2497 id=2497 data-nosnippet>2497</a>    </span><span class="attr">#[serde(default)]
-<a href=#2498 id=2498 data-nosnippet>2498</a>    #[schemars(
-<a href=#2499 id=2499 data-nosnippet>2499</a>        description = <span class="string">"Explicit competing-claim set (may span entities). Alternative to \
-<a href=#2500 id=2500 data-nosnippet>2500</a>                             entity_kind/id/property; an empty array is an INVALID_ARGUMENT."
-<a href=#2501 id=2501 data-nosnippet>2501</a>    </span>)]
-<a href=#2502 id=2502 data-nosnippet>2502</a>    </span><span class="kw">pub </span>claims: <span class="prelude-ty">Option</span>&lt;Vec&lt;ClaimRefRequest&gt;&gt;,
-<a href=#2503 id=2503 data-nosnippet>2503</a>
-<a href=#2504 id=2504 data-nosnippet>2504</a>    <span class="doccomment">/// Time-travel: only claims recorded at or before this transaction time.
-<a href=#2505 id=2505 data-nosnippet>2505</a>    </span><span class="attr">#[serde(default)]
-<a href=#2506 id=2506 data-nosnippet>2506</a>    #[schemars(
-<a href=#2507 id=2507 data-nosnippet>2507</a>        description = <span class="string">"Optional AS OF transaction-time coordinate (ISO 8601 / RFC 3339 or \
-<a href=#2508 id=2508 data-nosnippet>2508</a>                             integer microseconds since epoch): only claims recorded at or before \
-<a href=#2509 id=2509 data-nosnippet>2509</a>                             it are considered."
-<a href=#2510 id=2510 data-nosnippet>2510</a>    </span>)]
-<a href=#2511 id=2511 data-nosnippet>2511</a>    </span><span class="kw">pub </span>as_of_transaction_time: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#2512 id=2512 data-nosnippet>2512</a>
-<a href=#2513 id=2513 data-nosnippet>2513</a>    <span class="doccomment">/// Bound the number of competing claims returned.
-<a href=#2514 id=2514 data-nosnippet>2514</a>    </span><span class="attr">#[serde(default)]
-<a href=#2515 id=2515 data-nosnippet>2515</a>    #[schemars(
-<a href=#2516 id=2516 data-nosnippet>2516</a>        description = <span class="string">"Optional cap on the number of competing claims returned (sets \
-<a href=#2517 id=2517 data-nosnippet>2517</a>                             truncated)."
-<a href=#2518 id=2518 data-nosnippet>2518</a>    </span>)]
-<a href=#2519 id=2519 data-nosnippet>2519</a>    </span><span class="kw">pub </span>max_claims: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#2520 id=2520 data-nosnippet>2520</a>
-<a href=#2521 id=2521 data-nosnippet>2521</a>    <span class="doccomment">/// Bound the number of source summaries returned.
-<a href=#2522 id=2522 data-nosnippet>2522</a>    </span><span class="attr">#[serde(default)]
-<a href=#2523 id=2523 data-nosnippet>2523</a>    #[schemars(
-<a href=#2524 id=2524 data-nosnippet>2524</a>        description = <span class="string">"Optional cap on the number of per-source summaries returned (sets \
-<a href=#2525 id=2525 data-nosnippet>2525</a>                             truncated)."
-<a href=#2526 id=2526 data-nosnippet>2526</a>    </span>)]
-<a href=#2527 id=2527 data-nosnippet>2527</a>    </span><span class="kw">pub </span>max_sources: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#2528 id=2528 data-nosnippet>2528</a>}
-<a href=#2529 id=2529 data-nosnippet>2529</a>
-<a href=#2530 id=2530 data-nosnippet>2530</a><span class="doccomment">/// Request to scan for contradictions (`find_contradictions`, Read).
-<a href=#2531 id=2531 data-nosnippet>2531</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-<a href=#2532 id=2532 data-nosnippet>2532</a></span><span class="kw">pub struct </span>FindContradictionsRequest {
-<a href=#2533 id=2533 data-nosnippet>2533</a>    <span class="doccomment">/// Which entity kinds to scan: `nodes`, `edges`, or `both`.
-<a href=#2534 id=2534 data-nosnippet>2534</a>    </span><span class="attr">#[serde(default = <span class="string">"default_entity_kind_scope"</span>)]
-<a href=#2535 id=2535 data-nosnippet>2535</a>    #[schemars(description = <span class="string">"Entity kinds to scan: 'nodes', 'edges', or 'both' (default)."</span>)]
-<a href=#2536 id=2536 data-nosnippet>2536</a>    </span><span class="kw">pub </span>entity_kind: String,
+<a href=#2490 id=2490 data-nosnippet>2490</a>    <span class="doccomment">/// An explicit competing-claim set (may span entities); alternative to
+<a href=#2491 id=2491 data-nosnippet>2491</a>    /// `entity_kind`/`id`/`property`.
+<a href=#2492 id=2492 data-nosnippet>2492</a>    </span><span class="attr">#[serde(default)]
+<a href=#2493 id=2493 data-nosnippet>2493</a>    #[schemars(
+<a href=#2494 id=2494 data-nosnippet>2494</a>        description = <span class="string">"Explicit competing-claim set (may span entities). Alternative to \
+<a href=#2495 id=2495 data-nosnippet>2495</a>                             entity_kind/id/property; an empty array is an INVALID_ARGUMENT."
+<a href=#2496 id=2496 data-nosnippet>2496</a>    </span>)]
+<a href=#2497 id=2497 data-nosnippet>2497</a>    </span><span class="kw">pub </span>claims: <span class="prelude-ty">Option</span>&lt;Vec&lt;ClaimRefRequest&gt;&gt;,
+<a href=#2498 id=2498 data-nosnippet>2498</a>
+<a href=#2499 id=2499 data-nosnippet>2499</a>    <span class="doccomment">/// Time-travel: only claims recorded at or before this transaction time.
+<a href=#2500 id=2500 data-nosnippet>2500</a>    </span><span class="attr">#[serde(default)]
+<a href=#2501 id=2501 data-nosnippet>2501</a>    #[schemars(
+<a href=#2502 id=2502 data-nosnippet>2502</a>        description = <span class="string">"Optional AS OF transaction-time coordinate (ISO 8601 / RFC 3339 or \
+<a href=#2503 id=2503 data-nosnippet>2503</a>                             integer microseconds since epoch): only claims recorded at or before \
+<a href=#2504 id=2504 data-nosnippet>2504</a>                             it are considered."
+<a href=#2505 id=2505 data-nosnippet>2505</a>    </span>)]
+<a href=#2506 id=2506 data-nosnippet>2506</a>    </span><span class="kw">pub </span>as_of_transaction_time: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2507 id=2507 data-nosnippet>2507</a>
+<a href=#2508 id=2508 data-nosnippet>2508</a>    <span class="doccomment">/// Bound the number of competing claims returned.
+<a href=#2509 id=2509 data-nosnippet>2509</a>    </span><span class="attr">#[serde(default)]
+<a href=#2510 id=2510 data-nosnippet>2510</a>    #[schemars(
+<a href=#2511 id=2511 data-nosnippet>2511</a>        description = <span class="string">"Optional cap on the number of competing claims returned (sets \
+<a href=#2512 id=2512 data-nosnippet>2512</a>                             truncated)."
+<a href=#2513 id=2513 data-nosnippet>2513</a>    </span>)]
+<a href=#2514 id=2514 data-nosnippet>2514</a>    </span><span class="kw">pub </span>max_claims: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#2515 id=2515 data-nosnippet>2515</a>
+<a href=#2516 id=2516 data-nosnippet>2516</a>    <span class="doccomment">/// Bound the number of source summaries returned.
+<a href=#2517 id=2517 data-nosnippet>2517</a>    </span><span class="attr">#[serde(default)]
+<a href=#2518 id=2518 data-nosnippet>2518</a>    #[schemars(
+<a href=#2519 id=2519 data-nosnippet>2519</a>        description = <span class="string">"Optional cap on the number of per-source summaries returned (sets \
+<a href=#2520 id=2520 data-nosnippet>2520</a>                             truncated)."
+<a href=#2521 id=2521 data-nosnippet>2521</a>    </span>)]
+<a href=#2522 id=2522 data-nosnippet>2522</a>    </span><span class="kw">pub </span>max_sources: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#2523 id=2523 data-nosnippet>2523</a>}
+<a href=#2524 id=2524 data-nosnippet>2524</a>
+<a href=#2525 id=2525 data-nosnippet>2525</a><span class="doccomment">/// Request to scan for contradictions (`find_contradictions`, Read).
+<a href=#2526 id=2526 data-nosnippet>2526</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+<a href=#2527 id=2527 data-nosnippet>2527</a></span><span class="kw">pub struct </span>FindContradictionsRequest {
+<a href=#2528 id=2528 data-nosnippet>2528</a>    <span class="doccomment">/// Which entity kinds to scan: `nodes`, `edges`, or `both`.
+<a href=#2529 id=2529 data-nosnippet>2529</a>    </span><span class="attr">#[serde(default = <span class="string">"default_entity_kind_scope"</span>)]
+<a href=#2530 id=2530 data-nosnippet>2530</a>    #[schemars(description = <span class="string">"Entity kinds to scan: 'nodes', 'edges', or 'both' (default)."</span>)]
+<a href=#2531 id=2531 data-nosnippet>2531</a>    </span><span class="kw">pub </span>entity_kind: String,
+<a href=#2532 id=2532 data-nosnippet>2532</a>
+<a href=#2533 id=2533 data-nosnippet>2533</a>    <span class="doccomment">/// Optional node-label / edge-type filter.
+<a href=#2534 id=2534 data-nosnippet>2534</a>    </span><span class="attr">#[serde(default)]
+<a href=#2535 id=2535 data-nosnippet>2535</a>    #[schemars(description = <span class="string">"Optional node-label / edge-type filter."</span>)]
+<a href=#2536 id=2536 data-nosnippet>2536</a>    </span><span class="kw">pub </span>label: <span class="prelude-ty">Option</span>&lt;String&gt;,
 <a href=#2537 id=2537 data-nosnippet>2537</a>
-<a href=#2538 id=2538 data-nosnippet>2538</a>    <span class="doccomment">/// Optional node-label / edge-type filter.
+<a href=#2538 id=2538 data-nosnippet>2538</a>    <span class="doccomment">/// Optional single property to analyze.
 <a href=#2539 id=2539 data-nosnippet>2539</a>    </span><span class="attr">#[serde(default)]
-<a href=#2540 id=2540 data-nosnippet>2540</a>    #[schemars(description = <span class="string">"Optional node-label / edge-type filter."</span>)]
-<a href=#2541 id=2541 data-nosnippet>2541</a>    </span><span class="kw">pub </span>label: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#2542 id=2542 data-nosnippet>2542</a>
-<a href=#2543 id=2543 data-nosnippet>2543</a>    <span class="doccomment">/// Optional single property to analyze.
-<a href=#2544 id=2544 data-nosnippet>2544</a>    </span><span class="attr">#[serde(default)]
-<a href=#2545 id=2545 data-nosnippet>2545</a>    #[schemars(
-<a href=#2546 id=2546 data-nosnippet>2546</a>        description = <span class="string">"Optional single property to analyze (otherwise every property that \
-<a href=#2547 id=2547 data-nosnippet>2547</a>                             ever appeared is analyzed)."
-<a href=#2548 id=2548 data-nosnippet>2548</a>    </span>)]
-<a href=#2549 id=2549 data-nosnippet>2549</a>    </span><span class="kw">pub </span>property: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#2550 id=2550 data-nosnippet>2550</a>
-<a href=#2551 id=2551 data-nosnippet>2551</a>    <span class="doccomment">/// Keep only contradictions whose divergence valid-time is in this window.
-<a href=#2552 id=2552 data-nosnippet>2552</a>    </span><span class="attr">#[serde(default)]
-<a href=#2553 id=2553 data-nosnippet>2553</a>    #[schemars(
-<a href=#2554 id=2554 data-nosnippet>2554</a>        description = <span class="string">"Optional valid-time window lower bound (ISO 8601 / RFC 3339 or \
-<a href=#2555 id=2555 data-nosnippet>2555</a>                             microseconds); both window bounds must be supplied together."
-<a href=#2556 id=2556 data-nosnippet>2556</a>    </span>)]
-<a href=#2557 id=2557 data-nosnippet>2557</a>    </span><span class="kw">pub </span>valid_time_start: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#2558 id=2558 data-nosnippet>2558</a>    <span class="doccomment">/// Valid-time window upper bound.
-<a href=#2559 id=2559 data-nosnippet>2559</a>    </span><span class="attr">#[serde(default)]
-<a href=#2560 id=2560 data-nosnippet>2560</a>    #[schemars(description = <span class="string">"Optional valid-time window upper bound."</span>)]
-<a href=#2561 id=2561 data-nosnippet>2561</a>    </span><span class="kw">pub </span>valid_time_end: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#2562 id=2562 data-nosnippet>2562</a>
-<a href=#2563 id=2563 data-nosnippet>2563</a>    <span class="doccomment">/// Keep only contradictions whose divergence transaction-time is in this
-<a href=#2564 id=2564 data-nosnippet>2564</a>    /// window.
-<a href=#2565 id=2565 data-nosnippet>2565</a>    </span><span class="attr">#[serde(default)]
-<a href=#2566 id=2566 data-nosnippet>2566</a>    #[schemars(
-<a href=#2567 id=2567 data-nosnippet>2567</a>        description = <span class="string">"Optional transaction-time window lower bound; both bounds together."
-<a href=#2568 id=2568 data-nosnippet>2568</a>    </span>)]
-<a href=#2569 id=2569 data-nosnippet>2569</a>    </span><span class="kw">pub </span>transaction_time_start: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#2570 id=2570 data-nosnippet>2570</a>    <span class="doccomment">/// Transaction-time window upper bound.
+<a href=#2540 id=2540 data-nosnippet>2540</a>    #[schemars(
+<a href=#2541 id=2541 data-nosnippet>2541</a>        description = <span class="string">"Optional single property to analyze (otherwise every property that \
+<a href=#2542 id=2542 data-nosnippet>2542</a>                             ever appeared is analyzed)."
+<a href=#2543 id=2543 data-nosnippet>2543</a>    </span>)]
+<a href=#2544 id=2544 data-nosnippet>2544</a>    </span><span class="kw">pub </span>property: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2545 id=2545 data-nosnippet>2545</a>
+<a href=#2546 id=2546 data-nosnippet>2546</a>    <span class="doccomment">/// Keep only contradictions whose divergence valid-time is in this window.
+<a href=#2547 id=2547 data-nosnippet>2547</a>    </span><span class="attr">#[serde(default)]
+<a href=#2548 id=2548 data-nosnippet>2548</a>    #[schemars(
+<a href=#2549 id=2549 data-nosnippet>2549</a>        description = <span class="string">"Optional valid-time window lower bound (ISO 8601 / RFC 3339 or \
+<a href=#2550 id=2550 data-nosnippet>2550</a>                             microseconds); both window bounds must be supplied together."
+<a href=#2551 id=2551 data-nosnippet>2551</a>    </span>)]
+<a href=#2552 id=2552 data-nosnippet>2552</a>    </span><span class="kw">pub </span>valid_time_start: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2553 id=2553 data-nosnippet>2553</a>    <span class="doccomment">/// Valid-time window upper bound.
+<a href=#2554 id=2554 data-nosnippet>2554</a>    </span><span class="attr">#[serde(default)]
+<a href=#2555 id=2555 data-nosnippet>2555</a>    #[schemars(description = <span class="string">"Optional valid-time window upper bound."</span>)]
+<a href=#2556 id=2556 data-nosnippet>2556</a>    </span><span class="kw">pub </span>valid_time_end: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2557 id=2557 data-nosnippet>2557</a>
+<a href=#2558 id=2558 data-nosnippet>2558</a>    <span class="doccomment">/// Keep only contradictions whose divergence transaction-time is in this
+<a href=#2559 id=2559 data-nosnippet>2559</a>    /// window.
+<a href=#2560 id=2560 data-nosnippet>2560</a>    </span><span class="attr">#[serde(default)]
+<a href=#2561 id=2561 data-nosnippet>2561</a>    #[schemars(
+<a href=#2562 id=2562 data-nosnippet>2562</a>        description = <span class="string">"Optional transaction-time window lower bound; both bounds together."
+<a href=#2563 id=2563 data-nosnippet>2563</a>    </span>)]
+<a href=#2564 id=2564 data-nosnippet>2564</a>    </span><span class="kw">pub </span>transaction_time_start: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2565 id=2565 data-nosnippet>2565</a>    <span class="doccomment">/// Transaction-time window upper bound.
+<a href=#2566 id=2566 data-nosnippet>2566</a>    </span><span class="attr">#[serde(default)]
+<a href=#2567 id=2567 data-nosnippet>2567</a>    #[schemars(description = <span class="string">"Optional transaction-time window upper bound."</span>)]
+<a href=#2568 id=2568 data-nosnippet>2568</a>    </span><span class="kw">pub </span>transaction_time_end: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2569 id=2569 data-nosnippet>2569</a>
+<a href=#2570 id=2570 data-nosnippet>2570</a>    <span class="doccomment">/// Page size (default 100, clamped to 1000).
 <a href=#2571 id=2571 data-nosnippet>2571</a>    </span><span class="attr">#[serde(default)]
-<a href=#2572 id=2572 data-nosnippet>2572</a>    #[schemars(description = <span class="string">"Optional transaction-time window upper bound."</span>)]
-<a href=#2573 id=2573 data-nosnippet>2573</a>    </span><span class="kw">pub </span>transaction_time_end: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2572 id=2572 data-nosnippet>2572</a>    #[schemars(description = <span class="string">"Page size (default 100, clamped to 1000)."</span>)]
+<a href=#2573 id=2573 data-nosnippet>2573</a>    </span><span class="kw">pub </span>limit: <span class="prelude-ty">Option</span>&lt;usize&gt;,
 <a href=#2574 id=2574 data-nosnippet>2574</a>
-<a href=#2575 id=2575 data-nosnippet>2575</a>    <span class="doccomment">/// Page size (default 100, clamped to 1000).
+<a href=#2575 id=2575 data-nosnippet>2575</a>    <span class="doccomment">/// Page offset.
 <a href=#2576 id=2576 data-nosnippet>2576</a>    </span><span class="attr">#[serde(default)]
-<a href=#2577 id=2577 data-nosnippet>2577</a>    #[schemars(description = <span class="string">"Page size (default 100, clamped to 1000)."</span>)]
-<a href=#2578 id=2578 data-nosnippet>2578</a>    </span><span class="kw">pub </span>limit: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#2579 id=2579 data-nosnippet>2579</a>
-<a href=#2580 id=2580 data-nosnippet>2580</a>    <span class="doccomment">/// Page offset.
-<a href=#2581 id=2581 data-nosnippet>2581</a>    </span><span class="attr">#[serde(default)]
-<a href=#2582 id=2582 data-nosnippet>2582</a>    #[schemars(description = <span class="string">"Page offset for pagination (default 0)."</span>)]
-<a href=#2583 id=2583 data-nosnippet>2583</a>    </span><span class="kw">pub </span>offset: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#2584 id=2584 data-nosnippet>2584</a>}
-<a href=#2585 id=2585 data-nosnippet>2585</a>
-<a href=#2586 id=2586 data-nosnippet>2586</a><span class="kw">fn </span>default_entity_kind_scope() -&gt; String {
-<a href=#2587 id=2587 data-nosnippet>2587</a>    <span class="string">"both"</span>.to_string()
-<a href=#2588 id=2588 data-nosnippet>2588</a>}
-<a href=#2589 id=2589 data-nosnippet>2589</a>
-<a href=#2590 id=2590 data-nosnippet>2590</a><span class="comment">// ============================================================================
-<a href=#2591 id=2591 data-nosnippet>2591</a>// Counterfactual replay (Issue #3357, `semantic-temporal`)
-<a href=#2592 id=2592 data-nosnippet>2592</a>// ============================================================================
-<a href=#2593 id=2593 data-nosnippet>2593</a>
-<a href=#2594 id=2594 data-nosnippet>2594</a></span><span class="doccomment">/// Request to replay history excluding a source (`counterfactual_replay`,
-<a href=#2595 id=2595 data-nosnippet>2595</a>/// Read). The real database is never mutated; the response reports the
-<a href=#2596 id=2596 data-nosnippet>2596</a>/// blast-radius divergence and carries a `counterfactual: true` marker.
-<a href=#2597 id=2597 data-nosnippet>2597</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-<a href=#2598 id=2598 data-nosnippet>2598</a></span><span class="kw">pub struct </span>CounterfactualReplayRequest {
-<a href=#2599 id=2599 data-nosnippet>2599</a>    <span class="doccomment">/// A human-readable name for the counterfactual view.
-<a href=#2600 id=2600 data-nosnippet>2600</a>    </span><span class="attr">#[schemars(description = <span class="string">"A human-readable name for the counterfactual view."</span>)]
-<a href=#2601 id=2601 data-nosnippet>2601</a>    </span><span class="kw">pub </span>name: String,
-<a href=#2602 id=2602 data-nosnippet>2602</a>
-<a href=#2603 id=2603 data-nosnippet>2603</a>    <span class="doccomment">/// Exclude all writes attributed to this single source.
-<a href=#2604 id=2604 data-nosnippet>2604</a>    </span><span class="attr">#[serde(default)]
-<a href=#2605 id=2605 data-nosnippet>2605</a>    #[schemars(
-<a href=#2606 id=2606 data-nosnippet>2606</a>        description = <span class="string">"Exclude all writes attributed to this single source. Provide \
-<a href=#2607 id=2607 data-nosnippet>2607</a>                             exactly one of exclude_source or exclude_sources."
-<a href=#2608 id=2608 data-nosnippet>2608</a>    </span>)]
-<a href=#2609 id=2609 data-nosnippet>2609</a>    </span><span class="kw">pub </span>exclude_source: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#2610 id=2610 data-nosnippet>2610</a>
-<a href=#2611 id=2611 data-nosnippet>2611</a>    <span class="doccomment">/// Exclude all writes attributed to any source in this set (any-of).
-<a href=#2612 id=2612 data-nosnippet>2612</a>    </span><span class="attr">#[serde(default)]
-<a href=#2613 id=2613 data-nosnippet>2613</a>    #[schemars(
-<a href=#2614 id=2614 data-nosnippet>2614</a>        description = <span class="string">"Exclude all writes attributed to any source in this set (any-of). \
-<a href=#2615 id=2615 data-nosnippet>2615</a>                             Provide exactly one of exclude_source or exclude_sources."
-<a href=#2616 id=2616 data-nosnippet>2616</a>    </span>)]
-<a href=#2617 id=2617 data-nosnippet>2617</a>    </span><span class="kw">pub </span>exclude_sources: <span class="prelude-ty">Option</span>&lt;Vec&lt;String&gt;&gt;,
-<a href=#2618 id=2618 data-nosnippet>2618</a>
-<a href=#2619 id=2619 data-nosnippet>2619</a>    <span class="doccomment">/// Bound exclusion to writes recorded at or after this transaction time.
-<a href=#2620 id=2620 data-nosnippet>2620</a>    </span><span class="attr">#[serde(default)]
-<a href=#2621 id=2621 data-nosnippet>2621</a>    #[schemars(
-<a href=#2622 id=2622 data-nosnippet>2622</a>        description = <span class="string">"Optional inclusive lower bound (ISO 8601 / RFC 3339 or microseconds) \
-<a href=#2623 id=2623 data-nosnippet>2623</a>                             on a write's transaction time for it to be excluded."
-<a href=#2624 id=2624 data-nosnippet>2624</a>    </span>)]
-<a href=#2625 id=2625 data-nosnippet>2625</a>    </span><span class="kw">pub </span>within_transaction_from: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#2626 id=2626 data-nosnippet>2626</a>
-<a href=#2627 id=2627 data-nosnippet>2627</a>    <span class="doccomment">/// Bound exclusion to writes recorded before this transaction time.
-<a href=#2628 id=2628 data-nosnippet>2628</a>    </span><span class="attr">#[serde(default)]
-<a href=#2629 id=2629 data-nosnippet>2629</a>    #[schemars(
-<a href=#2630 id=2630 data-nosnippet>2630</a>        description = <span class="string">"Optional exclusive upper bound (ISO 8601 / RFC 3339 or microseconds) \
-<a href=#2631 id=2631 data-nosnippet>2631</a>                             on a write's transaction time for it to be excluded."
-<a href=#2632 id=2632 data-nosnippet>2632</a>    </span>)]
-<a href=#2633 id=2633 data-nosnippet>2633</a>    </span><span class="kw">pub </span>within_transaction_to: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#2634 id=2634 data-nosnippet>2634</a>
-<a href=#2635 id=2635 data-nosnippet>2635</a>    <span class="doccomment">/// Maximum recorded versions to materialize before failing fast.
-<a href=#2636 id=2636 data-nosnippet>2636</a>    </span><span class="attr">#[serde(default)]
-<a href=#2637 id=2637 data-nosnippet>2637</a>    #[schemars(
-<a href=#2638 id=2638 data-nosnippet>2638</a>        description = <span class="string">"Optional cap on recorded versions to materialize; exceeding it is a \
-<a href=#2639 id=2639 data-nosnippet>2639</a>                             FAILED_PRECONDITION (history too large)."
-<a href=#2640 id=2640 data-nosnippet>2640</a>    </span>)]
-<a href=#2641 id=2641 data-nosnippet>2641</a>    </span><span class="kw">pub </span>max_replay_versions: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#2642 id=2642 data-nosnippet>2642</a>}
-<a href=#2643 id=2643 data-nosnippet>2643</a>
-<a href=#2644 id=2644 data-nosnippet>2644</a><span class="comment">// ============================================================================
-<a href=#2645 id=2645 data-nosnippet>2645</a>// Trust propagation (Issue #3382, `semantic-reasoning`)
-<a href=#2646 id=2646 data-nosnippet>2646</a>// ============================================================================
-<a href=#2647 id=2647 data-nosnippet>2647</a>
-<a href=#2648 id=2648 data-nosnippet>2648</a></span><span class="doccomment">/// Request for a computed-trust breakdown (`trust_breakdown`, Read).
-<a href=#2649 id=2649 data-nosnippet>2649</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-<a href=#2650 id=2650 data-nosnippet>2650</a></span><span class="kw">pub struct </span>TrustBreakdownRequest {
-<a href=#2651 id=2651 data-nosnippet>2651</a>    <span class="doccomment">/// The root fact's entity kind: 'node' or 'edge'.
-<a href=#2652 id=2652 data-nosnippet>2652</a>    </span><span class="attr">#[schemars(description = <span class="string">"The root fact's entity kind: 'node' or 'edge'."</span>)]
-<a href=#2653 id=2653 data-nosnippet>2653</a>    </span><span class="kw">pub </span>entity_kind: String,
-<a href=#2654 id=2654 data-nosnippet>2654</a>
-<a href=#2655 id=2655 data-nosnippet>2655</a>    <span class="doccomment">/// The root entity's id.
-<a href=#2656 id=2656 data-nosnippet>2656</a>    </span><span class="attr">#[schemars(description = <span class="string">"The root entity's id (node id or edge id per entity_kind)."</span>)]
-<a href=#2657 id=2657 data-nosnippet>2657</a>    </span><span class="kw">pub </span>id: u64,
-<a href=#2658 id=2658 data-nosnippet>2658</a>
-<a href=#2659 id=2659 data-nosnippet>2659</a>    <span class="doccomment">/// The root fact's version id (trust is version-pinned).
-<a href=#2660 id=2660 data-nosnippet>2660</a>    </span><span class="attr">#[schemars(
-<a href=#2661 id=2661 data-nosnippet>2661</a>        description = <span class="string">"The root fact's version id. Trust is version-pinned; use the \
-<a href=#2662 id=2662 data-nosnippet>2662</a>                             version whose computed-confidence breakdown you want."
-<a href=#2663 id=2663 data-nosnippet>2663</a>    </span>)]
-<a href=#2664 id=2664 data-nosnippet>2664</a>    </span><span class="kw">pub </span>version: u64,
-<a href=#2665 id=2665 data-nosnippet>2665</a>
-<a href=#2666 id=2666 data-nosnippet>2666</a>    <span class="doccomment">/// Maximum transitive depth to expand before truncating.
-<a href=#2667 id=2667 data-nosnippet>2667</a>    </span><span class="attr">#[serde(default)]
-<a href=#2668 id=2668 data-nosnippet>2668</a>    #[schemars(
-<a href=#2669 id=2669 data-nosnippet>2669</a>        description = <span class="string">"Maximum transitive depth to expand before marking a subtree \
-<a href=#2670 id=2670 data-nosnippet>2670</a>                             truncated (defaults to the store's depth cap)."
-<a href=#2671 id=2671 data-nosnippet>2671</a>    </span>)]
-<a href=#2672 id=2672 data-nosnippet>2672</a>    </span><span class="kw">pub </span>max_depth: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#2673 id=2673 data-nosnippet>2673</a>
-<a href=#2674 id=2674 data-nosnippet>2674</a>    <span class="doccomment">/// Maximum descendant nodes to serialize before truncating.
-<a href=#2675 id=2675 data-nosnippet>2675</a>    </span><span class="attr">#[serde(default)]
-<a href=#2676 id=2676 data-nosnippet>2676</a>    #[schemars(
-<a href=#2677 id=2677 data-nosnippet>2677</a>        description = <span class="string">"Maximum descendant breakdown nodes to serialize (the root is always \
-<a href=#2678 id=2678 data-nosnippet>2678</a>                             emitted and does not count); defaults to the store's node cap."
-<a href=#2679 id=2679 data-nosnippet>2679</a>    </span>)]
-<a href=#2680 id=2680 data-nosnippet>2680</a>    </span><span class="kw">pub </span>limit: <span class="prelude-ty">Option</span>&lt;usize&gt;,
-<a href=#2681 id=2681 data-nosnippet>2681</a>
-<a href=#2682 id=2682 data-nosnippet>2682</a>    <span class="doccomment">/// Optional AS OF transaction-time coordinate.
-<a href=#2683 id=2683 data-nosnippet>2683</a>    </span><span class="attr">#[serde(default)]
-<a href=#2684 id=2684 data-nosnippet>2684</a>    #[schemars(
-<a href=#2685 id=2685 data-nosnippet>2685</a>        description = <span class="string">"Optional AS OF transaction-time coordinate (ISO 8601 / RFC 3339 or \
-<a href=#2686 id=2686 data-nosnippet>2686</a>                             microseconds): evaluate lineage and confidences as recorded by then."
-<a href=#2687 id=2687 data-nosnippet>2687</a>    </span>)]
-<a href=#2688 id=2688 data-nosnippet>2688</a>    </span><span class="kw">pub </span>as_of_transaction_time: <span class="prelude-ty">Option</span>&lt;String&gt;,
-<a href=#2689 id=2689 data-nosnippet>2689</a>}
-<a href=#2690 id=2690 data-nosnippet>2690</a>
-<a href=#2691 id=2691 data-nosnippet>2691</a><span class="doccomment">/// Request to list active trust policies (`list_trust_policies`, Read).
-<a href=#2692 id=2692 data-nosnippet>2692</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-<a href=#2693 id=2693 data-nosnippet>2693</a></span><span class="kw">pub struct </span>ListTrustPoliciesRequest {}
+<a href=#2577 id=2577 data-nosnippet>2577</a>    #[schemars(description = <span class="string">"Page offset for pagination (default 0)."</span>)]
+<a href=#2578 id=2578 data-nosnippet>2578</a>    </span><span class="kw">pub </span>offset: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#2579 id=2579 data-nosnippet>2579</a>}
+<a href=#2580 id=2580 data-nosnippet>2580</a>
+<a href=#2581 id=2581 data-nosnippet>2581</a><span class="kw">fn </span>default_entity_kind_scope() -&gt; String {
+<a href=#2582 id=2582 data-nosnippet>2582</a>    <span class="string">"both"</span>.to_string()
+<a href=#2583 id=2583 data-nosnippet>2583</a>}
+<a href=#2584 id=2584 data-nosnippet>2584</a>
+<a href=#2585 id=2585 data-nosnippet>2585</a><span class="comment">// ============================================================================
+<a href=#2586 id=2586 data-nosnippet>2586</a>// Counterfactual replay (Issue #3357, `semantic-temporal`)
+<a href=#2587 id=2587 data-nosnippet>2587</a>// ============================================================================
+<a href=#2588 id=2588 data-nosnippet>2588</a>
+<a href=#2589 id=2589 data-nosnippet>2589</a></span><span class="doccomment">/// Request to replay history excluding a source (`counterfactual_replay`,
+<a href=#2590 id=2590 data-nosnippet>2590</a>/// Read). The real database is never mutated; the response reports the
+<a href=#2591 id=2591 data-nosnippet>2591</a>/// blast-radius divergence and carries a `counterfactual: true` marker.
+<a href=#2592 id=2592 data-nosnippet>2592</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+<a href=#2593 id=2593 data-nosnippet>2593</a></span><span class="kw">pub struct </span>CounterfactualReplayRequest {
+<a href=#2594 id=2594 data-nosnippet>2594</a>    <span class="doccomment">/// A human-readable name for the counterfactual view.
+<a href=#2595 id=2595 data-nosnippet>2595</a>    </span><span class="attr">#[schemars(description = <span class="string">"A human-readable name for the counterfactual view."</span>)]
+<a href=#2596 id=2596 data-nosnippet>2596</a>    </span><span class="kw">pub </span>name: String,
+<a href=#2597 id=2597 data-nosnippet>2597</a>
+<a href=#2598 id=2598 data-nosnippet>2598</a>    <span class="doccomment">/// Exclude all writes attributed to this single source.
+<a href=#2599 id=2599 data-nosnippet>2599</a>    </span><span class="attr">#[serde(default)]
+<a href=#2600 id=2600 data-nosnippet>2600</a>    #[schemars(
+<a href=#2601 id=2601 data-nosnippet>2601</a>        description = <span class="string">"Exclude all writes attributed to this single source. Provide \
+<a href=#2602 id=2602 data-nosnippet>2602</a>                             exactly one of exclude_source or exclude_sources."
+<a href=#2603 id=2603 data-nosnippet>2603</a>    </span>)]
+<a href=#2604 id=2604 data-nosnippet>2604</a>    </span><span class="kw">pub </span>exclude_source: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2605 id=2605 data-nosnippet>2605</a>
+<a href=#2606 id=2606 data-nosnippet>2606</a>    <span class="doccomment">/// Exclude all writes attributed to any source in this set (any-of).
+<a href=#2607 id=2607 data-nosnippet>2607</a>    </span><span class="attr">#[serde(default)]
+<a href=#2608 id=2608 data-nosnippet>2608</a>    #[schemars(
+<a href=#2609 id=2609 data-nosnippet>2609</a>        description = <span class="string">"Exclude all writes attributed to any source in this set (any-of). \
+<a href=#2610 id=2610 data-nosnippet>2610</a>                             Provide exactly one of exclude_source or exclude_sources."
+<a href=#2611 id=2611 data-nosnippet>2611</a>    </span>)]
+<a href=#2612 id=2612 data-nosnippet>2612</a>    </span><span class="kw">pub </span>exclude_sources: <span class="prelude-ty">Option</span>&lt;Vec&lt;String&gt;&gt;,
+<a href=#2613 id=2613 data-nosnippet>2613</a>
+<a href=#2614 id=2614 data-nosnippet>2614</a>    <span class="doccomment">/// Bound exclusion to writes recorded at or after this transaction time.
+<a href=#2615 id=2615 data-nosnippet>2615</a>    </span><span class="attr">#[serde(default)]
+<a href=#2616 id=2616 data-nosnippet>2616</a>    #[schemars(
+<a href=#2617 id=2617 data-nosnippet>2617</a>        description = <span class="string">"Optional inclusive lower bound (ISO 8601 / RFC 3339 or microseconds) \
+<a href=#2618 id=2618 data-nosnippet>2618</a>                             on a write's transaction time for it to be excluded."
+<a href=#2619 id=2619 data-nosnippet>2619</a>    </span>)]
+<a href=#2620 id=2620 data-nosnippet>2620</a>    </span><span class="kw">pub </span>within_transaction_from: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2621 id=2621 data-nosnippet>2621</a>
+<a href=#2622 id=2622 data-nosnippet>2622</a>    <span class="doccomment">/// Bound exclusion to writes recorded before this transaction time.
+<a href=#2623 id=2623 data-nosnippet>2623</a>    </span><span class="attr">#[serde(default)]
+<a href=#2624 id=2624 data-nosnippet>2624</a>    #[schemars(
+<a href=#2625 id=2625 data-nosnippet>2625</a>        description = <span class="string">"Optional exclusive upper bound (ISO 8601 / RFC 3339 or microseconds) \
+<a href=#2626 id=2626 data-nosnippet>2626</a>                             on a write's transaction time for it to be excluded."
+<a href=#2627 id=2627 data-nosnippet>2627</a>    </span>)]
+<a href=#2628 id=2628 data-nosnippet>2628</a>    </span><span class="kw">pub </span>within_transaction_to: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2629 id=2629 data-nosnippet>2629</a>
+<a href=#2630 id=2630 data-nosnippet>2630</a>    <span class="doccomment">/// Maximum recorded versions to materialize before failing fast.
+<a href=#2631 id=2631 data-nosnippet>2631</a>    </span><span class="attr">#[serde(default)]
+<a href=#2632 id=2632 data-nosnippet>2632</a>    #[schemars(
+<a href=#2633 id=2633 data-nosnippet>2633</a>        description = <span class="string">"Optional cap on recorded versions to materialize; exceeding it is a \
+<a href=#2634 id=2634 data-nosnippet>2634</a>                             FAILED_PRECONDITION (history too large)."
+<a href=#2635 id=2635 data-nosnippet>2635</a>    </span>)]
+<a href=#2636 id=2636 data-nosnippet>2636</a>    </span><span class="kw">pub </span>max_replay_versions: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#2637 id=2637 data-nosnippet>2637</a>}
+<a href=#2638 id=2638 data-nosnippet>2638</a>
+<a href=#2639 id=2639 data-nosnippet>2639</a><span class="comment">// ============================================================================
+<a href=#2640 id=2640 data-nosnippet>2640</a>// Trust propagation (Issue #3382, `semantic-reasoning`)
+<a href=#2641 id=2641 data-nosnippet>2641</a>// ============================================================================
+<a href=#2642 id=2642 data-nosnippet>2642</a>
+<a href=#2643 id=2643 data-nosnippet>2643</a></span><span class="doccomment">/// Request for a computed-trust breakdown (`trust_breakdown`, Read).
+<a href=#2644 id=2644 data-nosnippet>2644</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+<a href=#2645 id=2645 data-nosnippet>2645</a></span><span class="kw">pub struct </span>TrustBreakdownRequest {
+<a href=#2646 id=2646 data-nosnippet>2646</a>    <span class="doccomment">/// The root fact's entity kind: 'node' or 'edge'.
+<a href=#2647 id=2647 data-nosnippet>2647</a>    </span><span class="attr">#[schemars(description = <span class="string">"The root fact's entity kind: 'node' or 'edge'."</span>)]
+<a href=#2648 id=2648 data-nosnippet>2648</a>    </span><span class="kw">pub </span>entity_kind: String,
+<a href=#2649 id=2649 data-nosnippet>2649</a>
+<a href=#2650 id=2650 data-nosnippet>2650</a>    <span class="doccomment">/// The root entity's id.
+<a href=#2651 id=2651 data-nosnippet>2651</a>    </span><span class="attr">#[schemars(description = <span class="string">"The root entity's id (node id or edge id per entity_kind)."</span>)]
+<a href=#2652 id=2652 data-nosnippet>2652</a>    </span><span class="kw">pub </span>id: u64,
+<a href=#2653 id=2653 data-nosnippet>2653</a>
+<a href=#2654 id=2654 data-nosnippet>2654</a>    <span class="doccomment">/// The root fact's version id (trust is version-pinned).
+<a href=#2655 id=2655 data-nosnippet>2655</a>    </span><span class="attr">#[schemars(
+<a href=#2656 id=2656 data-nosnippet>2656</a>        description = <span class="string">"The root fact's version id. Trust is version-pinned; use the \
+<a href=#2657 id=2657 data-nosnippet>2657</a>                             version whose computed-confidence breakdown you want."
+<a href=#2658 id=2658 data-nosnippet>2658</a>    </span>)]
+<a href=#2659 id=2659 data-nosnippet>2659</a>    </span><span class="kw">pub </span>version: u64,
+<a href=#2660 id=2660 data-nosnippet>2660</a>
+<a href=#2661 id=2661 data-nosnippet>2661</a>    <span class="doccomment">/// Maximum transitive depth to expand before truncating.
+<a href=#2662 id=2662 data-nosnippet>2662</a>    </span><span class="attr">#[serde(default)]
+<a href=#2663 id=2663 data-nosnippet>2663</a>    #[schemars(
+<a href=#2664 id=2664 data-nosnippet>2664</a>        description = <span class="string">"Maximum transitive depth to expand before marking a subtree \
+<a href=#2665 id=2665 data-nosnippet>2665</a>                             truncated (defaults to the store's depth cap)."
+<a href=#2666 id=2666 data-nosnippet>2666</a>    </span>)]
+<a href=#2667 id=2667 data-nosnippet>2667</a>    </span><span class="kw">pub </span>max_depth: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#2668 id=2668 data-nosnippet>2668</a>
+<a href=#2669 id=2669 data-nosnippet>2669</a>    <span class="doccomment">/// Maximum descendant nodes to serialize before truncating.
+<a href=#2670 id=2670 data-nosnippet>2670</a>    </span><span class="attr">#[serde(default)]
+<a href=#2671 id=2671 data-nosnippet>2671</a>    #[schemars(
+<a href=#2672 id=2672 data-nosnippet>2672</a>        description = <span class="string">"Maximum descendant breakdown nodes to serialize (the root is always \
+<a href=#2673 id=2673 data-nosnippet>2673</a>                             emitted and does not count); defaults to the store's node cap."
+<a href=#2674 id=2674 data-nosnippet>2674</a>    </span>)]
+<a href=#2675 id=2675 data-nosnippet>2675</a>    </span><span class="kw">pub </span>limit: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#2676 id=2676 data-nosnippet>2676</a>
+<a href=#2677 id=2677 data-nosnippet>2677</a>    <span class="doccomment">/// Optional AS OF transaction-time coordinate.
+<a href=#2678 id=2678 data-nosnippet>2678</a>    </span><span class="attr">#[serde(default)]
+<a href=#2679 id=2679 data-nosnippet>2679</a>    #[schemars(
+<a href=#2680 id=2680 data-nosnippet>2680</a>        description = <span class="string">"Optional AS OF transaction-time coordinate (ISO 8601 / RFC 3339 or \
+<a href=#2681 id=2681 data-nosnippet>2681</a>                             microseconds): evaluate lineage and confidences as recorded by then."
+<a href=#2682 id=2682 data-nosnippet>2682</a>    </span>)]
+<a href=#2683 id=2683 data-nosnippet>2683</a>    </span><span class="kw">pub </span>as_of_transaction_time: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#2684 id=2684 data-nosnippet>2684</a>}
+<a href=#2685 id=2685 data-nosnippet>2685</a>
+<a href=#2686 id=2686 data-nosnippet>2686</a><span class="doccomment">/// Request to list active trust policies (`list_trust_policies`, Read).
+<a href=#2687 id=2687 data-nosnippet>2687</a></span><span class="attr">#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+<a href=#2688 id=2688 data-nosnippet>2688</a></span><span class="kw">pub struct </span>ListTrustPoliciesRequest {}
 </code></pre></div></section></main></body></html>
