@@ -133,6 +133,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`UnaryOp::Traverse`, `OptionalStep::Traverse`,
   `PhysicalOp::IndexedTraversal`, `OptionalPhysicalStep::Traverse`) is now
   `labels: Vec<String>`, where empty means every edge (Issue #4120).
+- Cypher `SKIP` with `LIMIT` pages a vector `ORDER BY`. The ranking kept only
+  `LIMIT` rows and `SKIP` then dropped them, so page 2 of a ranked search was
+  always empty (#4186).
 - Unique constraints bind after replica promotion (#4059). A promoted replica
   accepted a duplicate of a replicated value, and could refuse a value that
   replication had freed. Promotion now rebuilds the reservations from current
