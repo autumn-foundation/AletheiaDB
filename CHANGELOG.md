@@ -54,6 +54,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Read-only.
 ### Fixed
 
+- A variable-length hop with a minimum of 0 includes the start node, in Cypher
+  and AQL. `MATCH (c)-[:PARENT_OF*0..3]->(d)` left out `c` itself, and `*0`
+  matched nothing (Issue #4202).
+- The Cypher example with `FOR SYSTEM_TIME AS OF` in the MCP `query` guide
+  parses. It had `WHERE` after the temporal clause, which the parser refuses.
 - The `aletheia` CLI uses the same check as the servers to decide whether a
   live daemon owns a data directory. On Windows its own copy ran whichever
   `tasklist` came first in the search order, and read a failed run as "no

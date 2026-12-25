@@ -190,7 +190,7 @@ Previously this required ≥4 structured calls (resolve Alice → traverse `KNOW
 // tools/call -> "query"
 {
   "language": "cypher",
-  "query": "MATCH (a:Person {name: $name})-[:KNOWS]->(:Person)-[:VIEWED]->(p:Product) FOR SYSTEM_TIME AS OF '2026-06-01T00:00:00Z' WHERE p.price < 100 RETURN p ORDER BY p.price",
+  "query": "MATCH (a:Person {name: $name})-[:KNOWS]->(:Person)-[:VIEWED]->(p:Product) WHERE p.price < 100 FOR SYSTEM_TIME AS OF '2026-06-01T00:00:00Z' RETURN p ORDER BY p.price",
   "params": { "name": "Alice" },
   "limit": 20
 }

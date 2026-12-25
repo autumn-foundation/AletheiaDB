@@ -2080,11 +2080,9 @@ impl ResultIterator for TraversalIterator {
                 }
 
                 // Then, if this node's depth falls within [min_depth, depth],
-                // yield it. The depth-0 start node is never emitted.
-                if current_depth >= 1
-                    && current_depth >= self.min_depth
-                    && current_depth <= self.depth
-                {
+                // yield it. The start node is at depth 0, so only a minimum of
+                // 0 (`*0..n`) yields it.
+                if current_depth >= self.min_depth && current_depth <= self.depth {
                     // Reconstruct the target node at the query's bi-temporal
                     // coordinate (Issue #3622 F3): under a temporal context the
                     // node is read AS-OF the coordinate, symmetric with the
