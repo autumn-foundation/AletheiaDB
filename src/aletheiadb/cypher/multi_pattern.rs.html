@@ -83,7 +83,7 @@
 <a href=#83 id=83 data-nosnippet>83</a><span class="kw">use </span><span class="kw">crate</span>::core::property::PropertyValue;
 <a href=#84 id=84 data-nosnippet>84</a><span class="kw">use </span><span class="kw">crate</span>::core::property::numeric::{cmp_int_float, query_eq};
 <a href=#85 id=85 data-nosnippet>85</a><span class="kw">use </span><span class="kw">crate</span>::db::AletheiaDB;
-<a href=#86 id=86 data-nosnippet>86</a><span class="kw">use </span><span class="kw">crate</span>::query::executor::iterators::ResolvedKeys;
+<a href=#86 id=86 data-nosnippet>86</a><span class="kw">use </span><span class="kw">crate</span>::query::executor::iterators::{ResolvedKeys, ValueKey};
 <a href=#87 id=87 data-nosnippet>87</a><span class="kw">use </span><span class="kw">crate</span>::query::executor::{EntityResult, QueryResults, QueryRow, ResultIterator};
 <a href=#88 id=88 data-nosnippet>88</a><span class="kw">use </span><span class="kw">crate</span>::query::limits::{LimitDimension, QueryResourceLimits};
 <a href=#89 id=89 data-nosnippet>89</a>
@@ -2162,80 +2162,72 @@
 <a href=#2162 id=2162 data-nosnippet>2162</a>        .unwrap_or(Ordering::Equal)
 <a href=#2163 id=2163 data-nosnippet>2163</a>}
 <a href=#2164 id=2164 data-nosnippet>2164</a>
-<a href=#2165 id=2165 data-nosnippet>2165</a><span class="doccomment">/// Compute a stable string identity for a projected row, used for `DISTINCT`
-<a href=#2166 id=2166 data-nosnippet>2166</a>/// dedup: bound entity ids plus scalar column values.
-<a href=#2167 id=2167 data-nosnippet>2167</a>///
-<a href=#2168 id=2168 data-nosnippet>2168</a>/// A string key is used because [`PropertyValue`] contains float/vector
-<a href=#2169 id=2169 data-nosnippet>2169</a>/// payloads and does not implement `Hash`/`Eq`; the `{:?}` rendering is
-<a href=#2170 id=2170 data-nosnippet>2170</a>/// deterministic, so equal rows produce equal keys.
-<a href=#2171 id=2171 data-nosnippet>2171</a></span><span class="kw">fn </span>row_dedup_key(row: <span class="kw-2">&amp;</span>QueryRow) -&gt; String {
-<a href=#2172 id=2172 data-nosnippet>2172</a>    <span class="kw">let </span><span class="kw-2">mut </span>key = String::new();
-<a href=#2173 id=2173 data-nosnippet>2173</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(bindings) = <span class="kw-2">&amp;</span>row.bindings {
-<a href=#2174 id=2174 data-nosnippet>2174</a>        <span class="kw">for </span>(name, entity) <span class="kw">in </span>bindings {
-<a href=#2175 id=2175 data-nosnippet>2175</a>            <span class="kw">let </span>(kind, id) = entity_kind_id(entity);
-<a href=#2176 id=2176 data-nosnippet>2176</a>            key.push_str(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"b:{name}={kind}:{id};"</span>));
-<a href=#2177 id=2177 data-nosnippet>2177</a>        }
-<a href=#2178 id=2178 data-nosnippet>2178</a>    }
-<a href=#2179 id=2179 data-nosnippet>2179</a>    <span class="kw">if let </span><span class="prelude-val">Some</span>(columns) = <span class="kw-2">&amp;</span>row.columns {
-<a href=#2180 id=2180 data-nosnippet>2180</a>        <span class="kw">for </span>(name, value) <span class="kw">in </span>columns {
-<a href=#2181 id=2181 data-nosnippet>2181</a>            key.push_str(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"c:{name}={value:?};"</span>));
-<a href=#2182 id=2182 data-nosnippet>2182</a>        }
-<a href=#2183 id=2183 data-nosnippet>2183</a>    }
-<a href=#2184 id=2184 data-nosnippet>2184</a>    key
-<a href=#2185 id=2185 data-nosnippet>2185</a>}
-<a href=#2186 id=2186 data-nosnippet>2186</a>
-<a href=#2187 id=2187 data-nosnippet>2187</a><span class="doccomment">/// A `(kind_tag, id)` identity for an entity result.
-<a href=#2188 id=2188 data-nosnippet>2188</a></span><span class="kw">fn </span>entity_kind_id(entity: <span class="kw-2">&amp;</span>EntityResult) -&gt; (u8, u64) {
-<a href=#2189 id=2189 data-nosnippet>2189</a>    <span class="kw">match </span>entity {
-<a href=#2190 id=2190 data-nosnippet>2190</a>        EntityResult::Node(n) =&gt; (<span class="number">0</span>, n.id.as_u64()),
-<a href=#2191 id=2191 data-nosnippet>2191</a>        EntityResult::NodeId(id) =&gt; (<span class="number">0</span>, id.as_u64()),
-<a href=#2192 id=2192 data-nosnippet>2192</a>        EntityResult::Edge(e) =&gt; (<span class="number">1</span>, e.id.as_u64()),
-<a href=#2193 id=2193 data-nosnippet>2193</a>        EntityResult::EdgeId(id) =&gt; (<span class="number">1</span>, id.as_u64()),
-<a href=#2194 id=2194 data-nosnippet>2194</a>        EntityResult::Null =&gt; (<span class="number">2</span>, <span class="number">0</span>),
-<a href=#2195 id=2195 data-nosnippet>2195</a>    }
-<a href=#2196 id=2196 data-nosnippet>2196</a>}
-<a href=#2197 id=2197 data-nosnippet>2197</a>
-<a href=#2198 id=2198 data-nosnippet>2198</a><span class="doccomment">/// Deduplicate projected rows by their stable key (first occurrence wins),
-<a href=#2199 id=2199 data-nosnippet>2199</a>/// using a [`HashSet`] for O(n) total work (FIX #8).
-<a href=#2200 id=2200 data-nosnippet>2200</a></span><span class="kw">fn </span>distinct_rows(rows: Vec&lt;(Binding, QueryRow)&gt;) -&gt; Vec&lt;(Binding, QueryRow)&gt; {
-<a href=#2201 id=2201 data-nosnippet>2201</a>    <span class="kw">let </span><span class="kw-2">mut </span>seen: HashSet&lt;String&gt; = HashSet::with_capacity(rows.len());
-<a href=#2202 id=2202 data-nosnippet>2202</a>    <span class="kw">let </span><span class="kw-2">mut </span>out = Vec::with_capacity(rows.len());
-<a href=#2203 id=2203 data-nosnippet>2203</a>    <span class="kw">for </span>(binding, row) <span class="kw">in </span>rows {
-<a href=#2204 id=2204 data-nosnippet>2204</a>        <span class="kw">if </span>seen.insert(row_dedup_key(<span class="kw-2">&amp;</span>row)) {
-<a href=#2205 id=2205 data-nosnippet>2205</a>            out.push((binding, row));
-<a href=#2206 id=2206 data-nosnippet>2206</a>        }
-<a href=#2207 id=2207 data-nosnippet>2207</a>    }
-<a href=#2208 id=2208 data-nosnippet>2208</a>    out
-<a href=#2209 id=2209 data-nosnippet>2209</a>}
-<a href=#2210 id=2210 data-nosnippet>2210</a>
-<a href=#2211 id=2211 data-nosnippet>2211</a><span class="comment">// ---------------------------------------------------------------------------
-<a href=#2212 id=2212 data-nosnippet>2212</a>// Result iterator
-<a href=#2213 id=2213 data-nosnippet>2213</a>// ---------------------------------------------------------------------------
-<a href=#2214 id=2214 data-nosnippet>2214</a>
-<a href=#2215 id=2215 data-nosnippet>2215</a></span><span class="doccomment">/// A vector-backed [`ResultIterator`] wrapping pre-computed rows.
-<a href=#2216 id=2216 data-nosnippet>2216</a></span><span class="kw">struct </span>VecResultIterator {
-<a href=#2217 id=2217 data-nosnippet>2217</a>    rows: std::vec::IntoIter&lt;QueryRow&gt;,
+<a href=#2165 id=2165 data-nosnippet>2165</a><span class="doccomment">/// The identity of a projected row for `DISTINCT`: its bound entities, then
+<a href=#2166 id=2166 data-nosnippet>2166</a>/// its column values. Every row of one statement has the same bindings and
+<a href=#2167 id=2167 data-nosnippet>2167</a>/// columns in the same order, so their names add nothing.
+<a href=#2168 id=2168 data-nosnippet>2168</a></span><span class="kw">type </span>RowKey = (Vec&lt;(u8, u64)&gt;, Vec&lt;ValueKey&gt;);
+<a href=#2169 id=2169 data-nosnippet>2169</a>
+<a href=#2170 id=2170 data-nosnippet>2170</a><span class="kw">fn </span>row_dedup_key(row: <span class="kw-2">&amp;</span>QueryRow) -&gt; RowKey {
+<a href=#2171 id=2171 data-nosnippet>2171</a>    <span class="kw">let </span>entities = row.bindings.iter().flatten();
+<a href=#2172 id=2172 data-nosnippet>2172</a>    <span class="kw">let </span>columns = row.columns.iter().flatten();
+<a href=#2173 id=2173 data-nosnippet>2173</a>    (
+<a href=#2174 id=2174 data-nosnippet>2174</a>        entities.map(|(<span class="kw">_</span>, e)| entity_kind_id(e)).collect(),
+<a href=#2175 id=2175 data-nosnippet>2175</a>        columns.map(|(<span class="kw">_</span>, v)| ValueKey::new(v)).collect(),
+<a href=#2176 id=2176 data-nosnippet>2176</a>    )
+<a href=#2177 id=2177 data-nosnippet>2177</a>}
+<a href=#2178 id=2178 data-nosnippet>2178</a>
+<a href=#2179 id=2179 data-nosnippet>2179</a><span class="doccomment">/// A `(kind_tag, id)` identity for an entity result.
+<a href=#2180 id=2180 data-nosnippet>2180</a></span><span class="kw">fn </span>entity_kind_id(entity: <span class="kw-2">&amp;</span>EntityResult) -&gt; (u8, u64) {
+<a href=#2181 id=2181 data-nosnippet>2181</a>    <span class="kw">match </span>entity {
+<a href=#2182 id=2182 data-nosnippet>2182</a>        EntityResult::Node(n) =&gt; (<span class="number">0</span>, n.id.as_u64()),
+<a href=#2183 id=2183 data-nosnippet>2183</a>        EntityResult::NodeId(id) =&gt; (<span class="number">0</span>, id.as_u64()),
+<a href=#2184 id=2184 data-nosnippet>2184</a>        EntityResult::Edge(e) =&gt; (<span class="number">1</span>, e.id.as_u64()),
+<a href=#2185 id=2185 data-nosnippet>2185</a>        EntityResult::EdgeId(id) =&gt; (<span class="number">1</span>, id.as_u64()),
+<a href=#2186 id=2186 data-nosnippet>2186</a>        EntityResult::Null =&gt; (<span class="number">2</span>, <span class="number">0</span>),
+<a href=#2187 id=2187 data-nosnippet>2187</a>    }
+<a href=#2188 id=2188 data-nosnippet>2188</a>}
+<a href=#2189 id=2189 data-nosnippet>2189</a>
+<a href=#2190 id=2190 data-nosnippet>2190</a><span class="doccomment">/// Deduplicate projected rows by their stable key (first occurrence wins),
+<a href=#2191 id=2191 data-nosnippet>2191</a>/// using a [`HashSet`] for O(n) total work (FIX #8).
+<a href=#2192 id=2192 data-nosnippet>2192</a></span><span class="kw">fn </span>distinct_rows(rows: Vec&lt;(Binding, QueryRow)&gt;) -&gt; Vec&lt;(Binding, QueryRow)&gt; {
+<a href=#2193 id=2193 data-nosnippet>2193</a>    <span class="kw">let </span><span class="kw-2">mut </span>seen: HashSet&lt;RowKey&gt; = HashSet::with_capacity(rows.len());
+<a href=#2194 id=2194 data-nosnippet>2194</a>    <span class="kw">let </span><span class="kw-2">mut </span>out = Vec::with_capacity(rows.len());
+<a href=#2195 id=2195 data-nosnippet>2195</a>    <span class="kw">for </span>(binding, row) <span class="kw">in </span>rows {
+<a href=#2196 id=2196 data-nosnippet>2196</a>        <span class="kw">if </span>seen.insert(row_dedup_key(<span class="kw-2">&amp;</span>row)) {
+<a href=#2197 id=2197 data-nosnippet>2197</a>            out.push((binding, row));
+<a href=#2198 id=2198 data-nosnippet>2198</a>        }
+<a href=#2199 id=2199 data-nosnippet>2199</a>    }
+<a href=#2200 id=2200 data-nosnippet>2200</a>    out
+<a href=#2201 id=2201 data-nosnippet>2201</a>}
+<a href=#2202 id=2202 data-nosnippet>2202</a>
+<a href=#2203 id=2203 data-nosnippet>2203</a><span class="comment">// ---------------------------------------------------------------------------
+<a href=#2204 id=2204 data-nosnippet>2204</a>// Result iterator
+<a href=#2205 id=2205 data-nosnippet>2205</a>// ---------------------------------------------------------------------------
+<a href=#2206 id=2206 data-nosnippet>2206</a>
+<a href=#2207 id=2207 data-nosnippet>2207</a></span><span class="doccomment">/// A vector-backed [`ResultIterator`] wrapping pre-computed rows.
+<a href=#2208 id=2208 data-nosnippet>2208</a></span><span class="kw">struct </span>VecResultIterator {
+<a href=#2209 id=2209 data-nosnippet>2209</a>    rows: std::vec::IntoIter&lt;QueryRow&gt;,
+<a href=#2210 id=2210 data-nosnippet>2210</a>}
+<a href=#2211 id=2211 data-nosnippet>2211</a>
+<a href=#2212 id=2212 data-nosnippet>2212</a><span class="kw">impl </span>VecResultIterator {
+<a href=#2213 id=2213 data-nosnippet>2213</a>    <span class="kw">fn </span>new(rows: Vec&lt;QueryRow&gt;) -&gt; <span class="self">Self </span>{
+<a href=#2214 id=2214 data-nosnippet>2214</a>        <span class="self">Self </span>{
+<a href=#2215 id=2215 data-nosnippet>2215</a>            rows: rows.into_iter(),
+<a href=#2216 id=2216 data-nosnippet>2216</a>        }
+<a href=#2217 id=2217 data-nosnippet>2217</a>    }
 <a href=#2218 id=2218 data-nosnippet>2218</a>}
 <a href=#2219 id=2219 data-nosnippet>2219</a>
-<a href=#2220 id=2220 data-nosnippet>2220</a><span class="kw">impl </span>VecResultIterator {
-<a href=#2221 id=2221 data-nosnippet>2221</a>    <span class="kw">fn </span>new(rows: Vec&lt;QueryRow&gt;) -&gt; <span class="self">Self </span>{
-<a href=#2222 id=2222 data-nosnippet>2222</a>        <span class="self">Self </span>{
-<a href=#2223 id=2223 data-nosnippet>2223</a>            rows: rows.into_iter(),
-<a href=#2224 id=2224 data-nosnippet>2224</a>        }
-<a href=#2225 id=2225 data-nosnippet>2225</a>    }
-<a href=#2226 id=2226 data-nosnippet>2226</a>}
-<a href=#2227 id=2227 data-nosnippet>2227</a>
-<a href=#2228 id=2228 data-nosnippet>2228</a><span class="kw">impl </span>ResultIterator <span class="kw">for </span>VecResultIterator {
-<a href=#2229 id=2229 data-nosnippet>2229</a>    <span class="kw">fn </span>next(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;CoreResult&lt;QueryRow&gt;&gt; {
-<a href=#2230 id=2230 data-nosnippet>2230</a>        <span class="self">self</span>.rows.next().map(<span class="prelude-val">Ok</span>)
-<a href=#2231 id=2231 data-nosnippet>2231</a>    }
-<a href=#2232 id=2232 data-nosnippet>2232</a>
-<a href=#2233 id=2233 data-nosnippet>2233</a>    <span class="kw">fn </span>size_hint(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; (usize, <span class="prelude-ty">Option</span>&lt;usize&gt;) {
-<a href=#2234 id=2234 data-nosnippet>2234</a>        <span class="kw">let </span>n = <span class="self">self</span>.rows.len();
-<a href=#2235 id=2235 data-nosnippet>2235</a>        (n, <span class="prelude-val">Some</span>(n))
-<a href=#2236 id=2236 data-nosnippet>2236</a>    }
-<a href=#2237 id=2237 data-nosnippet>2237</a>}
-<a href=#2238 id=2238 data-nosnippet>2238</a>
-<a href=#2239 id=2239 data-nosnippet>2239</a><span class="attr">#[cfg(test)]
-<a href=#2240 id=2240 data-nosnippet>2240</a></span><span class="kw">mod </span>tests;
+<a href=#2220 id=2220 data-nosnippet>2220</a><span class="kw">impl </span>ResultIterator <span class="kw">for </span>VecResultIterator {
+<a href=#2221 id=2221 data-nosnippet>2221</a>    <span class="kw">fn </span>next(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;CoreResult&lt;QueryRow&gt;&gt; {
+<a href=#2222 id=2222 data-nosnippet>2222</a>        <span class="self">self</span>.rows.next().map(<span class="prelude-val">Ok</span>)
+<a href=#2223 id=2223 data-nosnippet>2223</a>    }
+<a href=#2224 id=2224 data-nosnippet>2224</a>
+<a href=#2225 id=2225 data-nosnippet>2225</a>    <span class="kw">fn </span>size_hint(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; (usize, <span class="prelude-ty">Option</span>&lt;usize&gt;) {
+<a href=#2226 id=2226 data-nosnippet>2226</a>        <span class="kw">let </span>n = <span class="self">self</span>.rows.len();
+<a href=#2227 id=2227 data-nosnippet>2227</a>        (n, <span class="prelude-val">Some</span>(n))
+<a href=#2228 id=2228 data-nosnippet>2228</a>    }
+<a href=#2229 id=2229 data-nosnippet>2229</a>}
+<a href=#2230 id=2230 data-nosnippet>2230</a>
+<a href=#2231 id=2231 data-nosnippet>2231</a><span class="attr">#[cfg(test)]
+<a href=#2232 id=2232 data-nosnippet>2232</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
