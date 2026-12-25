@@ -312,6 +312,68 @@ fn control_ops_are_included_but_not_counted() {
     assert_eq!(f.entries.len(), 4);
 }
 
+fn constraint_op(drop: bool) -> WalOperation {
+    let label = GLOBAL_INTERNER.intern("PitrBand").unwrap();
+    let property = GLOBAL_INTERNER.intern("k").unwrap();
+    if drop {
+        WalOperation::DropUniqueConstraint { label, property }
+    } else {
+        WalOperation::DeclareUniqueConstraint { label, property }
+    }
+}
+
+/// Issue #4192: a constraint change after the last commit is the tail of the
+/// window, and the resolved stop for that target.
+#[test]
+fn constraint_change_after_the_last_commit_ends_the_window() {
+    for drop in [false, true] {
+        let mut entries = tx(1, 1, 1, ts(100));
+        entries.push(framed(4, constraint_op(drop), ts(150)));
+
+        let window = compute_window(&entries, 1);
+        assert_eq!((window.latest_lsn, window.latest_ts), (4, ts(150)));
+        assert!(window.validate(&PitrTarget::AsOf(ts(150))).is_ok());
+        assert!(window.validate(&PitrTarget::Lsn(5)).is_err());
+
+        let f = filter_bands(entries, &PitrTarget::Lsn(4), 1);
+        assert_eq!(f.applied, 1, "a constraint change is not a transaction");
+        assert_eq!(f.discarded, 0);
+        assert_eq!(f.resolved_stop.unwrap().lsn, 4);
+    }
+}
+
+/// Issue #4192: the timestamp of a constraint change can be later than that of
+/// the next commit. The window end covers both.
+#[test]
+fn window_end_covers_a_constraint_change_with_a_later_timestamp() {
+    let mut entries = vec![framed(1, constraint_op(false), ts(120))];
+    entries.extend(tx(2, 1, 1, ts(100)));
+    let window = compute_window(&entries, 1);
+    assert_eq!((window.latest_lsn, window.latest_ts), (4, ts(120)));
+}
+
+/// Issue #4192: a constraint change that the base backup already covers does
+/// not end the window before the backup.
+#[test]
+fn constraint_change_below_the_floor_does_not_move_the_window() {
+    let entries = vec![framed(3, constraint_op(false), ts(50))];
+    let window = compute_window(&entries, 10);
+    assert_eq!(window.latest_lsn, 10);
+}
+
+/// Issue #4192: a checkpoint changes nothing a restore can see, so it does not
+/// move the window end.
+#[test]
+fn checkpoint_after_the_last_commit_does_not_move_the_window() {
+    let mut entries = tx(1, 1, 1, ts(100));
+    let checkpoint = WalOperation::Checkpoint {
+        lsn: LSN(3),
+        timestamp: ts(150),
+    };
+    entries.push(framed(4, checkpoint, ts(150)));
+    assert_eq!(compute_window(&entries, 1).latest_lsn, 3);
+}
+
 #[test]
 fn window_rejects_targets_outside_bounds() {
     // Base at source_lsn=10 with a pre-backup commit at t=500 (lsn 3) and a

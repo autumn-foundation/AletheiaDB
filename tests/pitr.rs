@@ -604,6 +604,141 @@ fn pitr_enforces_constraint_declared_before_target() {
     );
 }
 
+fn user(email: &str) -> aletheiadb::PropertyMap {
+    PropertyMapBuilder::new().insert("email", email).build()
+}
+
+/// Back up one `User`, commit a second one if `write_after_backup`, then apply
+/// `change` as the last WAL record. Returns the backup and the WAL archive.
+fn constraint_change_at_tail(
+    tmp: &Path,
+    write_after_backup: bool,
+    before_backup: impl Fn(&AletheiaDB),
+    change: impl Fn(&AletheiaDB),
+) -> (PathBuf, PathBuf) {
+    let wal = tmp.join("wal");
+    let db = AletheiaDB::with_unified_config(source_config(&wal)).unwrap();
+    db.create_node("User", user("a@x.com")).unwrap();
+    before_backup(&db);
+    let albk = tmp.join("base.albk");
+    db.backup(&albk).unwrap();
+    if write_after_backup {
+        db.create_node("User", user("b@x.com")).unwrap();
+    }
+    change(&db);
+    let archive = tmp.join("archive");
+    copy_wal_dir(&wal, &archive);
+    (albk, archive)
+}
+
+fn cli_restore_latest(albk: &Path, archive: &Path, data_dir: &Path) -> AletheiaDB {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_aletheia"))
+        .arg("restore")
+        .arg(albk)
+        .arg("--wal-archive")
+        .arg(archive)
+        .arg("--latest")
+        .env("ALETHEIADB_DATA_DIR", data_dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "CLI --latest restore failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    AletheiaDB::open(data_dir).unwrap()
+}
+
+/// Issue #4192: `restore --latest` keeps a constraint declared after the last
+/// transaction, with and without a transaction after the backup.
+#[test]
+#[serial]
+fn cli_pitr_restore_latest_keeps_constraint_declared_after_last_write() {
+    for write_after_backup in [true, false] {
+        let tmp = TempDir::new().unwrap();
+        let (albk, archive) = constraint_change_at_tail(
+            tmp.path(),
+            write_after_backup,
+            |_| {},
+            |db| db.unique_constraint("User", "email").enable().unwrap(),
+        );
+
+        // The reported stop is a coordinate that keeps the constraint.
+        let plan = AletheiaDB::inspect_pitr(&albk, &archive, None).unwrap();
+        let at_tail =
+            AletheiaDB::inspect_pitr(&albk, &archive, Some(PitrTarget::Lsn(plan.latest.lsn)))
+                .unwrap();
+        assert_eq!(at_tail.resolved_stop.as_ref(), Some(&plan.latest));
+        assert_eq!(at_tail.transactions_applied, u64::from(write_after_backup));
+
+        let restored = cli_restore_latest(&albk, &archive, &tmp.path().join("db"));
+        assert_eq!(restored.node_count(), 1 + usize::from(write_after_backup));
+        assert_eq!(
+            restored.list_unique_constraints(),
+            vec![("User".to_string(), "email".to_string())]
+        );
+        assert!(restored.create_node("User", user("a@x.com")).is_err());
+    }
+}
+
+/// Issue #4192: a constraint dropped after the last transaction stays dropped.
+#[test]
+#[serial]
+fn cli_pitr_restore_latest_keeps_constraint_drop_after_last_write() {
+    let tmp = TempDir::new().unwrap();
+    let (albk, archive) = constraint_change_at_tail(
+        tmp.path(),
+        true,
+        |db| db.unique_constraint("User", "email").enable().unwrap(),
+        |db| db.disable_unique_constraint("User", "email").unwrap(),
+    );
+    let restored = cli_restore_latest(&albk, &archive, &tmp.path().join("db"));
+    assert!(restored.list_unique_constraints().is_empty());
+    restored.create_node("User", user("a@x.com")).unwrap();
+}
+
+/// The archive needs only the segments newer than the backup. A constraint
+/// declared in an older, deleted segment comes from the backup; a drop after
+/// the backup still removes it.
+#[test]
+#[serial]
+fn cli_pitr_restore_latest_keeps_constraint_from_a_deleted_segment() {
+    for drop_after_backup in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let wal = tmp.path().join("wal");
+        let mut config = source_config(&wal);
+        config.wal.segment_size = 1024 * 1024;
+        let db = AletheiaDB::with_unified_config(config).unwrap();
+        db.unique_constraint("User", "email").enable().unwrap();
+        // Enough data to rotate the WAL before the backup.
+        let bio = "x".repeat(200_000);
+        for i in 0..12 {
+            let properties = PropertyMapBuilder::new()
+                .insert("email", format!("{i}@x.com"))
+                .insert("bio", bio.as_str())
+                .build();
+            db.create_node("User", properties).unwrap();
+        }
+        let albk = tmp.path().join("base.albk");
+        db.backup(&albk).unwrap();
+        if drop_after_backup {
+            db.disable_unique_constraint("User", "email").unwrap();
+        }
+        db.create_node("User", user("tail@x.com")).unwrap();
+
+        let archive = tmp.path().join("archive");
+        copy_wal_dir(&wal, &archive);
+        drop(db);
+        assert!(archive.join("000002.log").exists(), "the WAL must rotate");
+        std::fs::remove_file(archive.join("000001.log")).unwrap();
+
+        let restored = cli_restore_latest(&albk, &archive, &tmp.path().join("db"));
+        assert_eq!(restored.node_count(), 13);
+        let duplicate = restored.create_node("User", user("0@x.com"));
+        assert_eq!(duplicate.is_ok(), drop_after_backup);
+    }
+}
+
 #[test]
 #[serial]
 fn pitr_restored_dir_reopens_with_target_state() {

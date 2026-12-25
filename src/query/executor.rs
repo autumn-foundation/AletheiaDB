@@ -12,8 +12,10 @@ use parking_lot::RwLock;
 use std::sync::Arc;
 
 use crate::core::error::Result;
+use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::namespace::{NamespaceScope, ResolvedScope};
 use crate::query::limits::{LimitCounters, QueryResourceLimits};
+use crate::query::metric::{exact_metric, index_metric};
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 
@@ -424,6 +426,7 @@ impl QueryExecutor {
             | PhysicalOp::Distinct { input }
             | PhysicalOp::Sort { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::VectorScore { input, .. }
             | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Count { input } => {
                 let input_iter = self.build_op(input, profile, depth + 1, needs)?;
@@ -453,10 +456,10 @@ impl QueryExecutor {
     /// polls only when a row leaves the plan, so an operator that pulls many
     /// input rows per output row (or none) would otherwise run past the
     /// deadline. Operators that emit at least one row per input row
-    /// (`Project`, `ProjectProvenance`, `Variables`, `OptionalApply` over seed
-    /// rows) return to the guard often enough and stay unwrapped. `Filter`
-    /// polls in its own loop (see `build_pipe`). With no deadline nothing is
-    /// wrapped.
+    /// (`Project`, `ProjectProvenance`, `VectorScore`, `Variables`,
+    /// `OptionalApply` over seed rows) return to the guard often enough and
+    /// stay unwrapped. `Filter` polls in its own loop (see `build_pipe`). With
+    /// no deadline nothing is wrapped.
     fn poll_deadline_between(
         &self,
         op: &PhysicalOp,
@@ -467,6 +470,7 @@ impl QueryExecutor {
         let returns_often = match op {
             PhysicalOp::Project { .. }
             | PhysicalOp::ProjectProvenance { .. }
+            | PhysicalOp::VectorScore { .. }
             | PhysicalOp::Variables { .. }
             | PhysicalOp::Filter { .. } => true,
             // The standalone form can drop every row of its scan.
@@ -717,38 +721,9 @@ impl QueryExecutor {
                     .order_by_edge_properties(subtree_yields_edges(input)),
                 )
             }
-            PhysicalOp::VectorRerank {
-                embedding,
-                k,
-                property_key,
-                metric,
-                threshold,
-                score_alias,
-                ..
-            } => Box::new(iterators::VectorRerankIterator::with_options(
-                input_iter,
-                embedding.clone(),
-                *k,
-                Arc::clone(&self.current),
-                Some(embedding_property(property_key.as_deref()).to_owned()),
-                *metric,
-                *threshold,
-                score_alias.clone(),
-            )),
-            PhysicalOp::ExactVectorSearch {
-                embedding,
-                k,
-                property_key,
-                metric,
-                ..
-            } => Box::new(iterators::VectorRerankIterator::exact_search(
-                input_iter,
-                embedding.clone(),
-                *k,
-                Arc::clone(&self.current),
-                property_key.clone(),
-                *metric,
-            )),
+            PhysicalOp::VectorRerank { .. }
+            | PhysicalOp::VectorScore { .. }
+            | PhysicalOp::ExactVectorSearch { .. } => self.build_vector_pipe(op, input_iter)?,
             PhysicalOp::Limit { count, offset, .. } => {
                 Box::new(iterators::LimitIterator::new(input_iter, *offset, *count))
             }
@@ -780,6 +755,62 @@ impl QueryExecutor {
                 Box::new(iterators::VariableIterator::new(input_iter, op.clone()))
             }
             PhysicalOp::Count { .. } => Box::new(iterators::CountIterator::new(input_iter)),
+            _ => return Err(unsupported_op_error(op)),
+        })
+    }
+
+    /// Build an operator that scores its input rows against a vector.
+    fn build_vector_pipe(
+        &self,
+        op: &PhysicalOp,
+        input_iter: Box<dyn ResultIterator>,
+    ) -> Result<Box<dyn ResultIterator>> {
+        Ok(match op {
+            PhysicalOp::VectorRerank {
+                embedding,
+                k,
+                property_key,
+                metric,
+                threshold,
+                score_alias,
+                ..
+            } => Box::new(iterators::VectorRerankIterator::with_options(
+                input_iter,
+                embedding.clone(),
+                *k,
+                Arc::clone(&self.current),
+                Some(embedding_property(property_key.as_deref()).to_owned()),
+                *metric,
+                *threshold,
+                score_alias.clone(),
+            )),
+            PhysicalOp::VectorScore {
+                embedding,
+                property_key,
+                metric,
+                score_alias,
+                ..
+            } => Box::new(iterators::VectorScoreIterator::new(
+                input_iter,
+                embedding.clone(),
+                property_key.clone(),
+                *metric,
+                score_alias.clone(),
+            )),
+            PhysicalOp::ExactVectorSearch {
+                embedding,
+                k,
+                property_key,
+                metric,
+                ..
+            } => Box::new(iterators::VectorRerankIterator::exact_search(
+                input_iter,
+                embedding.clone(),
+                *k,
+                Arc::clone(&self.current),
+                property_key.clone(),
+                *metric,
+            )),
             _ => return Err(unsupported_op_error(op)),
         })
     }
@@ -918,23 +949,78 @@ impl QueryExecutor {
         }
     }
 
+    /// The `k` nodes nearest to `embedding`, all with the label
+    /// `label_filter` if there is one.
     fn execute_hnsw_search(
         &self,
-        embedding: &[f32],
+        embedding: &Arc<[f32]>,
         k: usize,
         label_filter: Option<&str>,
         property_key: Option<&str>,
     ) -> Result<Box<dyn ResultIterator>> {
         let prop = embedding_property(property_key);
         let results = match label_filter {
-            Some(label) => self
-                .current
-                .find_similar_by_embedding_in_with_label(prop, embedding, label, k)?,
             None => self
                 .current
                 .find_similar_by_embedding_in(prop, embedding, k)?,
+            Some(label) => {
+                // One index search, which looks at a limited number of
+                // candidates of any label.
+                let found = self
+                    .current
+                    .find_similar_by_embedding_in_with_label(prop, embedding, label, k)?;
+                if found.len() < k {
+                    // The label is small or rare, so score its nodes one by one.
+                    return self.label_vector_search(embedding, k, label, prop);
+                }
+                found
+            }
         };
 
+        Ok(Box::new(iterators::VectorResultIterator::new(
+            results,
+            Arc::clone(&self.current),
+        )))
+    }
+
+    /// The `k` nodes with `label` nearest to `embedding`, found without the
+    /// limited candidate count of a labelled index search.
+    fn label_vector_search(
+        &self,
+        embedding: &Arc<[f32]>,
+        k: usize,
+        label: &str,
+        property: &str,
+    ) -> Result<Box<dyn ResultIterator>> {
+        let metric = self
+            .current
+            .vector_index_config(property)
+            .and_then(|config| index_metric(&config))
+            .and_then(exact_metric);
+        if let Some(metric) = metric {
+            return Ok(Box::new(iterators::VectorRerankIterator::exact_search(
+                Box::new(iterators::NodeScanIterator::new(
+                    Some(label.to_owned()),
+                    Arc::clone(&self.current),
+                )),
+                Arc::clone(embedding),
+                k,
+                Arc::clone(&self.current),
+                property.to_owned(),
+                metric,
+            )));
+        }
+        // Only the index can compute its metric: widen its search until it
+        // finds `k` nodes with the label.
+        let results = match GLOBAL_INTERNER.get_id(label) {
+            None => Vec::new(),
+            Some(label) => {
+                self.current
+                    .find_similar_with_predicate(property, embedding, k, |id| {
+                        self.current.node_has_label_ungated(*id, label)
+                    })?
+            }
+        };
         Ok(Box::new(iterators::VectorResultIterator::new(
             results,
             Arc::clone(&self.current),
@@ -1122,6 +1208,7 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
         | PhysicalOp::Limit { input, .. }
         | PhysicalOp::Project { input, .. }
         | PhysicalOp::ProjectProvenance { input, .. }
+        | PhysicalOp::VectorScore { input, .. }
         | PhysicalOp::Variables { input, .. }
         | PhysicalOp::Distinct { input, .. }
         | PhysicalOp::Count { input, .. }
@@ -1166,6 +1253,7 @@ fn plan_hop_count(op: &PhysicalOp) -> usize {
         | PhysicalOp::Limit { input, .. }
         | PhysicalOp::Project { input, .. }
         | PhysicalOp::ProjectProvenance { input, .. }
+        | PhysicalOp::VectorScore { input, .. }
         | PhysicalOp::Variables { input, .. }
         | PhysicalOp::Distinct { input, .. }
         | PhysicalOp::Count { input, .. }
@@ -1233,6 +1321,7 @@ fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
         | PhysicalOp::Limit { input, .. }
         | PhysicalOp::Project { input, .. }
         | PhysicalOp::ProjectProvenance { input, .. }
+        | PhysicalOp::VectorScore { input, .. }
         | PhysicalOp::Distinct { input, .. }
         | PhysicalOp::Count { input, .. }
         | PhysicalOp::Aggregate { input, .. }

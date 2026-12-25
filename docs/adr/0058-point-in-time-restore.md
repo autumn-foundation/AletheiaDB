@@ -70,9 +70,11 @@ after-all, torn-tail, and mixed framed/legacy streams.
    through `durable_config_for_data_dir` — reusing the tested startup path,
    which finalizes the base (id generators, temporal index, extent, HLC seed)
    from the snapshot at `source_lsn`.
-4. Apply the **net constraint declarations** from the full archive up to the
-   target (declarations may predate the backup and are not carried by the base
-   snapshot — mirroring the startup constraint pass over the whole WAL).
+4. Declare the unique constraints that the backup carries, then apply the
+   **constraint declarations and drops** from the full archive up to the target
+   (mirroring the startup constraint pass over the whole WAL). A change after
+   the last transaction extends the window, so `--latest` applies it
+   (Issue #4192).
 5. Replay the **band prefix** (post-`source_lsn`, at-or-before target) into
    current + historical storage via
    `replay_entries_into_storage_with_constraints`, then finalize exactly as

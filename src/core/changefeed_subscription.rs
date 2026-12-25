@@ -45,9 +45,10 @@
 use crate::core::changefeed::{ChangeRecord, ChangeType, EntityKind};
 use crate::core::error::{Result, StorageError};
 use crate::core::namespace::NamespaceScope;
+use crate::core::temporal::Timestamp;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 /// Default maximum number of concurrently-live subscriptions per broadcaster.
@@ -664,6 +665,9 @@ pub struct ChangefeedBroadcaster {
     /// The ordered-release sequencer. A leaf lock acquired only post-commit (never while a
     /// write-path primitive is held); it never re-enters historical / WAL / current_timestamp.
     sequencer: Mutex<EmitSequencer>,
+    /// Replica only: the newest replicated commit that live delivery has passed
+    /// (Issue #4184). See [`Self::lock_replica_frontier`].
+    replica_frontier: Mutex<Option<Timestamp>>,
 }
 
 /// RAII reservation for the ordered emit of one commit (Issue #3375 HIGH review fix).
@@ -759,7 +763,24 @@ impl ChangefeedBroadcaster {
                 next_release: 0,
                 pending: BTreeMap::new(),
             }),
+            replica_frontier: Mutex::new(None),
         }
+    }
+
+    /// Lock the replica's feed frontier (Issue #4184).
+    ///
+    /// Every replicated commit at or below it is visible to `list_changes`, and
+    /// live delivery is past it. `None` means that it is not known yet.
+    ///
+    /// The applier holds this lock while it delivers a batch and raises the
+    /// frontier. `subscribe_changes` holds it while it reads the frontier and
+    /// registers. So a subscriber gets a batch live, or its token covers it.
+    ///
+    /// Take it after `current_timestamp` and before `historical`.
+    pub(crate) fn lock_replica_frontier(&self) -> MutexGuard<'_, Option<Timestamp>> {
+        self.replica_frontier
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     /// Update the caps. Affects the `max_subscriptions` and per-principal checks

@@ -73,6 +73,7 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "serde")]
 use serde::Serialize;
 
+use crate::core::constraint::UniqueConstraintDescriptor;
 use crate::core::error::{Error, Result};
 use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::temporal::Timestamp;
@@ -137,7 +138,8 @@ pub struct PitrPlan {
     /// The earliest reachable coordinate (the base backup). PITR cannot stop
     /// before this.
     pub earliest: PitrCoord,
-    /// The latest reachable coordinate (the archived WAL tail).
+    /// The latest reachable coordinate (the archived WAL tail): the last
+    /// transaction or unique-constraint change.
     pub latest: PitrCoord,
     /// The coordinate replay would stop at for the given target, or `None`
     /// when no target was supplied or the target resolves to base-only.
@@ -158,7 +160,8 @@ struct FilteredBands {
     applied: u64,
     /// Number of complete transaction bands excluded (after the target).
     discarded: u64,
-    /// The coordinate of the last included transaction band, if any.
+    /// The coordinate of the last included transaction or constraint change,
+    /// if any.
     resolved_stop: Option<PitrCoord>,
 }
 
@@ -262,6 +265,17 @@ fn is_data_op(op: &WalOperation) -> bool {
             | WalOperation::DeleteEdge { .. }
             | WalOperation::RetractNode { .. }
             | WalOperation::RetractEdge { .. }
+    )
+}
+
+/// Is this a unique-constraint declaration or drop?
+///
+/// Such a record commits by itself, outside a transaction band, and changes
+/// what the restored database enforces. So it is a stop coordinate.
+fn is_constraint_op(op: &WalOperation) -> bool {
+    matches!(
+        op,
+        WalOperation::DeclareUniqueConstraint { .. } | WalOperation::DropUniqueConstraint { .. }
     )
 }
 
@@ -463,6 +477,10 @@ fn filter_bands(entries: Vec<WalEntry>, target: &PitrTarget, source_lsn: u64) ->
             let coord = PitrCoord::new(band.stop_lsn.0, band.stop_ts);
             if band.is_transaction {
                 applied += 1;
+            }
+            // A constraint change is a stop too, so that a restore to the
+            // reported coordinate keeps it (Issue #4192).
+            if band.is_transaction || band.entries.iter().any(|e| is_constraint_op(&e.operation)) {
                 resolved_stop = Some(coord);
             }
             out.extend(band.entries);
@@ -496,9 +514,9 @@ struct PitrWindow {
     /// Max commit timestamp of any transaction already in the base
     /// (`lsn < source_lsn`); `None` if the base is empty.
     base_ts: Option<Timestamp>,
-    /// The latest reachable transaction's LSN.
+    /// The LSN of the latest reachable transaction or constraint change.
     latest_lsn: u64,
-    /// The latest reachable transaction's commit timestamp.
+    /// The timestamp of the latest reachable transaction or constraint change.
     latest_ts: Timestamp,
 }
 
@@ -585,9 +603,17 @@ fn compute_window(all: &[WalEntry], source_lsn: u64) -> PitrWindow {
             }
             if !have_latest || lsn > latest_lsn {
                 latest_lsn = lsn;
-                latest_ts = ts;
+                latest_ts = latest_ts.max(ts);
                 have_latest = true;
             }
+        }
+        // A constraint change after the last commit extends the window, or a
+        // restore to the tail loses it (Issue #4192). One below the replay
+        // floor does not: the window never ends before the base backup.
+        if is_constraint_op(&e.operation) && e.lsn.0 >= source_lsn {
+            latest_lsn = latest_lsn.max(e.lsn.0);
+            latest_ts = latest_ts.max(e.timestamp);
+            have_latest = true;
         }
     }
 
@@ -713,20 +739,15 @@ impl AletheiaDB {
         let window = compute_window(&all, source_lsn);
         window.validate(&target)?;
 
-        // Net constraint state at the target from the FULL archive (including
-        // declarations that predate the backup, which the base snapshot does not
-        // carry — the differential replay would otherwise miss them). Only the
+        // Constraint changes at-or-before the target from the FULL archive
+        // (including declarations that predate the backup: an artifact older
+        // than format v6 carries no unique constraints, and the differential
+        // replay would miss them). Only the
         // constraint ops matter to `apply_constraint_declarations`; filtering to
         // them keeps this slice small even for large archives.
         let constraint_slice: Vec<WalEntry> = all
             .iter()
-            .filter(|e| {
-                matches!(
-                    e.operation,
-                    WalOperation::DeclareUniqueConstraint { .. }
-                        | WalOperation::DropUniqueConstraint { .. }
-                ) && entry_at_or_before(e, &target)
-            })
+            .filter(|e| is_constraint_op(&e.operation) && entry_at_or_before(e, &target))
             .cloned()
             .collect();
 
@@ -820,6 +841,7 @@ impl AletheiaDB {
         // Issue #3890: keep the vector index configs. Apply them after the
         // replay, so that the indexes include the replayed writes.
         let vector_indexes = payload.vector_indexes.clone();
+        let base_constraints = payload.unique_constraints.clone();
         drop(payload);
 
         // Everything past this point mutates the (now committed) base manifest.
@@ -838,6 +860,7 @@ impl AletheiaDB {
             config,
             &dir_lock,
             filtered,
+            &base_constraints,
             &constraint_slice,
             &vector_indexes,
         )?;
@@ -853,6 +876,7 @@ impl AletheiaDB {
         config: crate::config::AletheiaDBConfig,
         dir_lock: &std::sync::Arc<crate::storage::dir_lock::DirLock>,
         filtered: FilteredBands,
+        base_constraints: &[UniqueConstraintDescriptor],
         constraint_slice: &[WalEntry],
         vector_indexes: &crate::db::vector_backup::VectorIndexConfigs,
     ) -> Result<AletheiaDB> {
@@ -862,6 +886,15 @@ impl AletheiaDB {
         // replay, as `open()` does for its own replay.
         let replay_hold = db.current.hold_adjacency_maintenance();
 
+        // Start from the constraints in the backup: the archive can lack the
+        // segment that declared one, because only segments newer than the
+        // backup must be kept.
+        for d in base_constraints {
+            db.constraint_registry.declare(
+                GLOBAL_INTERNER.intern(&d.label)?,
+                GLOBAL_INTERNER.intern(&d.property)?,
+            );
+        }
         crate::storage::recovery::apply_constraint_declarations(
             constraint_slice,
             &db.constraint_registry,

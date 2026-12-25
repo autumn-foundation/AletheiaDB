@@ -1534,24 +1534,38 @@ mod phase4_vector {
     }
 
     #[test]
-    fn test_vector_search_follows_the_scan() {
-        let query = parse_sql(
-            "SELECT * FROM Documents WHERE year > 2000 \
-             ORDER BY embedding <=> '[0.1, 0.2]'::vector LIMIT 5",
-        )
-        .unwrap();
+    fn test_vector_order_by_searches_the_index_only_for_a_whole_table() {
+        let ops = |rest: &str| {
+            let sql =
+                format!("SELECT * FROM {rest} ORDER BY embedding <=> '[0.1, 0.2]'::vector LIMIT 5");
+            parse_sql(&sql).unwrap().ops
+        };
+        for table in ["nodes", "Documents"] {
+            let ops = ops(table);
+            assert!(
+                matches!(
+                    ops.as_slice(),
+                    [
+                        QueryOp::ScanNodes { .. },
+                        QueryOp::VectorSearch { k: 5, .. }
+                    ]
+                ),
+                "{ops:?}"
+            );
+        }
+        // A filter must run first, so the rows that pass are ranked.
+        let ops = ops("Documents WHERE year > 2000");
         assert!(
             matches!(
-                query.ops.as_slice(),
+                ops.as_slice(),
                 [
                     QueryOp::ScanNodes { .. },
-                    QueryOp::VectorSearch { .. },
                     QueryOp::Filter(_),
-                    ..
+                    QueryOp::RankBySimilarity { top_k: Some(5), .. },
+                    QueryOp::Limit(5),
                 ]
             ),
-            "{:?}",
-            query.ops
+            "{ops:?}"
         );
     }
 
@@ -1756,29 +1770,6 @@ mod phase4_vector {
     }
 
     #[test]
-    fn test_parse_vector_knn_function_replaces_scan() {
-        let embedding: Arc<[f32]> = vec![0.1, 0.2, 0.3].into();
-        let mut params = HashMap::new();
-        params.insert("query".to_string(), SqlParameterValue::Embedding(embedding));
-
-        let query = parse_sql_with_params(
-            "SELECT * FROM KNN('Documents', 'embedding', $query, 10)",
-            params,
-        )
-        .unwrap();
-
-        // VectorSearch should be the first op, replacing ScanNodes
-        assert!(matches!(&query.ops[0], QueryOp::VectorSearch { .. }));
-        // No ScanNodes should remain
-        assert!(
-            !query
-                .ops
-                .iter()
-                .any(|op| matches!(op, QueryOp::ScanNodes { .. }))
-        );
-    }
-
-    #[test]
     fn test_similar_to_enforces_threshold() {
         let embedding: Arc<[f32]> = vec![0.1, 0.2, 0.3].into();
         let mut params = HashMap::new();
@@ -1813,8 +1804,8 @@ mod phase4_vector {
             matches!(
                 query.ops.as_slice(),
                 [
+                    QueryOp::ScanNodes { .. },
                     QueryOp::VectorSearch { .. },
-                    QueryOp::FilterLabel(_),
                     QueryOp::Filter(_),
                     QueryOp::RankBySimilarity { .. },
                     QueryOp::Project(_),
@@ -1883,37 +1874,22 @@ mod phase4_vector {
     }
 
     #[test]
-    fn test_knn_function_preserves_label_filter() {
-        let embedding: Arc<[f32]> = vec![0.1, 0.2, 0.3].into();
-        let mut params = HashMap::new();
-        params.insert("query".to_string(), SqlParameterValue::Embedding(embedding));
+    fn test_knn_function_searches_its_table() {
+        let query =
+            parse_sql("SELECT * FROM KNN('Documents', 'embedding', '[0.1, 0.2]'::vector, 10)")
+                .unwrap();
 
-        let query = parse_sql_with_params(
-            "SELECT * FROM KNN('Documents', 'embedding', $query, 10)",
-            params,
-        )
-        .unwrap();
-
-        // VectorSearch should be first
-        assert!(matches!(&query.ops[0], QueryOp::VectorSearch { .. }));
-
-        // FilterLabel should follow to scope results to 'Documents'
-        let has_label_filter = query
-            .ops
-            .iter()
-            .any(|op| matches!(op, QueryOp::FilterLabel(l) if l == "Documents"));
+        // The planner reads the label of the scan before the search.
         assert!(
-            has_label_filter,
-            "Expected FilterLabel('Documents'), got: {:?}",
+            matches!(
+                query.ops.as_slice(),
+                [
+                    QueryOp::ScanNodes { label: Some(label) },
+                    QueryOp::VectorSearch { k: 10, .. },
+                ] if label == "Documents"
+            ),
+            "{:?}",
             query.ops
-        );
-
-        // No ScanNodes should remain
-        assert!(
-            !query
-                .ops
-                .iter()
-                .any(|op| matches!(op, QueryOp::ScanNodes { .. }))
         );
     }
 }
