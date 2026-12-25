@@ -424,6 +424,7 @@ impl QueryExecutor {
             | PhysicalOp::Distinct { input }
             | PhysicalOp::Sort { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::VectorScore { input, .. }
             | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Count { input } => {
                 let input_iter = self.build_op(input, profile, depth + 1, needs)?;
@@ -453,10 +454,10 @@ impl QueryExecutor {
     /// polls only when a row leaves the plan, so an operator that pulls many
     /// input rows per output row (or none) would otherwise run past the
     /// deadline. Operators that emit at least one row per input row
-    /// (`Project`, `ProjectProvenance`, `Variables`, `OptionalApply` over seed
-    /// rows) return to the guard often enough and stay unwrapped. `Filter`
-    /// polls in its own loop (see `build_pipe`). With no deadline nothing is
-    /// wrapped.
+    /// (`Project`, `ProjectProvenance`, `VectorScore`, `Variables`,
+    /// `OptionalApply` over seed rows) return to the guard often enough and
+    /// stay unwrapped. `Filter` polls in its own loop (see `build_pipe`). With
+    /// no deadline nothing is wrapped.
     fn poll_deadline_between(
         &self,
         op: &PhysicalOp,
@@ -467,6 +468,7 @@ impl QueryExecutor {
         let returns_often = match op {
             PhysicalOp::Project { .. }
             | PhysicalOp::ProjectProvenance { .. }
+            | PhysicalOp::VectorScore { .. }
             | PhysicalOp::Variables { .. }
             | PhysicalOp::Filter { .. } => true,
             // The standalone form can drop every row of its scan.
@@ -717,38 +719,9 @@ impl QueryExecutor {
                     .order_by_edge_properties(subtree_yields_edges(input)),
                 )
             }
-            PhysicalOp::VectorRerank {
-                embedding,
-                k,
-                property_key,
-                metric,
-                threshold,
-                score_alias,
-                ..
-            } => Box::new(iterators::VectorRerankIterator::with_options(
-                input_iter,
-                embedding.clone(),
-                *k,
-                Arc::clone(&self.current),
-                Some(embedding_property(property_key.as_deref()).to_owned()),
-                *metric,
-                *threshold,
-                score_alias.clone(),
-            )),
-            PhysicalOp::ExactVectorSearch {
-                embedding,
-                k,
-                property_key,
-                metric,
-                ..
-            } => Box::new(iterators::VectorRerankIterator::exact_search(
-                input_iter,
-                embedding.clone(),
-                *k,
-                Arc::clone(&self.current),
-                property_key.clone(),
-                *metric,
-            )),
+            PhysicalOp::VectorRerank { .. }
+            | PhysicalOp::VectorScore { .. }
+            | PhysicalOp::ExactVectorSearch { .. } => self.build_vector_pipe(op, input_iter)?,
             PhysicalOp::Limit { count, offset, .. } => {
                 Box::new(iterators::LimitIterator::new(input_iter, *offset, *count))
             }
@@ -780,6 +753,62 @@ impl QueryExecutor {
                 Box::new(iterators::VariableIterator::new(input_iter, op.clone()))
             }
             PhysicalOp::Count { .. } => Box::new(iterators::CountIterator::new(input_iter)),
+            _ => return Err(unsupported_op_error(op)),
+        })
+    }
+
+    /// Build an operator that scores its input rows against a vector.
+    fn build_vector_pipe(
+        &self,
+        op: &PhysicalOp,
+        input_iter: Box<dyn ResultIterator>,
+    ) -> Result<Box<dyn ResultIterator>> {
+        Ok(match op {
+            PhysicalOp::VectorRerank {
+                embedding,
+                k,
+                property_key,
+                metric,
+                threshold,
+                score_alias,
+                ..
+            } => Box::new(iterators::VectorRerankIterator::with_options(
+                input_iter,
+                embedding.clone(),
+                *k,
+                Arc::clone(&self.current),
+                Some(embedding_property(property_key.as_deref()).to_owned()),
+                *metric,
+                *threshold,
+                score_alias.clone(),
+            )),
+            PhysicalOp::VectorScore {
+                embedding,
+                property_key,
+                metric,
+                score_alias,
+                ..
+            } => Box::new(iterators::VectorScoreIterator::new(
+                input_iter,
+                embedding.clone(),
+                property_key.clone(),
+                *metric,
+                score_alias.clone(),
+            )),
+            PhysicalOp::ExactVectorSearch {
+                embedding,
+                k,
+                property_key,
+                metric,
+                ..
+            } => Box::new(iterators::VectorRerankIterator::exact_search(
+                input_iter,
+                embedding.clone(),
+                *k,
+                Arc::clone(&self.current),
+                property_key.clone(),
+                *metric,
+            )),
             _ => return Err(unsupported_op_error(op)),
         })
     }
@@ -1122,6 +1151,7 @@ fn plan_reads_paths(op: &PhysicalOp) -> bool {
         | PhysicalOp::Limit { input, .. }
         | PhysicalOp::Project { input, .. }
         | PhysicalOp::ProjectProvenance { input, .. }
+        | PhysicalOp::VectorScore { input, .. }
         | PhysicalOp::Variables { input, .. }
         | PhysicalOp::Distinct { input, .. }
         | PhysicalOp::Count { input, .. }
@@ -1166,6 +1196,7 @@ fn plan_hop_count(op: &PhysicalOp) -> usize {
         | PhysicalOp::Limit { input, .. }
         | PhysicalOp::Project { input, .. }
         | PhysicalOp::ProjectProvenance { input, .. }
+        | PhysicalOp::VectorScore { input, .. }
         | PhysicalOp::Variables { input, .. }
         | PhysicalOp::Distinct { input, .. }
         | PhysicalOp::Count { input, .. }
@@ -1233,6 +1264,7 @@ fn plan_needs_edge_binding(op: &PhysicalOp) -> bool {
         | PhysicalOp::Limit { input, .. }
         | PhysicalOp::Project { input, .. }
         | PhysicalOp::ProjectProvenance { input, .. }
+        | PhysicalOp::VectorScore { input, .. }
         | PhysicalOp::Distinct { input, .. }
         | PhysicalOp::Count { input, .. }
         | PhysicalOp::Aggregate { input, .. }

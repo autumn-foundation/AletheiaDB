@@ -155,6 +155,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   second vector function, a variable that is not the matched node, a repeated
   column name) is now an error. The public `QueryRow` has a new field,
   `entity_names` (Issue #4147).
+- A Cypher `RETURN` gives its vector score without an `ORDER BY` on that score.
+  `RETURN d, vector.cosine(d.embedding, $q) AS s` lost `s` with no error, as did
+  the same query with `ORDER BY d.n`. Each matched node keeps its row, and a
+  node with no vector has a null score. Two vector functions in one `RETURN`, or
+  one that differs from the `ORDER BY` function, are now an error also without
+  an alias. The public plan enums have a new step: `QueryOp::ScoreBySimilarity`,
+  `UnaryOp::VectorScore` and `PhysicalOp::VectorScore` (Issue #4187).
 - A Cypher query that starts with `OPTIONAL MATCH` honors `AS OF` and
   `BETWEEN` (#4148). Its first node was read from the current state, so a
   question about the past got today's nodes with no error. It now reads the

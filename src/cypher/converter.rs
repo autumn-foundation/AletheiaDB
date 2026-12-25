@@ -204,6 +204,27 @@ enum WithProjection {
 // Converter
 // ---------------------------------------------------------------------------
 
+/// The vector function that a `RETURN` lists, with its arguments resolved.
+struct ReturnedScore<'a> {
+    name: &'a str,
+    args: &'a [CypherExpr],
+    alias: Option<&'a String>,
+    property_key: String,
+    embedding: Arc<[f32]>,
+}
+
+impl ReturnedScore<'_> {
+    /// The step that computes this score for each row, without a rank.
+    fn to_op(&self) -> QueryOp {
+        QueryOp::ScoreBySimilarity {
+            embedding: Arc::clone(&self.embedding),
+            property_key: self.property_key.clone(),
+            metric: vector_metric_for(self.name),
+            score_alias: self.alias.cloned(),
+        }
+    }
+}
+
 /// Converts a Cypher AST ([`CypherStatement`]) into a [`Query`] suitable for
 /// the AletheiaDB query planner.
 ///
@@ -433,6 +454,15 @@ impl CypherConverter {
                 //    non-aggregate path.
                 let aggregate_op = self.build_aggregate(&return_clause)?;
                 let aggregated = aggregate_op.is_some();
+                // The vector score `RETURN` names, if any. An aggregating
+                // RETURN refuses a vector function.
+                let returned_score = if aggregated {
+                    None
+                } else {
+                    self.returned_score(&return_clause, current_var.as_deref())?
+                };
+                // The step that computes the score when no rank does.
+                let mut score_op = None;
                 if let Some(aggregate_op) = aggregate_op {
                     ops.push(aggregate_op);
                     // ORDER BY over aggregate output: sort by the output column
@@ -457,8 +487,11 @@ impl CypherConverter {
 
                     // 4b. Check if ORDER BY contains a vector function call that
                     // should be converted to RankBySimilarity instead of Sort.
-                    let vector_rank_emitted =
-                        self.try_emit_vector_rank(&return_clause, &mut ops)?;
+                    let vector_rank_emitted = self.try_emit_vector_rank(
+                        &return_clause,
+                        returned_score.as_ref(),
+                        &mut ops,
+                    )?;
 
                     if !vector_rank_emitted {
                         for order_item in &return_clause.order_by {
@@ -468,6 +501,7 @@ impl CypherConverter {
                                 descending: order_item.descending,
                             });
                         }
+                        score_op = returned_score.as_ref().map(ReturnedScore::to_op);
                     }
                 }
 
@@ -483,6 +517,10 @@ impl CypherConverter {
                     ops.push(QueryOp::Limit(limit));
                 }
 
+                // No key sorts by this score, so only the rows of the page need
+                // it (Issue #4187).
+                ops.extend(score_op);
+
                 // Provenance accessor projection (Issue #3354) runs LAST so it
                 // never perturbs ordering/pagination. `build_provenance_projection`
                 // is always consulted (even when aggregated) so an accessor mixed
@@ -492,16 +530,8 @@ impl CypherConverter {
                     self.build_provenance_projection(&return_clause, &pattern, aggregated)?
                 {
                     ops.push(op);
-                } else if ops.iter().any(|op| {
-                    matches!(
-                        op,
-                        QueryOp::RankBySimilarity {
-                            score_alias: Some(_),
-                            ..
-                        }
-                    )
-                }) {
-                    // The rank put the score in a column, so the row must also
+                } else if returned_score.is_some_and(|score| score.alias.is_some()) {
+                    // An earlier step put the score in a column, so the row must also
                     // say what the other items are (Issue #4147).
                     ops.push(Self::scored_return(&return_clause, current_var.as_deref())?);
                 }
@@ -2034,24 +2064,11 @@ impl CypherConverter {
     fn try_emit_vector_rank(
         &self,
         return_clause: &CypherReturn,
+        returned_score: Option<&ReturnedScore<'_>>,
         ops: &mut Vec<QueryOp>,
     ) -> Result<bool, CypherError> {
         if return_clause.order_by.len() != 1 {
             return Ok(false);
-        }
-
-        // Every `vector.fn(...) AS <alias>` item in the RETURN list (Issue #555).
-        // v1 supports at most ONE such projection, and it must be the SAME
-        // function (name + args) as the one driving the rank -- otherwise the
-        // materialized score would come from a different metric/embedding than
-        // the ordering, a silent wrong answer (adversarial finding #2).
-        let aliased = Self::aliased_vector_return_items(return_clause);
-        if aliased.len() > 1 {
-            return Err(CypherError::UnsupportedFeature(
-                "multiple vector score projections in a single RETURN are not \
-                 supported in v1 (project a single vector.fn(...) AS <alias>)"
-                    .to_string(),
-            ));
         }
 
         let order_item = &return_clause.order_by[0];
@@ -2066,23 +2083,21 @@ impl CypherConverter {
             // (silent wrong answer #1): the rank always yields nearest-first, so
             // the direction must match the metric's natural nearest-first sense.
             Self::check_vector_order_direction(name, metric, order_item.descending)?;
-            // Attach the projected alias only when it is the SAME function+args.
-            let score_alias = match aliased.first() {
-                None => None,
-                Some(&(a_name, a_args, alias)) => {
-                    if a_name == name && a_args == args.as_slice() {
-                        Some(alias.clone())
-                    } else {
-                        return Err(CypherError::UnsupportedFeature(
-                            "the RETURN projects a vector function that differs \
-                             from the ORDER BY vector function; independent \
-                             multi-score projection is not supported in v1 \
-                             (project and order by the same vector.fn(...))"
-                                .to_string(),
-                        ));
-                    }
-                }
-            };
+            // The returned score must be the one that drives the rank (same
+            // name and args). Otherwise the rows would show a score of another
+            // metric or embedding than the one that orders them.
+            if let Some(score) = returned_score
+                && (score.name != name || score.args != args.as_slice())
+            {
+                return Err(CypherError::UnsupportedFeature(
+                    "the RETURN projects a vector function that differs \
+                     from the ORDER BY vector function; independent \
+                     multi-score projection is not supported in v1 \
+                     (project and order by the same vector.fn(...))"
+                        .to_string(),
+                ));
+            }
+            let score_alias = returned_score.and_then(|score| score.alias.cloned());
             let (property_key, embedding) = self.extract_vector_args(args)?;
             ops.push(QueryOp::RankBySimilarity {
                 embedding,
@@ -2107,15 +2122,6 @@ impl CypherConverter {
         return_clause: &CypherReturn,
         current_var: Option<&str>,
     ) -> Result<QueryOp, CypherError> {
-        let on_row = |variable: &str| {
-            if current_var == Some(variable) {
-                return Ok(());
-            }
-            Err(CypherError::UnsupportedFeature(format!(
-                "RETURN with a vector score alias can read only the last node the query \
-                 matched, and variable '{variable}' is not that node"
-            )))
-        };
         let mut items = Vec::with_capacity(return_clause.items.len());
         let mut score_at = 0;
         let mut names = HashSet::new();
@@ -2139,15 +2145,12 @@ impl CypherConverter {
                         .unwrap_or_else(|| format!("{variable}.{property}"));
                     (variable, Some(property.clone()), name)
                 }
-                // `try_emit_vector_rank` accepts one aliased vector function,
-                // so this is the score itself.
+                // `returned_score` accepts one vector function, so this is the
+                // score itself.
                 CypherReturnItem::Expression {
-                    expr: CypherExpr::FunctionCall { name, args, .. },
+                    expr: CypherExpr::FunctionCall { name, .. },
                     alias: Some(alias),
                 } if is_vector_function(name) => {
-                    if let Some(CypherExpr::Property { variable, .. }) = args.first() {
-                        on_row(variable)?;
-                    }
                     score_at = items.len();
                     Self::claim_column(&mut names, alias.clone())?;
                     continue;
@@ -2160,7 +2163,7 @@ impl CypherConverter {
                     ));
                 }
             };
-            on_row(variable)?;
+            Self::check_scored_variable(variable, current_var)?;
             Self::claim_column(&mut names, output_name.clone())?;
             items.push(ReturnedItem {
                 variable: variable.clone(),
@@ -2186,24 +2189,57 @@ impl CypherConverter {
         Ok(())
     }
 
-    /// Every `RETURN` item of the form `vector.fn(...) AS <alias>`, as
-    /// `(name, args, alias)`. Used to materialize the similarity score under its
-    /// alias (Issue #555) and to reject unsupported multi-/mismatched-projection
-    /// forms (adversarial finding #2).
-    fn aliased_vector_return_items(
-        return_clause: &CypherReturn,
-    ) -> Vec<(&String, &[CypherExpr], &String)> {
-        return_clause
-            .items
-            .iter()
-            .filter_map(|item| match item {
-                CypherReturnItem::Expression {
-                    expr: CypherExpr::FunctionCall { name, args, .. },
-                    alias: Some(alias),
-                } if is_vector_function(name) => Some((name, args.as_slice(), alias)),
-                _ => None,
-            })
-            .collect()
+    /// Refuse an item beside or in a vector score that reads a node other than
+    /// the one the row carries.
+    fn check_scored_variable(variable: &str, current_var: Option<&str>) -> Result<(), CypherError> {
+        if current_var == Some(variable) {
+            return Ok(());
+        }
+        Err(CypherError::UnsupportedFeature(format!(
+            "RETURN with a vector score can read only the last node the query \
+             matched, and variable '{variable}' is not that node"
+        )))
+    }
+
+    /// The vector function that `RETURN` lists, with or without an alias.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a second vector function, malformed arguments, and a function
+    /// on a node other than `current_var`.
+    fn returned_score<'a>(
+        &self,
+        return_clause: &'a CypherReturn,
+        current_var: Option<&str>,
+    ) -> Result<Option<ReturnedScore<'a>>, CypherError> {
+        let mut scores = return_clause.items.iter().filter_map(|item| match item {
+            CypherReturnItem::Expression {
+                expr: CypherExpr::FunctionCall { name, args, .. },
+                alias,
+            } if is_vector_function(name) => Some((name, args.as_slice(), alias.as_ref())),
+            _ => None,
+        });
+        let Some((name, args, alias)) = scores.next() else {
+            return Ok(None);
+        };
+        if scores.next().is_some() {
+            return Err(CypherError::UnsupportedFeature(
+                "multiple vector score projections in a single RETURN are not \
+                 supported in v1 (project a single vector.fn(...))"
+                    .to_string(),
+            ));
+        }
+        let (property_key, embedding) = self.extract_vector_args(args)?;
+        if let Some(CypherExpr::Property { variable, .. }) = args.first() {
+            Self::check_scored_variable(variable, current_var)?;
+        }
+        Ok(Some(ReturnedScore {
+            name,
+            args,
+            alias,
+            property_key,
+            embedding,
+        }))
     }
 
     /// Reject a vector `ORDER BY` direction that would request farthest-first
