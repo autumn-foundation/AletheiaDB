@@ -167,6 +167,23 @@ commit that is in progress, so when it returns, every commit is on one side of t
 subscription: already visible to `list_changes`, or delivered live. **Subscribe first, then
 pull.** A pull made before the subscribe can miss a commit that lands between the two.
 
+### On a read replica
+
+The same loop works on a replica (Issue #4184). Differences from a primary:
+
+- The applier delivers each batch of replicated commits live, after the batch is visible to
+  reads. A subscriber waits for replication lag, then gets the changes.
+- The resume token starts at the newest replicated commit that the replica delivered. It does
+  not use the replica's clock, which reads move ahead of commits that have yet to arrive.
+- A subscribe during a batch can give the same change in the pull and live. Use the dedup key
+  below, as always.
+- A replica that catches up from far behind can deliver more changes than one buffer holds.
+  The subscription is then Lagged. Resume from its token.
+- Subscribe after `start_replication`. A token taken before it comes from the local clock and
+  can be ahead of the commits that the primary sends.
+
+A subscription stays live when the replica is promoted: it then gets the local commits.
+
 ### Duplicates on resume, and the dedup key
 
 Because a resume re-pulls from a cursor at or before some already-seen events, **duplicate
