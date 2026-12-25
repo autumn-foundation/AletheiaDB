@@ -172,7 +172,7 @@ use super::error::{McpError, McpErrorCode, query_kind_classification};
 use super::limits::{
     EffectiveQueryLimits, LimitCounters, LimitCountsSnapshot, LimitDimension, QueryLimitsConfig,
 };
-use super::page::{PageBody, ScopedTraversalResult};
+use super::page::{ChangeRow, PageBody, ScopedTraversalResult, VersionRow};
 use super::tool_error::{ToolError, ToolResult, ToolResultExt};
 use super::tools::*;
 use super::version_id_hint;
@@ -2274,16 +2274,16 @@ impl AletheiaMcpServer {
         )])
     }
 
-    /// [`Self::success_json`] for a page: the object `fields`, with `rows`
-    /// under `key`.
+    /// [`Self::success_json`] for typed rows: the object `fields`, with `rows`
+    /// (a list of rows, or one entity) under `key`.
     ///
     /// The rows are printed from their types, not through a `Value` tree, and
     /// the text is the same (see `page.rs`).
-    fn success_page<T: serde::Serialize>(
+    fn success_page<T: serde::Serialize + ?Sized>(
         &self,
         fields: serde_json::Value,
         key: &'static str,
-        rows: &[T],
+        rows: &T,
     ) -> ToolResult<CallToolResult> {
         self.success_response(&PageBody::new(fields, key, rows))
     }
@@ -6170,11 +6170,14 @@ impl AletheiaMcpServer {
             )
         })?;
 
-        Ok(self.success_json(json!({
-            "node": self.node_to_response(&node, true, time::now()),
-            "valid_time": req.valid_time,
-            "transaction_time": Self::format_tx_time_response(req.transaction_time)
-        })))
+        self.success_page(
+            json!({
+                "valid_time": req.valid_time,
+                "transaction_time": Self::format_tx_time_response(req.transaction_time)
+            }),
+            "node",
+            &self.node_to_response(&node, true, time::now()),
+        )
     }
 
     fn handle_get_edge_at_time(&self, args: serde_json::Value) -> CallToolResult {
@@ -6212,11 +6215,14 @@ impl AletheiaMcpServer {
             )
         })?;
 
-        Ok(self.success_json(json!({
-            "edge": self.edge_to_response(&edge, true, time::now()),
-            "valid_time": req.valid_time,
-            "transaction_time": Self::format_tx_time_response(req.transaction_time)
-        })))
+        self.success_page(
+            json!({
+                "valid_time": req.valid_time,
+                "transaction_time": Self::format_tx_time_response(req.transaction_time)
+            }),
+            "edge",
+            &self.edge_to_response(&edge, true, time::now()),
+        )
     }
 
     /// Cursor-mode `find_nodes_at_time` (Issue #3360): snapshot-anchored keyset
@@ -6432,39 +6438,15 @@ impl AletheiaMcpServer {
         };
 
         let page = self.db.list_changes(&query).map_err(|e| self.db_error(e))?;
-        let changes: Vec<serde_json::Value> = page
-            .changes
-            .iter()
-            .map(Self::changefeed_change_json)
-            .collect();
-        Ok(self.success_json(json!({
-            "changes": changes,
-            "count": page.changes.len(),
-            "next_cursor": page.next_cursor,
-        })))
-    }
-
-    /// Serialize a single [`ChangeRecord`](crate::core::ChangeRecord) into the
-    /// changefeed row JSON shared by `list_changes` and `await_changes`, so both
-    /// surfaces emit a byte-identical change shape (Issue #3375).
-    fn changefeed_change_json(record: &crate::core::ChangeRecord) -> serde_json::Value {
-        json!({
-            "entity_id": record.entity_id,
-            "version_id": record.version_id,
-            "kind": record.kind.as_str(),
-            "change_type": record.change_type.as_str(),
-            "label": record.label,
-            "namespace": record.namespace.as_str(),
-            "transaction_time": time::to_iso8601(record.transaction_time()),
-            "transaction_time_range": {
-                "start": time::to_iso8601(record.transaction_time_range.start()),
-                "end": time::to_iso8601(record.transaction_time_range.end()),
-            },
-            "valid_time_range": {
-                "start": time::to_iso8601(record.valid_time_range.start()),
-                "end": time::to_iso8601(record.valid_time_range.end()),
-            },
-        })
+        let changes: Vec<ChangeRow<'_>> = page.changes.iter().map(ChangeRow::from).collect();
+        self.success_page(
+            json!({
+                "count": changes.len(),
+                "next_cursor": page.next_cursor,
+            }),
+            "changes",
+            &changes,
+        )
     }
 
     /// Build the `await_changes` success envelope from a set of changes plus the
@@ -6476,15 +6458,18 @@ impl AletheiaMcpServer {
         timed_out: bool,
         has_more: bool,
     ) -> CallToolResult {
-        let rows: Vec<serde_json::Value> =
-            changes.iter().map(Self::changefeed_change_json).collect();
-        self.success_json(json!({
-            "changes": rows,
-            "count": changes.len(),
-            "resume_token": resume_token,
-            "timed_out": timed_out,
-            "has_more": has_more,
-        }))
+        let rows: Vec<ChangeRow<'_>> = changes.iter().map(ChangeRow::from).collect();
+        self.success_page(
+            json!({
+                "count": rows.len(),
+                "resume_token": resume_token,
+                "timed_out": timed_out,
+                "has_more": has_more,
+            }),
+            "changes",
+            &rows,
+        )
+        .into_call_result()
     }
 
     /// Parse the request's `change_types` strings into [`ChangeType`]s, returning
@@ -6825,10 +6810,13 @@ impl AletheiaMcpServer {
                     },
                 )
             })?;
-        Ok(self.success_json(json!({
-            "node": self.node_to_response(&node, true, time::now()),
-            "valid_time": req.valid_time
-        })))
+        self.success_page(
+            json!({
+                "valid_time": req.valid_time
+            }),
+            "node",
+            &self.node_to_response(&node, true, time::now()),
+        )
     }
 
     fn handle_get_node_at_transaction_time(&self, args: serde_json::Value) -> CallToolResult {
@@ -6857,10 +6845,13 @@ impl AletheiaMcpServer {
                     },
                 )
             })?;
-        Ok(self.success_json(json!({
-            "node": self.node_to_response(&node, true, time::now()),
-            "transaction_time": req.transaction_time
-        })))
+        self.success_page(
+            json!({
+                "transaction_time": req.transaction_time
+            }),
+            "node",
+            &self.node_to_response(&node, true, time::now()),
+        )
     }
 
     fn handle_get_node_history(&self, args: serde_json::Value) -> CallToolResult {
@@ -6878,13 +6869,16 @@ impl AletheiaMcpServer {
         let versions: Vec<_> = history
             .versions
             .iter()
-            .map(|v| self.version_info_to_response(v))
+            .map(|v| self.version_row(v))
             .collect();
-        Ok(self.success_json(json!({
-            "node_id": req.node_id,
-            "versions": versions,
-            "version_count": versions.len()
-        })))
+        self.success_page(
+            json!({
+                "node_id": req.node_id,
+                "version_count": versions.len(),
+            }),
+            "versions",
+            &versions,
+        )
     }
 
     fn handle_diff_node_versions(&self, args: serde_json::Value) -> CallToolResult {
@@ -6941,10 +6935,13 @@ impl AletheiaMcpServer {
                     },
                 )
             })?;
-        Ok(self.success_json(json!({
-            "edge": self.edge_to_response(&edge, true, time::now()),
-            "valid_time": req.valid_time
-        })))
+        self.success_page(
+            json!({
+                "valid_time": req.valid_time
+            }),
+            "edge",
+            &self.edge_to_response(&edge, true, time::now()),
+        )
     }
 
     fn handle_get_edge_at_transaction_time(&self, args: serde_json::Value) -> CallToolResult {
@@ -6973,10 +6970,13 @@ impl AletheiaMcpServer {
                     },
                 )
             })?;
-        Ok(self.success_json(json!({
-            "edge": self.edge_to_response(&edge, true, time::now()),
-            "transaction_time": req.transaction_time
-        })))
+        self.success_page(
+            json!({
+                "transaction_time": req.transaction_time
+            }),
+            "edge",
+            &self.edge_to_response(&edge, true, time::now()),
+        )
     }
 
     fn handle_get_edge_history(&self, args: serde_json::Value) -> CallToolResult {
@@ -6994,13 +6994,16 @@ impl AletheiaMcpServer {
         let versions: Vec<_> = history
             .versions
             .iter()
-            .map(|v| self.version_info_to_response(v))
+            .map(|v| self.version_row(v))
             .collect();
-        Ok(self.success_json(json!({
-            "edge_id": req.edge_id,
-            "versions": versions,
-            "version_count": versions.len()
-        })))
+        self.success_page(
+            json!({
+                "edge_id": req.edge_id,
+                "version_count": versions.len(),
+            }),
+            "versions",
+            &versions,
+        )
     }
 
     fn handle_diff_edge_versions(&self, args: serde_json::Value) -> CallToolResult {
@@ -7033,50 +7036,8 @@ impl AletheiaMcpServer {
 
     // Helper methods for converting internal types to response types
 
-    fn version_info_to_response(&self, info: &crate::query::VersionInfo) -> serde_json::Value {
-        let properties = self.property_map_to_json(&info.properties, true);
-
-        let valid_to = {
-            let end = info.temporal.valid_time().end();
-            if end == TIMESTAMP_MAX {
-                None
-            } else {
-                Some(end.wallclock().to_string())
-            }
-        };
-
-        let transaction_to = {
-            let end = info.temporal.transaction_time().end();
-            if end == TIMESTAMP_MAX {
-                None
-            } else {
-                Some(end.wallclock().to_string())
-            }
-        };
-
-        let mut value = json!({
-            "version_number": info.version_number,
-            "version_id": info.version_id.as_u64(),
-            "valid_from": info.temporal.valid_time().start().wallclock().to_string(),
-            "valid_to": valid_to,
-            "transaction_from": info.temporal.transaction_time().start().wallclock().to_string(),
-            "transaction_to": transaction_to,
-            "properties": properties,
-            "label": info.label
-        });
-
-        // Provenance is omitted entirely when absent -- never a fabricated
-        // default (Issue #3224).
-        if let Some(provenance) = &info.provenance
-            && let Some(obj) = value.as_object_mut()
-        {
-            obj.insert(
-                "provenance".to_string(),
-                serde_json::to_value(provenance).unwrap_or(serde_json::Value::Null),
-            );
-        }
-
-        value
+    fn version_row<'a>(&self, info: &'a crate::query::VersionInfo) -> VersionRow<'a> {
+        VersionRow::new(info, self.property_map_to_json(&info.properties, true))
     }
 
     fn version_diff_to_response(&self, diff: &crate::query::VersionDiff) -> serde_json::Value {

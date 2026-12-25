@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the confidence its record supports. Read-only.
 ### Changed
 
+- **The MCP history tools answer with half the work.** `list_changes`,
+  `await_changes`, `get_node_history`, `get_edge_history` and the
+  `get_*_at_time` family built each response as a JSON tree, copied it into a
+  second tree, printed it, and dropped both. They now print the rows straight
+  from their types. An agent session that pages the changefeed and then looks
+  into the changed nodes runs 49% fewer instructions and makes 83% fewer
+  allocations. The responses are unchanged.
 - **A reopened database takes less memory.** A property map of up to 64
   properties is a sorted list with one slot per property, not a hash table
   with a power-of-two number of buckets. The per-entity lists of the temporal
