@@ -303,39 +303,45 @@
 <a href=#303 id=303 data-nosnippet>303</a>}
 <a href=#304 id=304 data-nosnippet>304</a>
 <a href=#305 id=305 data-nosnippet>305</a><span class="doccomment">/// A band of reserved LSNs. Call [`Self::placed`] after each entry goes into
-<a href=#306 id=306 data-nosnippet>306</a>/// a ring, in LSN order. When it drops, the LSNs not placed become a hole.
-<a href=#307 id=307 data-nosnippet>307</a>/// This includes an early return and a panic.
-<a href=#308 id=308 data-nosnippet>308</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>LsnReservation&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#309 id=309 data-nosnippet>309</a>    ledger: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>LsnHoleLedger,
-<a href=#310 id=310 data-nosnippet>310</a>    next: u64,
-<a href=#311 id=311 data-nosnippet>311</a>    end: u64,
-<a href=#312 id=312 data-nosnippet>312</a>}
-<a href=#313 id=313 data-nosnippet>313</a>
-<a href=#314 id=314 data-nosnippet>314</a><span class="kw">impl</span>&lt;<span class="lifetime">'a</span>&gt; LsnReservation&lt;<span class="lifetime">'a</span>&gt; {
-<a href=#315 id=315 data-nosnippet>315</a>    <span class="doccomment">/// Reserve `[first, first + count)`.
-<a href=#316 id=316 data-nosnippet>316</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>new(ledger: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>LsnHoleLedger, first: LSN, count: u64) -&gt; <span class="self">Self </span>{
-<a href=#317 id=317 data-nosnippet>317</a>        <span class="self">Self </span>{
-<a href=#318 id=318 data-nosnippet>318</a>            ledger,
-<a href=#319 id=319 data-nosnippet>319</a>            next: first.<span class="number">0</span>,
-<a href=#320 id=320 data-nosnippet>320</a>            end: first.<span class="number">0</span>.saturating_add(count),
-<a href=#321 id=321 data-nosnippet>321</a>        }
-<a href=#322 id=322 data-nosnippet>322</a>    }
-<a href=#323 id=323 data-nosnippet>323</a>
-<a href=#324 id=324 data-nosnippet>324</a>    <span class="doccomment">/// The next reserved LSN is now in a ring.
-<a href=#325 id=325 data-nosnippet>325</a>    </span><span class="attr">#[inline]
-<a href=#326 id=326 data-nosnippet>326</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>placed(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
-<a href=#327 id=327 data-nosnippet>327</a>        <span class="self">self</span>.next += <span class="number">1</span>;
-<a href=#328 id=328 data-nosnippet>328</a>    }
-<a href=#329 id=329 data-nosnippet>329</a>}
+<a href=#306 id=306 data-nosnippet>306</a>/// a ring, in LSN order, or [`Self::placed_all`] after all of them are placed.
+<a href=#307 id=307 data-nosnippet>307</a>/// When it drops, the LSNs not placed become a hole. This includes an early
+<a href=#308 id=308 data-nosnippet>308</a>/// return and a panic.
+<a href=#309 id=309 data-nosnippet>309</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>LsnReservation&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#310 id=310 data-nosnippet>310</a>    ledger: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>LsnHoleLedger,
+<a href=#311 id=311 data-nosnippet>311</a>    next: u64,
+<a href=#312 id=312 data-nosnippet>312</a>    end: u64,
+<a href=#313 id=313 data-nosnippet>313</a>}
+<a href=#314 id=314 data-nosnippet>314</a>
+<a href=#315 id=315 data-nosnippet>315</a><span class="kw">impl</span>&lt;<span class="lifetime">'a</span>&gt; LsnReservation&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#316 id=316 data-nosnippet>316</a>    <span class="doccomment">/// Reserve `[first, first + count)`.
+<a href=#317 id=317 data-nosnippet>317</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>new(ledger: <span class="kw-2">&amp;</span><span class="lifetime">'a </span>LsnHoleLedger, first: LSN, count: u64) -&gt; <span class="self">Self </span>{
+<a href=#318 id=318 data-nosnippet>318</a>        <span class="self">Self </span>{
+<a href=#319 id=319 data-nosnippet>319</a>            ledger,
+<a href=#320 id=320 data-nosnippet>320</a>            next: first.<span class="number">0</span>,
+<a href=#321 id=321 data-nosnippet>321</a>            end: first.<span class="number">0</span>.saturating_add(count),
+<a href=#322 id=322 data-nosnippet>322</a>        }
+<a href=#323 id=323 data-nosnippet>323</a>    }
+<a href=#324 id=324 data-nosnippet>324</a>
+<a href=#325 id=325 data-nosnippet>325</a>    <span class="doccomment">/// The next reserved LSN is now in a ring.
+<a href=#326 id=326 data-nosnippet>326</a>    </span><span class="attr">#[inline]
+<a href=#327 id=327 data-nosnippet>327</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>placed(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#328 id=328 data-nosnippet>328</a>        <span class="self">self</span>.next += <span class="number">1</span>;
+<a href=#329 id=329 data-nosnippet>329</a>    }
 <a href=#330 id=330 data-nosnippet>330</a>
-<a href=#331 id=331 data-nosnippet>331</a><span class="kw">impl </span>Drop <span class="kw">for </span>LsnReservation&lt;<span class="lifetime">'_</span>&gt; {
-<a href=#332 id=332 data-nosnippet>332</a>    <span class="kw">fn </span>drop(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
-<a href=#333 id=333 data-nosnippet>333</a>        <span class="kw">if </span><span class="self">self</span>.next &lt; <span class="self">self</span>.end {
-<a href=#334 id=334 data-nosnippet>334</a>            <span class="self">self</span>.ledger.record(<span class="self">self</span>.next, <span class="self">self</span>.end);
-<a href=#335 id=335 data-nosnippet>335</a>        }
-<a href=#336 id=336 data-nosnippet>336</a>    }
-<a href=#337 id=337 data-nosnippet>337</a>}
-<a href=#338 id=338 data-nosnippet>338</a>
-<a href=#339 id=339 data-nosnippet>339</a><span class="attr">#[cfg(test)]
-<a href=#340 id=340 data-nosnippet>340</a></span><span class="kw">mod </span>tests;
+<a href=#331 id=331 data-nosnippet>331</a>    <span class="doccomment">/// All reserved LSNs are now placed.
+<a href=#332 id=332 data-nosnippet>332</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>placed_all(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#333 id=333 data-nosnippet>333</a>        <span class="self">self</span>.next = <span class="self">self</span>.end;
+<a href=#334 id=334 data-nosnippet>334</a>    }
+<a href=#335 id=335 data-nosnippet>335</a>}
+<a href=#336 id=336 data-nosnippet>336</a>
+<a href=#337 id=337 data-nosnippet>337</a><span class="kw">impl </span>Drop <span class="kw">for </span>LsnReservation&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#338 id=338 data-nosnippet>338</a>    <span class="kw">fn </span>drop(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#339 id=339 data-nosnippet>339</a>        <span class="kw">if </span><span class="self">self</span>.next &lt; <span class="self">self</span>.end {
+<a href=#340 id=340 data-nosnippet>340</a>            <span class="self">self</span>.ledger.record(<span class="self">self</span>.next, <span class="self">self</span>.end);
+<a href=#341 id=341 data-nosnippet>341</a>        }
+<a href=#342 id=342 data-nosnippet>342</a>    }
+<a href=#343 id=343 data-nosnippet>343</a>}
+<a href=#344 id=344 data-nosnippet>344</a>
+<a href=#345 id=345 data-nosnippet>345</a><span class="attr">#[cfg(test)]
+<a href=#346 id=346 data-nosnippet>346</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

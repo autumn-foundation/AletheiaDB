@@ -50,25 +50,32 @@
 <a href=#50 id=50 data-nosnippet>50</a>//! ## Phase 3: Graph Extensions
 <a href=#51 id=51 data-nosnippet>51</a>//! - `MATCH (source)-[:EDGE_TYPE*1..3]-&gt;(target)` - Path traversal
 <a href=#52 id=52 data-nosnippet>52</a>//!
-<a href=#53 id=53 data-nosnippet>53</a>//! ## Phase 4: Vector Extensions
-<a href=#54 id=54 data-nosnippet>54</a>//! - `ORDER BY embedding &lt;=&gt; '[0.1, 0.2, ...]'::vector LIMIT 10` - k-NN search
-<a href=#55 id=55 data-nosnippet>55</a>
-<a href=#56 id=56 data-nosnippet>56</a></span><span class="kw">mod </span>converter;
-<a href=#57 id=57 data-nosnippet>57</a><span class="kw">mod </span>error;
-<a href=#58 id=58 data-nosnippet>58</a><span class="kw">mod </span>match_parser;
-<a href=#59 id=59 data-nosnippet>59</a><span class="kw">mod </span>parser;
-<a href=#60 id=60 data-nosnippet>60</a><span class="kw">mod </span>temporal;
-<a href=#61 id=61 data-nosnippet>61</a><span class="kw">mod </span>temporal_parser;
-<a href=#62 id=62 data-nosnippet>62</a><span class="kw">mod </span>vector_parser;
-<a href=#63 id=63 data-nosnippet>63</a>
-<a href=#64 id=64 data-nosnippet>64</a><span class="kw">pub use </span>converter::{SqlConverter, SqlParameterValue, parse_sql, parse_sql_with_params};
-<a href=#65 id=65 data-nosnippet>65</a><span class="kw">pub use </span>error::SqlError;
-<a href=#66 id=66 data-nosnippet>66</a><span class="kw">pub use </span>parser::SqlParser;
-<a href=#67 id=67 data-nosnippet>67</a><span class="kw">pub use </span>temporal::TemporalClause;
-<a href=#68 id=68 data-nosnippet>68</a>
-<a href=#69 id=69 data-nosnippet>69</a><span class="attr">#[cfg(test)]
-<a href=#70 id=70 data-nosnippet>70</a></span><span class="kw">mod </span>tests;
-<a href=#71 id=71 data-nosnippet>71</a>
-<a href=#72 id=72 data-nosnippet>72</a><span class="attr">#[cfg(test)]
-<a href=#73 id=73 data-nosnippet>73</a></span><span class="kw">mod </span>rejection_tests;
+<a href=#53 id=53 data-nosnippet>53</a>//! In a `MATCH` query, `alias.column` reads the node that the alias names, in
+<a href=#54 id=54 data-nosnippet>54</a>//! `WHERE`, `ORDER BY` and `SELECT`. The table is the first node of the first
+<a href=#55 id=55 data-nosnippet>55</a>//! pattern. `*` and a column without an alias read the last node. A later
+<a href=#56 id=56 data-nosnippet>56</a>//! `MATCH` starts at any node already bound and binds a new one. A `WHERE`
+<a href=#57 id=57 data-nosnippet>57</a>//! condition reads one node: join conditions on different nodes with `AND`.
+<a href=#58 id=58 data-nosnippet>58</a>//!
+<a href=#59 id=59 data-nosnippet>59</a>//! ## Phase 4: Vector Extensions
+<a href=#60 id=60 data-nosnippet>60</a>//! - `ORDER BY embedding &lt;=&gt; '[0.1, 0.2, ...]'::vector LIMIT 10` - k-NN search
+<a href=#61 id=61 data-nosnippet>61</a>
+<a href=#62 id=62 data-nosnippet>62</a></span><span class="kw">mod </span>converter;
+<a href=#63 id=63 data-nosnippet>63</a><span class="kw">mod </span>error;
+<a href=#64 id=64 data-nosnippet>64</a><span class="kw">mod </span>match_parser;
+<a href=#65 id=65 data-nosnippet>65</a><span class="kw">mod </span>match_query;
+<a href=#66 id=66 data-nosnippet>66</a><span class="kw">mod </span>parser;
+<a href=#67 id=67 data-nosnippet>67</a><span class="kw">mod </span>temporal;
+<a href=#68 id=68 data-nosnippet>68</a><span class="kw">mod </span>temporal_parser;
+<a href=#69 id=69 data-nosnippet>69</a><span class="kw">mod </span>vector_parser;
+<a href=#70 id=70 data-nosnippet>70</a>
+<a href=#71 id=71 data-nosnippet>71</a><span class="kw">pub use </span>converter::{SqlConverter, SqlParameterValue, parse_sql, parse_sql_with_params};
+<a href=#72 id=72 data-nosnippet>72</a><span class="kw">pub use </span>error::SqlError;
+<a href=#73 id=73 data-nosnippet>73</a><span class="kw">pub use </span>parser::SqlParser;
+<a href=#74 id=74 data-nosnippet>74</a><span class="kw">pub use </span>temporal::TemporalClause;
+<a href=#75 id=75 data-nosnippet>75</a>
+<a href=#76 id=76 data-nosnippet>76</a><span class="attr">#[cfg(test)]
+<a href=#77 id=77 data-nosnippet>77</a></span><span class="kw">mod </span>tests;
+<a href=#78 id=78 data-nosnippet>78</a>
+<a href=#79 id=79 data-nosnippet>79</a><span class="attr">#[cfg(test)]
+<a href=#80 id=80 data-nosnippet>80</a></span><span class="kw">mod </span>rejection_tests;
 </code></pre></div></section></main></body></html>
