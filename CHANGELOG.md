@@ -133,6 +133,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state and writes the replicated constraint set to the local WAL, so that it
   also survives a restart. A debug build no longer panics when it promotes a
   replica that was bootstrapped from a snapshot with a unique constraint.
+- A replica keeps its unique constraints when it restarts (#4160). It lost each
+  constraint that it had received by streaming, and brought back each one that
+  the primary had dropped, so a later promotion accepted duplicates or refused
+  valid writes. The replica now records the constraint set with its index
+  snapshot, in `indexes/replicated_constraints.idx`. A replica that restarted
+  on an earlier version has already lost them: bootstrap it again.
+- A restarted replica no longer skips writes of the primary (#4160). A replica
+  bootstrapped from a snapshot with unique constraints could record its local
+  WAL position as its resume point. That position can be ahead of what it had
+  applied, and the restart skipped the writes between the two with no error.
 - **Breaking:** AQL, SQL and single-pattern Cypher `WHERE` compare an integer
   and a float by value for `=`, `<>` and `IN`, as openCypher, multi-pattern
   Cypher and `<=`/`>=` already did (#4068). A stored `30.0` did not match

@@ -12,7 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::core::error::StorageError;
 use crate::db::ReplicaProgressStats;
+use crate::storage::index_persistence::IndexPersistenceManager;
+use crate::storage::index_persistence::replicated_constraints::ReplicatedConstraints;
 use crate::storage::wal::WalEntry;
 
 use super::apply::{ReplicaStorageHandles, apply_replica_batch};
@@ -391,14 +394,18 @@ fn run_applier_loop(
             && persist.is_due(opts, Instant::now())
         {
             let applied_lsn = progress.last_applied_lsn();
-            let result = crate::storage::index_persistence::operations::persist_all_indexes_at_lsn(
-                &handles.current,
-                &handles.historical,
-                &handles.temporal_indexes,
-                manager,
-                tracker,
-                applied_lsn,
-            );
+            // The constraint set goes first: once an LSN is recorded, a restart
+            // does not see the declares and drops below it again (Issue #4160).
+            let result = save_constraints(handles, manager).and_then(|()| {
+                crate::storage::index_persistence::operations::persist_all_indexes_at_lsn(
+                    &handles.current,
+                    &handles.historical,
+                    &handles.temporal_indexes,
+                    manager,
+                    tracker,
+                    applied_lsn,
+                )
+            });
             persist.settle(result, applied_lsn, opts, progress, Instant::now());
         }
 
@@ -406,6 +413,26 @@ fn run_applier_loop(
     }
 
     progress.state.store(STATE_STOPPED, Ordering::Release);
+}
+
+/// Record the constraint set of this replica (Issue #4160).
+fn save_constraints(
+    handles: &ReplicaStorageHandles,
+    manager: &IndexPersistenceManager,
+) -> crate::core::error::Result<()> {
+    // Under the DDL lock, so that a local DDL call that started before the
+    // node became a replica is in the set, or has a later LSN.
+    let set = {
+        let _ddl = handles.constraint_registry.lock_unique_ddl();
+        ReplicatedConstraints::new(
+            handles.wal.current_lsn().0,
+            handles.constraint_registry.export_unique_constraints(),
+        )
+    };
+    manager.save_replicated_constraints(&set).map_err(|e| {
+        StorageError::PersistenceError(format!("failed to save the replicated constraints: {e}"))
+            .into()
+    })
 }
 
 /// `None` if `entries` is a dense LSN run starting exactly at `expected_lsn`,

@@ -75,6 +75,13 @@ Key properties:
   through the same `replay_entries_into_storage_with_constraints` used by
   crash recovery and PITR, with the same post-apply bookkeeping (id
   generator advancement, temporal-index rebuild, HLC-continuity seed).
+- **Unique constraints survive a replica restart.** The applier does not write
+  the replica's WAL. It records the constraint set in
+  `indexes/replicated_constraints.idx` before each index snapshot, and a restart
+  restores it (Issue #4160, ADR-0083). If the file is damaged, the open fails
+  and names it: bootstrap the replica again. A replica that restarted on a
+  version without this file has lost its streamed constraints, so bootstrap it
+  again too.
 - **Transport-agnostic core.** `ReplicationSource` (the trait a replica
   pulls from) has two implementations: `InProcessSource` (in-process, used
   by tests/chaos harnesses) and `TcpSource` (the real network transport).

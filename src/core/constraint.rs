@@ -443,8 +443,23 @@ impl ConstraintRegistry {
             .retain(|k, _| !(k.label == label && k.property == property));
     }
 
+    /// Make `pairs` the declared set, as a replica recorded it (Issue #4160).
+    ///
+    /// Each other declaration came from the local WAL and was dropped by
+    /// replication, so promotion must log a drop for it.
+    pub(crate) fn restore_replicated_set(&self, pairs: &[(InternedString, InternedString)]) {
+        for pair @ (label, property) in self.declared_pairs() {
+            if !pairs.contains(&pair) {
+                self.undeclare(label, property);
+                self.note_replicated_drop(label, property);
+            }
+        }
+        for (label, property) in pairs {
+            self.declare(*label, *property);
+        }
+    }
+
     /// Record that replication dropped the constraint on `(label, property)`.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn note_replicated_drop(&self, label: InternedString, property: InternedString) {
         self.replicated_drops.insert((label, property));
     }

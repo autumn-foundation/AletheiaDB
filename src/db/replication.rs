@@ -60,6 +60,11 @@ impl AletheiaDB {
         let resume_lsn = self.startup_manifest_lsn.load(Ordering::Relaxed);
         let start_from = if resume_lsn == 0 { 1 } else { resume_lsn };
 
+        // From here a persist records replicated history, not the local WAL.
+        if let Some(tracker) = &self.persistence_tracker {
+            tracker.follow_primary(start_from);
+        }
+
         let handles = self.replica_storage_handles();
         let applier = ReplicaApplierHandle::spawn(handles, source, opts, start_from);
 

@@ -22,6 +22,7 @@ mod query_node_labels;
 mod query_null_semantics;
 mod query_range_comparisons;
 mod relationship_rows;
+mod replica_restart_constraints;
 mod single_writer_lock;
 mod sql_match_aliases;
 mod temporal_adjacency_reopen;
