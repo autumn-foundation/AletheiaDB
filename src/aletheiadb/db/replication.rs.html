@@ -60,98 +60,112 @@
 <a href=#60 id=60 data-nosnippet>60</a>        <span class="kw">let </span>resume_lsn = <span class="self">self</span>.startup_manifest_lsn.load(Ordering::Relaxed);
 <a href=#61 id=61 data-nosnippet>61</a>        <span class="kw">let </span>start_from = <span class="kw">if </span>resume_lsn == <span class="number">0 </span>{ <span class="number">1 </span>} <span class="kw">else </span>{ resume_lsn };
 <a href=#62 id=62 data-nosnippet>62</a>
-<a href=#63 id=63 data-nosnippet>63</a>        <span class="kw">let </span>handles = <span class="self">self</span>.replica_storage_handles();
-<a href=#64 id=64 data-nosnippet>64</a>        <span class="kw">let </span>applier = ReplicaApplierHandle::spawn(handles, source, opts, start_from);
-<a href=#65 id=65 data-nosnippet>65</a>
-<a href=#66 id=66 data-nosnippet>66</a>        <span class="kw">let </span><span class="kw-2">mut </span>slot = <span class="self">self
-<a href=#67 id=67 data-nosnippet>67</a>            </span>.replication
-<a href=#68 id=68 data-nosnippet>68</a>            .lock()
-<a href=#69 id=69 data-nosnippet>69</a>            .map_err(|<span class="kw">_</span>| lock_poisoned(<span class="string">"replication"</span>))<span class="question-mark">?</span>;
-<a href=#70 id=70 data-nosnippet>70</a>        <span class="kw-2">*</span>slot = <span class="prelude-val">Some</span>(applier);
-<a href=#71 id=71 data-nosnippet>71</a>        <span class="prelude-val">Ok</span>(())
-<a href=#72 id=72 data-nosnippet>72</a>    }
-<a href=#73 id=73 data-nosnippet>73</a>
-<a href=#74 id=74 data-nosnippet>74</a>    <span class="doccomment">/// Bootstrap a fresh, durable replica at `data_dir` from `source`'s
-<a href=#75 id=75 data-nosnippet>75</a>    /// current snapshot, then start streaming from the snapshot's
-<a href=#76 id=76 data-nosnippet>76</a>    /// `source_lsn`.
-<a href=#77 id=77 data-nosnippet>77</a>    ///
-<a href=#78 id=78 data-nosnippet>78</a>    /// Fetches a `.albk`-shaped snapshot artifact via
-<a href=#79 id=79 data-nosnippet>79</a>    /// [`ReplicationSource::fetch_snapshot`] into a temporary file inside
-<a href=#80 id=80 data-nosnippet>80</a>    /// `data_dir`, restores it via [`AletheiaDB::restore_to_data_dir`] (which
-<a href=#81 id=81 data-nosnippet>81</a>    /// durably records the snapshot's `source_lsn` in the restored index
-<a href=#82 id=82 data-nosnippet>82</a>    /// manifest), then calls [`Self::start_replication`] -- which resumes
-<a href=#83 id=83 data-nosnippet>83</a>    /// from exactly that manifest LSN.
-<a href=#84 id=84 data-nosnippet>84</a>    ///
-<a href=#85 id=85 data-nosnippet>85</a>    /// # Errors
-<a href=#86 id=86 data-nosnippet>86</a>    ///
-<a href=#87 id=87 data-nosnippet>87</a>    /// Propagates any error from the snapshot fetch, the restore, or
-<a href=#88 id=88 data-nosnippet>88</a>    /// directory creation.
-<a href=#89 id=89 data-nosnippet>89</a>    </span><span class="kw">pub fn </span>bootstrap_replica(
-<a href=#90 id=90 data-nosnippet>90</a>        <span class="kw-2">mut </span>source: Box&lt;<span class="kw">dyn </span>ReplicationSource&gt;,
-<a href=#91 id=91 data-nosnippet>91</a>        data_dir: <span class="kw-2">&amp;</span>Path,
-<a href=#92 id=92 data-nosnippet>92</a>        opts: ReplicationOptions,
-<a href=#93 id=93 data-nosnippet>93</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;AletheiaDB&gt; {
-<a href=#94 id=94 data-nosnippet>94</a>        std::fs::create_dir_all(data_dir)<span class="question-mark">?</span>;
-<a href=#95 id=95 data-nosnippet>95</a>        <span class="kw">let </span>snapshot_path = data_dir.join(<span class="string">".replica_bootstrap.albk"</span>);
-<a href=#96 id=96 data-nosnippet>96</a>
-<a href=#97 id=97 data-nosnippet>97</a>        source.fetch_snapshot(<span class="kw-2">&amp;</span>snapshot_path)<span class="question-mark">?</span>;
-<a href=#98 id=98 data-nosnippet>98</a>
-<a href=#99 id=99 data-nosnippet>99</a>        <span class="kw">let </span>db = AletheiaDB::restore_to_data_dir(<span class="kw-2">&amp;</span>snapshot_path, data_dir);
-<a href=#100 id=100 data-nosnippet>100</a>        <span class="kw">let _ </span>= std::fs::remove_file(<span class="kw-2">&amp;</span>snapshot_path);
-<a href=#101 id=101 data-nosnippet>101</a>        <span class="kw">let </span>db = db<span class="question-mark">?</span>;
-<a href=#102 id=102 data-nosnippet>102</a>
-<a href=#103 id=103 data-nosnippet>103</a>        db.start_replication(source, opts)<span class="question-mark">?</span>;
-<a href=#104 id=104 data-nosnippet>104</a>        <span class="prelude-val">Ok</span>(db)
-<a href=#105 id=105 data-nosnippet>105</a>    }
-<a href=#106 id=106 data-nosnippet>106</a>
-<a href=#107 id=107 data-nosnippet>107</a>    <span class="doccomment">/// A live snapshot of this replica's applier progress/lag, or `None` if
-<a href=#108 id=108 data-nosnippet>108</a>    /// no replication applier is currently running (a plain primary, or a
-<a href=#109 id=109 data-nosnippet>109</a>    /// replica on which `start_replication`/`bootstrap_replica` was never
-<a href=#110 id=110 data-nosnippet>110</a>    /// called).
-<a href=#111 id=111 data-nosnippet>111</a>    </span><span class="attr">#[must_use]
-<a href=#112 id=112 data-nosnippet>112</a>    </span><span class="kw">pub fn </span>replication_progress(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::db::ReplicaProgressStats&gt; {
-<a href=#113 id=113 data-nosnippet>113</a>        <span class="kw">let </span>guard = <span class="self">self</span>.replication.lock().ok()<span class="question-mark">?</span>;
-<a href=#114 id=114 data-nosnippet>114</a>        guard.as_ref().map(ReplicaApplierHandle::progress_snapshot)
-<a href=#115 id=115 data-nosnippet>115</a>    }
-<a href=#116 id=116 data-nosnippet>116</a>
-<a href=#117 id=117 data-nosnippet>117</a>    <span class="doccomment">/// The bound local address of this database's TCP replication server
-<a href=#118 id=118 data-nosnippet>118</a>    /// (Issue #3355, Slice C), when `config.replication.listen_addr` was set
-<a href=#119 id=119 data-nosnippet>119</a>    /// at `with_unified_config` time. `None` when no listen server is
-<a href=#120 id=120 data-nosnippet>120</a>    /// running -- in particular, always `None` on a database constructed via
-<a href=#121 id=121 data-nosnippet>121</a>    /// [`AletheiaDB::new`]/started via [`ReplicationServer::start`] directly
-<a href=#122 id=122 data-nosnippet>122</a>    /// rather than through the unified config (that handle is owned by the
-<a href=#123 id=123 data-nosnippet>123</a>    /// caller, not stored here).
-<a href=#124 id=124 data-nosnippet>124</a>    ///
-<a href=#125 id=125 data-nosnippet>125</a>    /// Primarily useful in tests that configure `listen_addr` as
-<a href=#126 id=126 data-nosnippet>126</a>    /// `"127.0.0.1:0"` (an OS-assigned port) and need to learn which port was
-<a href=#127 id=127 data-nosnippet>127</a>    /// actually bound.
-<a href=#128 id=128 data-nosnippet>128</a>    ///
-<a href=#129 id=129 data-nosnippet>129</a>    /// [`ReplicationServer::start`]: crate::storage::replication::ReplicationServer::start
-<a href=#130 id=130 data-nosnippet>130</a>    </span><span class="attr">#[must_use]
-<a href=#131 id=131 data-nosnippet>131</a>    </span><span class="kw">pub fn </span>replication_server_addr(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;std::net::SocketAddr&gt; {
-<a href=#132 id=132 data-nosnippet>132</a>        <span class="self">self</span>.replication_server
-<a href=#133 id=133 data-nosnippet>133</a>            .as_ref()
-<a href=#134 id=134 data-nosnippet>134</a>            .map(<span class="kw">crate</span>::storage::replication::tcp::ReplicationServerHandle::local_addr)
-<a href=#135 id=135 data-nosnippet>135</a>    }
-<a href=#136 id=136 data-nosnippet>136</a>
-<a href=#137 id=137 data-nosnippet>137</a>    <span class="doccomment">/// Build the Arc-cloned storage handles the background applier needs,
-<a href=#138 id=138 data-nosnippet>138</a>    /// without holding a `&amp;AletheiaDB` across the thread boundary.
-<a href=#139 id=139 data-nosnippet>139</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>replica_storage_handles(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; ReplicaStorageHandles {
-<a href=#140 id=140 data-nosnippet>140</a>        ReplicaStorageHandles {
-<a href=#141 id=141 data-nosnippet>141</a>            current: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current),
-<a href=#142 id=142 data-nosnippet>142</a>            historical: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.historical),
-<a href=#143 id=143 data-nosnippet>143</a>            temporal_indexes: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.temporal_indexes),
-<a href=#144 id=144 data-nosnippet>144</a>            wal: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.wal),
-<a href=#145 id=145 data-nosnippet>145</a>            node_id_gen: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.node_id_gen),
-<a href=#146 id=146 data-nosnippet>146</a>            edge_id_gen: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.edge_id_gen),
-<a href=#147 id=147 data-nosnippet>147</a>            version_id_gen: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.version_id_gen),
-<a href=#148 id=148 data-nosnippet>148</a>            constraint_registry: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.constraint_registry),
-<a href=#149 id=149 data-nosnippet>149</a>            current_timestamp: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current_timestamp),
-<a href=#150 id=150 data-nosnippet>150</a>            persistence: <span class="kw">match </span>(<span class="kw-2">&amp;</span><span class="self">self</span>.persistence_manager, <span class="kw-2">&amp;</span><span class="self">self</span>.persistence_tracker) {
-<a href=#151 id=151 data-nosnippet>151</a>                (<span class="prelude-val">Some</span>(manager), <span class="prelude-val">Some</span>(tracker)) =&gt; <span class="prelude-val">Some</span>((Arc::clone(manager), Arc::clone(tracker))),
-<a href=#152 id=152 data-nosnippet>152</a>                <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
-<a href=#153 id=153 data-nosnippet>153</a>            },
-<a href=#154 id=154 data-nosnippet>154</a>        }
-<a href=#155 id=155 data-nosnippet>155</a>    }
-<a href=#156 id=156 data-nosnippet>156</a>}
+<a href=#63 id=63 data-nosnippet>63</a>        <span class="kw">let </span><span class="kw-2">mut </span>slot = <span class="self">self
+<a href=#64 id=64 data-nosnippet>64</a>            </span>.replication
+<a href=#65 id=65 data-nosnippet>65</a>            .lock()
+<a href=#66 id=66 data-nosnippet>66</a>            .map_err(|<span class="kw">_</span>| lock_poisoned(<span class="string">"replication"</span>))<span class="question-mark">?</span>;
+<a href=#67 id=67 data-nosnippet>67</a>        <span class="comment">// Stop and join the previous applier first: it must not deliver a batch
+<a href=#68 id=68 data-nosnippet>68</a>        // after the frontier below is read.
+<a href=#69 id=69 data-nosnippet>69</a>        </span>drop(slot.take());
+<a href=#70 id=70 data-nosnippet>70</a>
+<a href=#71 id=71 data-nosnippet>71</a>        <span class="comment">// Issue #4184: the history that this node already holds is visible to
+<a href=#72 id=72 data-nosnippet>72</a>        // `list_changes`, so live delivery starts after it. The clock lock waits
+<a href=#73 id=73 data-nosnippet>73</a>        // for a local commit that began before the role changed.
+<a href=#74 id=74 data-nosnippet>74</a>        </span>{
+<a href=#75 id=75 data-nosnippet>75</a>            <span class="kw">let </span>_clock = <span class="self">self</span>.current_timestamp.lock();
+<a href=#76 id=76 data-nosnippet>76</a>            <span class="kw">let </span><span class="kw-2">mut </span>frontier = <span class="self">self</span>.changefeed.lock_replica_frontier();
+<a href=#77 id=77 data-nosnippet>77</a>            <span class="kw-2">*</span>frontier = <span class="prelude-val">Some</span>(<span class="self">self</span>.newest_recorded_commit());
+<a href=#78 id=78 data-nosnippet>78</a>        }
+<a href=#79 id=79 data-nosnippet>79</a>
+<a href=#80 id=80 data-nosnippet>80</a>        <span class="kw">let </span>handles = <span class="self">self</span>.replica_storage_handles();
+<a href=#81 id=81 data-nosnippet>81</a>        <span class="kw-2">*</span>slot = <span class="prelude-val">Some</span>(ReplicaApplierHandle::spawn(
+<a href=#82 id=82 data-nosnippet>82</a>            handles, source, opts, start_from,
+<a href=#83 id=83 data-nosnippet>83</a>        ));
+<a href=#84 id=84 data-nosnippet>84</a>        <span class="prelude-val">Ok</span>(())
+<a href=#85 id=85 data-nosnippet>85</a>    }
+<a href=#86 id=86 data-nosnippet>86</a>
+<a href=#87 id=87 data-nosnippet>87</a>    <span class="doccomment">/// Bootstrap a fresh, durable replica at `data_dir` from `source`'s
+<a href=#88 id=88 data-nosnippet>88</a>    /// current snapshot, then start streaming from the snapshot's
+<a href=#89 id=89 data-nosnippet>89</a>    /// `source_lsn`.
+<a href=#90 id=90 data-nosnippet>90</a>    ///
+<a href=#91 id=91 data-nosnippet>91</a>    /// Fetches a `.albk`-shaped snapshot artifact via
+<a href=#92 id=92 data-nosnippet>92</a>    /// [`ReplicationSource::fetch_snapshot`] into a temporary file inside
+<a href=#93 id=93 data-nosnippet>93</a>    /// `data_dir`, restores it via [`AletheiaDB::restore_to_data_dir`] (which
+<a href=#94 id=94 data-nosnippet>94</a>    /// durably records the snapshot's `source_lsn` in the restored index
+<a href=#95 id=95 data-nosnippet>95</a>    /// manifest), then calls [`Self::start_replication`] -- which resumes
+<a href=#96 id=96 data-nosnippet>96</a>    /// from exactly that manifest LSN.
+<a href=#97 id=97 data-nosnippet>97</a>    ///
+<a href=#98 id=98 data-nosnippet>98</a>    /// # Errors
+<a href=#99 id=99 data-nosnippet>99</a>    ///
+<a href=#100 id=100 data-nosnippet>100</a>    /// Propagates any error from the snapshot fetch, the restore, or
+<a href=#101 id=101 data-nosnippet>101</a>    /// directory creation.
+<a href=#102 id=102 data-nosnippet>102</a>    </span><span class="kw">pub fn </span>bootstrap_replica(
+<a href=#103 id=103 data-nosnippet>103</a>        <span class="kw-2">mut </span>source: Box&lt;<span class="kw">dyn </span>ReplicationSource&gt;,
+<a href=#104 id=104 data-nosnippet>104</a>        data_dir: <span class="kw-2">&amp;</span>Path,
+<a href=#105 id=105 data-nosnippet>105</a>        opts: ReplicationOptions,
+<a href=#106 id=106 data-nosnippet>106</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;AletheiaDB&gt; {
+<a href=#107 id=107 data-nosnippet>107</a>        std::fs::create_dir_all(data_dir)<span class="question-mark">?</span>;
+<a href=#108 id=108 data-nosnippet>108</a>        <span class="kw">let </span>snapshot_path = data_dir.join(<span class="string">".replica_bootstrap.albk"</span>);
+<a href=#109 id=109 data-nosnippet>109</a>
+<a href=#110 id=110 data-nosnippet>110</a>        source.fetch_snapshot(<span class="kw-2">&amp;</span>snapshot_path)<span class="question-mark">?</span>;
+<a href=#111 id=111 data-nosnippet>111</a>
+<a href=#112 id=112 data-nosnippet>112</a>        <span class="kw">let </span>db = AletheiaDB::restore_to_data_dir(<span class="kw-2">&amp;</span>snapshot_path, data_dir);
+<a href=#113 id=113 data-nosnippet>113</a>        <span class="kw">let _ </span>= std::fs::remove_file(<span class="kw-2">&amp;</span>snapshot_path);
+<a href=#114 id=114 data-nosnippet>114</a>        <span class="kw">let </span>db = db<span class="question-mark">?</span>;
+<a href=#115 id=115 data-nosnippet>115</a>
+<a href=#116 id=116 data-nosnippet>116</a>        db.start_replication(source, opts)<span class="question-mark">?</span>;
+<a href=#117 id=117 data-nosnippet>117</a>        <span class="prelude-val">Ok</span>(db)
+<a href=#118 id=118 data-nosnippet>118</a>    }
+<a href=#119 id=119 data-nosnippet>119</a>
+<a href=#120 id=120 data-nosnippet>120</a>    <span class="doccomment">/// A live snapshot of this replica's applier progress/lag, or `None` if
+<a href=#121 id=121 data-nosnippet>121</a>    /// no replication applier is currently running (a plain primary, or a
+<a href=#122 id=122 data-nosnippet>122</a>    /// replica on which `start_replication`/`bootstrap_replica` was never
+<a href=#123 id=123 data-nosnippet>123</a>    /// called).
+<a href=#124 id=124 data-nosnippet>124</a>    </span><span class="attr">#[must_use]
+<a href=#125 id=125 data-nosnippet>125</a>    </span><span class="kw">pub fn </span>replication_progress(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::db::ReplicaProgressStats&gt; {
+<a href=#126 id=126 data-nosnippet>126</a>        <span class="kw">let </span>guard = <span class="self">self</span>.replication.lock().ok()<span class="question-mark">?</span>;
+<a href=#127 id=127 data-nosnippet>127</a>        guard.as_ref().map(ReplicaApplierHandle::progress_snapshot)
+<a href=#128 id=128 data-nosnippet>128</a>    }
+<a href=#129 id=129 data-nosnippet>129</a>
+<a href=#130 id=130 data-nosnippet>130</a>    <span class="doccomment">/// The bound local address of this database's TCP replication server
+<a href=#131 id=131 data-nosnippet>131</a>    /// (Issue #3355, Slice C), when `config.replication.listen_addr` was set
+<a href=#132 id=132 data-nosnippet>132</a>    /// at `with_unified_config` time. `None` when no listen server is
+<a href=#133 id=133 data-nosnippet>133</a>    /// running -- in particular, always `None` on a database constructed via
+<a href=#134 id=134 data-nosnippet>134</a>    /// [`AletheiaDB::new`]/started via [`ReplicationServer::start`] directly
+<a href=#135 id=135 data-nosnippet>135</a>    /// rather than through the unified config (that handle is owned by the
+<a href=#136 id=136 data-nosnippet>136</a>    /// caller, not stored here).
+<a href=#137 id=137 data-nosnippet>137</a>    ///
+<a href=#138 id=138 data-nosnippet>138</a>    /// Primarily useful in tests that configure `listen_addr` as
+<a href=#139 id=139 data-nosnippet>139</a>    /// `"127.0.0.1:0"` (an OS-assigned port) and need to learn which port was
+<a href=#140 id=140 data-nosnippet>140</a>    /// actually bound.
+<a href=#141 id=141 data-nosnippet>141</a>    ///
+<a href=#142 id=142 data-nosnippet>142</a>    /// [`ReplicationServer::start`]: crate::storage::replication::ReplicationServer::start
+<a href=#143 id=143 data-nosnippet>143</a>    </span><span class="attr">#[must_use]
+<a href=#144 id=144 data-nosnippet>144</a>    </span><span class="kw">pub fn </span>replication_server_addr(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;std::net::SocketAddr&gt; {
+<a href=#145 id=145 data-nosnippet>145</a>        <span class="self">self</span>.replication_server
+<a href=#146 id=146 data-nosnippet>146</a>            .as_ref()
+<a href=#147 id=147 data-nosnippet>147</a>            .map(<span class="kw">crate</span>::storage::replication::tcp::ReplicationServerHandle::local_addr)
+<a href=#148 id=148 data-nosnippet>148</a>    }
+<a href=#149 id=149 data-nosnippet>149</a>
+<a href=#150 id=150 data-nosnippet>150</a>    <span class="doccomment">/// Build the Arc-cloned storage handles the background applier needs,
+<a href=#151 id=151 data-nosnippet>151</a>    /// without holding a `&amp;AletheiaDB` across the thread boundary.
+<a href=#152 id=152 data-nosnippet>152</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>replica_storage_handles(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; ReplicaStorageHandles {
+<a href=#153 id=153 data-nosnippet>153</a>        ReplicaStorageHandles {
+<a href=#154 id=154 data-nosnippet>154</a>            current: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current),
+<a href=#155 id=155 data-nosnippet>155</a>            historical: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.historical),
+<a href=#156 id=156 data-nosnippet>156</a>            temporal_indexes: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.temporal_indexes),
+<a href=#157 id=157 data-nosnippet>157</a>            wal: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.wal),
+<a href=#158 id=158 data-nosnippet>158</a>            node_id_gen: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.node_id_gen),
+<a href=#159 id=159 data-nosnippet>159</a>            edge_id_gen: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.edge_id_gen),
+<a href=#160 id=160 data-nosnippet>160</a>            version_id_gen: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.version_id_gen),
+<a href=#161 id=161 data-nosnippet>161</a>            constraint_registry: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.constraint_registry),
+<a href=#162 id=162 data-nosnippet>162</a>            current_timestamp: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current_timestamp),
+<a href=#163 id=163 data-nosnippet>163</a>            changefeed: Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.changefeed),
+<a href=#164 id=164 data-nosnippet>164</a>            persistence: <span class="kw">match </span>(<span class="kw-2">&amp;</span><span class="self">self</span>.persistence_manager, <span class="kw-2">&amp;</span><span class="self">self</span>.persistence_tracker) {
+<a href=#165 id=165 data-nosnippet>165</a>                (<span class="prelude-val">Some</span>(manager), <span class="prelude-val">Some</span>(tracker)) =&gt; <span class="prelude-val">Some</span>((Arc::clone(manager), Arc::clone(tracker))),
+<a href=#166 id=166 data-nosnippet>166</a>                <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#167 id=167 data-nosnippet>167</a>            },
+<a href=#168 id=168 data-nosnippet>168</a>        }
+<a href=#169 id=169 data-nosnippet>169</a>    }
+<a href=#170 id=170 data-nosnippet>170</a>}
 </code></pre></div></section></main></body></html>
