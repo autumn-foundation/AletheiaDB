@@ -68,7 +68,7 @@ mod tests {
             root: PhysicalOp::IndexedTraversal {
                 input: Box::new(PhysicalOp::NodeLookup { node_ids: vec![a] }),
                 direction: aletheiadb::query::ir::Direction::Outgoing,
-                label: None,
+                labels: vec![],
                 min_depth: 2,
                 depth: 2,
                 temporal_context: None,
@@ -107,7 +107,7 @@ mod tests {
                     node_ids: vec![a, a],
                 }), // Double A
                 direction: aletheiadb::query::ir::Direction::Outgoing,
-                label: None,
+                labels: vec![],
                 min_depth: 1,
                 depth: 1,
                 temporal_context: None,
@@ -171,7 +171,7 @@ mod tests {
             root: PhysicalOp::IndexedTraversal {
                 input: Box::new(PhysicalOp::NodeLookup { node_ids: vec![a] }),
                 direction: aletheiadb::query::ir::Direction::Outgoing,
-                label: None,
+                labels: vec![],
                 min_depth: 1,
                 depth: 3,
                 temporal_context: None,

@@ -479,6 +479,7 @@ property is a null column.
 | `-[:REL]->` | `QueryOp::TraverseOut { label: Some("REL"), depth: Exact(1) }` |
 | `<-[:REL]-` | `QueryOp::TraverseIn { ... }` |
 | `-[:REL]-` | `QueryOp::TraverseBoth { ... }` |
+| `-[:A\|B]->` (Cypher only) | `QueryOp::TraverseAnyOf { direction: Outgoing, labels: ["A", "B"], ... }` |
 | `-[:REL*N]-` | `QueryOp::TraverseOut { ..., depth: Exact(N) }` |
 | `-[:REL*M..N]-` | `QueryOp::TraverseOut { ..., depth: Range { min: M, max: N } }` |
 | `SIMILAR TO $emb LIMIT K` | `QueryOp::VectorSearch { ..., k: K }` |
@@ -497,6 +498,11 @@ property is a null column.
 | `RETURN b`, `b` the last node | no operation: the row's entity is `b` |
 | `RETURN b.x`, `b` the last node | `QueryOp::Project(vec!["x"])`, after `Sort`, `Skip` and `Limit` |
 | `RETURN` or `ORDER BY` on another variable | `QueryOp::Variables(...)` (see [Returned Variables](#returned-variables-issue-4001)) |
+
+A single hop gives one row per matching edge. Parallel edges give one row each
+and a self-loop gives one row, whether or not the query names the edge. The
+single hops of one pattern never cross the same edge twice. A hop with a depth
+range gives each reachable node once, at its shortest distance.
 
 ### Predicate Mapping
 

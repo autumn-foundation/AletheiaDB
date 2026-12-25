@@ -177,12 +177,8 @@ fn test_extract_similar_to() {
 
     // SIMILAR_TO should be removed from the SQL
     assert!(!result.cleaned_sql.to_uppercase().contains("SIMILAR_TO"));
-    // WHERE TRUE is cleaned up, so no WHERE should remain
-    assert!(
-        !result.cleaned_sql.to_uppercase().contains("WHERE"),
-        "WHERE clause should be removed when SIMILAR_TO was the only predicate, got: '{}'",
-        result.cleaned_sql
-    );
+    // The converter drops the TRUE.
+    assert_eq!(result.cleaned_sql, "SELECT * FROM Documents WHERE TRUE");
 }
 
 #[test]

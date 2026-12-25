@@ -326,17 +326,26 @@ impl QueryPlanner {
                 },
                 QueryOp::TraverseOut { label, depth } => OptionalStep::Traverse {
                     direction: super::ir::Direction::Outgoing,
-                    label: label.clone(),
+                    labels: label.iter().cloned().collect(),
                     depth: *depth,
                 },
                 QueryOp::TraverseIn { label, depth } => OptionalStep::Traverse {
                     direction: super::ir::Direction::Incoming,
-                    label: label.clone(),
+                    labels: label.iter().cloned().collect(),
                     depth: *depth,
                 },
                 QueryOp::TraverseBoth { label, depth } => OptionalStep::Traverse {
                     direction: super::ir::Direction::Both,
-                    label: label.clone(),
+                    labels: label.iter().cloned().collect(),
+                    depth: *depth,
+                },
+                QueryOp::TraverseAnyOf {
+                    direction,
+                    labels,
+                    depth,
+                } => OptionalStep::Traverse {
+                    direction: *direction,
+                    labels: labels.clone(),
                     depth: *depth,
                 },
                 QueryOp::Filter(predicate) => OptionalStep::Filter(predicate.clone()),
@@ -420,7 +429,7 @@ impl QueryPlanner {
             QueryOp::TraverseOut { label, depth } => Ok(LogicalOp::unary(
                 UnaryOp::Traverse {
                     direction: super::ir::Direction::Outgoing,
-                    label: label.clone(),
+                    labels: label.iter().cloned().collect(),
                     depth: *depth,
                 },
                 input,
@@ -429,7 +438,7 @@ impl QueryPlanner {
             QueryOp::TraverseIn { label, depth } => Ok(LogicalOp::unary(
                 UnaryOp::Traverse {
                     direction: super::ir::Direction::Incoming,
-                    label: label.clone(),
+                    labels: label.iter().cloned().collect(),
                     depth: *depth,
                 },
                 input,
@@ -438,7 +447,20 @@ impl QueryPlanner {
             QueryOp::TraverseBoth { label, depth } => Ok(LogicalOp::unary(
                 UnaryOp::Traverse {
                     direction: super::ir::Direction::Both,
-                    label: label.clone(),
+                    labels: label.iter().cloned().collect(),
+                    depth: *depth,
+                },
+                input,
+            )),
+
+            QueryOp::TraverseAnyOf {
+                direction,
+                labels,
+                depth,
+            } => Ok(LogicalOp::unary(
+                UnaryOp::Traverse {
+                    direction: *direction,
+                    labels: labels.clone(),
                     depth: *depth,
                 },
                 input,
@@ -544,7 +566,8 @@ impl QueryPlanner {
         let op_name = match op {
             QueryOp::TraverseOut { .. }
             | QueryOp::TraverseIn { .. }
-            | QueryOp::TraverseBoth { .. } => "Traverse",
+            | QueryOp::TraverseBoth { .. }
+            | QueryOp::TraverseAnyOf { .. } => "Traverse",
             QueryOp::Filter(_) => "Filter",
             QueryOp::FilterLabel(_) => "FilterLabel",
             QueryOp::Limit(_) => "Limit",
@@ -1057,7 +1080,7 @@ impl QueryPlanner {
 
             UnaryOp::Traverse {
                 direction,
-                label,
+                labels,
                 depth,
             } => {
                 // Extract temporal context for edge filtering during traversal
@@ -1065,7 +1088,7 @@ impl QueryPlanner {
                 Ok(PhysicalOp::IndexedTraversal {
                     input: Box::new(input),
                     direction: *direction,
-                    label: label.clone(),
+                    labels: labels.clone(),
                     min_depth: depth.min_depth(),
                     depth: cap_traversal_depth(depth),
                     temporal_context: temporal_ctx,
@@ -1183,11 +1206,11 @@ impl QueryPlanner {
                         OptionalStep::Scan { .. } => physical::OptionalPhysicalStep::Scan,
                         OptionalStep::Traverse {
                             direction,
-                            label,
+                            labels,
                             depth,
                         } => physical::OptionalPhysicalStep::Traverse {
                             direction: *direction,
-                            label: label.clone(),
+                            labels: labels.clone(),
                             min_depth: depth.min_depth(),
                             depth: cap_traversal_depth(depth),
                             temporal_context: temporal_ctx,
