@@ -396,8 +396,11 @@ pub(crate) fn lower_provenance_comparison(
 /// 2. **Source clause**: `MATCH` patterns or vector search → source [`QueryOp`]s
 /// 3. **WHERE clause**: Predicates → [`QueryOp::Filter`]
 /// 4. **RANK clause**: Similarity ranking → [`QueryOp::RankBySimilarity`]
-/// 5. **RETURN clause**: Projections → [`QueryOp::Project`], [`QueryOp::Distinct`]
-/// 6. **Modifiers**: `SKIP`, `LIMIT` → [`QueryOp::Skip`], [`QueryOp::Limit`]
+/// 5. **RETURN DISTINCT**: [`QueryOp::Distinct`]
+/// 6. **ORDER BY clause**: Sort keys → [`QueryOp::Sort`]
+/// 7. **Modifiers**: `SKIP`, `LIMIT` → [`QueryOp::Skip`], [`QueryOp::Limit`]
+/// 8. **RETURN clause**: Projections → [`QueryOp::Project`], last, so that
+///    `ORDER BY` can read a property that `RETURN` does not name
 ///
 /// # Example
 ///
@@ -940,27 +943,39 @@ impl AstConverter {
 
         // 3b. RANK BY, RETURN and ORDER BY that read a variable other than the
         //     pattern's last node (Issue #4001). Otherwise steps 4 to 6 apply.
+        let mut projection = None;
         if !self.convert_named_variables(ast, &mut ops, &edge_scope)? {
             // 4. Convert RANK BY SIMILARITY clause
             if let Some(ref rank) = ast.rank {
                 self.convert_rank_clause(rank, &mut ops)?;
             }
 
-            // 5. Convert RETURN clause to projection
+            // 5. Convert RETURN clause. Its projection waits for step 8.
             if let Some(ref return_clause) = ast.return_clause {
-                self.convert_return_clause_ops(return_clause, &mut ops, &edge_scope)?;
+                projection =
+                    self.convert_return_clause_ops(return_clause, &mut ops, &edge_scope)?;
             }
 
             // 6. Convert ORDER BY clause
             if let Some(ref order_clause) = ast.order {
-                self.convert_order_clause(order_clause, &mut ops, &edge_scope)?;
+                self.convert_order_clause(
+                    order_clause,
+                    ast.return_clause.as_ref(),
+                    &mut ops,
+                    &edge_scope,
+                )?;
             }
         }
 
         // 7. Convert SKIP and LIMIT
         self.convert_pagination(ast.skip, ast.limit, &mut ops);
 
-        // 8. Provenance accessor projection (Issue #3354). Emitted LAST so it
+        // 8. Project the returned properties. `Project` drops every other
+        //    property, so it comes after the sorts that may read them, and
+        //    builds only the rows that SKIP and LIMIT keep (Issue #4084).
+        ops.extend(projection);
+
+        // 9. Provenance accessor projection (Issue #3354). Emitted LAST so it
         //    never perturbs entity-based ordering or pagination; it attaches the
         //    projected provenance columns (and preserves a bare entity via the
         //    bindings channel) as the final 1:1 step.
@@ -1347,8 +1362,9 @@ impl AstConverter {
 
         // Validate the range/granularity now (empty range, too many windows)
         // so a malformed spec fails at convert time with a structured error.
-        temporal_window::generate_windows(range_start_micros, range_end_micros, granularity)
-            .map_err(Self::window_error_to_query_error)?;
+        let windows =
+            temporal_window::generate_windows(range_start_micros, range_end_micros, granularity)
+                .map_err(Self::window_error_to_query_error)?;
 
         let as_of_system_time = match &window.as_of_system_time {
             Some(ts) => Timestamp::from(self.window_timestamp_micros(ts)?),
@@ -1360,6 +1376,27 @@ impl AstConverter {
             .iter()
             .map(|item| self.convert_window_agg_item(item, &match_var))
             .collect::<Result<Vec<_>>>()?;
+
+        // The executor allocates one accumulator per (window x aggregate)
+        // before it reads any stored data, so the number of aggregates is as
+        // much a resource dimension as the number of windows. `MAX_WINDOWS`
+        // caps the windows alone; cap their product so a short query naming
+        // many aggregates over a wide range cannot ask for unbounded memory
+        // regardless of what is stored (the accumulator grid stays within the
+        // same envelope as a single aggregate over the full window cap).
+        let cells = windows.len().saturating_mul(aggregates.len());
+        if cells > temporal_window::MAX_WINDOWS {
+            return Err(Error::Query(QueryError::InvalidParameter {
+                parameter: "temporal window".to_string(),
+                reason: format!(
+                    "the window granularity, range and {} aggregate(s) would allocate {cells} \
+                     window accumulators, exceeding the limit of {}; narrow the range, coarsen \
+                     the granularity, or return fewer aggregates",
+                    aggregates.len(),
+                    temporal_window::MAX_WINDOWS
+                ),
+            }));
+        }
 
         Ok(TemporalWindowSpec {
             granularity,
@@ -1569,27 +1606,29 @@ impl AstConverter {
         Ok(())
     }
 
+    /// Lower `COUNT` and `DISTINCT` into `ops`, and return the property
+    /// projection for the caller to emit after `ORDER BY`, `SKIP` and `LIMIT`.
+    ///
+    /// `Distinct` compares the returned entities, not the projected values, so
+    /// each row it keeps still has one value for every sort key.
     fn convert_return_clause_ops(
         &self,
         return_clause: &ReturnClause,
         ops: &mut Vec<QueryOp>,
         scope: &EdgeScope,
-    ) -> Result<()> {
+    ) -> Result<Option<QueryOp>> {
         if let Some(count) = Self::convert_count(return_clause, scope)? {
             ops.push(count);
             if return_clause.distinct {
                 ops.push(QueryOp::Distinct);
             }
-            return Ok(());
-        }
-        let projection = self.convert_return(return_clause)?;
-        if !projection.is_empty() {
-            ops.push(QueryOp::Project(projection));
+            return Ok(None);
         }
         if return_clause.distinct {
             ops.push(QueryOp::Distinct);
         }
-        Ok(())
+        let projection = self.convert_return(return_clause)?;
+        Ok((!projection.is_empty()).then_some(QueryOp::Project(projection)))
     }
 
     /// Lower `RETURN COUNT(...)` to one `count` row, as
@@ -2360,23 +2399,27 @@ impl AstConverter {
         Ok(projections)
     }
 
-    /// Convert ORDER BY clause to Sort operations.
+    /// Convert ORDER BY clause to Sort operations. The alias of a returned
+    /// property reads that property.
     fn convert_order_clause(
         &self,
         order_clause: &OrderClause,
+        return_clause: Option<&ReturnClause>,
         ops: &mut Vec<QueryOp>,
         scope: &EdgeScope,
     ) -> Result<()> {
         for item in &order_clause.items {
+            let expression = order_by::resolve_aliases(&item.expression, return_clause)?;
             ops.push(QueryOp::Sort {
-                key: Self::convert_sort_key(&item.expression, scope)?,
+                key: Self::convert_sort_key(&expression, scope)?,
                 descending: item.descending,
             });
         }
         Ok(())
     }
 
-    /// Convert one ORDER BY expression to a sort key.
+    /// Convert one ORDER BY expression to a sort key. The caller has already
+    /// replaced the `RETURN` aliases in it ([`order_by::resolve_aliases`]).
     fn convert_sort_key(expression: &Expression, scope: &EdgeScope) -> Result<SortKey> {
         Ok(match expression {
             // A property key on the single-hop relationship variable orders
@@ -2387,14 +2430,7 @@ impl AstConverter {
                 SortKey::EdgeProperty(prop.property.clone())
             }
             Expression::Property(prop) => SortKey::Property(prop.property.clone()),
-            Expression::Identifier(name) => {
-                // Special identifiers for built-in sort keys
-                match name.as_str() {
-                    "score" => SortKey::Score,
-                    "timestamp" => SortKey::Timestamp,
-                    _ => SortKey::Property(name.clone()),
-                }
-            }
+            Expression::Identifier(name) => scope.bare_sort_key(name)?,
             // ORDER BY a provenance accessor (Issue #3354): the value is
             // resolved per row from the row entity's write-time provenance.
             Expression::FunctionCall { name, args } if provenance_field_name(name).is_some() => {
@@ -2405,7 +2441,10 @@ impl AstConverter {
                     }));
                 };
                 match args.as_slice() {
-                    [Expression::Identifier(_)] => SortKey::Provenance(field),
+                    [Expression::Identifier(var)] => {
+                        scope.check_known_var(var)?;
+                        SortKey::Provenance(field)
+                    }
                     _ => {
                         return Err(Error::Query(QueryError::SyntaxError {
                             message: format!(
@@ -2599,6 +2638,7 @@ pub fn parse_query_with_params(
     converter.convert(&ast)
 }
 
+mod order_by;
 mod variables;
 
 #[cfg(test)]

@@ -105,9 +105,9 @@ correctly.
 | Any of several relationship types | `MATCH (a)-[:KNOWS\|LIKES]->(b) RETURN b` | an edge of any listed type matches; the order of the types does not matter. Also works with `*min..max`, `OPTIONAL MATCH` and `AS OF` |
 | Several labels on a node | `MATCH (n:Person:Company) RETURN n` | the node must have every label. A node has one label, so two different labels match nothing |
 | Label on any node of a pattern | `MATCH (a:Person)-[:KNOWS]->(b:Company) RETURN b` | also on middle nodes and in `OPTIONAL MATCH` (#4116) |
-| Variable-length paths | `-[:KNOWS*1..3]->`, `*2`, `*`, `*2..`, `*..2` | **node-distinct / shortest-path reachability** (v1 simplification of trail semantics); open-ended bounds capped at depth 10 |
+| Variable-length paths | `-[:KNOWS*1..3]->`, `*2`, `*`, `*2..`, `*..2` | **node-distinct / shortest-path reachability** (v1 simplification of trail semantics); open-ended bounds capped at depth 10. A minimum of 0 (`*0..2`) includes the start node |
 | `RETURN` / `RETURN DISTINCT` / `AS` | `RETURN DISTINCT n AS person` | `DISTINCT` dedups by entity id |
-| `ORDER BY` (multi-key, `ASC`/`DESC`) | `RETURN n ORDER BY n.dept, n.age DESC` | openCypher null placement (nulls last `ASC`, first `DESC`). A property with values of several types sorts in openCypher order: lists, vectors, byte arrays, strings, booleans, numbers (`NaN` last). `min` and `max` use the same order. AQL and SQL sort the same way |
+| `ORDER BY` (multi-key, `ASC`/`DESC`) | `RETURN n ORDER BY n.dept, n.age DESC` | openCypher null placement (nulls last `ASC`, first `DESC`). A property with values of several types sorts in openCypher order: lists, vectors, byte arrays, strings, booleans, numbers (`NaN` last). `min` and `max` use the same order. AQL and SQL sort the same way. A name is a `RETURN` alias first (`RETURN n.age AS a ORDER BY a`), then a variable; an undefined name is an error. A whole node or relationship (`ORDER BY n`) is refused (#4074) |
 | `SKIP` / `LIMIT` | `RETURN n SKIP 1 LIMIT 2` | |
 | Aggregation | `count(*)`, `count(expr)`, `count(DISTINCT e)`, `sum`/`avg`/`min`/`max`/`collect` | openCypher implicit grouping (non-aggregate `RETURN` items form the key) |
 | Grouped aggregation | `RETURN n.dept, count(*)` | one row per group key |
@@ -211,6 +211,11 @@ can be produced. The suite pins the exact variant and a message substring.
 
 ## 3. Known limitations (executes, with documented caveats)
 
+- **A single hop is relationship-distinct**, as in openCypher (#4100): one row
+  per matching relationship, so parallel relationships and self-loops all count.
+  The single hops of one pattern never use the same relationship twice, so
+  `(a)-[:R]->(b)<-[:R]-(c)` does not bind `c` to `a` through the edge that
+  reached `b`. Only variable-length patterns have the caveat below.
 - **Variable-length matching is node-distinct / shortest-path**, a deliberate v1
   simplification of openCypher **trail** (path-enumeration) semantics: each
   distinct target is bound once at its *shortest* hop-distance. A node whose
@@ -223,6 +228,9 @@ can be produced. The suite pins the exact variant and a message substring.
   (`DEFAULT_MAX_TRAVERSAL_DEPTH`).
 - **`RETURN DISTINCT <scalar projection>`** deduplicates by entity id, not the
   projected value (property projection is not yet lowered into the row model).
+  Multi-variable `MATCH` and `UNWIND` compare the projected values. They use
+  the grouping rules: `2` and `2.0` are one value, and so are `0` and `-0.0`
+  (#4076).
 - **Multi-variable `MATCH`** (`MATCH (a),(b) RETURN a, b`, #549) uses its own
   evaluator (`src/cypher/multi_pattern.rs`). It rejects `OPTIONAL MATCH`,
   `WITH`, `AS OF`, aggregates, and variable-length relationships. The number

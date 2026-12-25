@@ -498,3 +498,24 @@ fn fusion_ranks_a_traversal_and_keeps_top_k() {
     );
     assert_eq!(code, "FAILED_PRECONDITION");
 }
+
+/// Results are nodes, so a second edge to a node does not repeat it or take
+/// its place on the page (Issue #4100).
+#[test]
+fn parallel_edges_give_a_neighbour_once() {
+    let f = fixture();
+    let hub = crate::core::id::NodeId::new(f.hub).expect("hub");
+    let before = f.neighbours(json!({}));
+    for edge in f.db.get_outgoing_edges(hub) {
+        let target = f.db.get_edge(edge).expect("edge").target;
+        let props = crate::PropertyMapBuilder::new().build();
+        f.db.create_edge(hub, target, "HAS", props)
+            .expect("parallel edge");
+    }
+    let mut want = order(&before);
+    let after = f.neighbours(json!({}));
+    let mut got = order(&after);
+    want.sort_unstable();
+    got.sort_unstable();
+    assert_eq!(got, want, "{after}");
+}

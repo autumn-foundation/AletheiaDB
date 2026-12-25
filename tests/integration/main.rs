@@ -14,12 +14,17 @@ mod aql_return_variables;
 mod aql_similarity_metric;
 mod aql_where_node_scope;
 mod cascade_same_transaction;
+#[cfg(feature = "cypher")]
+mod order_by_alias;
 mod persist_on_shutdown;
 mod query_float_equality;
 mod query_node_labels;
 mod query_null_semantics;
 mod query_range_comparisons;
+mod relationship_rows;
 mod single_writer_lock;
+mod sql_match_aliases;
 mod temporal_adjacency_reopen;
 mod version_id_seed_reopen;
 mod wal_config_reopen;
+mod warden_window_limits;

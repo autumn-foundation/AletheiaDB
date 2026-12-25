@@ -109,12 +109,14 @@ def find_similar(
     query_node_id: int,
     k: int = ...,
     label: str | None = ...,
+    property: str | None = ...,
 ) -> list[tuple[int, float]]: ...
 def find_similar_by_vector(
     db: AletheiaDB,
     embedding: list[float],
     k: int = ...,
     label: str | None = ...,
+    property: str | None = ...,
 ) -> list[tuple[int, float]]: ...
 def execute_aql(db: AletheiaDB, query: str) -> list[dict[str, Any]]: ...
 

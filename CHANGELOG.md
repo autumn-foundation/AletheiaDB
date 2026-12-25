@@ -26,6 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from their types. An agent session that pages the changefeed and then looks
   into the changed nodes runs 49% fewer instructions and makes 83% fewer
   allocations. The responses are unchanged.
+- **A reopened database takes less memory.** A property map of up to 64
+  properties is a sorted list with one slot per property, not a hash table
+  with a power-of-two number of buckets. The per-entity lists of the temporal
+  indexes start with one slot. A start releases the data of each index file
+  as it restores it.
+- **Startup reads the WAL without holding all of it.** With an index snapshot
+  on disk and no encryption, an entry below the snapshot LSN is decoded,
+  checked and released segment by segment. All of them stayed in memory while
+  the snapshot loaded before.
+- `PropertyMapBuilder::build` keeps no unused capacity.
 - **AQL temporal joins read a shared entity's history once per query.** An
   `ALIGN` query rebuilt the history of every participant for every matched
   row, so a customer with 300 orders was read 300 times, under the history
@@ -61,6 +71,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Read-only.
 ### Fixed
 
+- A variable-length hop with a minimum of 0 includes the start node, in Cypher
+  and AQL. `MATCH (c)-[:PARENT_OF*0..3]->(d)` left out `c` itself, and `*0`
+  matched nothing (Issue #4202).
+- The Cypher example with `FOR SYSTEM_TIME AS OF` in the MCP `query` guide
+  parses. It had `WHERE` after the temporal clause, which the parser refuses.
+- The temporal adjacency index loads up to the size limit of the version
+  history file (2 GB). The limit was 10 MB, so a graph of a few hundred
+  thousand edges printed a load failure on every start, and lost the AS OF
+  edges of versions that are only in the cold tier.
 - The `aletheia` CLI uses the same check as the servers to decide whether a
   live daemon owns a data directory. On Windows its own copy ran whichever
   `tasklist` came first in the search order, and read a failed run as "no
@@ -108,6 +127,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state and writes the replicated constraint set to the local WAL, so that it
   also survives a restart. A debug build no longer panics when it promotes a
   replica that was bootstrapped from a snapshot with a unique constraint.
+- **Breaking:** AQL, SQL and single-pattern Cypher `WHERE` compare an integer
+  and a float by value for `=`, `<>` and `IN`, as openCypher, multi-pattern
+  Cypher and `<=`/`>=` already did (#4068). A stored `30.0` did not match
+  `n.x = 30` and did match `n.x <> 30`. The comparison is exact in every
+  evaluator, ranges included: above 2^53 an integer no longer equals the float
+  it would round to. A property index answers these predicates, and now also
+  holds floats, so `ValueKey` has a new `Float` variant.
+  `find_nodes_by_property` and `list_nodes` keep their type-strict match.
 - Timed MCP reads (the `query` tool and the resource-limited read tools) reuse
   worker threads instead of starting one per call. With four concurrent
   callers, a cheap `get_node_at_time` runs at about 5 times the throughput, and
@@ -121,8 +148,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lost on every surface. An item that the row cannot hold (a literal, `id(d)`, a
   second vector function, a variable that is not the matched node, a repeated
   column name) is now an error. The public `QueryRow` has a new field,
-  `entity_names`, so code that builds one without a constructor must add it
-  (Issue #4147).
+  `entity_names` (Issue #4147).
 - A Cypher query that starts with `OPTIONAL MATCH` honors `AS OF` and
   `BETWEEN` (#4148). Its first node was read from the current state, so a
   question about the past got today's nodes with no error. It now reads the
@@ -148,6 +174,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A transaction with more than about 1,022 writes commits with the default WAL
+  configuration (#4106). The commit failed with `CapacityExceeded` when the
+  transaction had more WAL entries than one stripe has slots
+  (`stripe_capacity`, default 1,024). The limit is now
+  the 50,000 operations that a transaction accepts. Applies to
+  the `Synchronous`, `GroupCommit` and `AsyncBatched` modes; `Async` was not
+  affected.
 - A vector search that names a metric the index does not have gives the rows of
   that metric (Issue #4119). AQL `SIMILAR TO ... USING`, SQL `<=>` / `<->` and
   `find_similar_with_metric` ignored it and returned the index's order. Such a
@@ -155,6 +188,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ExactVectorSearch`.
 - A query on the default vector property reads `embedding`. With several vector
   indexes it read the property that is first in the alphabet.
+- `RETURN DISTINCT` in multi-variable Cypher `MATCH`, in Cypher `UNWIND` and in
+  AQL that returns properties of several variables no longer keeps equal
+  numbers of different types apart (#4076). `2` and `2.0` are one value, and so
+  are `0` and `-0.0`, as grouping and `count(DISTINCT ...)` already said. The
+  first occurrence is the one returned. Lists inside a row or a grouping key
+  compare the same way, element by element.
 - The changefeed catch-up loop no longer skips changes that commit while a
   subscription is being created (#4063). `subscribe_changes` now waits for a
   commit in progress, so each commit is either visible to `list_changes` or
@@ -168,6 +207,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `find_nodes_at_time` page returned rows past the page the caller asked for,
   because it kept the original `limit`. It now stops where that page stopped
   (Issue #4094).
+- **Breaking:** `ORDER BY` on a `RETURN` alias sorts by what the alias names, in
+  Cypher and AQL (Issue #4074). `RETURN n.age AS a ORDER BY a DESC LIMIT 1` kept
+  insertion order, and `RETURN n.age AS name ORDER BY name` sorted by `n.name`.
+  These keys gave wrong rows and are now errors:
+  - a name that is neither an alias nor a variable, such as `ORDER BY age`
+    (write `ORDER BY n.age`), or `ORDER BY zz.age` with no `zz`;
+  - an alias that `RETURN` gives to two different expressions;
+  - a whole node or relationship (`ORDER BY n`);
+  - in Cypher, a key that an aggregating `RETURN` does not return, and a
+    variable other than the last node after `OPTIONAL MATCH`.
 - MCP and HTTP `hybrid_query` applies every argument to every combination
   (Issue #4118). It used to read only the arguments of one entry point and
   silently ignored the rest:
@@ -185,6 +234,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP token budgets: a request with long arguments (a long label or filter
   value) could be refused as too small a budget although fewer rows would have
   fit. The cut now counts the resume call at its real size.
+- AQL `ORDER BY` reads a property that `RETURN` does not name (Issue #4084).
+  `MATCH (n:P) RETURN n.name ORDER BY n.age DESC LIMIT 10` ignored the sort and
+  returned 10 arbitrary rows; it now returns the names of the 10 oldest, also
+  with `DISTINCT`.
 - `aletheia-daemon` refuses an `as_of_valid_time` / `as_of_transaction_time`
   that a tool does not take on every plain HTTP tool route, writes included.
   History, lineage, `/changes`, the `at_time` and `diff` routes and others
@@ -200,6 +253,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `max` use the same order, so on mixed values they no longer depend on input
   order. `UNWIND ... ORDER BY` accepts a mixed list instead of refusing it
   (Issue #4075).
+
+### Added
+
+- `SimilarityQuery::property`, `AletheiaDB::find_similar_in_scoped`,
+  `AletheiaDB::find_similar_by_embedding_in_scoped`, and
+  `HighlanderDetector::find_duplicates_in` choose the vector index to search by
+  property name. The Python `find_similar` and `find_similar_by_vector` take
+  `property=`. (#4117)
+- `QueryBuilder::distinct()` keeps one row per entity.
+
+### Fixed
+
+- A single-hop pattern in AQL, Cypher, SQL `MATCH` and `QueryBuilder` gives one
+  row per matching edge, as in openCypher (Issue #4100). Before, parallel edges
+  to one node gave one row and a self-loop gave none, unless the query read an
+  edge property, so `RETURN COUNT(r)` was too low and an always-true `WHERE`
+  raised it. An undirected hop gives a self-loop once. The single hops of one
+  pattern no longer cross the same edge twice, so `(a)-[:R]->(b)<-[:R]-(c)` does
+  not bind `c` to `a` through one edge. Each SQL `MATCH` clause is separate, so
+  it can cross an edge that an earlier one crossed. Use `RETURN DISTINCT` or
+  `QueryBuilder::distinct()` for one row per node. `traverse_and_rank`,
+  `traverse_and_rank_at_time` and the MCP `hybrid_query` tool still give each
+  node once. Variable-length patterns do not change.
+  `QueryRow` has a new private field: build a row with a constructor, then set
+  its public fields.
+- SQL `MATCH` queries read the node that each alias names (Issue #4146). In
+  `FROM person AS a MATCH (a)-[:KNOWS]->(b)`, the `a` in `WHERE a.age = 30`,
+  `ORDER BY a.age` and `SELECT a.*` was ignored and the last node was read, so
+  the query returned wrong rows. A second `MATCH (a)-[...]->(c)` now starts
+  from `a`, `ORDER BY a.embedding <=> ...` ranks by `a`, `<->` ranks by
+  Euclidean distance, `OFFSET` counts ranked rows, and `SIMILAR_TO` works in
+  a `MATCH` query, where it matched nothing. `*` and a column without an alias
+  still read the last node. **Behavior change:** an unknown alias, a condition
+  on two nodes joined with `OR` or `NOT`, a pattern that ends at a bound node,
+  a label inside a pattern node, `MATCH` over `FROM edges`, and a `SELECT` item
+  that is not a column (such as `COUNT(*)`) are now errors in a `MATCH` query
+  instead of wrong rows.
+
+- SQL queries without `MATCH`: `SIMILAR_TO` and `SELECT column AS alias` return
+  the right rows (Issue #4158). `WHERE SIMILAR_TO(vec, ..., 0.5)` matched
+  nothing. It now tests every row, not the nearest 100, and can be joined with
+  `AND` on either side. `SELECT name AS n` dropped the value. The returned node
+  now keeps the property, under its stored name `name`, and `ORDER BY` can read
+  the alias or a column that `SELECT` does not name. **Behavior change:**
+  `SIMILAR_TO` under `OR` or `NOT`, or over `FROM edges`, is now always an
+  error.
+- Vector searches use the index of the property the caller names. The MCP tools
+  `find_similar`, `semantic_search`, and `find_duplicate_candidates` searched
+  the alphabetically first vector index whatever `property_name` said, so a
+  database with more than one index got a confident ranking from the wrong
+  embeddings, or a dimension mismatch. (#4117)
+- `similar_to` on a named property works when another vector index sorts before
+  it. It was refused. (#4117)
 
 ## [0.5.0] - 2026-12-23
 
@@ -265,6 +371,26 @@ SemVer it is a minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust
 
 **Upgrading from 0.4.x?** Read the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md).
 In short:
+
+- An AQL `WINDOW` query is now bounded by the query limits. The temporal-window
+  operator allocates one accumulator per (window × aggregate) before it reads
+  any stored data; only the window count was capped (`MAX_WINDOWS`), so a short
+  query naming many aggregates over a wide, fine-grained range asked for
+  hundreds of megabytes over an empty database. The converter now caps the
+  window × aggregate product at `MAX_WINDOWS` and refuses an over-cap query with
+  `INVALID_ARGUMENT`, allocating nothing. The `WINDOW` and `ALIGN` drains also
+  poll the query deadline while they hold the `historical` read lock, so a
+  timed-out query stops and releases the lock instead of running its whole grid
+  under a detached worker and starving writers. Reachable from the `query` MCP
+  tool, the daemon `POST /query`, and the Rust query API by any key that may
+  read (`tests/warden_window_limits.rs`).
+
+- The `delete_node` and `delete_edge` tool descriptions, the `apply_batch`
+  schema and the guides no longer say that a delete's `valid_time` records when
+  a fact stopped being true. A delete withdraws the fact at every valid time,
+  and its `valid_time` only dates the deletion record. The descriptions now
+  send callers to `retract_node` / `retract_edge` to end a fact. No behavior
+  changed (Issue #4002).
 
 - Drift monitors (experimental, `semantic-temporal`): a corrupt, unreadable or
   newer-version `drift_monitors.json` now logs a warning when it is moved

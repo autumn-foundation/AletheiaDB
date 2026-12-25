@@ -3,8 +3,8 @@
 //! The model encodes the engine's documented semantics: openCypher
 //! three-valued logic (an absent property makes every comparison null, and
 //! `NOT null` is null), and
-//! a hop binds each distinct neighbor once per anchor, never the anchor
-//! itself (`TraversalIterator`'s node-distinct v1 semantics). It found the
+//! a hop gives one row per matching edge, parallel edges and self-loops
+//! included (Issue #4100). It found the
 //! negative-literal parse failure (`tests/cypher_negative_literals.rs`).
 #![cfg(feature = "cypher")]
 
@@ -90,17 +90,16 @@ fn cmp_opt(op: &str, a: Option<i64>, b: i64) -> Option<bool> {
     a.map(|a| cmp(op, a, b))
 }
 
-/// One hop as the traversal engine defines it (documented v1 semantics):
-/// per anchor, each distinct neighbor once, and never the anchor itself.
+/// One hop: one `(anchor, other)` pair per matching edge.
 fn hop(g: &G, label: u8, elabel: u8, outgoing: bool) -> Vec<(usize, usize)> {
-    let mut out = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
     for (s, t, l) in &g.edges {
         let (anchor, other) = if outgoing { (*s, *t) } else { (*t, *s) };
-        if *l == elabel && g.nodes[anchor].0 == label && anchor != other {
-            out.insert((anchor, other));
+        if *l == elabel && g.nodes[anchor].0 == label {
+            out.push((anchor, other));
         }
     }
-    out.into_iter().collect()
+    out
 }
 
 fn cmp(op: &str, a: i64, b: i64) -> bool {

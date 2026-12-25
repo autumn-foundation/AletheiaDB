@@ -274,3 +274,39 @@ fn fused_search_with_at_time_is_rejected() {
         "expected an AS-OF-unsupported error, got: {err}"
     );
 }
+
+/// Issue #4117 — the fused search and its metric check both use the index of
+/// the query's `property`, not the alphabetically first index.
+#[test]
+fn fusion_uses_the_index_of_the_named_property() {
+    let db = AletheiaDB::new().unwrap();
+    for (property, metric) in [
+        ("body_emb", DistanceMetric::Euclidean),
+        ("title_emb", DistanceMetric::Cosine),
+    ] {
+        db.enable_vector_index(property, HnswConfig::new(2, metric))
+            .unwrap();
+    }
+    let doc = |title: &[f32], body: &[f32]| {
+        db.create_node(
+            "Doc",
+            PropertyMapBuilder::new()
+                .insert_vector("title_emb", title)
+                .insert_vector("body_emb", body)
+                .build(),
+        )
+        .unwrap()
+    };
+    let by_title = doc(&[1.0, 0.0], &[0.0, 1.0]);
+    let _by_body = doc(&[0.0, 1.0], &[1.0, 0.0]);
+    let search = |property: &str| {
+        db.similarity_search_fused(
+            SimilarityQuery::from_embedding(vec![1.0f32, 0.0])
+                .property(property)
+                .k(1)
+                .fusion(FusionPolicy::builder().build().unwrap()),
+        )
+    };
+    assert_eq!(search("title_emb").unwrap()[0].node_id, by_title);
+    assert!(search("body_emb").is_err(), "a Euclidean index is refused");
+}

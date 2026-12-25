@@ -80,8 +80,14 @@ mod order;
 pub mod map;
 pub use map::{PropertyMap, PropertyMapBuilder};
 
+/// The table behind [`PropertyMap`].
+mod table;
+
 /// JSON to property conversion.
 pub(crate) mod json;
+
+/// Exact `Int`/`Float` comparison.
+pub(crate) mod numeric;
 
 #[cfg(test)]
 mod tests;

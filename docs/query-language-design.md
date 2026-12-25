@@ -450,6 +450,10 @@ property is a null column.
 
 - `ORDER BY v.x` reads `v`, also when `RETURN` does not name `v`. Keys can be on
   different variables. The first key is the primary one.
+- The rows are sorted and paged before `RETURN` drops the properties it does not
+  name, so `RETURN n.name ORDER BY n.age DESC LIMIT 10` returns the names of the
+  10 oldest. With `DISTINCT` too: it keeps one row for each returned entity, and
+  that entity has one value for each key.
 - `COUNT(v.x)` counts the non-null `x` values of `v`.
 - `RANK BY SIMILARITY` ranks the returned node. When `RETURN` names several
   variables, it ranks the last node of the pattern.
@@ -457,6 +461,10 @@ property is a null column.
   multi-hop or variable-length pattern it is refused with
   `unsupported_construct`.
 - An undeclared variable is an error.
+- A bare name in `ORDER BY` is a `RETURN` alias first, then the built-in key
+  `score` or `timestamp`. In a `MATCH` query any other name is an error: to sort
+  by a property, write `n.age`, not `age`. `ORDER BY n` on a whole node or
+  relationship is refused. (Issue #4074)
 - In a comma-separated `MATCH`, only the variables of the last pattern can be
   returned. Use Cypher for a cartesian product.
 
@@ -491,8 +499,14 @@ property is a null column.
 | `RETURN COUNT(*)`, `RETURN COUNT(n)` | `QueryOp::Count` (one row, column `count`) |
 | `RETURN COUNT(n.key)` | `QueryOp::Aggregate` counting non-null `key` values (column `count`) |
 | `RETURN b`, `b` the last node | no operation: the row's entity is `b` |
-| `RETURN b.x`, `b` the last node | `QueryOp::Project(vec!["x"])` |
+| `RETURN b.x`, `b` the last node | `QueryOp::Project(vec!["x"])`, after `Sort`, `Skip` and `Limit` |
 | `RETURN` or `ORDER BY` on another variable | `QueryOp::Variables(...)` (see [Returned Variables](#returned-variables-issue-4001)) |
+
+A single hop gives one row per matching edge. Parallel edges give one row each
+and a self-loop gives one row, whether or not the query names the edge. The
+single hops of one pattern never cross the same edge twice. Each SQL `MATCH` is a
+clause of its own, so it can cross an edge that an earlier `MATCH` crossed. A hop with a depth
+range gives each reachable node once, at its shortest distance.
 
 ### Predicate Mapping
 
