@@ -222,6 +222,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP token budgets: a request with long arguments (a long label or filter
   value) could be refused as too small a budget although fewer rows would have
   fit. The cut now counts the resume call at its real size.
+- AQL `ORDER BY` reads a property that `RETURN` does not name (Issue #4084).
+  `MATCH (n:P) RETURN n.name ORDER BY n.age DESC LIMIT 10` ignored the sort and
+  returned 10 arbitrary rows; it now returns the names of the 10 oldest, also
+  with `DISTINCT`.
 - `aletheia-daemon` refuses an `as_of_valid_time` / `as_of_transaction_time`
   that a tool does not take on every plain HTTP tool route, writes included.
   History, lineage, `/changes`, the `at_time` and `diff` routes and others
