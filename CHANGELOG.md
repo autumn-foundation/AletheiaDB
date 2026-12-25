@@ -222,6 +222,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP token budgets: a request with long arguments (a long label or filter
   value) could be refused as too small a budget although fewer rows would have
   fit. The cut now counts the resume call at its real size.
+- AQL `ORDER BY` reads a property that `RETURN` does not name (Issue #4084).
+  `MATCH (n:P) RETURN n.name ORDER BY n.age DESC LIMIT 10` ignored the sort and
+  returned 10 arbitrary rows; it now returns the names of the 10 oldest, also
+  with `DISTINCT`.
 - `aletheia-daemon` refuses an `as_of_valid_time` / `as_of_transaction_time`
   that a tool does not take on every plain HTTP tool route, writes included.
   History, lineage, `/changes`, the `at_time` and `diff` routes and others
@@ -240,6 +244,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SimilarityQuery::property`, `AletheiaDB::find_similar_in_scoped`,
+  `AletheiaDB::find_similar_by_embedding_in_scoped`, and
+  `HighlanderDetector::find_duplicates_in` choose the vector index to search by
+  property name. The Python `find_similar` and `find_similar_by_vector` take
+  `property=`. (#4117)
 - `QueryBuilder::distinct()` keeps one row per entity.
 
 ### Fixed
@@ -278,6 +287,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the alias or a column that `SELECT` does not name. **Behavior change:**
   `SIMILAR_TO` under `OR` or `NOT`, or over `FROM edges`, is now always an
   error.
+- Vector searches use the index of the property the caller names. The MCP tools
+  `find_similar`, `semantic_search`, and `find_duplicate_candidates` searched
+  the alphabetically first vector index whatever `property_name` said, so a
+  database with more than one index got a confident ranking from the wrong
+  embeddings, or a dimension mismatch. (#4117)
+- `similar_to` on a named property works when another vector index sorts before
+  it. It was refused. (#4117)
 
 ### Fixed
 

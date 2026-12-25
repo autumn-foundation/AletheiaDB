@@ -148,8 +148,8 @@ fn cap_traversal_depth(depth: &super::ir::TraversalDepth) -> usize {
 /// Default `top_k` for vector re-rank when the caller does not provide one.
 const DEFAULT_VECTOR_TOP_K: usize = 10;
 
-/// Default property key assumed to hold a node's embedding vector.
-const DEFAULT_EMBEDDING_PROPERTY: &str = "embedding";
+/// The property an operator reads its embedding from when the query names none.
+pub(crate) const DEFAULT_EMBEDDING_PROPERTY: &str = "embedding";
 
 /// Query planner that transforms queries into executable physical plans.
 ///
