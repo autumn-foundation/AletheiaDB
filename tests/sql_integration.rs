@@ -1710,10 +1710,10 @@ mod consistency_with_rust_api {
 }
 
 // =============================================================================
-// SIMILAR_TO and column aliases without MATCH (Issue #4158)
+// Vector clauses and column aliases without MATCH (Issues #4158, #4168)
 // =============================================================================
 
-mod similar_to_and_aliases {
+mod vector_clauses_and_aliases {
     use super::*;
     use aletheiadb::core::property::PropertyValue;
     use aletheiadb::index::vector::{DistanceMetric, HnswConfig};
@@ -1846,6 +1846,126 @@ mod similar_to_and_aliases {
             match parse_sql(&sql) {
                 Err(SqlError::UnsupportedFeature(message)) => {
                     assert!(message.contains("SIMILAR_TO"), "{sql}: {message}");
+                }
+                other => panic!("{sql}: expected UnsupportedFeature, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_vector_order_by_ranks_the_rows_of_the_query() {
+        let db = vector_db();
+        for (rest, want) in [
+            // Only rows of the table count toward LIMIT.
+            ("thing ORDER BY vec <=> $v LIMIT 3", &["T"][..]),
+            ("person ORDER BY vec <=> $v LIMIT 3", &["A", "D", "C"]),
+            ("person ORDER BY vec <-> $v LIMIT 3", &["A", "D", "C"]),
+            ("person ORDER BY vec <=> $v", &["A", "D", "C", "B"]),
+            ("person ORDER BY vec <=> $v LIMIT 2 OFFSET 1", &["D", "C"]),
+            ("nosuch ORDER BY vec <=> $v LIMIT 3", &[]),
+            (
+                "person ORDER BY vec <=> $v LIMIT 18446744073709551615 OFFSET 2",
+                &["C", "B"],
+            ),
+            // WHERE runs before LIMIT and OFFSET.
+            (
+                "person WHERE age < 40 ORDER BY vec <=> $v LIMIT 2",
+                &["D", "C"],
+            ),
+            (
+                "person WHERE age < 40 ORDER BY vec <-> $v LIMIT 2",
+                &["D", "C"],
+            ),
+            (
+                "person WHERE age < 40 ORDER BY vec <=> $v LIMIT 1 OFFSET 1",
+                &["C"],
+            ),
+            ("nodes WHERE age < 40 ORDER BY vec <=> $v LIMIT 1", &["D"]),
+            // KNN(...) takes k rows of its table. WHERE filters those rows.
+            ("KNN('thing', 'vec', $v, 1)", &["T"]),
+            ("KNN('person', 'vec', $v, 3)", &["A", "D", "C"]),
+            ("KNN('person', 'vec', $v, 2) WHERE age < 40", &["D"]),
+            (
+                "KNN('person', 'vec', $v, 3) ORDER BY vec <=> '[0.0, 1.0]'::vector LIMIT 2",
+                &["C", "D"],
+            ),
+        ] {
+            let sql = format!("SELECT * FROM {rest}").replace("$v", NEAR_A);
+            assert_eq!(names(&db, &sql), want, "{sql}");
+        }
+        // SELECT need not name the vector.
+        let sql = format!("SELECT name FROM person ORDER BY vec <=> {NEAR_A} LIMIT 2");
+        assert_eq!(names(&db, &sql), ["A", "D"]);
+        let mut all = names(
+            &db,
+            &format!("SELECT * FROM nodes ORDER BY vec <=> {NEAR_A} LIMIT 2"),
+        );
+        all.sort_unstable();
+        assert_eq!(all, ["A", "T"]);
+    }
+
+    /// More near nodes of another label than one index search looks at.
+    #[test]
+    fn a_vector_order_by_finds_the_rows_of_a_rare_label() {
+        let db = vector_db();
+        for i in 0..1_500 {
+            add(&db, "noise", &format!("N{i}"), 1, [1.0, 0.0]);
+        }
+        for rest in [
+            "person ORDER BY vec <=> $v LIMIT 3",
+            "KNN('person', 'vec', $v, 3)",
+        ] {
+            let sql = format!("SELECT * FROM {rest}").replace("$v", NEAR_A);
+            assert_eq!(names(&db, &sql), ["A", "D", "C"], "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_vector_order_by_keeps_the_table_at_a_past_time() {
+        use aletheiadb::index::vector::temporal::TemporalVectorConfig;
+
+        // With and without a temporal vector index.
+        for temporal_index in [false, true] {
+            let db = vector_db();
+            if temporal_index {
+                let hnsw = HnswConfig::new(2, DistanceMetric::Cosine);
+                db.enable_temporal_vector_index(
+                    "vec",
+                    TemporalVectorConfig::default_with_hnsw(hnsw),
+                )
+                .expect("temporal vector index");
+                add(&db, "person", "E", 5, [0.0, 1.0]);
+            }
+            let then = aletheiadb::core::temporal::time::now().wallclock();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            add(&db, "thing", "U", 60, [1.0, 0.0]);
+            for (rest, want) in [
+                ("thing $t ORDER BY vec <=> $v LIMIT 3", &["T"][..]),
+                (
+                    "person $t WHERE age < 40 ORDER BY vec <=> $v LIMIT 2",
+                    &["D", "C"],
+                ),
+                ("KNN('thing', 'vec', $v, 3) $t", &["T"]),
+            ] {
+                let sql = format!("SELECT * FROM {rest}")
+                    .replace("$v", NEAR_A)
+                    .replace("$t", &format!("FOR SYSTEM_TIME AS OF TIMESTAMP '{then}'"));
+                assert_eq!(names(&db, &sql), want, "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_vector_search_over_edges_is_refused() {
+        for rest in [
+            "edges ORDER BY vec <=> $v LIMIT 3",
+            "edges WHERE since > 1 ORDER BY vec <-> $v LIMIT 3",
+            "KNN('edges', 'vec', $v, 3)",
+        ] {
+            let sql = format!("SELECT * FROM {rest}").replace("$v", NEAR_A);
+            match parse_sql(&sql) {
+                Err(SqlError::UnsupportedFeature(message)) => {
+                    assert!(message.contains("FROM edges"), "{sql}: {message}");
                 }
                 other => panic!("{sql}: expected UnsupportedFeature, got {other:?}"),
             }

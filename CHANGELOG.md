@@ -305,6 +305,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the alias or a column that `SELECT` does not name. **Behavior change:**
   `SIMILAR_TO` under `OR` or `NOT`, or over `FROM edges`, is now always an
   error.
+- SQL `ORDER BY vec <=> ...` and `<->` without `MATCH` rank the rows of the
+  query (Issue #4168). The table was ignored, and `LIMIT` applied before
+  `WHERE`, so `FROM thing ORDER BY vec <=> $v` returned other labels and a
+  selective `WHERE` could return nothing. `FROM KNN('table', ...)` now finds the
+  `k` nearest rows of the table, not those of the table among the `k` nearest
+  nodes. Without a `WHERE` the vector index still answers the search. With one,
+  every row that passes is scored, and a `<->` score is `1 / (1 + distance)`, as
+  in a `MATCH` query. In the query plan, a `VectorSearch` right after a
+  `ScanNodes` searches the label of the scan. **Behavior change:** both forms
+  over `FROM edges` are now an error; they returned nodes.
 - Vector searches use the index of the property the caller names. The MCP tools
   `find_similar`, `semantic_search`, and `find_duplicate_candidates` searched
   the alphabetically first vector index whatever `property_name` said, so a

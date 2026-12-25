@@ -12,8 +12,10 @@ use parking_lot::RwLock;
 use std::sync::Arc;
 
 use crate::core::error::Result;
+use crate::core::interning::GLOBAL_INTERNER;
 use crate::core::namespace::{NamespaceScope, ResolvedScope};
 use crate::query::limits::{LimitCounters, QueryResourceLimits};
+use crate::query::metric::{exact_metric, index_metric};
 use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 
@@ -918,23 +920,78 @@ impl QueryExecutor {
         }
     }
 
+    /// The `k` nodes nearest to `embedding`, all with the label
+    /// `label_filter` if there is one.
     fn execute_hnsw_search(
         &self,
-        embedding: &[f32],
+        embedding: &Arc<[f32]>,
         k: usize,
         label_filter: Option<&str>,
         property_key: Option<&str>,
     ) -> Result<Box<dyn ResultIterator>> {
         let prop = embedding_property(property_key);
         let results = match label_filter {
-            Some(label) => self
-                .current
-                .find_similar_by_embedding_in_with_label(prop, embedding, label, k)?,
             None => self
                 .current
                 .find_similar_by_embedding_in(prop, embedding, k)?,
+            Some(label) => {
+                // One index search, which looks at a limited number of
+                // candidates of any label.
+                let found = self
+                    .current
+                    .find_similar_by_embedding_in_with_label(prop, embedding, label, k)?;
+                if found.len() < k {
+                    // The label is small or rare, so score its nodes one by one.
+                    return self.label_vector_search(embedding, k, label, prop);
+                }
+                found
+            }
         };
 
+        Ok(Box::new(iterators::VectorResultIterator::new(
+            results,
+            Arc::clone(&self.current),
+        )))
+    }
+
+    /// The `k` nodes with `label` nearest to `embedding`, found without the
+    /// limited candidate count of a labelled index search.
+    fn label_vector_search(
+        &self,
+        embedding: &Arc<[f32]>,
+        k: usize,
+        label: &str,
+        property: &str,
+    ) -> Result<Box<dyn ResultIterator>> {
+        let metric = self
+            .current
+            .vector_index_config(property)
+            .and_then(|config| index_metric(&config))
+            .and_then(exact_metric);
+        if let Some(metric) = metric {
+            return Ok(Box::new(iterators::VectorRerankIterator::exact_search(
+                Box::new(iterators::NodeScanIterator::new(
+                    Some(label.to_owned()),
+                    Arc::clone(&self.current),
+                )),
+                Arc::clone(embedding),
+                k,
+                Arc::clone(&self.current),
+                property.to_owned(),
+                metric,
+            )));
+        }
+        // Only the index can compute its metric: widen its search until it
+        // finds `k` nodes with the label.
+        let results = match GLOBAL_INTERNER.get_id(label) {
+            None => Vec::new(),
+            Some(label) => {
+                self.current
+                    .find_similar_with_predicate(property, embedding, k, |id| {
+                        self.current.node_has_label_ungated(*id, label)
+                    })?
+            }
+        };
         Ok(Box::new(iterators::VectorResultIterator::new(
             results,
             Arc::clone(&self.current),
