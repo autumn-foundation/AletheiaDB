@@ -163,6 +163,10 @@ This is the part to internalize before relying on a replica for anything:
   their versions, so a new replica works with an old primary and the reverse.
   Until both run the new build, a create can have another `version_id` on the
   replica than on the primary.
+- **The changefeed works on a replica** (Issue #4184). The applier delivers
+  replicated commits to live subscribers, and a resume token does not skip a
+  commit that arrives later. See
+  [On a read replica](reacting-to-change.md#on-a-read-replica).
 - **A paused/disconnected replica simply stops advancing** — it does not
   serve stale-but-moving data incorrectly, it serves a **frozen**,
   internally consistent snapshot at its last applied position until the

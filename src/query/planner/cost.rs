@@ -467,6 +467,7 @@ impl CostModel {
 
             PhysicalOp::Project { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::VectorScore { input, .. }
             | PhysicalOp::Variables { input, .. }
             | PhysicalOp::Distinct { input }
             | PhysicalOp::Count { input }
@@ -552,6 +553,7 @@ impl CostModel {
             PhysicalOp::Sort { input, .. }
             | PhysicalOp::Project { input, .. }
             | PhysicalOp::ProjectProvenance { input, .. }
+            | PhysicalOp::VectorScore { input, .. }
             | PhysicalOp::Variables { input, .. } => self.estimate_cardinality(input, stats),
             PhysicalOp::Distinct { input } => {
                 // Assume default distinct ratio
