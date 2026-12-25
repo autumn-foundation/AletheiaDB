@@ -486,6 +486,21 @@ impl QueryPlanner {
                 input,
             )),
 
+            QueryOp::ScoreBySimilarity {
+                embedding,
+                property_key,
+                metric,
+                score_alias,
+            } => Ok(LogicalOp::unary(
+                UnaryOp::VectorScore {
+                    embedding: embedding.clone(),
+                    property_key: property_key.clone(),
+                    metric: *metric,
+                    score_alias: score_alias.clone(),
+                },
+                input,
+            )),
+
             // Filter operations
             QueryOp::Filter(predicate) => {
                 Ok(LogicalOp::unary(UnaryOp::Filter(predicate.clone()), input))
@@ -582,6 +597,7 @@ impl QueryPlanner {
             QueryOp::Variables(_) => "Variables",
             QueryOp::Sort { .. } => "Sort",
             QueryOp::RankBySimilarity { .. } => "RankBySimilarity",
+            QueryOp::ScoreBySimilarity { .. } => "ScoreBySimilarity",
             QueryOp::GetEdges { .. } => "GetEdges",
             _ => "Operation",
         };
@@ -1128,6 +1144,19 @@ impl QueryPlanner {
                     score_alias: score_alias.clone(),
                 })
             }
+
+            UnaryOp::VectorScore {
+                embedding,
+                property_key,
+                metric,
+                score_alias,
+            } => Ok(PhysicalOp::VectorScore {
+                input: Box::new(input),
+                embedding: embedding.clone(),
+                property_key: property_key.clone(),
+                metric: *metric,
+                score_alias: score_alias.clone(),
+            }),
 
             // A lone Sort (not part of a chain intercepted by the fold in
             // `to_physical_op`) lowers to a single-key multi-key Sort.
