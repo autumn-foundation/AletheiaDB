@@ -194,6 +194,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order. `UNWIND ... ORDER BY` accepts a mixed list instead of refusing it
   (Issue #4075).
 
+- SQL `MATCH` queries read the node that each alias names (Issue #4146). In
+  `FROM person AS a MATCH (a)-[:KNOWS]->(b)`, the `a` in `WHERE a.age = 30`,
+  `ORDER BY a.age` and `SELECT a.*` was ignored and the last node was read, so
+  the query returned wrong rows. A second `MATCH (a)-[...]->(c)` now starts
+  from `a`, `ORDER BY a.embedding <=> ...` ranks by `a`, `<->` ranks by
+  Euclidean distance, `OFFSET` counts ranked rows, and `SIMILAR_TO` works in
+  a `MATCH` query, where it matched nothing. `*` and a column without an alias
+  still read the last node. **Behavior change:** an unknown alias, a condition
+  on two nodes joined with `OR` or `NOT`, a pattern that ends at a bound node,
+  a label inside a pattern node, `MATCH` over `FROM edges`, and a `SELECT` item
+  that is not a column (such as `COUNT(*)`) are now errors in a `MATCH` query
+  instead of wrong rows.
+
+- SQL queries without `MATCH`: `SIMILAR_TO` and `SELECT column AS alias` return
+  the right rows (Issue #4158). `WHERE SIMILAR_TO(vec, ..., 0.5)` matched
+  nothing. It now tests every row, not the nearest 100, and can be joined with
+  `AND` on either side. `SELECT name AS n` dropped the value. The returned node
+  now keeps the property, under its stored name `name`, and `ORDER BY` can read
+  the alias or a column that `SELECT` does not name. **Behavior change:**
+  `SIMILAR_TO` under `OR` or `NOT`, or over `FROM edges`, is now always an
+  error.
+
 ## [0.5.0] - 2026-12-23
 
 - `PersistenceConfig::persist_on_shutdown` (default `true`). Set it to `false`
