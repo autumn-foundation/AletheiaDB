@@ -114,8 +114,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lost on every surface. An item that the row cannot hold (a literal, `id(d)`, a
   second vector function, a variable that is not the matched node, a repeated
   column name) is now an error. The public `QueryRow` has a new field,
-  `entity_names`, so code that builds one without a constructor must add it
-  (Issue #4147).
+  `entity_names` (Issue #4147).
 - A Cypher query that starts with `OPTIONAL MATCH` honors `AS OF` and
   `BETWEEN` (#4148). Its first node was read from the current state, so a
   question about the past got today's nodes with no error. It now reads the
@@ -201,6 +200,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order. `UNWIND ... ORDER BY` accepts a mixed list instead of refusing it
   (Issue #4075).
 
+### Added
+
+- `QueryBuilder::distinct()` keeps one row per entity.
+
+### Fixed
+
+- A single-hop pattern in AQL, Cypher, SQL `MATCH` and `QueryBuilder` gives one
+  row per matching edge, as in openCypher (Issue #4100). Before, parallel edges
+  to one node gave one row and a self-loop gave none, unless the query read an
+  edge property, so `RETURN COUNT(r)` was too low and an always-true `WHERE`
+  raised it. An undirected hop gives a self-loop once. The single hops of one
+  pattern no longer cross the same edge twice, so `(a)-[:R]->(b)<-[:R]-(c)` does
+  not bind `c` to `a` through one edge. Use `RETURN DISTINCT` or
+  `QueryBuilder::distinct()` for one row per node. `traverse_and_rank`,
+  `traverse_and_rank_at_time` and the MCP `hybrid_query` tool still give each
+  node once. Variable-length patterns do not change.
+  `QueryRow` has a new private field: build a row with a constructor, then set
+  its public fields.
 - SQL `MATCH` queries read the node that each alias names (Issue #4146). In
   `FROM person AS a MATCH (a)-[:KNOWS]->(b)`, the `a` in `WHERE a.age = 30`,
   `ORDER BY a.age` and `SELECT a.*` was ignored and the last node was read, so

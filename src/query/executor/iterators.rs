@@ -31,7 +31,7 @@ use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 use std::cell::RefCell;
 
-use super::results::{EntityId, EntityResult, QueryRow};
+use super::results::{CrossedEdge, EntityId, EntityResult, QueryRow};
 
 /// Trait for result iteration (pull-based).
 ///
@@ -1505,9 +1505,22 @@ impl ResultIterator for TemporalNodeRangeScanIterator {
 
 /// Iterator for graph traversal using BFS.
 ///
+/// # One row per edge for a single hop
+///
+/// A single fixed-length hop (`min == max == 1`) gives one row per matching
+/// edge, as in openCypher. Parallel edges to one target give one row each, and
+/// a self-loop gives one row, also for [`Direction::Both`]. What the query
+/// reads (an edge property, a count, only the target) does not change the row
+/// count (Issue #4100).
+///
+/// The hops of one pattern do not cross the same edge twice: a hop skips the
+/// edges that the earlier single hops of its row crossed. The edges inside a
+/// variable-length hop are not recorded, because that hop keeps only one of
+/// the paths to each node.
+///
 /// # Variable-length depth-range semantics (`*min..max`)
 ///
-/// For a variable-length pattern this iterator binds each **distinct** reachable
+/// For any other depth range this iterator binds each **distinct** reachable
 /// target node **once**, at its **shortest** hop-distance from the anchor, and
 /// emits it iff `min <= shortestDepth <= max`. Because the per-input `visited`
 /// set is populated when a node is first enqueued (its shortest BFS depth), a
@@ -1583,8 +1596,15 @@ pub struct TraversalIterator {
     /// [`QueryRow::edge`] side channel, for edge-property `WHERE` / `ORDER BY`
     /// (Issue #3622). Set by the executor only when the physical plan references
     /// an edge variable (a `Predicate::EdgeScoped` / `SortKey::EdgeProperty`),
-    /// so the overwhelming common case pays zero extra edge fetches.
+    /// so the overwhelming common case pays zero extra edge fetches. It does not
+    /// change which rows the traversal emits.
     bind_edge: bool,
+    /// Whether emitted rows record the edge they crossed, for the later hops
+    /// of the pattern ([`QueryRow::crossed`]). The executor sets it only when
+    /// the plan has more than one hop.
+    record_crossed: bool,
+    /// The edges that the earlier hops crossed to reach the current input row.
+    crossed: Option<Arc<CrossedEdge>>,
     /// Whether emitted rows carry their path (`QueryRow::path`). Defaults
     /// on. The executor turns it off when no reader in the plan sees the
     /// path, so a row does not allocate a path that is then dropped.
@@ -1659,6 +1679,8 @@ impl TraversalIterator {
             historical,
             temporal_context,
             bind_edge: false,
+            record_crossed: false,
+            crossed: None,
             emit_paths: true,
             scope: None,
             resolved_scope: ResolvedScope::All,
@@ -1731,6 +1753,21 @@ impl TraversalIterator {
         self
     }
 
+    /// Set whether emitted rows record the edge they crossed, so that a later
+    /// hop of the pattern does not cross it again (Issue #4100). Defaults off:
+    /// a pattern with one hop has no later hop.
+    #[must_use]
+    pub(crate) fn record_crossed(mut self, enabled: bool) -> Self {
+        self.record_crossed = enabled;
+        self
+    }
+
+    /// Whether this is a single fixed-length hop, which emits one row per edge
+    /// (see the struct-level docs).
+    fn is_single_hop(&self) -> bool {
+        self.min_depth == 1 && self.depth == 1
+    }
+
     /// Set whether emitted rows carry their path in [`QueryRow::path`].
     /// Defaults on. With it off, a row's path is `None`, unless the
     /// traversal binds edges ([`Self::bind_edges`]), which reads the path.
@@ -1786,6 +1823,25 @@ impl TraversalIterator {
         let idx = self.path_arena.len();
         self.path_arena.push(PathLink { parent, entity });
         idx
+    }
+
+    /// The edges a row at arena step `head` crossed: the earlier hops' edges,
+    /// and this hop's edge when it is a single hop. `None` when no later hop
+    /// reads them.
+    fn crossed_by(&self, head: usize) -> Option<Arc<CrossedEdge>> {
+        if !self.record_crossed {
+            return None;
+        }
+        let last_edge = self.path_arena[head]
+            .parent
+            .map(|step| &self.path_arena[step].entity);
+        match last_edge {
+            Some(EntityId::Edge(edge)) if self.is_single_hop() => Some(Arc::new(CrossedEdge {
+                edge: *edge,
+                earlier: self.crossed.clone(),
+            })),
+            _ => self.crossed.clone(),
+        }
     }
 
     /// Reconstruct the full path for an emitted row by walking the arena
@@ -1894,8 +1950,18 @@ impl TraversalIterator {
             }
             ids.sort_unstable();
             ids.dedup();
-            out.extend(ids.into_iter().filter_map(|id| hop(id, false)));
+            out.extend(
+                ids.into_iter()
+                    .filter_map(|id| hop(id, false))
+                    .filter(|&(far, _)| !self.is_second_view_of_loop(node_id, far)),
+            );
         }
+    }
+
+    /// Whether an incoming edge from `source` is a self-loop on `node_id` that
+    /// the outgoing half of a [`Direction::Both`] hop already gave.
+    fn is_second_view_of_loop(&self, node_id: NodeId, source: NodeId) -> bool {
+        self.direction == Direction::Both && source == node_id
     }
 
     /// Append one hop from `node_id` from the current adjacency (fast path)
@@ -1906,7 +1972,10 @@ impl TraversalIterator {
         // Zero-copy: only the far endpoint's NodeId is read, not the full Edge
         // (Issue #190). Iterators avoid an intermediate Vec (Issue #187).
         let outgoing = |edge_id| current.get_edge_target(edge_id).ok().map(|t| (t, edge_id));
-        let incoming = |edge_id| current.get_edge_source(edge_id).ok().map(|s| (s, edge_id));
+        let incoming = |edge_id| {
+            let source = current.get_edge_source(edge_id).ok()?;
+            (!self.is_second_view_of_loop(node_id, source)).then_some((source, edge_id))
+        };
         if matches!(self.direction, Direction::Outgoing | Direction::Both) {
             if self.labels.is_empty() {
                 out.extend(
@@ -1963,6 +2032,7 @@ impl ResultIterator for TraversalIterator {
                     let mut neighbors = std::mem::take(&mut self.neighbor_buf);
                     neighbors.clear();
                     self.get_neighbors(node_id, &mut neighbors);
+                    let single_hop = self.is_single_hop();
                     for &(target, edge_id) in &neighbors {
                         // Namespace scope boundary (Issue #3349, PR2): skip this
                         // edge entirely when the edge's or the target's namespace
@@ -1973,6 +2043,11 @@ impl ResultIterator for TraversalIterator {
                         if !self.boundary_allows(edge_id, target) {
                             continue;
                         }
+                        // Relationship uniqueness (Issue #4100): an earlier
+                        // hop of this pattern crossed this edge.
+                        if CrossedEdge::contains(self.crossed.as_ref(), edge_id) {
+                            continue;
+                        }
                         // Node-distinct / shortest-path reachability: a node is
                         // enqueued (and thus later emitted) once, at its shortest
                         // BFS depth. This also makes cyclic graphs terminate. It
@@ -1981,16 +2056,10 @@ impl ResultIterator for TraversalIterator {
                         // marked visited here and never re-emitted deeper (see the
                         // struct-level docs).
                         //
-                        // Relationship-distinct exception (Issue #3622): when an
-                        // edge variable is bound (`bind_edge`), emit ONE row per
-                        // traversed edge -- parallel edges to the same target (and
-                        // a self-loop) each surface with their own edge bound,
-                        // matching openCypher/Cypher per-edge semantics. This is
-                        // safe because `bind_edge` is only ever set on a single
-                        // fixed-length hop (the AQL converter rejects edge-var
-                        // refs on multi-hop / variable-length patterns), so the
-                        // depth-1 frontier never re-expands and cannot loop.
-                        let enqueue = self.visited.insert(target) || self.bind_edge;
+                        // A single hop is relationship-distinct instead: one
+                        // row per edge (Issue #4100). It never re-expands, so
+                        // it needs no `visited` set to terminate.
+                        let enqueue = single_hop || self.visited.insert(target);
                         if enqueue {
                             // Issue #3794: push two arena steps instead of
                             // cloning the whole path into a fresh Vec per
@@ -2050,6 +2119,7 @@ impl ResultIterator for TraversalIterator {
                         }
                     }
                     row.bindings.clone_from(&self.saved_variables);
+                    row.crossed = self.crossed_by(path_head);
                     return Some(Ok(row));
                 }
                 continue;
@@ -2066,6 +2136,7 @@ impl ResultIterator for TraversalIterator {
                         self.visited.clear();
                         self.path_arena.clear();
                         self.saved_variables = row.bindings;
+                        self.crossed = row.crossed;
                         self.visited.insert(node_id);
                         let head = self.push_path_step(None, EntityId::Node(node_id));
                         self.frontier.push_back(FrontierEntry {
@@ -3154,6 +3225,11 @@ impl OptionalApplyIterator {
     fn build_pipeline(&self, source: Box<dyn ResultIterator>) -> Box<dyn ResultIterator> {
         use crate::query::planner::physical::OptionalPhysicalStep;
 
+        let hops = self
+            .steps
+            .iter()
+            .filter(|step| matches!(step, OptionalPhysicalStep::Traverse { .. }))
+            .count();
         let mut iter = source;
         for step in &self.steps {
             iter = match step {
@@ -3175,7 +3251,8 @@ impl OptionalApplyIterator {
                         Arc::clone(&self.current),
                         Arc::clone(&self.historical),
                         *temporal_context,
-                    );
+                    )
+                    .record_crossed(hops > 1);
                     // Namespace boundary (Issue #3349, PR2): a scoped optional
                     // traversal never crosses an out-of-scope edge/node.
                     if let Some(scope) = self.restricting_scope() {
@@ -3252,7 +3329,9 @@ impl ResultIterator for OptionalApplyIterator {
 
             // Pull the next seed row from the input.
             match self.input.next() {
-                Some(Ok(seed)) => {
+                Some(Ok(mut seed)) => {
+                    // A new clause may cross the edges of the previous one.
+                    seed.crossed = None;
                     self.current_seed = Some(seed.clone());
                     self.inner = Some(self.build_pipeline(Box::new(SeedRowIterator::new(seed))));
                     self.inner_matched = false;
@@ -5884,6 +5963,7 @@ impl ProvenanceProjectIterator {
             columns: Some(columns),
             bindings,
             edge: row.edge,
+            crossed: row.crossed,
             entity_names: Vec::new(),
         }
     }

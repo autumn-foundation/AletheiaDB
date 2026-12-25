@@ -8984,6 +8984,8 @@ impl AletheiaMcpServer {
                     label: Some(edge.clone()),
                     depth: TraversalDepth::Exact(depth),
                 });
+                // Results are nodes: parallel edges to one node give it once.
+                ops.push(QueryOp::Distinct);
             } else {
                 lone_path = Some(vec![start_id]);
             }

@@ -245,9 +245,8 @@ fn updated_then_deleted_edge_uses_version_at_time() {
     assert_eq!(names(&f.db, &q), ["b"], "one row per edge");
 }
 
-/// A deleted self-loop gives the same rows as the live self-loop did. Without
-/// an edge variable, the traversal does not bind its start node again. With
-/// an edge variable, it gives one row for each edge.
+/// A deleted self-loop gives the same rows as the live self-loop did: one row,
+/// with or without an edge variable (Issue #4100).
 #[test]
 fn deleted_self_loop_matches_live_self_loop() {
     let db = AletheiaDB::new().expect("db");
@@ -272,7 +271,9 @@ fn deleted_self_loop_matches_live_self_loop() {
         .iter()
         .map(|p| names(&db, &format!("MATCH {p} RETURN m")))
         .collect();
-    assert_eq!(live[3], ["s"], "a bound edge emits the start node");
+    for (pattern, rows) in patterns.iter().zip(&live) {
+        assert_eq!(rows, &["s"], "{pattern}");
+    }
     after(time::now().wallclock());
     let then = time::now().wallclock();
     after(then);
