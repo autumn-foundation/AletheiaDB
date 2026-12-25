@@ -833,382 +833,429 @@
 <a href=#833 id=833 data-nosnippet>833</a>            <span class="kw-2">*</span>temporal_context,
 <a href=#834 id=834 data-nosnippet>834</a>        )
 <a href=#835 id=835 data-nosnippet>835</a>        .bind_edges(needs.bind_edge)
-<a href=#836 id=836 data-nosnippet>836</a>        .emit_paths(needs.paths);
-<a href=#837 id=837 data-nosnippet>837</a>        <span class="kw">if </span><span class="self">self</span>.scope_is_restricting()
-<a href=#838 id=838 data-nosnippet>838</a>            &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(scope) = <span class="kw-2">&amp;</span><span class="self">self</span>.scope
-<a href=#839 id=839 data-nosnippet>839</a>        {
-<a href=#840 id=840 data-nosnippet>840</a>            traversal =
-<a href=#841 id=841 data-nosnippet>841</a>                traversal.with_namespace_scope(Arc::clone(scope), <span class="self">self</span>.resolved_scope.clone());
-<a href=#842 id=842 data-nosnippet>842</a>        }
-<a href=#843 id=843 data-nosnippet>843</a>        <span class="prelude-val">Ok</span>(Box::new(traversal))
-<a href=#844 id=844 data-nosnippet>844</a>    }
-<a href=#845 id=845 data-nosnippet>845</a>
-<a href=#846 id=846 data-nosnippet>846</a>    <span class="doccomment">/// Build an `OptionalApply` (OPTIONAL MATCH) over its built input.
-<a href=#847 id=847 data-nosnippet>847</a>    ///
-<a href=#848 id=848 data-nosnippet>848</a>    /// With a restricting namespace scope (Issue #3349, PR2), the
-<a href=#849 id=849 data-nosnippet>849</a>    /// sub-pipeline's hops are scope-bounded, as in the main pipeline. The
-<a href=#850 id=850 data-nosnippet>850</a>    /// scope already bounds `input_iter`. The unscoped path uses the plain constructor.
-<a href=#851 id=851 data-nosnippet>851</a>    </span><span class="kw">fn </span>build_optional_apply(
-<a href=#852 id=852 data-nosnippet>852</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#853 id=853 data-nosnippet>853</a>        input_iter: Box&lt;<span class="kw">dyn </span>ResultIterator&gt;,
-<a href=#854 id=854 data-nosnippet>854</a>        steps: <span class="kw-2">&amp;</span>[<span class="kw">crate</span>::query::planner::physical::OptionalPhysicalStep],
-<a href=#855 id=855 data-nosnippet>855</a>    ) -&gt; Box&lt;<span class="kw">dyn </span>ResultIterator&gt; {
-<a href=#856 id=856 data-nosnippet>856</a>        <span class="kw">match </span>(<span class="self">self</span>.scope_is_restricting(), <span class="kw-2">&amp;</span><span class="self">self</span>.scope) {
-<a href=#857 id=857 data-nosnippet>857</a>            (<span class="bool-val">true</span>, <span class="prelude-val">Some</span>(scope)) =&gt; {
-<a href=#858 id=858 data-nosnippet>858</a>                Box::new(iterators::OptionalApplyIterator::with_namespace_scope(
-<a href=#859 id=859 data-nosnippet>859</a>                    input_iter,
-<a href=#860 id=860 data-nosnippet>860</a>                    steps.to_vec(),
-<a href=#861 id=861 data-nosnippet>861</a>                    Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current),
-<a href=#862 id=862 data-nosnippet>862</a>                    Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.historical),
-<a href=#863 id=863 data-nosnippet>863</a>                    <span class="prelude-val">Some</span>(Arc::clone(scope)),
-<a href=#864 id=864 data-nosnippet>864</a>                    <span class="self">self</span>.resolved_scope.clone(),
-<a href=#865 id=865 data-nosnippet>865</a>                ))
-<a href=#866 id=866 data-nosnippet>866</a>            }
-<a href=#867 id=867 data-nosnippet>867</a>            <span class="kw">_ </span>=&gt; Box::new(iterators::OptionalApplyIterator::new(
-<a href=#868 id=868 data-nosnippet>868</a>                input_iter,
-<a href=#869 id=869 data-nosnippet>869</a>                steps.to_vec(),
-<a href=#870 id=870 data-nosnippet>870</a>                Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current),
-<a href=#871 id=871 data-nosnippet>871</a>                Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.historical),
-<a href=#872 id=872 data-nosnippet>872</a>            )),
-<a href=#873 id=873 data-nosnippet>873</a>        }
-<a href=#874 id=874 data-nosnippet>874</a>    }
-<a href=#875 id=875 data-nosnippet>875</a>
-<a href=#876 id=876 data-nosnippet>876</a>    <span class="doccomment">/// Wrap a **source-leaf** operator's iterator in the namespace-scope entity
-<a href=#877 id=877 data-nosnippet>877</a>    /// filter (Issue #3349, PR2) when a restricting scope is attached; otherwise
-<a href=#878 id=878 data-nosnippet>878</a>    /// return it unchanged so the namespace-agnostic path pays nothing.
-<a href=#879 id=879 data-nosnippet>879</a>    ///
-<a href=#880 id=880 data-nosnippet>880</a>    /// Only leaf operators that *produce* entities are wrapped (scans, id
-<a href=#881 id=881 data-nosnippet>881</a>    /// lookups, property scans, and vector/temporal sources). Intermediate and
-<a href=#882 id=882 data-nosnippet>882</a>    /// combining operators are never wrapped: their entity rows always originate
-<a href=#883 id=883 data-nosnippet>883</a>    /// at a wrapped source (or at an already-boundary-filtered traversal), so
-<a href=#884 id=884 data-nosnippet>884</a>    /// double-filtering is avoided. See [`is_scoped_source_leaf`].
-<a href=#885 id=885 data-nosnippet>885</a>    </span><span class="kw">fn </span>maybe_scope_source(
-<a href=#886 id=886 data-nosnippet>886</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#887 id=887 data-nosnippet>887</a>        op: <span class="kw-2">&amp;</span>PhysicalOp,
-<a href=#888 id=888 data-nosnippet>888</a>        iter: Box&lt;<span class="kw">dyn </span>ResultIterator&gt;,
-<a href=#889 id=889 data-nosnippet>889</a>    ) -&gt; Box&lt;<span class="kw">dyn </span>ResultIterator&gt; {
-<a href=#890 id=890 data-nosnippet>890</a>        <span class="kw">match </span><span class="kw-2">&amp;</span><span class="self">self</span>.scope {
-<a href=#891 id=891 data-nosnippet>891</a>            <span class="prelude-val">Some</span>(scope) <span class="kw">if </span><span class="self">self</span>.scope_is_restricting() &amp;&amp; is_scoped_source_leaf(op) =&gt; {
-<a href=#892 id=892 data-nosnippet>892</a>                Box::new(iterators::ScopeFilterIterator::new(
-<a href=#893 id=893 data-nosnippet>893</a>                    iter,
-<a href=#894 id=894 data-nosnippet>894</a>                    Arc::clone(scope),
-<a href=#895 id=895 data-nosnippet>895</a>                    <span class="self">self</span>.resolved_scope.clone(),
-<a href=#896 id=896 data-nosnippet>896</a>                    Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current),
-<a href=#897 id=897 data-nosnippet>897</a>                ))
-<a href=#898 id=898 data-nosnippet>898</a>            }
-<a href=#899 id=899 data-nosnippet>899</a>            <span class="kw">_ </span>=&gt; iter,
-<a href=#900 id=900 data-nosnippet>900</a>        }
-<a href=#901 id=901 data-nosnippet>901</a>    }
-<a href=#902 id=902 data-nosnippet>902</a>
-<a href=#903 id=903 data-nosnippet>903</a>    <span class="kw">fn </span>execute_hnsw_search(
-<a href=#904 id=904 data-nosnippet>904</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#905 id=905 data-nosnippet>905</a>        embedding: <span class="kw-2">&amp;</span>[f32],
-<a href=#906 id=906 data-nosnippet>906</a>        k: usize,
-<a href=#907 id=907 data-nosnippet>907</a>        label_filter: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
-<a href=#908 id=908 data-nosnippet>908</a>        property_key: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
-<a href=#909 id=909 data-nosnippet>909</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Box&lt;<span class="kw">dyn </span>ResultIterator&gt;&gt; {
-<a href=#910 id=910 data-nosnippet>910</a>        <span class="kw">let </span>results = <span class="kw">match </span>(property_key, label_filter) {
-<a href=#911 id=911 data-nosnippet>911</a>            <span class="comment">// Property-specific with label filter
-<a href=#912 id=912 data-nosnippet>912</a>            </span>(<span class="prelude-val">Some</span>(prop), <span class="prelude-val">Some</span>(label)) =&gt; <span class="self">self
-<a href=#913 id=913 data-nosnippet>913</a>                </span>.current
-<a href=#914 id=914 data-nosnippet>914</a>                .find_similar_by_embedding_in_with_label(prop, embedding, label, k)<span class="question-mark">?</span>,
-<a href=#915 id=915 data-nosnippet>915</a>            <span class="comment">// Property-specific without label filter
-<a href=#916 id=916 data-nosnippet>916</a>            </span>(<span class="prelude-val">Some</span>(prop), <span class="prelude-val">None</span>) =&gt; <span class="self">self
-<a href=#917 id=917 data-nosnippet>917</a>                </span>.current
-<a href=#918 id=918 data-nosnippet>918</a>                .find_similar_by_embedding_in(prop, embedding, k)<span class="question-mark">?</span>,
-<a href=#919 id=919 data-nosnippet>919</a>            <span class="comment">// Default property with label filter
-<a href=#920 id=920 data-nosnippet>920</a>            </span>(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(label)) =&gt; <span class="self">self
-<a href=#921 id=921 data-nosnippet>921</a>                </span>.current
-<a href=#922 id=922 data-nosnippet>922</a>                .find_similar_by_embedding_with_label(embedding, label, k)<span class="question-mark">?</span>,
-<a href=#923 id=923 data-nosnippet>923</a>            <span class="comment">// Default property without label filter
-<a href=#924 id=924 data-nosnippet>924</a>            </span>(<span class="prelude-val">None</span>, <span class="prelude-val">None</span>) =&gt; <span class="self">self</span>.current.find_similar_by_embedding(embedding, k)<span class="question-mark">?</span>,
-<a href=#925 id=925 data-nosnippet>925</a>        };
-<a href=#926 id=926 data-nosnippet>926</a>
-<a href=#927 id=927 data-nosnippet>927</a>        <span class="prelude-val">Ok</span>(Box::new(iterators::VectorResultIterator::new(
-<a href=#928 id=928 data-nosnippet>928</a>            results,
-<a href=#929 id=929 data-nosnippet>929</a>            Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current),
-<a href=#930 id=930 data-nosnippet>930</a>        )))
-<a href=#931 id=931 data-nosnippet>931</a>    }
-<a href=#932 id=932 data-nosnippet>932</a>
-<a href=#933 id=933 data-nosnippet>933</a>    <span class="kw">fn </span>execute_similar_to_node(
-<a href=#934 id=934 data-nosnippet>934</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#935 id=935 data-nosnippet>935</a>        source_node: <span class="kw">crate</span>::core::NodeId,
-<a href=#936 id=936 data-nosnippet>936</a>        property_key: <span class="kw-2">&amp;</span>str,
-<a href=#937 id=937 data-nosnippet>937</a>        k: usize,
-<a href=#938 id=938 data-nosnippet>938</a>        label_filter: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
-<a href=#939 id=939 data-nosnippet>939</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Box&lt;<span class="kw">dyn </span>ResultIterator&gt;&gt; {
-<a href=#940 id=940 data-nosnippet>940</a>        <span class="comment">// 1. Validate that property_key matches the indexed property
-<a href=#941 id=941 data-nosnippet>941</a>        </span><span class="kw">let </span>indexed_property = <span class="self">self</span>.current.get_indexed_property_name().ok_or_else(|| {
-<a href=#942 id=942 data-nosnippet>942</a>            <span class="kw">crate</span>::core::error::Error::Query(<span class="kw">crate</span>::core::error::QueryError::ExecutionError {
-<a href=#943 id=943 data-nosnippet>943</a>                message: <span class="string">"No vector index is enabled. Call db.vector_index(\"...\").hnsw(...).enable() first."
-<a href=#944 id=944 data-nosnippet>944</a>                    </span>.to_string(),
-<a href=#945 id=945 data-nosnippet>945</a>            })
-<a href=#946 id=946 data-nosnippet>946</a>        })<span class="question-mark">?</span>;
-<a href=#947 id=947 data-nosnippet>947</a>
-<a href=#948 id=948 data-nosnippet>948</a>        <span class="kw">if </span>property_key != indexed_property {
-<a href=#949 id=949 data-nosnippet>949</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">crate</span>::core::error::Error::Query(
-<a href=#950 id=950 data-nosnippet>950</a>                <span class="kw">crate</span>::core::error::QueryError::ExecutionError {
-<a href=#951 id=951 data-nosnippet>951</a>                    message: <span class="macro">format!</span>(
-<a href=#952 id=952 data-nosnippet>952</a>                        <span class="string">"Property key '{property_key}' does not match indexed property '{indexed_property}'. \
-<a href=#953 id=953 data-nosnippet>953</a>                         Vector index was built on '{indexed_property}', so similar_to queries must use the same property."
-<a href=#954 id=954 data-nosnippet>954</a>                    </span>),
-<a href=#955 id=955 data-nosnippet>955</a>                },
-<a href=#956 id=956 data-nosnippet>956</a>            ));
-<a href=#957 id=957 data-nosnippet>957</a>        }
-<a href=#958 id=958 data-nosnippet>958</a>
-<a href=#959 id=959 data-nosnippet>959</a>        <span class="comment">// 2. Look up the source node
-<a href=#960 id=960 data-nosnippet>960</a>        </span><span class="kw">let </span>node = <span class="self">self</span>.current.get_node(source_node).map_err(|<span class="kw">_</span>| {
-<a href=#961 id=961 data-nosnippet>961</a>            <span class="kw">crate</span>::core::error::Error::Query(<span class="kw">crate</span>::core::error::QueryError::ExecutionError {
-<a href=#962 id=962 data-nosnippet>962</a>                message: <span class="macro">format!</span>(<span class="string">"Source node {source_node:?} not found"</span>),
-<a href=#963 id=963 data-nosnippet>963</a>            })
-<a href=#964 id=964 data-nosnippet>964</a>        })<span class="question-mark">?</span>;
-<a href=#965 id=965 data-nosnippet>965</a>
-<a href=#966 id=966 data-nosnippet>966</a>        <span class="comment">// 3. Extract the embedding from the specified property
-<a href=#967 id=967 data-nosnippet>967</a>        </span><span class="kw">let </span>embedding = node
-<a href=#968 id=968 data-nosnippet>968</a>            .properties
-<a href=#969 id=969 data-nosnippet>969</a>            .get(property_key)
-<a href=#970 id=970 data-nosnippet>970</a>            .and_then(|v: <span class="kw-2">&amp;</span><span class="kw">crate</span>::core::PropertyValue| v.as_vector())
-<a href=#971 id=971 data-nosnippet>971</a>            .ok_or_else(|| {
-<a href=#972 id=972 data-nosnippet>972</a>                <span class="kw">crate</span>::core::error::Error::Query(<span class="kw">crate</span>::core::error::QueryError::ExecutionError {
-<a href=#973 id=973 data-nosnippet>973</a>                    message: <span class="macro">format!</span>(
-<a href=#974 id=974 data-nosnippet>974</a>                        <span class="string">"Node {source_node:?} does not have a vector property '{property_key}'"
-<a href=#975 id=975 data-nosnippet>975</a>                    </span>),
-<a href=#976 id=976 data-nosnippet>976</a>                })
-<a href=#977 id=977 data-nosnippet>977</a>            })<span class="question-mark">?</span>;
-<a href=#978 id=978 data-nosnippet>978</a>
-<a href=#979 id=979 data-nosnippet>979</a>        <span class="comment">// 4. Perform HNSW search with the extracted embedding.
-<a href=#980 id=980 data-nosnippet>980</a>        // Request k+1 results to account for filtering out the source node.
-<a href=#981 id=981 data-nosnippet>981</a>        // Use checked_add to prevent overflow (though k=usize::MAX is extremely unlikely).
-<a href=#982 id=982 data-nosnippet>982</a>        </span><span class="kw">let </span>k_with_source = k.checked_add(<span class="number">1</span>).unwrap_or(k);
-<a href=#983 id=983 data-nosnippet>983</a>        <span class="kw">let </span><span class="kw-2">mut </span>results = <span class="kw">if let </span><span class="prelude-val">Some</span>(label) = label_filter {
-<a href=#984 id=984 data-nosnippet>984</a>            <span class="self">self</span>.current
-<a href=#985 id=985 data-nosnippet>985</a>                .find_similar_by_embedding_with_label(embedding, label, k_with_source)<span class="question-mark">?
-<a href=#986 id=986 data-nosnippet>986</a>        </span>} <span class="kw">else </span>{
-<a href=#987 id=987 data-nosnippet>987</a>            <span class="self">self</span>.current
-<a href=#988 id=988 data-nosnippet>988</a>                .find_similar_by_embedding(embedding, k_with_source)<span class="question-mark">?
-<a href=#989 id=989 data-nosnippet>989</a>        </span>};
-<a href=#990 id=990 data-nosnippet>990</a>
-<a href=#991 id=991 data-nosnippet>991</a>        <span class="comment">// Remove source node from results. In vector similarity with cosine distance,
-<a href=#992 id=992 data-nosnippet>992</a>        // a node has similarity 1.0 with itself, so it's always the first result.
-<a href=#993 id=993 data-nosnippet>993</a>        // Filtering it out ensures we return k truly *different* nodes.
-<a href=#994 id=994 data-nosnippet>994</a>        </span>results.retain(|(node_id, <span class="kw">_</span>)| node_id != <span class="kw-2">&amp;</span>source_node);
-<a href=#995 id=995 data-nosnippet>995</a>
-<a href=#996 id=996 data-nosnippet>996</a>        <span class="comment">// Trim to requested k results after filtering
-<a href=#997 id=997 data-nosnippet>997</a>        </span>results.truncate(k);
-<a href=#998 id=998 data-nosnippet>998</a>
-<a href=#999 id=999 data-nosnippet>999</a>        <span class="prelude-val">Ok</span>(Box::new(iterators::VectorResultIterator::new(
-<a href=#1000 id=1000 data-nosnippet>1000</a>            results,
-<a href=#1001 id=1001 data-nosnippet>1001</a>            Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current),
-<a href=#1002 id=1002 data-nosnippet>1002</a>        )))
-<a href=#1003 id=1003 data-nosnippet>1003</a>    }
-<a href=#1004 id=1004 data-nosnippet>1004</a>}
-<a href=#1005 id=1005 data-nosnippet>1005</a>
-<a href=#1006 id=1006 data-nosnippet>1006</a><span class="doccomment">/// The error for an operator the executor does not support.
-<a href=#1007 id=1007 data-nosnippet>1007</a></span><span class="kw">fn </span>unsupported_op_error(op: <span class="kw-2">&amp;</span>PhysicalOp) -&gt; <span class="kw">crate</span>::core::error::Error {
-<a href=#1008 id=1008 data-nosnippet>1008</a>    <span class="kw">crate</span>::core::error::Error::Query(<span class="kw">crate</span>::core::error::QueryError::SyntaxError {
-<a href=#1009 id=1009 data-nosnippet>1009</a>        message: <span class="macro">format!</span>(<span class="string">"Unsupported physical operator: {:?}"</span>, op.name()),
-<a href=#1010 id=1010 data-nosnippet>1010</a>    })
-<a href=#1011 id=1011 data-nosnippet>1011</a>}
-<a href=#1012 id=1012 data-nosnippet>1012</a>
-<a href=#1013 id=1013 data-nosnippet>1013</a><span class="doccomment">/// Returns `true` when the row stream produced by `op` is composed of edge rows,
-<a href=#1014 id=1014 data-nosnippet>1014</a>/// i.e. the subtree is rooted at an [`PhysicalOp::EdgeScan`] reached through only
-<a href=#1015 id=1015 data-nosnippet>1015</a>/// row-preserving unary operators (Issue #3622).
-<a href=#1016 id=1016 data-nosnippet>1016</a>///
-<a href=#1017 id=1017 data-nosnippet>1017</a>/// Used to decide whether a `Filter`/`Sort` above the subtree should evaluate
-<a href=#1018 id=1018 data-nosnippet>1018</a>/// property predicates / sort keys against the edge's own properties. `EdgeScan`
-<a href=#1019 id=1019 data-nosnippet>1019</a>/// is emitted **only** by the SQL `FROM edges` lane (AQL/Cypher traverse edges
-<a href=#1020 id=1020 data-nosnippet>1020</a>/// via `TraversalIterator`, which yields target *nodes*), so this is a
-<a href=#1021 id=1021 data-nosnippet>1021</a>/// zero-false-positive proxy for "pure edge stream where every bare property key
-<a href=#1022 id=1022 data-nosnippet>1022</a>/// unambiguously refers to the edge". The walked unary ops preserve edge rows
-<a href=#1023 id=1023 data-nosnippet>1023</a>/// unchanged (`ProjectIterator` rewrites only node rows). Any other operator --
-<a href=#1024 id=1024 data-nosnippet>1024</a>/// including binary set ops, aggregation, and node/temporal scans -- is treated
-<a href=#1025 id=1025 data-nosnippet>1025</a>/// as not edge-typed, so the conservative default is the existing pass-through /
-<a href=#1026 id=1026 data-nosnippet>1026</a>/// node-only behavior.
-<a href=#1027 id=1027 data-nosnippet>1027</a>/// Whether `op` is a **source leaf** that produces entity rows directly from
-<a href=#1028 id=1028 data-nosnippet>1028</a>/// storage and therefore must have the namespace scope filter applied to it
-<a href=#1029 id=1029 data-nosnippet>1029</a>/// (Issue #3349, PR2). These are the scans, id lookups, property scans, and
-<a href=#1030 id=1030 data-nosnippet>1030</a>/// vector/temporal sources. Every entity row in a plan originates at one of
-<a href=#1031 id=1031 data-nosnippet>1031</a>/// these leaves (or at a boundary-filtered [`PhysicalOp::IndexedTraversal`],
-<a href=#1032 id=1032 data-nosnippet>1032</a>/// which is handled separately and is intentionally excluded here), so wrapping
-<a href=#1033 id=1033 data-nosnippet>1033</a>/// exactly these leaves pushes the scope filter below LIMIT/SKIP/ORDER BY/COUNT
-<a href=#1034 id=1034 data-nosnippet>1034</a>/// without any double-filtering.
-<a href=#1035 id=1035 data-nosnippet>1035</a>///
-<a href=#1036 id=1036 data-nosnippet>1036</a>/// `Empty` produces no rows, so it is not wrapped. `IndexedTraversal` is
-<a href=#1037 id=1037 data-nosnippet>1037</a>/// excluded (it enforces the boundary at build time and its own input source is
-<a href=#1038 id=1038 data-nosnippet>1038</a>/// wrapped by the recursion). Combining/intermediate operators are excluded
-<a href=#1039 id=1039 data-nosnippet>1039</a>/// because their inputs are already scoped.
-<a href=#1040 id=1040 data-nosnippet>1040</a></span><span class="kw">fn </span>is_scoped_source_leaf(op: <span class="kw-2">&amp;</span>PhysicalOp) -&gt; bool {
-<a href=#1041 id=1041 data-nosnippet>1041</a>    <span class="macro">matches!</span>(
-<a href=#1042 id=1042 data-nosnippet>1042</a>        op,
-<a href=#1043 id=1043 data-nosnippet>1043</a>        PhysicalOp::NodeLookup { .. }
-<a href=#1044 id=1044 data-nosnippet>1044</a>            | PhysicalOp::NodeScan { .. }
-<a href=#1045 id=1045 data-nosnippet>1045</a>            | PhysicalOp::EdgeScan { .. }
-<a href=#1046 id=1046 data-nosnippet>1046</a>            | PhysicalOp::HnswSearch { .. }
-<a href=#1047 id=1047 data-nosnippet>1047</a>            | PhysicalOp::TemporalNodeLookup { .. }
-<a href=#1048 id=1048 data-nosnippet>1048</a>            | PhysicalOp::TemporalVectorSearch { .. }
-<a href=#1049 id=1049 data-nosnippet>1049</a>            | PhysicalOp::TemporalNodeScan { .. }
-<a href=#1050 id=1050 data-nosnippet>1050</a>            | PhysicalOp::TemporalNodeRangeScan { .. }
-<a href=#1051 id=1051 data-nosnippet>1051</a>            | PhysicalOp::SimilarToNode { .. }
-<a href=#1052 id=1052 data-nosnippet>1052</a>            | PhysicalOp::PropertyScan { .. }
-<a href=#1053 id=1053 data-nosnippet>1053</a>    )
-<a href=#1054 id=1054 data-nosnippet>1054</a>}
-<a href=#1055 id=1055 data-nosnippet>1055</a>
-<a href=#1056 id=1056 data-nosnippet>1056</a><span class="kw">fn </span>subtree_yields_edges(op: <span class="kw-2">&amp;</span>PhysicalOp) -&gt; bool {
-<a href=#1057 id=1057 data-nosnippet>1057</a>    <span class="kw">match </span>op {
-<a href=#1058 id=1058 data-nosnippet>1058</a>        PhysicalOp::EdgeScan { .. } =&gt; <span class="bool-val">true</span>,
-<a href=#1059 id=1059 data-nosnippet>1059</a>        PhysicalOp::Filter { input, .. }
-<a href=#1060 id=1060 data-nosnippet>1060</a>        | PhysicalOp::Sort { input, .. }
-<a href=#1061 id=1061 data-nosnippet>1061</a>        | PhysicalOp::Limit { input, .. }
-<a href=#1062 id=1062 data-nosnippet>1062</a>        | PhysicalOp::Project { input, .. }
-<a href=#1063 id=1063 data-nosnippet>1063</a>        | PhysicalOp::Distinct { input, .. }
-<a href=#1064 id=1064 data-nosnippet>1064</a>        | PhysicalOp::VectorRerank { input, .. }
-<a href=#1065 id=1065 data-nosnippet>1065</a>        | PhysicalOp::ExactVectorSearch { input, .. } =&gt; subtree_yields_edges(input),
-<a href=#1066 id=1066 data-nosnippet>1066</a>        <span class="kw">_ </span>=&gt; <span class="bool-val">false</span>,
-<a href=#1067 id=1067 data-nosnippet>1067</a>    }
-<a href=#1068 id=1068 data-nosnippet>1068</a>}
-<a href=#1069 id=1069 data-nosnippet>1069</a>
-<a href=#1070 id=1070 data-nosnippet>1070</a><span class="doccomment">/// What the rows of a plan must carry, computed once at the plan root.
-<a href=#1071 id=1071 data-nosnippet>1071</a></span><span class="attr">#[derive(Debug, Clone, Copy)]
-<a href=#1072 id=1072 data-nosnippet>1072</a></span><span class="kw">struct </span>RowNeeds {
-<a href=#1073 id=1073 data-nosnippet>1073</a>    <span class="doccomment">/// The plan references an edge variable (see [`plan_needs_edge_binding`]).
-<a href=#1074 id=1074 data-nosnippet>1074</a>    </span>bind_edge: bool,
-<a href=#1075 id=1075 data-nosnippet>1075</a>    <span class="doccomment">/// Some reader sees `QueryRow::path` (see [`plan_reads_paths`]). When
-<a href=#1076 id=1076 data-nosnippet>1076</a>    /// `false`, `IndexedTraversal` does not build a path for each row.
-<a href=#1077 id=1077 data-nosnippet>1077</a>    </span>paths: bool,
-<a href=#1078 id=1078 data-nosnippet>1078</a>}
-<a href=#1079 id=1079 data-nosnippet>1079</a>
-<a href=#1080 id=1080 data-nosnippet>1080</a><span class="kw">impl </span>RowNeeds {
-<a href=#1081 id=1081 data-nosnippet>1081</a>    <span class="kw">fn </span>of(plan: <span class="kw-2">&amp;</span>PhysicalPlan) -&gt; <span class="self">Self </span>{
-<a href=#1082 id=1082 data-nosnippet>1082</a>        <span class="self">Self </span>{
-<a href=#1083 id=1083 data-nosnippet>1083</a>            bind_edge: plan_needs_edge_binding(<span class="kw-2">&amp;</span>plan.root),
-<a href=#1084 id=1084 data-nosnippet>1084</a>            paths: plan.include_provenance || plan_reads_paths(<span class="kw-2">&amp;</span>plan.root),
-<a href=#1085 id=1085 data-nosnippet>1085</a>        }
-<a href=#1086 id=1086 data-nosnippet>1086</a>    }
-<a href=#1087 id=1087 data-nosnippet>1087</a>}
-<a href=#1088 id=1088 data-nosnippet>1088</a>
-<a href=#1089 id=1089 data-nosnippet>1089</a><span class="doccomment">/// Whether an operator inside the plan reads `QueryRow::path`.
-<a href=#1090 id=1090 data-nosnippet>1090</a>///
-<a href=#1091 id=1091 data-nosnippet>1091</a>/// Without `include_provenance`, [`iterators::ProvenanceFilterIterator`]
-<a href=#1092 id=1092 data-nosnippet>1092</a>/// drops every path at the top of the plan, so a path is seen only by an
-<a href=#1093 id=1093 data-nosnippet>1093</a>/// operator in the plan that reads it: `TemporalAlign` (its participants and
-<a href=#1094 id=1094 data-nosnippet>1094</a>/// gating edges can name path positions). `IndexedTraversal`'s own bound-edge
-<a href=#1095 id=1095 data-nosnippet>1095</a>/// lookup also reads the path; the traversal keeps the path when it binds an
-<a href=#1096 id=1096 data-nosnippet>1096</a>/// edge. Every other operator ignores the path or passes it on unchanged.
-<a href=#1097 id=1097 data-nosnippet>1097</a></span><span class="kw">fn </span>plan_reads_paths(op: <span class="kw-2">&amp;</span>PhysicalOp) -&gt; bool {
-<a href=#1098 id=1098 data-nosnippet>1098</a>    <span class="kw">match </span>op {
-<a href=#1099 id=1099 data-nosnippet>1099</a>        PhysicalOp::TemporalAlign { .. } =&gt; <span class="bool-val">true</span>,
-<a href=#1100 id=1100 data-nosnippet>1100</a>        PhysicalOp::IndexedTraversal { input, .. }
-<a href=#1101 id=1101 data-nosnippet>1101</a>        | PhysicalOp::Filter { input, .. }
-<a href=#1102 id=1102 data-nosnippet>1102</a>        | PhysicalOp::Sort { input, .. }
-<a href=#1103 id=1103 data-nosnippet>1103</a>        | PhysicalOp::Limit { input, .. }
-<a href=#1104 id=1104 data-nosnippet>1104</a>        | PhysicalOp::Project { input, .. }
-<a href=#1105 id=1105 data-nosnippet>1105</a>        | PhysicalOp::ProjectProvenance { input, .. }
-<a href=#1106 id=1106 data-nosnippet>1106</a>        | PhysicalOp::Variables { input, .. }
-<a href=#1107 id=1107 data-nosnippet>1107</a>        | PhysicalOp::Distinct { input, .. }
-<a href=#1108 id=1108 data-nosnippet>1108</a>        | PhysicalOp::Count { input, .. }
-<a href=#1109 id=1109 data-nosnippet>1109</a>        | PhysicalOp::Aggregate { input, .. }
-<a href=#1110 id=1110 data-nosnippet>1110</a>        | PhysicalOp::VectorRerank { input, .. }
-<a href=#1111 id=1111 data-nosnippet>1111</a>        | PhysicalOp::ExactVectorSearch { input, .. }
-<a href=#1112 id=1112 data-nosnippet>1112</a>        | PhysicalOp::TemporalTrack { input, .. }
-<a href=#1113 id=1113 data-nosnippet>1113</a>        | PhysicalOp::TemporalWindowAggregate { input, .. }
-<a href=#1114 id=1114 data-nosnippet>1114</a>        | PhysicalOp::Materialize { input, .. }
-<a href=#1115 id=1115 data-nosnippet>1115</a>        | PhysicalOp::OptionalApply { input, .. } =&gt; plan_reads_paths(input),
-<a href=#1116 id=1116 data-nosnippet>1116</a>        PhysicalOp::HashJoin { left, right, .. }
-<a href=#1117 id=1117 data-nosnippet>1117</a>        | PhysicalOp::Union { left, right, .. }
-<a href=#1118 id=1118 data-nosnippet>1118</a>        | PhysicalOp::Intersect { left, right, .. }
-<a href=#1119 id=1119 data-nosnippet>1119</a>        | PhysicalOp::Except { left, right, .. } =&gt; {
-<a href=#1120 id=1120 data-nosnippet>1120</a>            plan_reads_paths(left) || plan_reads_paths(right)
-<a href=#1121 id=1121 data-nosnippet>1121</a>        }
-<a href=#1122 id=1122 data-nosnippet>1122</a>        <span class="comment">// Leaf sources build no path from an input. Keep this list
-<a href=#1123 id=1123 data-nosnippet>1123</a>        // exhaustive with the enum, as in `plan_needs_edge_binding`: a new
-<a href=#1124 id=1124 data-nosnippet>1124</a>        // input-bearing operator must decide here whether it reads paths.
-<a href=#1125 id=1125 data-nosnippet>1125</a>        </span>PhysicalOp::Empty
-<a href=#1126 id=1126 data-nosnippet>1126</a>        | PhysicalOp::NodeLookup { .. }
-<a href=#1127 id=1127 data-nosnippet>1127</a>        | PhysicalOp::NodeScan { .. }
-<a href=#1128 id=1128 data-nosnippet>1128</a>        | PhysicalOp::EdgeScan { .. }
-<a href=#1129 id=1129 data-nosnippet>1129</a>        | PhysicalOp::HnswSearch { .. }
-<a href=#1130 id=1130 data-nosnippet>1130</a>        | PhysicalOp::TemporalNodeLookup { .. }
-<a href=#1131 id=1131 data-nosnippet>1131</a>        | PhysicalOp::TemporalVectorSearch { .. }
-<a href=#1132 id=1132 data-nosnippet>1132</a>        | PhysicalOp::TemporalNodeScan { .. }
-<a href=#1133 id=1133 data-nosnippet>1133</a>        | PhysicalOp::TemporalNodeRangeScan { .. }
-<a href=#1134 id=1134 data-nosnippet>1134</a>        | PhysicalOp::SimilarToNode { .. }
-<a href=#1135 id=1135 data-nosnippet>1135</a>        | PhysicalOp::PropertyScan { .. } =&gt; <span class="bool-val">false</span>,
-<a href=#1136 id=1136 data-nosnippet>1136</a>    }
-<a href=#1137 id=1137 data-nosnippet>1137</a>}
-<a href=#1138 id=1138 data-nosnippet>1138</a>
-<a href=#1139 id=1139 data-nosnippet>1139</a><span class="doccomment">/// Whether the physical plan references an edge variable -- i.e. contains a
-<a href=#1140 id=1140 data-nosnippet>1140</a>/// [`Predicate::EdgeScoped`] leaf in any `Filter` or a [`SortKey::EdgeProperty`]
-<a href=#1141 id=1141 data-nosnippet>1141</a>/// key in any `Sort` (Issue #3622), or saves the edge under its variable name
-<a href=#1142 id=1142 data-nosnippet>1142</a>/// ([`VariableOp::SaveEdge`](crate::query::ir::VariableOp::SaveEdge), Issue
-<a href=#1143 id=1143 data-nosnippet>1143</a>/// #4001). Computed once at the plan root so the `IndexedTraversal` iterator
-<a href=#1144 id=1144 data-nosnippet>1144</a>/// only attaches the traversed edge to its rows (an extra reconstruct per row)
-<a href=#1145 id=1145 data-nosnippet>1145</a>/// when a clause actually needs it; otherwise traversal behavior is byte-identical.
-<a href=#1146 id=1146 data-nosnippet>1146</a></span><span class="kw">fn </span>plan_needs_edge_binding(op: <span class="kw-2">&amp;</span>PhysicalOp) -&gt; bool {
-<a href=#1147 id=1147 data-nosnippet>1147</a>    <span class="kw">use </span><span class="kw">crate</span>::query::ir::{Predicate, SortKey, VariableOp};
-<a href=#1148 id=1148 data-nosnippet>1148</a>
-<a href=#1149 id=1149 data-nosnippet>1149</a>    <span class="kw">fn </span>predicate_has_edge_scoped(p: <span class="kw-2">&amp;</span>Predicate) -&gt; bool {
-<a href=#1150 id=1150 data-nosnippet>1150</a>        <span class="kw">match </span>p {
-<a href=#1151 id=1151 data-nosnippet>1151</a>            Predicate::EdgeScoped(<span class="kw">_</span>) =&gt; <span class="bool-val">true</span>,
-<a href=#1152 id=1152 data-nosnippet>1152</a>            Predicate::And(v) | Predicate::Or(v) =&gt; v.iter().any(predicate_has_edge_scoped),
-<a href=#1153 id=1153 data-nosnippet>1153</a>            Predicate::Not(inner) =&gt; predicate_has_edge_scoped(inner),
-<a href=#1154 id=1154 data-nosnippet>1154</a>            <span class="kw">_ </span>=&gt; <span class="bool-val">false</span>,
-<a href=#1155 id=1155 data-nosnippet>1155</a>        }
-<a href=#1156 id=1156 data-nosnippet>1156</a>    }
-<a href=#1157 id=1157 data-nosnippet>1157</a>
-<a href=#1158 id=1158 data-nosnippet>1158</a>    <span class="kw">match </span>op {
-<a href=#1159 id=1159 data-nosnippet>1159</a>        PhysicalOp::Filter { input, predicate } =&gt; {
-<a href=#1160 id=1160 data-nosnippet>1160</a>            predicate_has_edge_scoped(predicate) || plan_needs_edge_binding(input)
-<a href=#1161 id=1161 data-nosnippet>1161</a>        }
-<a href=#1162 id=1162 data-nosnippet>1162</a>        PhysicalOp::Sort { input, keys } =&gt; {
-<a href=#1163 id=1163 data-nosnippet>1163</a>            keys.iter()
-<a href=#1164 id=1164 data-nosnippet>1164</a>                .any(|(k, <span class="kw">_</span>)| <span class="macro">matches!</span>(k, SortKey::EdgeProperty(<span class="kw">_</span>)))
-<a href=#1165 id=1165 data-nosnippet>1165</a>                || plan_needs_edge_binding(input)
-<a href=#1166 id=1166 data-nosnippet>1166</a>        }
-<a href=#1167 id=1167 data-nosnippet>1167</a>        PhysicalOp::Variables { input, op } =&gt; {
-<a href=#1168 id=1168 data-nosnippet>1168</a>            <span class="macro">matches!</span>(op, VariableOp::SaveEdge(<span class="kw">_</span>)) || plan_needs_edge_binding(input)
-<a href=#1169 id=1169 data-nosnippet>1169</a>        }
-<a href=#1170 id=1170 data-nosnippet>1170</a>        <span class="comment">// Single-input pass-through operators: recurse into the child.
-<a href=#1171 id=1171 data-nosnippet>1171</a>        </span>PhysicalOp::IndexedTraversal { input, .. }
-<a href=#1172 id=1172 data-nosnippet>1172</a>        | PhysicalOp::Limit { input, .. }
-<a href=#1173 id=1173 data-nosnippet>1173</a>        | PhysicalOp::Project { input, .. }
-<a href=#1174 id=1174 data-nosnippet>1174</a>        | PhysicalOp::ProjectProvenance { input, .. }
-<a href=#1175 id=1175 data-nosnippet>1175</a>        | PhysicalOp::Distinct { input, .. }
-<a href=#1176 id=1176 data-nosnippet>1176</a>        | PhysicalOp::Count { input, .. }
-<a href=#1177 id=1177 data-nosnippet>1177</a>        | PhysicalOp::Aggregate { input, .. }
-<a href=#1178 id=1178 data-nosnippet>1178</a>        | PhysicalOp::VectorRerank { input, .. }
-<a href=#1179 id=1179 data-nosnippet>1179</a>        | PhysicalOp::ExactVectorSearch { input, .. }
-<a href=#1180 id=1180 data-nosnippet>1180</a>        | PhysicalOp::TemporalTrack { input, .. }
-<a href=#1181 id=1181 data-nosnippet>1181</a>        | PhysicalOp::TemporalWindowAggregate { input, .. }
-<a href=#1182 id=1182 data-nosnippet>1182</a>        | PhysicalOp::TemporalAlign { input, .. }
-<a href=#1183 id=1183 data-nosnippet>1183</a>        | PhysicalOp::Materialize { input, .. }
-<a href=#1184 id=1184 data-nosnippet>1184</a>        | PhysicalOp::OptionalApply { input, .. } =&gt; plan_needs_edge_binding(input),
-<a href=#1185 id=1185 data-nosnippet>1185</a>        <span class="comment">// Binary set operators: either branch may carry the reference.
-<a href=#1186 id=1186 data-nosnippet>1186</a>        </span>PhysicalOp::HashJoin { left, right, .. }
-<a href=#1187 id=1187 data-nosnippet>1187</a>        | PhysicalOp::Union { left, right, .. }
-<a href=#1188 id=1188 data-nosnippet>1188</a>        | PhysicalOp::Intersect { left, right, .. }
-<a href=#1189 id=1189 data-nosnippet>1189</a>        | PhysicalOp::Except { left, right, .. } =&gt; {
-<a href=#1190 id=1190 data-nosnippet>1190</a>            plan_needs_edge_binding(left) || plan_needs_edge_binding(right)
-<a href=#1191 id=1191 data-nosnippet>1191</a>        }
-<a href=#1192 id=1192 data-nosnippet>1192</a>        <span class="comment">// Leaf sources (scans, similarity source) carry no edge-scoped
-<a href=#1193 id=1193 data-nosnippet>1193</a>        // reference. Every input-bearing operator is enumerated above, so a
-<a href=#1194 id=1194 data-nosnippet>1194</a>        // future single-input op that could sit over a Filter/Sort will fail to
-<a href=#1195 id=1195 data-nosnippet>1195</a>        // compile-match here rather than silently defaulting to `false`
-<a href=#1196 id=1196 data-nosnippet>1196</a>        // (edge-scoped -&gt; all-false / edge sort-key -&gt; null: a silent-wrong
-<a href=#1197 id=1197 data-nosnippet>1197</a>        // hazard). Keep this list exhaustive with the enum.
-<a href=#1198 id=1198 data-nosnippet>1198</a>        </span>PhysicalOp::Empty
-<a href=#1199 id=1199 data-nosnippet>1199</a>        | PhysicalOp::NodeLookup { .. }
-<a href=#1200 id=1200 data-nosnippet>1200</a>        | PhysicalOp::NodeScan { .. }
-<a href=#1201 id=1201 data-nosnippet>1201</a>        | PhysicalOp::EdgeScan { .. }
-<a href=#1202 id=1202 data-nosnippet>1202</a>        | PhysicalOp::HnswSearch { .. }
-<a href=#1203 id=1203 data-nosnippet>1203</a>        | PhysicalOp::TemporalNodeLookup { .. }
-<a href=#1204 id=1204 data-nosnippet>1204</a>        | PhysicalOp::TemporalVectorSearch { .. }
-<a href=#1205 id=1205 data-nosnippet>1205</a>        | PhysicalOp::TemporalNodeScan { .. }
-<a href=#1206 id=1206 data-nosnippet>1206</a>        | PhysicalOp::TemporalNodeRangeScan { .. }
-<a href=#1207 id=1207 data-nosnippet>1207</a>        | PhysicalOp::SimilarToNode { .. }
-<a href=#1208 id=1208 data-nosnippet>1208</a>        | PhysicalOp::PropertyScan { .. } =&gt; <span class="bool-val">false</span>,
-<a href=#1209 id=1209 data-nosnippet>1209</a>    }
-<a href=#1210 id=1210 data-nosnippet>1210</a>}
-<a href=#1211 id=1211 data-nosnippet>1211</a>
-<a href=#1212 id=1212 data-nosnippet>1212</a><span class="attr">#[cfg(test)]
-<a href=#1213 id=1213 data-nosnippet>1213</a></span><span class="kw">mod </span>tests;
+<a href=#836 id=836 data-nosnippet>836</a>        .record_crossed(needs.crossed)
+<a href=#837 id=837 data-nosnippet>837</a>        .emit_paths(needs.paths);
+<a href=#838 id=838 data-nosnippet>838</a>        <span class="kw">if </span><span class="self">self</span>.scope_is_restricting()
+<a href=#839 id=839 data-nosnippet>839</a>            &amp;&amp; <span class="kw">let </span><span class="prelude-val">Some</span>(scope) = <span class="kw-2">&amp;</span><span class="self">self</span>.scope
+<a href=#840 id=840 data-nosnippet>840</a>        {
+<a href=#841 id=841 data-nosnippet>841</a>            traversal =
+<a href=#842 id=842 data-nosnippet>842</a>                traversal.with_namespace_scope(Arc::clone(scope), <span class="self">self</span>.resolved_scope.clone());
+<a href=#843 id=843 data-nosnippet>843</a>        }
+<a href=#844 id=844 data-nosnippet>844</a>        <span class="prelude-val">Ok</span>(Box::new(traversal))
+<a href=#845 id=845 data-nosnippet>845</a>    }
+<a href=#846 id=846 data-nosnippet>846</a>
+<a href=#847 id=847 data-nosnippet>847</a>    <span class="doccomment">/// Build an `OptionalApply` (OPTIONAL MATCH) over its built input.
+<a href=#848 id=848 data-nosnippet>848</a>    ///
+<a href=#849 id=849 data-nosnippet>849</a>    /// With a restricting namespace scope (Issue #3349, PR2), the
+<a href=#850 id=850 data-nosnippet>850</a>    /// sub-pipeline's hops are scope-bounded, as in the main pipeline. The
+<a href=#851 id=851 data-nosnippet>851</a>    /// scope already bounds `input_iter`. The unscoped path uses the plain constructor.
+<a href=#852 id=852 data-nosnippet>852</a>    </span><span class="kw">fn </span>build_optional_apply(
+<a href=#853 id=853 data-nosnippet>853</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#854 id=854 data-nosnippet>854</a>        input_iter: Box&lt;<span class="kw">dyn </span>ResultIterator&gt;,
+<a href=#855 id=855 data-nosnippet>855</a>        steps: <span class="kw-2">&amp;</span>[<span class="kw">crate</span>::query::planner::physical::OptionalPhysicalStep],
+<a href=#856 id=856 data-nosnippet>856</a>    ) -&gt; Box&lt;<span class="kw">dyn </span>ResultIterator&gt; {
+<a href=#857 id=857 data-nosnippet>857</a>        <span class="kw">match </span>(<span class="self">self</span>.scope_is_restricting(), <span class="kw-2">&amp;</span><span class="self">self</span>.scope) {
+<a href=#858 id=858 data-nosnippet>858</a>            (<span class="bool-val">true</span>, <span class="prelude-val">Some</span>(scope)) =&gt; {
+<a href=#859 id=859 data-nosnippet>859</a>                Box::new(iterators::OptionalApplyIterator::with_namespace_scope(
+<a href=#860 id=860 data-nosnippet>860</a>                    input_iter,
+<a href=#861 id=861 data-nosnippet>861</a>                    steps.to_vec(),
+<a href=#862 id=862 data-nosnippet>862</a>                    Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current),
+<a href=#863 id=863 data-nosnippet>863</a>                    Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.historical),
+<a href=#864 id=864 data-nosnippet>864</a>                    <span class="prelude-val">Some</span>(Arc::clone(scope)),
+<a href=#865 id=865 data-nosnippet>865</a>                    <span class="self">self</span>.resolved_scope.clone(),
+<a href=#866 id=866 data-nosnippet>866</a>                ))
+<a href=#867 id=867 data-nosnippet>867</a>            }
+<a href=#868 id=868 data-nosnippet>868</a>            <span class="kw">_ </span>=&gt; Box::new(iterators::OptionalApplyIterator::new(
+<a href=#869 id=869 data-nosnippet>869</a>                input_iter,
+<a href=#870 id=870 data-nosnippet>870</a>                steps.to_vec(),
+<a href=#871 id=871 data-nosnippet>871</a>                Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current),
+<a href=#872 id=872 data-nosnippet>872</a>                Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.historical),
+<a href=#873 id=873 data-nosnippet>873</a>            )),
+<a href=#874 id=874 data-nosnippet>874</a>        }
+<a href=#875 id=875 data-nosnippet>875</a>    }
+<a href=#876 id=876 data-nosnippet>876</a>
+<a href=#877 id=877 data-nosnippet>877</a>    <span class="doccomment">/// Wrap a **source-leaf** operator's iterator in the namespace-scope entity
+<a href=#878 id=878 data-nosnippet>878</a>    /// filter (Issue #3349, PR2) when a restricting scope is attached; otherwise
+<a href=#879 id=879 data-nosnippet>879</a>    /// return it unchanged so the namespace-agnostic path pays nothing.
+<a href=#880 id=880 data-nosnippet>880</a>    ///
+<a href=#881 id=881 data-nosnippet>881</a>    /// Only leaf operators that *produce* entities are wrapped (scans, id
+<a href=#882 id=882 data-nosnippet>882</a>    /// lookups, property scans, and vector/temporal sources). Intermediate and
+<a href=#883 id=883 data-nosnippet>883</a>    /// combining operators are never wrapped: their entity rows always originate
+<a href=#884 id=884 data-nosnippet>884</a>    /// at a wrapped source (or at an already-boundary-filtered traversal), so
+<a href=#885 id=885 data-nosnippet>885</a>    /// double-filtering is avoided. See [`is_scoped_source_leaf`].
+<a href=#886 id=886 data-nosnippet>886</a>    </span><span class="kw">fn </span>maybe_scope_source(
+<a href=#887 id=887 data-nosnippet>887</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#888 id=888 data-nosnippet>888</a>        op: <span class="kw-2">&amp;</span>PhysicalOp,
+<a href=#889 id=889 data-nosnippet>889</a>        iter: Box&lt;<span class="kw">dyn </span>ResultIterator&gt;,
+<a href=#890 id=890 data-nosnippet>890</a>    ) -&gt; Box&lt;<span class="kw">dyn </span>ResultIterator&gt; {
+<a href=#891 id=891 data-nosnippet>891</a>        <span class="kw">match </span><span class="kw-2">&amp;</span><span class="self">self</span>.scope {
+<a href=#892 id=892 data-nosnippet>892</a>            <span class="prelude-val">Some</span>(scope) <span class="kw">if </span><span class="self">self</span>.scope_is_restricting() &amp;&amp; is_scoped_source_leaf(op) =&gt; {
+<a href=#893 id=893 data-nosnippet>893</a>                Box::new(iterators::ScopeFilterIterator::new(
+<a href=#894 id=894 data-nosnippet>894</a>                    iter,
+<a href=#895 id=895 data-nosnippet>895</a>                    Arc::clone(scope),
+<a href=#896 id=896 data-nosnippet>896</a>                    <span class="self">self</span>.resolved_scope.clone(),
+<a href=#897 id=897 data-nosnippet>897</a>                    Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current),
+<a href=#898 id=898 data-nosnippet>898</a>                ))
+<a href=#899 id=899 data-nosnippet>899</a>            }
+<a href=#900 id=900 data-nosnippet>900</a>            <span class="kw">_ </span>=&gt; iter,
+<a href=#901 id=901 data-nosnippet>901</a>        }
+<a href=#902 id=902 data-nosnippet>902</a>    }
+<a href=#903 id=903 data-nosnippet>903</a>
+<a href=#904 id=904 data-nosnippet>904</a>    <span class="kw">fn </span>execute_hnsw_search(
+<a href=#905 id=905 data-nosnippet>905</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#906 id=906 data-nosnippet>906</a>        embedding: <span class="kw-2">&amp;</span>[f32],
+<a href=#907 id=907 data-nosnippet>907</a>        k: usize,
+<a href=#908 id=908 data-nosnippet>908</a>        label_filter: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#909 id=909 data-nosnippet>909</a>        property_key: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#910 id=910 data-nosnippet>910</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Box&lt;<span class="kw">dyn </span>ResultIterator&gt;&gt; {
+<a href=#911 id=911 data-nosnippet>911</a>        <span class="kw">let </span>results = <span class="kw">match </span>(property_key, label_filter) {
+<a href=#912 id=912 data-nosnippet>912</a>            <span class="comment">// Property-specific with label filter
+<a href=#913 id=913 data-nosnippet>913</a>            </span>(<span class="prelude-val">Some</span>(prop), <span class="prelude-val">Some</span>(label)) =&gt; <span class="self">self
+<a href=#914 id=914 data-nosnippet>914</a>                </span>.current
+<a href=#915 id=915 data-nosnippet>915</a>                .find_similar_by_embedding_in_with_label(prop, embedding, label, k)<span class="question-mark">?</span>,
+<a href=#916 id=916 data-nosnippet>916</a>            <span class="comment">// Property-specific without label filter
+<a href=#917 id=917 data-nosnippet>917</a>            </span>(<span class="prelude-val">Some</span>(prop), <span class="prelude-val">None</span>) =&gt; <span class="self">self
+<a href=#918 id=918 data-nosnippet>918</a>                </span>.current
+<a href=#919 id=919 data-nosnippet>919</a>                .find_similar_by_embedding_in(prop, embedding, k)<span class="question-mark">?</span>,
+<a href=#920 id=920 data-nosnippet>920</a>            <span class="comment">// Default property with label filter
+<a href=#921 id=921 data-nosnippet>921</a>            </span>(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(label)) =&gt; <span class="self">self
+<a href=#922 id=922 data-nosnippet>922</a>                </span>.current
+<a href=#923 id=923 data-nosnippet>923</a>                .find_similar_by_embedding_with_label(embedding, label, k)<span class="question-mark">?</span>,
+<a href=#924 id=924 data-nosnippet>924</a>            <span class="comment">// Default property without label filter
+<a href=#925 id=925 data-nosnippet>925</a>            </span>(<span class="prelude-val">None</span>, <span class="prelude-val">None</span>) =&gt; <span class="self">self</span>.current.find_similar_by_embedding(embedding, k)<span class="question-mark">?</span>,
+<a href=#926 id=926 data-nosnippet>926</a>        };
+<a href=#927 id=927 data-nosnippet>927</a>
+<a href=#928 id=928 data-nosnippet>928</a>        <span class="prelude-val">Ok</span>(Box::new(iterators::VectorResultIterator::new(
+<a href=#929 id=929 data-nosnippet>929</a>            results,
+<a href=#930 id=930 data-nosnippet>930</a>            Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current),
+<a href=#931 id=931 data-nosnippet>931</a>        )))
+<a href=#932 id=932 data-nosnippet>932</a>    }
+<a href=#933 id=933 data-nosnippet>933</a>
+<a href=#934 id=934 data-nosnippet>934</a>    <span class="kw">fn </span>execute_similar_to_node(
+<a href=#935 id=935 data-nosnippet>935</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#936 id=936 data-nosnippet>936</a>        source_node: <span class="kw">crate</span>::core::NodeId,
+<a href=#937 id=937 data-nosnippet>937</a>        property_key: <span class="kw-2">&amp;</span>str,
+<a href=#938 id=938 data-nosnippet>938</a>        k: usize,
+<a href=#939 id=939 data-nosnippet>939</a>        label_filter: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#940 id=940 data-nosnippet>940</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;Box&lt;<span class="kw">dyn </span>ResultIterator&gt;&gt; {
+<a href=#941 id=941 data-nosnippet>941</a>        <span class="comment">// 1. Validate that property_key matches the indexed property
+<a href=#942 id=942 data-nosnippet>942</a>        </span><span class="kw">let </span>indexed_property = <span class="self">self</span>.current.get_indexed_property_name().ok_or_else(|| {
+<a href=#943 id=943 data-nosnippet>943</a>            <span class="kw">crate</span>::core::error::Error::Query(<span class="kw">crate</span>::core::error::QueryError::ExecutionError {
+<a href=#944 id=944 data-nosnippet>944</a>                message: <span class="string">"No vector index is enabled. Call db.vector_index(\"...\").hnsw(...).enable() first."
+<a href=#945 id=945 data-nosnippet>945</a>                    </span>.to_string(),
+<a href=#946 id=946 data-nosnippet>946</a>            })
+<a href=#947 id=947 data-nosnippet>947</a>        })<span class="question-mark">?</span>;
+<a href=#948 id=948 data-nosnippet>948</a>
+<a href=#949 id=949 data-nosnippet>949</a>        <span class="kw">if </span>property_key != indexed_property {
+<a href=#950 id=950 data-nosnippet>950</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">crate</span>::core::error::Error::Query(
+<a href=#951 id=951 data-nosnippet>951</a>                <span class="kw">crate</span>::core::error::QueryError::ExecutionError {
+<a href=#952 id=952 data-nosnippet>952</a>                    message: <span class="macro">format!</span>(
+<a href=#953 id=953 data-nosnippet>953</a>                        <span class="string">"Property key '{property_key}' does not match indexed property '{indexed_property}'. \
+<a href=#954 id=954 data-nosnippet>954</a>                         Vector index was built on '{indexed_property}', so similar_to queries must use the same property."
+<a href=#955 id=955 data-nosnippet>955</a>                    </span>),
+<a href=#956 id=956 data-nosnippet>956</a>                },
+<a href=#957 id=957 data-nosnippet>957</a>            ));
+<a href=#958 id=958 data-nosnippet>958</a>        }
+<a href=#959 id=959 data-nosnippet>959</a>
+<a href=#960 id=960 data-nosnippet>960</a>        <span class="comment">// 2. Look up the source node
+<a href=#961 id=961 data-nosnippet>961</a>        </span><span class="kw">let </span>node = <span class="self">self</span>.current.get_node(source_node).map_err(|<span class="kw">_</span>| {
+<a href=#962 id=962 data-nosnippet>962</a>            <span class="kw">crate</span>::core::error::Error::Query(<span class="kw">crate</span>::core::error::QueryError::ExecutionError {
+<a href=#963 id=963 data-nosnippet>963</a>                message: <span class="macro">format!</span>(<span class="string">"Source node {source_node:?} not found"</span>),
+<a href=#964 id=964 data-nosnippet>964</a>            })
+<a href=#965 id=965 data-nosnippet>965</a>        })<span class="question-mark">?</span>;
+<a href=#966 id=966 data-nosnippet>966</a>
+<a href=#967 id=967 data-nosnippet>967</a>        <span class="comment">// 3. Extract the embedding from the specified property
+<a href=#968 id=968 data-nosnippet>968</a>        </span><span class="kw">let </span>embedding = node
+<a href=#969 id=969 data-nosnippet>969</a>            .properties
+<a href=#970 id=970 data-nosnippet>970</a>            .get(property_key)
+<a href=#971 id=971 data-nosnippet>971</a>            .and_then(|v: <span class="kw-2">&amp;</span><span class="kw">crate</span>::core::PropertyValue| v.as_vector())
+<a href=#972 id=972 data-nosnippet>972</a>            .ok_or_else(|| {
+<a href=#973 id=973 data-nosnippet>973</a>                <span class="kw">crate</span>::core::error::Error::Query(<span class="kw">crate</span>::core::error::QueryError::ExecutionError {
+<a href=#974 id=974 data-nosnippet>974</a>                    message: <span class="macro">format!</span>(
+<a href=#975 id=975 data-nosnippet>975</a>                        <span class="string">"Node {source_node:?} does not have a vector property '{property_key}'"
+<a href=#976 id=976 data-nosnippet>976</a>                    </span>),
+<a href=#977 id=977 data-nosnippet>977</a>                })
+<a href=#978 id=978 data-nosnippet>978</a>            })<span class="question-mark">?</span>;
+<a href=#979 id=979 data-nosnippet>979</a>
+<a href=#980 id=980 data-nosnippet>980</a>        <span class="comment">// 4. Perform HNSW search with the extracted embedding.
+<a href=#981 id=981 data-nosnippet>981</a>        // Request k+1 results to account for filtering out the source node.
+<a href=#982 id=982 data-nosnippet>982</a>        // Use checked_add to prevent overflow (though k=usize::MAX is extremely unlikely).
+<a href=#983 id=983 data-nosnippet>983</a>        </span><span class="kw">let </span>k_with_source = k.checked_add(<span class="number">1</span>).unwrap_or(k);
+<a href=#984 id=984 data-nosnippet>984</a>        <span class="kw">let </span><span class="kw-2">mut </span>results = <span class="kw">if let </span><span class="prelude-val">Some</span>(label) = label_filter {
+<a href=#985 id=985 data-nosnippet>985</a>            <span class="self">self</span>.current
+<a href=#986 id=986 data-nosnippet>986</a>                .find_similar_by_embedding_with_label(embedding, label, k_with_source)<span class="question-mark">?
+<a href=#987 id=987 data-nosnippet>987</a>        </span>} <span class="kw">else </span>{
+<a href=#988 id=988 data-nosnippet>988</a>            <span class="self">self</span>.current
+<a href=#989 id=989 data-nosnippet>989</a>                .find_similar_by_embedding(embedding, k_with_source)<span class="question-mark">?
+<a href=#990 id=990 data-nosnippet>990</a>        </span>};
+<a href=#991 id=991 data-nosnippet>991</a>
+<a href=#992 id=992 data-nosnippet>992</a>        <span class="comment">// Remove source node from results. In vector similarity with cosine distance,
+<a href=#993 id=993 data-nosnippet>993</a>        // a node has similarity 1.0 with itself, so it's always the first result.
+<a href=#994 id=994 data-nosnippet>994</a>        // Filtering it out ensures we return k truly *different* nodes.
+<a href=#995 id=995 data-nosnippet>995</a>        </span>results.retain(|(node_id, <span class="kw">_</span>)| node_id != <span class="kw-2">&amp;</span>source_node);
+<a href=#996 id=996 data-nosnippet>996</a>
+<a href=#997 id=997 data-nosnippet>997</a>        <span class="comment">// Trim to requested k results after filtering
+<a href=#998 id=998 data-nosnippet>998</a>        </span>results.truncate(k);
+<a href=#999 id=999 data-nosnippet>999</a>
+<a href=#1000 id=1000 data-nosnippet>1000</a>        <span class="prelude-val">Ok</span>(Box::new(iterators::VectorResultIterator::new(
+<a href=#1001 id=1001 data-nosnippet>1001</a>            results,
+<a href=#1002 id=1002 data-nosnippet>1002</a>            Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current),
+<a href=#1003 id=1003 data-nosnippet>1003</a>        )))
+<a href=#1004 id=1004 data-nosnippet>1004</a>    }
+<a href=#1005 id=1005 data-nosnippet>1005</a>}
+<a href=#1006 id=1006 data-nosnippet>1006</a>
+<a href=#1007 id=1007 data-nosnippet>1007</a><span class="doccomment">/// The error for an operator the executor does not support.
+<a href=#1008 id=1008 data-nosnippet>1008</a></span><span class="kw">fn </span>unsupported_op_error(op: <span class="kw-2">&amp;</span>PhysicalOp) -&gt; <span class="kw">crate</span>::core::error::Error {
+<a href=#1009 id=1009 data-nosnippet>1009</a>    <span class="kw">crate</span>::core::error::Error::Query(<span class="kw">crate</span>::core::error::QueryError::SyntaxError {
+<a href=#1010 id=1010 data-nosnippet>1010</a>        message: <span class="macro">format!</span>(<span class="string">"Unsupported physical operator: {:?}"</span>, op.name()),
+<a href=#1011 id=1011 data-nosnippet>1011</a>    })
+<a href=#1012 id=1012 data-nosnippet>1012</a>}
+<a href=#1013 id=1013 data-nosnippet>1013</a>
+<a href=#1014 id=1014 data-nosnippet>1014</a><span class="doccomment">/// Returns `true` when the row stream produced by `op` is composed of edge rows,
+<a href=#1015 id=1015 data-nosnippet>1015</a>/// i.e. the subtree is rooted at an [`PhysicalOp::EdgeScan`] reached through only
+<a href=#1016 id=1016 data-nosnippet>1016</a>/// row-preserving unary operators (Issue #3622).
+<a href=#1017 id=1017 data-nosnippet>1017</a>///
+<a href=#1018 id=1018 data-nosnippet>1018</a>/// Used to decide whether a `Filter`/`Sort` above the subtree should evaluate
+<a href=#1019 id=1019 data-nosnippet>1019</a>/// property predicates / sort keys against the edge's own properties. `EdgeScan`
+<a href=#1020 id=1020 data-nosnippet>1020</a>/// is emitted **only** by the SQL `FROM edges` lane (AQL/Cypher traverse edges
+<a href=#1021 id=1021 data-nosnippet>1021</a>/// via `TraversalIterator`, which yields target *nodes*), so this is a
+<a href=#1022 id=1022 data-nosnippet>1022</a>/// zero-false-positive proxy for "pure edge stream where every bare property key
+<a href=#1023 id=1023 data-nosnippet>1023</a>/// unambiguously refers to the edge". The walked unary ops preserve edge rows
+<a href=#1024 id=1024 data-nosnippet>1024</a>/// unchanged (`ProjectIterator` rewrites only node rows). Any other operator --
+<a href=#1025 id=1025 data-nosnippet>1025</a>/// including binary set ops, aggregation, and node/temporal scans -- is treated
+<a href=#1026 id=1026 data-nosnippet>1026</a>/// as not edge-typed, so the conservative default is the existing pass-through /
+<a href=#1027 id=1027 data-nosnippet>1027</a>/// node-only behavior.
+<a href=#1028 id=1028 data-nosnippet>1028</a>/// Whether `op` is a **source leaf** that produces entity rows directly from
+<a href=#1029 id=1029 data-nosnippet>1029</a>/// storage and therefore must have the namespace scope filter applied to it
+<a href=#1030 id=1030 data-nosnippet>1030</a>/// (Issue #3349, PR2). These are the scans, id lookups, property scans, and
+<a href=#1031 id=1031 data-nosnippet>1031</a>/// vector/temporal sources. Every entity row in a plan originates at one of
+<a href=#1032 id=1032 data-nosnippet>1032</a>/// these leaves (or at a boundary-filtered [`PhysicalOp::IndexedTraversal`],
+<a href=#1033 id=1033 data-nosnippet>1033</a>/// which is handled separately and is intentionally excluded here), so wrapping
+<a href=#1034 id=1034 data-nosnippet>1034</a>/// exactly these leaves pushes the scope filter below LIMIT/SKIP/ORDER BY/COUNT
+<a href=#1035 id=1035 data-nosnippet>1035</a>/// without any double-filtering.
+<a href=#1036 id=1036 data-nosnippet>1036</a>///
+<a href=#1037 id=1037 data-nosnippet>1037</a>/// `Empty` produces no rows, so it is not wrapped. `IndexedTraversal` is
+<a href=#1038 id=1038 data-nosnippet>1038</a>/// excluded (it enforces the boundary at build time and its own input source is
+<a href=#1039 id=1039 data-nosnippet>1039</a>/// wrapped by the recursion). Combining/intermediate operators are excluded
+<a href=#1040 id=1040 data-nosnippet>1040</a>/// because their inputs are already scoped.
+<a href=#1041 id=1041 data-nosnippet>1041</a></span><span class="kw">fn </span>is_scoped_source_leaf(op: <span class="kw-2">&amp;</span>PhysicalOp) -&gt; bool {
+<a href=#1042 id=1042 data-nosnippet>1042</a>    <span class="macro">matches!</span>(
+<a href=#1043 id=1043 data-nosnippet>1043</a>        op,
+<a href=#1044 id=1044 data-nosnippet>1044</a>        PhysicalOp::NodeLookup { .. }
+<a href=#1045 id=1045 data-nosnippet>1045</a>            | PhysicalOp::NodeScan { .. }
+<a href=#1046 id=1046 data-nosnippet>1046</a>            | PhysicalOp::EdgeScan { .. }
+<a href=#1047 id=1047 data-nosnippet>1047</a>            | PhysicalOp::HnswSearch { .. }
+<a href=#1048 id=1048 data-nosnippet>1048</a>            | PhysicalOp::TemporalNodeLookup { .. }
+<a href=#1049 id=1049 data-nosnippet>1049</a>            | PhysicalOp::TemporalVectorSearch { .. }
+<a href=#1050 id=1050 data-nosnippet>1050</a>            | PhysicalOp::TemporalNodeScan { .. }
+<a href=#1051 id=1051 data-nosnippet>1051</a>            | PhysicalOp::TemporalNodeRangeScan { .. }
+<a href=#1052 id=1052 data-nosnippet>1052</a>            | PhysicalOp::SimilarToNode { .. }
+<a href=#1053 id=1053 data-nosnippet>1053</a>            | PhysicalOp::PropertyScan { .. }
+<a href=#1054 id=1054 data-nosnippet>1054</a>    )
+<a href=#1055 id=1055 data-nosnippet>1055</a>}
+<a href=#1056 id=1056 data-nosnippet>1056</a>
+<a href=#1057 id=1057 data-nosnippet>1057</a><span class="kw">fn </span>subtree_yields_edges(op: <span class="kw-2">&amp;</span>PhysicalOp) -&gt; bool {
+<a href=#1058 id=1058 data-nosnippet>1058</a>    <span class="kw">match </span>op {
+<a href=#1059 id=1059 data-nosnippet>1059</a>        PhysicalOp::EdgeScan { .. } =&gt; <span class="bool-val">true</span>,
+<a href=#1060 id=1060 data-nosnippet>1060</a>        PhysicalOp::Filter { input, .. }
+<a href=#1061 id=1061 data-nosnippet>1061</a>        | PhysicalOp::Sort { input, .. }
+<a href=#1062 id=1062 data-nosnippet>1062</a>        | PhysicalOp::Limit { input, .. }
+<a href=#1063 id=1063 data-nosnippet>1063</a>        | PhysicalOp::Project { input, .. }
+<a href=#1064 id=1064 data-nosnippet>1064</a>        | PhysicalOp::Distinct { input, .. }
+<a href=#1065 id=1065 data-nosnippet>1065</a>        | PhysicalOp::VectorRerank { input, .. }
+<a href=#1066 id=1066 data-nosnippet>1066</a>        | PhysicalOp::ExactVectorSearch { input, .. } =&gt; subtree_yields_edges(input),
+<a href=#1067 id=1067 data-nosnippet>1067</a>        <span class="kw">_ </span>=&gt; <span class="bool-val">false</span>,
+<a href=#1068 id=1068 data-nosnippet>1068</a>    }
+<a href=#1069 id=1069 data-nosnippet>1069</a>}
+<a href=#1070 id=1070 data-nosnippet>1070</a>
+<a href=#1071 id=1071 data-nosnippet>1071</a><span class="doccomment">/// What the rows of a plan must carry, computed once at the plan root.
+<a href=#1072 id=1072 data-nosnippet>1072</a></span><span class="attr">#[derive(Debug, Clone, Copy)]
+<a href=#1073 id=1073 data-nosnippet>1073</a></span><span class="kw">struct </span>RowNeeds {
+<a href=#1074 id=1074 data-nosnippet>1074</a>    <span class="doccomment">/// The plan references an edge variable (see [`plan_needs_edge_binding`]).
+<a href=#1075 id=1075 data-nosnippet>1075</a>    </span>bind_edge: bool,
+<a href=#1076 id=1076 data-nosnippet>1076</a>    <span class="doccomment">/// Some reader sees `QueryRow::path` (see [`plan_reads_paths`]). When
+<a href=#1077 id=1077 data-nosnippet>1077</a>    /// `false`, `IndexedTraversal` does not build a path for each row.
+<a href=#1078 id=1078 data-nosnippet>1078</a>    </span>paths: bool,
+<a href=#1079 id=1079 data-nosnippet>1079</a>    <span class="doccomment">/// The plan has more than one hop, so a hop must skip the edges that the
+<a href=#1080 id=1080 data-nosnippet>1080</a>    /// earlier hops crossed (Issue #4100).
+<a href=#1081 id=1081 data-nosnippet>1081</a>    </span>crossed: bool,
+<a href=#1082 id=1082 data-nosnippet>1082</a>}
+<a href=#1083 id=1083 data-nosnippet>1083</a>
+<a href=#1084 id=1084 data-nosnippet>1084</a><span class="kw">impl </span>RowNeeds {
+<a href=#1085 id=1085 data-nosnippet>1085</a>    <span class="kw">fn </span>of(plan: <span class="kw-2">&amp;</span>PhysicalPlan) -&gt; <span class="self">Self </span>{
+<a href=#1086 id=1086 data-nosnippet>1086</a>        <span class="self">Self </span>{
+<a href=#1087 id=1087 data-nosnippet>1087</a>            bind_edge: plan_needs_edge_binding(<span class="kw-2">&amp;</span>plan.root),
+<a href=#1088 id=1088 data-nosnippet>1088</a>            paths: plan.include_provenance || plan_reads_paths(<span class="kw-2">&amp;</span>plan.root),
+<a href=#1089 id=1089 data-nosnippet>1089</a>            crossed: plan_hop_count(<span class="kw-2">&amp;</span>plan.root) &gt; <span class="number">1</span>,
+<a href=#1090 id=1090 data-nosnippet>1090</a>        }
+<a href=#1091 id=1091 data-nosnippet>1091</a>    }
+<a href=#1092 id=1092 data-nosnippet>1092</a>}
+<a href=#1093 id=1093 data-nosnippet>1093</a>
+<a href=#1094 id=1094 data-nosnippet>1094</a><span class="doccomment">/// Whether an operator inside the plan reads `QueryRow::path`.
+<a href=#1095 id=1095 data-nosnippet>1095</a>///
+<a href=#1096 id=1096 data-nosnippet>1096</a>/// Without `include_provenance`, [`iterators::ProvenanceFilterIterator`]
+<a href=#1097 id=1097 data-nosnippet>1097</a>/// drops every path at the top of the plan, so a path is seen only by an
+<a href=#1098 id=1098 data-nosnippet>1098</a>/// operator in the plan that reads it: `TemporalAlign` (its participants and
+<a href=#1099 id=1099 data-nosnippet>1099</a>/// gating edges can name path positions). `IndexedTraversal`'s own bound-edge
+<a href=#1100 id=1100 data-nosnippet>1100</a>/// lookup also reads the path; the traversal keeps the path when it binds an
+<a href=#1101 id=1101 data-nosnippet>1101</a>/// edge. Every other operator ignores the path or passes it on unchanged.
+<a href=#1102 id=1102 data-nosnippet>1102</a></span><span class="kw">fn </span>plan_reads_paths(op: <span class="kw-2">&amp;</span>PhysicalOp) -&gt; bool {
+<a href=#1103 id=1103 data-nosnippet>1103</a>    <span class="kw">match </span>op {
+<a href=#1104 id=1104 data-nosnippet>1104</a>        PhysicalOp::TemporalAlign { .. } =&gt; <span class="bool-val">true</span>,
+<a href=#1105 id=1105 data-nosnippet>1105</a>        PhysicalOp::IndexedTraversal { input, .. }
+<a href=#1106 id=1106 data-nosnippet>1106</a>        | PhysicalOp::Filter { input, .. }
+<a href=#1107 id=1107 data-nosnippet>1107</a>        | PhysicalOp::Sort { input, .. }
+<a href=#1108 id=1108 data-nosnippet>1108</a>        | PhysicalOp::Limit { input, .. }
+<a href=#1109 id=1109 data-nosnippet>1109</a>        | PhysicalOp::Project { input, .. }
+<a href=#1110 id=1110 data-nosnippet>1110</a>        | PhysicalOp::ProjectProvenance { input, .. }
+<a href=#1111 id=1111 data-nosnippet>1111</a>        | PhysicalOp::Variables { input, .. }
+<a href=#1112 id=1112 data-nosnippet>1112</a>        | PhysicalOp::Distinct { input, .. }
+<a href=#1113 id=1113 data-nosnippet>1113</a>        | PhysicalOp::Count { input, .. }
+<a href=#1114 id=1114 data-nosnippet>1114</a>        | PhysicalOp::Aggregate { input, .. }
+<a href=#1115 id=1115 data-nosnippet>1115</a>        | PhysicalOp::VectorRerank { input, .. }
+<a href=#1116 id=1116 data-nosnippet>1116</a>        | PhysicalOp::ExactVectorSearch { input, .. }
+<a href=#1117 id=1117 data-nosnippet>1117</a>        | PhysicalOp::TemporalTrack { input, .. }
+<a href=#1118 id=1118 data-nosnippet>1118</a>        | PhysicalOp::TemporalWindowAggregate { input, .. }
+<a href=#1119 id=1119 data-nosnippet>1119</a>        | PhysicalOp::Materialize { input, .. }
+<a href=#1120 id=1120 data-nosnippet>1120</a>        | PhysicalOp::OptionalApply { input, .. } =&gt; plan_reads_paths(input),
+<a href=#1121 id=1121 data-nosnippet>1121</a>        PhysicalOp::HashJoin { left, right, .. }
+<a href=#1122 id=1122 data-nosnippet>1122</a>        | PhysicalOp::Union { left, right, .. }
+<a href=#1123 id=1123 data-nosnippet>1123</a>        | PhysicalOp::Intersect { left, right, .. }
+<a href=#1124 id=1124 data-nosnippet>1124</a>        | PhysicalOp::Except { left, right, .. } =&gt; {
+<a href=#1125 id=1125 data-nosnippet>1125</a>            plan_reads_paths(left) || plan_reads_paths(right)
+<a href=#1126 id=1126 data-nosnippet>1126</a>        }
+<a href=#1127 id=1127 data-nosnippet>1127</a>        <span class="comment">// Leaf sources build no path from an input. Keep this list
+<a href=#1128 id=1128 data-nosnippet>1128</a>        // exhaustive with the enum, as in `plan_needs_edge_binding`: a new
+<a href=#1129 id=1129 data-nosnippet>1129</a>        // input-bearing operator must decide here whether it reads paths.
+<a href=#1130 id=1130 data-nosnippet>1130</a>        </span>PhysicalOp::Empty
+<a href=#1131 id=1131 data-nosnippet>1131</a>        | PhysicalOp::NodeLookup { .. }
+<a href=#1132 id=1132 data-nosnippet>1132</a>        | PhysicalOp::NodeScan { .. }
+<a href=#1133 id=1133 data-nosnippet>1133</a>        | PhysicalOp::EdgeScan { .. }
+<a href=#1134 id=1134 data-nosnippet>1134</a>        | PhysicalOp::HnswSearch { .. }
+<a href=#1135 id=1135 data-nosnippet>1135</a>        | PhysicalOp::TemporalNodeLookup { .. }
+<a href=#1136 id=1136 data-nosnippet>1136</a>        | PhysicalOp::TemporalVectorSearch { .. }
+<a href=#1137 id=1137 data-nosnippet>1137</a>        | PhysicalOp::TemporalNodeScan { .. }
+<a href=#1138 id=1138 data-nosnippet>1138</a>        | PhysicalOp::TemporalNodeRangeScan { .. }
+<a href=#1139 id=1139 data-nosnippet>1139</a>        | PhysicalOp::SimilarToNode { .. }
+<a href=#1140 id=1140 data-nosnippet>1140</a>        | PhysicalOp::PropertyScan { .. } =&gt; <span class="bool-val">false</span>,
+<a href=#1141 id=1141 data-nosnippet>1141</a>    }
+<a href=#1142 id=1142 data-nosnippet>1142</a>}
+<a href=#1143 id=1143 data-nosnippet>1143</a>
+<a href=#1144 id=1144 data-nosnippet>1144</a><span class="doccomment">/// The largest number of `IndexedTraversal` operators on one root-to-leaf path
+<a href=#1145 id=1145 data-nosnippet>1145</a>/// of the plan.
+<a href=#1146 id=1146 data-nosnippet>1146</a></span><span class="kw">fn </span>plan_hop_count(op: <span class="kw-2">&amp;</span>PhysicalOp) -&gt; usize {
+<a href=#1147 id=1147 data-nosnippet>1147</a>    <span class="kw">match </span>op {
+<a href=#1148 id=1148 data-nosnippet>1148</a>        PhysicalOp::IndexedTraversal { input, .. } =&gt; <span class="number">1 </span>+ plan_hop_count(input),
+<a href=#1149 id=1149 data-nosnippet>1149</a>        PhysicalOp::TemporalAlign { input, .. }
+<a href=#1150 id=1150 data-nosnippet>1150</a>        | PhysicalOp::Filter { input, .. }
+<a href=#1151 id=1151 data-nosnippet>1151</a>        | PhysicalOp::Sort { input, .. }
+<a href=#1152 id=1152 data-nosnippet>1152</a>        | PhysicalOp::Limit { input, .. }
+<a href=#1153 id=1153 data-nosnippet>1153</a>        | PhysicalOp::Project { input, .. }
+<a href=#1154 id=1154 data-nosnippet>1154</a>        | PhysicalOp::ProjectProvenance { input, .. }
+<a href=#1155 id=1155 data-nosnippet>1155</a>        | PhysicalOp::Variables { input, .. }
+<a href=#1156 id=1156 data-nosnippet>1156</a>        | PhysicalOp::Distinct { input, .. }
+<a href=#1157 id=1157 data-nosnippet>1157</a>        | PhysicalOp::Count { input, .. }
+<a href=#1158 id=1158 data-nosnippet>1158</a>        | PhysicalOp::Aggregate { input, .. }
+<a href=#1159 id=1159 data-nosnippet>1159</a>        | PhysicalOp::VectorRerank { input, .. }
+<a href=#1160 id=1160 data-nosnippet>1160</a>        | PhysicalOp::ExactVectorSearch { input, .. }
+<a href=#1161 id=1161 data-nosnippet>1161</a>        | PhysicalOp::TemporalTrack { input, .. }
+<a href=#1162 id=1162 data-nosnippet>1162</a>        | PhysicalOp::TemporalWindowAggregate { input, .. }
+<a href=#1163 id=1163 data-nosnippet>1163</a>        | PhysicalOp::Materialize { input, .. }
+<a href=#1164 id=1164 data-nosnippet>1164</a>        | PhysicalOp::OptionalApply { input, .. } =&gt; plan_hop_count(input),
+<a href=#1165 id=1165 data-nosnippet>1165</a>        PhysicalOp::HashJoin { left, right, .. }
+<a href=#1166 id=1166 data-nosnippet>1166</a>        | PhysicalOp::Union { left, right, .. }
+<a href=#1167 id=1167 data-nosnippet>1167</a>        | PhysicalOp::Intersect { left, right, .. }
+<a href=#1168 id=1168 data-nosnippet>1168</a>        | PhysicalOp::Except { left, right, .. } =&gt; plan_hop_count(left).max(plan_hop_count(right)),
+<a href=#1169 id=1169 data-nosnippet>1169</a>        <span class="comment">// Exhaustive, as in `plan_needs_edge_binding`: a new input-bearing
+<a href=#1170 id=1170 data-nosnippet>1170</a>        // operator must pass its input's hops up.
+<a href=#1171 id=1171 data-nosnippet>1171</a>        </span>PhysicalOp::Empty
+<a href=#1172 id=1172 data-nosnippet>1172</a>        | PhysicalOp::NodeLookup { .. }
+<a href=#1173 id=1173 data-nosnippet>1173</a>        | PhysicalOp::NodeScan { .. }
+<a href=#1174 id=1174 data-nosnippet>1174</a>        | PhysicalOp::EdgeScan { .. }
+<a href=#1175 id=1175 data-nosnippet>1175</a>        | PhysicalOp::HnswSearch { .. }
+<a href=#1176 id=1176 data-nosnippet>1176</a>        | PhysicalOp::TemporalNodeLookup { .. }
+<a href=#1177 id=1177 data-nosnippet>1177</a>        | PhysicalOp::TemporalVectorSearch { .. }
+<a href=#1178 id=1178 data-nosnippet>1178</a>        | PhysicalOp::TemporalNodeScan { .. }
+<a href=#1179 id=1179 data-nosnippet>1179</a>        | PhysicalOp::TemporalNodeRangeScan { .. }
+<a href=#1180 id=1180 data-nosnippet>1180</a>        | PhysicalOp::SimilarToNode { .. }
+<a href=#1181 id=1181 data-nosnippet>1181</a>        | PhysicalOp::PropertyScan { .. } =&gt; <span class="number">0</span>,
+<a href=#1182 id=1182 data-nosnippet>1182</a>    }
+<a href=#1183 id=1183 data-nosnippet>1183</a>}
+<a href=#1184 id=1184 data-nosnippet>1184</a>
+<a href=#1185 id=1185 data-nosnippet>1185</a><span class="doccomment">/// Whether the physical plan references an edge variable -- i.e. contains a
+<a href=#1186 id=1186 data-nosnippet>1186</a>/// [`Predicate::EdgeScoped`] leaf in any `Filter` or a [`SortKey::EdgeProperty`]
+<a href=#1187 id=1187 data-nosnippet>1187</a>/// key in any `Sort` (Issue #3622), or saves the edge under its variable name
+<a href=#1188 id=1188 data-nosnippet>1188</a>/// ([`VariableOp::SaveEdge`](crate::query::ir::VariableOp::SaveEdge), Issue
+<a href=#1189 id=1189 data-nosnippet>1189</a>/// #4001). Computed once at the plan root so the `IndexedTraversal` iterator
+<a href=#1190 id=1190 data-nosnippet>1190</a>/// only attaches the traversed edge to its rows (an extra reconstruct per row)
+<a href=#1191 id=1191 data-nosnippet>1191</a>/// when a clause actually needs it. It never changes which rows the traversal
+<a href=#1192 id=1192 data-nosnippet>1192</a>/// emits (Issue #4100).
+<a href=#1193 id=1193 data-nosnippet>1193</a></span><span class="kw">fn </span>plan_needs_edge_binding(op: <span class="kw-2">&amp;</span>PhysicalOp) -&gt; bool {
+<a href=#1194 id=1194 data-nosnippet>1194</a>    <span class="kw">use </span><span class="kw">crate</span>::query::ir::{Predicate, SortKey, VariableOp};
+<a href=#1195 id=1195 data-nosnippet>1195</a>
+<a href=#1196 id=1196 data-nosnippet>1196</a>    <span class="kw">fn </span>predicate_has_edge_scoped(p: <span class="kw-2">&amp;</span>Predicate) -&gt; bool {
+<a href=#1197 id=1197 data-nosnippet>1197</a>        <span class="kw">match </span>p {
+<a href=#1198 id=1198 data-nosnippet>1198</a>            Predicate::EdgeScoped(<span class="kw">_</span>) =&gt; <span class="bool-val">true</span>,
+<a href=#1199 id=1199 data-nosnippet>1199</a>            Predicate::And(v) | Predicate::Or(v) =&gt; v.iter().any(predicate_has_edge_scoped),
+<a href=#1200 id=1200 data-nosnippet>1200</a>            Predicate::Not(inner) =&gt; predicate_has_edge_scoped(inner),
+<a href=#1201 id=1201 data-nosnippet>1201</a>            <span class="kw">_ </span>=&gt; <span class="bool-val">false</span>,
+<a href=#1202 id=1202 data-nosnippet>1202</a>        }
+<a href=#1203 id=1203 data-nosnippet>1203</a>    }
+<a href=#1204 id=1204 data-nosnippet>1204</a>
+<a href=#1205 id=1205 data-nosnippet>1205</a>    <span class="kw">match </span>op {
+<a href=#1206 id=1206 data-nosnippet>1206</a>        PhysicalOp::Filter { input, predicate } =&gt; {
+<a href=#1207 id=1207 data-nosnippet>1207</a>            predicate_has_edge_scoped(predicate) || plan_needs_edge_binding(input)
+<a href=#1208 id=1208 data-nosnippet>1208</a>        }
+<a href=#1209 id=1209 data-nosnippet>1209</a>        PhysicalOp::Sort { input, keys } =&gt; {
+<a href=#1210 id=1210 data-nosnippet>1210</a>            keys.iter()
+<a href=#1211 id=1211 data-nosnippet>1211</a>                .any(|(k, <span class="kw">_</span>)| <span class="macro">matches!</span>(k, SortKey::EdgeProperty(<span class="kw">_</span>)))
+<a href=#1212 id=1212 data-nosnippet>1212</a>                || plan_needs_edge_binding(input)
+<a href=#1213 id=1213 data-nosnippet>1213</a>        }
+<a href=#1214 id=1214 data-nosnippet>1214</a>        PhysicalOp::Variables { input, op } =&gt; {
+<a href=#1215 id=1215 data-nosnippet>1215</a>            <span class="macro">matches!</span>(op, VariableOp::SaveEdge(<span class="kw">_</span>)) || plan_needs_edge_binding(input)
+<a href=#1216 id=1216 data-nosnippet>1216</a>        }
+<a href=#1217 id=1217 data-nosnippet>1217</a>        <span class="comment">// Single-input pass-through operators: recurse into the child.
+<a href=#1218 id=1218 data-nosnippet>1218</a>        </span>PhysicalOp::IndexedTraversal { input, .. }
+<a href=#1219 id=1219 data-nosnippet>1219</a>        | PhysicalOp::Limit { input, .. }
+<a href=#1220 id=1220 data-nosnippet>1220</a>        | PhysicalOp::Project { input, .. }
+<a href=#1221 id=1221 data-nosnippet>1221</a>        | PhysicalOp::ProjectProvenance { input, .. }
+<a href=#1222 id=1222 data-nosnippet>1222</a>        | PhysicalOp::Distinct { input, .. }
+<a href=#1223 id=1223 data-nosnippet>1223</a>        | PhysicalOp::Count { input, .. }
+<a href=#1224 id=1224 data-nosnippet>1224</a>        | PhysicalOp::Aggregate { input, .. }
+<a href=#1225 id=1225 data-nosnippet>1225</a>        | PhysicalOp::VectorRerank { input, .. }
+<a href=#1226 id=1226 data-nosnippet>1226</a>        | PhysicalOp::ExactVectorSearch { input, .. }
+<a href=#1227 id=1227 data-nosnippet>1227</a>        | PhysicalOp::TemporalTrack { input, .. }
+<a href=#1228 id=1228 data-nosnippet>1228</a>        | PhysicalOp::TemporalWindowAggregate { input, .. }
+<a href=#1229 id=1229 data-nosnippet>1229</a>        | PhysicalOp::TemporalAlign { input, .. }
+<a href=#1230 id=1230 data-nosnippet>1230</a>        | PhysicalOp::Materialize { input, .. }
+<a href=#1231 id=1231 data-nosnippet>1231</a>        | PhysicalOp::OptionalApply { input, .. } =&gt; plan_needs_edge_binding(input),
+<a href=#1232 id=1232 data-nosnippet>1232</a>        <span class="comment">// Binary set operators: either branch may carry the reference.
+<a href=#1233 id=1233 data-nosnippet>1233</a>        </span>PhysicalOp::HashJoin { left, right, .. }
+<a href=#1234 id=1234 data-nosnippet>1234</a>        | PhysicalOp::Union { left, right, .. }
+<a href=#1235 id=1235 data-nosnippet>1235</a>        | PhysicalOp::Intersect { left, right, .. }
+<a href=#1236 id=1236 data-nosnippet>1236</a>        | PhysicalOp::Except { left, right, .. } =&gt; {
+<a href=#1237 id=1237 data-nosnippet>1237</a>            plan_needs_edge_binding(left) || plan_needs_edge_binding(right)
+<a href=#1238 id=1238 data-nosnippet>1238</a>        }
+<a href=#1239 id=1239 data-nosnippet>1239</a>        <span class="comment">// Leaf sources (scans, similarity source) carry no edge-scoped
+<a href=#1240 id=1240 data-nosnippet>1240</a>        // reference. Every input-bearing operator is enumerated above, so a
+<a href=#1241 id=1241 data-nosnippet>1241</a>        // future single-input op that could sit over a Filter/Sort will fail to
+<a href=#1242 id=1242 data-nosnippet>1242</a>        // compile-match here rather than silently defaulting to `false`
+<a href=#1243 id=1243 data-nosnippet>1243</a>        // (edge-scoped -&gt; all-false / edge sort-key -&gt; null: a silent-wrong
+<a href=#1244 id=1244 data-nosnippet>1244</a>        // hazard). Keep this list exhaustive with the enum.
+<a href=#1245 id=1245 data-nosnippet>1245</a>        </span>PhysicalOp::Empty
+<a href=#1246 id=1246 data-nosnippet>1246</a>        | PhysicalOp::NodeLookup { .. }
+<a href=#1247 id=1247 data-nosnippet>1247</a>        | PhysicalOp::NodeScan { .. }
+<a href=#1248 id=1248 data-nosnippet>1248</a>        | PhysicalOp::EdgeScan { .. }
+<a href=#1249 id=1249 data-nosnippet>1249</a>        | PhysicalOp::HnswSearch { .. }
+<a href=#1250 id=1250 data-nosnippet>1250</a>        | PhysicalOp::TemporalNodeLookup { .. }
+<a href=#1251 id=1251 data-nosnippet>1251</a>        | PhysicalOp::TemporalVectorSearch { .. }
+<a href=#1252 id=1252 data-nosnippet>1252</a>        | PhysicalOp::TemporalNodeScan { .. }
+<a href=#1253 id=1253 data-nosnippet>1253</a>        | PhysicalOp::TemporalNodeRangeScan { .. }
+<a href=#1254 id=1254 data-nosnippet>1254</a>        | PhysicalOp::SimilarToNode { .. }
+<a href=#1255 id=1255 data-nosnippet>1255</a>        | PhysicalOp::PropertyScan { .. } =&gt; <span class="bool-val">false</span>,
+<a href=#1256 id=1256 data-nosnippet>1256</a>    }
+<a href=#1257 id=1257 data-nosnippet>1257</a>}
+<a href=#1258 id=1258 data-nosnippet>1258</a>
+<a href=#1259 id=1259 data-nosnippet>1259</a><span class="attr">#[cfg(test)]
+<a href=#1260 id=1260 data-nosnippet>1260</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>

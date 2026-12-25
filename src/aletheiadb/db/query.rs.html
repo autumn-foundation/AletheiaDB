@@ -354,683 +354,689 @@
 <a href=#354 id=354 data-nosnippet>354</a>            </span>.query()
 <a href=#355 id=355 data-nosnippet>355</a>            .start(source)
 <a href=#356 id=356 data-nosnippet>356</a>            .traverse(edge_label)
-<a href=#357 id=357 data-nosnippet>357</a>            .rank_by_similarity(embedding, k)
-<a href=#358 id=358 data-nosnippet>358</a>            .build();
-<a href=#359 id=359 data-nosnippet>359</a>
-<a href=#360 id=360 data-nosnippet>360</a>        <span class="self">self</span>.execute_query(query)
-<a href=#361 id=361 data-nosnippet>361</a>    }
+<a href=#357 id=357 data-nosnippet>357</a>            <span class="comment">// The caller asks for nodes, not edges: parallel edges to one
+<a href=#358 id=358 data-nosnippet>358</a>            // node must not use up two of the `k` places.
+<a href=#359 id=359 data-nosnippet>359</a>            </span>.distinct()
+<a href=#360 id=360 data-nosnippet>360</a>            .rank_by_similarity(embedding, k)
+<a href=#361 id=361 data-nosnippet>361</a>            .build();
 <a href=#362 id=362 data-nosnippet>362</a>
-<a href=#363 id=363 data-nosnippet>363</a>    <span class="doccomment">/// Find similar nodes at a specific point in time.
-<a href=#364 id=364 data-nosnippet>364</a>    ///
-<a href=#365 id=365 data-nosnippet>365</a>    /// This is a convenience method for temporal vector queries:
-<a href=#366 id=366 data-nosnippet>366</a>    /// "What was similar to this embedding at time T?"
+<a href=#363 id=363 data-nosnippet>363</a>        <span class="self">self</span>.execute_query(query)
+<a href=#364 id=364 data-nosnippet>364</a>    }
+<a href=#365 id=365 data-nosnippet>365</a>
+<a href=#366 id=366 data-nosnippet>366</a>    <span class="doccomment">/// Find similar nodes at a specific point in time.
 <a href=#367 id=367 data-nosnippet>367</a>    ///
-<a href=#368 id=368 data-nosnippet>368</a>    /// # Arguments
-<a href=#369 id=369 data-nosnippet>369</a>    ///
-<a href=#370 id=370 data-nosnippet>370</a>    /// * `embedding` - Query embedding
-<a href=#371 id=371 data-nosnippet>371</a>    /// * `k` - Maximum number of results
-<a href=#372 id=372 data-nosnippet>372</a>    /// * `valid_time` - Valid time for the query
-<a href=#373 id=373 data-nosnippet>373</a>    /// * `transaction_time` - Transaction time for the query
-<a href=#374 id=374 data-nosnippet>374</a>    ///
-<a href=#375 id=375 data-nosnippet>375</a>    /// # Example
-<a href=#376 id=376 data-nosnippet>376</a>    ///
-<a href=#377 id=377 data-nosnippet>377</a>    /// ```rust,no_run
-<a href=#378 id=378 data-nosnippet>378</a>    /// # use aletheiadb::AletheiaDB;
-<a href=#379 id=379 data-nosnippet>379</a>    /// # use aletheiadb::core::temporal::Timestamp;
-<a href=#380 id=380 data-nosnippet>380</a>    /// # fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
-<a href=#381 id=381 data-nosnippet>381</a>    /// # let db = AletheiaDB::new()?;
-<a href=#382 id=382 data-nosnippet>382</a>    /// # let query_embedding = vec![0.1, 0.2, 0.3];
-<a href=#383 id=383 data-nosnippet>383</a>    /// # let timestamp_2023 = Timestamp::from(1672531200000000);
-<a href=#384 id=384 data-nosnippet>384</a>    /// // "What concepts were similar to this in 2023?"
-<a href=#385 id=385 data-nosnippet>385</a>    /// let results = db.find_similar_at_time(
-<a href=#386 id=386 data-nosnippet>386</a>    ///     &amp;query_embedding,
-<a href=#387 id=387 data-nosnippet>387</a>    ///     10,
-<a href=#388 id=388 data-nosnippet>388</a>    ///     timestamp_2023,
-<a href=#389 id=389 data-nosnippet>389</a>    ///     timestamp_2023
-<a href=#390 id=390 data-nosnippet>390</a>    /// )?;
-<a href=#391 id=391 data-nosnippet>391</a>    /// # Ok(())
-<a href=#392 id=392 data-nosnippet>392</a>    /// # }
-<a href=#393 id=393 data-nosnippet>393</a>    /// ```
-<a href=#394 id=394 data-nosnippet>394</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#395 id=395 data-nosnippet>395</a>    </span><span class="kw">pub fn </span>find_similar_at_time(
-<a href=#396 id=396 data-nosnippet>396</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#397 id=397 data-nosnippet>397</a>        embedding: <span class="kw-2">&amp;</span>[f32],
-<a href=#398 id=398 data-nosnippet>398</a>        k: usize,
-<a href=#399 id=399 data-nosnippet>399</a>        valid_time: Timestamp,
-<a href=#400 id=400 data-nosnippet>400</a>        transaction_time: Timestamp,
-<a href=#401 id=401 data-nosnippet>401</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#402 id=402 data-nosnippet>402</a>        <span class="attr">#[cfg(feature = <span class="string">"observability"</span>)]
-<a href=#403 id=403 data-nosnippet>403</a>        </span><span class="kw">let </span>_span = <span class="kw">crate</span>::observability::hybrid_query_span(<span class="string">"find_similar_at_time"</span>).entered();
-<a href=#404 id=404 data-nosnippet>404</a>
-<a href=#405 id=405 data-nosnippet>405</a>        <span class="kw">let </span>query = <span class="self">self
-<a href=#406 id=406 data-nosnippet>406</a>            </span>.query()
-<a href=#407 id=407 data-nosnippet>407</a>            .as_of(valid_time, transaction_time)
-<a href=#408 id=408 data-nosnippet>408</a>            .find_similar(embedding, k)
-<a href=#409 id=409 data-nosnippet>409</a>            .build();
-<a href=#410 id=410 data-nosnippet>410</a>
-<a href=#411 id=411 data-nosnippet>411</a>        <span class="self">self</span>.execute_query(query)
-<a href=#412 id=412 data-nosnippet>412</a>    }
+<a href=#368 id=368 data-nosnippet>368</a>    /// This is a convenience method for temporal vector queries:
+<a href=#369 id=369 data-nosnippet>369</a>    /// "What was similar to this embedding at time T?"
+<a href=#370 id=370 data-nosnippet>370</a>    ///
+<a href=#371 id=371 data-nosnippet>371</a>    /// # Arguments
+<a href=#372 id=372 data-nosnippet>372</a>    ///
+<a href=#373 id=373 data-nosnippet>373</a>    /// * `embedding` - Query embedding
+<a href=#374 id=374 data-nosnippet>374</a>    /// * `k` - Maximum number of results
+<a href=#375 id=375 data-nosnippet>375</a>    /// * `valid_time` - Valid time for the query
+<a href=#376 id=376 data-nosnippet>376</a>    /// * `transaction_time` - Transaction time for the query
+<a href=#377 id=377 data-nosnippet>377</a>    ///
+<a href=#378 id=378 data-nosnippet>378</a>    /// # Example
+<a href=#379 id=379 data-nosnippet>379</a>    ///
+<a href=#380 id=380 data-nosnippet>380</a>    /// ```rust,no_run
+<a href=#381 id=381 data-nosnippet>381</a>    /// # use aletheiadb::AletheiaDB;
+<a href=#382 id=382 data-nosnippet>382</a>    /// # use aletheiadb::core::temporal::Timestamp;
+<a href=#383 id=383 data-nosnippet>383</a>    /// # fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+<a href=#384 id=384 data-nosnippet>384</a>    /// # let db = AletheiaDB::new()?;
+<a href=#385 id=385 data-nosnippet>385</a>    /// # let query_embedding = vec![0.1, 0.2, 0.3];
+<a href=#386 id=386 data-nosnippet>386</a>    /// # let timestamp_2023 = Timestamp::from(1672531200000000);
+<a href=#387 id=387 data-nosnippet>387</a>    /// // "What concepts were similar to this in 2023?"
+<a href=#388 id=388 data-nosnippet>388</a>    /// let results = db.find_similar_at_time(
+<a href=#389 id=389 data-nosnippet>389</a>    ///     &amp;query_embedding,
+<a href=#390 id=390 data-nosnippet>390</a>    ///     10,
+<a href=#391 id=391 data-nosnippet>391</a>    ///     timestamp_2023,
+<a href=#392 id=392 data-nosnippet>392</a>    ///     timestamp_2023
+<a href=#393 id=393 data-nosnippet>393</a>    /// )?;
+<a href=#394 id=394 data-nosnippet>394</a>    /// # Ok(())
+<a href=#395 id=395 data-nosnippet>395</a>    /// # }
+<a href=#396 id=396 data-nosnippet>396</a>    /// ```
+<a href=#397 id=397 data-nosnippet>397</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#398 id=398 data-nosnippet>398</a>    </span><span class="kw">pub fn </span>find_similar_at_time(
+<a href=#399 id=399 data-nosnippet>399</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#400 id=400 data-nosnippet>400</a>        embedding: <span class="kw-2">&amp;</span>[f32],
+<a href=#401 id=401 data-nosnippet>401</a>        k: usize,
+<a href=#402 id=402 data-nosnippet>402</a>        valid_time: Timestamp,
+<a href=#403 id=403 data-nosnippet>403</a>        transaction_time: Timestamp,
+<a href=#404 id=404 data-nosnippet>404</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#405 id=405 data-nosnippet>405</a>        <span class="attr">#[cfg(feature = <span class="string">"observability"</span>)]
+<a href=#406 id=406 data-nosnippet>406</a>        </span><span class="kw">let </span>_span = <span class="kw">crate</span>::observability::hybrid_query_span(<span class="string">"find_similar_at_time"</span>).entered();
+<a href=#407 id=407 data-nosnippet>407</a>
+<a href=#408 id=408 data-nosnippet>408</a>        <span class="kw">let </span>query = <span class="self">self
+<a href=#409 id=409 data-nosnippet>409</a>            </span>.query()
+<a href=#410 id=410 data-nosnippet>410</a>            .as_of(valid_time, transaction_time)
+<a href=#411 id=411 data-nosnippet>411</a>            .find_similar(embedding, k)
+<a href=#412 id=412 data-nosnippet>412</a>            .build();
 <a href=#413 id=413 data-nosnippet>413</a>
-<a href=#414 id=414 data-nosnippet>414</a>    <span class="doccomment">/// Execute a full hybrid query combining graph, vector, and temporal.
-<a href=#415 id=415 data-nosnippet>415</a>    ///
-<a href=#416 id=416 data-nosnippet>416</a>    /// This is a convenience method for the most complex query pattern:
-<a href=#417 id=417 data-nosnippet>417</a>    /// "Who did X know at time T that was similar to Y?"
+<a href=#414 id=414 data-nosnippet>414</a>        <span class="self">self</span>.execute_query(query)
+<a href=#415 id=415 data-nosnippet>415</a>    }
+<a href=#416 id=416 data-nosnippet>416</a>
+<a href=#417 id=417 data-nosnippet>417</a>    <span class="doccomment">/// Execute a full hybrid query combining graph, vector, and temporal.
 <a href=#418 id=418 data-nosnippet>418</a>    ///
-<a href=#419 id=419 data-nosnippet>419</a>    /// # Arguments
-<a href=#420 id=420 data-nosnippet>420</a>    ///
-<a href=#421 id=421 data-nosnippet>421</a>    /// * `source` - Starting node for traversal
-<a href=#422 id=422 data-nosnippet>422</a>    /// * `edge_label` - Edge type to traverse
-<a href=#423 id=423 data-nosnippet>423</a>    /// * `embedding` - Target embedding to rank by similarity
-<a href=#424 id=424 data-nosnippet>424</a>    /// * `k` - Maximum number of results
-<a href=#425 id=425 data-nosnippet>425</a>    /// * `valid_time` - Valid time for the query
-<a href=#426 id=426 data-nosnippet>426</a>    /// * `transaction_time` - Transaction time for the query
-<a href=#427 id=427 data-nosnippet>427</a>    ///
-<a href=#428 id=428 data-nosnippet>428</a>    /// # Example
-<a href=#429 id=429 data-nosnippet>429</a>    ///
-<a href=#430 id=430 data-nosnippet>430</a>    /// ```rust,no_run
-<a href=#431 id=431 data-nosnippet>431</a>    /// # use aletheiadb::AletheiaDB;
-<a href=#432 id=432 data-nosnippet>432</a>    /// # use aletheiadb::core::NodeId;
-<a href=#433 id=433 data-nosnippet>433</a>    /// # use aletheiadb::core::temporal::Timestamp;
-<a href=#434 id=434 data-nosnippet>434</a>    /// # fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
-<a href=#435 id=435 data-nosnippet>435</a>    /// # let db = AletheiaDB::new()?;
-<a href=#436 id=436 data-nosnippet>436</a>    /// # let alice_id = NodeId::new(1)?;
-<a href=#437 id=437 data-nosnippet>437</a>    /// # let bob_embedding = vec![0.1, 0.2, 0.3];
-<a href=#438 id=438 data-nosnippet>438</a>    /// # let timestamp_2023 = Timestamp::from(1672531200000000);
-<a href=#439 id=439 data-nosnippet>439</a>    /// // "Who did Alice know in 2023 that was similar to Bob?"
-<a href=#440 id=440 data-nosnippet>440</a>    /// let results = db.traverse_and_rank_at_time(
-<a href=#441 id=441 data-nosnippet>441</a>    ///     alice_id,
-<a href=#442 id=442 data-nosnippet>442</a>    ///     "KNOWS",
-<a href=#443 id=443 data-nosnippet>443</a>    ///     &amp;bob_embedding,
-<a href=#444 id=444 data-nosnippet>444</a>    ///     10,
-<a href=#445 id=445 data-nosnippet>445</a>    ///     timestamp_2023,
-<a href=#446 id=446 data-nosnippet>446</a>    ///     timestamp_2023
-<a href=#447 id=447 data-nosnippet>447</a>    /// )?;
-<a href=#448 id=448 data-nosnippet>448</a>    /// for row in results {
-<a href=#449 id=449 data-nosnippet>449</a>    ///     println!("Found: {:?}", row?.entity.id());
-<a href=#450 id=450 data-nosnippet>450</a>    /// }
-<a href=#451 id=451 data-nosnippet>451</a>    /// # Ok(())
-<a href=#452 id=452 data-nosnippet>452</a>    /// # }
-<a href=#453 id=453 data-nosnippet>453</a>    /// ```
-<a href=#454 id=454 data-nosnippet>454</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#455 id=455 data-nosnippet>455</a>    </span><span class="kw">pub fn </span>traverse_and_rank_at_time(
-<a href=#456 id=456 data-nosnippet>456</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#457 id=457 data-nosnippet>457</a>        source: NodeId,
-<a href=#458 id=458 data-nosnippet>458</a>        edge_label: <span class="kw-2">&amp;</span>str,
-<a href=#459 id=459 data-nosnippet>459</a>        embedding: <span class="kw-2">&amp;</span>[f32],
-<a href=#460 id=460 data-nosnippet>460</a>        k: usize,
-<a href=#461 id=461 data-nosnippet>461</a>        valid_time: Timestamp,
-<a href=#462 id=462 data-nosnippet>462</a>        transaction_time: Timestamp,
-<a href=#463 id=463 data-nosnippet>463</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#464 id=464 data-nosnippet>464</a>        <span class="attr">#[cfg(feature = <span class="string">"observability"</span>)]
-<a href=#465 id=465 data-nosnippet>465</a>        </span><span class="kw">let </span>_span = <span class="kw">crate</span>::observability::hybrid_query_span(<span class="string">"traverse_and_rank_at_time"</span>).entered();
-<a href=#466 id=466 data-nosnippet>466</a>
-<a href=#467 id=467 data-nosnippet>467</a>        <span class="kw">let </span>query = <span class="self">self
-<a href=#468 id=468 data-nosnippet>468</a>            </span>.query()
-<a href=#469 id=469 data-nosnippet>469</a>            .as_of(valid_time, transaction_time)
-<a href=#470 id=470 data-nosnippet>470</a>            .start(source)
-<a href=#471 id=471 data-nosnippet>471</a>            .traverse(edge_label)
-<a href=#472 id=472 data-nosnippet>472</a>            .rank_by_similarity(embedding, k)
-<a href=#473 id=473 data-nosnippet>473</a>            .build();
-<a href=#474 id=474 data-nosnippet>474</a>
-<a href=#475 id=475 data-nosnippet>475</a>        <span class="self">self</span>.execute_query(query)
-<a href=#476 id=476 data-nosnippet>476</a>    }
-<a href=#477 id=477 data-nosnippet>477</a>}
-<a href=#478 id=478 data-nosnippet>478</a>
-<a href=#479 id=479 data-nosnippet>479</a><span class="comment">// ---------------------------------------------------------------------------
-<a href=#480 id=480 data-nosnippet>480</a>// Cypher query execution (feature-gated)
-<a href=#481 id=481 data-nosnippet>481</a>// ---------------------------------------------------------------------------
-<a href=#482 id=482 data-nosnippet>482</a>
-<a href=#483 id=483 data-nosnippet>483</a></span><span class="attr">#[cfg(feature = <span class="string">"cypher"</span>)]
-<a href=#484 id=484 data-nosnippet>484</a></span><span class="kw">impl </span>AletheiaDB {
-<a href=#485 id=485 data-nosnippet>485</a>    <span class="doccomment">/// Execute a Cypher query string.
-<a href=#486 id=486 data-nosnippet>486</a>    ///
-<a href=#487 id=487 data-nosnippet>487</a>    /// Parses the Cypher query into AletheiaDB's internal query IR and
-<a href=#488 id=488 data-nosnippet>488</a>    /// executes it through the standard query pipeline.
-<a href=#489 id=489 data-nosnippet>489</a>    ///
-<a href=#490 id=490 data-nosnippet>490</a>    /// # Arguments
-<a href=#491 id=491 data-nosnippet>491</a>    ///
-<a href=#492 id=492 data-nosnippet>492</a>    /// * `query_string` - A Cypher query string (e.g., `MATCH (n:Person) RETURN n`)
-<a href=#493 id=493 data-nosnippet>493</a>    ///
-<a href=#494 id=494 data-nosnippet>494</a>    /// # Example
+<a href=#419 id=419 data-nosnippet>419</a>    /// This is a convenience method for the most complex query pattern:
+<a href=#420 id=420 data-nosnippet>420</a>    /// "Who did X know at time T that was similar to Y?"
+<a href=#421 id=421 data-nosnippet>421</a>    ///
+<a href=#422 id=422 data-nosnippet>422</a>    /// # Arguments
+<a href=#423 id=423 data-nosnippet>423</a>    ///
+<a href=#424 id=424 data-nosnippet>424</a>    /// * `source` - Starting node for traversal
+<a href=#425 id=425 data-nosnippet>425</a>    /// * `edge_label` - Edge type to traverse
+<a href=#426 id=426 data-nosnippet>426</a>    /// * `embedding` - Target embedding to rank by similarity
+<a href=#427 id=427 data-nosnippet>427</a>    /// * `k` - Maximum number of results
+<a href=#428 id=428 data-nosnippet>428</a>    /// * `valid_time` - Valid time for the query
+<a href=#429 id=429 data-nosnippet>429</a>    /// * `transaction_time` - Transaction time for the query
+<a href=#430 id=430 data-nosnippet>430</a>    ///
+<a href=#431 id=431 data-nosnippet>431</a>    /// # Example
+<a href=#432 id=432 data-nosnippet>432</a>    ///
+<a href=#433 id=433 data-nosnippet>433</a>    /// ```rust,no_run
+<a href=#434 id=434 data-nosnippet>434</a>    /// # use aletheiadb::AletheiaDB;
+<a href=#435 id=435 data-nosnippet>435</a>    /// # use aletheiadb::core::NodeId;
+<a href=#436 id=436 data-nosnippet>436</a>    /// # use aletheiadb::core::temporal::Timestamp;
+<a href=#437 id=437 data-nosnippet>437</a>    /// # fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+<a href=#438 id=438 data-nosnippet>438</a>    /// # let db = AletheiaDB::new()?;
+<a href=#439 id=439 data-nosnippet>439</a>    /// # let alice_id = NodeId::new(1)?;
+<a href=#440 id=440 data-nosnippet>440</a>    /// # let bob_embedding = vec![0.1, 0.2, 0.3];
+<a href=#441 id=441 data-nosnippet>441</a>    /// # let timestamp_2023 = Timestamp::from(1672531200000000);
+<a href=#442 id=442 data-nosnippet>442</a>    /// // "Who did Alice know in 2023 that was similar to Bob?"
+<a href=#443 id=443 data-nosnippet>443</a>    /// let results = db.traverse_and_rank_at_time(
+<a href=#444 id=444 data-nosnippet>444</a>    ///     alice_id,
+<a href=#445 id=445 data-nosnippet>445</a>    ///     "KNOWS",
+<a href=#446 id=446 data-nosnippet>446</a>    ///     &amp;bob_embedding,
+<a href=#447 id=447 data-nosnippet>447</a>    ///     10,
+<a href=#448 id=448 data-nosnippet>448</a>    ///     timestamp_2023,
+<a href=#449 id=449 data-nosnippet>449</a>    ///     timestamp_2023
+<a href=#450 id=450 data-nosnippet>450</a>    /// )?;
+<a href=#451 id=451 data-nosnippet>451</a>    /// for row in results {
+<a href=#452 id=452 data-nosnippet>452</a>    ///     println!("Found: {:?}", row?.entity.id());
+<a href=#453 id=453 data-nosnippet>453</a>    /// }
+<a href=#454 id=454 data-nosnippet>454</a>    /// # Ok(())
+<a href=#455 id=455 data-nosnippet>455</a>    /// # }
+<a href=#456 id=456 data-nosnippet>456</a>    /// ```
+<a href=#457 id=457 data-nosnippet>457</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#458 id=458 data-nosnippet>458</a>    </span><span class="kw">pub fn </span>traverse_and_rank_at_time(
+<a href=#459 id=459 data-nosnippet>459</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#460 id=460 data-nosnippet>460</a>        source: NodeId,
+<a href=#461 id=461 data-nosnippet>461</a>        edge_label: <span class="kw-2">&amp;</span>str,
+<a href=#462 id=462 data-nosnippet>462</a>        embedding: <span class="kw-2">&amp;</span>[f32],
+<a href=#463 id=463 data-nosnippet>463</a>        k: usize,
+<a href=#464 id=464 data-nosnippet>464</a>        valid_time: Timestamp,
+<a href=#465 id=465 data-nosnippet>465</a>        transaction_time: Timestamp,
+<a href=#466 id=466 data-nosnippet>466</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#467 id=467 data-nosnippet>467</a>        <span class="attr">#[cfg(feature = <span class="string">"observability"</span>)]
+<a href=#468 id=468 data-nosnippet>468</a>        </span><span class="kw">let </span>_span = <span class="kw">crate</span>::observability::hybrid_query_span(<span class="string">"traverse_and_rank_at_time"</span>).entered();
+<a href=#469 id=469 data-nosnippet>469</a>
+<a href=#470 id=470 data-nosnippet>470</a>        <span class="kw">let </span>query = <span class="self">self
+<a href=#471 id=471 data-nosnippet>471</a>            </span>.query()
+<a href=#472 id=472 data-nosnippet>472</a>            .as_of(valid_time, transaction_time)
+<a href=#473 id=473 data-nosnippet>473</a>            .start(source)
+<a href=#474 id=474 data-nosnippet>474</a>            .traverse(edge_label)
+<a href=#475 id=475 data-nosnippet>475</a>            <span class="comment">// The caller asks for nodes, not edges: parallel edges to one
+<a href=#476 id=476 data-nosnippet>476</a>            // node must not use up two of the `k` places.
+<a href=#477 id=477 data-nosnippet>477</a>            </span>.distinct()
+<a href=#478 id=478 data-nosnippet>478</a>            .rank_by_similarity(embedding, k)
+<a href=#479 id=479 data-nosnippet>479</a>            .build();
+<a href=#480 id=480 data-nosnippet>480</a>
+<a href=#481 id=481 data-nosnippet>481</a>        <span class="self">self</span>.execute_query(query)
+<a href=#482 id=482 data-nosnippet>482</a>    }
+<a href=#483 id=483 data-nosnippet>483</a>}
+<a href=#484 id=484 data-nosnippet>484</a>
+<a href=#485 id=485 data-nosnippet>485</a><span class="comment">// ---------------------------------------------------------------------------
+<a href=#486 id=486 data-nosnippet>486</a>// Cypher query execution (feature-gated)
+<a href=#487 id=487 data-nosnippet>487</a>// ---------------------------------------------------------------------------
+<a href=#488 id=488 data-nosnippet>488</a>
+<a href=#489 id=489 data-nosnippet>489</a></span><span class="attr">#[cfg(feature = <span class="string">"cypher"</span>)]
+<a href=#490 id=490 data-nosnippet>490</a></span><span class="kw">impl </span>AletheiaDB {
+<a href=#491 id=491 data-nosnippet>491</a>    <span class="doccomment">/// Execute a Cypher query string.
+<a href=#492 id=492 data-nosnippet>492</a>    ///
+<a href=#493 id=493 data-nosnippet>493</a>    /// Parses the Cypher query into AletheiaDB's internal query IR and
+<a href=#494 id=494 data-nosnippet>494</a>    /// executes it through the standard query pipeline.
 <a href=#495 id=495 data-nosnippet>495</a>    ///
-<a href=#496 id=496 data-nosnippet>496</a>    /// ```rust,no_run
-<a href=#497 id=497 data-nosnippet>497</a>    /// # use aletheiadb::AletheiaDB;
-<a href=#498 id=498 data-nosnippet>498</a>    /// # fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
-<a href=#499 id=499 data-nosnippet>499</a>    /// # let db = AletheiaDB::new()?;
-<a href=#500 id=500 data-nosnippet>500</a>    /// let results = db.execute_cypher("MATCH (n:Person {name: 'Alice'}) RETURN n")?;
-<a href=#501 id=501 data-nosnippet>501</a>    /// for row in results {
-<a href=#502 id=502 data-nosnippet>502</a>    ///     println!("{:?}", row);
-<a href=#503 id=503 data-nosnippet>503</a>    /// }
-<a href=#504 id=504 data-nosnippet>504</a>    /// # Ok(())
-<a href=#505 id=505 data-nosnippet>505</a>    /// # }
-<a href=#506 id=506 data-nosnippet>506</a>    /// ```
-<a href=#507 id=507 data-nosnippet>507</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#508 id=508 data-nosnippet>508</a>    </span><span class="kw">pub fn </span>execute_cypher(<span class="kw-2">&amp;</span><span class="self">self</span>, query_string: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#509 id=509 data-nosnippet>509</a>        <span class="comment">// A standalone `UNWIND` (Issue #559) expands a list into scalar rows
-<a href=#510 id=510 data-nosnippet>510</a>        // that have no `Query`-IR representation, so it is planned into a
-<a href=#511 id=511 data-nosnippet>511</a>        // pre-computed result stream; every other statement lowers to a `Query`
-<a href=#512 id=512 data-nosnippet>512</a>        // executed through the standard pipeline.
-<a href=#513 id=513 data-nosnippet>513</a>        </span><span class="kw">match </span><span class="kw">crate</span>::cypher::plan_cypher(query_string)<span class="question-mark">? </span>{
-<a href=#514 id=514 data-nosnippet>514</a>            <span class="kw">crate</span>::cypher::CypherExecution::Query(query) =&gt; <span class="self">self</span>.execute_query(query),
-<a href=#515 id=515 data-nosnippet>515</a>            <span class="kw">crate</span>::cypher::CypherExecution::Rows(results) =&gt; <span class="prelude-val">Ok</span>(results),
-<a href=#516 id=516 data-nosnippet>516</a>            <span class="kw">crate</span>::cypher::CypherExecution::MultiPattern { statement, params } =&gt; {
-<a href=#517 id=517 data-nosnippet>517</a>                <span class="self">self</span>.execute_multi_pattern(<span class="kw-2">&amp;</span>statement, <span class="kw-2">&amp;</span>params)
-<a href=#518 id=518 data-nosnippet>518</a>            }
-<a href=#519 id=519 data-nosnippet>519</a>            <span class="kw">crate</span>::cypher::CypherExecution::Explain(query) =&gt; {
-<a href=#520 id=520 data-nosnippet>520</a>                <span class="kw">let </span>scope = <span class="self">Self</span>::in_query_scope_or_all(<span class="kw-2">&amp;</span>query);
-<a href=#521 id=521 data-nosnippet>521</a>                <span class="self">self</span>.explain_cypher_query(query, scope)
-<a href=#522 id=522 data-nosnippet>522</a>            }
-<a href=#523 id=523 data-nosnippet>523</a>            <span class="kw">crate</span>::cypher::CypherExecution::Profile(query) =&gt; {
-<a href=#524 id=524 data-nosnippet>524</a>                <span class="kw">let </span>scope = <span class="self">Self</span>::in_query_scope_or_all(<span class="kw-2">&amp;</span>query);
-<a href=#525 id=525 data-nosnippet>525</a>                <span class="self">self</span>.profile_cypher_query(query, scope, <span class="self">self</span>.default_query_limits())
-<a href=#526 id=526 data-nosnippet>526</a>            }
-<a href=#527 id=527 data-nosnippet>527</a>            <span class="kw">crate</span>::cypher::CypherExecution::Mutation { statement, params } =&gt; {
-<a href=#528 id=528 data-nosnippet>528</a>                <span class="self">self</span>.execute_mutation(<span class="kw-2">&amp;</span>statement, <span class="kw-2">&amp;</span>params)
-<a href=#529 id=529 data-nosnippet>529</a>            }
-<a href=#530 id=530 data-nosnippet>530</a>        }
-<a href=#531 id=531 data-nosnippet>531</a>    }
-<a href=#532 id=532 data-nosnippet>532</a>
-<a href=#533 id=533 data-nosnippet>533</a>    <span class="doccomment">/// Execute a Cypher query string with parameter bindings.
-<a href=#534 id=534 data-nosnippet>534</a>    ///
-<a href=#535 id=535 data-nosnippet>535</a>    /// Parameters are bound to `$param` references in the Cypher query,
-<a href=#536 id=536 data-nosnippet>536</a>    /// preventing injection attacks and enabling query reuse.
-<a href=#537 id=537 data-nosnippet>537</a>    ///
-<a href=#538 id=538 data-nosnippet>538</a>    /// # Arguments
-<a href=#539 id=539 data-nosnippet>539</a>    ///
-<a href=#540 id=540 data-nosnippet>540</a>    /// * `query_string` - A Cypher query string with `$param` references
-<a href=#541 id=541 data-nosnippet>541</a>    /// * `params` - A map of parameter names to values
-<a href=#542 id=542 data-nosnippet>542</a>    ///
-<a href=#543 id=543 data-nosnippet>543</a>    /// # Example
-<a href=#544 id=544 data-nosnippet>544</a>    ///
-<a href=#545 id=545 data-nosnippet>545</a>    /// ```rust,no_run
-<a href=#546 id=546 data-nosnippet>546</a>    /// # use aletheiadb::AletheiaDB;
-<a href=#547 id=547 data-nosnippet>547</a>    /// use std::collections::HashMap;
-<a href=#548 id=548 data-nosnippet>548</a>    /// use aletheiadb::cypher::CypherParameterValue;
-<a href=#549 id=549 data-nosnippet>549</a>    ///
-<a href=#550 id=550 data-nosnippet>550</a>    /// # fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
-<a href=#551 id=551 data-nosnippet>551</a>    /// # let db = AletheiaDB::new()?;
-<a href=#552 id=552 data-nosnippet>552</a>    /// let mut params = HashMap::new();
-<a href=#553 id=553 data-nosnippet>553</a>    /// params.insert("name".to_string(), CypherParameterValue::String("Alice".into()));
-<a href=#554 id=554 data-nosnippet>554</a>    ///
-<a href=#555 id=555 data-nosnippet>555</a>    /// let results = db.execute_cypher_with_params(
-<a href=#556 id=556 data-nosnippet>556</a>    ///     "MATCH (n:Person {name: $name}) RETURN n",
-<a href=#557 id=557 data-nosnippet>557</a>    ///     params,
-<a href=#558 id=558 data-nosnippet>558</a>    /// )?;
-<a href=#559 id=559 data-nosnippet>559</a>    /// for row in results {
-<a href=#560 id=560 data-nosnippet>560</a>    ///     println!("{:?}", row);
-<a href=#561 id=561 data-nosnippet>561</a>    /// }
-<a href=#562 id=562 data-nosnippet>562</a>    /// # Ok(())
-<a href=#563 id=563 data-nosnippet>563</a>    /// # }
-<a href=#564 id=564 data-nosnippet>564</a>    /// ```
-<a href=#565 id=565 data-nosnippet>565</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#566 id=566 data-nosnippet>566</a>    </span><span class="kw">pub fn </span>execute_cypher_with_params(
-<a href=#567 id=567 data-nosnippet>567</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#568 id=568 data-nosnippet>568</a>        query_string: <span class="kw-2">&amp;</span>str,
-<a href=#569 id=569 data-nosnippet>569</a>        params: std::collections::HashMap&lt;String, <span class="kw">crate</span>::cypher::CypherParameterValue&gt;,
-<a href=#570 id=570 data-nosnippet>570</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#571 id=571 data-nosnippet>571</a>        <span class="kw">match </span><span class="kw">crate</span>::cypher::plan_cypher_with_params(query_string, params)<span class="question-mark">? </span>{
-<a href=#572 id=572 data-nosnippet>572</a>            <span class="kw">crate</span>::cypher::CypherExecution::Query(query) =&gt; <span class="self">self</span>.execute_query(query),
-<a href=#573 id=573 data-nosnippet>573</a>            <span class="kw">crate</span>::cypher::CypherExecution::Rows(results) =&gt; <span class="prelude-val">Ok</span>(results),
-<a href=#574 id=574 data-nosnippet>574</a>            <span class="kw">crate</span>::cypher::CypherExecution::MultiPattern { statement, params } =&gt; {
-<a href=#575 id=575 data-nosnippet>575</a>                <span class="self">self</span>.execute_multi_pattern(<span class="kw-2">&amp;</span>statement, <span class="kw-2">&amp;</span>params)
-<a href=#576 id=576 data-nosnippet>576</a>            }
-<a href=#577 id=577 data-nosnippet>577</a>            <span class="kw">crate</span>::cypher::CypherExecution::Explain(query) =&gt; {
-<a href=#578 id=578 data-nosnippet>578</a>                <span class="kw">let </span>scope = <span class="self">Self</span>::in_query_scope_or_all(<span class="kw-2">&amp;</span>query);
-<a href=#579 id=579 data-nosnippet>579</a>                <span class="self">self</span>.explain_cypher_query(query, scope)
-<a href=#580 id=580 data-nosnippet>580</a>            }
-<a href=#581 id=581 data-nosnippet>581</a>            <span class="kw">crate</span>::cypher::CypherExecution::Profile(query) =&gt; {
-<a href=#582 id=582 data-nosnippet>582</a>                <span class="kw">let </span>scope = <span class="self">Self</span>::in_query_scope_or_all(<span class="kw-2">&amp;</span>query);
-<a href=#583 id=583 data-nosnippet>583</a>                <span class="self">self</span>.profile_cypher_query(query, scope, <span class="self">self</span>.default_query_limits())
-<a href=#584 id=584 data-nosnippet>584</a>            }
-<a href=#585 id=585 data-nosnippet>585</a>            <span class="kw">crate</span>::cypher::CypherExecution::Mutation { statement, params } =&gt; {
-<a href=#586 id=586 data-nosnippet>586</a>                <span class="self">self</span>.execute_mutation(<span class="kw-2">&amp;</span>statement, <span class="kw-2">&amp;</span>params)
-<a href=#587 id=587 data-nosnippet>587</a>            }
-<a href=#588 id=588 data-nosnippet>588</a>        }
-<a href=#589 id=589 data-nosnippet>589</a>    }
-<a href=#590 id=590 data-nosnippet>590</a>
-<a href=#591 id=591 data-nosnippet>591</a>    <span class="doccomment">/// Execute a Cypher string scoped to a namespace read scope (Issue #3349,
-<a href=#592 id=592 data-nosnippet>592</a>    /// PR3d). See [`execute_aql_scoped`](Self::execute_aql_scoped) for the
-<a href=#593 id=593 data-nosnippet>593</a>    /// filtering/boundary semantics.
-<a href=#594 id=594 data-nosnippet>594</a>    ///
-<a href=#595 id=595 data-nosnippet>595</a>    /// # Errors
-<a href=#596 id=596 data-nosnippet>596</a>    ///
-<a href=#597 id=597 data-nosnippet>597</a>    /// - `NOT_FOUND` / `INVALID_ARGUMENT` for an invalid `scope`.
-<a href=#598 id=598 data-nosnippet>598</a>    /// - `UnsupportedFeature` when a **restricting** (non-`All`) scope is
-<a href=#599 id=599 data-nosnippet>599</a>    ///   combined with an execution shape the v1 scope machinery does not thread
-<a href=#600 id=600 data-nosnippet>600</a>    ///   through (the multi-variable-binding evaluator, or a mutation) — a
-<a href=#601 id=601 data-nosnippet>601</a>    ///   structured error, never a silently-unscoped result (design §6).
-<a href=#602 id=602 data-nosnippet>602</a>    /// - The parse / execution errors of [`execute_cypher`](Self::execute_cypher).
-<a href=#603 id=603 data-nosnippet>603</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#604 id=604 data-nosnippet>604</a>    </span><span class="kw">pub fn </span>execute_cypher_scoped(
-<a href=#605 id=605 data-nosnippet>605</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#606 id=606 data-nosnippet>606</a>        query_string: <span class="kw-2">&amp;</span>str,
-<a href=#607 id=607 data-nosnippet>607</a>        scope: <span class="kw">crate</span>::core::namespace::NamespaceScope,
-<a href=#608 id=608 data-nosnippet>608</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#609 id=609 data-nosnippet>609</a>        <span class="self">self</span>.execute_cypher_execution_reconciled(
-<a href=#610 id=610 data-nosnippet>610</a>            <span class="kw">crate</span>::cypher::plan_cypher(query_string)<span class="question-mark">?</span>,
-<a href=#611 id=611 data-nosnippet>611</a>            <span class="prelude-val">Some</span>(scope),
-<a href=#612 id=612 data-nosnippet>612</a>        )
-<a href=#613 id=613 data-nosnippet>613</a>    }
-<a href=#614 id=614 data-nosnippet>614</a>
-<a href=#615 id=615 data-nosnippet>615</a>    <span class="doccomment">/// Execute a Cypher string reconciling a *programmatic* namespace scope with
-<a href=#616 id=616 data-nosnippet>616</a>    /// the statement's own in-query `USE / IN NAMESPACE` clause (Issue #3349).
-<a href=#617 id=617 data-nosnippet>617</a>    ///
-<a href=#618 id=618 data-nosnippet>618</a>    /// Historically the MCP / HTTP `query` tool's entry point (`Some(scope)`
-<a href=#619 id=619 data-nosnippet>619</a>    /// when the `namespace` request parameter is present, `None` when
-<a href=#620 id=620 data-nosnippet>620</a>    /// omitted); the MCP `query` tool now calls
-<a href=#621 id=621 data-nosnippet>621</a>    /// [`execute_cypher_execution_reconciled_limited`](Self::execute_cypher_execution_reconciled_limited)
-<a href=#622 id=622 data-nosnippet>622</a>    /// on a plan it has checked for writes (Issue #3368), so this DB-config-resolved-limits sibling is
-<a href=#623 id=623 data-nosnippet>623</a>    /// kept `#[allow(dead_code)]` for API parity with
-<a href=#624 id=624 data-nosnippet>624</a>    /// [`execute_aql_reconciled`](Self::execute_aql_reconciled) (still reached
-<a href=#625 id=625 data-nosnippet>625</a>    /// via [`execute_aql_scoped`](Self::execute_aql_scoped) — Cypher's
-<a href=#626 id=626 data-nosnippet>626</a>    /// scoped/`EXPLAIN`/`PROFILE` entry points bypass this string-level
-<a href=#627 id=627 data-nosnippet>627</a>    /// wrapper and call
-<a href=#628 id=628 data-nosnippet>628</a>    /// [`execute_cypher_execution_reconciled`](Self::execute_cypher_execution_reconciled)
-<a href=#629 id=629 data-nosnippet>629</a>    /// directly on an already-planned [`crate::cypher::CypherExecution`]) and
-<a href=#630 id=630 data-nosnippet>630</a>    /// as a stable direct-Rust-API surface for a future caller that wants
-<a href=#631 id=631 data-nosnippet>631</a>    /// DB-config resolution rather than caller-supplied limits. See
-<a href=#632 id=632 data-nosnippet>632</a>    /// [`execute_aql_reconciled`](Self::execute_aql_reconciled) for the
-<a href=#633 id=633 data-nosnippet>633</a>    /// reconciliation contract.
-<a href=#634 id=634 data-nosnippet>634</a>    ///
-<a href=#635 id=635 data-nosnippet>635</a>    /// # Errors
-<a href=#636 id=636 data-nosnippet>636</a>    ///
-<a href=#637 id=637 data-nosnippet>637</a>    /// As [`execute_cypher_scoped`](Self::execute_cypher_scoped).
-<a href=#638 id=638 data-nosnippet>638</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#639 id=639 data-nosnippet>639</a>    #[allow(dead_code)]
-<a href=#640 id=640 data-nosnippet>640</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>execute_cypher_reconciled(
-<a href=#641 id=641 data-nosnippet>641</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#642 id=642 data-nosnippet>642</a>        query_string: <span class="kw-2">&amp;</span>str,
-<a href=#643 id=643 data-nosnippet>643</a>        programmatic: <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::core::namespace::NamespaceScope&gt;,
-<a href=#644 id=644 data-nosnippet>644</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#645 id=645 data-nosnippet>645</a>        <span class="self">self</span>.execute_cypher_execution_reconciled(
-<a href=#646 id=646 data-nosnippet>646</a>            <span class="kw">crate</span>::cypher::plan_cypher(query_string)<span class="question-mark">?</span>,
-<a href=#647 id=647 data-nosnippet>647</a>            programmatic,
-<a href=#648 id=648 data-nosnippet>648</a>        )
-<a href=#649 id=649 data-nosnippet>649</a>    }
-<a href=#650 id=650 data-nosnippet>650</a>
-<a href=#651 id=651 data-nosnippet>651</a>    <span class="doccomment">/// Parameterized counterpart to
-<a href=#652 id=652 data-nosnippet>652</a>    /// [`execute_cypher_reconciled`](Self::execute_cypher_reconciled)
-<a href=#653 id=653 data-nosnippet>653</a>    /// (Issue #3349). See that method's doc for why this is
-<a href=#654 id=654 data-nosnippet>654</a>    /// `#[allow(dead_code)]` since Issue #3368.
-<a href=#655 id=655 data-nosnippet>655</a>    ///
-<a href=#656 id=656 data-nosnippet>656</a>    /// # Errors
-<a href=#657 id=657 data-nosnippet>657</a>    ///
-<a href=#658 id=658 data-nosnippet>658</a>    /// As [`execute_cypher_scoped`](Self::execute_cypher_scoped).
-<a href=#659 id=659 data-nosnippet>659</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#660 id=660 data-nosnippet>660</a>    #[allow(dead_code)]
-<a href=#661 id=661 data-nosnippet>661</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>execute_cypher_with_params_reconciled(
-<a href=#662 id=662 data-nosnippet>662</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#663 id=663 data-nosnippet>663</a>        query_string: <span class="kw-2">&amp;</span>str,
-<a href=#664 id=664 data-nosnippet>664</a>        params: std::collections::HashMap&lt;String, <span class="kw">crate</span>::cypher::CypherParameterValue&gt;,
-<a href=#665 id=665 data-nosnippet>665</a>        programmatic: <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::core::namespace::NamespaceScope&gt;,
-<a href=#666 id=666 data-nosnippet>666</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#667 id=667 data-nosnippet>667</a>        <span class="self">self</span>.execute_cypher_execution_reconciled(
-<a href=#668 id=668 data-nosnippet>668</a>            <span class="kw">crate</span>::cypher::plan_cypher_with_params(query_string, params)<span class="question-mark">?</span>,
-<a href=#669 id=669 data-nosnippet>669</a>            programmatic,
-<a href=#670 id=670 data-nosnippet>670</a>        )
-<a href=#671 id=671 data-nosnippet>671</a>    }
-<a href=#672 id=672 data-nosnippet>672</a>
-<a href=#673 id=673 data-nosnippet>673</a>    <span class="doccomment">/// Execute a parameterized Cypher string scoped to a namespace read scope
-<a href=#674 id=674 data-nosnippet>674</a>    /// (Issue #3349, PR3d). See [`execute_cypher_scoped`](Self::execute_cypher_scoped).
-<a href=#675 id=675 data-nosnippet>675</a>    ///
-<a href=#676 id=676 data-nosnippet>676</a>    /// # Errors
-<a href=#677 id=677 data-nosnippet>677</a>    ///
-<a href=#678 id=678 data-nosnippet>678</a>    /// As [`execute_cypher_scoped`](Self::execute_cypher_scoped).
-<a href=#679 id=679 data-nosnippet>679</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
-<a href=#680 id=680 data-nosnippet>680</a>    </span><span class="kw">pub fn </span>execute_cypher_with_params_scoped(
-<a href=#681 id=681 data-nosnippet>681</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#682 id=682 data-nosnippet>682</a>        query_string: <span class="kw-2">&amp;</span>str,
-<a href=#683 id=683 data-nosnippet>683</a>        params: std::collections::HashMap&lt;String, <span class="kw">crate</span>::cypher::CypherParameterValue&gt;,
-<a href=#684 id=684 data-nosnippet>684</a>        scope: <span class="kw">crate</span>::core::namespace::NamespaceScope,
-<a href=#685 id=685 data-nosnippet>685</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#686 id=686 data-nosnippet>686</a>        <span class="self">self</span>.execute_cypher_execution_reconciled(
-<a href=#687 id=687 data-nosnippet>687</a>            <span class="kw">crate</span>::cypher::plan_cypher_with_params(query_string, params)<span class="question-mark">?</span>,
-<a href=#688 id=688 data-nosnippet>688</a>            <span class="prelude-val">Some</span>(scope),
-<a href=#689 id=689 data-nosnippet>689</a>        )
-<a href=#690 id=690 data-nosnippet>690</a>    }
-<a href=#691 id=691 data-nosnippet>691</a>
-<a href=#692 id=692 data-nosnippet>692</a>    <span class="doccomment">/// Reconcile a programmatic namespace scope with a planned
-<a href=#693 id=693 data-nosnippet>693</a>    /// [`CypherExecution`]'s in-query `USE / IN NAMESPACE` clause, then run it
-<a href=#694 id=694 data-nosnippet>694</a>    /// under the effective scope (Issue #3349).
-<a href=#695 id=695 data-nosnippet>695</a>    ///
-<a href=#696 id=696 data-nosnippet>696</a>    /// First the in-query clause `C` is extracted (already lowered for the
-<a href=#697 id=697 data-nosnippet>697</a>    /// single-`Query`/EXPLAIN/PROFILE arms; lowered on demand for the
-<a href=#698 id=698 data-nosnippet>698</a>    /// multi-variable evaluator) and folded with the programmatic scope `P` via
-<a href=#699 id=699 data-nosnippet>699</a>    /// [`reconcile_namespace_scope`](crate::core::namespace::reconcile_namespace_scope):
-<a href=#700 id=700 data-nosnippet>700</a>    /// omitted+none ⇒ fail-closed `default`-only; omitted+clause ⇒ the clause;
-<a href=#701 id=701 data-nosnippet>701</a>    /// explicit ⇒ a hard ceiling that must be semantically identical to any
-<a href=#702 id=702 data-nosnippet>702</a>    /// clause, else [`NamespaceError::ScopeConflict`](crate::core::namespace::NamespaceError::ScopeConflict)
-<a href=#703 id=703 data-nosnippet>703</a>    /// (`INVALID_ARGUMENT`). This is the SAME decision the AQL path takes, so the
-<a href=#704 id=704 data-nosnippet>704</a>    /// two surfaces cannot diverge.
-<a href=#705 id=705 data-nosnippet>705</a>    ///
-<a href=#706 id=706 data-nosnippet>706</a>    /// The single-entity `Query` pipeline then runs through
-<a href=#707 id=707 data-nosnippet>707</a>    /// [`Self::execute_query`], which validates the effective scope and applies
-<a href=#708 id=708 data-nosnippet>708</a>    /// the source-leaf filter + traversal boundary via the standard executor.
-<a href=#709 id=709 data-nosnippet>709</a>    /// `EXPLAIN` and `PROFILE` thread the effective scope explicitly (they build
-<a href=#710 id=710 data-nosnippet>710</a>    /// their own planner / executor rather than going through `execute_query`):
-<a href=#711 id=711 data-nosnippet>711</a>    /// both first [`validate_scope`](Self::validate_scope) it (unknown ns ⇒
-<a href=#712 id=712 data-nosnippet>712</a>    /// `NOT_FOUND`, empty list ⇒ `INVALID_ARGUMENT`), and `PROFILE` additionally
-<a href=#713 id=713 data-nosnippet>713</a>    /// executes the plan under
-<a href=#714 id=714 data-nosnippet>714</a>    /// [`with_namespace_scope`](crate::query::executor::QueryExecutor::with_namespace_scope)
-<a href=#715 id=715 data-nosnippet>715</a>    /// so its per-operator row counts / timing reflect the **scoped** query, not
-<a href=#716 id=716 data-nosnippet>716</a>    /// unscoped data. `EXPLAIN` only plans (no execution) so validation is
-<a href=#717 id=717 data-nosnippet>717</a>    /// sufficient — no execution means no cross-namespace leak. A standalone
-<a href=#718 id=718 data-nosnippet>718</a>    /// `UNWIND` (`Rows`) yields scalar rows with no graph entities, so the scope
-<a href=#719 id=719 data-nosnippet>719</a>    /// only needs validating — there is nothing to filter. The
-<a href=#720 id=720 data-nosnippet>720</a>    /// multi-variable-binding evaluator and mutation paths do not thread scope in
-<a href=#721 id=721 data-nosnippet>721</a>    /// v1: under a **restricting** effective scope they return a structured
-<a href=#722 id=722 data-nosnippet>722</a>    /// `UnsupportedFeature` (never silently unscoped); under `All` (the no-op
-<a href=#723 id=723 data-nosnippet>723</a>    /// selector) they run unchanged.
-<a href=#724 id=724 data-nosnippet>724</a>    </span><span class="kw">fn </span>execute_cypher_execution_reconciled(
-<a href=#725 id=725 data-nosnippet>725</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#726 id=726 data-nosnippet>726</a>        execution: <span class="kw">crate</span>::cypher::CypherExecution,
-<a href=#727 id=727 data-nosnippet>727</a>        programmatic: <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::core::namespace::NamespaceScope&gt;,
-<a href=#728 id=728 data-nosnippet>728</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#729 id=729 data-nosnippet>729</a>        <span class="self">self</span>.execute_cypher_execution_reconciled_inner(execution, programmatic, <span class="prelude-val">None</span>)
-<a href=#730 id=730 data-nosnippet>730</a>    }
-<a href=#731 id=731 data-nosnippet>731</a>
-<a href=#732 id=732 data-nosnippet>732</a>    <span class="doccomment">/// [`execute_cypher_execution_reconciled`](Self::execute_cypher_execution_reconciled),
-<a href=#733 id=733 data-nosnippet>733</a>    /// but the `CypherExecution::Query` arm runs under already-resolved
-<a href=#734 id=734 data-nosnippet>734</a>    /// engine-lane resource `limits` (Issue #3368) via
-<a href=#735 id=735 data-nosnippet>735</a>    /// [`execute_query_with_resolved_limits`](Self::execute_query_with_resolved_limits)
-<a href=#736 id=736 data-nosnippet>736</a>    /// instead of `execute_query`. The other arms (`EXPLAIN`/`PROFILE`/
-<a href=#737 id=737 data-nosnippet>737</a>    /// multi-variable/mutation) never went through `execute_query`, so they
-<a href=#738 id=738 data-nosnippet>738</a>    /// are unaffected — unchanged from the non-limited sibling.
-<a href=#739 id=739 data-nosnippet>739</a>    ///
-<a href=#740 id=740 data-nosnippet>740</a>    /// The MCP `query` tool plans the statement itself, refuses a write plan
-<a href=#741 id=741 data-nosnippet>741</a>    /// ([`crate::cypher::CypherExecution::write_clause`]), and then runs the
-<a href=#742 id=742 data-nosnippet>742</a>    /// plan through here (Issue #3368).
-<a href=#743 id=743 data-nosnippet>743</a>    </span><span class="attr">#[cfg_attr(not(feature = <span class="string">"mcp-server"</span>), allow(dead_code))]
-<a href=#744 id=744 data-nosnippet>744</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>execute_cypher_execution_reconciled_limited(
-<a href=#745 id=745 data-nosnippet>745</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#746 id=746 data-nosnippet>746</a>        execution: <span class="kw">crate</span>::cypher::CypherExecution,
-<a href=#747 id=747 data-nosnippet>747</a>        programmatic: <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::core::namespace::NamespaceScope&gt;,
-<a href=#748 id=748 data-nosnippet>748</a>        limits: QueryResourceLimits,
-<a href=#749 id=749 data-nosnippet>749</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#750 id=750 data-nosnippet>750</a>        <span class="self">self</span>.execute_cypher_execution_reconciled_inner(execution, programmatic, <span class="prelude-val">Some</span>(limits))
-<a href=#751 id=751 data-nosnippet>751</a>    }
-<a href=#752 id=752 data-nosnippet>752</a>
-<a href=#753 id=753 data-nosnippet>753</a>    <span class="doccomment">/// Shared implementation for
-<a href=#754 id=754 data-nosnippet>754</a>    /// [`execute_cypher_execution_reconciled`](Self::execute_cypher_execution_reconciled)
-<a href=#755 id=755 data-nosnippet>755</a>    /// and
-<a href=#756 id=756 data-nosnippet>756</a>    /// [`execute_cypher_execution_reconciled_limited`](Self::execute_cypher_execution_reconciled_limited).
-<a href=#757 id=757 data-nosnippet>757</a>    ///
-<a href=#758 id=758 data-nosnippet>758</a>    /// First the in-query clause `C` is extracted (already lowered for the
-<a href=#759 id=759 data-nosnippet>759</a>    /// single-`Query`/EXPLAIN/PROFILE arms; lowered on demand for the
-<a href=#760 id=760 data-nosnippet>760</a>    /// multi-variable evaluator) and folded with the programmatic scope `P` via
-<a href=#761 id=761 data-nosnippet>761</a>    /// [`reconcile_namespace_scope`](crate::core::namespace::reconcile_namespace_scope):
-<a href=#762 id=762 data-nosnippet>762</a>    /// omitted+none ⇒ fail-closed `default`-only; omitted+clause ⇒ the clause;
-<a href=#763 id=763 data-nosnippet>763</a>    /// explicit ⇒ a hard ceiling that must be semantically identical to any
-<a href=#764 id=764 data-nosnippet>764</a>    /// clause, else [`NamespaceError::ScopeConflict`](crate::core::namespace::NamespaceError::ScopeConflict)
-<a href=#765 id=765 data-nosnippet>765</a>    /// (`INVALID_ARGUMENT`). This is the SAME decision the AQL path takes, so the
-<a href=#766 id=766 data-nosnippet>766</a>    /// two surfaces cannot diverge.
-<a href=#767 id=767 data-nosnippet>767</a>    ///
-<a href=#768 id=768 data-nosnippet>768</a>    /// The single-entity `Query` pipeline then runs through
-<a href=#769 id=769 data-nosnippet>769</a>    /// [`Self::execute_query`] (or, when `limits` is supplied,
-<a href=#770 id=770 data-nosnippet>770</a>    /// [`Self::execute_query_with_resolved_limits`]), which validates the
-<a href=#771 id=771 data-nosnippet>771</a>    /// effective scope and applies the source-leaf filter + traversal boundary
-<a href=#772 id=772 data-nosnippet>772</a>    /// via the standard executor. `EXPLAIN` and `PROFILE` thread the effective
-<a href=#773 id=773 data-nosnippet>773</a>    /// scope explicitly (they build their own planner / executor rather than
-<a href=#774 id=774 data-nosnippet>774</a>    /// going through `execute_query`): both first
-<a href=#775 id=775 data-nosnippet>775</a>    /// [`validate_scope`](Self::validate_scope) it (unknown ns ⇒ `NOT_FOUND`,
-<a href=#776 id=776 data-nosnippet>776</a>    /// empty list ⇒ `INVALID_ARGUMENT`), and `PROFILE` additionally executes
-<a href=#777 id=777 data-nosnippet>777</a>    /// the plan under
-<a href=#778 id=778 data-nosnippet>778</a>    /// [`with_namespace_scope`](crate::query::executor::QueryExecutor::with_namespace_scope)
-<a href=#779 id=779 data-nosnippet>779</a>    /// so its per-operator row counts / timing reflect the **scoped** query, not
-<a href=#780 id=780 data-nosnippet>780</a>    /// unscoped data. `EXPLAIN` only plans (no execution) so validation is
-<a href=#781 id=781 data-nosnippet>781</a>    /// sufficient — no execution means no cross-namespace leak. A standalone
-<a href=#782 id=782 data-nosnippet>782</a>    /// `UNWIND` (`Rows`) yields scalar rows with no graph entities, so the scope
-<a href=#783 id=783 data-nosnippet>783</a>    /// only needs validating — there is nothing to filter. The
-<a href=#784 id=784 data-nosnippet>784</a>    /// multi-variable-binding evaluator and mutation paths do not thread scope in
-<a href=#785 id=785 data-nosnippet>785</a>    /// v1: under a **restricting** effective scope they return a structured
-<a href=#786 id=786 data-nosnippet>786</a>    /// `UnsupportedFeature` (never silently unscoped); under `All` (the no-op
-<a href=#787 id=787 data-nosnippet>787</a>    /// selector) they run unchanged.
-<a href=#788 id=788 data-nosnippet>788</a>    </span><span class="kw">fn </span>execute_cypher_execution_reconciled_inner(
-<a href=#789 id=789 data-nosnippet>789</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#790 id=790 data-nosnippet>790</a>        execution: <span class="kw">crate</span>::cypher::CypherExecution,
-<a href=#791 id=791 data-nosnippet>791</a>        programmatic: <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::core::namespace::NamespaceScope&gt;,
-<a href=#792 id=792 data-nosnippet>792</a>        limits: <span class="prelude-ty">Option</span>&lt;QueryResourceLimits&gt;,
-<a href=#793 id=793 data-nosnippet>793</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#794 id=794 data-nosnippet>794</a>        <span class="kw">use </span><span class="kw">crate</span>::core::namespace::{NamespaceScope, reconcile_namespace_scope};
-<a href=#795 id=795 data-nosnippet>795</a>        <span class="kw">use </span><span class="kw">crate</span>::cypher::CypherExecution;
-<a href=#796 id=796 data-nosnippet>796</a>
-<a href=#797 id=797 data-nosnippet>797</a>        <span class="comment">// Extract the in-query scope `C` (already lowered + name-validated) from
-<a href=#798 id=798 data-nosnippet>798</a>        // the planned execution. For the single-`Query`/EXPLAIN/PROFILE arms the
-<a href=#799 id=799 data-nosnippet>799</a>        // converter has stamped it onto `query.scope`; the multi-variable
-<a href=#800 id=800 data-nosnippet>800</a>        // evaluator keeps the raw clause on the statement, so lower it here
-<a href=#801 id=801 data-nosnippet>801</a>        // through the SAME converter (a malformed name surfaces as
-<a href=#802 id=802 data-nosnippet>802</a>        // `INVALID_ARGUMENT`, exactly as on the other arms).
-<a href=#803 id=803 data-nosnippet>803</a>        </span><span class="kw">let </span>in_query: <span class="prelude-ty">Option</span>&lt;NamespaceScope&gt; = <span class="kw">match </span><span class="kw-2">&amp;</span>execution {
-<a href=#804 id=804 data-nosnippet>804</a>            CypherExecution::Query(q)
-<a href=#805 id=805 data-nosnippet>805</a>            | CypherExecution::Explain(q)
-<a href=#806 id=806 data-nosnippet>806</a>            | CypherExecution::Profile(q) =&gt; q.scope.clone(),
-<a href=#807 id=807 data-nosnippet>807</a>            CypherExecution::MultiPattern { statement, .. } =&gt; {
-<a href=#808 id=808 data-nosnippet>808</a>                <span class="kw">crate</span>::cypher::CypherConverter::convert_namespace_clause(
-<a href=#809 id=809 data-nosnippet>809</a>                    <span class="kw">crate</span>::cypher::statement_namespace(statement),
-<a href=#810 id=810 data-nosnippet>810</a>                )<span class="question-mark">?
-<a href=#811 id=811 data-nosnippet>811</a>            </span>}
-<a href=#812 id=812 data-nosnippet>812</a>            CypherExecution::Mutation { .. } | CypherExecution::Rows(<span class="kw">_</span>) =&gt; <span class="prelude-val">None</span>,
-<a href=#813 id=813 data-nosnippet>813</a>        };
-<a href=#814 id=814 data-nosnippet>814</a>
-<a href=#815 id=815 data-nosnippet>815</a>        <span class="comment">// Reconcile the programmatic ceiling `P` with the in-query clause `C`
-<a href=#816 id=816 data-nosnippet>816</a>        // (Issue #3349): omitted+none ⇒ fail-closed `default`-only; omitted+clause
-<a href=#817 id=817 data-nosnippet>817</a>        // ⇒ the clause; explicit ⇒ a ceiling that must be semantically identical
-<a href=#818 id=818 data-nosnippet>818</a>        // to any clause (else `ScopeConflict`/`INVALID_ARGUMENT`). This is the
-<a href=#819 id=819 data-nosnippet>819</a>        // single decision point shared with the AQL path — the two surfaces can
-<a href=#820 id=820 data-nosnippet>820</a>        // no longer diverge.
-<a href=#821 id=821 data-nosnippet>821</a>        </span><span class="kw">let </span>scope = reconcile_namespace_scope(programmatic, in_query)<span class="question-mark">?</span>;
-<a href=#822 id=822 data-nosnippet>822</a>
-<a href=#823 id=823 data-nosnippet>823</a>        <span class="kw">let </span>restricting = !<span class="macro">matches!</span>(scope, NamespaceScope::All);
-<a href=#824 id=824 data-nosnippet>824</a>        <span class="kw">match </span>execution {
-<a href=#825 id=825 data-nosnippet>825</a>            CypherExecution::Query(<span class="kw-2">mut </span>query) =&gt; {
-<a href=#826 id=826 data-nosnippet>826</a>                query.scope = <span class="prelude-val">Some</span>(scope);
-<a href=#827 id=827 data-nosnippet>827</a>                <span class="kw">match </span>limits {
-<a href=#828 id=828 data-nosnippet>828</a>                    <span class="prelude-val">Some</span>(limits) =&gt; <span class="self">self</span>.execute_query_with_resolved_limits(query, limits),
-<a href=#829 id=829 data-nosnippet>829</a>                    <span class="prelude-val">None </span>=&gt; <span class="self">self</span>.execute_query(query),
-<a href=#830 id=830 data-nosnippet>830</a>                }
-<a href=#831 id=831 data-nosnippet>831</a>            }
-<a href=#832 id=832 data-nosnippet>832</a>            CypherExecution::Explain(query) =&gt; <span class="self">self</span>.explain_cypher_query(query, scope),
-<a href=#833 id=833 data-nosnippet>833</a>            CypherExecution::Profile(query) =&gt; {
-<a href=#834 id=834 data-nosnippet>834</a>                <span class="kw">let </span>limits = limits.unwrap_or_else(|| <span class="self">self</span>.default_query_limits());
-<a href=#835 id=835 data-nosnippet>835</a>                <span class="self">self</span>.profile_cypher_query(query, scope, limits)
-<a href=#836 id=836 data-nosnippet>836</a>            }
-<a href=#837 id=837 data-nosnippet>837</a>            CypherExecution::Rows(results) =&gt; {
-<a href=#838 id=838 data-nosnippet>838</a>                <span class="comment">// Scalar UNWIND rows carry no graph entities; validate the scope
-<a href=#839 id=839 data-nosnippet>839</a>                // (an unknown ns is still `NOT_FOUND`, never silently ignored)
-<a href=#840 id=840 data-nosnippet>840</a>                // then return the rows unchanged.
-<a href=#841 id=841 data-nosnippet>841</a>                </span><span class="self">self</span>.validate_scope(<span class="kw-2">&amp;</span>scope)<span class="question-mark">?</span>;
-<a href=#842 id=842 data-nosnippet>842</a>                <span class="prelude-val">Ok</span>(results)
-<a href=#843 id=843 data-nosnippet>843</a>            }
-<a href=#844 id=844 data-nosnippet>844</a>            CypherExecution::MultiPattern { statement, params } =&gt; {
-<a href=#845 id=845 data-nosnippet>845</a>                <span class="kw">if </span>restricting {
-<a href=#846 id=846 data-nosnippet>846</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">crate</span>::cypher::CypherError::UnsupportedFeature(
-<a href=#847 id=847 data-nosnippet>847</a>                        <span class="string">"namespace scoping is not supported by the multi-variable pattern \
-<a href=#848 id=848 data-nosnippet>848</a>                         evaluator in v1; scope a single-variable MATCH, or pass \"all\" to run \
-<a href=#849 id=849 data-nosnippet>849</a>                         unscoped"
-<a href=#850 id=850 data-nosnippet>850</a>                            </span>.to_string(),
-<a href=#851 id=851 data-nosnippet>851</a>                    )
-<a href=#852 id=852 data-nosnippet>852</a>                    .into());
-<a href=#853 id=853 data-nosnippet>853</a>                }
-<a href=#854 id=854 data-nosnippet>854</a>                <span class="kw">let </span>limits = limits.unwrap_or_else(|| <span class="self">self</span>.default_query_limits());
-<a href=#855 id=855 data-nosnippet>855</a>                <span class="self">self</span>.execute_multi_pattern_limited(<span class="kw-2">&amp;</span>statement, <span class="kw-2">&amp;</span>params, limits)
-<a href=#856 id=856 data-nosnippet>856</a>            }
-<a href=#857 id=857 data-nosnippet>857</a>            CypherExecution::Mutation { statement, params } =&gt; {
-<a href=#858 id=858 data-nosnippet>858</a>                <span class="kw">if </span>restricting {
-<a href=#859 id=859 data-nosnippet>859</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">crate</span>::cypher::CypherError::UnsupportedFeature(
-<a href=#860 id=860 data-nosnippet>860</a>                        <span class="string">"a namespace read scope cannot be applied to a mutating Cypher statement"
-<a href=#861 id=861 data-nosnippet>861</a>                            </span>.to_string(),
-<a href=#862 id=862 data-nosnippet>862</a>                    )
-<a href=#863 id=863 data-nosnippet>863</a>                    .into());
-<a href=#864 id=864 data-nosnippet>864</a>                }
-<a href=#865 id=865 data-nosnippet>865</a>                <span class="self">self</span>.execute_mutation(<span class="kw-2">&amp;</span>statement, <span class="kw-2">&amp;</span>params)
-<a href=#866 id=866 data-nosnippet>866</a>            }
-<a href=#867 id=867 data-nosnippet>867</a>        }
-<a href=#868 id=868 data-nosnippet>868</a>    }
-<a href=#869 id=869 data-nosnippet>869</a>
-<a href=#870 id=870 data-nosnippet>870</a>    <span class="doccomment">/// Execute a Cypher write statement (Issue #560): `CREATE` / `SET` /
-<a href=#871 id=871 data-nosnippet>871</a>    /// `DELETE` / `DETACH DELETE`.
-<a href=#872 id=872 data-nosnippet>872</a>    ///
-<a href=#873 id=873 data-nosnippet>873</a>    /// Dispatched here (rather than through the read-only `Query` pipeline)
-<a href=#874 id=874 data-nosnippet>874</a>    /// because mutations are applied against the native write APIs so each
-<a href=#875 id=875 data-nosnippet>875</a>    /// records the correct bi-temporal version. Reached only via
-<a href=#876 id=876 data-nosnippet>876</a>    /// [`Self::execute_cypher`] / [`Self::execute_cypher_with_params`]; the MCP
-<a href=#877 id=877 data-nosnippet>877</a>    /// `query` tool rejects mutating clauses before the parser runs
-<a href=#878 id=878 data-nosnippet>878</a>    /// (`crate::query::read_only::detect_mutating_clause`).
-<a href=#879 id=879 data-nosnippet>879</a>    </span><span class="kw">fn </span>execute_mutation(
-<a href=#880 id=880 data-nosnippet>880</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#881 id=881 data-nosnippet>881</a>        statement: <span class="kw-2">&amp;</span><span class="kw">crate</span>::cypher::ast::CypherStatement,
-<a href=#882 id=882 data-nosnippet>882</a>        params: <span class="kw-2">&amp;</span>std::collections::HashMap&lt;String, <span class="kw">crate</span>::cypher::CypherParameterValue&gt;,
-<a href=#883 id=883 data-nosnippet>883</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#884 id=884 data-nosnippet>884</a>        <span class="kw">crate</span>::cypher::mutation::execute(<span class="self">self</span>, statement, params)
-<a href=#885 id=885 data-nosnippet>885</a>    }
-<a href=#886 id=886 data-nosnippet>886</a>
-<a href=#887 id=887 data-nosnippet>887</a>    <span class="doccomment">/// Execute a multi-variable, multi-pattern `MATCH` (Issue #549).
-<a href=#888 id=888 data-nosnippet>888</a>    ///
-<a href=#889 id=889 data-nosnippet>889</a>    /// Delegates to the dedicated [`crate::cypher::multi_pattern`] evaluator,
-<a href=#890 id=890 data-nosnippet>890</a>    /// which binds several named variables per row (carried on
-<a href=#891 id=891 data-nosnippet>891</a>    /// [`QueryRow::bindings`](crate::query::executor::QueryRow::bindings)) --
-<a href=#892 id=892 data-nosnippet>892</a>    /// something the single-entity `Query` pipeline cannot represent. Reached
-<a href=#893 id=893 data-nosnippet>893</a>    /// only for statements the router
-<a href=#894 id=894 data-nosnippet>894</a>    /// ([`crate::cypher::exec::needs_multi_binding`]) classifies as
-<a href=#895 id=895 data-nosnippet>895</a>    /// multi-variable.
-<a href=#896 id=896 data-nosnippet>896</a>    </span><span class="kw">fn </span>execute_multi_pattern(
-<a href=#897 id=897 data-nosnippet>897</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#898 id=898 data-nosnippet>898</a>        statement: <span class="kw-2">&amp;</span><span class="kw">crate</span>::cypher::ast::CypherStatement,
-<a href=#899 id=899 data-nosnippet>899</a>        params: <span class="kw-2">&amp;</span>std::collections::HashMap&lt;String, <span class="kw">crate</span>::cypher::CypherParameterValue&gt;,
-<a href=#900 id=900 data-nosnippet>900</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#901 id=901 data-nosnippet>901</a>        <span class="self">self</span>.execute_multi_pattern_limited(statement, params, <span class="self">self</span>.default_query_limits())
-<a href=#902 id=902 data-nosnippet>902</a>    }
-<a href=#903 id=903 data-nosnippet>903</a>
-<a href=#904 id=904 data-nosnippet>904</a>    <span class="doccomment">/// [`execute_multi_pattern`](Self::execute_multi_pattern) under resolved
-<a href=#905 id=905 data-nosnippet>905</a>    /// resource `limits`: the matcher polls the deadline as it walks, and the
-<a href=#906 id=906 data-nosnippet>906</a>    /// materialized rows go through the same
-<a href=#907 id=907 data-nosnippet>907</a>    /// [`ResourceGuardIterator`](crate::query::executor::ResourceGuardIterator)
-<a href=#908 id=908 data-nosnippet>908</a>    /// as the standard pipeline, for the row and memory dimensions.
-<a href=#909 id=909 data-nosnippet>909</a>    </span><span class="kw">fn </span>execute_multi_pattern_limited(
-<a href=#910 id=910 data-nosnippet>910</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#911 id=911 data-nosnippet>911</a>        statement: <span class="kw-2">&amp;</span><span class="kw">crate</span>::cypher::ast::CypherStatement,
-<a href=#912 id=912 data-nosnippet>912</a>        params: <span class="kw-2">&amp;</span>std::collections::HashMap&lt;String, <span class="kw">crate</span>::cypher::CypherParameterValue&gt;,
-<a href=#913 id=913 data-nosnippet>913</a>        limits: QueryResourceLimits,
-<a href=#914 id=914 data-nosnippet>914</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#915 id=915 data-nosnippet>915</a>        <span class="kw">let </span>results =
-<a href=#916 id=916 data-nosnippet>916</a>            <span class="kw">crate</span>::cypher::multi_pattern::evaluate_limited(<span class="self">self</span>, statement, params, <span class="kw-2">&amp;</span>limits)<span class="question-mark">?</span>;
-<a href=#917 id=917 data-nosnippet>917</a>        <span class="kw">if </span>limits.is_unlimited() {
-<a href=#918 id=918 data-nosnippet>918</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(results);
-<a href=#919 id=919 data-nosnippet>919</a>        }
-<a href=#920 id=920 data-nosnippet>920</a>        <span class="prelude-val">Ok</span>(QueryResults::new(Box::new(
-<a href=#921 id=921 data-nosnippet>921</a>            <span class="kw">crate</span>::query::executor::ResourceGuardIterator::new(
-<a href=#922 id=922 data-nosnippet>922</a>                results.into_iterator(),
-<a href=#923 id=923 data-nosnippet>923</a>                limits,
-<a href=#924 id=924 data-nosnippet>924</a>                <span class="prelude-val">Some</span>(Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.limit_counters)),
-<a href=#925 id=925 data-nosnippet>925</a>            ),
-<a href=#926 id=926 data-nosnippet>926</a>        )))
-<a href=#927 id=927 data-nosnippet>927</a>    }
-<a href=#928 id=928 data-nosnippet>928</a>
-<a href=#929 id=929 data-nosnippet>929</a>    <span class="doccomment">/// The engine-lane limits for a query that carries no per-call override,
-<a href=#930 id=930 data-nosnippet>930</a>    /// from this database's [`EngineQueryLimitsConfig`](crate::query::limits::EngineQueryLimitsConfig).
-<a href=#931 id=931 data-nosnippet>931</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>default_query_limits(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; QueryResourceLimits {
-<a href=#932 id=932 data-nosnippet>932</a>        <span class="comment">// `effective` fails only when a per-call override passes a ceiling;
-<a href=#933 id=933 data-nosnippet>933</a>        // with no override it cannot fail.
-<a href=#934 id=934 data-nosnippet>934</a>        </span><span class="self">self</span>.query_limits.effective(<span class="prelude-val">None</span>).unwrap_or_default()
-<a href=#935 id=935 data-nosnippet>935</a>    }
-<a href=#936 id=936 data-nosnippet>936</a>
-<a href=#937 id=937 data-nosnippet>937</a>    <span class="doccomment">/// The namespace read scope to apply to a Cypher `EXPLAIN` / `PROFILE`
-<a href=#938 id=938 data-nosnippet>938</a>    /// (Issue #3349): the in-statement `USE / IN NAMESPACE` clause lowered onto
-<a href=#939 id=939 data-nosnippet>939</a>    /// the query IR, or [`NamespaceScope::All`](crate::core::namespace::NamespaceScope::All)
-<a href=#940 id=940 data-nosnippet>940</a>    /// (no filter) when the statement carries none. Threading the in-query scope
-<a href=#941 id=941 data-nosnippet>941</a>    /// here (instead of hardcoding `All`) makes a scoped `EXPLAIN` honor the
-<a href=#942 id=942 data-nosnippet>942</a>    /// `NOT_FOUND` contract for an unknown namespace and a scoped `PROFILE`
-<a href=#943 id=943 data-nosnippet>943</a>    /// report per-operator counts for the *scoped* query, never unscoped data.
-<a href=#944 id=944 data-nosnippet>944</a>    </span><span class="kw">fn </span>in_query_scope_or_all(query: <span class="kw-2">&amp;</span>Query) -&gt; <span class="kw">crate</span>::core::namespace::NamespaceScope {
-<a href=#945 id=945 data-nosnippet>945</a>        query
-<a href=#946 id=946 data-nosnippet>946</a>            .scope
-<a href=#947 id=947 data-nosnippet>947</a>            .clone()
-<a href=#948 id=948 data-nosnippet>948</a>            .unwrap_or(<span class="kw">crate</span>::core::namespace::NamespaceScope::All)
-<a href=#949 id=949 data-nosnippet>949</a>    }
-<a href=#950 id=950 data-nosnippet>950</a>
-<a href=#951 id=951 data-nosnippet>951</a>    <span class="doccomment">/// Plan (but do not execute) a Cypher `EXPLAIN` query, returning the
-<a href=#952 id=952 data-nosnippet>952</a>    /// physical plan as a single `plan` text row (Issue #562).
-<a href=#953 id=953 data-nosnippet>953</a>    ///
-<a href=#954 id=954 data-nosnippet>954</a>    /// This mirrors [`Self::execute_query`]'s planner construction but stops
-<a href=#955 id=955 data-nosnippet>955</a>    /// after planning -- no executor is run, so there are no side effects and
-<a href=#956 id=956 data-nosnippet>956</a>    /// the plan is returned even against an empty database.
-<a href=#957 id=957 data-nosnippet>957</a>    ///
-<a href=#958 id=958 data-nosnippet>958</a>    /// Under a namespace read scope (Issue #3349, PR3d) the scope is
-<a href=#959 id=959 data-nosnippet>959</a>    /// [`validate_scope`](Self::validate_scope)d up front so an unknown namespace
-<a href=#960 id=960 data-nosnippet>960</a>    /// is a `NOT_FOUND` (and an empty list an `INVALID_ARGUMENT`) rather than a
-<a href=#961 id=961 data-nosnippet>961</a>    /// silently-accepted plan. Because `EXPLAIN` never executes and the planner
-<a href=#962 id=962 data-nosnippet>962</a>    /// ignores the scope, validation is the complete obligation here — there is
-<a href=#963 id=963 data-nosnippet>963</a>    /// no execution and therefore no cross-namespace leak.
-<a href=#964 id=964 data-nosnippet>964</a>    </span><span class="kw">fn </span>explain_cypher_query(
-<a href=#965 id=965 data-nosnippet>965</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#966 id=966 data-nosnippet>966</a>        query: Query,
-<a href=#967 id=967 data-nosnippet>967</a>        scope: <span class="kw">crate</span>::core::namespace::NamespaceScope,
-<a href=#968 id=968 data-nosnippet>968</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#969 id=969 data-nosnippet>969</a>        <span class="self">self</span>.validate_scope(<span class="kw-2">&amp;</span>scope)<span class="question-mark">?</span>;
-<a href=#970 id=970 data-nosnippet>970</a>        <span class="kw">let </span>planner = QueryPlanner::new(Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.stats), Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current));
-<a href=#971 id=971 data-nosnippet>971</a>        <span class="kw">let </span>physical_plan = planner.plan(query)<span class="question-mark">?</span>;
-<a href=#972 id=972 data-nosnippet>972</a>        <span class="prelude-val">Ok</span>(<span class="self">Self</span>::plan_text_result(<span class="string">"plan"</span>, physical_plan.explain()))
-<a href=#973 id=973 data-nosnippet>973</a>    }
-<a href=#974 id=974 data-nosnippet>974</a>
-<a href=#975 id=975 data-nosnippet>975</a>    <span class="doccomment">/// Execute a Cypher `PROFILE` query with per-operator instrumentation,
-<a href=#976 id=976 data-nosnippet>976</a>    /// returning the plan annotated with executed row counts and timing as a
-<a href=#977 id=977 data-nosnippet>977</a>    /// single `plan` text row (Issue #562).
-<a href=#978 id=978 data-nosnippet>978</a>    ///
-<a href=#979 id=979 data-nosnippet>979</a>    /// The instrumented stream is drained (its data rows discarded -- `PROFILE`
-<a href=#980 id=980 data-nosnippet>980</a>    /// reports statistics, not the query's data, in v1) so the per-operator
-<a href=#981 id=981 data-nosnippet>981</a>    /// counters are fully populated before the annotated plan is rendered.
-<a href=#982 id=982 data-nosnippet>982</a>    ///
-<a href=#983 id=983 data-nosnippet>983</a>    /// Under a namespace read scope (Issue #3349, PR3d) the scope is
-<a href=#984 id=984 data-nosnippet>984</a>    /// [`validate_scope`](Self::validate_scope)d and then applied to the executor
-<a href=#985 id=985 data-nosnippet>985</a>    /// via [`with_namespace_scope`](crate::query::executor::QueryExecutor::with_namespace_scope),
-<a href=#986 id=986 data-nosnippet>986</a>    /// exactly as [`Self::execute_query`] does. `PROFILE` executes the plan to
-<a href=#987 id=987 data-nosnippet>987</a>    /// populate its counters, so it MUST run scoped — otherwise the reported
-<a href=#988 id=988 data-nosnippet>988</a>    /// per-operator row counts / timing would reflect unscoped data across ALL
-<a href=#989 id=989 data-nosnippet>989</a>    /// namespaces (a silent cardinality/timing side channel).
-<a href=#990 id=990 data-nosnippet>990</a>    </span><span class="kw">fn </span>profile_cypher_query(
-<a href=#991 id=991 data-nosnippet>991</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
-<a href=#992 id=992 data-nosnippet>992</a>        query: Query,
-<a href=#993 id=993 data-nosnippet>993</a>        scope: <span class="kw">crate</span>::core::namespace::NamespaceScope,
-<a href=#994 id=994 data-nosnippet>994</a>        limits: QueryResourceLimits,
-<a href=#995 id=995 data-nosnippet>995</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
-<a href=#996 id=996 data-nosnippet>996</a>        <span class="self">self</span>.validate_scope(<span class="kw-2">&amp;</span>scope)<span class="question-mark">?</span>;
-<a href=#997 id=997 data-nosnippet>997</a>        <span class="kw">let </span>planner = QueryPlanner::new(Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.stats), Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current));
-<a href=#998 id=998 data-nosnippet>998</a>        <span class="kw">let </span>physical_plan = planner.plan(query)<span class="question-mark">?</span>;
-<a href=#999 id=999 data-nosnippet>999</a>
-<a href=#1000 id=1000 data-nosnippet>1000</a>        <span class="comment">// PROFILE executes and drains the plan, so it runs under the same
-<a href=#1001 id=1001 data-nosnippet>1001</a>        // limits as the plain query.
-<a href=#1002 id=1002 data-nosnippet>1002</a>        </span><span class="kw">let </span>executor = QueryExecutor::with_config(
-<a href=#1003 id=1003 data-nosnippet>1003</a>            Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current),
-<a href=#1004 id=1004 data-nosnippet>1004</a>            Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.historical),
-<a href=#1005 id=1005 data-nosnippet>1005</a>            ExecutionConfig {
-<a href=#1006 id=1006 data-nosnippet>1006</a>                limits,
-<a href=#1007 id=1007 data-nosnippet>1007</a>                counters: <span class="prelude-val">Some</span>(Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.limit_counters)),
-<a href=#1008 id=1008 data-nosnippet>1008</a>                ..ExecutionConfig::default()
-<a href=#1009 id=1009 data-nosnippet>1009</a>            },
-<a href=#1010 id=1010 data-nosnippet>1010</a>        )
-<a href=#1011 id=1011 data-nosnippet>1011</a>        .with_namespace_scope(scope);
-<a href=#1012 id=1012 data-nosnippet>1012</a>        <span class="kw">let </span>(results, registry) = executor.execute_profiled(<span class="kw-2">&amp;</span>physical_plan)<span class="question-mark">?</span>;
-<a href=#1013 id=1013 data-nosnippet>1013</a>
-<a href=#1014 id=1014 data-nosnippet>1014</a>        <span class="comment">// Fully drain so every operator's counters are populated before render.
-<a href=#1015 id=1015 data-nosnippet>1015</a>        </span><span class="kw">let _ </span>= results.collect_all()<span class="question-mark">?</span>;
-<a href=#1016 id=1016 data-nosnippet>1016</a>
-<a href=#1017 id=1017 data-nosnippet>1017</a>        <span class="kw">let </span>annotations: Vec&lt;String&gt; = registry.iter().map(|op| op.annotation()).collect();
-<a href=#1018 id=1018 data-nosnippet>1018</a>        <span class="prelude-val">Ok</span>(<span class="self">Self</span>::plan_text_result(
-<a href=#1019 id=1019 data-nosnippet>1019</a>            <span class="string">"plan"</span>,
-<a href=#1020 id=1020 data-nosnippet>1020</a>            physical_plan.explain_annotated(<span class="kw-2">&amp;</span>annotations),
-<a href=#1021 id=1021 data-nosnippet>1021</a>        ))
-<a href=#1022 id=1022 data-nosnippet>1022</a>    }
-<a href=#1023 id=1023 data-nosnippet>1023</a>
-<a href=#1024 id=1024 data-nosnippet>1024</a>    <span class="doccomment">/// Wrap a rendered plan string in a single computed-column result row.
-<a href=#1025 id=1025 data-nosnippet>1025</a>    </span><span class="kw">fn </span>plan_text_result(column: <span class="kw-2">&amp;</span>str, text: String) -&gt; QueryResults {
-<a href=#1026 id=1026 data-nosnippet>1026</a>        <span class="kw">let </span>row = <span class="kw">crate</span>::query::executor::QueryRow::from_columns(<span class="macro">vec!</span>[(
-<a href=#1027 id=1027 data-nosnippet>1027</a>            column.to_string(),
-<a href=#1028 id=1028 data-nosnippet>1028</a>            <span class="kw">crate</span>::core::property::PropertyValue::String(std::sync::Arc::from(text.as_str())),
-<a href=#1029 id=1029 data-nosnippet>1029</a>        )]);
-<a href=#1030 id=1030 data-nosnippet>1030</a>        QueryResults::from_rows(<span class="macro">vec!</span>[row])
-<a href=#1031 id=1031 data-nosnippet>1031</a>    }
-<a href=#1032 id=1032 data-nosnippet>1032</a>}
-<a href=#1033 id=1033 data-nosnippet>1033</a>
-<a href=#1034 id=1034 data-nosnippet>1034</a><span class="attr">#[cfg(test)]
-<a href=#1035 id=1035 data-nosnippet>1035</a></span><span class="kw">mod </span>tests_aql;
+<a href=#496 id=496 data-nosnippet>496</a>    /// # Arguments
+<a href=#497 id=497 data-nosnippet>497</a>    ///
+<a href=#498 id=498 data-nosnippet>498</a>    /// * `query_string` - A Cypher query string (e.g., `MATCH (n:Person) RETURN n`)
+<a href=#499 id=499 data-nosnippet>499</a>    ///
+<a href=#500 id=500 data-nosnippet>500</a>    /// # Example
+<a href=#501 id=501 data-nosnippet>501</a>    ///
+<a href=#502 id=502 data-nosnippet>502</a>    /// ```rust,no_run
+<a href=#503 id=503 data-nosnippet>503</a>    /// # use aletheiadb::AletheiaDB;
+<a href=#504 id=504 data-nosnippet>504</a>    /// # fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+<a href=#505 id=505 data-nosnippet>505</a>    /// # let db = AletheiaDB::new()?;
+<a href=#506 id=506 data-nosnippet>506</a>    /// let results = db.execute_cypher("MATCH (n:Person {name: 'Alice'}) RETURN n")?;
+<a href=#507 id=507 data-nosnippet>507</a>    /// for row in results {
+<a href=#508 id=508 data-nosnippet>508</a>    ///     println!("{:?}", row);
+<a href=#509 id=509 data-nosnippet>509</a>    /// }
+<a href=#510 id=510 data-nosnippet>510</a>    /// # Ok(())
+<a href=#511 id=511 data-nosnippet>511</a>    /// # }
+<a href=#512 id=512 data-nosnippet>512</a>    /// ```
+<a href=#513 id=513 data-nosnippet>513</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#514 id=514 data-nosnippet>514</a>    </span><span class="kw">pub fn </span>execute_cypher(<span class="kw-2">&amp;</span><span class="self">self</span>, query_string: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#515 id=515 data-nosnippet>515</a>        <span class="comment">// A standalone `UNWIND` (Issue #559) expands a list into scalar rows
+<a href=#516 id=516 data-nosnippet>516</a>        // that have no `Query`-IR representation, so it is planned into a
+<a href=#517 id=517 data-nosnippet>517</a>        // pre-computed result stream; every other statement lowers to a `Query`
+<a href=#518 id=518 data-nosnippet>518</a>        // executed through the standard pipeline.
+<a href=#519 id=519 data-nosnippet>519</a>        </span><span class="kw">match </span><span class="kw">crate</span>::cypher::plan_cypher(query_string)<span class="question-mark">? </span>{
+<a href=#520 id=520 data-nosnippet>520</a>            <span class="kw">crate</span>::cypher::CypherExecution::Query(query) =&gt; <span class="self">self</span>.execute_query(query),
+<a href=#521 id=521 data-nosnippet>521</a>            <span class="kw">crate</span>::cypher::CypherExecution::Rows(results) =&gt; <span class="prelude-val">Ok</span>(results),
+<a href=#522 id=522 data-nosnippet>522</a>            <span class="kw">crate</span>::cypher::CypherExecution::MultiPattern { statement, params } =&gt; {
+<a href=#523 id=523 data-nosnippet>523</a>                <span class="self">self</span>.execute_multi_pattern(<span class="kw-2">&amp;</span>statement, <span class="kw-2">&amp;</span>params)
+<a href=#524 id=524 data-nosnippet>524</a>            }
+<a href=#525 id=525 data-nosnippet>525</a>            <span class="kw">crate</span>::cypher::CypherExecution::Explain(query) =&gt; {
+<a href=#526 id=526 data-nosnippet>526</a>                <span class="kw">let </span>scope = <span class="self">Self</span>::in_query_scope_or_all(<span class="kw-2">&amp;</span>query);
+<a href=#527 id=527 data-nosnippet>527</a>                <span class="self">self</span>.explain_cypher_query(query, scope)
+<a href=#528 id=528 data-nosnippet>528</a>            }
+<a href=#529 id=529 data-nosnippet>529</a>            <span class="kw">crate</span>::cypher::CypherExecution::Profile(query) =&gt; {
+<a href=#530 id=530 data-nosnippet>530</a>                <span class="kw">let </span>scope = <span class="self">Self</span>::in_query_scope_or_all(<span class="kw-2">&amp;</span>query);
+<a href=#531 id=531 data-nosnippet>531</a>                <span class="self">self</span>.profile_cypher_query(query, scope, <span class="self">self</span>.default_query_limits())
+<a href=#532 id=532 data-nosnippet>532</a>            }
+<a href=#533 id=533 data-nosnippet>533</a>            <span class="kw">crate</span>::cypher::CypherExecution::Mutation { statement, params } =&gt; {
+<a href=#534 id=534 data-nosnippet>534</a>                <span class="self">self</span>.execute_mutation(<span class="kw-2">&amp;</span>statement, <span class="kw-2">&amp;</span>params)
+<a href=#535 id=535 data-nosnippet>535</a>            }
+<a href=#536 id=536 data-nosnippet>536</a>        }
+<a href=#537 id=537 data-nosnippet>537</a>    }
+<a href=#538 id=538 data-nosnippet>538</a>
+<a href=#539 id=539 data-nosnippet>539</a>    <span class="doccomment">/// Execute a Cypher query string with parameter bindings.
+<a href=#540 id=540 data-nosnippet>540</a>    ///
+<a href=#541 id=541 data-nosnippet>541</a>    /// Parameters are bound to `$param` references in the Cypher query,
+<a href=#542 id=542 data-nosnippet>542</a>    /// preventing injection attacks and enabling query reuse.
+<a href=#543 id=543 data-nosnippet>543</a>    ///
+<a href=#544 id=544 data-nosnippet>544</a>    /// # Arguments
+<a href=#545 id=545 data-nosnippet>545</a>    ///
+<a href=#546 id=546 data-nosnippet>546</a>    /// * `query_string` - A Cypher query string with `$param` references
+<a href=#547 id=547 data-nosnippet>547</a>    /// * `params` - A map of parameter names to values
+<a href=#548 id=548 data-nosnippet>548</a>    ///
+<a href=#549 id=549 data-nosnippet>549</a>    /// # Example
+<a href=#550 id=550 data-nosnippet>550</a>    ///
+<a href=#551 id=551 data-nosnippet>551</a>    /// ```rust,no_run
+<a href=#552 id=552 data-nosnippet>552</a>    /// # use aletheiadb::AletheiaDB;
+<a href=#553 id=553 data-nosnippet>553</a>    /// use std::collections::HashMap;
+<a href=#554 id=554 data-nosnippet>554</a>    /// use aletheiadb::cypher::CypherParameterValue;
+<a href=#555 id=555 data-nosnippet>555</a>    ///
+<a href=#556 id=556 data-nosnippet>556</a>    /// # fn main() -&gt; Result&lt;(), Box&lt;dyn std::error::Error&gt;&gt; {
+<a href=#557 id=557 data-nosnippet>557</a>    /// # let db = AletheiaDB::new()?;
+<a href=#558 id=558 data-nosnippet>558</a>    /// let mut params = HashMap::new();
+<a href=#559 id=559 data-nosnippet>559</a>    /// params.insert("name".to_string(), CypherParameterValue::String("Alice".into()));
+<a href=#560 id=560 data-nosnippet>560</a>    ///
+<a href=#561 id=561 data-nosnippet>561</a>    /// let results = db.execute_cypher_with_params(
+<a href=#562 id=562 data-nosnippet>562</a>    ///     "MATCH (n:Person {name: $name}) RETURN n",
+<a href=#563 id=563 data-nosnippet>563</a>    ///     params,
+<a href=#564 id=564 data-nosnippet>564</a>    /// )?;
+<a href=#565 id=565 data-nosnippet>565</a>    /// for row in results {
+<a href=#566 id=566 data-nosnippet>566</a>    ///     println!("{:?}", row);
+<a href=#567 id=567 data-nosnippet>567</a>    /// }
+<a href=#568 id=568 data-nosnippet>568</a>    /// # Ok(())
+<a href=#569 id=569 data-nosnippet>569</a>    /// # }
+<a href=#570 id=570 data-nosnippet>570</a>    /// ```
+<a href=#571 id=571 data-nosnippet>571</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#572 id=572 data-nosnippet>572</a>    </span><span class="kw">pub fn </span>execute_cypher_with_params(
+<a href=#573 id=573 data-nosnippet>573</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#574 id=574 data-nosnippet>574</a>        query_string: <span class="kw-2">&amp;</span>str,
+<a href=#575 id=575 data-nosnippet>575</a>        params: std::collections::HashMap&lt;String, <span class="kw">crate</span>::cypher::CypherParameterValue&gt;,
+<a href=#576 id=576 data-nosnippet>576</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#577 id=577 data-nosnippet>577</a>        <span class="kw">match </span><span class="kw">crate</span>::cypher::plan_cypher_with_params(query_string, params)<span class="question-mark">? </span>{
+<a href=#578 id=578 data-nosnippet>578</a>            <span class="kw">crate</span>::cypher::CypherExecution::Query(query) =&gt; <span class="self">self</span>.execute_query(query),
+<a href=#579 id=579 data-nosnippet>579</a>            <span class="kw">crate</span>::cypher::CypherExecution::Rows(results) =&gt; <span class="prelude-val">Ok</span>(results),
+<a href=#580 id=580 data-nosnippet>580</a>            <span class="kw">crate</span>::cypher::CypherExecution::MultiPattern { statement, params } =&gt; {
+<a href=#581 id=581 data-nosnippet>581</a>                <span class="self">self</span>.execute_multi_pattern(<span class="kw-2">&amp;</span>statement, <span class="kw-2">&amp;</span>params)
+<a href=#582 id=582 data-nosnippet>582</a>            }
+<a href=#583 id=583 data-nosnippet>583</a>            <span class="kw">crate</span>::cypher::CypherExecution::Explain(query) =&gt; {
+<a href=#584 id=584 data-nosnippet>584</a>                <span class="kw">let </span>scope = <span class="self">Self</span>::in_query_scope_or_all(<span class="kw-2">&amp;</span>query);
+<a href=#585 id=585 data-nosnippet>585</a>                <span class="self">self</span>.explain_cypher_query(query, scope)
+<a href=#586 id=586 data-nosnippet>586</a>            }
+<a href=#587 id=587 data-nosnippet>587</a>            <span class="kw">crate</span>::cypher::CypherExecution::Profile(query) =&gt; {
+<a href=#588 id=588 data-nosnippet>588</a>                <span class="kw">let </span>scope = <span class="self">Self</span>::in_query_scope_or_all(<span class="kw-2">&amp;</span>query);
+<a href=#589 id=589 data-nosnippet>589</a>                <span class="self">self</span>.profile_cypher_query(query, scope, <span class="self">self</span>.default_query_limits())
+<a href=#590 id=590 data-nosnippet>590</a>            }
+<a href=#591 id=591 data-nosnippet>591</a>            <span class="kw">crate</span>::cypher::CypherExecution::Mutation { statement, params } =&gt; {
+<a href=#592 id=592 data-nosnippet>592</a>                <span class="self">self</span>.execute_mutation(<span class="kw-2">&amp;</span>statement, <span class="kw-2">&amp;</span>params)
+<a href=#593 id=593 data-nosnippet>593</a>            }
+<a href=#594 id=594 data-nosnippet>594</a>        }
+<a href=#595 id=595 data-nosnippet>595</a>    }
+<a href=#596 id=596 data-nosnippet>596</a>
+<a href=#597 id=597 data-nosnippet>597</a>    <span class="doccomment">/// Execute a Cypher string scoped to a namespace read scope (Issue #3349,
+<a href=#598 id=598 data-nosnippet>598</a>    /// PR3d). See [`execute_aql_scoped`](Self::execute_aql_scoped) for the
+<a href=#599 id=599 data-nosnippet>599</a>    /// filtering/boundary semantics.
+<a href=#600 id=600 data-nosnippet>600</a>    ///
+<a href=#601 id=601 data-nosnippet>601</a>    /// # Errors
+<a href=#602 id=602 data-nosnippet>602</a>    ///
+<a href=#603 id=603 data-nosnippet>603</a>    /// - `NOT_FOUND` / `INVALID_ARGUMENT` for an invalid `scope`.
+<a href=#604 id=604 data-nosnippet>604</a>    /// - `UnsupportedFeature` when a **restricting** (non-`All`) scope is
+<a href=#605 id=605 data-nosnippet>605</a>    ///   combined with an execution shape the v1 scope machinery does not thread
+<a href=#606 id=606 data-nosnippet>606</a>    ///   through (the multi-variable-binding evaluator, or a mutation) — a
+<a href=#607 id=607 data-nosnippet>607</a>    ///   structured error, never a silently-unscoped result (design §6).
+<a href=#608 id=608 data-nosnippet>608</a>    /// - The parse / execution errors of [`execute_cypher`](Self::execute_cypher).
+<a href=#609 id=609 data-nosnippet>609</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#610 id=610 data-nosnippet>610</a>    </span><span class="kw">pub fn </span>execute_cypher_scoped(
+<a href=#611 id=611 data-nosnippet>611</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#612 id=612 data-nosnippet>612</a>        query_string: <span class="kw-2">&amp;</span>str,
+<a href=#613 id=613 data-nosnippet>613</a>        scope: <span class="kw">crate</span>::core::namespace::NamespaceScope,
+<a href=#614 id=614 data-nosnippet>614</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#615 id=615 data-nosnippet>615</a>        <span class="self">self</span>.execute_cypher_execution_reconciled(
+<a href=#616 id=616 data-nosnippet>616</a>            <span class="kw">crate</span>::cypher::plan_cypher(query_string)<span class="question-mark">?</span>,
+<a href=#617 id=617 data-nosnippet>617</a>            <span class="prelude-val">Some</span>(scope),
+<a href=#618 id=618 data-nosnippet>618</a>        )
+<a href=#619 id=619 data-nosnippet>619</a>    }
+<a href=#620 id=620 data-nosnippet>620</a>
+<a href=#621 id=621 data-nosnippet>621</a>    <span class="doccomment">/// Execute a Cypher string reconciling a *programmatic* namespace scope with
+<a href=#622 id=622 data-nosnippet>622</a>    /// the statement's own in-query `USE / IN NAMESPACE` clause (Issue #3349).
+<a href=#623 id=623 data-nosnippet>623</a>    ///
+<a href=#624 id=624 data-nosnippet>624</a>    /// Historically the MCP / HTTP `query` tool's entry point (`Some(scope)`
+<a href=#625 id=625 data-nosnippet>625</a>    /// when the `namespace` request parameter is present, `None` when
+<a href=#626 id=626 data-nosnippet>626</a>    /// omitted); the MCP `query` tool now calls
+<a href=#627 id=627 data-nosnippet>627</a>    /// [`execute_cypher_execution_reconciled_limited`](Self::execute_cypher_execution_reconciled_limited)
+<a href=#628 id=628 data-nosnippet>628</a>    /// on a plan it has checked for writes (Issue #3368), so this DB-config-resolved-limits sibling is
+<a href=#629 id=629 data-nosnippet>629</a>    /// kept `#[allow(dead_code)]` for API parity with
+<a href=#630 id=630 data-nosnippet>630</a>    /// [`execute_aql_reconciled`](Self::execute_aql_reconciled) (still reached
+<a href=#631 id=631 data-nosnippet>631</a>    /// via [`execute_aql_scoped`](Self::execute_aql_scoped) — Cypher's
+<a href=#632 id=632 data-nosnippet>632</a>    /// scoped/`EXPLAIN`/`PROFILE` entry points bypass this string-level
+<a href=#633 id=633 data-nosnippet>633</a>    /// wrapper and call
+<a href=#634 id=634 data-nosnippet>634</a>    /// [`execute_cypher_execution_reconciled`](Self::execute_cypher_execution_reconciled)
+<a href=#635 id=635 data-nosnippet>635</a>    /// directly on an already-planned [`crate::cypher::CypherExecution`]) and
+<a href=#636 id=636 data-nosnippet>636</a>    /// as a stable direct-Rust-API surface for a future caller that wants
+<a href=#637 id=637 data-nosnippet>637</a>    /// DB-config resolution rather than caller-supplied limits. See
+<a href=#638 id=638 data-nosnippet>638</a>    /// [`execute_aql_reconciled`](Self::execute_aql_reconciled) for the
+<a href=#639 id=639 data-nosnippet>639</a>    /// reconciliation contract.
+<a href=#640 id=640 data-nosnippet>640</a>    ///
+<a href=#641 id=641 data-nosnippet>641</a>    /// # Errors
+<a href=#642 id=642 data-nosnippet>642</a>    ///
+<a href=#643 id=643 data-nosnippet>643</a>    /// As [`execute_cypher_scoped`](Self::execute_cypher_scoped).
+<a href=#644 id=644 data-nosnippet>644</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#645 id=645 data-nosnippet>645</a>    #[allow(dead_code)]
+<a href=#646 id=646 data-nosnippet>646</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>execute_cypher_reconciled(
+<a href=#647 id=647 data-nosnippet>647</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#648 id=648 data-nosnippet>648</a>        query_string: <span class="kw-2">&amp;</span>str,
+<a href=#649 id=649 data-nosnippet>649</a>        programmatic: <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::core::namespace::NamespaceScope&gt;,
+<a href=#650 id=650 data-nosnippet>650</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#651 id=651 data-nosnippet>651</a>        <span class="self">self</span>.execute_cypher_execution_reconciled(
+<a href=#652 id=652 data-nosnippet>652</a>            <span class="kw">crate</span>::cypher::plan_cypher(query_string)<span class="question-mark">?</span>,
+<a href=#653 id=653 data-nosnippet>653</a>            programmatic,
+<a href=#654 id=654 data-nosnippet>654</a>        )
+<a href=#655 id=655 data-nosnippet>655</a>    }
+<a href=#656 id=656 data-nosnippet>656</a>
+<a href=#657 id=657 data-nosnippet>657</a>    <span class="doccomment">/// Parameterized counterpart to
+<a href=#658 id=658 data-nosnippet>658</a>    /// [`execute_cypher_reconciled`](Self::execute_cypher_reconciled)
+<a href=#659 id=659 data-nosnippet>659</a>    /// (Issue #3349). See that method's doc for why this is
+<a href=#660 id=660 data-nosnippet>660</a>    /// `#[allow(dead_code)]` since Issue #3368.
+<a href=#661 id=661 data-nosnippet>661</a>    ///
+<a href=#662 id=662 data-nosnippet>662</a>    /// # Errors
+<a href=#663 id=663 data-nosnippet>663</a>    ///
+<a href=#664 id=664 data-nosnippet>664</a>    /// As [`execute_cypher_scoped`](Self::execute_cypher_scoped).
+<a href=#665 id=665 data-nosnippet>665</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#666 id=666 data-nosnippet>666</a>    #[allow(dead_code)]
+<a href=#667 id=667 data-nosnippet>667</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>execute_cypher_with_params_reconciled(
+<a href=#668 id=668 data-nosnippet>668</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#669 id=669 data-nosnippet>669</a>        query_string: <span class="kw-2">&amp;</span>str,
+<a href=#670 id=670 data-nosnippet>670</a>        params: std::collections::HashMap&lt;String, <span class="kw">crate</span>::cypher::CypherParameterValue&gt;,
+<a href=#671 id=671 data-nosnippet>671</a>        programmatic: <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::core::namespace::NamespaceScope&gt;,
+<a href=#672 id=672 data-nosnippet>672</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#673 id=673 data-nosnippet>673</a>        <span class="self">self</span>.execute_cypher_execution_reconciled(
+<a href=#674 id=674 data-nosnippet>674</a>            <span class="kw">crate</span>::cypher::plan_cypher_with_params(query_string, params)<span class="question-mark">?</span>,
+<a href=#675 id=675 data-nosnippet>675</a>            programmatic,
+<a href=#676 id=676 data-nosnippet>676</a>        )
+<a href=#677 id=677 data-nosnippet>677</a>    }
+<a href=#678 id=678 data-nosnippet>678</a>
+<a href=#679 id=679 data-nosnippet>679</a>    <span class="doccomment">/// Execute a parameterized Cypher string scoped to a namespace read scope
+<a href=#680 id=680 data-nosnippet>680</a>    /// (Issue #3349, PR3d). See [`execute_cypher_scoped`](Self::execute_cypher_scoped).
+<a href=#681 id=681 data-nosnippet>681</a>    ///
+<a href=#682 id=682 data-nosnippet>682</a>    /// # Errors
+<a href=#683 id=683 data-nosnippet>683</a>    ///
+<a href=#684 id=684 data-nosnippet>684</a>    /// As [`execute_cypher_scoped`](Self::execute_cypher_scoped).
+<a href=#685 id=685 data-nosnippet>685</a>    </span><span class="attr">#[must_use = <span class="string">"this Result must be used; ignoring errors can lead to silent failures"</span>]
+<a href=#686 id=686 data-nosnippet>686</a>    </span><span class="kw">pub fn </span>execute_cypher_with_params_scoped(
+<a href=#687 id=687 data-nosnippet>687</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#688 id=688 data-nosnippet>688</a>        query_string: <span class="kw-2">&amp;</span>str,
+<a href=#689 id=689 data-nosnippet>689</a>        params: std::collections::HashMap&lt;String, <span class="kw">crate</span>::cypher::CypherParameterValue&gt;,
+<a href=#690 id=690 data-nosnippet>690</a>        scope: <span class="kw">crate</span>::core::namespace::NamespaceScope,
+<a href=#691 id=691 data-nosnippet>691</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#692 id=692 data-nosnippet>692</a>        <span class="self">self</span>.execute_cypher_execution_reconciled(
+<a href=#693 id=693 data-nosnippet>693</a>            <span class="kw">crate</span>::cypher::plan_cypher_with_params(query_string, params)<span class="question-mark">?</span>,
+<a href=#694 id=694 data-nosnippet>694</a>            <span class="prelude-val">Some</span>(scope),
+<a href=#695 id=695 data-nosnippet>695</a>        )
+<a href=#696 id=696 data-nosnippet>696</a>    }
+<a href=#697 id=697 data-nosnippet>697</a>
+<a href=#698 id=698 data-nosnippet>698</a>    <span class="doccomment">/// Reconcile a programmatic namespace scope with a planned
+<a href=#699 id=699 data-nosnippet>699</a>    /// [`CypherExecution`]'s in-query `USE / IN NAMESPACE` clause, then run it
+<a href=#700 id=700 data-nosnippet>700</a>    /// under the effective scope (Issue #3349).
+<a href=#701 id=701 data-nosnippet>701</a>    ///
+<a href=#702 id=702 data-nosnippet>702</a>    /// First the in-query clause `C` is extracted (already lowered for the
+<a href=#703 id=703 data-nosnippet>703</a>    /// single-`Query`/EXPLAIN/PROFILE arms; lowered on demand for the
+<a href=#704 id=704 data-nosnippet>704</a>    /// multi-variable evaluator) and folded with the programmatic scope `P` via
+<a href=#705 id=705 data-nosnippet>705</a>    /// [`reconcile_namespace_scope`](crate::core::namespace::reconcile_namespace_scope):
+<a href=#706 id=706 data-nosnippet>706</a>    /// omitted+none ⇒ fail-closed `default`-only; omitted+clause ⇒ the clause;
+<a href=#707 id=707 data-nosnippet>707</a>    /// explicit ⇒ a hard ceiling that must be semantically identical to any
+<a href=#708 id=708 data-nosnippet>708</a>    /// clause, else [`NamespaceError::ScopeConflict`](crate::core::namespace::NamespaceError::ScopeConflict)
+<a href=#709 id=709 data-nosnippet>709</a>    /// (`INVALID_ARGUMENT`). This is the SAME decision the AQL path takes, so the
+<a href=#710 id=710 data-nosnippet>710</a>    /// two surfaces cannot diverge.
+<a href=#711 id=711 data-nosnippet>711</a>    ///
+<a href=#712 id=712 data-nosnippet>712</a>    /// The single-entity `Query` pipeline then runs through
+<a href=#713 id=713 data-nosnippet>713</a>    /// [`Self::execute_query`], which validates the effective scope and applies
+<a href=#714 id=714 data-nosnippet>714</a>    /// the source-leaf filter + traversal boundary via the standard executor.
+<a href=#715 id=715 data-nosnippet>715</a>    /// `EXPLAIN` and `PROFILE` thread the effective scope explicitly (they build
+<a href=#716 id=716 data-nosnippet>716</a>    /// their own planner / executor rather than going through `execute_query`):
+<a href=#717 id=717 data-nosnippet>717</a>    /// both first [`validate_scope`](Self::validate_scope) it (unknown ns ⇒
+<a href=#718 id=718 data-nosnippet>718</a>    /// `NOT_FOUND`, empty list ⇒ `INVALID_ARGUMENT`), and `PROFILE` additionally
+<a href=#719 id=719 data-nosnippet>719</a>    /// executes the plan under
+<a href=#720 id=720 data-nosnippet>720</a>    /// [`with_namespace_scope`](crate::query::executor::QueryExecutor::with_namespace_scope)
+<a href=#721 id=721 data-nosnippet>721</a>    /// so its per-operator row counts / timing reflect the **scoped** query, not
+<a href=#722 id=722 data-nosnippet>722</a>    /// unscoped data. `EXPLAIN` only plans (no execution) so validation is
+<a href=#723 id=723 data-nosnippet>723</a>    /// sufficient — no execution means no cross-namespace leak. A standalone
+<a href=#724 id=724 data-nosnippet>724</a>    /// `UNWIND` (`Rows`) yields scalar rows with no graph entities, so the scope
+<a href=#725 id=725 data-nosnippet>725</a>    /// only needs validating — there is nothing to filter. The
+<a href=#726 id=726 data-nosnippet>726</a>    /// multi-variable-binding evaluator and mutation paths do not thread scope in
+<a href=#727 id=727 data-nosnippet>727</a>    /// v1: under a **restricting** effective scope they return a structured
+<a href=#728 id=728 data-nosnippet>728</a>    /// `UnsupportedFeature` (never silently unscoped); under `All` (the no-op
+<a href=#729 id=729 data-nosnippet>729</a>    /// selector) they run unchanged.
+<a href=#730 id=730 data-nosnippet>730</a>    </span><span class="kw">fn </span>execute_cypher_execution_reconciled(
+<a href=#731 id=731 data-nosnippet>731</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#732 id=732 data-nosnippet>732</a>        execution: <span class="kw">crate</span>::cypher::CypherExecution,
+<a href=#733 id=733 data-nosnippet>733</a>        programmatic: <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::core::namespace::NamespaceScope&gt;,
+<a href=#734 id=734 data-nosnippet>734</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#735 id=735 data-nosnippet>735</a>        <span class="self">self</span>.execute_cypher_execution_reconciled_inner(execution, programmatic, <span class="prelude-val">None</span>)
+<a href=#736 id=736 data-nosnippet>736</a>    }
+<a href=#737 id=737 data-nosnippet>737</a>
+<a href=#738 id=738 data-nosnippet>738</a>    <span class="doccomment">/// [`execute_cypher_execution_reconciled`](Self::execute_cypher_execution_reconciled),
+<a href=#739 id=739 data-nosnippet>739</a>    /// but the `CypherExecution::Query` arm runs under already-resolved
+<a href=#740 id=740 data-nosnippet>740</a>    /// engine-lane resource `limits` (Issue #3368) via
+<a href=#741 id=741 data-nosnippet>741</a>    /// [`execute_query_with_resolved_limits`](Self::execute_query_with_resolved_limits)
+<a href=#742 id=742 data-nosnippet>742</a>    /// instead of `execute_query`. The other arms (`EXPLAIN`/`PROFILE`/
+<a href=#743 id=743 data-nosnippet>743</a>    /// multi-variable/mutation) never went through `execute_query`, so they
+<a href=#744 id=744 data-nosnippet>744</a>    /// are unaffected — unchanged from the non-limited sibling.
+<a href=#745 id=745 data-nosnippet>745</a>    ///
+<a href=#746 id=746 data-nosnippet>746</a>    /// The MCP `query` tool plans the statement itself, refuses a write plan
+<a href=#747 id=747 data-nosnippet>747</a>    /// ([`crate::cypher::CypherExecution::write_clause`]), and then runs the
+<a href=#748 id=748 data-nosnippet>748</a>    /// plan through here (Issue #3368).
+<a href=#749 id=749 data-nosnippet>749</a>    </span><span class="attr">#[cfg_attr(not(feature = <span class="string">"mcp-server"</span>), allow(dead_code))]
+<a href=#750 id=750 data-nosnippet>750</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>execute_cypher_execution_reconciled_limited(
+<a href=#751 id=751 data-nosnippet>751</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#752 id=752 data-nosnippet>752</a>        execution: <span class="kw">crate</span>::cypher::CypherExecution,
+<a href=#753 id=753 data-nosnippet>753</a>        programmatic: <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::core::namespace::NamespaceScope&gt;,
+<a href=#754 id=754 data-nosnippet>754</a>        limits: QueryResourceLimits,
+<a href=#755 id=755 data-nosnippet>755</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#756 id=756 data-nosnippet>756</a>        <span class="self">self</span>.execute_cypher_execution_reconciled_inner(execution, programmatic, <span class="prelude-val">Some</span>(limits))
+<a href=#757 id=757 data-nosnippet>757</a>    }
+<a href=#758 id=758 data-nosnippet>758</a>
+<a href=#759 id=759 data-nosnippet>759</a>    <span class="doccomment">/// Shared implementation for
+<a href=#760 id=760 data-nosnippet>760</a>    /// [`execute_cypher_execution_reconciled`](Self::execute_cypher_execution_reconciled)
+<a href=#761 id=761 data-nosnippet>761</a>    /// and
+<a href=#762 id=762 data-nosnippet>762</a>    /// [`execute_cypher_execution_reconciled_limited`](Self::execute_cypher_execution_reconciled_limited).
+<a href=#763 id=763 data-nosnippet>763</a>    ///
+<a href=#764 id=764 data-nosnippet>764</a>    /// First the in-query clause `C` is extracted (already lowered for the
+<a href=#765 id=765 data-nosnippet>765</a>    /// single-`Query`/EXPLAIN/PROFILE arms; lowered on demand for the
+<a href=#766 id=766 data-nosnippet>766</a>    /// multi-variable evaluator) and folded with the programmatic scope `P` via
+<a href=#767 id=767 data-nosnippet>767</a>    /// [`reconcile_namespace_scope`](crate::core::namespace::reconcile_namespace_scope):
+<a href=#768 id=768 data-nosnippet>768</a>    /// omitted+none ⇒ fail-closed `default`-only; omitted+clause ⇒ the clause;
+<a href=#769 id=769 data-nosnippet>769</a>    /// explicit ⇒ a hard ceiling that must be semantically identical to any
+<a href=#770 id=770 data-nosnippet>770</a>    /// clause, else [`NamespaceError::ScopeConflict`](crate::core::namespace::NamespaceError::ScopeConflict)
+<a href=#771 id=771 data-nosnippet>771</a>    /// (`INVALID_ARGUMENT`). This is the SAME decision the AQL path takes, so the
+<a href=#772 id=772 data-nosnippet>772</a>    /// two surfaces cannot diverge.
+<a href=#773 id=773 data-nosnippet>773</a>    ///
+<a href=#774 id=774 data-nosnippet>774</a>    /// The single-entity `Query` pipeline then runs through
+<a href=#775 id=775 data-nosnippet>775</a>    /// [`Self::execute_query`] (or, when `limits` is supplied,
+<a href=#776 id=776 data-nosnippet>776</a>    /// [`Self::execute_query_with_resolved_limits`]), which validates the
+<a href=#777 id=777 data-nosnippet>777</a>    /// effective scope and applies the source-leaf filter + traversal boundary
+<a href=#778 id=778 data-nosnippet>778</a>    /// via the standard executor. `EXPLAIN` and `PROFILE` thread the effective
+<a href=#779 id=779 data-nosnippet>779</a>    /// scope explicitly (they build their own planner / executor rather than
+<a href=#780 id=780 data-nosnippet>780</a>    /// going through `execute_query`): both first
+<a href=#781 id=781 data-nosnippet>781</a>    /// [`validate_scope`](Self::validate_scope) it (unknown ns ⇒ `NOT_FOUND`,
+<a href=#782 id=782 data-nosnippet>782</a>    /// empty list ⇒ `INVALID_ARGUMENT`), and `PROFILE` additionally executes
+<a href=#783 id=783 data-nosnippet>783</a>    /// the plan under
+<a href=#784 id=784 data-nosnippet>784</a>    /// [`with_namespace_scope`](crate::query::executor::QueryExecutor::with_namespace_scope)
+<a href=#785 id=785 data-nosnippet>785</a>    /// so its per-operator row counts / timing reflect the **scoped** query, not
+<a href=#786 id=786 data-nosnippet>786</a>    /// unscoped data. `EXPLAIN` only plans (no execution) so validation is
+<a href=#787 id=787 data-nosnippet>787</a>    /// sufficient — no execution means no cross-namespace leak. A standalone
+<a href=#788 id=788 data-nosnippet>788</a>    /// `UNWIND` (`Rows`) yields scalar rows with no graph entities, so the scope
+<a href=#789 id=789 data-nosnippet>789</a>    /// only needs validating — there is nothing to filter. The
+<a href=#790 id=790 data-nosnippet>790</a>    /// multi-variable-binding evaluator and mutation paths do not thread scope in
+<a href=#791 id=791 data-nosnippet>791</a>    /// v1: under a **restricting** effective scope they return a structured
+<a href=#792 id=792 data-nosnippet>792</a>    /// `UnsupportedFeature` (never silently unscoped); under `All` (the no-op
+<a href=#793 id=793 data-nosnippet>793</a>    /// selector) they run unchanged.
+<a href=#794 id=794 data-nosnippet>794</a>    </span><span class="kw">fn </span>execute_cypher_execution_reconciled_inner(
+<a href=#795 id=795 data-nosnippet>795</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#796 id=796 data-nosnippet>796</a>        execution: <span class="kw">crate</span>::cypher::CypherExecution,
+<a href=#797 id=797 data-nosnippet>797</a>        programmatic: <span class="prelude-ty">Option</span>&lt;<span class="kw">crate</span>::core::namespace::NamespaceScope&gt;,
+<a href=#798 id=798 data-nosnippet>798</a>        limits: <span class="prelude-ty">Option</span>&lt;QueryResourceLimits&gt;,
+<a href=#799 id=799 data-nosnippet>799</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#800 id=800 data-nosnippet>800</a>        <span class="kw">use </span><span class="kw">crate</span>::core::namespace::{NamespaceScope, reconcile_namespace_scope};
+<a href=#801 id=801 data-nosnippet>801</a>        <span class="kw">use </span><span class="kw">crate</span>::cypher::CypherExecution;
+<a href=#802 id=802 data-nosnippet>802</a>
+<a href=#803 id=803 data-nosnippet>803</a>        <span class="comment">// Extract the in-query scope `C` (already lowered + name-validated) from
+<a href=#804 id=804 data-nosnippet>804</a>        // the planned execution. For the single-`Query`/EXPLAIN/PROFILE arms the
+<a href=#805 id=805 data-nosnippet>805</a>        // converter has stamped it onto `query.scope`; the multi-variable
+<a href=#806 id=806 data-nosnippet>806</a>        // evaluator keeps the raw clause on the statement, so lower it here
+<a href=#807 id=807 data-nosnippet>807</a>        // through the SAME converter (a malformed name surfaces as
+<a href=#808 id=808 data-nosnippet>808</a>        // `INVALID_ARGUMENT`, exactly as on the other arms).
+<a href=#809 id=809 data-nosnippet>809</a>        </span><span class="kw">let </span>in_query: <span class="prelude-ty">Option</span>&lt;NamespaceScope&gt; = <span class="kw">match </span><span class="kw-2">&amp;</span>execution {
+<a href=#810 id=810 data-nosnippet>810</a>            CypherExecution::Query(q)
+<a href=#811 id=811 data-nosnippet>811</a>            | CypherExecution::Explain(q)
+<a href=#812 id=812 data-nosnippet>812</a>            | CypherExecution::Profile(q) =&gt; q.scope.clone(),
+<a href=#813 id=813 data-nosnippet>813</a>            CypherExecution::MultiPattern { statement, .. } =&gt; {
+<a href=#814 id=814 data-nosnippet>814</a>                <span class="kw">crate</span>::cypher::CypherConverter::convert_namespace_clause(
+<a href=#815 id=815 data-nosnippet>815</a>                    <span class="kw">crate</span>::cypher::statement_namespace(statement),
+<a href=#816 id=816 data-nosnippet>816</a>                )<span class="question-mark">?
+<a href=#817 id=817 data-nosnippet>817</a>            </span>}
+<a href=#818 id=818 data-nosnippet>818</a>            CypherExecution::Mutation { .. } | CypherExecution::Rows(<span class="kw">_</span>) =&gt; <span class="prelude-val">None</span>,
+<a href=#819 id=819 data-nosnippet>819</a>        };
+<a href=#820 id=820 data-nosnippet>820</a>
+<a href=#821 id=821 data-nosnippet>821</a>        <span class="comment">// Reconcile the programmatic ceiling `P` with the in-query clause `C`
+<a href=#822 id=822 data-nosnippet>822</a>        // (Issue #3349): omitted+none ⇒ fail-closed `default`-only; omitted+clause
+<a href=#823 id=823 data-nosnippet>823</a>        // ⇒ the clause; explicit ⇒ a ceiling that must be semantically identical
+<a href=#824 id=824 data-nosnippet>824</a>        // to any clause (else `ScopeConflict`/`INVALID_ARGUMENT`). This is the
+<a href=#825 id=825 data-nosnippet>825</a>        // single decision point shared with the AQL path — the two surfaces can
+<a href=#826 id=826 data-nosnippet>826</a>        // no longer diverge.
+<a href=#827 id=827 data-nosnippet>827</a>        </span><span class="kw">let </span>scope = reconcile_namespace_scope(programmatic, in_query)<span class="question-mark">?</span>;
+<a href=#828 id=828 data-nosnippet>828</a>
+<a href=#829 id=829 data-nosnippet>829</a>        <span class="kw">let </span>restricting = !<span class="macro">matches!</span>(scope, NamespaceScope::All);
+<a href=#830 id=830 data-nosnippet>830</a>        <span class="kw">match </span>execution {
+<a href=#831 id=831 data-nosnippet>831</a>            CypherExecution::Query(<span class="kw-2">mut </span>query) =&gt; {
+<a href=#832 id=832 data-nosnippet>832</a>                query.scope = <span class="prelude-val">Some</span>(scope);
+<a href=#833 id=833 data-nosnippet>833</a>                <span class="kw">match </span>limits {
+<a href=#834 id=834 data-nosnippet>834</a>                    <span class="prelude-val">Some</span>(limits) =&gt; <span class="self">self</span>.execute_query_with_resolved_limits(query, limits),
+<a href=#835 id=835 data-nosnippet>835</a>                    <span class="prelude-val">None </span>=&gt; <span class="self">self</span>.execute_query(query),
+<a href=#836 id=836 data-nosnippet>836</a>                }
+<a href=#837 id=837 data-nosnippet>837</a>            }
+<a href=#838 id=838 data-nosnippet>838</a>            CypherExecution::Explain(query) =&gt; <span class="self">self</span>.explain_cypher_query(query, scope),
+<a href=#839 id=839 data-nosnippet>839</a>            CypherExecution::Profile(query) =&gt; {
+<a href=#840 id=840 data-nosnippet>840</a>                <span class="kw">let </span>limits = limits.unwrap_or_else(|| <span class="self">self</span>.default_query_limits());
+<a href=#841 id=841 data-nosnippet>841</a>                <span class="self">self</span>.profile_cypher_query(query, scope, limits)
+<a href=#842 id=842 data-nosnippet>842</a>            }
+<a href=#843 id=843 data-nosnippet>843</a>            CypherExecution::Rows(results) =&gt; {
+<a href=#844 id=844 data-nosnippet>844</a>                <span class="comment">// Scalar UNWIND rows carry no graph entities; validate the scope
+<a href=#845 id=845 data-nosnippet>845</a>                // (an unknown ns is still `NOT_FOUND`, never silently ignored)
+<a href=#846 id=846 data-nosnippet>846</a>                // then return the rows unchanged.
+<a href=#847 id=847 data-nosnippet>847</a>                </span><span class="self">self</span>.validate_scope(<span class="kw-2">&amp;</span>scope)<span class="question-mark">?</span>;
+<a href=#848 id=848 data-nosnippet>848</a>                <span class="prelude-val">Ok</span>(results)
+<a href=#849 id=849 data-nosnippet>849</a>            }
+<a href=#850 id=850 data-nosnippet>850</a>            CypherExecution::MultiPattern { statement, params } =&gt; {
+<a href=#851 id=851 data-nosnippet>851</a>                <span class="kw">if </span>restricting {
+<a href=#852 id=852 data-nosnippet>852</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">crate</span>::cypher::CypherError::UnsupportedFeature(
+<a href=#853 id=853 data-nosnippet>853</a>                        <span class="string">"namespace scoping is not supported by the multi-variable pattern \
+<a href=#854 id=854 data-nosnippet>854</a>                         evaluator in v1; scope a single-variable MATCH, or pass \"all\" to run \
+<a href=#855 id=855 data-nosnippet>855</a>                         unscoped"
+<a href=#856 id=856 data-nosnippet>856</a>                            </span>.to_string(),
+<a href=#857 id=857 data-nosnippet>857</a>                    )
+<a href=#858 id=858 data-nosnippet>858</a>                    .into());
+<a href=#859 id=859 data-nosnippet>859</a>                }
+<a href=#860 id=860 data-nosnippet>860</a>                <span class="kw">let </span>limits = limits.unwrap_or_else(|| <span class="self">self</span>.default_query_limits());
+<a href=#861 id=861 data-nosnippet>861</a>                <span class="self">self</span>.execute_multi_pattern_limited(<span class="kw-2">&amp;</span>statement, <span class="kw-2">&amp;</span>params, limits)
+<a href=#862 id=862 data-nosnippet>862</a>            }
+<a href=#863 id=863 data-nosnippet>863</a>            CypherExecution::Mutation { statement, params } =&gt; {
+<a href=#864 id=864 data-nosnippet>864</a>                <span class="kw">if </span>restricting {
+<a href=#865 id=865 data-nosnippet>865</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">crate</span>::cypher::CypherError::UnsupportedFeature(
+<a href=#866 id=866 data-nosnippet>866</a>                        <span class="string">"a namespace read scope cannot be applied to a mutating Cypher statement"
+<a href=#867 id=867 data-nosnippet>867</a>                            </span>.to_string(),
+<a href=#868 id=868 data-nosnippet>868</a>                    )
+<a href=#869 id=869 data-nosnippet>869</a>                    .into());
+<a href=#870 id=870 data-nosnippet>870</a>                }
+<a href=#871 id=871 data-nosnippet>871</a>                <span class="self">self</span>.execute_mutation(<span class="kw-2">&amp;</span>statement, <span class="kw-2">&amp;</span>params)
+<a href=#872 id=872 data-nosnippet>872</a>            }
+<a href=#873 id=873 data-nosnippet>873</a>        }
+<a href=#874 id=874 data-nosnippet>874</a>    }
+<a href=#875 id=875 data-nosnippet>875</a>
+<a href=#876 id=876 data-nosnippet>876</a>    <span class="doccomment">/// Execute a Cypher write statement (Issue #560): `CREATE` / `SET` /
+<a href=#877 id=877 data-nosnippet>877</a>    /// `DELETE` / `DETACH DELETE`.
+<a href=#878 id=878 data-nosnippet>878</a>    ///
+<a href=#879 id=879 data-nosnippet>879</a>    /// Dispatched here (rather than through the read-only `Query` pipeline)
+<a href=#880 id=880 data-nosnippet>880</a>    /// because mutations are applied against the native write APIs so each
+<a href=#881 id=881 data-nosnippet>881</a>    /// records the correct bi-temporal version. Reached only via
+<a href=#882 id=882 data-nosnippet>882</a>    /// [`Self::execute_cypher`] / [`Self::execute_cypher_with_params`]; the MCP
+<a href=#883 id=883 data-nosnippet>883</a>    /// `query` tool rejects mutating clauses before the parser runs
+<a href=#884 id=884 data-nosnippet>884</a>    /// (`crate::query::read_only::detect_mutating_clause`).
+<a href=#885 id=885 data-nosnippet>885</a>    </span><span class="kw">fn </span>execute_mutation(
+<a href=#886 id=886 data-nosnippet>886</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#887 id=887 data-nosnippet>887</a>        statement: <span class="kw-2">&amp;</span><span class="kw">crate</span>::cypher::ast::CypherStatement,
+<a href=#888 id=888 data-nosnippet>888</a>        params: <span class="kw-2">&amp;</span>std::collections::HashMap&lt;String, <span class="kw">crate</span>::cypher::CypherParameterValue&gt;,
+<a href=#889 id=889 data-nosnippet>889</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#890 id=890 data-nosnippet>890</a>        <span class="kw">crate</span>::cypher::mutation::execute(<span class="self">self</span>, statement, params)
+<a href=#891 id=891 data-nosnippet>891</a>    }
+<a href=#892 id=892 data-nosnippet>892</a>
+<a href=#893 id=893 data-nosnippet>893</a>    <span class="doccomment">/// Execute a multi-variable, multi-pattern `MATCH` (Issue #549).
+<a href=#894 id=894 data-nosnippet>894</a>    ///
+<a href=#895 id=895 data-nosnippet>895</a>    /// Delegates to the dedicated [`crate::cypher::multi_pattern`] evaluator,
+<a href=#896 id=896 data-nosnippet>896</a>    /// which binds several named variables per row (carried on
+<a href=#897 id=897 data-nosnippet>897</a>    /// [`QueryRow::bindings`](crate::query::executor::QueryRow::bindings)) --
+<a href=#898 id=898 data-nosnippet>898</a>    /// something the single-entity `Query` pipeline cannot represent. Reached
+<a href=#899 id=899 data-nosnippet>899</a>    /// only for statements the router
+<a href=#900 id=900 data-nosnippet>900</a>    /// ([`crate::cypher::exec::needs_multi_binding`]) classifies as
+<a href=#901 id=901 data-nosnippet>901</a>    /// multi-variable.
+<a href=#902 id=902 data-nosnippet>902</a>    </span><span class="kw">fn </span>execute_multi_pattern(
+<a href=#903 id=903 data-nosnippet>903</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#904 id=904 data-nosnippet>904</a>        statement: <span class="kw-2">&amp;</span><span class="kw">crate</span>::cypher::ast::CypherStatement,
+<a href=#905 id=905 data-nosnippet>905</a>        params: <span class="kw-2">&amp;</span>std::collections::HashMap&lt;String, <span class="kw">crate</span>::cypher::CypherParameterValue&gt;,
+<a href=#906 id=906 data-nosnippet>906</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#907 id=907 data-nosnippet>907</a>        <span class="self">self</span>.execute_multi_pattern_limited(statement, params, <span class="self">self</span>.default_query_limits())
+<a href=#908 id=908 data-nosnippet>908</a>    }
+<a href=#909 id=909 data-nosnippet>909</a>
+<a href=#910 id=910 data-nosnippet>910</a>    <span class="doccomment">/// [`execute_multi_pattern`](Self::execute_multi_pattern) under resolved
+<a href=#911 id=911 data-nosnippet>911</a>    /// resource `limits`: the matcher polls the deadline as it walks, and the
+<a href=#912 id=912 data-nosnippet>912</a>    /// materialized rows go through the same
+<a href=#913 id=913 data-nosnippet>913</a>    /// [`ResourceGuardIterator`](crate::query::executor::ResourceGuardIterator)
+<a href=#914 id=914 data-nosnippet>914</a>    /// as the standard pipeline, for the row and memory dimensions.
+<a href=#915 id=915 data-nosnippet>915</a>    </span><span class="kw">fn </span>execute_multi_pattern_limited(
+<a href=#916 id=916 data-nosnippet>916</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#917 id=917 data-nosnippet>917</a>        statement: <span class="kw-2">&amp;</span><span class="kw">crate</span>::cypher::ast::CypherStatement,
+<a href=#918 id=918 data-nosnippet>918</a>        params: <span class="kw-2">&amp;</span>std::collections::HashMap&lt;String, <span class="kw">crate</span>::cypher::CypherParameterValue&gt;,
+<a href=#919 id=919 data-nosnippet>919</a>        limits: QueryResourceLimits,
+<a href=#920 id=920 data-nosnippet>920</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#921 id=921 data-nosnippet>921</a>        <span class="kw">let </span>results =
+<a href=#922 id=922 data-nosnippet>922</a>            <span class="kw">crate</span>::cypher::multi_pattern::evaluate_limited(<span class="self">self</span>, statement, params, <span class="kw-2">&amp;</span>limits)<span class="question-mark">?</span>;
+<a href=#923 id=923 data-nosnippet>923</a>        <span class="kw">if </span>limits.is_unlimited() {
+<a href=#924 id=924 data-nosnippet>924</a>            <span class="kw">return </span><span class="prelude-val">Ok</span>(results);
+<a href=#925 id=925 data-nosnippet>925</a>        }
+<a href=#926 id=926 data-nosnippet>926</a>        <span class="prelude-val">Ok</span>(QueryResults::new(Box::new(
+<a href=#927 id=927 data-nosnippet>927</a>            <span class="kw">crate</span>::query::executor::ResourceGuardIterator::new(
+<a href=#928 id=928 data-nosnippet>928</a>                results.into_iterator(),
+<a href=#929 id=929 data-nosnippet>929</a>                limits,
+<a href=#930 id=930 data-nosnippet>930</a>                <span class="prelude-val">Some</span>(Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.limit_counters)),
+<a href=#931 id=931 data-nosnippet>931</a>            ),
+<a href=#932 id=932 data-nosnippet>932</a>        )))
+<a href=#933 id=933 data-nosnippet>933</a>    }
+<a href=#934 id=934 data-nosnippet>934</a>
+<a href=#935 id=935 data-nosnippet>935</a>    <span class="doccomment">/// The engine-lane limits for a query that carries no per-call override,
+<a href=#936 id=936 data-nosnippet>936</a>    /// from this database's [`EngineQueryLimitsConfig`](crate::query::limits::EngineQueryLimitsConfig).
+<a href=#937 id=937 data-nosnippet>937</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>default_query_limits(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; QueryResourceLimits {
+<a href=#938 id=938 data-nosnippet>938</a>        <span class="comment">// `effective` fails only when a per-call override passes a ceiling;
+<a href=#939 id=939 data-nosnippet>939</a>        // with no override it cannot fail.
+<a href=#940 id=940 data-nosnippet>940</a>        </span><span class="self">self</span>.query_limits.effective(<span class="prelude-val">None</span>).unwrap_or_default()
+<a href=#941 id=941 data-nosnippet>941</a>    }
+<a href=#942 id=942 data-nosnippet>942</a>
+<a href=#943 id=943 data-nosnippet>943</a>    <span class="doccomment">/// The namespace read scope to apply to a Cypher `EXPLAIN` / `PROFILE`
+<a href=#944 id=944 data-nosnippet>944</a>    /// (Issue #3349): the in-statement `USE / IN NAMESPACE` clause lowered onto
+<a href=#945 id=945 data-nosnippet>945</a>    /// the query IR, or [`NamespaceScope::All`](crate::core::namespace::NamespaceScope::All)
+<a href=#946 id=946 data-nosnippet>946</a>    /// (no filter) when the statement carries none. Threading the in-query scope
+<a href=#947 id=947 data-nosnippet>947</a>    /// here (instead of hardcoding `All`) makes a scoped `EXPLAIN` honor the
+<a href=#948 id=948 data-nosnippet>948</a>    /// `NOT_FOUND` contract for an unknown namespace and a scoped `PROFILE`
+<a href=#949 id=949 data-nosnippet>949</a>    /// report per-operator counts for the *scoped* query, never unscoped data.
+<a href=#950 id=950 data-nosnippet>950</a>    </span><span class="kw">fn </span>in_query_scope_or_all(query: <span class="kw-2">&amp;</span>Query) -&gt; <span class="kw">crate</span>::core::namespace::NamespaceScope {
+<a href=#951 id=951 data-nosnippet>951</a>        query
+<a href=#952 id=952 data-nosnippet>952</a>            .scope
+<a href=#953 id=953 data-nosnippet>953</a>            .clone()
+<a href=#954 id=954 data-nosnippet>954</a>            .unwrap_or(<span class="kw">crate</span>::core::namespace::NamespaceScope::All)
+<a href=#955 id=955 data-nosnippet>955</a>    }
+<a href=#956 id=956 data-nosnippet>956</a>
+<a href=#957 id=957 data-nosnippet>957</a>    <span class="doccomment">/// Plan (but do not execute) a Cypher `EXPLAIN` query, returning the
+<a href=#958 id=958 data-nosnippet>958</a>    /// physical plan as a single `plan` text row (Issue #562).
+<a href=#959 id=959 data-nosnippet>959</a>    ///
+<a href=#960 id=960 data-nosnippet>960</a>    /// This mirrors [`Self::execute_query`]'s planner construction but stops
+<a href=#961 id=961 data-nosnippet>961</a>    /// after planning -- no executor is run, so there are no side effects and
+<a href=#962 id=962 data-nosnippet>962</a>    /// the plan is returned even against an empty database.
+<a href=#963 id=963 data-nosnippet>963</a>    ///
+<a href=#964 id=964 data-nosnippet>964</a>    /// Under a namespace read scope (Issue #3349, PR3d) the scope is
+<a href=#965 id=965 data-nosnippet>965</a>    /// [`validate_scope`](Self::validate_scope)d up front so an unknown namespace
+<a href=#966 id=966 data-nosnippet>966</a>    /// is a `NOT_FOUND` (and an empty list an `INVALID_ARGUMENT`) rather than a
+<a href=#967 id=967 data-nosnippet>967</a>    /// silently-accepted plan. Because `EXPLAIN` never executes and the planner
+<a href=#968 id=968 data-nosnippet>968</a>    /// ignores the scope, validation is the complete obligation here — there is
+<a href=#969 id=969 data-nosnippet>969</a>    /// no execution and therefore no cross-namespace leak.
+<a href=#970 id=970 data-nosnippet>970</a>    </span><span class="kw">fn </span>explain_cypher_query(
+<a href=#971 id=971 data-nosnippet>971</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#972 id=972 data-nosnippet>972</a>        query: Query,
+<a href=#973 id=973 data-nosnippet>973</a>        scope: <span class="kw">crate</span>::core::namespace::NamespaceScope,
+<a href=#974 id=974 data-nosnippet>974</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#975 id=975 data-nosnippet>975</a>        <span class="self">self</span>.validate_scope(<span class="kw-2">&amp;</span>scope)<span class="question-mark">?</span>;
+<a href=#976 id=976 data-nosnippet>976</a>        <span class="kw">let </span>planner = QueryPlanner::new(Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.stats), Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current));
+<a href=#977 id=977 data-nosnippet>977</a>        <span class="kw">let </span>physical_plan = planner.plan(query)<span class="question-mark">?</span>;
+<a href=#978 id=978 data-nosnippet>978</a>        <span class="prelude-val">Ok</span>(<span class="self">Self</span>::plan_text_result(<span class="string">"plan"</span>, physical_plan.explain()))
+<a href=#979 id=979 data-nosnippet>979</a>    }
+<a href=#980 id=980 data-nosnippet>980</a>
+<a href=#981 id=981 data-nosnippet>981</a>    <span class="doccomment">/// Execute a Cypher `PROFILE` query with per-operator instrumentation,
+<a href=#982 id=982 data-nosnippet>982</a>    /// returning the plan annotated with executed row counts and timing as a
+<a href=#983 id=983 data-nosnippet>983</a>    /// single `plan` text row (Issue #562).
+<a href=#984 id=984 data-nosnippet>984</a>    ///
+<a href=#985 id=985 data-nosnippet>985</a>    /// The instrumented stream is drained (its data rows discarded -- `PROFILE`
+<a href=#986 id=986 data-nosnippet>986</a>    /// reports statistics, not the query's data, in v1) so the per-operator
+<a href=#987 id=987 data-nosnippet>987</a>    /// counters are fully populated before the annotated plan is rendered.
+<a href=#988 id=988 data-nosnippet>988</a>    ///
+<a href=#989 id=989 data-nosnippet>989</a>    /// Under a namespace read scope (Issue #3349, PR3d) the scope is
+<a href=#990 id=990 data-nosnippet>990</a>    /// [`validate_scope`](Self::validate_scope)d and then applied to the executor
+<a href=#991 id=991 data-nosnippet>991</a>    /// via [`with_namespace_scope`](crate::query::executor::QueryExecutor::with_namespace_scope),
+<a href=#992 id=992 data-nosnippet>992</a>    /// exactly as [`Self::execute_query`] does. `PROFILE` executes the plan to
+<a href=#993 id=993 data-nosnippet>993</a>    /// populate its counters, so it MUST run scoped — otherwise the reported
+<a href=#994 id=994 data-nosnippet>994</a>    /// per-operator row counts / timing would reflect unscoped data across ALL
+<a href=#995 id=995 data-nosnippet>995</a>    /// namespaces (a silent cardinality/timing side channel).
+<a href=#996 id=996 data-nosnippet>996</a>    </span><span class="kw">fn </span>profile_cypher_query(
+<a href=#997 id=997 data-nosnippet>997</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#998 id=998 data-nosnippet>998</a>        query: Query,
+<a href=#999 id=999 data-nosnippet>999</a>        scope: <span class="kw">crate</span>::core::namespace::NamespaceScope,
+<a href=#1000 id=1000 data-nosnippet>1000</a>        limits: QueryResourceLimits,
+<a href=#1001 id=1001 data-nosnippet>1001</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;QueryResults&gt; {
+<a href=#1002 id=1002 data-nosnippet>1002</a>        <span class="self">self</span>.validate_scope(<span class="kw-2">&amp;</span>scope)<span class="question-mark">?</span>;
+<a href=#1003 id=1003 data-nosnippet>1003</a>        <span class="kw">let </span>planner = QueryPlanner::new(Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.stats), Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current));
+<a href=#1004 id=1004 data-nosnippet>1004</a>        <span class="kw">let </span>physical_plan = planner.plan(query)<span class="question-mark">?</span>;
+<a href=#1005 id=1005 data-nosnippet>1005</a>
+<a href=#1006 id=1006 data-nosnippet>1006</a>        <span class="comment">// PROFILE executes and drains the plan, so it runs under the same
+<a href=#1007 id=1007 data-nosnippet>1007</a>        // limits as the plain query.
+<a href=#1008 id=1008 data-nosnippet>1008</a>        </span><span class="kw">let </span>executor = QueryExecutor::with_config(
+<a href=#1009 id=1009 data-nosnippet>1009</a>            Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.current),
+<a href=#1010 id=1010 data-nosnippet>1010</a>            Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.historical),
+<a href=#1011 id=1011 data-nosnippet>1011</a>            ExecutionConfig {
+<a href=#1012 id=1012 data-nosnippet>1012</a>                limits,
+<a href=#1013 id=1013 data-nosnippet>1013</a>                counters: <span class="prelude-val">Some</span>(Arc::clone(<span class="kw-2">&amp;</span><span class="self">self</span>.limit_counters)),
+<a href=#1014 id=1014 data-nosnippet>1014</a>                ..ExecutionConfig::default()
+<a href=#1015 id=1015 data-nosnippet>1015</a>            },
+<a href=#1016 id=1016 data-nosnippet>1016</a>        )
+<a href=#1017 id=1017 data-nosnippet>1017</a>        .with_namespace_scope(scope);
+<a href=#1018 id=1018 data-nosnippet>1018</a>        <span class="kw">let </span>(results, registry) = executor.execute_profiled(<span class="kw-2">&amp;</span>physical_plan)<span class="question-mark">?</span>;
+<a href=#1019 id=1019 data-nosnippet>1019</a>
+<a href=#1020 id=1020 data-nosnippet>1020</a>        <span class="comment">// Fully drain so every operator's counters are populated before render.
+<a href=#1021 id=1021 data-nosnippet>1021</a>        </span><span class="kw">let _ </span>= results.collect_all()<span class="question-mark">?</span>;
+<a href=#1022 id=1022 data-nosnippet>1022</a>
+<a href=#1023 id=1023 data-nosnippet>1023</a>        <span class="kw">let </span>annotations: Vec&lt;String&gt; = registry.iter().map(|op| op.annotation()).collect();
+<a href=#1024 id=1024 data-nosnippet>1024</a>        <span class="prelude-val">Ok</span>(<span class="self">Self</span>::plan_text_result(
+<a href=#1025 id=1025 data-nosnippet>1025</a>            <span class="string">"plan"</span>,
+<a href=#1026 id=1026 data-nosnippet>1026</a>            physical_plan.explain_annotated(<span class="kw-2">&amp;</span>annotations),
+<a href=#1027 id=1027 data-nosnippet>1027</a>        ))
+<a href=#1028 id=1028 data-nosnippet>1028</a>    }
+<a href=#1029 id=1029 data-nosnippet>1029</a>
+<a href=#1030 id=1030 data-nosnippet>1030</a>    <span class="doccomment">/// Wrap a rendered plan string in a single computed-column result row.
+<a href=#1031 id=1031 data-nosnippet>1031</a>    </span><span class="kw">fn </span>plan_text_result(column: <span class="kw-2">&amp;</span>str, text: String) -&gt; QueryResults {
+<a href=#1032 id=1032 data-nosnippet>1032</a>        <span class="kw">let </span>row = <span class="kw">crate</span>::query::executor::QueryRow::from_columns(<span class="macro">vec!</span>[(
+<a href=#1033 id=1033 data-nosnippet>1033</a>            column.to_string(),
+<a href=#1034 id=1034 data-nosnippet>1034</a>            <span class="kw">crate</span>::core::property::PropertyValue::String(std::sync::Arc::from(text.as_str())),
+<a href=#1035 id=1035 data-nosnippet>1035</a>        )]);
+<a href=#1036 id=1036 data-nosnippet>1036</a>        QueryResults::from_rows(<span class="macro">vec!</span>[row])
+<a href=#1037 id=1037 data-nosnippet>1037</a>    }
+<a href=#1038 id=1038 data-nosnippet>1038</a>}
+<a href=#1039 id=1039 data-nosnippet>1039</a>
+<a href=#1040 id=1040 data-nosnippet>1040</a><span class="attr">#[cfg(test)]
+<a href=#1041 id=1041 data-nosnippet>1041</a></span><span class="kw">mod </span>tests_aql;
 </code></pre></div></section></main></body></html>
