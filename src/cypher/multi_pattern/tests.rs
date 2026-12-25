@@ -1014,6 +1014,10 @@ fn other_equalities_are_not_anchors() {
 /// differ between two databases. Rows of a statement without `ORDER BY` are
 /// sorted: adjacency order is not part of the contract and can differ
 /// between two databases with the same history.
+///
+/// For the same reason, the columns of a `DISTINCT` statement are rendered by
+/// their [`ValueKey`]: the first of several equivalent rows is returned, so
+/// `1` and `1.0` can each name the row.
 fn row_lines(db: &AletheiaDB, query: &str) -> Vec<String> {
     let entity = |e: &EntityResult| match e {
         EntityResult::Node(n) => {
@@ -1038,7 +1042,14 @@ fn row_lines(db: &AletheiaDB, query: &str) -> Vec<String> {
                     .flatten()
                     .map(|(k, e)| format!("{k}={}", entity(e)))
                     .collect();
-                format!("{} {bindings:?} {:?}", entity(&r.entity), r.columns)
+                let columns = if query.contains("DISTINCT") {
+                    let columns = r.columns.iter().flatten();
+                    let keys: Vec<_> = columns.map(|(k, v)| (k, ValueKey::new(v))).collect();
+                    format!("{keys:?}")
+                } else {
+                    format!("{:?}", r.columns)
+                };
+                format!("{} {bindings:?} {columns}", entity(&r.entity))
             })
             .collect(),
         Err(e) => vec![format!("error: {e}")],
@@ -1128,6 +1139,29 @@ fn anchor_queries(lit: &str) -> Vec<String> {
         format!("MATCH (a:P {{k: {lit}}})-[r:R]->(a) RETURN a.name, r"),
         format!("MATCH (a:P)-[:R]->(b) WHERE a.k = {lit} AND a.k = {lit} RETURN DISTINCT b.k, a.k"),
     ]
+}
+
+/// The same graph with its edges added in opposite order: `DISTINCT` merges
+/// `1` and `1.0` in both, and [`row_lines`] accepts either as the row's value.
+#[test]
+fn distinct_rows_compare_equal_in_either_row_order() {
+    use crate::core::property::{PropertyMap, PropertyMapBuilder};
+    let lines = |order: [usize; 2]| {
+        let db = AletheiaDB::new().unwrap();
+        let node = |k: PropertyValue| {
+            let props = PropertyMapBuilder::new().insert("k", k).build();
+            db.create_node("P", props).unwrap()
+        };
+        let a = node(PropertyValue::Int(7));
+        let ends = [node(PropertyValue::Int(1)), node(PropertyValue::Float(1.0))];
+        for i in order {
+            db.create_edge(a, ends[i], "R", PropertyMap::new()).unwrap();
+        }
+        row_lines(&db, "MATCH (a:P)-[:R]->(b) RETURN DISTINCT b.k, a.k")
+    };
+    let forward = lines([0, 1]);
+    assert_eq!(forward.len(), 1);
+    assert_eq!(forward, lines([1, 0]));
 }
 
 proptest::proptest! {
@@ -1292,4 +1326,59 @@ proptest::proptest! {
             Vec::<Vec<i64>>::new()
         );
     }
+}
+
+/// One `P` node per value of `ks`, plus one `Q` node to pair them with.
+fn numeric_db(ks: &[PropertyValue]) -> AletheiaDB {
+    let db = AletheiaDB::new().unwrap();
+    for k in ks {
+        let props = crate::core::property::PropertyMapBuilder::new()
+            .insert("k", k.clone())
+            .build();
+        db.create_node("P", props).unwrap();
+    }
+    db.create_node(
+        "Q",
+        crate::core::property::PropertyMapBuilder::new().build(),
+    )
+    .unwrap();
+    db
+}
+
+#[test]
+fn distinct_merges_equal_numbers_of_either_type() {
+    use PropertyValue::{Float, Int};
+    for (a, b) in [
+        (Int(2), Float(2.0)),
+        (Float(2.0), Int(2)),
+        (Int(0), Float(-0.0)),
+        (Float(0.0), Float(-0.0)),
+    ] {
+        let db = numeric_db(&[a.clone(), b.clone()]);
+        let rows = db
+            .execute_cypher("MATCH (n:P), (m:Q) RETURN DISTINCT n.k")
+            .unwrap()
+            .collect_all()
+            .unwrap();
+        assert_eq!(rows.len(), 1, "{a:?} and {b:?} are one value");
+    }
+}
+
+#[test]
+fn distinct_keeps_different_values_and_entities_apart() {
+    let db = numeric_db(&[
+        PropertyValue::Int(2),
+        PropertyValue::Float(2.5),
+        PropertyValue::from("2"),
+        PropertyValue::Bool(true),
+        PropertyValue::Null,
+    ]);
+    let count = |query: &str| {
+        let rows = db.execute_cypher(query).unwrap().collect_all().unwrap();
+        rows.len()
+    };
+    assert_eq!(count("MATCH (n:P), (m:Q) RETURN DISTINCT n.k"), 5);
+    // The node is part of the row, so equal `m.k` values do not merge rows.
+    assert_eq!(count("MATCH (n:P), (m:Q) RETURN DISTINCT n, m.k"), 5);
+    assert_eq!(count("MATCH (n:P), (m:Q) RETURN DISTINCT m.k"), 1);
 }
