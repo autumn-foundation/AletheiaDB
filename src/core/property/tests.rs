@@ -2,7 +2,6 @@ use super::*;
 use crate::core::error::StorageError;
 use crate::properties;
 use std::collections::HashMap;
-use std::hash::BuildHasherDefault;
 use std::sync::Arc;
 
 #[test]
@@ -908,10 +907,10 @@ fn test_invalid_interned_string_serialization() {
     let invalid_key = InternedString::from_raw(999999);
 
     // Create a property map and manually insert with invalid key
-    let mut inner_map = HashMap::with_hasher(BuildHasherDefault::default());
+    let mut inner_map = HashMap::new();
     inner_map.insert(invalid_key, PropertyValue::Int(42));
     let map = PropertyMap {
-        inner: Arc::new(inner_map),
+        inner: Arc::new(inner_map.into_iter().collect()),
         cached_size: 4, // Ignored
     };
 
@@ -940,10 +939,10 @@ fn test_serialize_with_invalid_key() {
     // ensures the new `ok_or_else` path is hit correctly.
 
     let invalid_key = InternedString::from_raw(888888);
-    let mut inner_map = HashMap::with_hasher(BuildHasherDefault::default());
+    let mut inner_map = HashMap::new();
     inner_map.insert(invalid_key, PropertyValue::Bool(true));
     let map = PropertyMap {
-        inner: Arc::new(inner_map),
+        inner: Arc::new(inner_map.into_iter().collect()),
         cached_size: 4, // Ignored
     };
 
@@ -1401,62 +1400,32 @@ fn test_property_map_estimated_heap_size_empty() {
     assert_eq!(size, 0, "Empty map heap size should be zero");
 }
 
+/// `build` keeps no unused space, whatever the capacity of the source map, so
+/// the estimate is one slot per property plus the data of the values.
 #[test]
 fn test_property_map_estimated_heap_size_with_values() {
-    // Create a map with sufficient capacity to ensure no resizing
-    let map_empty = PropertyMap::with_capacity(100);
-    let empty_size = map_empty.estimated_heap_size();
-
     let large_string = "x".repeat(10000); // 10KB
-    let map_with_string = map_empty
+    let map = PropertyMap::with_capacity(50)
         .builder()
         .insert("large", large_string.as_str())
         .build();
-    let string_size = map_with_string.estimated_heap_size();
-
-    // The size difference should be exactly the string length.
-    let delta = string_size - empty_size;
     assert_eq!(
-        delta,
-        large_string.len(),
-        "Heap size delta should be exactly string length"
-    );
-
-    // Also check actual total size bounds.
-    // It must be at least the string length + HashMap capacity overhead
-    let min_expected_size =
-        large_string.len() + (100 * std::mem::size_of::<(PropertyKey, PropertyValue)>());
-    assert!(
-        string_size >= min_expected_size,
-        "string_size {string_size} < min_expected {min_expected_size}"
+        map.estimated_heap_size(),
+        large_string.len() + std::mem::size_of::<(PropertyKey, PropertyValue)>()
     );
 }
 
 #[test]
 fn test_property_map_estimated_heap_size_with_vector() {
-    let map_empty = PropertyMap::with_capacity(100);
-    let empty_size = map_empty.estimated_heap_size();
-
     let embedding = vec![0.1f32; 384];
-    let map_with_vector = map_empty
+    let map = PropertyMap::with_capacity(50)
         .builder()
         .insert_vector("embedding", &embedding)
         .build();
-    let vector_size = map_with_vector.estimated_heap_size();
-
-    let delta = vector_size - empty_size;
-    let expected_delta = embedding.len() * std::mem::size_of::<f32>();
-
     assert_eq!(
-        delta, expected_delta,
-        "Heap size delta should be exactly vector data size"
-    );
-
-    let min_expected_size =
-        expected_delta + (100 * std::mem::size_of::<(PropertyKey, PropertyValue)>());
-    assert!(
-        vector_size >= min_expected_size,
-        "vector_size {vector_size} < min_expected {min_expected_size}"
+        map.estimated_heap_size(),
+        std::mem::size_of_val(embedding.as_slice())
+            + std::mem::size_of::<(PropertyKey, PropertyValue)>()
     );
 }
 
@@ -1784,12 +1753,12 @@ fn test_property_map_debug_sorting() {
 fn test_property_map_debug_fallback() {
     // Create a PropertyMap with a raw unresolved key
     // We must bypass PropertyMapBuilder because it validates keys against the interner
-    let mut map = HashMap::with_hasher(BuildHasherDefault::default());
+    let mut map = HashMap::new();
     let raw_key = InternedString::from_raw(u32::MAX);
     map.insert(raw_key, PropertyValue::Int(42));
 
     let prop_map = PropertyMap {
-        inner: Arc::new(map),
+        inner: Arc::new(map.into_iter().collect()),
         cached_size: 0, // Not used for Debug
     };
 

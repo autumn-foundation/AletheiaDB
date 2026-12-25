@@ -62,6 +62,21 @@ pub struct TemporalAdjacencyEntry {
     pub tx_to: Timestamp,
 }
 
+/// Insert an entry at `pos`, with space for exactly one entry if it is the first.
+///
+/// `Vec::insert` makes space for four, and most nodes have few edges in at
+/// least one direction.
+fn insert_exact_first(
+    entries: &mut Vec<TemporalAdjacencyEntry>,
+    pos: usize,
+    entry: TemporalAdjacencyEntry,
+) {
+    if entries.capacity() == 0 {
+        entries.reserve_exact(1);
+    }
+    entries.insert(pos, entry);
+}
+
 impl TemporalAdjacencyEntry {
     /// Check if this entry is valid at the given time.
     #[inline]
@@ -190,6 +205,15 @@ impl TemporalAdjacencyIndex {
         }
     }
 
+    /// Release the space that no entry uses. Call this after a bulk build.
+    pub(crate) fn shrink_to_fit(&self) {
+        for direction in [&self.outgoing, &self.incoming] {
+            for mut entries in direction.iter_mut() {
+                entries.shrink_to_fit();
+            }
+        }
+    }
+
     /// Every entry, each once, as `(source, entry)` (the outgoing side).
     pub(crate) fn entries_by_source(&self) -> Vec<(NodeId, TemporalAdjacencyEntry)> {
         self.outgoing
@@ -261,7 +285,7 @@ impl TemporalAdjacencyIndex {
             let pos = outgoing_lock
                 .binary_search_by_key(&valid_from, |e| e.valid_from)
                 .unwrap_or_else(|pos| pos);
-            outgoing_lock.insert(pos, entry_out);
+            insert_exact_first(&mut outgoing_lock, pos, entry_out);
 
             // Insert into incoming while holding lock
             let entry_in = TemporalAdjacencyEntry {
@@ -276,7 +300,7 @@ impl TemporalAdjacencyIndex {
             let pos = incoming_lock
                 .binary_search_by_key(&valid_from, |e| e.valid_from)
                 .unwrap_or_else(|pos| pos);
-            incoming_lock.insert(pos, entry_in);
+            insert_exact_first(&mut incoming_lock, pos, entry_in);
 
             return Ok(());
         }
@@ -318,7 +342,7 @@ impl TemporalAdjacencyIndex {
             let pos = outgoing_lock
                 .binary_search_by_key(&valid_from, |e| e.valid_from)
                 .unwrap_or_else(|pos| pos);
-            outgoing_lock.insert(pos, entry_out);
+            insert_exact_first(&mut outgoing_lock, pos, entry_out);
 
             let entry_in = TemporalAdjacencyEntry {
                 edge_id,
@@ -332,7 +356,7 @@ impl TemporalAdjacencyIndex {
             let pos = incoming_lock
                 .binary_search_by_key(&valid_from, |e| e.valid_from)
                 .unwrap_or_else(|pos| pos);
-            incoming_lock.insert(pos, entry_in);
+            insert_exact_first(&mut incoming_lock, pos, entry_in);
         } else {
             // Acquire target (incoming) first, then source (outgoing) - reversed order
             let mut incoming_lock = self.incoming.entry(target).or_default();
@@ -368,7 +392,7 @@ impl TemporalAdjacencyIndex {
             let pos = outgoing_lock
                 .binary_search_by_key(&valid_from, |e| e.valid_from)
                 .unwrap_or_else(|pos| pos);
-            outgoing_lock.insert(pos, entry_out);
+            insert_exact_first(&mut outgoing_lock, pos, entry_out);
 
             let entry_in = TemporalAdjacencyEntry {
                 edge_id,
@@ -382,7 +406,7 @@ impl TemporalAdjacencyIndex {
             let pos = incoming_lock
                 .binary_search_by_key(&valid_from, |e| e.valid_from)
                 .unwrap_or_else(|pos| pos);
-            incoming_lock.insert(pos, entry_in);
+            insert_exact_first(&mut incoming_lock, pos, entry_in);
         }
 
         Ok(())
