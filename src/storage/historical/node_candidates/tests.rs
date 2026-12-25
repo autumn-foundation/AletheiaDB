@@ -28,6 +28,7 @@ fn drain(storage: &HistoricalStorage, from: u64, chunk: usize) -> (Vec<u64>, Opt
     let mut candidates = NodeCandidates::starting_at(from, storage);
     let ids = std::iter::from_fn(|| candidates.next(storage, chunk))
         .map(|id| id.as_u64())
+        .take(1_000)
         .collect();
     (ids, candidates.resume_from(storage))
 }
@@ -67,6 +68,7 @@ fn the_cap_ends_the_ids_and_names_where_to_resume() {
                 seen.extend(window);
                 from = next;
                 windows += 1;
+                assert!(windows <= 3, "the scan does not end");
             }
             assert_eq!(seen, ids);
             assert_eq!(windows, 3);
@@ -89,4 +91,22 @@ fn take_returns_at_most_the_asked_number() {
     assert_eq!(ids(candidates.take(&storage, 2)), [8, 9]);
     assert_eq!(candidates.take(&storage, 1_000).len(), 90);
     assert!(candidates.take(&storage, 1).is_empty());
+}
+
+/// Probing is what makes a page cheap, so dense ids must not fall back to the
+/// pass over all heads.
+#[test]
+fn dense_ids_are_probed_and_sparse_or_few_ids_are_not() {
+    let raw = |ids: Option<Vec<NodeId>>| {
+        ids.map(|ids| ids.iter().map(|id| id.as_u64()).collect::<Vec<_>>())
+    };
+    let dense = storage(0..100, 10_000);
+    assert_eq!(raw(dense.probe_versioned_nodes(7, 3)), Some(vec![7, 8, 9]));
+    assert_eq!(raw(dense.probe_versioned_nodes(98, 3)), None);
+    // Probing 100 ids costs as much as reading the 100 heads.
+    assert_eq!(raw(dense.probe_versioned_nodes(0, 25)), None);
+    assert!(dense.probe_versioned_nodes(0, 24).is_some());
+
+    let sparse = storage((0..100).map(|n| n * 1_000), 10_000);
+    assert_eq!(raw(sparse.probe_versioned_nodes(0, 3)), None);
 }

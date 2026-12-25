@@ -17072,7 +17072,10 @@ mod cursor_tests {
         // name is the pre-update value (snapshot state), not "UPDATED...".
         let mut args = serde_json::json!({"cursor": cursor});
         let mut found_name: Option<String> = None;
+        let mut pages = 0;
         loop {
+            pages += 1;
+            assert!(pages < 100, "the scan does not end");
             let v = call(&server, "list_nodes", args.clone());
             for n in v["nodes"].as_array().unwrap() {
                 if n["id"].as_u64().unwrap() == target {

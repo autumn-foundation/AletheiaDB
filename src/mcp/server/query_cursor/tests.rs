@@ -27,15 +27,19 @@ fn aql(server: &AletheiaMcpServer, query: &str, more: Value) -> Value {
 }
 
 /// Follow a scan from `page` to its end. `between` runs before each
-/// continuation.
+/// continuation. A scan that does not end fails, before its rows fill the
+/// memory.
 fn drain(server: &AletheiaMcpServer, mut page: Value, mut between: impl FnMut()) -> Vec<Value> {
     let mut rows = Vec::new();
+    let mut pages = 0;
     loop {
         assert!(page.get("error").is_none(), "{page}");
         assert_eq!(page["paging"], "cursor", "{page}");
         let returned = page["rows"].as_array().expect("rows");
         assert_eq!(page["row_count"], returned.len(), "{page}");
         rows.extend(returned.iter().cloned());
+        pages += 1;
+        assert!(pages < 200, "the scan does not end: {page}");
         assert_eq!(page["has_more"], page["cursor"].is_string(), "{page}");
         assert_eq!(page["truncated"], page["has_more"], "{page}");
         let Some(token) = page["cursor"].as_str() else {
@@ -360,6 +364,10 @@ fn a_budget_cut_page_resumes_at_the_first_dropped_row() {
                 let rows = page["rows"].as_array().unwrap_or_else(|| panic!("{page}"));
                 assert!(!rows.is_empty(), "{query}: no progress: {page}");
                 seen.extend(identities(rows));
+                assert!(
+                    seen.len() <= expected.len(),
+                    "{query}: repeated rows: {page}"
+                );
                 cuts += usize::from(
                     page["budget"]["sections"]
                         .to_string()

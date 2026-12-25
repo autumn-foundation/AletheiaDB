@@ -72,6 +72,10 @@ fn seed(db: &AletheiaDB) -> Vec<NodeId> {
     ids
 }
 
+/// More pages than any scan here has. A scan that goes over it is a loop, and
+/// would fill the memory with rows.
+const MAX_PAGES: usize = 100;
+
 /// Page a scan to the end: returns every id in `rows[*].id_path` and the
 /// number of pages.
 fn drain(
@@ -95,6 +99,7 @@ fn drain(
         assert!(page["cursor_ttl_seconds"].is_u64(), "{page}");
         page = ok(server, tool, json!({"cursor": token}));
         pages += 1;
+        assert!(pages < MAX_PAGES, "{tool}: the scan does not end");
     }
     (ids, pages)
 }
@@ -492,6 +497,7 @@ fn a_budget_cut_cursor_page_resumes_at_the_first_dropped_row() {
                 assert_eq!(page["count"], kept.len(), "{tool}: {page}");
                 assert!(page["next_offset"].is_null(), "{tool}: {page}");
                 seen.extend(kept);
+                assert!(seen.len() <= all.len(), "{tool}: repeated rows: {page}");
                 if let Some(handle) = cut_handle(&page) {
                     cuts += 1;
                     assert_eq!(page["has_more"], true, "{tool}: {page}");
@@ -556,5 +562,28 @@ fn row_positions_do_not_reach_the_client() {
             args["max_response_bytes"] = json!(bytes);
             assert_eq!(server.dispatch_tool(tool, args).meta, None, "{tool}");
         }
+    }
+}
+
+/// A page that holds the last row is the last page, also when it is full.
+#[test]
+fn a_full_last_page_has_no_cursor() {
+    let (db, server) = setup();
+    let ids = seed(&db);
+    for &other in &ids[2..] {
+        db.create_edge(ids[0], other, "KNOWS", Default::default())
+            .expect("edge");
+    }
+    let hub = ids[0].as_u64();
+    for (tool, first, rows, limit, pages) in [
+        ("list_nodes", json!({"label": "Person"}), "nodes", 5, 1),
+        ("get_outgoing_edges", json!({"node_id": hub}), "edges", 4, 1),
+        ("get_outgoing_edges", json!({"node_id": hub}), "edges", 2, 2),
+    ] {
+        let mut args = first;
+        args["use_cursor"] = json!(true);
+        args["limit"] = json!(limit);
+        let (_, drained) = drain(&server, tool, args, rows, node_id);
+        assert_eq!(drained, pages, "{tool} by {limit}");
     }
 }
