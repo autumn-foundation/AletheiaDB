@@ -2086,7 +2086,10 @@ impl CypherConverter {
             let (property_key, embedding) = self.extract_vector_args(args)?;
             ops.push(QueryOp::RankBySimilarity {
                 embedding,
-                top_k: return_clause.limit,
+                // The rows that SKIP drops are ranked rows too.
+                top_k: return_clause
+                    .limit
+                    .map(|n| n.saturating_add(return_clause.skip.unwrap_or(0))),
                 property_key: Some(property_key),
                 metric: Some(metric),
                 threshold: None,
