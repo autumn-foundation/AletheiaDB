@@ -5,6 +5,9 @@
 //! lazily produce results.
 
 pub(crate) mod iterators;
+// Only the MCP server pages queries.
+#[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
+mod page;
 mod profiling;
 mod results;
 
@@ -33,6 +36,7 @@ pub use iterators::{
     LimitIterator, ProjectIterator, ProvenanceFilterIterator, SortIterator, TemporalNodeIterator,
     TemporalNodeRangeScanIterator, VectorRerankIterator, VectorResultIterator,
 };
+pub(crate) use page::{PagePosition, QueryPage};
 pub use profiling::{OpProfile, ProfileRegistry, ProfilingIterator};
 pub use results::{EntityId, EntityResult, QueryResults, QueryRow};
 
@@ -159,6 +163,9 @@ pub struct QueryExecutor {
     /// boundary so no per-source/per-hop probe re-derives ids or allocates.
     /// [`ResolvedScope::All`] when no restricting scope is attached.
     resolved_scope: ResolvedScope,
+    /// Set for one page of a cursor scan: the node scan starts at the page's
+    /// position and reports how far it got. See [`Self::execute_page`].
+    page: Option<page::PageScan>,
 }
 
 #[warn(clippy::too_many_lines)]
@@ -171,6 +178,7 @@ impl QueryExecutor {
             config: ExecutionConfig::default(),
             scope: None,
             resolved_scope: ResolvedScope::All,
+            page: None,
         }
     }
 
@@ -186,6 +194,7 @@ impl QueryExecutor {
             config,
             scope: None,
             resolved_scope: ResolvedScope::All,
+            page: None,
         }
     }
 
@@ -633,16 +642,27 @@ impl QueryExecutor {
                 label,
                 valid_time,
                 transaction_time,
-            } => Box::new(
-                iterators::TemporalNodeScanIterator::new(
-                    self.temporal_scan_candidates(),
-                    *valid_time,
-                    *transaction_time,
-                    Arc::clone(&self.historical),
-                    label.clone(),
-                )
-                .skipping_missing(),
-            ),
+            } => {
+                let scan = |candidates| {
+                    iterators::TemporalNodeScanIterator::new(
+                        candidates,
+                        *valid_time,
+                        *transaction_time,
+                        Arc::clone(&self.historical),
+                        label.clone(),
+                    )
+                    .skipping_missing()
+                };
+                match &self.page {
+                    // A cursor page looks its candidates up as it needs them.
+                    Some(page) => Box::new(page::PageScanIterator::new(
+                        scan(Vec::new()),
+                        Arc::clone(&self.historical),
+                        page,
+                    )),
+                    None => Box::new(scan(self.temporal_scan_candidates())),
+                }
+            }
             // Valid-time range label scan (`BETWEEN`, Issue #552). It gives at
             // most one row for each node: the version known at
             // `transaction_time` whose valid interval overlaps the range.

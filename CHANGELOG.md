@@ -69,6 +69,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   confidence `0.0`), put the conclusion's computed confidence below the
   threshold, smallest first, within a size and an evaluation budget.
   Read-only.
+- The MCP `query` tool takes `use_cursor` and `cursor` for unsorted AQL and
+  Cypher results. All pages read one snapshot. `ORDER BY`, `DISTINCT`,
+  aggregates and vector ranking return `unsupported_construct` (Issue #3360,
+  ADR-0084).
+- MCP cursor pages start at the last id of the page before, so a deep page
+  costs about as much as an early one. `list_nodes` and `find_nodes_at_time`
+  cursors also continue past the 50,000-candidate cap; a page that reaches it
+  can be short and still carry a `cursor` (Issue #3360).
 ### Fixed
 
 - A variable-length hop with a minimum of 0 includes the start node, in Cypher

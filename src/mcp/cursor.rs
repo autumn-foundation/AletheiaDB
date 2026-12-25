@@ -13,13 +13,12 @@
 //!   committed after the anchor are invisible to the scan (no duplicates, no
 //!   gaps, no post-cursor leakage);
 //! - **keyset continuation** -- continuation carries the last-returned id, so a
-//!   page never re-emits rows from the preceding pages (no duplicates, no gaps),
-//!   unlike offset pagination which re-materializes and discards them. Note this
-//!   is *result-page* deduplication, not a depth-independent seek: in v1 the
-//!   candidate enumeration is still O(total) per page (the node path re-runs the
-//!   full `find_nodes_at_time` candidate scan, and adjacency re-resolves the
-//!   whole edge set, on every page); a true depth-independent keyset seek that
-//!   skips prior candidates is a follow-up;
+//!   page never re-emits rows from the preceding pages (no duplicates, no gaps).
+//!   A node or adjacency page starts reading at that id, so its cost does not
+//!   grow with its depth. The first page of those scans reads more, because it
+//!   counts `total_matching`; the token carries the count to later pages.
+//!   `query` resumes at a node plus a row count within that node. `traverse`
+//!   is the exception: it walks again from the start and skips `off` rows;
 //! - **stateless-safe for the client** -- the token is a printable,
 //!   bounded-length, self-describing string an LLM can echo back verbatim with
 //!   no escaping hazards, and continuing needs no other parameters;
@@ -47,8 +46,11 @@
 //! ## Snapshot semantics under concurrent writes (documented, not hand-waved)
 //!
 //! The first page records `(valid_time, transaction_time)` -- for the
-//! current-state tools this is simply "now" at first-page time; for
-//! `find_nodes_at_time` it is the caller's requested coordinate. Every
+//! current-state tools this is "now" at first-page time, chosen so that a
+//! commit in flight stays invisible to every page
+//! ([`stable_now`](crate::db::AletheiaDB::stable_now)); for
+//! `find_nodes_at_time`, and a `query` with `AS OF`, it is the caller's
+//! requested coordinate. Every
 //! continuation re-evaluates the query *as of that pinned transaction time*.
 //! Consequently, for the whole lifetime of a cursor scan:
 //!
@@ -85,7 +87,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::error::{McpError, McpErrorCode};
-use crate::core::temporal::time;
+use crate::core::temporal::{Timestamp, time};
 
 /// Opaque token prefix and version tag. Bumping the version invalidates old
 /// tokens (they parse-fail cleanly with a structured error).
@@ -122,6 +124,10 @@ pub(crate) struct CursorPayload {
     pub svt: i64,
     /// Pinned snapshot transaction-time (microseconds since epoch).
     pub stt: i64,
+    /// Logical counters of `svt` and `stt`. Commits that share a microsecond
+    /// differ only in this counter.
+    pub svl: u32,
+    pub stl: u32,
     /// Exclusive keyset lower bound: the last id returned on the prior page.
     /// The next page returns ids strictly greater than this. `None` means
     /// "from the beginning" -- kept distinct from `Some(0)` because ids are
@@ -131,6 +137,10 @@ pub(crate) struct CursorPayload {
     /// (e.g. `traverse`'s DFS order). Snapshot-anchored, so still consistent;
     /// see the module docs' per-tool notes.
     pub off: u64,
+    /// Matches in the whole scan and whether that count stops at the
+    /// candidate cap, from the first page. `None` for a tool that reports no
+    /// total.
+    pub total: Option<(usize, bool)>,
     /// Page size carried across the whole scan so every page is the same size.
     pub limit: usize,
     /// Issued-at (microseconds since epoch); authoritative for TTL.
@@ -148,22 +158,34 @@ impl CursorPayload {
     /// (`after = None`, `off = 0`).
     pub(crate) fn seed(
         tool: &str,
-        snapshot: (i64, i64),
+        snapshot: (Timestamp, Timestamp),
         limit: usize,
         filters: serde_json::Value,
     ) -> Self {
         Self {
             v: 1,
             tool: tool.to_string(),
-            svt: snapshot.0,
-            stt: snapshot.1,
+            svt: snapshot.0.wallclock(),
+            stt: snapshot.1.wallclock(),
+            svl: snapshot.0.logical(),
+            stl: snapshot.1.logical(),
             after: None,
             off: 0,
+            total: None,
             limit,
             iat: 0,
             cid: String::new(),
             filters,
         }
+    }
+
+    /// The pinned `(valid time, transaction time)`.
+    pub(crate) fn snapshot(&self) -> Result<(Timestamp, Timestamp), McpError> {
+        let time = |wallclock, logical| {
+            Timestamp::new(wallclock, logical)
+                .map_err(|_| CursorManager::invalid("cursor token holds an invalid time"))
+        };
+        Ok((time(self.svt, self.svl)?, time(self.stt, self.stl)?))
     }
 }
 
@@ -259,7 +281,23 @@ impl CursorManager {
         }
         payload.iat = now;
 
-        Ok(self.encode(&payload))
+        let token = self.encode(&payload);
+        if token.len() > MAX_TOKEN_LEN {
+            // `decode` would refuse it. Only a long `query` statement gets
+            // here, on the first page, so free the slot it took.
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.remove(&payload.cid);
+            return Err(McpError::new(
+                McpErrorCode::InvalidArgument,
+                format!(
+                    "The request is too long for a cursor: its token has {} characters, and the \
+                     limit is {MAX_TOKEN_LEN}. Shorten the statement or its parameters, or run it \
+                     without use_cursor.",
+                    token.len()
+                ),
+            ));
+        }
+        Ok(token)
     }
 
     /// Decode, verify and lifecycle-check a token presented for `expected_tool`.

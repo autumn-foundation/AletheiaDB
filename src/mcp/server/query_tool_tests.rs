@@ -294,7 +294,7 @@ fn query_checks_run_before_execution() {
         "query",
         json!({"language": "cypher", "query": "MATCH (n) RETURN n", "cursor": "abc"}),
     );
-    assert_eq!(v["error"]["kind"], "unsupported_construct", "{v}");
+    assert_eq!(v["error"]["kind"], "invalid_request", "{v}");
     let v = parse(&server.query(req(
         json!({"language": "cypher", "query": "CREATE (n:Person) RETURN n"}),
     )));

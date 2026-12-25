@@ -40,10 +40,9 @@
 //!    tool name so the shared `dispatch_pinned_names_match_routed_class`
 //!    conformance test proves a read-gated handler can never pin a write tool's
 //!    name. `query`'s structured-error contract, read-only enforcement,
-//!    `language_unavailable`, and cursor → `unsupported_construct` behavior are
-//!    **all** produced by dispatch — the handler reimplements none of it; it
-//!    forwards the raw arguments (including `use_cursor` / `cursor`, so the
-//!    dispatch layer can reject them) and returns the result verbatim.
+//!    `language_unavailable`, and cursor paging are **all** produced by dispatch
+//!    — the handler reimplements none of it; it forwards the raw arguments
+//!    (including `use_cursor` / `cursor`) and returns the result verbatim.
 //! 2. **`list_vector_indexes`** — NOT budgetable, NOT cursorable, no arguments.
 //!    Forwards through the **typed** per-tool method
 //!    (`AletheiaMcpServer::list_vector_indexes`), inline (like `count_nodes` /
@@ -368,19 +367,17 @@ pub async fn hybrid_query(
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// query — [`ReadClass`], budgetable (#3353), NOT cursorable, slow (declarative
-// query execution). Same wiring. The full structured-error contract, read-only
-// enforcement, `language_unavailable`, and cursor → `unsupported_construct` are
+// query — [`ReadClass`], budgetable (#3353), cursorable (#3360), slow
+// (declarative query execution). Same wiring. The full structured-error
+// contract, read-only enforcement, `language_unavailable`, and cursor paging are
 // ALL produced by dispatch — the handler reimplements none of it, forwarding raw
-// arguments (including `use_cursor` / `cursor`, so dispatch can reject them) and
-// returning the result verbatim.
+// arguments (including `use_cursor` / `cursor`) and returning the result
+// verbatim.
 // ════════════════════════════════════════════════════════════════════════════
 
 /// Request body for [`query`] — an **all-optional** mirror of the legacy
-/// `QueryRequest` plus the #3353 token budget and the #3360 cursor parameters
-/// (carried only so the dispatch layer can reject them with a structured
-/// `unsupported_construct`; the `query` tool is not cursorable in v1). `language`
-/// and `query` are logically required, but requiredness stays a **runtime**
+/// `QueryRequest` plus the #3353 token budget and the #3360 cursor parameters.
+/// `language` and `query` are logically required (unless `cursor` is given), but requiredness stays a **runtime**
 /// concern the dispatch layer enforces; keeping every field optional restores a
 /// named, per-operation `/openapi.json` schema.
 ///
@@ -410,10 +407,10 @@ pub struct QueryBody {
     pub max_response_bytes: Option<u64>,
     /// #3353: property keys to protect first as the response degrades.
     pub priority_properties: Option<Vec<String>>,
-    /// #3360: not supported by the `query` tool in v1 — forwarded so the dispatch
-    /// layer returns a structured `unsupported_construct` (no silent fallback).
+    /// #3360: `true` on the first call opens a cursor scan; `limit` is then the
+    /// page size. A query that cannot be paged returns `unsupported_construct`.
     pub use_cursor: Option<bool>,
-    /// #3360: not supported by the `query` tool in v1 (see `use_cursor`).
+    /// #3360: the token of a previous page, sent alone to get the next one.
     pub cursor: Option<String>,
     /// #3349: namespace read scope — a JSON string (single name or `all`) or an
     /// array of names (union). The query executes scoped (entities filtered to
@@ -425,13 +422,13 @@ pub struct QueryBody {
 
 /// `query` — execute a single read-only declarative statement (Cypher or AQL)
 /// and return structured rows + column metadata, or the query tool's structured
-/// error payload. [`ReadClass`]; budgetable (#3353), not cursorable. HTTP + MCP.
+/// error payload. [`ReadClass`]; budgetable (#3353), cursorable (#3360). HTTP +
+/// MCP.
 ///
 /// Forwards raw arguments through `dispatch_tool_json` (budget applies) under the
 /// B4 resource-limits wiring, because query execution is potentially slow. The
 /// tool's full contract — mutating-clause rejection (`read_only_violation`),
-/// `language_unavailable` when `cypher` is not compiled, cursor →
-/// `unsupported_construct`, and the structured `{error:{kind,message,clause?,
+/// `language_unavailable` when `cypher` is not compiled, cursor paging, and the structured `{error:{kind,message,clause?,
 /// language}}` payload with the additive #3234 `code`/`retriable` — is produced
 /// entirely by dispatch and returned verbatim.
 #[post("/query")]

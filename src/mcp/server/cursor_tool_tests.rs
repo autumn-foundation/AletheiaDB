@@ -10,9 +10,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::AletheiaMcpServer;
+use crate::config::{AletheiaDBConfig, HistoricalConfigBuilder};
 use crate::core::PropertyMapBuilder;
 use crate::core::id::NodeId;
 use crate::db::AletheiaDB;
+use crate::test_utils::create_test_db_with_config;
 
 const AT: &str = "2100-01-01T00:00:00Z";
 
@@ -348,4 +350,65 @@ fn the_live_cursor_cap_refuses_a_new_scan() {
     // Continuing the open scan reuses its slot.
     let token = open["cursor"].as_str().expect("token");
     ok(&server, "list_nodes", json!({"cursor": token}));
+}
+
+/// A scan larger than the candidate cap goes on past it. `total_matching` and
+/// `sampled` describe the first page's count, and stay the same on every page.
+#[test]
+fn a_node_scan_pages_past_the_candidate_cap() {
+    let config = AletheiaDBConfig::builder()
+        .historical(
+            HistoricalConfigBuilder::new()
+                .max_schema_as_of_entities(4)
+                .build(),
+        )
+        .build();
+    let (_dir, db) = create_test_db_with_config(config).expect("db");
+    let db = Arc::new(db);
+    let server = AletheiaMcpServer::new(Arc::clone(&db));
+    // Six nodes that do not match, then five that do: the first page reads
+    // only the former.
+    for _ in 0..6 {
+        db.create_node("Other", Default::default()).expect("node");
+    }
+    let all: Vec<u64> = seed(&db).iter().map(|id| id.as_u64()).collect();
+    for limit in 1..=6 {
+        let first = json!({"label": "Person", "use_cursor": true, "limit": limit});
+        let (seen, _) = drain(&server, "list_nodes", first, "nodes", node_id);
+        assert_eq!(seen, all, "limit {limit}");
+    }
+
+    let first = json!({"label": "Person", "use_cursor": true, "limit": 2});
+    let page = ok(&server, "list_nodes", first);
+    assert_eq!(page["count"], 0, "{page}");
+    assert_eq!(page["total_matching"], 0, "{page}");
+    assert_eq!(page["sampled"], true, "{page}");
+    let next = ok(&server, "list_nodes", json!({"cursor": page["cursor"]}));
+    assert_eq!(next["total_matching"], 0, "{next}");
+    assert_eq!(next["sampled"], true, "{next}");
+}
+
+/// Later pages report the total that the first page counted.
+#[test]
+fn every_page_reports_the_same_total() {
+    let (db, server) = setup();
+    let ids = seed(&db);
+    for &other in &ids[2..] {
+        db.create_edge(ids[0], other, "KNOWS", Default::default())
+            .expect("edge");
+    }
+    for (tool, first, total) in [
+        ("list_nodes", json!({"label": "Person"}), 5),
+        ("get_outgoing_edges", json!({"node_id": ids[0].as_u64()}), 4),
+    ] {
+        let mut args = first;
+        args["use_cursor"] = json!(true);
+        args["limit"] = json!(1);
+        for _ in 0..total {
+            let page = ok(&server, tool, args);
+            assert_eq!(page["total_matching"], total, "{tool}: {page}");
+            assert_eq!(page["count"], 1, "{tool}: {page}");
+            args = json!({"cursor": page["cursor"]});
+        }
+    }
 }

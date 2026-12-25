@@ -1027,8 +1027,8 @@ double-truncation: the operator byte cap is enforced first (inside the tool), so
 a breach fails closed as `RESOURCE_EXHAUSTED` and the budget shaper passes that
 error through untouched — a generous token budget can never mask the protective
 limit. A response *within* the byte cap is then shaped by the caller's token
-budget along the #3353 disclosed ladder as usual. Cursor paging on the `query`
-tool remains an `unsupported_construct` (#3360).
+budget along the #3353 disclosed ladder as usual. On a cursor page of `query`,
+both limits apply to that page.
 
 ### Extended to the read tools (Issue #3368 residue)
 
@@ -1712,24 +1712,25 @@ existing point-in-time read semantics. Concretely, for the whole scan:
 
 So the union of all pages equals *exactly* the unbounded result at one
 consistent moment — zero duplicates, zero gaps — even under concurrent
-mutation, **up to the candidate cap** (see below). This is uniquely cheap for
+mutation. This is uniquely cheap for
 AletheiaDB: the bi-temporal engine already answers "the database as of
 coordinate T" natively, so consistent paging falls out of existing semantics
 rather than requiring a held-open transaction (contrast Qdrant/Weaviate/Milvus
 scroll APIs, which drift under concurrent writes because they have no
 coordinate to anchor to).
 
-**Candidate cap (`sampled`).** The node scans (`list_nodes`,
-`find_nodes_at_time`) route through the #3236 point-in-time finders, whose
-candidate enumeration is capped at `max_schema_as_of_entities` (default 50,000,
-lowest node ids kept). When the labelled candidate set exceeds that cap, every
-page of the scan carries `sampled: true`, and the "union equals exactly the
-unbounded result" guarantee holds only **up to the cap** — the scan is bounded
-by the cap, not exhausted. `total_matching` then counts matches within the
-sampled candidate set only. When `sampled` is `false` (the common case) the
-union is the complete result. To scan a set larger than the cap with full
-coverage, narrow it with a `property_key`/`property_value` filter (or a more
-specific `label`) so the candidate set fits under the cap.
+**The snapshot is a closed moment.** When the first page pins "now", it pins a
+transaction time just before the next commit. A commit that is in flight while
+the first page runs is in none of the pages.
+
+**Candidate cap (`sampled`).** A node-scan page (`list_nodes`,
+`find_nodes_at_time`) reads at most `max_schema_as_of_entities` candidates
+(default 50,000). The cap does not end the scan: a page that reaches it ends
+early, may hold fewer rows than `limit` or none, and still carries a `cursor`.
+Follow the cursor until it is absent; do not stop at a short page.
+`total_matching` is counted once, on the first page, and every page repeats it.
+`sampled: true` means that count stopped at the cap, so the scan can return
+more rows than `total_matching`.
 
 **Current-state vs. bi-temporal-at-now divergence.** `get_outgoing_edges`,
 `get_incoming_edges`, and `traverse` in cursor mode (with no `as_of_*`
@@ -1782,19 +1783,46 @@ An agent completing a 10K-row scan therefore sends the query text **once**
 | `get_outgoing_edges` | Yes | Ascending edge id — **keyset** |
 | `get_incoming_edges` | Yes | Ascending edge id — **keyset** |
 | `traverse` | Yes | Deterministic DFS order — snapshot-pinned **offset** in v1 |
-| `query` | No (v1) | Returns a structured `unsupported_construct` error — no silent fallback; use `list_nodes`/`find_nodes_at_time` |
+| `query` | Yes, for unsorted results | Ascending id of the start node — **keyset**, plus the rows already read for that node; see [Cursors on `query`](#cursors-on-query) |
 | `list_edges` | No | Does not enumerate edges; returns `INVALID_ARGUMENT` pointing at `get_outgoing_edges`/`get_incoming_edges` |
 
-The **keyset** continuation avoids **re-emitting prior result pages** (no
-duplicates, no gaps): page N does not re-send the rows already returned on pages
-1..N−1, unlike offset paging which re-materializes and discards them. Note this
-is *result-page* deduplication, **not** a depth-independent seek — in v1 the
-candidate enumeration is still O(total) per page (the node scans re-run the full
-`find_nodes_at_time` candidate scan, and the adjacency scans re-resolve the
-whole edge set, on every page). A true depth-independent keyset seek that skips
-prior candidates is a follow-up. `traverse` likewise pins the snapshot (so every
-page is consistent) but continues by an internal offset that re-runs the
-traversal each page in v1.
+A **keyset** page starts at the row after the last one the page before it read,
+so a page deep in a scan costs about the same as an early one. The first page
+of a node or adjacency scan costs more, because it counts `total_matching`.
+`traverse` pins the snapshot, so its pages are consistent, but it continues by
+an internal offset: every page walks the graph from the start again.
+
+### Cursors on `query`
+
+`use_cursor: true` works on AQL and Cypher queries whose rows have no order of
+their own. `limit` is the page size.
+
+```jsonc
+// tools/call -> "query"
+{ "language": "aql", "query": "MATCH (n:Person)-[:KNOWS]->(m) RETURN m",
+  "use_cursor": true, "limit": 100 }
+// -> { "rows": [ ...up to 100... ], "has_more": true, "cursor": "aletheiadb.cursor.v1.…",
+//      "snapshot_valid_time": "…", "snapshot_transaction_time": "…", ... }
+
+// Next page: the cursor alone. The statement and its params are in the token.
+{ "cursor": "aletheiadb.cursor.v1.…" }
+```
+
+- Every page reads one snapshot: the `AS OF` point of the statement, or the
+  moment of the first page.
+- `SKIP` and `LIMIT` at the end of the statement apply to the whole scan, not
+  to each page.
+- A page may be short or empty and still carry a `cursor`. Follow the cursor
+  until it is absent.
+- If one start node has more rows than fit on a page, the next page reads that
+  node's rows again and skips the ones already returned.
+- These return `unsupported_construct`, because a page of them needs the whole
+  result first: `ORDER BY`, `DISTINCT`, aggregates and `count`, vector search
+  or ranking, `BETWEEN`, a leading `OPTIONAL MATCH`, `LIMIT` or `SKIP` in the
+  middle of a query, `UNWIND`, `EXPLAIN` and `PROFILE`, and Cypher patterns
+  that return more than one variable. Use `LIMIT` for a sorted top-N.
+- A statement with parameters so long that the token would pass 8 KiB returns
+  `INVALID_ARGUMENT`.
 
 ### Token, lifecycle, and error contract
 
@@ -2053,7 +2081,6 @@ expose `has_more` and advance by a pre-filter page window.)
   `language: "cypher"` returns `language_unavailable` rather than failing; AQL
   remains available.
 - **Result cap.** Large result sets from the `query` tool are capped (default
-  100, max 10000); use the `truncated` flag to detect a cap hit. The `query`
-  tool is not cursorable in v1 — for consistent, resumable scans use the
-  cursor-paged bounded read tools (see
-  [Paging large results](#paging-large-results-cursor-continuation)).
+  100, max 10000); use the `truncated` flag to detect a cap hit. To read a
+  whole unsorted result, page it with a cursor (see
+  [Cursors on `query`](#cursors-on-query)).

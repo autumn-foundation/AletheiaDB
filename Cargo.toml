@@ -863,6 +863,13 @@ harness = false
 path = "benches/mcp_timed_reads.rs"
 required-features = ["mcp-server"]
 
+# Cost of a cursor page by its depth in the scan (Issue #3360).
+[[bench]]
+name = "mcp_cursor_paging"
+harness = false
+path = "benches/mcp_cursor_paging.rs"
+required-features = ["mcp-server"]
+
 # Crypto-shred designation overhead + non-designated zero-regression (Issue #3665, AC8).
 # Quantifies sealed-write latency/throughput vs plain writes and the <2us
 # non-designated single-hop guarantee. Requires the audit-export feature that

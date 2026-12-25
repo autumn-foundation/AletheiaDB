@@ -3,7 +3,7 @@ use super::*;
 fn seed(tool: &str) -> CursorPayload {
     CursorPayload::seed(
         tool,
-        (1_000, 2_000),
+        (Timestamp::from(1_000), Timestamp::from(2_000)),
         10,
         serde_json::json!({"label": "Person"}),
     )

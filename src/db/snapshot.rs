@@ -676,6 +676,22 @@ impl AletheiaDB {
         self.create_snapshot_at(name, valid_now, frontier, description)
     }
 
+    /// The coordinate a scan that spans several calls reads at: "now", chosen
+    /// so that every call sees the same rows.
+    ///
+    /// The transaction time is just before a read snapshot of the commit
+    /// clock. Every applied commit is at or before it. A commit in flight and
+    /// every later commit are after it, so no later call sees them. The wall
+    /// clock does not give that: a commit takes its timestamp before its writes
+    /// are visible. The valid time is the wall clock, or the transaction time
+    /// if the commit clock is ahead.
+    #[cfg_attr(not(feature = "mcp-server"), allow(dead_code))]
+    pub(crate) fn stable_now(&self) -> Result<(Timestamp, Timestamp)> {
+        let transaction_time = self.current_timestamp.snapshot_for_read()?.just_before();
+        let valid_time = crate::core::temporal::time::now().max(transaction_time);
+        Ok((valid_time, transaction_time))
+    }
+
     /// Create a named snapshot pinned to an explicit bi-temporal coordinate
     /// (Issue #3370).
     ///
