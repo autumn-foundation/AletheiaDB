@@ -1040,123 +1040,129 @@
 <a href=#1040 id=1040 data-nosnippet>1040</a>    /// - A storage error if a version's properties cannot be rebuilt.
 <a href=#1041 id=1041 data-nosnippet>1041</a>    </span><span class="kw">pub fn </span>source_track_record(<span class="kw-2">&amp;</span><span class="self">self</span>, query: <span class="kw-2">&amp;</span>TrackRecordQuery) -&gt; <span class="prelude-ty">Result</span>&lt;TrackRecordReport&gt; {
 <a href=#1042 id=1042 data-nosnippet>1042</a>        query.validate()<span class="question-mark">?</span>;
-<a href=#1043 id=1043 data-nosnippet>1043</a>        <span class="kw">let </span>(entities, sampled) = <span class="self">self</span>.track_record_entities(query);
-<a href=#1044 id=1044 data-nosnippet>1044</a>        <span class="kw">let </span><span class="kw-2">mut </span>recorder = track_record::TrackRecorder::new(query);
-<a href=#1045 id=1045 data-nosnippet>1045</a>        recorder.report.sampled = sampled;
-<a href=#1046 id=1046 data-nosnippet>1046</a>        <span class="kw">for </span>entity <span class="kw">in </span>entities {
-<a href=#1047 id=1047 data-nosnippet>1047</a>            <span class="kw">let </span><span class="prelude-val">Some</span>((history, gone)) = <span class="self">self</span>.complete_history(entity)<span class="question-mark">? </span><span class="kw">else </span>{
-<a href=#1048 id=1048 data-nosnippet>1048</a>                recorder.report.entities_skipped += <span class="number">1</span>;
-<a href=#1049 id=1049 data-nosnippet>1049</a>                <span class="kw">continue</span>;
-<a href=#1050 id=1050 data-nosnippet>1050</a>            };
-<a href=#1051 id=1051 data-nosnippet>1051</a>            <span class="attr">#[cfg(feature = <span class="string">"audit-export"</span>)]
-<a href=#1052 id=1052 data-nosnippet>1052</a>            </span>recorder.add(entity, <span class="kw-2">&amp;</span>history, gone, <span class="self">Self</span>::is_sealed);
-<a href=#1053 id=1053 data-nosnippet>1053</a>            <span class="attr">#[cfg(not(feature = <span class="string">"audit-export"</span>))]
-<a href=#1054 id=1054 data-nosnippet>1054</a>            </span>recorder.add(entity, <span class="kw-2">&amp;</span>history, gone, |<span class="kw">_</span>| <span class="bool-val">false</span>);
-<a href=#1055 id=1055 data-nosnippet>1055</a>        }
-<a href=#1056 id=1056 data-nosnippet>1056</a>        <span class="prelude-val">Ok</span>(recorder.finish())
-<a href=#1057 id=1057 data-nosnippet>1057</a>    }
-<a href=#1058 id=1058 data-nosnippet>1058</a>
-<a href=#1059 id=1059 data-nosnippet>1059</a>    <span class="doccomment">/// The entities in scope, nodes then edges, and whether a cap left any out.
-<a href=#1060 id=1060 data-nosnippet>1060</a>    </span><span class="kw">fn </span>track_record_entities(<span class="kw-2">&amp;</span><span class="self">self</span>, query: <span class="kw-2">&amp;</span>TrackRecordQuery) -&gt; (Vec&lt;EntityId&gt;, bool) {
-<a href=#1061 id=1061 data-nosnippet>1061</a>        <span class="kw">let </span>label = query.label.as_deref();
-<a href=#1062 id=1062 data-nosnippet>1062</a>        <span class="kw">let </span>in_scope = |found: <span class="prelude-ty">Option</span>&lt;InternedString&gt;| {
-<a href=#1063 id=1063 data-nosnippet>1063</a>            label.is_none_or(|wanted| {
-<a href=#1064 id=1064 data-nosnippet>1064</a>                found
-<a href=#1065 id=1065 data-nosnippet>1065</a>                    .is_some_and(|l| GLOBAL_INTERNER.resolve_with(l, |s| s == wanted) == <span class="prelude-val">Some</span>(<span class="bool-val">true</span>))
-<a href=#1066 id=1066 data-nosnippet>1066</a>            })
-<a href=#1067 id=1067 data-nosnippet>1067</a>        };
-<a href=#1068 id=1068 data-nosnippet>1068</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
-<a href=#1069 id=1069 data-nosnippet>1069</a>        <span class="kw">let </span><span class="kw-2">mut </span>nodes = historical.versioned_node_ids();
-<a href=#1070 id=1070 data-nosnippet>1070</a>        <span class="kw">let </span><span class="kw-2">mut </span>edges = historical.versioned_edge_ids();
-<a href=#1071 id=1071 data-nosnippet>1071</a>        <span class="kw">if </span>label.is_some() {
-<a href=#1072 id=1072 data-nosnippet>1072</a>            nodes.retain(|<span class="kw-2">&amp;</span>id| {
-<a href=#1073 id=1073 data-nosnippet>1073</a>                <span class="kw">let </span>head = historical.get_current_node_version(id);
-<a href=#1074 id=1074 data-nosnippet>1074</a>                in_scope(
-<a href=#1075 id=1075 data-nosnippet>1075</a>                    head.and_then(|v| historical.get_node_version(v))
-<a href=#1076 id=1076 data-nosnippet>1076</a>                        .map(|v| v.label),
-<a href=#1077 id=1077 data-nosnippet>1077</a>                )
-<a href=#1078 id=1078 data-nosnippet>1078</a>            });
-<a href=#1079 id=1079 data-nosnippet>1079</a>            edges.retain(|<span class="kw-2">&amp;</span>id| {
-<a href=#1080 id=1080 data-nosnippet>1080</a>                <span class="kw">let </span>head = historical.get_current_edge_version(id);
-<a href=#1081 id=1081 data-nosnippet>1081</a>                in_scope(
-<a href=#1082 id=1082 data-nosnippet>1082</a>                    head.and_then(|v| historical.get_edge_version(v))
-<a href=#1083 id=1083 data-nosnippet>1083</a>                        .map(|v| v.label),
-<a href=#1084 id=1084 data-nosnippet>1084</a>                )
-<a href=#1085 id=1085 data-nosnippet>1085</a>            });
-<a href=#1086 id=1086 data-nosnippet>1086</a>        }
-<a href=#1087 id=1087 data-nosnippet>1087</a>        <span class="comment">// As in the half-life scan, a configured cap of 0 is ignored.
-<a href=#1088 id=1088 data-nosnippet>1088</a>        </span><span class="kw">let </span>cap = <span class="kw">match </span>historical.max_schema_as_of_entities() {
-<a href=#1089 id=1089 data-nosnippet>1089</a>            <span class="number">0 </span>=&gt; query.max_entities,
-<a href=#1090 id=1090 data-nosnippet>1090</a>            configured =&gt; query.max_entities.min(configured),
-<a href=#1091 id=1091 data-nosnippet>1091</a>        };
-<a href=#1092 id=1092 data-nosnippet>1092</a>        drop(historical);
-<a href=#1093 id=1093 data-nosnippet>1093</a>
-<a href=#1094 id=1094 data-nosnippet>1094</a>        <span class="kw">let </span>sampled = nodes.len() &gt; cap || edges.len() &gt; cap;
-<a href=#1095 id=1095 data-nosnippet>1095</a>        nodes.sort_unstable();
-<a href=#1096 id=1096 data-nosnippet>1096</a>        nodes.truncate(cap);
-<a href=#1097 id=1097 data-nosnippet>1097</a>        edges.sort_unstable();
-<a href=#1098 id=1098 data-nosnippet>1098</a>        edges.truncate(cap);
-<a href=#1099 id=1099 data-nosnippet>1099</a>        <span class="kw">let </span>entities = nodes
-<a href=#1100 id=1100 data-nosnippet>1100</a>            .into_iter()
-<a href=#1101 id=1101 data-nosnippet>1101</a>            .map(EntityId::Node)
-<a href=#1102 id=1102 data-nosnippet>1102</a>            .chain(edges.into_iter().map(EntityId::Edge))
-<a href=#1103 id=1103 data-nosnippet>1103</a>            .collect();
-<a href=#1104 id=1104 data-nosnippet>1104</a>        (entities, sampled)
-<a href=#1105 id=1105 data-nosnippet>1105</a>    }
-<a href=#1106 id=1106 data-nosnippet>1106</a>
-<a href=#1107 id=1107 data-nosnippet>1107</a>    <span class="doccomment">/// An entity's history with crypto-shred designated values unsealed, and
-<a href=#1108 id=1108 data-nosnippet>1108</a>    /// whether its last write deleted or retracted it. `None` if its first
-<a href=#1109 id=1109 data-nosnippet>1109</a>    /// version is no longer in the hot tier.
-<a href=#1110 id=1110 data-nosnippet>1110</a>    </span><span class="kw">fn </span>complete_history(<span class="kw-2">&amp;</span><span class="self">self</span>, entity: EntityId) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;(EntityHistory, bool)&gt;&gt; {
-<a href=#1111 id=1111 data-nosnippet>1111</a>        <span class="kw">let </span>(history, gone) = {
-<a href=#1112 id=1112 data-nosnippet>1112</a>            <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
-<a href=#1113 id=1113 data-nosnippet>1113</a>            <span class="comment">// Every write that keeps an entity leaves an open-ended head.
-<a href=#1114 id=1114 data-nosnippet>1114</a>            </span><span class="kw">let </span>(created, head, history) = <span class="kw">match </span>entity {
-<a href=#1115 id=1115 data-nosnippet>1115</a>                EntityId::Node(id) =&gt; (
-<a href=#1116 id=1116 data-nosnippet>1116</a>                    historical.node_creation_time(id),
-<a href=#1117 id=1117 data-nosnippet>1117</a>                    historical
-<a href=#1118 id=1118 data-nosnippet>1118</a>                        .get_current_node_version(id)
-<a href=#1119 id=1119 data-nosnippet>1119</a>                        .and_then(|v| historical.get_node_version(v))
-<a href=#1120 id=1120 data-nosnippet>1120</a>                        .map(|v| v.temporal),
-<a href=#1121 id=1121 data-nosnippet>1121</a>                    historical.get_node_history(id),
-<a href=#1122 id=1122 data-nosnippet>1122</a>                ),
-<a href=#1123 id=1123 data-nosnippet>1123</a>                EntityId::Edge(id) =&gt; (
-<a href=#1124 id=1124 data-nosnippet>1124</a>                    historical.edge_creation_time(id),
-<a href=#1125 id=1125 data-nosnippet>1125</a>                    historical
-<a href=#1126 id=1126 data-nosnippet>1126</a>                        .get_current_edge_version(id)
-<a href=#1127 id=1127 data-nosnippet>1127</a>                        .and_then(|v| historical.get_edge_version(v))
-<a href=#1128 id=1128 data-nosnippet>1128</a>                        .map(|v| v.temporal),
-<a href=#1129 id=1129 data-nosnippet>1129</a>                    historical.get_edge_history(id),
-<a href=#1130 id=1130 data-nosnippet>1130</a>                ),
-<a href=#1131 id=1131 data-nosnippet>1131</a>            };
-<a href=#1132 id=1132 data-nosnippet>1132</a>            <span class="kw">let </span>(<span class="prelude-val">Some</span>(<span class="kw">_</span>), <span class="prelude-val">Some</span>(head)) = (created, head) <span class="kw">else </span>{
-<a href=#1133 id=1133 data-nosnippet>1133</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
-<a href=#1134 id=1134 data-nosnippet>1134</a>            };
-<a href=#1135 id=1135 data-nosnippet>1135</a>            (history<span class="question-mark">?</span>, head.valid_time().is_closed())
-<a href=#1136 id=1136 data-nosnippet>1136</a>        };
-<a href=#1137 id=1137 data-nosnippet>1137</a>        <span class="attr">#[cfg(feature = <span class="string">"audit-export"</span>)]
-<a href=#1138 id=1138 data-nosnippet>1138</a>        </span><span class="kw">let </span>history = {
-<a href=#1139 id=1139 data-nosnippet>1139</a>            <span class="kw">let </span><span class="kw-2">mut </span>history = history;
-<a href=#1140 id=1140 data-nosnippet>1140</a>            <span class="kw">let </span>raw_id = <span class="kw">match </span>entity {
-<a href=#1141 id=1141 data-nosnippet>1141</a>                EntityId::Node(id) =&gt; id.as_u64(),
-<a href=#1142 id=1142 data-nosnippet>1142</a>                EntityId::Edge(id) =&gt; id.as_u64(),
-<a href=#1143 id=1143 data-nosnippet>1143</a>            };
-<a href=#1144 id=1144 data-nosnippet>1144</a>            <span class="kw">for </span>version <span class="kw">in </span><span class="kw-2">&amp;mut </span>history.versions {
-<a href=#1145 id=1145 data-nosnippet>1145</a>                <span class="kw">let </span>sealed = std::mem::take(<span class="kw-2">&amp;mut </span>version.properties);
-<a href=#1146 id=1146 data-nosnippet>1146</a>                version.properties = <span class="self">self</span>.materialize_shred(raw_id, sealed).<span class="number">0</span>;
-<a href=#1147 id=1147 data-nosnippet>1147</a>            }
-<a href=#1148 id=1148 data-nosnippet>1148</a>            history
-<a href=#1149 id=1149 data-nosnippet>1149</a>        };
-<a href=#1150 id=1150 data-nosnippet>1150</a>        <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>((history, gone)))
-<a href=#1151 id=1151 data-nosnippet>1151</a>    }
-<a href=#1152 id=1152 data-nosnippet>1152</a>}
-<a href=#1153 id=1153 data-nosnippet>1153</a>
-<a href=#1154 id=1154 data-nosnippet>1154</a><span class="attr">#[cfg(test)]
-<a href=#1155 id=1155 data-nosnippet>1155</a></span><span class="kw">mod </span>tests;
-<a href=#1156 id=1156 data-nosnippet>1156</a>
-<a href=#1157 id=1157 data-nosnippet>1157</a><span class="attr">#[cfg(test)]
-<a href=#1158 id=1158 data-nosnippet>1158</a></span><span class="kw">mod </span>db_tests;
+<a href=#1043 id=1043 data-nosnippet>1043</a>        <span class="kw">let </span>[(nodes, more_nodes), (edges, more_edges)] =
+<a href=#1044 id=1044 data-nosnippet>1044</a>            <span class="self">self</span>.labelled_entities(query.label.as_deref(), query.max_entities);
+<a href=#1045 id=1045 data-nosnippet>1045</a>        <span class="kw">let </span><span class="kw-2">mut </span>recorder = track_record::TrackRecorder::new(query);
+<a href=#1046 id=1046 data-nosnippet>1046</a>        recorder.report.sampled = more_nodes || more_edges;
+<a href=#1047 id=1047 data-nosnippet>1047</a>        <span class="kw">for </span>entity <span class="kw">in </span>nodes.into_iter().chain(edges) {
+<a href=#1048 id=1048 data-nosnippet>1048</a>            <span class="kw">let </span><span class="prelude-val">Some</span>((history, gone)) = <span class="self">self</span>.complete_history(entity)<span class="question-mark">? </span><span class="kw">else </span>{
+<a href=#1049 id=1049 data-nosnippet>1049</a>                recorder.report.entities_skipped += <span class="number">1</span>;
+<a href=#1050 id=1050 data-nosnippet>1050</a>                <span class="kw">continue</span>;
+<a href=#1051 id=1051 data-nosnippet>1051</a>            };
+<a href=#1052 id=1052 data-nosnippet>1052</a>            <span class="attr">#[cfg(feature = <span class="string">"audit-export"</span>)]
+<a href=#1053 id=1053 data-nosnippet>1053</a>            </span>recorder.add(entity, <span class="kw-2">&amp;</span>history, gone, <span class="self">Self</span>::is_sealed);
+<a href=#1054 id=1054 data-nosnippet>1054</a>            <span class="attr">#[cfg(not(feature = <span class="string">"audit-export"</span>))]
+<a href=#1055 id=1055 data-nosnippet>1055</a>            </span>recorder.add(entity, <span class="kw-2">&amp;</span>history, gone, |<span class="kw">_</span>| <span class="bool-val">false</span>);
+<a href=#1056 id=1056 data-nosnippet>1056</a>        }
+<a href=#1057 id=1057 data-nosnippet>1057</a>        <span class="prelude-val">Ok</span>(recorder.finish())
+<a href=#1058 id=1058 data-nosnippet>1058</a>    }
+<a href=#1059 id=1059 data-nosnippet>1059</a>
+<a href=#1060 id=1060 data-nosnippet>1060</a>    <span class="doccomment">/// The nodes, then the edges, whose label is `label` (every one if `None`),
+<a href=#1061 id=1061 data-nosnippet>1061</a>    /// each with whether the cap left any out.
+<a href=#1062 id=1062 data-nosnippet>1062</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>labelled_entities(
+<a href=#1063 id=1063 data-nosnippet>1063</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#1064 id=1064 data-nosnippet>1064</a>        label: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#1065 id=1065 data-nosnippet>1065</a>        max_entities: usize,
+<a href=#1066 id=1066 data-nosnippet>1066</a>    ) -&gt; [(Vec&lt;EntityId&gt;, bool); <span class="number">2</span>] {
+<a href=#1067 id=1067 data-nosnippet>1067</a>        <span class="kw">let </span>in_scope = |found: <span class="prelude-ty">Option</span>&lt;InternedString&gt;| {
+<a href=#1068 id=1068 data-nosnippet>1068</a>            label.is_none_or(|wanted| {
+<a href=#1069 id=1069 data-nosnippet>1069</a>                found
+<a href=#1070 id=1070 data-nosnippet>1070</a>                    .is_some_and(|l| GLOBAL_INTERNER.resolve_with(l, |s| s == wanted) == <span class="prelude-val">Some</span>(<span class="bool-val">true</span>))
+<a href=#1071 id=1071 data-nosnippet>1071</a>            })
+<a href=#1072 id=1072 data-nosnippet>1072</a>        };
+<a href=#1073 id=1073 data-nosnippet>1073</a>        <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
+<a href=#1074 id=1074 data-nosnippet>1074</a>        <span class="kw">let </span><span class="kw-2">mut </span>nodes = historical.versioned_node_ids();
+<a href=#1075 id=1075 data-nosnippet>1075</a>        <span class="kw">let </span><span class="kw-2">mut </span>edges = historical.versioned_edge_ids();
+<a href=#1076 id=1076 data-nosnippet>1076</a>        <span class="kw">if </span>label.is_some() {
+<a href=#1077 id=1077 data-nosnippet>1077</a>            nodes.retain(|<span class="kw-2">&amp;</span>id| {
+<a href=#1078 id=1078 data-nosnippet>1078</a>                <span class="kw">let </span>head = historical.get_current_node_version(id);
+<a href=#1079 id=1079 data-nosnippet>1079</a>                in_scope(
+<a href=#1080 id=1080 data-nosnippet>1080</a>                    head.and_then(|v| historical.get_node_version(v))
+<a href=#1081 id=1081 data-nosnippet>1081</a>                        .map(|v| v.label),
+<a href=#1082 id=1082 data-nosnippet>1082</a>                )
+<a href=#1083 id=1083 data-nosnippet>1083</a>            });
+<a href=#1084 id=1084 data-nosnippet>1084</a>            edges.retain(|<span class="kw-2">&amp;</span>id| {
+<a href=#1085 id=1085 data-nosnippet>1085</a>                <span class="kw">let </span>head = historical.get_current_edge_version(id);
+<a href=#1086 id=1086 data-nosnippet>1086</a>                in_scope(
+<a href=#1087 id=1087 data-nosnippet>1087</a>                    head.and_then(|v| historical.get_edge_version(v))
+<a href=#1088 id=1088 data-nosnippet>1088</a>                        .map(|v| v.label),
+<a href=#1089 id=1089 data-nosnippet>1089</a>                )
+<a href=#1090 id=1090 data-nosnippet>1090</a>            });
+<a href=#1091 id=1091 data-nosnippet>1091</a>        }
+<a href=#1092 id=1092 data-nosnippet>1092</a>        <span class="comment">// As in the half-life scan, a configured cap of 0 is ignored.
+<a href=#1093 id=1093 data-nosnippet>1093</a>        </span><span class="kw">let </span>cap = <span class="kw">match </span>historical.max_schema_as_of_entities() {
+<a href=#1094 id=1094 data-nosnippet>1094</a>            <span class="number">0 </span>=&gt; max_entities,
+<a href=#1095 id=1095 data-nosnippet>1095</a>            configured =&gt; max_entities.min(configured),
+<a href=#1096 id=1096 data-nosnippet>1096</a>        };
+<a href=#1097 id=1097 data-nosnippet>1097</a>        drop(historical);
+<a href=#1098 id=1098 data-nosnippet>1098</a>
+<a href=#1099 id=1099 data-nosnippet>1099</a>        <span class="kw">let </span>sampled = (nodes.len() &gt; cap, edges.len() &gt; cap);
+<a href=#1100 id=1100 data-nosnippet>1100</a>        nodes.sort_unstable();
+<a href=#1101 id=1101 data-nosnippet>1101</a>        nodes.truncate(cap);
+<a href=#1102 id=1102 data-nosnippet>1102</a>        edges.sort_unstable();
+<a href=#1103 id=1103 data-nosnippet>1103</a>        edges.truncate(cap);
+<a href=#1104 id=1104 data-nosnippet>1104</a>        [
+<a href=#1105 id=1105 data-nosnippet>1105</a>            (nodes.into_iter().map(EntityId::Node).collect(), sampled.<span class="number">0</span>),
+<a href=#1106 id=1106 data-nosnippet>1106</a>            (edges.into_iter().map(EntityId::Edge).collect(), sampled.<span class="number">1</span>),
+<a href=#1107 id=1107 data-nosnippet>1107</a>        ]
+<a href=#1108 id=1108 data-nosnippet>1108</a>    }
+<a href=#1109 id=1109 data-nosnippet>1109</a>
+<a href=#1110 id=1110 data-nosnippet>1110</a>    <span class="doccomment">/// An entity's history with crypto-shred designated values unsealed, and
+<a href=#1111 id=1111 data-nosnippet>1111</a>    /// whether its last write deleted or retracted it. `None` if its first
+<a href=#1112 id=1112 data-nosnippet>1112</a>    /// version is no longer in the hot tier.
+<a href=#1113 id=1113 data-nosnippet>1113</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>complete_history(
+<a href=#1114 id=1114 data-nosnippet>1114</a>        <span class="kw-2">&amp;</span><span class="self">self</span>,
+<a href=#1115 id=1115 data-nosnippet>1115</a>        entity: EntityId,
+<a href=#1116 id=1116 data-nosnippet>1116</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;(EntityHistory, bool)&gt;&gt; {
+<a href=#1117 id=1117 data-nosnippet>1117</a>        <span class="kw">let </span>(history, gone) = {
+<a href=#1118 id=1118 data-nosnippet>1118</a>            <span class="kw">let </span>historical = <span class="self">self</span>.historical.read();
+<a href=#1119 id=1119 data-nosnippet>1119</a>            <span class="comment">// Every write that keeps an entity leaves an open-ended head.
+<a href=#1120 id=1120 data-nosnippet>1120</a>            </span><span class="kw">let </span>(created, head, history) = <span class="kw">match </span>entity {
+<a href=#1121 id=1121 data-nosnippet>1121</a>                EntityId::Node(id) =&gt; (
+<a href=#1122 id=1122 data-nosnippet>1122</a>                    historical.node_creation_time(id),
+<a href=#1123 id=1123 data-nosnippet>1123</a>                    historical
+<a href=#1124 id=1124 data-nosnippet>1124</a>                        .get_current_node_version(id)
+<a href=#1125 id=1125 data-nosnippet>1125</a>                        .and_then(|v| historical.get_node_version(v))
+<a href=#1126 id=1126 data-nosnippet>1126</a>                        .map(|v| v.temporal),
+<a href=#1127 id=1127 data-nosnippet>1127</a>                    historical.get_node_history(id),
+<a href=#1128 id=1128 data-nosnippet>1128</a>                ),
+<a href=#1129 id=1129 data-nosnippet>1129</a>                EntityId::Edge(id) =&gt; (
+<a href=#1130 id=1130 data-nosnippet>1130</a>                    historical.edge_creation_time(id),
+<a href=#1131 id=1131 data-nosnippet>1131</a>                    historical
+<a href=#1132 id=1132 data-nosnippet>1132</a>                        .get_current_edge_version(id)
+<a href=#1133 id=1133 data-nosnippet>1133</a>                        .and_then(|v| historical.get_edge_version(v))
+<a href=#1134 id=1134 data-nosnippet>1134</a>                        .map(|v| v.temporal),
+<a href=#1135 id=1135 data-nosnippet>1135</a>                    historical.get_edge_history(id),
+<a href=#1136 id=1136 data-nosnippet>1136</a>                ),
+<a href=#1137 id=1137 data-nosnippet>1137</a>            };
+<a href=#1138 id=1138 data-nosnippet>1138</a>            <span class="kw">let </span>(<span class="prelude-val">Some</span>(<span class="kw">_</span>), <span class="prelude-val">Some</span>(head)) = (created, head) <span class="kw">else </span>{
+<a href=#1139 id=1139 data-nosnippet>1139</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(<span class="prelude-val">None</span>);
+<a href=#1140 id=1140 data-nosnippet>1140</a>            };
+<a href=#1141 id=1141 data-nosnippet>1141</a>            (history<span class="question-mark">?</span>, head.valid_time().is_closed())
+<a href=#1142 id=1142 data-nosnippet>1142</a>        };
+<a href=#1143 id=1143 data-nosnippet>1143</a>        <span class="attr">#[cfg(feature = <span class="string">"audit-export"</span>)]
+<a href=#1144 id=1144 data-nosnippet>1144</a>        </span><span class="kw">let </span>history = {
+<a href=#1145 id=1145 data-nosnippet>1145</a>            <span class="kw">let </span><span class="kw-2">mut </span>history = history;
+<a href=#1146 id=1146 data-nosnippet>1146</a>            <span class="kw">let </span>raw_id = <span class="kw">match </span>entity {
+<a href=#1147 id=1147 data-nosnippet>1147</a>                EntityId::Node(id) =&gt; id.as_u64(),
+<a href=#1148 id=1148 data-nosnippet>1148</a>                EntityId::Edge(id) =&gt; id.as_u64(),
+<a href=#1149 id=1149 data-nosnippet>1149</a>            };
+<a href=#1150 id=1150 data-nosnippet>1150</a>            <span class="kw">for </span>version <span class="kw">in </span><span class="kw-2">&amp;mut </span>history.versions {
+<a href=#1151 id=1151 data-nosnippet>1151</a>                <span class="kw">let </span>sealed = std::mem::take(<span class="kw-2">&amp;mut </span>version.properties);
+<a href=#1152 id=1152 data-nosnippet>1152</a>                version.properties = <span class="self">self</span>.materialize_shred(raw_id, sealed).<span class="number">0</span>;
+<a href=#1153 id=1153 data-nosnippet>1153</a>            }
+<a href=#1154 id=1154 data-nosnippet>1154</a>            history
+<a href=#1155 id=1155 data-nosnippet>1155</a>        };
+<a href=#1156 id=1156 data-nosnippet>1156</a>        <span class="prelude-val">Ok</span>(<span class="prelude-val">Some</span>((history, gone)))
+<a href=#1157 id=1157 data-nosnippet>1157</a>    }
+<a href=#1158 id=1158 data-nosnippet>1158</a>}
 <a href=#1159 id=1159 data-nosnippet>1159</a>
 <a href=#1160 id=1160 data-nosnippet>1160</a><span class="attr">#[cfg(test)]
-<a href=#1161 id=1161 data-nosnippet>1161</a></span><span class="kw">mod </span>review_tests;
+<a href=#1161 id=1161 data-nosnippet>1161</a></span><span class="kw">mod </span>tests;
+<a href=#1162 id=1162 data-nosnippet>1162</a>
+<a href=#1163 id=1163 data-nosnippet>1163</a><span class="attr">#[cfg(test)]
+<a href=#1164 id=1164 data-nosnippet>1164</a></span><span class="kw">mod </span>db_tests;
+<a href=#1165 id=1165 data-nosnippet>1165</a>
+<a href=#1166 id=1166 data-nosnippet>1166</a><span class="attr">#[cfg(test)]
+<a href=#1167 id=1167 data-nosnippet>1167</a></span><span class="kw">mod </span>review_tests;
 </code></pre></div></section></main></body></html>
