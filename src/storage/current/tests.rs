@@ -2384,7 +2384,7 @@ fn test_get_nodes_by_label_skips_deleted_nodes() {
 
 #[test]
 fn test_find_nodes_by_property_scan_respects_label_and_value() {
-    // Float values take the scan fallback (not indexable).
+    // No index on the pair, so the lookup scans the label.
     let storage = CurrentStorage::new();
     let hit = storage
         .create_node(

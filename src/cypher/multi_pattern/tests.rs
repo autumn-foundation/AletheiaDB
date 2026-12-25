@@ -986,8 +986,8 @@ fn string_and_bool_equalities_on_an_indexed_key_are_anchors() {
 fn other_equalities_are_not_anchors() {
     let db = anchor_db();
     for query in [
-        // `=` on a number also matches the other numeric type (Float is not
-        // indexed), and `= null` matches nothing.
+        // `=` on a number also matches the other numeric type, which the
+        // type-strict probe does not return, and `= null` matches nothing.
         "MATCH (a:P {email: 5})-[:R]->(b) RETURN a, b",
         "MATCH (a:P)-[:R]->(b) WHERE a.email = 5.0 RETURN a, b",
         "MATCH (a:P)-[:R]->(b) WHERE a.email = $i RETURN a, b",
