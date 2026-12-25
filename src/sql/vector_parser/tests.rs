@@ -148,6 +148,33 @@ fn test_extract_knn_function() {
 }
 
 #[test]
+fn test_knn_label_and_property_must_be_quoted() {
+    for args in [
+        "Documents, 'embedding'",
+        "'Documents', embedding",
+        "'Documents\", 'embedding'",
+    ] {
+        let sql = format!("SELECT * FROM KNN({args}, $query, 10)");
+        assert!(extract_vector_clauses(&sql).is_err(), "{sql}");
+    }
+
+    // Either quote works, and a doubled quote stands for one.
+    for (arg, want) in [
+        (r#""Documents""#, "Documents"),
+        (r#""a""b""#, "a\"b"),
+        ("'It''s'", "It's"),
+    ] {
+        let sql = format!("SELECT * FROM KNN({arg}, 'embedding', $query, 10)");
+        let result = extract_vector_clauses(&sql).unwrap();
+        assert!(
+            matches!(&result.vector_ops[0], VectorOp::KnnFunction { label, .. } if label == want),
+            "{sql}: {:?}",
+            result.vector_ops
+        );
+    }
+}
+
+#[test]
 fn test_extract_knn_function_wrong_arg_count() {
     let result = extract_vector_clauses("SELECT * FROM KNN('Documents', 'embedding', $query)");
     assert!(result.is_err());
@@ -214,4 +241,12 @@ fn test_extract_similar_to_with_and_clause() {
     assert_eq!(result.vector_ops.len(), 1);
     // Cleaned SQL should still have the AND price < 100 clause
     assert!(result.cleaned_sql.contains("price < 100"));
+}
+
+#[test]
+fn test_a_quoted_identifier_is_not_searched() {
+    let sql = r#"SELECT * FROM "KNN(x""y <=> z""#;
+    let result = extract_vector_clauses(sql).unwrap();
+    assert!(result.vector_ops.is_empty(), "{:?}", result.vector_ops);
+    assert_eq!(result.cleaned_sql, sql);
 }
