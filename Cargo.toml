@@ -739,6 +739,12 @@ required-features = ["mcp-server"]
 name = "bolt_mcp_traverse_workload"
 required-features = ["mcp-server"]
 
+# Bolt profiling workload for the MCP "what changed?" session: `list_changes`,
+# `get_node_history`, `diff_node_versions` and `get_node_at_time`.
+[[example]]
+name = "bolt_mcp_history_workload"
+required-features = ["mcp-server"]
+
 # Bolt profiling workload for the token-budget response shaper's rung-4
 # array-truncation binary search (Issue #3353).
 [[example]]
