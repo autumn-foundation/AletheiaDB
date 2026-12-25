@@ -280,6 +280,9 @@ pub enum VariableOp {
     SaveEdge(String),
     /// Make the entity saved under this name the row's entity.
     Select(String),
+    /// Start another `MATCH` clause. Its hops can cross the edges that the
+    /// earlier clauses crossed: only the hops of one clause must differ.
+    NextMatch,
     /// Replace the saved entities with the items `RETURN` names.
     Return(Vec<ReturnedItem>),
     /// Name what `RETURN` gives beside an aliased vector score (Issue #4147).

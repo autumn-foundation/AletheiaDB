@@ -431,6 +431,10 @@ fn walk_ops(
     let mut ops = source;
     for (node, filters) in filters.into_iter().enumerate() {
         if let Some(hop) = node.checked_sub(1).and_then(|k| scope.hops.get(k)) {
+            // Each hop is a `MATCH` clause of its own.
+            if node > 1 {
+                ops.push(QueryOp::Variables(VariableOp::NextMatch));
+            }
             if hop.from + 1 != node {
                 ops.push(select_op(hop.from));
             }
