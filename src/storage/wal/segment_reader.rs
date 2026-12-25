@@ -683,6 +683,26 @@ pub fn read_entries_from_dir_with_keyring(
     read_entries_from_dir_with_source(wal_dir, start_lsn, &source, tolerate_torn_tail)
 }
 
+/// Like [`read_entries_from_dir_with_keyring`] from the first LSN, but returns
+/// only the entries that `keep` accepts.
+///
+/// `keep` sees each entry one time, in file order. The entries that it refuses
+/// are released segment by segment, so the read holds one decoded segment and
+/// the kept entries, not the whole log.
+pub(crate) fn read_kept_entries_from_dir(
+    wal_dir: &Path,
+    keyring: Option<&crate::encryption::wal_encryption::WalKeyring>,
+    tolerate_torn_tail: bool,
+    keep: impl FnMut(&WalEntry) -> bool,
+) -> Result<Vec<WalEntry>> {
+    let source = match keyring {
+        Some(k) => WalCipherSource::Keyring(k),
+        None => WalCipherSource::None,
+    };
+    read_entries_from_dir_filtered(wal_dir, LSN::initial(), &source, tolerate_torn_tail, keep)
+        .map(|(entries, _raw_labels)| entries)
+}
+
 fn read_entries_from_dir_with_source(
     wal_dir: &Path,
     start_lsn: LSN,
@@ -702,6 +722,18 @@ fn read_entries_from_dir_with_source_flagged(
     source: &WalCipherSource<'_>,
     tolerate_torn_tail: bool,
 ) -> Result<(Vec<WalEntry>, bool)> {
+    read_entries_from_dir_filtered(wal_dir, start_lsn, source, tolerate_torn_tail, |_| true)
+}
+
+/// The directory read behind every variant above. Returns the entries that
+/// `keep` accepts, sorted by LSN, and the raw-label flag of the segments read.
+fn read_entries_from_dir_filtered(
+    wal_dir: &Path,
+    start_lsn: LSN,
+    source: &WalCipherSource<'_>,
+    tolerate_torn_tail: bool,
+    mut keep: impl FnMut(&WalEntry) -> bool,
+) -> Result<(Vec<WalEntry>, bool)> {
     let mut entries = Vec::new();
     let mut any_raw_labels = false;
 
@@ -714,7 +746,7 @@ fn read_entries_from_dir_with_source_flagged(
         let (segment_entries, segment_raw_labels) =
             read_segment_with_cipher_tolerant_flagged(path, start_lsn, source, segment_tolerates)?;
         any_raw_labels |= segment_raw_labels;
-        entries.extend(segment_entries);
+        entries.extend(segment_entries.into_iter().filter(&mut keep));
     }
 
     // Sort entries by LSN to ensure correct ordering across segments.

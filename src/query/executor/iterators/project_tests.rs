@@ -253,13 +253,13 @@ fn too_deep_value_still_fails_after_key_was_seen() {
         deep = PropertyValue::Array(Arc::new(vec![deep]));
     }
     let deep_node = {
-        let mut map = std::collections::HashMap::default();
+        let mut map = std::collections::HashMap::new();
         map.insert(key, deep);
         Node::new(
             NodeId::new(1).unwrap(),
             GLOBAL_INTERNER.intern("ProjPerson").unwrap(),
             PropertyMap {
-                inner: Arc::new(map),
+                inner: Arc::new(map.into_iter().collect()),
                 cached_size: 100,
             },
             VersionId::new(1).unwrap(),

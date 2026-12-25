@@ -1374,7 +1374,7 @@ pub(crate) fn load_indexes_startup(
                 }
 
                 // Restore nodes with explicit error tracking
-                for persisted_node in &graph_data.nodes {
+                for persisted_node in &mut graph_data.nodes {
                     // Validate label exists in string interner
                     let label_str = match GLOBAL_INTERNER.resolve_with(
                         crate::core::InternedString::from_raw(persisted_node.label_idx),
@@ -1391,8 +1391,10 @@ pub(crate) fn load_indexes_startup(
                         }
                     };
 
-                    // Restore properties
-                    let properties = match restore_property_map(&persisted_node.properties) {
+                    // Restore properties. Take them, so that the file data
+                    // and the restored graph are not both in memory in full.
+                    let persisted_properties = std::mem::take(&mut persisted_node.properties);
+                    let properties = match restore_property_map(&persisted_properties) {
                         Ok(p) => p,
                         Err(e) => {
                             nodes_failed_properties += 1;
@@ -1433,7 +1435,7 @@ pub(crate) fn load_indexes_startup(
                 }
 
                 // Restore edges with explicit error tracking
-                for persisted_edge in &graph_data.edges {
+                for persisted_edge in &mut graph_data.edges {
                     // Validate label exists in string interner
                     let label_str = match GLOBAL_INTERNER.resolve_with(
                         crate::core::InternedString::from_raw(persisted_edge.label_idx),
@@ -1450,8 +1452,9 @@ pub(crate) fn load_indexes_startup(
                         }
                     };
 
-                    // Restore properties
-                    let properties = match restore_property_map(&persisted_edge.properties) {
+                    // Restore properties. Take them, as for a node.
+                    let persisted_properties = std::mem::take(&mut persisted_edge.properties);
+                    let properties = match restore_property_map(&persisted_properties) {
                         Ok(p) => p,
                         Err(e) => {
                             edges_failed_properties += 1;
@@ -1554,8 +1557,7 @@ pub(crate) fn load_indexes_startup(
                 // Restore versions into historical storage
                 // Labels are now stored directly in the persisted entries
                 let mut historical_guard = historical.write();
-                match restore_history_sharing(&temporal_data, &mut historical_guard, Some(current))
-                {
+                match restore_history_sharing(&mut temporal_data, &mut historical_guard, current) {
                     Ok(()) => {
                         eprintln!(
                             "Temporal index restored: {} node versions, {} edge versions",

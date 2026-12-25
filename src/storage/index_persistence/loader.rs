@@ -349,6 +349,19 @@ impl IndexPersistenceManager {
         Ok((manifest, remap))
     }
 
+    /// The LSN of the manifest on disk, before anything else is loaded.
+    ///
+    /// Returns `None` if there is no readable manifest.
+    pub(crate) fn manifest_lsn_on_disk(&self) -> Option<u64> {
+        let path = self.manifest_path();
+        if !path.exists() {
+            return None;
+        }
+        load_manifest_with_keyring(&path, self.keyring().as_ref())
+            .ok()
+            .map(|manifest| manifest.lsn)
+    }
+
     /// Save the manifest.
     pub fn save_manifest(&self, manifest: &IndexManifest) -> Result<()> {
         self.ensure_directories()?;
