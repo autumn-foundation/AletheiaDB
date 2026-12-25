@@ -44,6 +44,10 @@ impl VariableIterator {
                 row.entity = saved(&row, name)?.clone();
                 Ok(row)
             }
+            VariableOp::NextMatch => {
+                row.crossed = None;
+                Ok(row)
+            }
             VariableOp::Return(items) => return_items(row, items),
             VariableOp::ReturnScored { items, score_at } => {
                 Ok(return_scored(row, items, *score_at))

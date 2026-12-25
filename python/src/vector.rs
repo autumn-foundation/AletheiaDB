@@ -139,15 +139,19 @@ pub fn enable_vector_index(
         .map_err(map_error)
 }
 
-/// Find the `k` nearest neighbours to `query_node_id` using the enabled vector index.
+/// Find the `k` nearest neighbours to `query_node_id` using a vector index.
+///
+/// `property` names the indexed property to search. Without it, the search uses
+/// the alphabetically first indexed property.
 #[pyfunction]
-#[pyo3(signature = (db, query_node_id, k=10, label=None))]
+#[pyo3(signature = (db, query_node_id, k=10, label=None, property=None))]
 pub fn find_similar(
     py: Python<'_>,
     db: &PyAletheiaDB,
     query_node_id: u64,
     k: usize,
     label: Option<&str>,
+    property: Option<String>,
 ) -> PyResult<Py<PyList>> {
     let nid = NodeId::new(query_node_id).map_err(crate::errors::map_storage_error)?;
     let rust_db = db.inner();
@@ -157,6 +161,9 @@ pub fn find_similar(
             let mut query = aletheiadb::SimilarityQuery::from_node(nid).k(k);
             if let Some(l) = &label_owned {
                 query = query.with_label(l);
+            }
+            if let Some(property) = property {
+                query = query.property(property);
             }
             rust_db.similarity_search(query)
         })
@@ -170,14 +177,18 @@ pub fn find_similar(
 }
 
 /// Find the `k` nearest neighbours to a raw query embedding.
+///
+/// `property` names the indexed property to search. Without it, the search uses
+/// the alphabetically first indexed property.
 #[pyfunction]
-#[pyo3(signature = (db, embedding, k=10, label=None))]
+#[pyo3(signature = (db, embedding, k=10, label=None, property=None))]
 pub fn find_similar_by_vector(
     py: Python<'_>,
     db: &PyAletheiaDB,
     embedding: Vec<f32>,
     k: usize,
     label: Option<&str>,
+    property: Option<String>,
 ) -> PyResult<Py<PyList>> {
     if embedding.is_empty() {
         return Err(PyValueError::new_err("embedding must be non-empty"));
@@ -189,6 +200,9 @@ pub fn find_similar_by_vector(
             let mut query = aletheiadb::SimilarityQuery::from_embedding(embedding).k(k);
             if let Some(l) = &label_owned {
                 query = query.with_label(l);
+            }
+            if let Some(property) = property {
+                query = query.property(property);
             }
             rust_db.similarity_search(query)
         })

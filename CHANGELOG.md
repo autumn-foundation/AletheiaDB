@@ -240,6 +240,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SimilarityQuery::property`, `AletheiaDB::find_similar_in_scoped`,
+  `AletheiaDB::find_similar_by_embedding_in_scoped`, and
+  `HighlanderDetector::find_duplicates_in` choose the vector index to search by
+  property name. The Python `find_similar` and `find_similar_by_vector` take
+  `property=`. (#4117)
 - `QueryBuilder::distinct()` keeps one row per entity.
 
 ### Fixed
@@ -250,7 +255,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   edge property, so `RETURN COUNT(r)` was too low and an always-true `WHERE`
   raised it. An undirected hop gives a self-loop once. The single hops of one
   pattern no longer cross the same edge twice, so `(a)-[:R]->(b)<-[:R]-(c)` does
-  not bind `c` to `a` through one edge. Use `RETURN DISTINCT` or
+  not bind `c` to `a` through one edge. Each SQL `MATCH` clause is separate, so
+  it can cross an edge that an earlier one crossed. Use `RETURN DISTINCT` or
   `QueryBuilder::distinct()` for one row per node. `traverse_and_rank`,
   `traverse_and_rank_at_time` and the MCP `hybrid_query` tool still give each
   node once. Variable-length patterns do not change.
@@ -277,6 +283,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the alias or a column that `SELECT` does not name. **Behavior change:**
   `SIMILAR_TO` under `OR` or `NOT`, or over `FROM edges`, is now always an
   error.
+- Vector searches use the index of the property the caller names. The MCP tools
+  `find_similar`, `semantic_search`, and `find_duplicate_candidates` searched
+  the alphabetically first vector index whatever `property_name` said, so a
+  database with more than one index got a confident ranking from the wrong
+  embeddings, or a dimension mismatch. (#4117)
+- `similar_to` on a named property works when another vector index sorts before
+  it. It was refused. (#4117)
 
 ## [0.5.0] - 2026-12-23
 
