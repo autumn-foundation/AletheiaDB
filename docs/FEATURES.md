@@ -1088,6 +1088,13 @@ gives the counts, the mistakes, stated confidence against outcome, and the
 confidence the record supports. See
 [belief-revision.md](guides/belief-revision.md#source-track-record-how-often-has-this-source-been-right).
 
+**Recheck schedule (experimental, `semantic-temporal`):**
+`recheck_schedule(&RecheckQuery)` answers "which facts should I check again, and
+when?". It joins knowledge half-life and version history: each fact is dated by
+when the probability that it is still true, given when it was last confirmed,
+falls to a floor. Writing a value again confirms it and moves its date. See
+[knowledge-half-life.md](guides/knowledge-half-life.md#recheck-schedule-which-facts-should-i-check-again-and-when).
+
 **Stale premises (experimental, `semantic-temporal`):**
 `stale_premises(&StalePremiseQuery)` joins derivation lineage and version
 history: it reports each live conclusion with a premise that was `revised`

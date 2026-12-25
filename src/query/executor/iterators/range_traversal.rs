@@ -45,7 +45,7 @@ pub(crate) struct RangeHops {
 /// A single fixed-length hop gives one row for each pair of edge version and
 /// target node version (Issue #4100), whether or not the query reads the edge.
 /// A variable-length hop gives one row for each target version, however many
-/// paths lead to it. A row's `timestamp` is the start of the target version's
+/// paths lead to it, and the start node too if its minimum is 0. A row's `timestamp` is the start of the target version's
 /// valid time, as in the label scan.
 ///
 /// As in [`TraversalIterator`](super::TraversalIterator), an undirected hop
@@ -104,10 +104,9 @@ struct Step {
 /// One row to emit.
 struct Target {
     node_version: VersionId,
-    /// The last edge of the first path found.
-    edge: EdgeId,
-    /// The version of `edge`.
-    edge_version: VersionId,
+    /// The last edge of the first path found, and its version. `None` for the
+    /// start node.
+    edge: Option<(EdgeId, VersionId)>,
     path_head: usize,
     instants: ValidInstants,
 }
@@ -208,6 +207,31 @@ impl RangeTraversalIterator {
         instants.within(range)
     }
 
+    /// The start node as a target at depth 0 (`*0..n`, Issue #4202): one for
+    /// each state it has during `instants`.
+    fn start_targets(
+        &self,
+        start: NodeId,
+        path_head: usize,
+        instants: &ValidInstants,
+    ) -> Vec<Target> {
+        let historical = self.historical.read();
+        let mut versions: Vec<_> = historical
+            .node_versions_during(start, self.hops.valid_range, self.hops.transaction_time)
+            .collect();
+        versions.sort_by_key(|v| (v.temporal.valid_time().start(), v.id));
+        versions
+            .into_iter()
+            .map(|version| Target {
+                node_version: version.id,
+                edge: None,
+                path_head,
+                instants: instants.within(version.temporal.valid_time()),
+            })
+            .filter(|target| !target.instants.is_empty())
+            .collect()
+    }
+
     /// Find every target reachable from `start` during `instants`.
     fn search(&mut self, start: NodeId, instants: ValidInstants) -> Result<Vec<Target>> {
         // A label that is not interned matches no edge.
@@ -217,21 +241,26 @@ impl RangeTraversalIterator {
             .iter()
             .filter_map(|name| Some((name.clone(), GLOBAL_INTERNER.get_id(name)?)))
             .collect();
-        if labels.is_empty() && !self.hops.labels.is_empty() {
-            return Ok(Vec::new());
-        }
         // One row per edge: parallel edges and self-loops are not skipped. The
         // search ends without `reached`, because it takes one step only.
         let per_edge = self.is_single_hop();
 
-        let mut targets: Vec<Target> = Vec::new();
         let mut target_of: HashMap<(VersionId, Option<VersionId>), usize> = HashMap::new();
         // The instants at which each node is already reached.
         let mut reached: HashMap<NodeId, ValidInstants, IdHashBuilder> = HashMap::default();
         reached.insert(start, instants.clone());
+        let start_head = self.paths.push(None, EntityId::Node(start));
+        let mut targets = if self.hops.min_depth == 0 {
+            self.start_targets(start, start_head, &instants)
+        } else {
+            Vec::new()
+        };
+        if labels.is_empty() && !self.hops.labels.is_empty() {
+            return Ok(targets);
+        }
         let mut frontier = vec![Step {
             node: start,
-            path_head: self.paths.push(None, EntityId::Node(start)),
+            path_head: start_head,
             instants,
         }];
 
@@ -263,8 +292,7 @@ impl RangeTraversalIterator {
                                 target_of.insert(key, targets.len());
                                 targets.push(Target {
                                     node_version: hop.node_version,
-                                    edge: hop.edge,
-                                    edge_version: hop.edge_version,
+                                    edge: Some((hop.edge, hop.edge_version)),
                                     path_head,
                                     instants: hop.instants.clone(),
                                 });
@@ -442,10 +470,12 @@ impl RangeTraversalIterator {
                     .materialize(target.path_head, 2 * self.hops.max_depth + 1),
             );
         }
-        if self.bind_edge {
+        if self.bind_edge
+            && let Some((_, edge_version)) = target.edge
+        {
             let version = historical
-                .get_edge_version(target.edge_version)
-                .ok_or(StorageError::VersionNotFound(target.edge_version))?;
+                .get_edge_version(edge_version)
+                .ok_or(StorageError::VersionNotFound(edge_version))?;
             row = row.with_edge_binding(Edge::new(
                 version.edge_id,
                 version.label,
@@ -457,13 +487,12 @@ impl RangeTraversalIterator {
         }
         row.bindings.clone_from(&self.saved_variables);
         if self.record_crossed {
-            row.crossed = if self.is_single_hop() {
-                Some(Arc::new(CrossedEdge {
-                    edge: target.edge,
+            row.crossed = match target.edge {
+                Some((edge, _)) if self.is_single_hop() => Some(Arc::new(CrossedEdge {
+                    edge,
                     earlier: self.crossed.clone(),
-                }))
-            } else {
-                self.crossed.clone()
+                })),
+                _ => self.crossed.clone(),
             };
         }
         row.valid_instants = Some(Box::new(target.instants));

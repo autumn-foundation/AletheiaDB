@@ -1040,10 +1040,11 @@ impl AletheiaDB {
     /// - A storage error if a version's properties cannot be rebuilt.
     pub fn source_track_record(&self, query: &TrackRecordQuery) -> Result<TrackRecordReport> {
         query.validate()?;
-        let (entities, sampled) = self.track_record_entities(query);
+        let [(nodes, more_nodes), (edges, more_edges)] =
+            self.labelled_entities(query.label.as_deref(), query.max_entities);
         let mut recorder = track_record::TrackRecorder::new(query);
-        recorder.report.sampled = sampled;
-        for entity in entities {
+        recorder.report.sampled = more_nodes || more_edges;
+        for entity in nodes.into_iter().chain(edges) {
             let Some((history, gone)) = self.complete_history(entity)? else {
                 recorder.report.entities_skipped += 1;
                 continue;
@@ -1056,9 +1057,13 @@ impl AletheiaDB {
         Ok(recorder.finish())
     }
 
-    /// The entities in scope, nodes then edges, and whether a cap left any out.
-    fn track_record_entities(&self, query: &TrackRecordQuery) -> (Vec<EntityId>, bool) {
-        let label = query.label.as_deref();
+    /// The nodes, then the edges, whose label is `label` (every one if `None`),
+    /// each with whether the cap left any out.
+    pub(super) fn labelled_entities(
+        &self,
+        label: Option<&str>,
+        max_entities: usize,
+    ) -> [(Vec<EntityId>, bool); 2] {
         let in_scope = |found: Option<InternedString>| {
             label.is_none_or(|wanted| {
                 found
@@ -1086,28 +1091,29 @@ impl AletheiaDB {
         }
         // As in the half-life scan, a configured cap of 0 is ignored.
         let cap = match historical.max_schema_as_of_entities() {
-            0 => query.max_entities,
-            configured => query.max_entities.min(configured),
+            0 => max_entities,
+            configured => max_entities.min(configured),
         };
         drop(historical);
 
-        let sampled = nodes.len() > cap || edges.len() > cap;
+        let sampled = (nodes.len() > cap, edges.len() > cap);
         nodes.sort_unstable();
         nodes.truncate(cap);
         edges.sort_unstable();
         edges.truncate(cap);
-        let entities = nodes
-            .into_iter()
-            .map(EntityId::Node)
-            .chain(edges.into_iter().map(EntityId::Edge))
-            .collect();
-        (entities, sampled)
+        [
+            (nodes.into_iter().map(EntityId::Node).collect(), sampled.0),
+            (edges.into_iter().map(EntityId::Edge).collect(), sampled.1),
+        ]
     }
 
     /// An entity's history with crypto-shred designated values unsealed, and
     /// whether its last write deleted or retracted it. `None` if its first
     /// version is no longer in the hot tier.
-    fn complete_history(&self, entity: EntityId) -> Result<Option<(EntityHistory, bool)>> {
+    pub(super) fn complete_history(
+        &self,
+        entity: EntityId,
+    ) -> Result<Option<(EntityHistory, bool)>> {
         let (history, gone) = {
             let historical = self.historical.read();
             // Every write that keeps an entity leaves an open-ended head.

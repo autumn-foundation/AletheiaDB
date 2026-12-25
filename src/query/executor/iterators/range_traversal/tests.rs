@@ -360,6 +360,44 @@ fn a_single_hop_gives_a_row_per_edge() {
     assert_eq!(count("-[r:E]->", always_true, (1, 900)), 4);
 }
 
+/// A minimum depth of 0 gives the start node too, in each state it has in the
+/// range (Issue #4202).
+#[test]
+fn a_minimum_of_zero_includes_the_start_node() {
+    type Case = (&'static str, usize, (i64, i64), &'static [&'static str]);
+
+    let db = AletheiaDB::new().unwrap();
+    let (a, b) = (node(&db, "a1"), node(&db, "b"));
+    db.update_node_with_valid_time(a, props("a2"), Some(300.into()))
+        .unwrap();
+    edge(&db, "E", (a, b), 100, Some(200));
+    // A cycle does not give the start node again.
+    edge(&db, "E", (b, a), 100, Some(200));
+
+    let from_zero = |label, max| {
+        let depth = TraversalDepth::Range { min: 0, max };
+        hop(Direction::Outgoing, Some(label), depth)
+    };
+    let cases: [Case; 6] = [
+        ("E", 0, (1, 900), &["a1", "a2"]),
+        ("E", 3, (100, 200), &["a1", "b"]),
+        ("E", 3, (200, 300), &["a1"]),
+        ("E", 3, (300, 900), &["a2"]),
+        ("E", 3, (1, 900), &["a1", "a2", "b"]),
+        (UNKNOWN, 2, (100, 200), &["a1"]),
+    ];
+    for (label, max, (start, end), want) in cases {
+        let op = from_zero(label, max);
+        let optional = QueryOp::Optional {
+            ops: vec![op.clone()],
+        };
+        for op in [op, optional] {
+            let found = names(&db, query(a, &[op], between(start, end)));
+            assert_eq!(found, want, "{label}*0..{max} [{start}, {end})");
+        }
+    }
+}
+
 /// The hops of one pattern cross an edge once. A new clause may cross it again
 /// (Issue #4100).
 #[test]
@@ -604,6 +642,9 @@ fn patterns() -> Vec<Vec<QueryOp>> {
             vec![any_of(direction, &["F", "E", "F"], range(1, 3))],
             vec![hop(direction, None, range(1, 3))],
             vec![hop(direction, None, range(2, 3))],
+            vec![hop(direction, Some("E"), range(0, 2))],
+            vec![hop(direction, Some(UNKNOWN), range(0, 1)), one(None)],
+            vec![one(None), hop(direction, None, range(0, 1)), one(None)],
         ]);
     }
     patterns

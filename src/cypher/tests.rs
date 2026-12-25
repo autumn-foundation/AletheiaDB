@@ -1824,6 +1824,89 @@ fn test_varlen_depth_unbounded() {
     assert_eq!(varlen_chain_names("*"), vec!["N1", "N2", "N3", "N4"]);
 }
 
+/// A minimum of 0 includes the start node, at distance 0 (Issue #548).
+#[test]
+fn test_varlen_min_zero_includes_the_start_node() {
+    assert_eq!(varlen_chain_names("*0"), vec!["N0"]);
+    assert_eq!(varlen_chain_names("*0..1"), vec!["N0", "N1"]);
+    assert_eq!(varlen_chain_names("*0..2"), vec!["N0", "N1", "N2"]);
+    assert_eq!(
+        varlen_chain_names("*0.."),
+        vec!["N0", "N1", "N2", "N3", "N4"]
+    );
+}
+
+/// The start node of a `*0..` hop goes through the same steps as the other
+/// nodes: the target's label, `count(*)`, `AS OF`, `OPTIONAL MATCH` and AQL.
+#[test]
+fn test_varlen_min_zero_start_node_is_an_ordinary_target() {
+    let db = AletheiaDB::new().unwrap();
+    let node = |label: &str, name: &str| {
+        let props = PropertyMapBuilder::new().insert("name", name).build();
+        db.create_node(label, props).unwrap()
+    };
+    let (a, b) = (node("A", "a"), node("B", "b"));
+    db.create_edge(a, b, "R", CorePropertyMap::new()).unwrap();
+    let names = |query: &str| {
+        let rows = collect_rows(db.execute_cypher(query).unwrap());
+        let mut names: Vec<String> = rows.iter().filter_map(row_name).collect();
+        names.sort();
+        names
+    };
+
+    // The label of the far node also applies to the start node.
+    assert_eq!(names("MATCH (x:A)-[:R*0..1]->(y:B) RETURN y"), ["b"]);
+    assert_eq!(names("MATCH (x:A)-[:R*0..1]->(y:A) RETURN y"), ["a"]);
+    // A cycle back to the start node does not give it twice.
+    db.create_edge(b, a, "R", CorePropertyMap::new()).unwrap();
+    assert_eq!(names("MATCH (x:A)-[:R*0..3]->(y) RETURN y"), ["a", "b"]);
+    // A node with no edges of the type matches itself.
+    assert_eq!(names("MATCH (x:A)-[:NONE*0..1]->(y) RETURN y"), ["a"]);
+    assert_eq!(
+        names("MATCH (x:A) OPTIONAL MATCH (x)-[:NONE*0..1]->(y) RETURN y"),
+        ["a"]
+    );
+    assert_eq!(
+        names("MATCH (x:A)-[:R*0..1]->(y) AS OF VALID_TIME '2999-01-01T00:00:00Z' RETURN y"),
+        ["a", "b"]
+    );
+
+    let rows = collect_rows(
+        db.execute_cypher("MATCH (x:A)-[:R*0..1]->(y) RETURN count(*) AS c")
+            .unwrap(),
+    );
+    assert_eq!(rows[0].columns.as_ref().unwrap()[0].1.as_int(), Some(2));
+
+    let aql = collect_rows(
+        db.execute_aql("MATCH (x:A)-[:R*0..1]->(y) RETURN y")
+            .unwrap(),
+    );
+    assert_eq!(aql.len(), 2);
+}
+
+/// Every Cypher statement in the MCP query guide parses.
+#[test]
+fn test_mcp_query_guide_cypher_examples_parse() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/guides/mcp-query-tool.md");
+    let guide = std::fs::read_to_string(path).unwrap();
+    let mut checked = 0;
+    for block in guide.split("\"language\": \"cypher\"").skip(1) {
+        let Some(line) = block.lines().take(3).find(|l| l.contains("\"query\":")) else {
+            continue;
+        };
+        let start = line.find(": \"").unwrap() + 3;
+        let query = &line[start..line.rfind('"').unwrap()];
+        if let Err(e) = CypherParser::parse(query) {
+            panic!("{path}: `{query}` does not parse: {e}");
+        }
+        checked += 1;
+    }
+    assert!(
+        checked >= 2,
+        "found only {checked} Cypher examples in {path}"
+    );
+}
+
 #[test]
 fn test_varlen_cycle_distinct_nodes_no_infinite_loop() {
     // Triangle N0->N1->N2->N0. Node-distinct / shortest-path dedup means each
