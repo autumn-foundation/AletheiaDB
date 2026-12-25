@@ -6056,3 +6056,5 @@ mod sort_model_tests;
 mod temporal_join_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window_tests;
