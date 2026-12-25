@@ -365,6 +365,26 @@ SemVer it is a minor bump. MSRV is unchanged: Rust 1.92 for the root crate, Rust
 **Upgrading from 0.4.x?** Read the [0.4 → 0.5 migration guide](docs/guides/migration-0.4-to-0.5.md).
 In short:
 
+- An AQL `WINDOW` query is now bounded by the query limits. The temporal-window
+  operator allocates one accumulator per (window × aggregate) before it reads
+  any stored data; only the window count was capped (`MAX_WINDOWS`), so a short
+  query naming many aggregates over a wide, fine-grained range asked for
+  hundreds of megabytes over an empty database. The converter now caps the
+  window × aggregate product at `MAX_WINDOWS` and refuses an over-cap query with
+  `INVALID_ARGUMENT`, allocating nothing. The `WINDOW` and `ALIGN` drains also
+  poll the query deadline while they hold the `historical` read lock, so a
+  timed-out query stops and releases the lock instead of running its whole grid
+  under a detached worker and starving writers. Reachable from the `query` MCP
+  tool, the daemon `POST /query`, and the Rust query API by any key that may
+  read (`tests/warden_window_limits.rs`).
+
+- The `delete_node` and `delete_edge` tool descriptions, the `apply_batch`
+  schema and the guides no longer say that a delete's `valid_time` records when
+  a fact stopped being true. A delete withdraws the fact at every valid time,
+  and its `valid_time` only dates the deletion record. The descriptions now
+  send callers to `retract_node` / `retract_edge` to end a fact. No behavior
+  changed (Issue #4002).
+
 - Drift monitors (experimental, `semantic-temporal`): a corrupt, unreadable or
   newer-version `drift_monitors.json` now logs a warning when it is moved
   aside to `drift_monitors.json.corrupt`, as the snapshot, namespace, tenant

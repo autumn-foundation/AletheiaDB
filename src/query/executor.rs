@@ -765,23 +765,8 @@ impl QueryExecutor {
                 group_keys.clone(),
                 aggregates.clone(),
             )),
-            // The historical storage gives each entity's valid-time history
-            // for each window (Issue #3363).
-            PhysicalOp::TemporalWindowAggregate { spec, .. } => {
-                Box::new(iterators::TemporalWindowAggregateIterator::new(
-                    input_iter,
-                    spec.clone(),
-                    Arc::clone(&self.historical),
-                ))
-            }
-            // The historical storage gives each participant's valid-time
-            // history and edge validity at the alignment points (Issue #3379).
-            PhysicalOp::TemporalAlign { spec, .. } => {
-                Box::new(iterators::TemporalJoinIterator::new(
-                    input_iter,
-                    spec.clone(),
-                    Arc::clone(&self.historical),
-                ))
+            PhysicalOp::TemporalWindowAggregate { .. } | PhysicalOp::TemporalAlign { .. } => {
+                self.build_temporal_pipe(op, input_iter)?
             }
             PhysicalOp::Distinct { .. } => Box::new(iterators::DistinctIterator::new(input_iter)),
             PhysicalOp::ProjectProvenance { projection, .. } => {
@@ -795,6 +780,40 @@ impl QueryExecutor {
                 Box::new(iterators::VariableIterator::new(input_iter, op.clone()))
             }
             PhysicalOp::Count { .. } => Box::new(iterators::CountIterator::new(input_iter)),
+            _ => return Err(unsupported_op_error(op)),
+        })
+    }
+
+    /// Build a temporal window/align operator. Both reconstruct valid-time
+    /// history from the historical storage, and both poll the query deadline
+    /// inside the drain so a timed-out query drops the `historical` read lock
+    /// instead of starving writers (Issue #3363, Issue #3379).
+    fn build_temporal_pipe(
+        &self,
+        op: &PhysicalOp,
+        input_iter: Box<dyn ResultIterator>,
+    ) -> Result<Box<dyn ResultIterator>> {
+        Ok(match op {
+            // The historical storage gives each entity's valid-time history
+            // for each window (Issue #3363).
+            PhysicalOp::TemporalWindowAggregate { spec, .. } => Box::new(
+                iterators::TemporalWindowAggregateIterator::new(
+                    input_iter,
+                    spec.clone(),
+                    Arc::clone(&self.historical),
+                )
+                .with_deadline_poll(self.deadline_poll()),
+            ),
+            // The historical storage gives each participant's valid-time
+            // history and edge validity at the alignment points (Issue #3379).
+            PhysicalOp::TemporalAlign { spec, .. } => Box::new(
+                iterators::TemporalJoinIterator::new(
+                    input_iter,
+                    spec.clone(),
+                    Arc::clone(&self.historical),
+                )
+                .with_deadline_poll(self.deadline_poll()),
+            ),
             _ => return Err(unsupported_op_error(op)),
         })
     }
