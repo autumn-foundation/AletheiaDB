@@ -34,6 +34,14 @@
 //! the times removed (they are wall-clock). Compare it between two builds to
 //! prove that responses did not change. Leave it off when you count
 //! allocations.
+//!
+//! Recorded on trunk `86ade96`, and after the change that prints these rows
+//! from their types (`src/mcp/page.rs`). The digests are the same for both.
+//!
+//! | Counter | Before | After |
+//! |---------|-------:|------:|
+//! | callgrind `Ir`, read phase | 429,061,039 | 218,692,097 |
+//! | DHAT blocks, read phase | 399,280 | 67,622 |
 
 use aletheiadb::AletheiaDB;
 use aletheiadb::api::transaction::WriteRequestOptions;
