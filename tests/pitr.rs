@@ -780,6 +780,55 @@ fn cli_pitr_restore_latest_replays_full_tail() {
     }
 }
 
+/// Issue #4193: a database that was idle since its backup restores to the
+/// backup, with `--latest` and with no target flag.
+#[test]
+#[serial]
+fn cli_pitr_restore_latest_without_post_backup_commits_is_the_base() {
+    let s = build_scenario(2, 0);
+    let bin = env!("CARGO_BIN_EXE_aletheia");
+    for extra in [&["--latest"][..], &[]] {
+        let dst = TempDir::new().unwrap();
+        let data_dir = dst.path().join("db");
+        let output = std::process::Command::new(bin)
+            .args([
+                "restore",
+                s.albk.to_str().unwrap(),
+                "--wal-archive",
+                s.archive.to_str().unwrap(),
+            ])
+            .args(extra)
+            .env("ALETHEIADB_DATA_DIR", &data_dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "restore {extra:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let reopened = AletheiaDB::open(&data_dir).unwrap();
+        assert_eq!(reopened.node_count(), s.pre_ids.len());
+        for (i, id) in s.pre_ids.iter().enumerate() {
+            assert_eq!(name_of(&reopened, *id), Some(format!("pre-{i}")));
+        }
+    }
+}
+
+/// Issue #4193: the plan for the same archive reports a window that starts and
+/// ends at the backup, with nothing to replay.
+#[test]
+#[serial]
+fn pitr_inspect_without_post_backup_commits_reports_the_base() {
+    let s = build_scenario(2, 0);
+    let plan = AletheiaDB::inspect_pitr(&s.albk, &s.archive, None).unwrap();
+    assert_eq!(plan.earliest.lsn, s.source_lsn);
+    assert_eq!(plan.latest, plan.earliest);
+    assert_eq!(plan.resolved_stop, None);
+    assert_eq!(plan.transactions_applied, 0);
+    assert_eq!(plan.transactions_discarded, 0);
+}
+
 // ============================================================================
 // F1: interner vocabulary-change guard
 // ============================================================================

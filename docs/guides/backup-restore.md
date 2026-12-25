@@ -370,8 +370,11 @@ ALETHEIADB_DATA_DIR=/restore/side-by-side \
 Passing **no target** — a bare `--wal-archive`, or the explicit `--latest` alias —
 performs a **full replay to the archived tail**; `--latest` is mutually exclusive
 with `--as-of`/`--lsn`. The target directory (`ALETHEIADB_DATA_DIR`) must be empty,
-matching plain restore's atomicity posture. The produced directory reopens through
-the canonical `AletheiaDB::open(data_dir)` path with the target state intact.
+matching plain restore's atomicity posture. If nothing was committed after the
+backup, a full replay restores the base backup, and `--dry-run` reports
+`latest` equal to `earliest` and a null `resolved_stop`. The produced directory
+reopens through the canonical `AletheiaDB::open(data_dir)` path with the target
+state intact.
 
 Rust API:
 

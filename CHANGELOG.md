@@ -180,6 +180,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `aletheia restore --wal-archive <dir>`, with `--latest` or no target, restores
+  the backup when nothing was committed after it (Issue #4193). It refused its
+  own target and named a window that ended before it started. `--dry-run` now
+  reports `latest` equal to `earliest` and a null `resolved_stop` there.
 - A transaction with more than about 1,022 writes commits with the default WAL
   configuration (#4106). The commit failed with `CapacityExceeded` when the
   transaction had more WAL entries than one stripe has slots

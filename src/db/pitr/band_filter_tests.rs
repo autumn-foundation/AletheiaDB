@@ -131,6 +131,14 @@ fn aborted_band_is_neither_replayed_nor_counted() {
     assert_eq!(count_transactions(&entries, 0), 1);
 }
 
+/// Count the complete transactions committed at or above `source_lsn`.
+fn count_transactions(entries: &[WalEntry], source_lsn: u64) -> u64 {
+    parse_bands(entries.to_vec())
+        .iter()
+        .filter(|b| b.is_post_backup_transaction(source_lsn))
+        .count() as u64
+}
+
 fn stray_commit(lsn: u64, tx_id: u64, commit_ts: i64) -> WalEntry {
     framed(
         lsn,
@@ -336,6 +344,47 @@ fn window_rejects_targets_outside_bounds() {
     assert_eq!(window.earliest_coord().lsn, 10);
     assert_eq!(window.latest_coord().lsn, 12);
     assert_eq!(window.latest_coord().timestamp_micros, 800);
+}
+
+/// Issue #4193: with no commit after the backup, the window is the base backup
+/// alone, not a window that ends before it starts.
+#[test]
+fn window_without_post_backup_commits_is_the_base() {
+    let all = all_of(vec![tx(1, 1, 1, ts(500))]);
+    let window = compute_window(&all, 4);
+    assert_eq!(window.earliest_coord(), window.latest_coord());
+    assert_eq!(window.latest_coord().lsn, 4);
+    assert_eq!(window.latest_coord().timestamp_micros, 500);
+    assert!(window.validate(&PitrTarget::Lsn(4)).is_ok());
+    assert!(window.validate(&PitrTarget::AsOf(ts(500))).is_ok());
+    // Coordinates on either side stay out of the window.
+    assert!(window.validate(&PitrTarget::Lsn(3)).is_err());
+    assert!(window.validate(&PitrTarget::Lsn(5)).is_err());
+    assert!(window.validate(&PitrTarget::AsOf(ts(501))).is_err());
+}
+
+/// Issue #4193: wherever the backup lands in the archive, the latest coordinate
+/// is a valid target and replays every post-backup transaction.
+#[test]
+fn latest_is_reachable_for_every_backup_position() {
+    let all = all_of(vec![
+        tx(1, 1, 1, ts(100)),
+        tx(4, 2, 1, ts(200)),
+        tx(7, 3, 1, ts(300)),
+    ]);
+    for source_lsn in 0..=12 {
+        let window = compute_window(&all, source_lsn);
+        let latest = PitrTarget::Lsn(window.latest_lsn);
+        assert!(window.latest_lsn >= source_lsn, "source_lsn={source_lsn}");
+        assert!(window.validate(&latest).is_ok(), "source_lsn={source_lsn}");
+        assert!(
+            window.validate(&PitrTarget::AsOf(window.latest_ts)).is_ok(),
+            "source_lsn={source_lsn}"
+        );
+        let replay = filter_bands(all.clone(), &latest, source_lsn);
+        assert_eq!(replay.applied, count_transactions(&all, source_lsn));
+        assert_eq!(replay.discarded, 0, "source_lsn={source_lsn}");
+    }
 }
 
 #[test]
