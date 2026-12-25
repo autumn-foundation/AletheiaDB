@@ -259,6 +259,11 @@ fn a_second_match_continues_from_the_node_it_names() {
     let mixed = "SELECT * FROM person AS a MATCH (a)-[:KNOWS]->(b) MATCH (a)-[:KNOWS]->(c) \
                  MATCH (b)-[:LIKES]->(d) WHERE c.age = 20";
     assert_set(&db, mixed, &["B"]);
+
+    // A clause can go back over the edge that an earlier clause crossed.
+    let back = "SELECT * FROM person AS a MATCH (a)-[:KNOWS]->(b) MATCH (b)<-[:KNOWS]-(c) \
+                WHERE a.age = 20";
+    assert_set(&db, back, &["B"]);
 }
 
 #[test]

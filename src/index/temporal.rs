@@ -334,6 +334,18 @@ impl TimelineEntry {
 /// metadata index by scanning instead of keeping a reverse hash map.
 const REVERSE_MAP_THRESHOLD: usize = 16;
 
+/// Push an item, with space for exactly one item if it is the first.
+///
+/// `Vec::push` makes space for four. Most entities have one version, and a
+/// store has three of these lists per entity.
+#[inline]
+fn push_exact_first<T>(list: &mut Vec<T>, item: T) {
+    if list.capacity() == 0 {
+        list.reserve_exact(1);
+    }
+    list.push(item);
+}
+
 /// Marks a metadata index with no entry in [`EntityTimeline::positions`].
 const NO_POSITION: usize = usize::MAX;
 
@@ -436,11 +448,11 @@ impl EntityTimeline {
             let position = self.versions.len();
             if self.positions.is_empty() && metadata_idx as usize == position {
                 // Stays in identity order: no position map needed.
-                self.versions.push(entry);
+                push_exact_first(&mut self.versions, entry);
                 return;
             }
             self.materialize_positions();
-            self.versions.push(entry);
+            push_exact_first(&mut self.versions, entry);
             self.set_position(metadata_idx, position);
             return;
         }
@@ -832,7 +844,7 @@ impl EntityTimelines {
             .into());
         }
         let idx = index as TimelineVersionMetadataIndex;
-        self.version_metadata.push(metadata);
+        push_exact_first(&mut self.version_metadata, metadata);
         if let Some(map) = self.version_id_to_idx.as_mut() {
             map.insert(metadata.version_id(), idx);
         } else if self.version_metadata.len() > REVERSE_MAP_THRESHOLD {

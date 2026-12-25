@@ -504,7 +504,8 @@ property is a null column.
 
 A single hop gives one row per matching edge. Parallel edges give one row each
 and a self-loop gives one row, whether or not the query names the edge. The
-single hops of one pattern never cross the same edge twice. A hop with a depth
+single hops of one pattern never cross the same edge twice. Each SQL `MATCH` is a
+clause of its own, so it can cross an edge that an earlier `MATCH` crossed. A hop with a depth
 range gives each reachable node once, at its shortest distance.
 
 ### Predicate Mapping

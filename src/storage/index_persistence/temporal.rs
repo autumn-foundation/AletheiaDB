@@ -687,7 +687,20 @@ pub fn restore_into_historical_storage(
     data: &TemporalIndexData,
     historical: &mut crate::storage::historical::HistoricalStorage,
 ) -> Result<()> {
-    restore_history_sharing(data, historical, None)
+    // Pre-allocate capacity for better performance during bulk restoration
+    historical.reserve_restoration_capacity(data.node_versions.len(), data.edge_versions.len());
+
+    for entry in &data.node_versions {
+        insert_node_version(historical, restore_node_version(entry)?)?;
+    }
+    for entry in &data.edge_versions {
+        insert_edge_version(historical, restore_edge_version(entry)?)?;
+    }
+
+    // Rebuild version chains now that all versions are loaded.
+    historical.rebuild_version_chains();
+
+    Ok(())
 }
 
 /// [`restore_into_historical_storage`], sharing property maps with `current`.
@@ -696,43 +709,55 @@ pub fn restore_into_historical_storage(
 /// holds the map of the record, as it does after the write that made both.
 /// Without this, each restart would hold those properties twice.
 ///
+/// The properties of `data` are released entry by entry, so the file data and
+/// the restored history are not both in memory in full. The rest of each
+/// entry stays.
+///
 /// # Errors
 ///
 /// Returns an error if version restoration or insertion fails.
 pub(crate) fn restore_history_sharing(
-    data: &TemporalIndexData,
+    data: &mut TemporalIndexData,
     historical: &mut crate::storage::historical::HistoricalStorage,
-    current: Option<&CurrentStorage>,
+    current: &CurrentStorage,
 ) -> Result<()> {
-    // Pre-allocate capacity for better performance during bulk restoration
     historical.reserve_restoration_capacity(data.node_versions.len(), data.edge_versions.len());
 
-    // Restore node versions
-    for entry in &data.node_versions {
-        let version = restore_node_version_sharing(entry, current)?;
-        historical
-            .insert_restored_node_version(version)
-            .map_err(|e| {
-                IndexPersistenceError::Serialization(format!("Failed to insert node version: {e}"))
-            })?;
+    for entry in &mut data.node_versions {
+        let version = restore_node_version_sharing(entry, Some(current))?;
+        entry.properties.entries = Vec::new();
+        insert_node_version(historical, version)?;
+    }
+    for entry in &mut data.edge_versions {
+        let version = restore_edge_version_sharing(entry, Some(current))?;
+        entry.properties.entries = Vec::new();
+        insert_edge_version(historical, version)?;
     }
 
-    // Restore edge versions
-    for entry in &data.edge_versions {
-        let version = restore_edge_version_sharing(entry, current)?;
-        historical
-            .insert_restored_edge_version(version)
-            .map_err(|e| {
-                IndexPersistenceError::Serialization(format!("Failed to insert edge version: {e}"))
-            })?;
-    }
-
-    // Rebuild version chains now that all versions are loaded.
-    // This reconstructs prev_version/next_version links and ensures
-    // version heads point to the correct (latest tx_time) version.
     historical.rebuild_version_chains();
-
     Ok(())
+}
+
+fn insert_node_version(
+    historical: &mut crate::storage::historical::HistoricalStorage,
+    version: NodeVersion,
+) -> Result<()> {
+    historical
+        .insert_restored_node_version(version)
+        .map_err(|e| {
+            IndexPersistenceError::Serialization(format!("Failed to insert node version: {e}"))
+        })
+}
+
+fn insert_edge_version(
+    historical: &mut crate::storage::historical::HistoricalStorage,
+    version: EdgeVersion,
+) -> Result<()> {
+    historical
+        .insert_restored_edge_version(version)
+        .map_err(|e| {
+            IndexPersistenceError::Serialization(format!("Failed to insert edge version: {e}"))
+        })
 }
 
 /// Save temporal index data to disk with CRC32 checksum using atomic write.

@@ -194,7 +194,7 @@ pub enum ScanOp {
         /// Timestamp for the historical query
         timestamp: Timestamp,
         /// Property key containing the embedding vector
-        /// If None, uses the default/first indexed property
+        /// If None, uses "embedding"
         property_key: Option<String>,
     },
     /// Find nodes similar to a specific node by extracting its embedding
