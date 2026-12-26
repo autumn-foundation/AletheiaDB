@@ -1728,7 +1728,11 @@ coordinate to anchor to).
 
 **The snapshot is a closed moment.** When the first page pins "now", it pins a
 transaction time just before the next commit. A commit that is in flight while
-the first page runs is in none of the pages.
+the first page runs is in none of the pages. A transaction time you give that is
+still ahead (the end of today, or "now" from a clock that runs fast) is lowered
+to that same moment, because commits made between two pages would fall inside it.
+The first page has the same rows either way, and `snapshot_transaction_time`
+shows the time that was used. A valid time ahead of now is used as given.
 
 **Candidate cap (`sampled`).** A node-scan page (`list_nodes`,
 `find_nodes_at_time`) reads at most `max_schema_as_of_entities` candidates
@@ -1786,7 +1790,7 @@ An agent completing a 10K-row scan therefore sends the query text **once**
 | Tool | Cursor support | Ordering / continuation |
 |------|----------------|-------------------------|
 | `list_nodes` | Yes (requires `label`) | Ascending node id — **keyset** |
-| `find_nodes_at_time` | Yes | Ascending node id — **keyset**; snapshot is the request's `(valid_time, transaction_time)` |
+| `find_nodes_at_time` | Yes | Ascending node id — **keyset**; snapshot is the request's `(valid_time, transaction_time)`, with a transaction time ahead of now lowered to now |
 | `get_outgoing_edges` | Yes | Ascending edge id — **keyset** |
 | `get_incoming_edges` | Yes | Ascending edge id — **keyset** |
 | `traverse` | Yes | Deterministic DFS order — snapshot-pinned **offset** in v1 |
@@ -1816,7 +1820,8 @@ their own. `limit` is the page size.
 ```
 
 - Every page reads one snapshot: the `AS OF` point of the statement, or the
-  moment of the first page.
+  moment of the first page. An `AS OF` transaction time that is still ahead is
+  lowered to the moment of the first page.
 - `SKIP` and `LIMIT` at the end of the statement apply to the whole scan, not
   to each page.
 - A page may be short or empty and still carry a `cursor`. Follow the cursor

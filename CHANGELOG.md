@@ -296,6 +296,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returned rows again that the page had kept. On a cursor page, the resume call
   started the page over, and the page's `cursor` skipped the dropped rows. Both
   now carry on from the cut, and a cut last page gets a `cursor` too.
+- MCP cursors: a scan with a transaction time ahead of now no longer sees writes
+  made after its first page (Issue #4225). `find_nodes_at_time`, `traverse` and
+  `query` lower such a time to the moment of the first page and show it in
+  `snapshot_transaction_time`.
 - **Breaking:** `ORDER BY` on a `RETURN` alias sorts by what the alias names, in
   Cypher and AQL (Issue #4074). `RETURN n.age AS a ORDER BY a DESC LIMIT 1` kept
   insertion order, and `RETURN n.age AS name ORDER BY name` sorted by `n.name`.
