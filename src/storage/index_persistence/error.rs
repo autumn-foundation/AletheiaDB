@@ -52,7 +52,7 @@ pub enum IndexPersistenceError {
         got: [u8; 4],
     },
 
-    /// Size limit exceeded (DoS protection)
+    /// Size limit exceeded
     #[error("Size limit exceeded: {message}")]
     SizeLimitExceeded {
         /// Description of the size limit violation

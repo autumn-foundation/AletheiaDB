@@ -660,19 +660,13 @@ fn toml_persistence_omitting_enabled_stays_disabled() {
     assert!(!c.persistence.enabled);
 }
 
-/// Configurable interner cap: the default `max_interned_strings` is 10M and
-/// matches the interner's own default constant (they move in lockstep).
+/// The interner has no limit by default but the size of an ID.
 #[test]
-fn persistence_default_max_interned_strings_is_ten_million() {
+fn persistence_default_has_no_interner_limit() {
     use crate::storage::index_persistence::PersistenceConfig;
     assert_eq!(
         PersistenceConfig::default().max_interned_strings,
-        10_000_000
-    );
-    assert_eq!(PersistenceConfig::DEFAULT_MAX_INTERNED_STRINGS, 10_000_000);
-    assert_eq!(
-        PersistenceConfig::DEFAULT_MAX_INTERNED_STRINGS,
-        crate::core::interning::DEFAULT_MAX_INTERNED_STRINGS,
+        u32::MAX as usize
     );
 }
 
@@ -692,7 +686,7 @@ fn persistence_max_interned_strings_builder_round_trip() {
 }
 
 /// Configurable interner cap: `max_interned_strings` round-trips through
-/// TOML, and a partial `[persistence]` table that omits it inherits the 10M
+/// TOML, and a partial `[persistence]` table that omits it inherits the
 /// default (field-level serde default).
 #[test]
 #[cfg(feature = "config-toml")]
@@ -703,9 +697,9 @@ fn persistence_max_interned_strings_toml_round_trip() {
     .unwrap();
     assert_eq!(c.persistence.max_interned_strings, 1234);
 
-    // Omitted field → 10M default (not 0).
+    // Omitted field: no limit (not 0).
     let c = AletheiaDBConfig::from_toml_str("[persistence]\ndata_dir = \"custom\"\n").unwrap();
-    assert_eq!(c.persistence.max_interned_strings, 10_000_000);
+    assert_eq!(c.persistence.max_interned_strings, u32::MAX as usize);
 }
 
 /// `persist_on_shutdown` defaults to on, and a partial `[persistence]` table

@@ -23,9 +23,6 @@ use crate::core::constraint::UniqueConstraintDescriptor;
 /// Current format version of the file.
 const FORMAT_VERSION: u16 = 1;
 
-/// Maximum file size accepted on load (DoS guard).
-const MAX_FILE_SIZE: u64 = 64 * 1024 * 1024;
-
 /// The constraint set of a replica at one point of the replicated history.
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 pub(crate) struct ReplicatedConstraints {
@@ -75,12 +72,8 @@ impl IndexPersistenceManager {
         if !path.try_exists()? {
             return Ok(None);
         }
-        let set: ReplicatedConstraints = load_encoded_maybe_encrypted_with_keyring(
-            &path,
-            MAX_FILE_SIZE,
-            "Replicated constraints",
-            self.keyring().as_ref(),
-        )?;
+        let set: ReplicatedConstraints =
+            load_encoded_maybe_encrypted_with_keyring(&path, self.keyring().as_ref())?;
         if set.version != FORMAT_VERSION {
             return Err(IndexPersistenceError::UnsupportedVersion {
                 found: set.version,

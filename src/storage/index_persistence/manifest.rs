@@ -150,7 +150,6 @@ pub(crate) fn save_manifest_with_keyring(
 ///
 /// Returns an error if:
 /// - The file does not exist or cannot be read.
-/// - The file size exceeds `MAX_MANIFEST_FILE_SIZE`.
 /// - The CRC32 checksum verification fails (indicating corruption).
 /// - The file has invalid magic bytes or an unsupported version.
 pub fn load_manifest(path: &Path) -> Result<IndexManifest> {
@@ -166,7 +165,6 @@ pub fn load_manifest(path: &Path) -> Result<IndexManifest> {
 ///
 /// Returns an error if:
 /// - The file does not exist or cannot be read.
-/// - The file size exceeds `MAX_MANIFEST_FILE_SIZE`.
 /// - The file is encrypted but no cipher is supplied, or decryption fails.
 /// - The CRC32 checksum verification fails (indicating corruption).
 /// - The file has invalid magic bytes or an unsupported version.
@@ -176,12 +174,7 @@ pub fn load_manifest_with_cipher(
 ) -> Result<IndexManifest> {
     // Reads the file (decrypting if it carries the encrypted-index header),
     // verifies + strips the trailing CRC32, and returns the bitcode payload.
-    let data = super::common::read_and_verify_crc_maybe_encrypted(
-        path,
-        super::MAX_MANIFEST_FILE_SIZE,
-        "Manifest",
-        cipher,
-    )?;
+    let data = super::common::read_and_verify_crc_maybe_encrypted(path, cipher)?;
     decode_and_validate_manifest(data, path)
 }
 
@@ -191,12 +184,7 @@ pub(crate) fn load_manifest_with_keyring(
     path: &Path,
     keyring: Option<&super::common::IndexKeyring>,
 ) -> Result<IndexManifest> {
-    let data = super::common::read_and_verify_crc_maybe_encrypted_with_keyring(
-        path,
-        super::MAX_MANIFEST_FILE_SIZE,
-        "Manifest",
-        keyring,
-    )?;
+    let data = super::common::read_and_verify_crc_maybe_encrypted_with_keyring(path, keyring)?;
     decode_and_validate_manifest(data, path)
 }
 

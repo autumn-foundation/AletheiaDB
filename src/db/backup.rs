@@ -543,12 +543,6 @@ fn reapply_unique_constraints(
 /// per-subject DEKs are gone. We emit a single loud warning in that case so an
 /// operator is never silently surprised by unreadable designated properties.
 ///
-/// **Write-side size cap (Issue #3665 hardening):** the payload's keyring
-/// sidecar is rejected here if it exceeds [`keyring::MAX_KEYRING_BYTES`], the
-/// same 64 MiB bound the fail-closed loader enforces. Without this symmetry a
-/// malicious v7 archive could force a multi-GiB `subject_keyring.dat` write
-/// before the loader ever rejects it (disk-exhaustion DoS).
-///
 /// **Stale-keyring removal (Issue #3665 hardening):** when the payload carries
 /// no keyring (a plain / keyless restore) but the target `data_dir` already
 /// holds a leftover `subject_keyring.dat`, that file is removed so the reopen
@@ -586,15 +580,6 @@ fn restore_keyring_sidecar(
             eprintln!("WARNING: {message}");
         }
     } else {
-        // Reject an over-cap sidecar BEFORE writing anything to disk — symmetry
-        // with the 64 MiB load cap (`keyring::MAX_KEYRING_BYTES`).
-        if payload.keyring_sidecar.len() as u64 > keyring::MAX_KEYRING_BYTES {
-            return Err(Error::Backup(BackupError::Corrupt(format!(
-                "keyring sidecar in backup exceeds size limit ({} bytes > {} byte cap)",
-                payload.keyring_sidecar.len(),
-                keyring::MAX_KEYRING_BYTES
-            ))));
-        }
         let path = data_dir.join(keyring::KEYRING_FILENAME);
         keyring::save_sidecar_bytes(&path, &payload.keyring_sidecar)
             .map_err(|e| Error::Backup(BackupError::Io(e.to_string())))?;

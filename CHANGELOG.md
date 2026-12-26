@@ -23,6 +23,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`mistaken`) or delete (`withdrawn`). Per source: the counts, the mistakes
   with the write that corrected each, stated confidence against outcome, and
   the confidence its record supports. Read-only.
+### Fixed
+
+- **A large store opens again.** The load of a data directory had size limits
+  that the save did not know, so a store past one closed without an error and
+  did not open again. The first one reached was the string table, at 256 MiB
+  (about 2 million records). The loads now have no size limit: string table,
+  graph, version history, vector files, manifest, WAL segments, sidecars, the
+  subject keyring and backups. A store that was locked out opens with this
+  version, without a repair (ADR-0085).
+- A string table save that fails is tried again before another index file is
+  written.
+
+### Changed
+
+- **The string interner has no cap by default.** `max_interned_strings` was
+  10,000,000. A store that reached it stopped saving its indexes. The setting
+  stays for a deployment that wants a bound.
+- Removed the public constants `MAX_STRING_COUNT`, `MAX_STRING_LENGTH`,
+  `MAX_GRAPH_INDEX_FILE_SIZE`, `MAX_GRAPH_DECOMPRESSED_SIZE`,
+  `MAX_VECTOR_INDEX_FILE_SIZE`, `MAX_TEMPORAL_INDEX_FILE_SIZE`,
+  `MAX_STRING_INTERNER_FILE_SIZE`, `MAX_MANIFEST_FILE_SIZE` and
+  `MAX_MMAP_FILE_SIZE` from `storage::index_persistence`.
+
 ### Changed
 
 - **The MCP history tools answer with half the work.** `list_changes`,

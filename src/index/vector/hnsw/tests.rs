@@ -1689,7 +1689,7 @@ mod coverage_additions {
     }
 
     #[test]
-    fn test_load_mappings_count_limit() {
+    fn test_load_mappings_count_must_match_file_size() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test_index.usearch");
         let mappings_path = path.with_extension("usearch.mappings");
@@ -1704,7 +1704,7 @@ mod coverage_additions {
 
         let mut data = std::fs::read(&mappings_path).unwrap();
         let count_offset = 15;
-        let huge_count = (super::persistence::MAX_MAPPINGS_COUNT + 1) as u64;
+        let huge_count = u64::from(u32::MAX);
         let count_bytes = huge_count.to_le_bytes();
         data[count_offset..count_offset + 8].copy_from_slice(&count_bytes);
 
@@ -1720,9 +1720,9 @@ mod coverage_additions {
         assert!(result.is_err());
         match result {
             Err(Error::Vector(VectorError::IndexError(msg))) => {
-                assert!(msg.contains("exceeds maximum allowed"));
+                assert!(msg.contains("size mismatch"));
             }
-            _ => panic!("Expected limit error"),
+            _ => panic!("Expected size mismatch error"),
         }
     }
 

@@ -326,28 +326,10 @@ pub(crate) fn decrypt_index_bytes(
 /// Read an index file from disk, transparently decrypting it if it carries the
 /// encrypted-index header, and return the plaintext file content.
 ///
-/// The on-disk file size is checked against `max_size` (DoS protection) before
-/// reading. A legacy/plaintext file is returned byte-for-byte unchanged, so a
+/// A legacy/plaintext file is returned byte-for-byte unchanged, so a
 /// caller's existing plaintext-decode logic works on the result regardless of
 /// whether the file was encrypted.
-pub(crate) fn read_index_file(
-    path: &Path,
-    max_size: u64,
-    context: &str,
-    cipher: Option<&Arc<dyn Cipher>>,
-) -> Result<Vec<u8>> {
-    let metadata = fs::metadata(path)?;
-    if metadata.len() > max_size {
-        return Err(IndexPersistenceError::SizeLimitExceeded {
-            message: format!(
-                "{} file size {} exceeds limit {}",
-                context,
-                metadata.len(),
-                max_size
-            ),
-        });
-    }
-
+pub(crate) fn read_index_file(path: &Path, cipher: Option<&Arc<dyn Cipher>>) -> Result<Vec<u8>> {
     let bytes = fs::read(path)?;
     if is_encrypted_index(&bytes) {
         decrypt_index_bytes(&bytes, path, cipher)
@@ -398,29 +380,13 @@ pub fn save_encoded_with_crc<T: Encode>(data: &T, path: &Path) -> Result<()> {
 /// # Arguments
 ///
 /// * `path` - The file path to read from
-/// * `max_size` - Maximum allowed file size (DoS protection)
-/// * `context` - Context name for error messages (e.g., "Vector index")
 ///
 /// # Errors
 ///
 /// Returns an error if:
-/// - File size exceeds `max_size`
 /// - File is too small (missing checksum)
 /// - CRC32 checksum mismatch
-pub fn read_and_verify_crc(path: &Path, max_size: u64, context: &str) -> Result<Vec<u8>> {
-    // Check file size before reading to prevent OOM/DoS
-    let metadata = fs::metadata(path)?;
-    if metadata.len() > max_size {
-        return Err(IndexPersistenceError::SizeLimitExceeded {
-            message: format!(
-                "{} file size {} exceeds limit {}",
-                context,
-                metadata.len(),
-                max_size
-            ),
-        });
-    }
-
+pub fn read_and_verify_crc(path: &Path) -> Result<Vec<u8>> {
     let bytes = fs::read(path)?;
     verify_and_strip_crc(bytes, path)
 }
@@ -473,11 +439,9 @@ fn verify_and_strip_crc(bytes: Vec<u8>, path: &Path) -> Result<Vec<u8>> {
 /// embedded in the decrypted plaintext.
 pub(crate) fn read_and_verify_crc_maybe_encrypted(
     path: &Path,
-    max_size: u64,
-    context: &str,
     cipher: Option<&Arc<dyn Cipher>>,
 ) -> Result<Vec<u8>> {
-    let content = read_index_file(path, max_size, context, cipher)?;
+    let content = read_index_file(path, cipher)?;
     verify_and_strip_crc(content, path)
 }
 
@@ -486,22 +450,15 @@ pub(crate) fn read_and_verify_crc_maybe_encrypted(
 /// # Arguments
 ///
 /// * `path` - The file path to read from
-/// * `max_size` - Maximum allowed file size (DoS protection)
-/// * `context` - Context name for error messages (e.g., "Vector index")
 ///
 /// # Errors
 ///
 /// Returns an error if:
-/// - File size exceeds `max_size`
 /// - File is too small (missing checksum)
 /// - CRC32 checksum mismatch
 /// - Deserialization fails
-pub fn load_encoded_with_crc<T: for<'a> Decode<'a>>(
-    path: &Path,
-    max_size: u64,
-    context: &str,
-) -> Result<T> {
-    let data = read_and_verify_crc(path, max_size, context)?;
+pub fn load_encoded_with_crc<T: for<'a> Decode<'a>>(path: &Path) -> Result<T> {
+    let data = read_and_verify_crc(path)?;
     let decoded: T = bitcode::decode(&data)?;
     Ok(decoded)
 }
@@ -532,11 +489,9 @@ pub(crate) fn save_encoded_maybe_encrypted<T: Encode>(
 /// cipher is configured (the upgrade scenario).
 pub(crate) fn load_encoded_maybe_encrypted<T: for<'a> Decode<'a>>(
     path: &Path,
-    max_size: u64,
-    context: &str,
     cipher: Option<&Arc<dyn Cipher>>,
 ) -> Result<T> {
-    let data = read_and_verify_crc_maybe_encrypted(path, max_size, context, cipher)?;
+    let data = read_and_verify_crc_maybe_encrypted(path, cipher)?;
     let decoded: T = bitcode::decode(&data)?;
     Ok(decoded)
 }
@@ -606,22 +561,8 @@ pub(crate) fn decrypt_index_bytes_with_keyring(
 /// Like [`read_index_file`] but decrypts via a keyring (Issue #488).
 pub(crate) fn read_index_file_with_keyring(
     path: &Path,
-    max_size: u64,
-    context: &str,
     keyring: Option<&IndexKeyring>,
 ) -> Result<Vec<u8>> {
-    let metadata = fs::metadata(path)?;
-    if metadata.len() > max_size {
-        return Err(IndexPersistenceError::SizeLimitExceeded {
-            message: format!(
-                "{} file size {} exceeds limit {}",
-                context,
-                metadata.len(),
-                max_size
-            ),
-        });
-    }
-
     let bytes = fs::read(path)?;
     if is_encrypted_index(&bytes) {
         decrypt_index_bytes_with_keyring(&bytes, path, keyring)
@@ -633,22 +574,18 @@ pub(crate) fn read_index_file_with_keyring(
 /// Like [`read_and_verify_crc_maybe_encrypted`] but decrypts via a keyring.
 pub(crate) fn read_and_verify_crc_maybe_encrypted_with_keyring(
     path: &Path,
-    max_size: u64,
-    context: &str,
     keyring: Option<&IndexKeyring>,
 ) -> Result<Vec<u8>> {
-    let content = read_index_file_with_keyring(path, max_size, context, keyring)?;
+    let content = read_index_file_with_keyring(path, keyring)?;
     verify_and_strip_crc(content, path)
 }
 
 /// Like [`load_encoded_maybe_encrypted`] but decrypts via a keyring.
 pub(crate) fn load_encoded_maybe_encrypted_with_keyring<T: for<'a> Decode<'a>>(
     path: &Path,
-    max_size: u64,
-    context: &str,
     keyring: Option<&IndexKeyring>,
 ) -> Result<T> {
-    let data = read_and_verify_crc_maybe_encrypted_with_keyring(path, max_size, context, keyring)?;
+    let data = read_and_verify_crc_maybe_encrypted_with_keyring(path, keyring)?;
     let decoded: T = bitcode::decode(&data)?;
     Ok(decoded)
 }

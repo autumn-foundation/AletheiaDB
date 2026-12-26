@@ -57,7 +57,7 @@ pub(crate) fn save_vector_meta_with_keyring(
 ///
 /// # Errors
 ///
-/// Returns an error if the file is missing, corrupted, exceeds `MAX_VECTOR_INDEX_FILE_SIZE`,
+/// Returns an error if the file is missing, corrupted,
 /// or if the manifest version/magic bytes do not match.
 pub fn load_vector_meta(path: &Path) -> Result<VectorIndexMeta> {
     load_vector_meta_with_cipher(path, None)
@@ -86,12 +86,8 @@ pub(crate) fn load_vector_meta_with_keyring(
     keyring: Option<&super::common::IndexKeyring>,
 ) -> Result<VectorIndexMeta> {
     // Metadata should be small, but use standard limit for consistency
-    let meta: VectorIndexMeta = super::common::load_encoded_maybe_encrypted_with_keyring(
-        path,
-        super::MAX_VECTOR_INDEX_FILE_SIZE,
-        "Vector index",
-        keyring,
-    )?;
+    let meta: VectorIndexMeta =
+        super::common::load_encoded_maybe_encrypted_with_keyring(path, keyring)?;
 
     if meta.magic != VECTOR_META_MAGIC {
         return Err(IndexPersistenceError::InvalidMagic {
@@ -153,7 +149,7 @@ pub(crate) fn save_vector_mappings_with_keyring(
 ///
 /// # Errors
 ///
-/// Returns an error if the file is missing, corrupted, or exceeds `MAX_VECTOR_INDEX_FILE_SIZE`.
+/// Returns an error if the file is missing, corrupted.
 pub fn load_vector_mappings(path: &Path) -> Result<VectorMappingsData> {
     load_vector_mappings_with_cipher(path, None)
 }
@@ -180,12 +176,7 @@ pub(crate) fn load_vector_mappings_with_keyring(
     path: &Path,
     keyring: Option<&super::common::IndexKeyring>,
 ) -> Result<VectorMappingsData> {
-    super::common::load_encoded_maybe_encrypted_with_keyring(
-        path,
-        super::MAX_VECTOR_INDEX_FILE_SIZE,
-        "Vector index",
-        keyring,
-    )
+    super::common::load_encoded_maybe_encrypted_with_keyring(path, keyring)
 }
 
 /// Save vector snapshot metadata with CRC32 checksum.
@@ -208,10 +199,10 @@ pub fn save_snapshot_meta(meta: &VectorSnapshotMeta, path: &Path) -> Result<()> 
 ///
 /// # Errors
 ///
-/// Returns an error if the file is missing, corrupted, or exceeds `MAX_VECTOR_INDEX_FILE_SIZE`.
+/// Returns an error if the file is missing, corrupted.
 #[allow(dead_code)]
 pub fn load_snapshot_meta(path: &Path) -> Result<VectorSnapshotMeta> {
-    super::common::load_encoded_with_crc(path, super::MAX_VECTOR_INDEX_FILE_SIZE, "Vector index")
+    super::common::load_encoded_with_crc(path)
 }
 
 /// Load a complete vector index (meta + mappings + index path) from a directory.
@@ -423,11 +414,9 @@ fn encrypt_file_whole_versioned(
 fn decrypt_file_to_with_keyring(
     src: &Path,
     dst: &Path,
-    max_size: u64,
-    context: &str,
     keyring: Option<&super::common::IndexKeyring>,
 ) -> Result<()> {
-    let plaintext = super::common::read_index_file_with_keyring(src, max_size, context, keyring)?;
+    let plaintext = super::common::read_index_file_with_keyring(src, keyring)?;
     super::atomic_write(dst, &plaintext)
 }
 
@@ -493,22 +482,9 @@ pub(crate) fn load_hnsw_index_with_keyring(
     let real_mappings = real_path.with_extension("usearch.mappings");
     let _guard = TempFileGuard::new(vec![temp_base.clone(), temp_mappings.clone()]);
 
-    decrypt_file_to_with_keyring(
-        real_path,
-        &temp_base,
-        super::MAX_MMAP_FILE_SIZE,
-        "usearch index",
-        keyring,
-    )
-    .map_err(native_enc_err)?;
-    decrypt_file_to_with_keyring(
-        &real_mappings,
-        &temp_mappings,
-        super::MAX_VECTOR_INDEX_FILE_SIZE,
-        "usearch mappings",
-        keyring,
-    )
-    .map_err(native_enc_err)?;
+    decrypt_file_to_with_keyring(real_path, &temp_base, keyring).map_err(native_enc_err)?;
+    decrypt_file_to_with_keyring(&real_mappings, &temp_mappings, keyring)
+        .map_err(native_enc_err)?;
 
     HnswIndex::load(&temp_base, config)
 }
