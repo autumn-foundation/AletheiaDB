@@ -340,6 +340,42 @@ impl SnapshotTimeline {
             .ok_or_else(|| missing(pos))
     }
 
+    /// The vector of `node` in the snapshot at `pos`, if it has one. Unlike
+    /// [`state_at`](Self::state_at), it reads no vector of another node.
+    pub(crate) fn node_vector_at(&self, pos: usize, node: NodeId) -> Result<Option<Arc<[f32]>>> {
+        let disk = self.disk_len();
+        if pos < disk {
+            return self.disk_store()?.node_vector_at(pos, node);
+        }
+        let i = pos - disk;
+        if i >= self.recent.len() {
+            return Err(missing(pos));
+        }
+        // `base` already holds the changes of the first recent record.
+        let mut newest_first = self.recent.range(1..=i).rev();
+        let vector = newest_first
+            .find_map(|record| record.changes.get(&node))
+            .map_or_else(|| self.base.get(&node).cloned(), Clone::clone);
+        Ok(vector)
+    }
+
+    /// What the snapshot at `pos` did to `node`, relative to the one before
+    /// it. `None` means "nothing"; `Some(None)` means "no vector now".
+    pub(crate) fn node_change_at(
+        &self,
+        pos: usize,
+        node: NodeId,
+    ) -> Result<Option<Option<Arc<[f32]>>>> {
+        let disk = self.disk_len();
+        if pos < disk {
+            return self.disk_store()?.node_change_at(pos, node);
+        }
+        self.recent
+            .get(pos - disk)
+            .map(|r| r.changes.get(&node).cloned())
+            .ok_or_else(|| missing(pos))
+    }
+
     fn disk_store(&self) -> Result<&SpillStore> {
         self.disk
             .as_ref()

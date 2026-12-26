@@ -81,3 +81,76 @@ of the session.
   proptest against a full copy of the state at each snapshot, with random
   windows, retention limits, removals, ranges and a spill file compaction. It
   passes on the baseline with `PROPTEST_CASES=3000`.
+
+## Change
+
+`TemporalVectorIndex::semantic_evolution` follows one node:
+
+- at the first snapshot, `SnapshotTimeline::node_vector_at` finds the node's
+  vector. In memory it goes back through the change records to the base state.
+  On disk it goes back through the change lists to the last checkpoint. It
+  reads at most one vector;
+- at each later snapshot, `node_change_at` looks for the node in the change
+  list and reads a vector only when the node changed.
+
+The timeline lock is taken per snapshot, as before. The first snapshot no
+longer clones the whole base state under it. No file format, no lock order and
+no other read path changes. `find_semantic_drift`, `find_similar_in_range` and
+the as-of search still read the full state, which they need.
+
+One difference on a damaged spill file: a vector of another node that cannot
+be read no longer fails the read of this node.
+
+## After
+
+### Instructions (callgrind, same harness and fixture)
+
+| Nodes | | before | after | delta |
+|---:|---|---:|---:|---:|
+| 500 | session | 193,913,449 | 80,445,141 | -58.5% |
+| 500 | s0 `track_drift_in` | 114,529,383 | 27,584,920 | -75.9% |
+| 500 | s1 `semantic_evolution_in` | 32,480,612 | 6,060,756 | -81.3% |
+| 2,000 | session | 328,963,328 | 160,394,987 | -51.2% |
+| 2,000 | s0 `track_drift_in` | 139,258,906 | 25,893,814 | -81.4% |
+| 2,000 | s1 `semantic_evolution_in` | 62,560,260 | 8,118,568 | -87.0% |
+| 8,000 | session | 32,795,907,301 | 32,441,346,281 | -1.1% |
+| 8,000 | s0 `track_drift_in` | 231,701,362 | 26,766,620 | -88.4% |
+| 8,000 | s1 `semantic_evolution_in` | 161,829,461 | 11,396,021 | -93.0% |
+
+s2 and s3 are within 1% at every size. The cost of s0 no longer grows with the
+number of nodes. It follows the number of snapshots, which is lower at 8,000
+nodes (666).
+
+### Vectors and file reads
+
+| Nodes | vectors read by s0 and s1 | `read` calls, s0 | `read` calls, s1 |
+|---:|---:|---:|---:|
+| 500 | 87,030 → 741 | 88,587 → 20,912 | 23,687 → 4,953 |
+| 2,000 | 117,350 → 182 | 99,748 → 16,110 | 40,818 → 6,383 |
+| 8,000 | 224,750 → 60 | 149,750 → 11,895 | 92,480 → 5,103 |
+
+The reads that are left are the change lists: two for each snapshot on disk.
+
+### Allocations (DHAT, 500 nodes, 10 sessions, minus a run with no session)
+
+270,876 → 73,054 blocks (-73.0%). The guard
+`an_embedding_history_does_not_load_the_other_nodes` in
+`tests/lineage_closure_alloc.rs` reads a 100-vector history with 10 and with
+500 documents: 222 and 1,213 allocations before, the same number (within 50)
+after.
+
+### Equivalence
+
+- `dump`: the same digest at 500, 2,000 and 8,000 nodes.
+- `verify`: 0 mismatches.
+- `evolution_matches_a_model` passes with `PROPTEST_CASES=3000`.
+
+## What is left
+
+- **As-of search over `exact_search_limit`.** At 8,000 nodes, 10 searches at
+  different times cost 32,237M instructions, 3,224M each, because each builds
+  an HNSW of its anchor snapshot. An exact search at 2,000 nodes costs 7.3M
+  with its file reads. A scan until a snapshot has had enough searches to pay
+  for its index looks cheaper, but it needs its own measurement.
+- `find_drift_in` loads the full state at the first snapshot, but it needs only
+  the nodes that change in the range.

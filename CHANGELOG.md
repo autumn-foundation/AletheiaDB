@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the confidence its record supports. Read-only.
 ### Changed
 
+- **The embedding history of one node reads only that node's vectors.**
+  `track_drift_in` and `semantic_evolution_in` loaded the vectors of every node
+  in the temporal vector index, and every vector that changed after that, to
+  answer for one node. They now follow the one node. On an index of 2,000
+  documents with 873 snapshots, a drift query runs 81% fewer instructions and
+  makes 84% fewer file reads. Results are unchanged.
 - **The MCP history tools answer with half the work.** `list_changes`,
   `await_changes`, `get_node_history`, `get_edge_history` and the
   `get_*_at_time` family built each response as a JSON tree, copied it into a

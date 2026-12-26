@@ -744,6 +744,13 @@ impl TemporalVectorIndex {
         Ok(Some(searcher))
     }
 
+    /// The snapshots in `range` (both ends included), oldest first.
+    fn metas_in_range(&self, range: TimeRange) -> Vec<SnapshotMeta> {
+        let mut metas = self.timeline.read().metas();
+        metas.retain(|m| m.timestamp >= range.start() && m.timestamp <= range.end());
+        metas
+    }
+
     /// Call `f` for each snapshot in `range`, oldest first, with the full
     /// state and the changes since the snapshot before.
     ///
@@ -755,15 +762,8 @@ impl TemporalVectorIndex {
         range: TimeRange,
         mut f: impl FnMut(SnapshotMeta, &VectorMap, &ChangeSet, bool) -> Result<()>,
     ) -> Result<()> {
-        let metas: Vec<SnapshotMeta> = self
-            .timeline
-            .read()
-            .metas()
-            .into_iter()
-            .filter(|m| m.timestamp >= range.start() && m.timestamp <= range.end())
-            .collect();
         let mut state: Option<VectorMap> = None;
-        for meta in metas {
+        for meta in self.metas_in_range(range) {
             let (changes, first) = {
                 let timeline = self.timeline.read();
                 let Some(pos) = timeline.position_of(meta.timestamp) else {
@@ -935,7 +935,8 @@ impl TemporalVectorIndex {
     /// Retrieves the semantic evolution of a node over time.
     ///
     /// Returns the vector of `node_id` at each snapshot in `time_range` that
-    /// holds it, oldest first.
+    /// holds it, oldest first. It reads the vectors of this node only, so the
+    /// cost does not grow with the number of nodes in the index.
     ///
     /// # Examples
     ///
@@ -961,12 +962,26 @@ impl TemporalVectorIndex {
         time_range: TimeRange,
     ) -> Result<Vec<(Timestamp, Arc<[f32]>)>> {
         let mut evolution = Vec::new();
-        self.for_each_in_range(time_range, |meta, state, _, _| {
-            if let Some(vector) = state.get(&node_id) {
+        // The node's vector at the snapshot before, or `None` if that is not
+        // known: at the first snapshot, and after a gap.
+        let mut before: Option<Option<Arc<[f32]>>> = None;
+        for meta in self.metas_in_range(time_range) {
+            let timeline = self.timeline.read();
+            let Some(pos) = timeline.position_of(meta.timestamp) else {
+                // Another call removed it after the list was read.
+                before = None;
+                continue;
+            };
+            let vector = match before.take() {
+                Some(vector) => timeline.node_change_at(pos, node_id)?.unwrap_or(vector),
+                None => timeline.node_vector_at(pos, node_id)?,
+            };
+            drop(timeline);
+            if let Some(vector) = &vector {
                 evolution.push((meta.timestamp, Arc::clone(vector)));
             }
-            Ok(())
-        })?;
+            before = Some(vector);
+        }
         Ok(evolution)
     }
 
