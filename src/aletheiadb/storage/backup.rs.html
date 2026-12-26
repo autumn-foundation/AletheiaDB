@@ -1206,128 +1206,134 @@
 <a href=#1206 id=1206 data-nosnippet>1206</a>    std::fs::write(<span class="kw-2">&amp;</span>sentinel, <span class="string">b""</span>)
 <a href=#1207 id=1207 data-nosnippet>1207</a>        .map_err(|e| BackupError::Io(<span class="macro">format!</span>(<span class="string">"failed to write restore sentinel: {e}"</span>)))<span class="question-mark">?</span>;
 <a href=#1208 id=1208 data-nosnippet>1208</a>
-<a href=#1209 id=1209 data-nosnippet>1209</a>    <span class="comment">// 1. String interner: NO process-global mutation.
-<a href=#1210 id=1210 data-nosnippet>1210</a>    //
-<a href=#1211 id=1211 data-nosnippet>1211</a>    // We deliberately DO NOT touch the process-global `GLOBAL_INTERNER` here.
-<a href=#1212 id=1212 data-nosnippet>1212</a>    // A previous version cleared it and re-interned the backup's strings from
-<a href=#1213 id=1213 data-nosnippet>1213</a>    // id 0 so that this process's interner matched the backup's file-space id
-<a href=#1214 id=1214 data-nosnippet>1214</a>    // layout. That clear was a PROCESS-GLOBAL side effect: any other
-<a href=#1215 id=1215 data-nosnippet>1215</a>    // `AletheiaDB` live in the same process instantly held dangling label /
-<a href=#1216 id=1216 data-nosnippet>1216</a>    // property-key ids, producing "not found in interner - data corruption
-<a href=#1217 id=1217 data-nosnippet>1217</a>    // detected" WAL-serialize errors or silent wrong-label reads on the
-<a href=#1218 id=1218 data-nosnippet>1218</a>    // concurrent DB (the concurrent-restore corruption regression).
-<a href=#1219 id=1219 data-nosnippet>1219</a>    //
-<a href=#1220 id=1220 data-nosnippet>1220</a>    // It is unnecessary: `save_graph_index` / `save_temporal_index` serialize
-<a href=#1221 id=1221 data-nosnippet>1221</a>    // `payload.graph` / `payload.temporal` verbatim in the backup's file-space
-<a href=#1222 id=1222 data-nosnippet>1222</a>    // ids (they never resolve against `GLOBAL_INTERNER`), and the reopen path
-<a href=#1223 id=1223 data-nosnippet>1223</a>    // (`load_manifest_and_strings_with_remap`, Issue #3490) re-derives a
-<a href=#1224 id=1224 data-nosnippet>1224</a>    // file-id -&gt; live-id `InternerRemap` from the interner file written below
-<a href=#1225 id=1225 data-nosnippet>1225</a>    // and applies it to the loaded graph/temporal data. So a restored data dir
-<a href=#1226 id=1226 data-nosnippet>1226</a>    // reads correct labels purely through the remap-aware startup path, with no
-<a href=#1227 id=1227 data-nosnippet>1227</a>    // global mutation from `materialize_to_dir`.
-<a href=#1228 id=1228 data-nosnippet>1228</a>
-<a href=#1229 id=1229 data-nosnippet>1229</a>    // 2. Write interner file.
-<a href=#1230 id=1230 data-nosnippet>1230</a>    </span><span class="kw">let </span>interner_path = manager.interner_path();
-<a href=#1231 id=1231 data-nosnippet>1231</a>    <span class="kw">crate</span>::storage::index_persistence::common::save_encoded_maybe_encrypted_with_keyring(
-<a href=#1232 id=1232 data-nosnippet>1232</a>        <span class="kw-2">&amp;</span>payload.interner,
-<a href=#1233 id=1233 data-nosnippet>1233</a>        <span class="kw-2">&amp;</span>interner_path,
-<a href=#1234 id=1234 data-nosnippet>1234</a>        keyring.as_ref(),
-<a href=#1235 id=1235 data-nosnippet>1235</a>    )
-<a href=#1236 id=1236 data-nosnippet>1236</a>    .map_err(|e| BackupError::Io(e.to_string()))<span class="question-mark">?</span>;
-<a href=#1237 id=1237 data-nosnippet>1237</a>
-<a href=#1238 id=1238 data-nosnippet>1238</a>    <span class="comment">// 3. Graph index.
-<a href=#1239 id=1239 data-nosnippet>1239</a>    </span><span class="kw">let </span>graph_path = manager.graph_path().join(<span class="string">"adjacency.idx"</span>);
-<a href=#1240 id=1240 data-nosnippet>1240</a>    save_graph_index_with_keyring(<span class="kw-2">&amp;</span>payload.graph, <span class="kw-2">&amp;</span>graph_path, keyring.as_ref())
-<a href=#1241 id=1241 data-nosnippet>1241</a>        .map_err(|e| BackupError::Io(e.to_string()))<span class="question-mark">?</span>;
-<a href=#1242 id=1242 data-nosnippet>1242</a>
-<a href=#1243 id=1243 data-nosnippet>1243</a>    <span class="comment">// 4. Temporal index.
-<a href=#1244 id=1244 data-nosnippet>1244</a>    </span><span class="kw">let </span>temporal_path = manager.temporal_path().join(<span class="string">"versions.idx"</span>);
-<a href=#1245 id=1245 data-nosnippet>1245</a>    save_temporal_index_with_keyring(<span class="kw-2">&amp;</span>payload.temporal, <span class="kw-2">&amp;</span>temporal_path, keyring.as_ref())
-<a href=#1246 id=1246 data-nosnippet>1246</a>        .map_err(|e| BackupError::Io(e.to_string()))<span class="question-mark">?</span>;
-<a href=#1247 id=1247 data-nosnippet>1247</a>
-<a href=#1248 id=1248 data-nosnippet>1248</a>    <span class="comment">// 5. Manifest (written last — acts as the committed marker).
-<a href=#1249 id=1249 data-nosnippet>1249</a>    </span><span class="kw">let </span>manifest = IndexManifest::new(payload.source_lsn);
-<a href=#1250 id=1250 data-nosnippet>1250</a>    manager
-<a href=#1251 id=1251 data-nosnippet>1251</a>        .save_manifest(<span class="kw-2">&amp;</span>manifest)
+<a href=#1209 id=1209 data-nosnippet>1209</a>    <span class="comment">// The payload carries its own constraints. A set that an earlier replica
+<a href=#1210 id=1210 data-nosnippet>1210</a>    // left in this directory must not replace them (Issue #4160).
+<a href=#1211 id=1211 data-nosnippet>1211</a>    </span>manager
+<a href=#1212 id=1212 data-nosnippet>1212</a>        .remove_replicated_constraints()
+<a href=#1213 id=1213 data-nosnippet>1213</a>        .map_err(|e| BackupError::Io(e.to_string()))<span class="question-mark">?</span>;
+<a href=#1214 id=1214 data-nosnippet>1214</a>
+<a href=#1215 id=1215 data-nosnippet>1215</a>    <span class="comment">// 1. String interner: NO process-global mutation.
+<a href=#1216 id=1216 data-nosnippet>1216</a>    //
+<a href=#1217 id=1217 data-nosnippet>1217</a>    // We deliberately DO NOT touch the process-global `GLOBAL_INTERNER` here.
+<a href=#1218 id=1218 data-nosnippet>1218</a>    // A previous version cleared it and re-interned the backup's strings from
+<a href=#1219 id=1219 data-nosnippet>1219</a>    // id 0 so that this process's interner matched the backup's file-space id
+<a href=#1220 id=1220 data-nosnippet>1220</a>    // layout. That clear was a PROCESS-GLOBAL side effect: any other
+<a href=#1221 id=1221 data-nosnippet>1221</a>    // `AletheiaDB` live in the same process instantly held dangling label /
+<a href=#1222 id=1222 data-nosnippet>1222</a>    // property-key ids, producing "not found in interner - data corruption
+<a href=#1223 id=1223 data-nosnippet>1223</a>    // detected" WAL-serialize errors or silent wrong-label reads on the
+<a href=#1224 id=1224 data-nosnippet>1224</a>    // concurrent DB (the concurrent-restore corruption regression).
+<a href=#1225 id=1225 data-nosnippet>1225</a>    //
+<a href=#1226 id=1226 data-nosnippet>1226</a>    // It is unnecessary: `save_graph_index` / `save_temporal_index` serialize
+<a href=#1227 id=1227 data-nosnippet>1227</a>    // `payload.graph` / `payload.temporal` verbatim in the backup's file-space
+<a href=#1228 id=1228 data-nosnippet>1228</a>    // ids (they never resolve against `GLOBAL_INTERNER`), and the reopen path
+<a href=#1229 id=1229 data-nosnippet>1229</a>    // (`load_manifest_and_strings_with_remap`, Issue #3490) re-derives a
+<a href=#1230 id=1230 data-nosnippet>1230</a>    // file-id -&gt; live-id `InternerRemap` from the interner file written below
+<a href=#1231 id=1231 data-nosnippet>1231</a>    // and applies it to the loaded graph/temporal data. So a restored data dir
+<a href=#1232 id=1232 data-nosnippet>1232</a>    // reads correct labels purely through the remap-aware startup path, with no
+<a href=#1233 id=1233 data-nosnippet>1233</a>    // global mutation from `materialize_to_dir`.
+<a href=#1234 id=1234 data-nosnippet>1234</a>
+<a href=#1235 id=1235 data-nosnippet>1235</a>    // 2. Write interner file.
+<a href=#1236 id=1236 data-nosnippet>1236</a>    </span><span class="kw">let </span>interner_path = manager.interner_path();
+<a href=#1237 id=1237 data-nosnippet>1237</a>    <span class="kw">crate</span>::storage::index_persistence::common::save_encoded_maybe_encrypted_with_keyring(
+<a href=#1238 id=1238 data-nosnippet>1238</a>        <span class="kw-2">&amp;</span>payload.interner,
+<a href=#1239 id=1239 data-nosnippet>1239</a>        <span class="kw-2">&amp;</span>interner_path,
+<a href=#1240 id=1240 data-nosnippet>1240</a>        keyring.as_ref(),
+<a href=#1241 id=1241 data-nosnippet>1241</a>    )
+<a href=#1242 id=1242 data-nosnippet>1242</a>    .map_err(|e| BackupError::Io(e.to_string()))<span class="question-mark">?</span>;
+<a href=#1243 id=1243 data-nosnippet>1243</a>
+<a href=#1244 id=1244 data-nosnippet>1244</a>    <span class="comment">// 3. Graph index.
+<a href=#1245 id=1245 data-nosnippet>1245</a>    </span><span class="kw">let </span>graph_path = manager.graph_path().join(<span class="string">"adjacency.idx"</span>);
+<a href=#1246 id=1246 data-nosnippet>1246</a>    save_graph_index_with_keyring(<span class="kw-2">&amp;</span>payload.graph, <span class="kw-2">&amp;</span>graph_path, keyring.as_ref())
+<a href=#1247 id=1247 data-nosnippet>1247</a>        .map_err(|e| BackupError::Io(e.to_string()))<span class="question-mark">?</span>;
+<a href=#1248 id=1248 data-nosnippet>1248</a>
+<a href=#1249 id=1249 data-nosnippet>1249</a>    <span class="comment">// 4. Temporal index.
+<a href=#1250 id=1250 data-nosnippet>1250</a>    </span><span class="kw">let </span>temporal_path = manager.temporal_path().join(<span class="string">"versions.idx"</span>);
+<a href=#1251 id=1251 data-nosnippet>1251</a>    save_temporal_index_with_keyring(<span class="kw-2">&amp;</span>payload.temporal, <span class="kw-2">&amp;</span>temporal_path, keyring.as_ref())
 <a href=#1252 id=1252 data-nosnippet>1252</a>        .map_err(|e| BackupError::Io(e.to_string()))<span class="question-mark">?</span>;
 <a href=#1253 id=1253 data-nosnippet>1253</a>
-<a href=#1254 id=1254 data-nosnippet>1254</a>    <span class="comment">// Remove sentinel LAST — after manifest is on disk.
-<a href=#1255 id=1255 data-nosnippet>1255</a>    // Failure is non-fatal (data is intact) but should be logged so operators
-<a href=#1256 id=1256 data-nosnippet>1256</a>    // know why a subsequent restore on the same dir would see TargetNotEmpty.
-<a href=#1257 id=1257 data-nosnippet>1257</a>    </span><span class="kw">if let </span><span class="prelude-val">Err</span>(_e) = std::fs::remove_file(<span class="kw-2">&amp;</span>sentinel) {
-<a href=#1258 id=1258 data-nosnippet>1258</a>        <span class="attr">#[cfg(feature = <span class="string">"observability"</span>)]
-<a href=#1259 id=1259 data-nosnippet>1259</a>        </span><span class="macro">tracing::warn!</span>(
-<a href=#1260 id=1260 data-nosnippet>1260</a>            <span class="string">"Failed to remove restore sentinel at {}: {_e}"</span>,
-<a href=#1261 id=1261 data-nosnippet>1261</a>            sentinel.display()
-<a href=#1262 id=1262 data-nosnippet>1262</a>        );
-<a href=#1263 id=1263 data-nosnippet>1263</a>    }
-<a href=#1264 id=1264 data-nosnippet>1264</a>
-<a href=#1265 id=1265 data-nosnippet>1265</a>    <span class="prelude-val">Ok</span>(())
-<a href=#1266 id=1266 data-nosnippet>1266</a>}
-<a href=#1267 id=1267 data-nosnippet>1267</a>
-<a href=#1268 id=1268 data-nosnippet>1268</a><span class="comment">// ============================================================================
-<a href=#1269 id=1269 data-nosnippet>1269</a>// High-level build / restore entrypoints (called by src/db/backup.rs)
-<a href=#1270 id=1270 data-nosnippet>1270</a>// ============================================================================
-<a href=#1271 id=1271 data-nosnippet>1271</a>
-<a href=#1272 id=1272 data-nosnippet>1272</a></span><span class="doccomment">/// Build a `BackupPayload` from a consistent snapshot.
-<a href=#1273 id=1273 data-nosnippet>1273</a>///
-<a href=#1274 id=1274 data-nosnippet>1274</a>/// The caller must hold a read lock on `HistoricalStorage` long enough to call
-<a href=#1275 id=1275 data-nosnippet>1275</a>/// `create_snapshot`, then release it before calling this function (cold I/O
-<a href=#1276 id=1276 data-nosnippet>1276</a>/// should not be done while holding the historical lock).
-<a href=#1277 id=1277 data-nosnippet>1277</a></span><span class="attr">#[allow(clippy::too_many_arguments)]
-<a href=#1278 id=1278 data-nosnippet>1278</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>build_payload(
-<a href=#1279 id=1279 data-nosnippet>1279</a>    current_snapshot: CurrentStorageSnapshot,
-<a href=#1280 id=1280 data-nosnippet>1280</a>    historical_snapshot: HistoricalStorageSnapshot,
-<a href=#1281 id=1281 data-nosnippet>1281</a>    cold_node_versions: Vec&lt;<span class="kw">crate</span>::core::version::NodeVersion&gt;,
-<a href=#1282 id=1282 data-nosnippet>1282</a>    cold_edge_versions: Vec&lt;<span class="kw">crate</span>::core::version::EdgeVersion&gt;,
-<a href=#1283 id=1283 data-nosnippet>1283</a>    source_lsn: u64,
-<a href=#1284 id=1284 data-nosnippet>1284</a>    created_at_micros: i64,
-<a href=#1285 id=1285 data-nosnippet>1285</a>    schema_constraints: Vec&lt;<span class="kw">crate</span>::core::constraint::SchemaConstraintDescriptor&gt;,
-<a href=#1286 id=1286 data-nosnippet>1286</a>    unique_constraints: Vec&lt;<span class="kw">crate</span>::core::constraint::UniqueConstraintDescriptor&gt;,
-<a href=#1287 id=1287 data-nosnippet>1287</a>    keyring_sidecar: Vec&lt;u8&gt;,
-<a href=#1288 id=1288 data-nosnippet>1288</a>    vector_indexes: <span class="kw">crate</span>::db::vector_backup::VectorIndexConfigs,
-<a href=#1289 id=1289 data-nosnippet>1289</a>) -&gt; <span class="prelude-ty">Result</span>&lt;BackupPayload, BackupError&gt; {
-<a href=#1290 id=1290 data-nosnippet>1290</a>    <span class="kw">let </span>current_node_count = current_snapshot.node_count() <span class="kw">as </span>u64;
-<a href=#1291 id=1291 data-nosnippet>1291</a>    <span class="kw">let </span>current_edge_count = current_snapshot.edge_count() <span class="kw">as </span>u64;
-<a href=#1292 id=1292 data-nosnippet>1292</a>
-<a href=#1293 id=1293 data-nosnippet>1293</a>    <span class="kw">let </span><span class="kw-2">mut </span>graph = build_graph_data(<span class="kw-2">&amp;</span>current_snapshot)<span class="question-mark">?</span>;
-<a href=#1294 id=1294 data-nosnippet>1294</a>    <span class="kw">let </span><span class="kw-2">mut </span>temporal =
-<a href=#1295 id=1295 data-nosnippet>1295</a>        build_temporal_data(<span class="kw-2">&amp;</span>historical_snapshot, cold_node_versions, cold_edge_versions)<span class="question-mark">?</span>;
-<a href=#1296 id=1296 data-nosnippet>1296</a>
-<a href=#1297 id=1297 data-nosnippet>1297</a>    <span class="kw">let </span>node_version_count = temporal.node_versions.len() <span class="kw">as </span>u64;
-<a href=#1298 id=1298 data-nosnippet>1298</a>    <span class="kw">let </span>edge_version_count = temporal.edge_versions.len() <span class="kw">as </span>u64;
-<a href=#1299 id=1299 data-nosnippet>1299</a>    <span class="kw">let </span>interner = capture_interner_data(<span class="kw-2">&amp;mut </span>graph, <span class="kw-2">&amp;mut </span>temporal);
-<a href=#1300 id=1300 data-nosnippet>1300</a>
-<a href=#1301 id=1301 data-nosnippet>1301</a>    <span class="prelude-val">Ok</span>(BackupPayload {
-<a href=#1302 id=1302 data-nosnippet>1302</a>        created_at_micros,
-<a href=#1303 id=1303 data-nosnippet>1303</a>        source_lsn,
-<a href=#1304 id=1304 data-nosnippet>1304</a>        current_node_count,
-<a href=#1305 id=1305 data-nosnippet>1305</a>        current_edge_count,
-<a href=#1306 id=1306 data-nosnippet>1306</a>        node_version_count,
-<a href=#1307 id=1307 data-nosnippet>1307</a>        edge_version_count,
-<a href=#1308 id=1308 data-nosnippet>1308</a>        interner,
-<a href=#1309 id=1309 data-nosnippet>1309</a>        graph,
-<a href=#1310 id=1310 data-nosnippet>1310</a>        temporal,
-<a href=#1311 id=1311 data-nosnippet>1311</a>        schema_constraints,
-<a href=#1312 id=1312 data-nosnippet>1312</a>        unique_constraints,
-<a href=#1313 id=1313 data-nosnippet>1313</a>        keyring_sidecar,
-<a href=#1314 id=1314 data-nosnippet>1314</a>        vector_indexes,
-<a href=#1315 id=1315 data-nosnippet>1315</a>    })
-<a href=#1316 id=1316 data-nosnippet>1316</a>}
-<a href=#1317 id=1317 data-nosnippet>1317</a>
-<a href=#1318 id=1318 data-nosnippet>1318</a><span class="doccomment">/// Check whether a target data directory is non-empty (has a `manifest.idx` or
-<a href=#1319 id=1319 data-nosnippet>1319</a>/// a `.restore-in-progress` sentinel from a previous interrupted restore).
-<a href=#1320 id=1320 data-nosnippet>1320</a>///
-<a href=#1321 id=1321 data-nosnippet>1321</a>/// Returns `Err(BackupError::TargetNotEmpty)` if the target is occupied.
-<a href=#1322 id=1322 data-nosnippet>1322</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>check_target_empty(data_dir: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;(), BackupError&gt; {
-<a href=#1323 id=1323 data-nosnippet>1323</a>    <span class="kw">let </span>manager = IndexPersistenceManager::new(data_dir);
-<a href=#1324 id=1324 data-nosnippet>1324</a>    <span class="kw">let </span>sentinel = manager.indexes_path().join(<span class="string">".restore-in-progress"</span>);
-<a href=#1325 id=1325 data-nosnippet>1325</a>    <span class="kw">if </span>manager.indexes_exist() || sentinel.exists() {
-<a href=#1326 id=1326 data-nosnippet>1326</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(BackupError::TargetNotEmpty);
-<a href=#1327 id=1327 data-nosnippet>1327</a>    }
-<a href=#1328 id=1328 data-nosnippet>1328</a>    <span class="prelude-val">Ok</span>(())
-<a href=#1329 id=1329 data-nosnippet>1329</a>}
-<a href=#1330 id=1330 data-nosnippet>1330</a>
-<a href=#1331 id=1331 data-nosnippet>1331</a><span class="attr">#[cfg(test)]
-<a href=#1332 id=1332 data-nosnippet>1332</a></span><span class="kw">mod </span>tests;
+<a href=#1254 id=1254 data-nosnippet>1254</a>    <span class="comment">// 5. Manifest (written last — acts as the committed marker).
+<a href=#1255 id=1255 data-nosnippet>1255</a>    </span><span class="kw">let </span>manifest = IndexManifest::new(payload.source_lsn);
+<a href=#1256 id=1256 data-nosnippet>1256</a>    manager
+<a href=#1257 id=1257 data-nosnippet>1257</a>        .save_manifest(<span class="kw-2">&amp;</span>manifest)
+<a href=#1258 id=1258 data-nosnippet>1258</a>        .map_err(|e| BackupError::Io(e.to_string()))<span class="question-mark">?</span>;
+<a href=#1259 id=1259 data-nosnippet>1259</a>
+<a href=#1260 id=1260 data-nosnippet>1260</a>    <span class="comment">// Remove sentinel LAST — after manifest is on disk.
+<a href=#1261 id=1261 data-nosnippet>1261</a>    // Failure is non-fatal (data is intact) but should be logged so operators
+<a href=#1262 id=1262 data-nosnippet>1262</a>    // know why a subsequent restore on the same dir would see TargetNotEmpty.
+<a href=#1263 id=1263 data-nosnippet>1263</a>    </span><span class="kw">if let </span><span class="prelude-val">Err</span>(_e) = std::fs::remove_file(<span class="kw-2">&amp;</span>sentinel) {
+<a href=#1264 id=1264 data-nosnippet>1264</a>        <span class="attr">#[cfg(feature = <span class="string">"observability"</span>)]
+<a href=#1265 id=1265 data-nosnippet>1265</a>        </span><span class="macro">tracing::warn!</span>(
+<a href=#1266 id=1266 data-nosnippet>1266</a>            <span class="string">"Failed to remove restore sentinel at {}: {_e}"</span>,
+<a href=#1267 id=1267 data-nosnippet>1267</a>            sentinel.display()
+<a href=#1268 id=1268 data-nosnippet>1268</a>        );
+<a href=#1269 id=1269 data-nosnippet>1269</a>    }
+<a href=#1270 id=1270 data-nosnippet>1270</a>
+<a href=#1271 id=1271 data-nosnippet>1271</a>    <span class="prelude-val">Ok</span>(())
+<a href=#1272 id=1272 data-nosnippet>1272</a>}
+<a href=#1273 id=1273 data-nosnippet>1273</a>
+<a href=#1274 id=1274 data-nosnippet>1274</a><span class="comment">// ============================================================================
+<a href=#1275 id=1275 data-nosnippet>1275</a>// High-level build / restore entrypoints (called by src/db/backup.rs)
+<a href=#1276 id=1276 data-nosnippet>1276</a>// ============================================================================
+<a href=#1277 id=1277 data-nosnippet>1277</a>
+<a href=#1278 id=1278 data-nosnippet>1278</a></span><span class="doccomment">/// Build a `BackupPayload` from a consistent snapshot.
+<a href=#1279 id=1279 data-nosnippet>1279</a>///
+<a href=#1280 id=1280 data-nosnippet>1280</a>/// The caller must hold a read lock on `HistoricalStorage` long enough to call
+<a href=#1281 id=1281 data-nosnippet>1281</a>/// `create_snapshot`, then release it before calling this function (cold I/O
+<a href=#1282 id=1282 data-nosnippet>1282</a>/// should not be done while holding the historical lock).
+<a href=#1283 id=1283 data-nosnippet>1283</a></span><span class="attr">#[allow(clippy::too_many_arguments)]
+<a href=#1284 id=1284 data-nosnippet>1284</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>build_payload(
+<a href=#1285 id=1285 data-nosnippet>1285</a>    current_snapshot: CurrentStorageSnapshot,
+<a href=#1286 id=1286 data-nosnippet>1286</a>    historical_snapshot: HistoricalStorageSnapshot,
+<a href=#1287 id=1287 data-nosnippet>1287</a>    cold_node_versions: Vec&lt;<span class="kw">crate</span>::core::version::NodeVersion&gt;,
+<a href=#1288 id=1288 data-nosnippet>1288</a>    cold_edge_versions: Vec&lt;<span class="kw">crate</span>::core::version::EdgeVersion&gt;,
+<a href=#1289 id=1289 data-nosnippet>1289</a>    source_lsn: u64,
+<a href=#1290 id=1290 data-nosnippet>1290</a>    created_at_micros: i64,
+<a href=#1291 id=1291 data-nosnippet>1291</a>    schema_constraints: Vec&lt;<span class="kw">crate</span>::core::constraint::SchemaConstraintDescriptor&gt;,
+<a href=#1292 id=1292 data-nosnippet>1292</a>    unique_constraints: Vec&lt;<span class="kw">crate</span>::core::constraint::UniqueConstraintDescriptor&gt;,
+<a href=#1293 id=1293 data-nosnippet>1293</a>    keyring_sidecar: Vec&lt;u8&gt;,
+<a href=#1294 id=1294 data-nosnippet>1294</a>    vector_indexes: <span class="kw">crate</span>::db::vector_backup::VectorIndexConfigs,
+<a href=#1295 id=1295 data-nosnippet>1295</a>) -&gt; <span class="prelude-ty">Result</span>&lt;BackupPayload, BackupError&gt; {
+<a href=#1296 id=1296 data-nosnippet>1296</a>    <span class="kw">let </span>current_node_count = current_snapshot.node_count() <span class="kw">as </span>u64;
+<a href=#1297 id=1297 data-nosnippet>1297</a>    <span class="kw">let </span>current_edge_count = current_snapshot.edge_count() <span class="kw">as </span>u64;
+<a href=#1298 id=1298 data-nosnippet>1298</a>
+<a href=#1299 id=1299 data-nosnippet>1299</a>    <span class="kw">let </span><span class="kw-2">mut </span>graph = build_graph_data(<span class="kw-2">&amp;</span>current_snapshot)<span class="question-mark">?</span>;
+<a href=#1300 id=1300 data-nosnippet>1300</a>    <span class="kw">let </span><span class="kw-2">mut </span>temporal =
+<a href=#1301 id=1301 data-nosnippet>1301</a>        build_temporal_data(<span class="kw-2">&amp;</span>historical_snapshot, cold_node_versions, cold_edge_versions)<span class="question-mark">?</span>;
+<a href=#1302 id=1302 data-nosnippet>1302</a>
+<a href=#1303 id=1303 data-nosnippet>1303</a>    <span class="kw">let </span>node_version_count = temporal.node_versions.len() <span class="kw">as </span>u64;
+<a href=#1304 id=1304 data-nosnippet>1304</a>    <span class="kw">let </span>edge_version_count = temporal.edge_versions.len() <span class="kw">as </span>u64;
+<a href=#1305 id=1305 data-nosnippet>1305</a>    <span class="kw">let </span>interner = capture_interner_data(<span class="kw-2">&amp;mut </span>graph, <span class="kw-2">&amp;mut </span>temporal);
+<a href=#1306 id=1306 data-nosnippet>1306</a>
+<a href=#1307 id=1307 data-nosnippet>1307</a>    <span class="prelude-val">Ok</span>(BackupPayload {
+<a href=#1308 id=1308 data-nosnippet>1308</a>        created_at_micros,
+<a href=#1309 id=1309 data-nosnippet>1309</a>        source_lsn,
+<a href=#1310 id=1310 data-nosnippet>1310</a>        current_node_count,
+<a href=#1311 id=1311 data-nosnippet>1311</a>        current_edge_count,
+<a href=#1312 id=1312 data-nosnippet>1312</a>        node_version_count,
+<a href=#1313 id=1313 data-nosnippet>1313</a>        edge_version_count,
+<a href=#1314 id=1314 data-nosnippet>1314</a>        interner,
+<a href=#1315 id=1315 data-nosnippet>1315</a>        graph,
+<a href=#1316 id=1316 data-nosnippet>1316</a>        temporal,
+<a href=#1317 id=1317 data-nosnippet>1317</a>        schema_constraints,
+<a href=#1318 id=1318 data-nosnippet>1318</a>        unique_constraints,
+<a href=#1319 id=1319 data-nosnippet>1319</a>        keyring_sidecar,
+<a href=#1320 id=1320 data-nosnippet>1320</a>        vector_indexes,
+<a href=#1321 id=1321 data-nosnippet>1321</a>    })
+<a href=#1322 id=1322 data-nosnippet>1322</a>}
+<a href=#1323 id=1323 data-nosnippet>1323</a>
+<a href=#1324 id=1324 data-nosnippet>1324</a><span class="doccomment">/// Check whether a target data directory is non-empty (has a `manifest.idx` or
+<a href=#1325 id=1325 data-nosnippet>1325</a>/// a `.restore-in-progress` sentinel from a previous interrupted restore).
+<a href=#1326 id=1326 data-nosnippet>1326</a>///
+<a href=#1327 id=1327 data-nosnippet>1327</a>/// Returns `Err(BackupError::TargetNotEmpty)` if the target is occupied.
+<a href=#1328 id=1328 data-nosnippet>1328</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>check_target_empty(data_dir: <span class="kw-2">&amp;</span>Path) -&gt; <span class="prelude-ty">Result</span>&lt;(), BackupError&gt; {
+<a href=#1329 id=1329 data-nosnippet>1329</a>    <span class="kw">let </span>manager = IndexPersistenceManager::new(data_dir);
+<a href=#1330 id=1330 data-nosnippet>1330</a>    <span class="kw">let </span>sentinel = manager.indexes_path().join(<span class="string">".restore-in-progress"</span>);
+<a href=#1331 id=1331 data-nosnippet>1331</a>    <span class="kw">if </span>manager.indexes_exist() || sentinel.exists() {
+<a href=#1332 id=1332 data-nosnippet>1332</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(BackupError::TargetNotEmpty);
+<a href=#1333 id=1333 data-nosnippet>1333</a>    }
+<a href=#1334 id=1334 data-nosnippet>1334</a>    <span class="prelude-val">Ok</span>(())
+<a href=#1335 id=1335 data-nosnippet>1335</a>}
+<a href=#1336 id=1336 data-nosnippet>1336</a>
+<a href=#1337 id=1337 data-nosnippet>1337</a><span class="attr">#[cfg(test)]
+<a href=#1338 id=1338 data-nosnippet>1338</a></span><span class="kw">mod </span>tests;
 </code></pre></div></section></main></body></html>
