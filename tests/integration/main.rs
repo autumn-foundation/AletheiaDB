@@ -13,6 +13,8 @@ mod aql_count;
 mod aql_return_variables;
 mod aql_similarity_metric;
 mod aql_where_node_scope;
+#[cfg(all(feature = "audit-export", feature = "mcp-server"))]
+mod audit_text_forgery;
 mod cascade_same_transaction;
 #[cfg(feature = "cypher")]
 mod cypher_vector_paging;
