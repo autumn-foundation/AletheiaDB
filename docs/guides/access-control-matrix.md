@@ -100,6 +100,7 @@ endpoints over the shared persisted store (`{data_dir}/auth/keys.json`).
 | `semantic_horizon` | read |
 | `context_aspects` | read |
 | `list_vector_indexes` | read |
+| `list_property_indexes` | read |
 | `list_unique_constraints` | read |
 | `get_node_at_time` | read |
 | `get_edge_at_time` | read |
@@ -145,6 +146,8 @@ endpoints over the shared persisted store (`{data_dir}/auth/keys.json`).
 | `retract_edge` | write |
 | `apply_batch` | write |
 | `enable_vector_index` | write |
+| `enable_property_index` | write |
+| `drop_property_index` | write |
 | `enable_unique_constraint` | write |
 | `create_node_with_embedding` | write |
 | `update_node_embedding` | write |

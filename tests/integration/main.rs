@@ -18,6 +18,7 @@ mod cascade_same_transaction;
 mod cypher_vector_paging;
 #[cfg(feature = "cypher")]
 mod order_by_alias;
+mod ordered_property_index;
 mod persist_on_shutdown;
 mod query_float_equality;
 mod query_node_labels;

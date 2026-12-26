@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `property_index(..).enable()` on a pair that has the index does nothing. It
+  was a `FailedPrecondition` error. `PropertyIndexInfo` has a new field, `kind`.
+- A query on `n.p = value` without an index returns nodes by ascending id. The
+  order was arbitrary, and so was the choice among ties under a `LIMIT`.
 - **AQL `WINDOW` queries walk each history once, not once per window.** For
   every window, the query searched all versions of every matched entity and
   looked each property up by name again, under the history read lock. It now
@@ -103,6 +107,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allocations and run 16% fewer instructions.
 ### Added
 
+- **Ordered property indexes.**
+  `db.property_index("Person", "age").ordered().enable()` makes an index that
+  answers `<`, `<=`, `>`, `>=`, `STARTS WITH` and `ORDER BY ... LIMIT`, and `=`.
+  On 100,000 nodes, a range that keeps 100 of them goes from 13.8 ms to 25 µs,
+  and a top 10 from 16.2 ms to 23 µs. AQL, SQL, Cypher and the query builder
+  use it for reads of the current state (ADR-0088).
+- **Property indexes survive a restart.** The database saves which indexes
+  exist and builds them again at open.
+- MCP tools `enable_property_index`, `drop_property_index` and
+  `list_property_indexes`, and the daemon routes `/property/indexes` and
+  `/property/indexes/drop`. Only the Rust API could create an index before.
 - Verification priority (experimental, `semantic-reasoning`):
   `AletheiaDB::verification_priority(&VerificationQuery)` ranks the premises
   of one conclusion by how far re-checking each could move it: the

@@ -10473,6 +10473,51 @@ mod structured_error_tests {
         value
     }
 
+    #[test]
+    fn property_index_tools_enable_list_and_drop() {
+        let server = create_test_server();
+        let call = |tool: &str, args: serde_json::Value| dispatch(&server, tool, args);
+        let person = |property: &str| json!({"label": "Person", "property": property});
+
+        let (_, is_error) = call("enable_property_index", person("email"));
+        assert!(!is_error);
+        let mut age = person("age");
+        age["kind"] = json!("ordered");
+        let (enabled, is_error) = call("enable_property_index", age.clone());
+        assert!(!is_error);
+        assert_eq!(enabled["kind"], "ordered");
+        // Enabling the same index again changes nothing.
+        assert!(!call("enable_property_index", age).1);
+
+        let (listed, _) = call("list_property_indexes", json!({}));
+        assert_eq!(
+            listed["indexes"],
+            json!([
+                {"label": "Person", "property": "age", "kind": "ordered"},
+                {"label": "Person", "property": "email", "kind": "equality"}
+            ])
+        );
+        assert_eq!(listed["count"], 2);
+
+        assert!(!call("drop_property_index", person("age")).1);
+        let (listed, _) = call("list_property_indexes", json!({}));
+        assert_eq!(listed["count"], 1);
+        assert_error_code(
+            &server,
+            "drop_property_index",
+            person("age"),
+            "FAILED_PRECONDITION",
+        );
+        let mut unknown = person("age");
+        unknown["kind"] = json!("bitmap");
+        assert_error_code(
+            &server,
+            "enable_property_index",
+            unknown,
+            "INVALID_ARGUMENT",
+        );
+    }
+
     fn seed_node(server: &AletheiaMcpServer, label: &str, name: &str) -> u64 {
         let node: NodeResponse = parse_response(&server.create_node(CreateNodeRequest {
             namespace: None,
@@ -20535,10 +20580,10 @@ mod namespace_tools_tests {
     }
 
     #[test]
-    fn three_tools_present_in_live_catalog_of_74() {
+    fn three_tools_present_in_live_catalog_of_77() {
         let server = create_test_server();
         let tools = server.list_tools_for_test();
-        assert_eq!(tools.len(), 74, "the live catalog must be exactly 74 tools");
+        assert_eq!(tools.len(), 77, "the live catalog must be exactly 77 tools");
         for name in ["create_namespace", "list_namespaces", "describe_namespace"] {
             assert!(
                 tools.iter().any(|t| t == name),

@@ -738,19 +738,18 @@ fn drop_mutate_reenable_no_ghosts() {
 }
 
 // ---------------------------------------------------------------------------
-// 16. Double-enable is a hard error, not a silent double-count
+// 16. Double-enable does nothing, and does not double-count
 // ---------------------------------------------------------------------------
 #[test]
-fn double_enable_errors() {
+fn double_enable_does_nothing() {
     let db = AletheiaDB::new().expect("db");
     db.property_index("Person", "email")
         .enable()
         .expect("first enable");
-    let second = db.property_index("Person", "email").enable();
-    assert!(
-        second.is_err(),
-        "second enable must error, not silently double-count"
-    );
+    db.property_index("Person", "email")
+        .enable()
+        .expect("second enable");
+    assert_eq!(db.list_property_indexes().len(), 1);
     assert!(db.has_property_index("Person", "email"));
 
     // A single node must appear exactly once (no double-count).

@@ -15,6 +15,7 @@ use crate::index::adjacency_maintenance::{self, AdjacencyMaintenanceConfig};
 use crate::index::incremental_adjacency::{
     AdjacencyLayerStats, CompactionScheduler, IncrementalAdjacencyIndex,
 };
+use crate::index::ordered_property_index::{OrderedIndexRegistry, OrderedPropertyIndex};
 use crate::index::property_index::{ValueKey, same_value_key, value_key};
 use arc_swap::ArcSwap;
 use dashmap::{DashMap, DashSet};
@@ -233,8 +234,8 @@ pub struct CurrentIndexes {
     /// A **derived, non-persisted** acceleration structure — the durable ground
     /// truth is each node's `PropertyMap`. Rebuilt for free at load / WAL-replay
     /// because every node insertion funnels through
-    /// [`insert_node`](Self::insert_node) (the opt-in *decision* is in-memory
-    /// only; re-enable after restart to backfill). See
+    /// [`insert_node`](Self::insert_node) (the database saves which
+    /// pairs are enabled, and enables them again at open). See
     /// [`crate::index::property_index`] for the full design, the `Float`
     /// key rules, and the namespace fail-closed contract.
     ///
@@ -250,6 +251,10 @@ pub struct CurrentIndexes {
     /// write lock, so removes from buckets in one shard occur one at a time.
     /// The set is identity-hashed.
     prop_index: DashMap<(InternedString, InternedString, ValueKey), HashSet<NodeId, IdHashBuilder>>,
+    /// The enabled ordered indexes: range predicates and `ORDER BY ... LIMIT`.
+    /// Maintained where `prop_index` is. See
+    /// [`crate::index::ordered_property_index`].
+    ordered_indexes: ArcSwap<OrderedIndexRegistry>,
 }
 
 impl CurrentIndexes {
@@ -289,6 +294,7 @@ impl CurrentIndexes {
             ns_edges: DashMap::with_hasher(BuildHasherDefault::default()),
             prop_index_enabled: ArcSwap::from_pointee(PropIndexRegistry::default()),
             prop_index: DashMap::new(),
+            ordered_indexes: ArcSwap::from_pointee(OrderedIndexRegistry::default()),
         }
     }
 
@@ -327,6 +333,7 @@ impl CurrentIndexes {
             ns_edges: DashMap::with_hasher(BuildHasherDefault::default()),
             prop_index_enabled: ArcSwap::from_pointee(PropIndexRegistry::default()),
             prop_index: DashMap::new(),
+            ordered_indexes: ArcSwap::from_pointee(OrderedIndexRegistry::default()),
         }
     }
 
@@ -427,7 +434,8 @@ impl CurrentIndexes {
         // it went unnoticed because group commit could only apply ~93 writes a
         // second; once commits actually batch it reproduces in seconds.
         let registry = self.prop_index_enabled.load();
-        let reindex = if registry.is_empty() {
+        let ordered = self.ordered_indexes.load();
+        let reindex = if registry.is_empty() && ordered.is_empty() {
             None
         } else {
             let old = self.nodes.get(&node_id).map(|e| {
@@ -454,8 +462,11 @@ impl CurrentIndexes {
             self.reindex_node_property(
                 &registry, node_id, old_label, old_props, new_label, &new_props,
             );
+            let old = old.as_ref().map(|(label, props)| (*label, props));
+            ordered.write_node(node_id, old, new_label, &new_props);
         }
         drop(registry);
+        drop(ordered);
 
         self.finish_header(header);
         self.ns_nodes.entry(ns_id).or_default().insert(node_id);
@@ -1004,6 +1015,9 @@ impl CurrentIndexes {
                     self.prop_index_remove((node.label, *key, vk), id);
                 }
             }
+            self.ordered_indexes
+                .load()
+                .remove_node(id, node.label, &node.properties);
             node
         })
     }
@@ -1246,6 +1260,54 @@ impl CurrentIndexes {
         self.prop_index
             .get(&(label, prop_key, value.clone()))
             .map_or(0, |set| set.len())
+    }
+
+    /// Build the ordered index of `(label, prop_key)` from current nodes and
+    /// enable it. Returns `false` if it was enabled already.
+    ///
+    /// The caller **must** hold the storage `snapshot_lock.write()`, as for
+    /// [`enable_property_index`](Self::enable_property_index). The registry is
+    /// published after the build, so a reader never sees a partial index.
+    pub(crate) fn enable_ordered_index(
+        &self,
+        label: InternedString,
+        prop_key: InternedString,
+    ) -> bool {
+        if self.ordered_index(label, prop_key).is_some() {
+            return false;
+        }
+        let index = Arc::new(OrderedPropertyIndex::build(
+            self.nodes
+                .iter()
+                .filter(|node| node.label == label)
+                .map(|node| {
+                    let value = node.properties.get_by_interned_key(&prop_key).cloned();
+                    (node.id, value)
+                }),
+        ));
+        self.ordered_indexes
+            .rcu(|cur| cur.with(label, prop_key, &index));
+        true
+    }
+
+    /// Drop the ordered index of `(label, prop_key)`, if there is one. The
+    /// caller must hold the storage `snapshot_lock.write()`.
+    pub(crate) fn disable_ordered_index(&self, label: InternedString, prop_key: InternedString) {
+        self.ordered_indexes.rcu(|cur| cur.without(label, prop_key));
+    }
+
+    /// Whether any ordered index is enabled.
+    pub(crate) fn has_ordered_indexes(&self) -> bool {
+        !self.ordered_indexes.load().is_empty()
+    }
+
+    /// The ordered index of `(label, prop_key)`, if it is enabled.
+    pub(crate) fn ordered_index(
+        &self,
+        label: InternedString,
+        prop_key: InternedString,
+    ) -> Option<Arc<OrderedPropertyIndex>> {
+        self.ordered_indexes.load().get(label, prop_key).cloned()
     }
 
     // ========================================================================

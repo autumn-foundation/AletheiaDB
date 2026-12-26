@@ -411,6 +411,46 @@ async fn enable_unique_constraint_twin_db_parity_and_idempotent() {
 }
 
 #[tokio::test]
+async fn property_index_tools_twin_db_parity() {
+    let a = fresh_db();
+    let b = fresh_db();
+    let client = build_server_client(a, make_store(), AuthMode::Required);
+    let legacy = mcp_server(&b);
+    let index = json!({"label": "Person", "property": "age", "kind": "ordered"});
+    let pair = json!({"label": "Person", "property": "age"});
+
+    // Enable, enable again, drop, drop what is not there.
+    for (path, tool, body, error) in [
+        ("/property/indexes", "enable_property_index", &index, None),
+        ("/property/indexes", "enable_property_index", &index, None),
+        ("/property/indexes/drop", "drop_property_index", &pair, None),
+        (
+            "/property/indexes/drop",
+            "drop_property_index",
+            &pair,
+            Some("FAILED_PRECONDITION"),
+        ),
+    ] {
+        let (s, autumn) = post(&client, path, body, Some(ADMIN_TOKEN)).await;
+        assert_eq!(s, 200, "{tool}: {autumn}");
+        assert_eq!(autumn["error"]["code"].as_str(), error, "{tool}: {autumn}");
+        let expected: Value =
+            serde_json::from_str(&legacy.dispatch_tool_json(tool, body.clone())).expect("json");
+        assert_eq!(normalize(autumn), normalize(expected), "{tool} parity");
+
+        let (s, listed) = get(&client, "/property/indexes", Some(READER_TOKEN)).await;
+        assert_eq!(s, 200, "list_property_indexes: {listed}");
+        let expected: Value =
+            serde_json::from_str(&legacy.dispatch_tool_json("list_property_indexes", json!({})))
+                .expect("json");
+        assert_eq!(normalize(listed), normalize(expected), "list after {tool}");
+    }
+
+    let (s, body) = post(&client, "/property/indexes", &index, Some(READER_TOKEN)).await;
+    assert_eq!(s, 403, "a reader cannot create an index: {body}");
+}
+
+#[tokio::test]
 async fn write_auth_gating_reader_denied_on_enables() {
     // The two enable_* tools are WriteClass: a reader token (grants only Read)
     // must be denied (403 PERMISSION_DENIED) — proving the handler class is
@@ -797,6 +837,8 @@ async fn openapi_documents_the_eight_tools_with_named_bodies() {
     // POST bodies ref a typed per-operation schema, never the generic Value.
     for path in [
         "/vector/indexes",
+        "/property/indexes",
+        "/property/indexes/drop",
         "/constraints/unique",
         "/lineage/upstream",
         "/lineage/downstream",

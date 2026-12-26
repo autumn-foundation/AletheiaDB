@@ -91,6 +91,7 @@ pub(crate) const TOOL_ACCESS_CLASSES: &[(&str, AccessClass)] = &[
     ("semantic_horizon", AccessClass::Read),
     ("context_aspects", AccessClass::Read),
     ("list_vector_indexes", AccessClass::Read),
+    ("list_property_indexes", AccessClass::Read),
     ("list_unique_constraints", AccessClass::Read),
     ("get_node_at_time", AccessClass::Read),
     ("get_edge_at_time", AccessClass::Read),
@@ -148,6 +149,8 @@ pub(crate) const TOOL_ACCESS_CLASSES: &[(&str, AccessClass)] = &[
     ("retract_edge", AccessClass::Write),
     ("apply_batch", AccessClass::Write),
     ("enable_vector_index", AccessClass::Write),
+    ("enable_property_index", AccessClass::Write),
+    ("drop_property_index", AccessClass::Write),
     ("enable_unique_constraint", AccessClass::Write),
     // Embedding-backed writes (Issue #2906).
     ("create_node_with_embedding", AccessClass::Write),

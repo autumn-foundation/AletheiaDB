@@ -814,6 +814,7 @@ impl AletheiaDB {
             seed_lsn_allocator_from_segments(&wal, None)?;
 
             let db = AletheiaDB {
+                property_index_ddl: parking_lot::Mutex::new(()),
                 current: Arc::new(CurrentStorage::new()),
                 role: crate::db::replication_role::new_role_cell(),
                 historical: Arc::new(RwLock::new(HistoricalStorage::with_config(anchor_config))),

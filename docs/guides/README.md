@@ -30,6 +30,7 @@ Also handy on day one:
 
 ### Querying
 - [Hybrid Query Guide](hybrid-query-guide.md) — Combine graph traversal + vector similarity + temporal in one query
+- [Property Indexes](property-indexes.md) — Create an index for filters, ranges and `ORDER BY ... LIMIT`
 - [Query Pipeline Guide](query-pipeline-guide.md) — How queries are planned and executed internally
 - [Cypher Compatibility Matrix](cypher-compatibility.md) — The supported read-only openCypher subset
 - [MCP Query Tool](mcp-query-tool.md) — The MCP tool surface: batches, cursors, token budgets, structured errors, temporal reads

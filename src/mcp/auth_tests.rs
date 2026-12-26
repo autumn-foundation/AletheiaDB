@@ -1018,7 +1018,7 @@ fn forged_principal_on_destructive_op_is_ignored() {
 /// adding a Write/Metrics tool) must touch this literal list too.
 #[test]
 fn write_and_metrics_sets_match_hardcoded_snapshot() {
-    const EXPECTED_WRITE: [&str; 18] = [
+    const EXPECTED_WRITE: [&str; 20] = [
         "create_node",
         "update_node",
         "delete_node",
@@ -1030,6 +1030,8 @@ fn write_and_metrics_sets_match_hardcoded_snapshot() {
         "retract_edge",
         "apply_batch",
         "enable_vector_index",
+        "enable_property_index",
+        "drop_property_index",
         "enable_unique_constraint",
         "create_node_with_embedding",
         "update_node_embedding",
@@ -1088,8 +1090,8 @@ fn write_and_metrics_sets_match_hardcoded_snapshot() {
     // Everything else must be Read (no fifth class sneaking in).
     assert_eq!(
         TOOL_ACCESS_CLASSES.len(),
-        actual_write.len() + actual_metrics.len() + actual_admin.len() + 53,
-        "Read tool count changed (expected 53); if a tool was added or \
+        actual_write.len() + actual_metrics.len() + actual_admin.len() + 54,
+        "Read tool count changed (expected 54); if a tool was added or \
          removed, re-verify its classification and update this count"
     );
 }
@@ -1113,26 +1115,26 @@ fn classification_uses_known_classes_only() {
 // 6. Live tool-inventory golden (drift detection for the external mirror)
 //
 // The external `tests/parity_mcp.rs::tool_inventory_golden_is_stable` test can
-// only validate a hardcoded 74-tool constant against itself, because the live
+// only validate a hardcoded 77-tool constant against itself, because the live
 // registry (`list_tools_for_test` / `TOOL_ACCESS_CLASSES`) is `pub(crate)` and
 // unreachable from an external test crate. This in-crate test closes that gap:
 // it derives the LIVE advertised `(tool_name, access_class)` set from the
-// registry and asserts it equals a hardcoded golden snapshot of the 74 pairs.
+// registry and asserts it equals a hardcoded golden snapshot of the 77 pairs.
 // A tool that is added, removed, renamed, or reclassified FAILS here — the
 // authoritative drift detector the external mirror points back to.
 // ============================================================================
 
 /// AC3 (drift): the LIVE advertised MCP tool inventory — every name paired
 /// with the `AccessClass` the registry assigns it — must equal this hardcoded
-/// golden set of exactly 74 pairs. Adding, dropping, renaming, or
+/// golden set of exactly 77 pairs. Adding, dropping, renaming, or
 /// reclassifying a tool changes the live set and fails this assertion; update
 /// the golden here AND the external mirror (`tests/parity_mcp.rs`) +
 /// `tests/parity/inventory.json` deliberately when that happens.
 #[test]
 fn live_tool_inventory_matches_golden() {
-    /// The 74 `(tool_name, access_class)` pairs the server is expected to
+    /// The 77 `(tool_name, access_class)` pairs the server is expected to
     /// advertise, derived from the current live `TOOL_ACCESS_CLASSES`.
-    const GOLDEN: [(&str, AccessClass); 74] = [
+    const GOLDEN: [(&str, AccessClass); 77] = [
         // Read (53)
         ("get_node", AccessClass::Read),
         ("list_nodes", AccessClass::Read),
@@ -1156,6 +1158,7 @@ fn live_tool_inventory_matches_golden() {
         ("semantic_horizon", AccessClass::Read),
         ("context_aspects", AccessClass::Read),
         ("list_vector_indexes", AccessClass::Read),
+        ("list_property_indexes", AccessClass::Read),
         ("list_unique_constraints", AccessClass::Read),
         ("get_node_at_time", AccessClass::Read),
         ("get_edge_at_time", AccessClass::Read),
@@ -1209,6 +1212,8 @@ fn live_tool_inventory_matches_golden() {
         ("retract_edge", AccessClass::Write),
         ("apply_batch", AccessClass::Write),
         ("enable_vector_index", AccessClass::Write),
+        ("enable_property_index", AccessClass::Write),
+        ("drop_property_index", AccessClass::Write),
         ("enable_unique_constraint", AccessClass::Write),
         ("create_node_with_embedding", AccessClass::Write),
         ("update_node_embedding", AccessClass::Write),
@@ -1228,7 +1233,7 @@ fn live_tool_inventory_matches_golden() {
         .iter()
         .map(|(name, class)| ((*name).to_string(), class.to_string()))
         .collect();
-    assert_eq!(golden.len(), 74, "golden must be 74 unique tool names");
+    assert_eq!(golden.len(), 77, "golden must be 77 unique tool names");
 
     // Live set derived from the advertised registry + classification table.
     let server = AletheiaMcpServer::new(db());
@@ -1246,7 +1251,7 @@ fn live_tool_inventory_matches_golden() {
     assert_eq!(
         live, golden,
         "the LIVE advertised MCP tool inventory drifted from the golden \
-         74-pair set — a tool was added, removed, renamed, or reclassified. \
+         77-pair set — a tool was added, removed, renamed, or reclassified. \
          Update GOLDEN here, tests/parity_mcp.rs::TOOL_INVENTORY, and \
          tests/parity/inventory.json deliberately."
     );

@@ -81,7 +81,8 @@
 use crate::security::{Authorized, ReadClass, WriteClass};
 use crate::state::ServerState;
 use aletheiadb::mcp::{
-    EnableUniqueConstraintRequest, EnableVectorIndexRequest, LineageQueryRequest,
+    DropPropertyIndexRequest, EnablePropertyIndexRequest, EnableUniqueConstraintRequest,
+    EnableVectorIndexRequest, LineageQueryRequest, ListPropertyIndexesRequest,
     ListUniqueConstraintsRequest,
 };
 use autumn_web::prelude::{Json, get, post};
@@ -124,6 +125,61 @@ pub async fn enable_vector_index(
 ) -> Json<Value> {
     let server = state.mcp_server();
     tool_json(server.enable_vector_index(req))
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+// enable_property_index / drop_property_index — [`WriteClass`];
+// list_property_indexes — [`ReadClass`]. NOT budgetable, NOT cursorable. Typed
+// forwarding to the legacy methods, inline.
+// ════════════════════════════════════════════════════════════════════════════
+
+/// `enable_property_index` — index a node `label` + `property` pair, so queries
+/// that filter on it stop scanning the label. [`WriteClass`]. HTTP + MCP tool.
+/// Returns `{success, label, property, kind}`, or a structured error.
+#[post("/property/indexes")]
+#[api_doc(
+    description = "Enable an equality or ordered index on a node label + property pair",
+    mcp
+)]
+pub async fn enable_property_index(
+    _auth: Authorized<WriteClass>,
+    state: ServerState,
+    Json(req): Json<EnablePropertyIndexRequest>,
+) -> Json<Value> {
+    let server = state.mcp_server();
+    tool_json(server.enable_property_index(req))
+}
+
+/// `drop_property_index` — drop the index of a node `label` + `property` pair.
+/// [`WriteClass`]. HTTP + MCP tool. Returns `{success, label, property}`, or
+/// `FAILED_PRECONDITION` if the pair has no index.
+#[post("/property/indexes/drop")]
+#[api_doc(
+    description = "Drop the property index of a node label + property pair",
+    mcp
+)]
+pub async fn drop_property_index(
+    _auth: Authorized<WriteClass>,
+    state: ServerState,
+    Json(req): Json<DropPropertyIndexRequest>,
+) -> Json<Value> {
+    let server = state.mcp_server();
+    tool_json(server.drop_property_index(req))
+}
+
+/// `list_property_indexes` — list all property indexes as
+/// `{label, property, kind}`. [`ReadClass`]. HTTP + MCP tool.
+#[get("/property/indexes")]
+#[api_doc(
+    description = "List all property indexes (label, property and kind)",
+    mcp
+)]
+pub async fn list_property_indexes(
+    _auth: Authorized<ReadClass>,
+    state: ServerState,
+) -> Json<Value> {
+    let server = state.mcp_server();
+    tool_json(server.list_property_indexes(ListPropertyIndexesRequest {}))
 }
 
 // ════════════════════════════════════════════════════════════════════════════

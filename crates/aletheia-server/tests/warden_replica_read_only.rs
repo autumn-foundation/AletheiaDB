@@ -78,6 +78,16 @@ fn mutating_routes(node: u64) -> Vec<(&'static str, &'static str, Value)> {
             json!({"label": "Person", "property": "email"}),
         ),
         (
+            "/property/indexes",
+            WRITER_TOKEN,
+            json!({"label": "Person", "property": "age", "kind": "ordered"}),
+        ),
+        (
+            "/property/indexes/drop",
+            WRITER_TOKEN,
+            json!({"label": "Person", "property": "age"}),
+        ),
+        (
             "/vector/indexes",
             WRITER_TOKEN,
             json!({"property_name": "embedding", "dimensions": 4}),

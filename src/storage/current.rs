@@ -13,6 +13,8 @@ use crate::core::property::{PropertyMap, PropertyValue};
 use crate::core::temporal::Timestamp;
 use crate::index::adjacency_maintenance::AdjacencyMaintenanceConfig;
 use crate::index::current::{AdjacencyIndexStats, CurrentIndexes, ExportedCsrPair};
+use crate::index::ordered_property_index::OrderedPropertyIndex;
+use crate::index::property_index::PropertyIndexKind;
 use crate::index::vector::hnsw::{HnswConfig, HnswIndex};
 use crate::index::vector::temporal::{TemporalVectorConfig, TemporalVectorIndex};
 use crate::index::vector::{TemporalSearchResults, VectorIndex};
@@ -3110,7 +3112,16 @@ impl CurrentStorage {
             .filter_map(|(label_id, key_id)| {
                 let label = GLOBAL_INTERNER.resolve_with(label_id, |s| s.to_string())?;
                 let property = GLOBAL_INTERNER.resolve_with(key_id, |s| s.to_string())?;
-                Some(crate::index::property_index::PropertyIndexInfo { label, property })
+                let kind = if self.indexes.ordered_index(label_id, key_id).is_some() {
+                    PropertyIndexKind::Ordered
+                } else {
+                    PropertyIndexKind::Equality
+                };
+                Some(crate::index::property_index::PropertyIndexInfo {
+                    label,
+                    property,
+                    kind,
+                })
             })
             .collect()
     }
@@ -3141,7 +3152,93 @@ impl CurrentStorage {
         if !self.indexes.disable_property_index(label_id, key_id) {
             return Err(not_enabled());
         }
+        self.indexes.disable_ordered_index(label_id, key_id);
         Ok(())
+    }
+
+    /// Enable the index of `kind` on `(label, property)` if it is not enabled,
+    /// and fill it from current nodes. Returns the kind that was enabled
+    /// before.
+    ///
+    /// An ordered index also answers equality, so a request for an equality
+    /// index changes nothing when the pair has an ordered one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a name cannot be interned.
+    pub(crate) fn ensure_property_index(
+        &self,
+        label: &str,
+        property: &str,
+        kind: PropertyIndexKind,
+    ) -> Result<Option<PropertyIndexKind>> {
+        let label_id = GLOBAL_INTERNER.intern(label)?;
+        let key_id = GLOBAL_INTERNER.intern(property)?;
+        // No write can run during the build. See `enable_property_index`.
+        let _lock = self.snapshot_lock.write();
+        let had_equality = !self.indexes.enable_property_index(label_id, key_id);
+        let had_ordered = match kind {
+            PropertyIndexKind::Ordered => !self.indexes.enable_ordered_index(label_id, key_id),
+            PropertyIndexKind::Equality => self.indexes.ordered_index(label_id, key_id).is_some(),
+        };
+        Ok(match (had_equality, had_ordered) {
+            (_, true) => Some(PropertyIndexKind::Ordered),
+            (true, false) => Some(PropertyIndexKind::Equality),
+            (false, false) => None,
+        })
+    }
+
+    /// Enable an ordered index on `(label, property)` if there is none, and
+    /// fill it from current nodes. It answers equality, ranges and
+    /// `ORDER BY ... LIMIT`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a name cannot be interned.
+    #[must_use = "this Result must be used; ignoring errors can lead to silent failures"]
+    pub fn enable_ordered_property_index(&self, label: &str, property: &str) -> Result<()> {
+        self.ensure_property_index(label, property, PropertyIndexKind::Ordered)
+            .map(|_| ())
+    }
+
+    /// Put back what [`ensure_property_index`](Self::ensure_property_index)
+    /// changed: `before` is the kind it returned.
+    pub(crate) fn restore_property_index(
+        &self,
+        label: &str,
+        property: &str,
+        before: Option<PropertyIndexKind>,
+    ) {
+        let (Some(label_id), Some(key_id)) = (
+            GLOBAL_INTERNER.get_id(label),
+            GLOBAL_INTERNER.get_id(property),
+        ) else {
+            return;
+        };
+        let _lock = self.snapshot_lock.write();
+        if before != Some(PropertyIndexKind::Ordered) {
+            self.indexes.disable_ordered_index(label_id, key_id);
+        }
+        if before.is_none() {
+            self.indexes.disable_property_index(label_id, key_id);
+        }
+    }
+
+    /// Whether any ordered index is enabled.
+    pub(crate) fn has_ordered_property_indexes(&self) -> bool {
+        self.indexes.has_ordered_indexes()
+    }
+
+    /// The ordered index on `(label, property)`, if there is one.
+    pub(crate) fn ordered_property_index(
+        &self,
+        label: &str,
+        property: &str,
+    ) -> Option<Arc<OrderedPropertyIndex>> {
+        self.indexes.ordered_index(
+            GLOBAL_INTERNER.get_id(label)?,
+            GLOBAL_INTERNER.get_id(property)?,
+        )
     }
 
     /// Get the name of the property used for vector indexing.

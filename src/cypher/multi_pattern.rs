@@ -50,8 +50,9 @@
 //!   pushed `WHERE` conjunct on that node alone -- its candidates come from
 //!   the index bucket instead of a scan of every node. The element check and
 //!   the pushed conjuncts still run on each candidate, so the rows do not
-//!   change. A number never anchors: `=` coerces `Int` and `Float`, and the
-//!   index holds no floats.
+//!   change. A number does not anchor on the equality index, because `=`
+//!   compares `Int` and `Float` by value and that index does not. An ordered
+//!   index anchors numbers, ranges and `STARTS WITH` too.
 //! * **Parameters.** An unbound `$param` in a pattern or in `WHERE` always
 //!   causes an error, before the match starts.
 //!
@@ -74,6 +75,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::core::error::Result as CoreResult;
@@ -83,6 +85,7 @@ use crate::core::id::{EdgeId, NodeId};
 use crate::core::property::PropertyValue;
 use crate::core::property::numeric::{cmp_int_float, query_eq};
 use crate::db::AletheiaDB;
+use crate::index::ordered_property_index::{OrderedPropertyIndex, ValueRange};
 use crate::query::executor::iterators::{ResolvedKeys, ValueKey};
 use crate::query::executor::{EntityResult, QueryResults, QueryRow, ResultIterator};
 use crate::query::limits::{LimitDimension, QueryResourceLimits};
@@ -1016,7 +1019,7 @@ impl MultiEval<'_> {
     /// bucket: the result holds the same nodes. Its order differs; the caller
     /// sorts by id. Without an anchor, this is [`Self::scan_node_candidates`].
     fn first_node_candidates(&self, patt: &CypherNodePattern) -> Result<Vec<Node>, CypherError> {
-        let Some(ids) = self
+        let bucket = self
             .index_anchors(patt)
             .iter()
             .map(|a| {
@@ -1024,9 +1027,14 @@ impl MultiEval<'_> {
                     .current
                     .find_nodes_by_property(a.label, a.key, &a.value)
             })
-            .min_by_key(Vec::len)
-        else {
-            return self.scan_node_candidates(patt);
+            .min_by_key(Vec::len);
+        let ids = match (
+            self.range_anchor(patt, bucket.as_ref().map(Vec::len)),
+            bucket,
+        ) {
+            (Some((index, range)), _) => index.ids_in(&range),
+            (None, Some(bucket)) => bucket,
+            (None, None) => return self.scan_node_candidates(patt),
         };
         let own = self.own_conjuncts(patt);
         let mut out = Vec::with_capacity(ids.len());
@@ -1040,6 +1048,67 @@ impl MultiEval<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// The ordered index and value range that give the fewest candidates for a
+    /// pattern's first node, if they give fewer than `below`.
+    ///
+    /// The range comes from the pushed `WHERE` conjuncts on the node alone
+    /// (`<`, `<=`, `>`, `>=`, `STARTS WITH`), and from equality with a number,
+    /// which [`Self::index_anchors`] does not answer: the ordered index
+    /// compares numbers by value, as `=` does.
+    fn range_anchor(
+        &self,
+        patt: &CypherNodePattern,
+        below: Option<usize>,
+    ) -> Option<(Arc<OrderedPropertyIndex>, ValueRange)> {
+        let current = &self.db.current;
+        if !current.has_ordered_property_indexes() {
+            return None;
+        }
+        let mut ranges: Vec<(&str, ValueRange)> = Vec::new();
+        let mut add = |key, range: Option<ValueRange>| {
+            let Some(range) = range else { return };
+            match ranges.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, merged)) => *merged = merged.clone().intersect(range),
+                None => ranges.push((key, range)),
+            }
+        };
+        for (key, value) in &patt.properties {
+            if let Ok(value) = self.cypher_value_to_property(value) {
+                add(key.as_str(), comparison_range(CypherCompOp::Eq, value));
+            }
+        }
+        if let (WhereFilter::Push(push), Some(var)) = (&self.filter, patt.variable.as_deref()) {
+            for (conjunct, reads) in &push.bound {
+                if reads.as_slice() != [var] {
+                    continue;
+                }
+                if let Some((key, op, value)) = self.comparison_on(conjunct, var) {
+                    add(key, comparison_range(op, value));
+                } else if let CypherExpr::StartsWith { expr, prefix } = ungroup(conjunct)
+                    && let CypherExpr::Property { variable, property } = ungroup(expr)
+                    && variable == var
+                {
+                    add(property.as_str(), Some(ValueRange::prefix(prefix)));
+                }
+            }
+        }
+
+        let mut best: Option<(usize, Arc<OrderedPropertyIndex>, ValueRange)> = None;
+        for (key, range) in ranges {
+            for label in &patt.labels {
+                let Some(index) = current.ordered_property_index(label, key) else {
+                    continue;
+                };
+                let limit = best.as_ref().map(|(rows, ..)| *rows).or(below);
+                let rows = index.count_in(&range, limit.unwrap_or(usize::MAX));
+                if limit.is_none_or(|limit| rows < limit) {
+                    best = Some((rows, index, range.clone()));
+                }
+            }
+        }
+        best.map(|(_, index, range)| (index, range))
     }
 
     /// The equalities on a pattern's first node that an equality index can
@@ -1100,26 +1169,43 @@ impl MultiEval<'_> {
         conjunct: &'q CypherExpr,
         var: &str,
     ) -> Option<(&'q str, PropertyValue)> {
-        let CypherExpr::Comparison {
-            left,
-            op: CypherCompOp::Eq,
-            right,
-        } = ungroup(conjunct)
-        else {
+        match self.comparison_on(conjunct, var)? {
+            (key, CypherCompOp::Eq, value) => Some((key, value)),
+            _ => None,
+        }
+    }
+
+    /// `(key, op, value)` if `conjunct` is `var.key op value`, with a literal
+    /// or bound-parameter `value`. `value op var.key` is turned around.
+    fn comparison_on<'q>(
+        &self,
+        conjunct: &'q CypherExpr,
+        var: &str,
+    ) -> Option<(&'q str, CypherCompOp, PropertyValue)> {
+        let CypherExpr::Comparison { left, op, right } = ungroup(conjunct) else {
             return None;
         };
-        let (prop, value) = match (ungroup(left), ungroup(right)) {
-            (CypherExpr::Property { variable, property }, CypherExpr::Value(v))
-            | (CypherExpr::Value(v), CypherExpr::Property { variable, property })
-                if variable == var =>
-            {
-                (property.as_str(), v)
+        let (variable, key, op, value) = match (ungroup(left), ungroup(right)) {
+            (CypherExpr::Property { variable, property }, CypherExpr::Value(v)) => {
+                (variable, property, *op, v)
+            }
+            (CypherExpr::Value(v), CypherExpr::Property { variable, property }) => {
+                let op = match op {
+                    CypherCompOp::Lt => CypherCompOp::Gt,
+                    CypherCompOp::Le => CypherCompOp::Ge,
+                    CypherCompOp::Gt => CypherCompOp::Lt,
+                    CypherCompOp::Ge => CypherCompOp::Le,
+                    CypherCompOp::Eq | CypherCompOp::Ne => *op,
+                };
+                (variable, property, op, v)
             }
             _ => return None,
         };
-        self.cypher_value_to_property(value)
-            .ok()
-            .map(|value| (prop, value))
+        if variable != var {
+            return None;
+        }
+        let value = self.cypher_value_to_property(value).ok()?;
+        Some((key.as_str(), op, value))
     }
 
     /// Every node satisfying a node element's labels and inline properties and
@@ -1657,6 +1743,21 @@ struct IndexAnchor<'p> {
     label: &'p str,
     key: &'p str,
     value: PropertyValue,
+}
+
+/// The values `x` for which `x op value` can be true, or `None` if they are
+/// not one range.
+fn comparison_range(op: CypherCompOp, value: PropertyValue) -> Option<ValueRange> {
+    match op {
+        CypherCompOp::Lt => ValueRange::below(value, false),
+        CypherCompOp::Le => ValueRange::below(value, true),
+        CypherCompOp::Gt => ValueRange::above(value, false),
+        CypherCompOp::Ge => ValueRange::above(value, true),
+        CypherCompOp::Eq => {
+            Some(ValueRange::above(value.clone(), true)?.intersect(ValueRange::below(value, true)?))
+        }
+        CypherCompOp::Ne => None,
+    }
 }
 
 /// `expr` without its enclosing parentheses.

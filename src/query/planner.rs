@@ -54,6 +54,7 @@
 
 pub mod cost;
 mod index_choice;
+mod index_range;
 pub mod physical;
 pub mod rules;
 pub mod stats;
@@ -687,7 +688,10 @@ impl QueryPlanner {
 
     /// Convert logical plan to physical plan
     fn to_physical_plan(&self, logical: &LogicalPlan) -> Result<PhysicalPlan> {
-        let physical_op = self.to_physical_op(&logical.root, &logical.temporal_context)?;
+        let mut physical_op = self.to_physical_op(&logical.root, &logical.temporal_context)?;
+        if self.storage.has_ordered_property_indexes() {
+            index_range::use_index_order(&self.storage, &mut physical_op);
+        }
         let cost = self.cost_model.estimate(&physical_op, &self.stats);
 
         Ok(PhysicalPlan {
@@ -716,6 +720,9 @@ impl QueryPlanner {
                 // sort dominates). Fixes both Cypher and AQL (Issue #558).
                 if matches!(op, UnaryOp::Sort { .. }) {
                     return self.fold_sort_chain(logical, temporal);
+                }
+                if let Some(ranged) = self.range_scan(op, input, temporal)? {
+                    return Ok(ranged);
                 }
                 if let Some(fused) = self.reselect_fused_scan(op, input, temporal)? {
                     return Ok(fused);
@@ -1069,6 +1076,82 @@ impl QueryPlanner {
         }
     }
 
+    /// Read a filtered label scan or equality scan through an ordered index,
+    /// if one answers a range of the `WHERE` with fewer rows (see
+    /// [`index_range`]).
+    fn range_scan(
+        &self,
+        op: &UnaryOp,
+        input: &LogicalOp,
+        temporal: &Option<TemporalContext>,
+    ) -> Result<Option<PhysicalOp>> {
+        let UnaryOp::Filter(predicate) = op else {
+            return Ok(None);
+        };
+        // The index holds current values only.
+        if !self.storage.has_ordered_property_indexes() || read_time(temporal.as_ref())?.is_some() {
+            return Ok(None);
+        }
+        let (label, choice, predicate) = match input {
+            LogicalOp::Scan(ScanOp::NodeScan {
+                label: Some(label), ..
+            }) => {
+                let Some(choice) =
+                    index_range::range_for_label_scan(&self.storage, label, predicate)
+                else {
+                    return Ok(None);
+                };
+                (label, choice, predicate.clone())
+            }
+            LogicalOp::Scan(ScanOp::PropertyScan { label, key, value }) => {
+                // The best equality of the `WHERE`, and what its index returns.
+                let equality_rows = std::iter::once((key, value))
+                    .chain(index_choice::equalities(predicate))
+                    .filter_map(|(key, value)| self.indexed_rows(label, key, value))
+                    .min();
+                let Some(choice) = index_range::range_for_equality_scan(
+                    &self.storage,
+                    label,
+                    predicate,
+                    equality_rows,
+                ) else {
+                    return Ok(None);
+                };
+                // The range scan does not check the equality.
+                (
+                    label,
+                    choice,
+                    index_choice::with_equality(key, value, predicate),
+                )
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(PhysicalOp::Filter {
+            input: Box::new(PhysicalOp::PropertyRangeScan {
+                label: label.clone(),
+                key: choice.key,
+                range: choice.range,
+                estimated_rows: choice.rows,
+            }),
+            predicate,
+        }))
+    }
+
+    /// How many nodes the equality index returns for `key = value`, or `None`
+    /// if no index answers it.
+    fn indexed_rows(
+        &self,
+        label: &str,
+        key: &str,
+        value: &super::ir::PredicateValue,
+    ) -> Option<usize> {
+        self.storage.indexed_property_match_count(
+            label,
+            key,
+            &crate::query::executor::iterators::predicate_to_property_value(value),
+        )
+    }
+
     /// Re-pick the equality a fused `PropertyScan` answers, by what the
     /// equality indexes hold (see [`index_choice`]).
     ///
@@ -1092,11 +1175,7 @@ impl QueryPlanner {
         };
         let Some(choice) =
             index_choice::reselect_scan_conjunct(key, value, predicate, |key, value| {
-                self.storage.indexed_property_match_count(
-                    label,
-                    key,
-                    &crate::query::executor::iterators::predicate_to_property_value(value),
-                )
+                self.indexed_rows(label, key, value)
             })
         else {
             return Ok(None);

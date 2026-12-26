@@ -1,0 +1,155 @@
+//! Scans that read an ordered property index.
+
+use super::ResultIterator;
+use crate::core::error::Result;
+use crate::core::graph::Node;
+use crate::core::hasher::IdentityHasher;
+use crate::core::id::NodeId;
+use crate::core::interning::{GLOBAL_INTERNER, InternedString};
+use crate::core::property::PropertyValue;
+use crate::index::ordered_property_index::{OrderedEntry, OrderedPropertyIndex, ValueRange};
+use crate::query::executor::{EntityResult, QueryRow};
+use crate::storage::current::CurrentStorage;
+use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::hash::BuildHasherDefault;
+use std::sync::Arc;
+
+/// Entries in the first page of an order scan. Each later page is
+/// [`PAGE_GROWTH`] times larger, up to [`MAX_PAGE`]: a small `LIMIT` reads few
+/// entries, and a filter that drops most rows does not seek for each few.
+const FIRST_PAGE: usize = 32;
+const PAGE_GROWTH: usize = 4;
+const MAX_PAGE: usize = 2048;
+
+/// The node with `id` if it exists and has `label`. A write after the index
+/// read can delete or relabel it.
+fn node_with_label(current: &CurrentStorage, id: NodeId, label: InternedString) -> Option<Node> {
+    current.get_node(id).ok().filter(|node| node.label == label)
+}
+
+/// The nodes of a label with a property value in a range, by ascending id.
+pub(crate) struct PropertyRangeScanIterator {
+    current: Arc<CurrentStorage>,
+    index: Arc<OrderedPropertyIndex>,
+    label: InternedString,
+    range: ValueRange,
+    ids: Option<std::vec::IntoIter<NodeId>>,
+}
+
+impl PropertyRangeScanIterator {
+    /// `None` if the index was dropped after the query was planned.
+    pub(crate) fn new(
+        label: &str,
+        key: &str,
+        range: &ValueRange,
+        current: &Arc<CurrentStorage>,
+    ) -> Option<Self> {
+        Some(Self {
+            index: current.ordered_property_index(label, key)?,
+            label: GLOBAL_INTERNER.get_id(label)?,
+            current: Arc::clone(current),
+            range: range.clone(),
+            ids: None,
+        })
+    }
+}
+
+impl ResultIterator for PropertyRangeScanIterator {
+    fn next(&mut self) -> Option<Result<QueryRow>> {
+        let ids = self
+            .ids
+            .get_or_insert_with(|| self.index.ids_in(&self.range).into_iter());
+        ids.find_map(|id| node_with_label(&self.current, id, self.label))
+            .map(|node| Ok(QueryRow::from_entity(EntityResult::Node(node))))
+    }
+}
+
+/// The nodes of a label in `ORDER BY` order of one property.
+///
+/// The scan holds no lock between rows, so a write can move a node while the
+/// scan runs. Each node is returned at most once. A node that moved ahead of
+/// the scan is returned at its new place, and one that moved behind it is
+/// returned at once, so no node that keeps its label is lost.
+pub(crate) struct PropertyOrderScanIterator {
+    current: Arc<CurrentStorage>,
+    index: Arc<OrderedPropertyIndex>,
+    label: InternedString,
+    key: InternedString,
+    range: Option<ValueRange>,
+    descending: bool,
+    page: std::vec::IntoIter<OrderedEntry>,
+    page_size: usize,
+    /// The last entry of the last page.
+    last: Option<OrderedEntry>,
+    returned: HashSet<NodeId, BuildHasherDefault<IdentityHasher>>,
+}
+
+impl PropertyOrderScanIterator {
+    /// `None` if the index was dropped after the query was planned.
+    pub(crate) fn new(
+        label: &str,
+        key: &str,
+        range: Option<&ValueRange>,
+        descending: bool,
+        current: &Arc<CurrentStorage>,
+    ) -> Option<Self> {
+        Some(Self {
+            index: current.ordered_property_index(label, key)?,
+            label: GLOBAL_INTERNER.get_id(label)?,
+            key: GLOBAL_INTERNER.get_id(key)?,
+            current: Arc::clone(current),
+            range: range.cloned(),
+            descending,
+            page: Vec::new().into_iter(),
+            page_size: FIRST_PAGE,
+            last: None,
+            returned: HashSet::default(),
+        })
+    }
+
+    fn next_entry(&mut self) -> Option<OrderedEntry> {
+        if let Some(entry) = self.page.next() {
+            return Some(entry);
+        }
+        let page = self.index.page(
+            self.range.as_ref(),
+            self.last.as_ref(),
+            self.descending,
+            self.page_size,
+        );
+        self.page_size = (self.page_size * PAGE_GROWTH).min(MAX_PAGE);
+        self.last = Some(page.last()?.clone());
+        self.page = page.into_iter();
+        self.page.next()
+    }
+
+    /// Whether the node sorts after the entry the scan read for it: the scan
+    /// meets it again at its new place.
+    fn moved_ahead(&self, node: &Node, entry: &OrderedEntry) -> bool {
+        let now = node.properties.get_by_interned_key(&self.key);
+        PropertyValue::sort_key_order(now, Some(&entry.value), self.descending) == Ordering::Greater
+    }
+}
+
+impl ResultIterator for PropertyOrderScanIterator {
+    fn next(&mut self) -> Option<Result<QueryRow>> {
+        while let Some(entry) = self.next_entry() {
+            let Some(node) = node_with_label(&self.current, entry.id, self.label) else {
+                continue;
+            };
+            if self.moved_ahead(&node, &entry) || !self.returned.insert(entry.id) {
+                continue;
+            }
+            return Some(Ok(QueryRow::from_entity(EntityResult::Node(node))));
+        }
+        None
+    }
+
+    fn in_sort_order(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

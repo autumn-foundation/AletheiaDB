@@ -33,6 +33,7 @@ use crate::storage::current::CurrentStorage;
 use crate::storage::historical::HistoricalStorage;
 use std::cell::RefCell;
 
+pub(crate) use property_order::{PropertyOrderScanIterator, PropertyRangeScanIterator};
 pub(crate) use range_traversal::{RangeHops, RangeTraversalIterator};
 
 use super::results::{CrossedEdge, EntityId, EntityResult, QueryRow};
@@ -62,6 +63,16 @@ pub trait ResultIterator: Send {
     /// A one-row-in, one-row-out wrapper forwards the hint to its input;
     /// anything else ignores it, which is always correct (the default).
     fn limit_hint(&mut self, _max_rows: usize) {}
+
+    /// Whether the rows come in the order of the plan's `ORDER BY`, because
+    /// their source is a [`PropertyOrderScanIterator`].
+    ///
+    /// A sort with a limit then stops pulling after the rows it keeps. An
+    /// iterator that keeps the order of its input forwards the call. The
+    /// default makes the sort read all rows, which is always correct.
+    fn in_sort_order(&self) -> bool {
+        false
+    }
 }
 
 /// Empty iterator that produces no results.
@@ -2247,6 +2258,10 @@ impl ScopeFilterIterator {
 }
 
 impl ResultIterator for ScopeFilterIterator {
+    fn in_sort_order(&self) -> bool {
+        self.input.in_sort_order()
+    }
+
     fn next(&mut self) -> Option<Result<QueryRow>> {
         loop {
             match self.input.next()? {
@@ -3004,6 +3019,10 @@ impl FilterIterator {
 }
 
 impl ResultIterator for FilterIterator {
+    fn in_sort_order(&self) -> bool {
+        self.input.in_sort_order()
+    }
+
     fn next(&mut self) -> Option<Result<QueryRow>> {
         loop {
             if let Some(poll) = &mut self.deadline
@@ -4087,6 +4106,10 @@ impl ResultIterator for DeadlinePollIterator {
     fn limit_hint(&mut self, max_rows: usize) {
         self.inner.limit_hint(max_rows);
     }
+
+    fn in_sort_order(&self) -> bool {
+        self.inner.in_sort_order()
+    }
 }
 
 /// Whether `e` is a resource-limit breach that a [`DeadlinePollIterator`] or
@@ -4236,11 +4259,15 @@ impl PropertyScanIterator {
             return;
         }
         self.initialized = true;
-        let ids = self.current.find_nodes_by_query_eq(
+        let mut ids = self.current.find_nodes_by_query_eq(
             &self.label,
             &self.property_key,
             &self.property_value,
         );
+        // The lookup returns hash order. A `LIMIT` above keeps the first rows,
+        // and a sort keeps input order among ties, so every scan of the
+        // planner's choice must start in the same order: ascending id.
+        ids.sort_unstable();
         self.node_ids = Some(ids.into_iter());
     }
 }
@@ -5726,11 +5753,17 @@ impl SortIterator {
             .keys
             .iter()
             .any(|(k, _)| matches!(k, SortKey::Provenance(_)));
-        if let (Some(keep), false) = (self.keep, has_provenance_key) {
-            return self.drain_top(input.as_mut(), keep);
-        }
+        // Rows that come in order: the first `keep` rows are the result. They
+        // are still sorted below, in case a write changed one meanwhile.
+        let enough = match self.keep {
+            Some(keep) if input.in_sort_order() => keep,
+            Some(keep) if !has_provenance_key => return self.drain_top(input.as_mut(), keep),
+            _ => usize::MAX,
+        };
         let mut rows = Vec::new();
-        while let Some(row) = input.next() {
+        while rows.len() < enough
+            && let Some(row) = input.next()
+        {
             rows.push(Some(row?));
         }
         #[cfg(test)]
@@ -6090,6 +6123,7 @@ impl ResultIterator for CountIterator {
     }
 }
 
+mod property_order;
 mod range_traversal;
 mod value_key;
 mod variables;

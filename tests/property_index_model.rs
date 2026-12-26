@@ -141,7 +141,9 @@ fn apply(db: &AletheiaDB, model: &mut Model, op: Op) {
         }
         Op::Enable(l, k) => {
             let result = db.property_index(LABELS[l], KEYS[k]).enable();
-            assert_eq!(result.is_ok(), model.enabled.insert((l, k)));
+            // To enable an index again does nothing.
+            assert!(result.is_ok());
+            model.enabled.insert((l, k));
         }
         Op::Drop(l, k) => {
             let result = db.drop_property_index(LABELS[l], KEYS[k]);

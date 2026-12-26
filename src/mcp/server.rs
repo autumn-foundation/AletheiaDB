@@ -1201,6 +1201,21 @@ impl AletheiaMcpServer {
         Self::extract_text(self.run_list_vector_indexes())
     }
 
+    /// Enable a property index on a label+property pair.
+    pub fn enable_property_index(&self, req: EnablePropertyIndexRequest) -> String {
+        Self::extract_text(self.run_enable_property_index(&req).into_call_result())
+    }
+
+    /// Drop the property index of a label+property pair.
+    pub fn drop_property_index(&self, req: DropPropertyIndexRequest) -> String {
+        Self::extract_text(self.run_drop_property_index(&req).into_call_result())
+    }
+
+    /// List all property indexes.
+    pub fn list_property_indexes(&self, _req: ListPropertyIndexesRequest) -> String {
+        Self::extract_text(self.run_list_property_indexes())
+    }
+
     /// Enable a uniqueness constraint on a label+property pair.
     pub fn enable_unique_constraint(&self, req: EnableUniqueConstraintRequest) -> String {
         Self::extract_text(self.run_enable_unique_constraint(req).into_call_result())
@@ -6205,6 +6220,73 @@ impl AletheiaMcpServer {
         }))
     }
 
+    fn handle_enable_property_index(&self, args: serde_json::Value) -> CallToolResult {
+        self.parse_args(args)
+            .and_then(|req| self.run_enable_property_index(&req))
+            .into_call_result()
+    }
+
+    fn run_enable_property_index(
+        &self,
+        req: &EnablePropertyIndexRequest,
+    ) -> ToolResult<CallToolResult> {
+        let builder = self.db.property_index(&req.label, &req.property);
+        match req.kind {
+            PropertyIndexKindArg::Equality => builder.enable(),
+            PropertyIndexKindArg::Ordered => builder.ordered().enable(),
+        }
+        .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(json!({
+            "success": true,
+            "label": req.label,
+            "property": req.property,
+            "kind": req.kind
+        })))
+    }
+
+    fn handle_drop_property_index(&self, args: serde_json::Value) -> CallToolResult {
+        self.parse_args(args)
+            .and_then(|req| self.run_drop_property_index(&req))
+            .into_call_result()
+    }
+
+    fn run_drop_property_index(
+        &self,
+        req: &DropPropertyIndexRequest,
+    ) -> ToolResult<CallToolResult> {
+        self.db
+            .drop_property_index(&req.label, &req.property)
+            .map_err(|e| self.db_error(e))?;
+        Ok(self.success_json(json!({
+            "success": true,
+            "label": req.label,
+            "property": req.property
+        })))
+    }
+
+    fn handle_list_property_indexes(&self, _args: serde_json::Value) -> CallToolResult {
+        self.run_list_property_indexes()
+    }
+
+    fn run_list_property_indexes(&self) -> CallToolResult {
+        let mut indexes = self.db.list_property_indexes();
+        indexes.sort_by(|a, b| (&a.label, &a.property).cmp(&(&b.label, &b.property)));
+        let list: Vec<serde_json::Value> = indexes
+            .into_iter()
+            .map(|index| {
+                json!({
+                    "label": index.label,
+                    "property": index.property,
+                    "kind": index.kind.as_str()
+                })
+            })
+            .collect();
+        self.success_json(json!({
+            "indexes": list,
+            "count": list.len()
+        }))
+    }
+
     fn handle_enable_unique_constraint(&self, args: serde_json::Value) -> CallToolResult {
         self.parse_args(args)
             .and_then(|req| self.run_enable_unique_constraint(req))
@@ -10364,6 +10446,9 @@ impl AletheiaMcpServer {
             "context_aspects" => self.handle_context_aspects(args),
             "enable_vector_index" => self.handle_enable_vector_index(args),
             "list_vector_indexes" => self.handle_list_vector_indexes(args),
+            "enable_property_index" => self.handle_enable_property_index(args),
+            "drop_property_index" => self.handle_drop_property_index(args),
+            "list_property_indexes" => self.handle_list_property_indexes(args),
             "enable_unique_constraint" => self.handle_enable_unique_constraint(args),
             "list_unique_constraints" => self.handle_list_unique_constraints(args),
             "get_node_at_time" => self.handle_get_node_at_time(args),
@@ -11208,6 +11293,26 @@ pub(super) fn tool_definitions() -> Vec<Tool> {
             "list_vector_indexes",
             "List all enabled vector indexes.",
             make_input_schema::<ListVectorIndexesRequest>(),
+        ),
+        Tool::new(
+            "enable_property_index",
+            "Enable an index on a node label+property pair, so queries that filter on it stop \
+                     scanning every node of the label. `kind` 'equality' (default) answers =; \
+                     'ordered' also answers <, <=, >, >=, STARTS WITH and ORDER BY ... LIMIT. \
+                     Reads of the current state only: AS OF queries do not use it. Kept across \
+                     restarts. Does nothing if the pair has such an index already.",
+            make_input_schema::<EnablePropertyIndexRequest>(),
+        ),
+        Tool::new(
+            "drop_property_index",
+            "Drop the property index of a label+property pair. No data is lost: queries scan \
+                     again. FAILED_PRECONDITION if the pair has no index.",
+            make_input_schema::<DropPropertyIndexRequest>(),
+        ),
+        Tool::new(
+            "list_property_indexes",
+            "List all property indexes with label, property and kind ('equality' or 'ordered').",
+            make_input_schema::<ListPropertyIndexesRequest>(),
         ),
         Tool::new(
             "enable_unique_constraint",

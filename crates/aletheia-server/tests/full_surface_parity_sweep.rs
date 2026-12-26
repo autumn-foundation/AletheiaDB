@@ -114,7 +114,7 @@ async fn live_mcp_catalog(client: &TestClient) -> BTreeSet<String> {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// (1) MCP catalog == inventory — EXACT set equality across all 74 tools.
+// (1) MCP catalog == inventory — EXACT set equality across all 77 tools.
 // ════════════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
@@ -134,8 +134,8 @@ async fn mcp_catalog_equals_inventory_exactly() {
 
     assert_eq!(
         inv.len(),
-        74,
-        "inventory must advertise exactly 74 MCP tools"
+        77,
+        "inventory must advertise exactly 77 MCP tools"
     );
 
     // Symmetric difference, reported precisely so a drift names the culprits.
@@ -149,14 +149,14 @@ async fn mcp_catalog_equals_inventory_exactly() {
     );
     assert_eq!(
         live.len(),
-        74,
-        "the live catalog must be exactly 74 tools (got {})",
+        77,
+        "the live catalog must be exactly 77 tools (got {})",
         live.len()
     );
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// (2) Access-class conformance for all 74 (belt-and-suspenders full-set check;
+// (2) Access-class conformance for all 77 (belt-and-suspenders full-set check;
 //     `tests/security_rbac.rs::registry_matches_inventory_exactly` pins the
 //     static registry, this pins the *live-catalog-anchored* class per tool).
 // ════════════════════════════════════════════════════════════════════════════

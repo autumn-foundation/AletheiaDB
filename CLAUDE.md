@@ -244,6 +244,7 @@ feature.
 | Changefeed (`list_changes`, subscriptions, SSE) | [reacting-to-change.md](docs/guides/reacting-to-change.md) |
 | Named snapshots | [snapshot-pin.md](docs/guides/snapshot-pin.md) |
 | Derivation lineage, trust propagation | [derivation-lineage.md](docs/guides/derivation-lineage.md), [trust-propagation.md](docs/guides/trust-propagation.md) |
+| Property indexes (equality, ordered) | [property-indexes.md](docs/guides/property-indexes.md), [ADR-0088](docs/adr/0088-ordered-property-indexes.md) |
 | Schema constraints | [schema-constraints.md](docs/guides/schema-constraints.md) |
 | Multi-tenancy, namespaces | [multi-tenancy.md](docs/guides/multi-tenancy.md), [namespaces-guide.md](docs/guides/namespaces-guide.md) |
 | Encryption at rest, crypto-shred | [encryption.md](docs/guides/encryption.md), [crypto-shred.md](docs/guides/crypto-shred.md) |
