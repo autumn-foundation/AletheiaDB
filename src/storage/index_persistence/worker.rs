@@ -392,7 +392,7 @@ pub(crate) fn spawn_background_persistence_thread(
                 // This ensures the manifest records a conservative LSN that is guaranteed
                 // to be consistent with what gets written to disk, preventing data loss
                 // during recovery if concurrent writes happen during persistence.
-                let snapshot_lsn = wal.current_lsn().0;
+                let snapshot_lsn = tracker.lsn_to_record(wal.current_lsn().0);
 
                 // Check vector index policy
                 let vector_mutations = tracker.get_vector_mutations();
