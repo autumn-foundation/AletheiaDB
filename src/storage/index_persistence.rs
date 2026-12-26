@@ -11,6 +11,7 @@
 //! ```text
 //! indexes/
 //! ├── manifest.idx          # Index registry
+//! ├── replicated_constraints.idx  # Unique constraints of a replica
 //! ├── strings/interner.idx  # String interning table
 //! ├── graph/adjacency.idx   # CSR adjacency data
 //! ├── temporal/versions.idx # Version chains
@@ -91,6 +92,7 @@ pub mod operations;
 /// Index-layer key-rotation re-encryption engine (Issue #488).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod reencrypt;
+pub(crate) mod replicated_constraints;
 pub mod strings;
 pub mod temporal;
 pub mod temporal_adjacency;

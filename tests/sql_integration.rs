@@ -7,10 +7,9 @@
 //!
 //! # SQL Identifier Case Convention
 //!
-//! SQL normalizes unquoted identifiers to lowercase. When using `FROM Person`,
-//! the SQL converter lowercases this to `"person"`. Node labels are case-sensitive,
-//! so nodes must be created with lowercase labels to match SQL label-filtered queries.
-//! Use `FROM nodes` (no label filter) to query nodes regardless of label case.
+//! Node labels are case-sensitive, so `FROM Person` and `FROM person` read
+//! different labels, quoted or not. Only the reserved tables `nodes` and
+//! `edges` are matched without case.
 //!
 //! # Executor Support
 //!
@@ -66,9 +65,7 @@ fn setup_person_db() -> AletheiaDB {
 
 /// Create a database with lowercase labels for SQL label-filtered queries.
 ///
-/// SQL normalizes `FROM Person` to label `"person"`, so nodes must use
-/// lowercase labels to match. This helper creates a database suitable for
-/// `SELECT * FROM person` style queries.
+/// Suitable for `SELECT * FROM person` style queries.
 fn setup_sql_label_db() -> AletheiaDB {
     let db = AletheiaDB::new().expect("Failed to create database");
 
@@ -235,8 +232,7 @@ mod select_by_label {
     #[test]
     fn select_from_specific_label() {
         let db = setup_sql_label_db();
-        // SQL lowercases "Person" to "person", matching our lowercase-labeled nodes
-        let query = parse_sql("SELECT * FROM Person").expect("Failed to parse SQL");
+        let query = parse_sql("SELECT * FROM person").expect("Failed to parse SQL");
         let results = db.execute_query(query).expect("Failed to execute query");
         let nodes = results.collect_nodes().expect("Failed to collect nodes");
 
@@ -252,7 +248,7 @@ mod select_by_label {
     #[test]
     fn select_from_document_label() {
         let db = setup_sql_label_db();
-        let query = parse_sql("SELECT * FROM Document").expect("Failed to parse SQL");
+        let query = parse_sql("SELECT * FROM document").expect("Failed to parse SQL");
         let results = db.execute_query(query).expect("Failed to execute query");
         let nodes = results.collect_nodes().expect("Failed to collect nodes");
 
@@ -274,32 +270,6 @@ mod select_by_label {
         assert_eq!(
             count, 0,
             "Querying a nonexistent label should return zero results"
-        );
-    }
-
-    #[test]
-    fn sql_lowercases_table_names() {
-        // Verify that FROM Person and FROM person produce the same query behavior.
-        // Both should scan for nodes with lowercase label "person".
-        let db = setup_sql_label_db();
-
-        let query_upper = parse_sql("SELECT * FROM Person").expect("Failed to parse");
-        let count_upper = db
-            .execute_query(query_upper)
-            .expect("Failed to execute")
-            .count_all()
-            .expect("Failed to count");
-
-        let query_lower = parse_sql("SELECT * FROM person").expect("Failed to parse");
-        let count_lower = db
-            .execute_query(query_lower)
-            .expect("Failed to execute")
-            .count_all()
-            .expect("Failed to count");
-
-        assert_eq!(
-            count_upper, count_lower,
-            "FROM Person and FROM person should return the same count"
         );
     }
 }
@@ -389,7 +359,7 @@ mod where_filter {
     #[test]
     fn where_equals_on_labeled_table() {
         let db = setup_sql_label_db();
-        let query = parse_sql("SELECT * FROM Document WHERE title = 'Rust Guide'")
+        let query = parse_sql("SELECT * FROM document WHERE title = 'Rust Guide'")
             .expect("Failed to parse SQL");
         let results = db.execute_query(query).expect("Failed to execute query");
         let nodes = results.collect_nodes().expect("Failed to collect nodes");
@@ -1284,8 +1254,7 @@ mod complex_queries {
     #[test]
     fn label_filter_combined_with_where() {
         let db = setup_sql_label_db();
-        // SQL lowercases "Person" to "person", matching our lowercase-labeled nodes
-        let query = parse_sql("SELECT * FROM Person WHERE age > 28").expect("Failed to parse SQL");
+        let query = parse_sql("SELECT * FROM person WHERE age > 28").expect("Failed to parse SQL");
         let results = db.execute_query(query).expect("Failed to execute query");
         let nodes = results.collect_nodes().expect("Failed to collect nodes");
 
@@ -1592,7 +1561,7 @@ mod real_world_patterns {
     #[test]
     fn label_filter_with_string_equality() {
         let db = setup_sql_label_db();
-        let query = parse_sql("SELECT * FROM Document WHERE title = 'Rust Guide'")
+        let query = parse_sql("SELECT * FROM document WHERE title = 'Rust Guide'")
             .expect("Failed to parse SQL");
         let results = db.execute_query(query).expect("Failed to execute query");
         let nodes = results.collect_nodes().expect("Failed to collect nodes");
@@ -1664,20 +1633,20 @@ mod consistency_with_rust_api {
     fn sql_label_scan_matches_api_label_scan() {
         let db = setup_sql_label_db();
 
-        // SQL scan by label (SQL lowercases "Person" to "person")
-        let query = parse_sql("SELECT * FROM Person").expect("Failed to parse SQL");
+        // SQL scan by label
+        let query = parse_sql("SELECT * FROM person").expect("Failed to parse SQL");
         let sql_count = db
             .execute_query(query)
             .expect("Failed to execute SQL query")
             .count_all()
             .expect("Failed to count SQL results");
 
-        // Rust API scan by the same lowercase label
+        // Rust API scan by the same label
         let api_count = db.scan_nodes_by_label("person").count();
 
         assert_eq!(
             sql_count, api_count,
-            "SQL SELECT * FROM Person count ({sql_count}) should match scan_nodes_by_label(\"person\") count ({api_count})"
+            "SQL SELECT * FROM person count ({sql_count}) should match scan_nodes_by_label(\"person\") count ({api_count})"
         );
     }
 

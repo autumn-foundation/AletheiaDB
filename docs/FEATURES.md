@@ -1166,7 +1166,7 @@ transactions commit — no polling. `poll()` drains non-blocking; `recv_timeout(
 sync `Mutex`+`Condvar` long-poll (no async dep). A `ChangeFilter`
 selects by node label / edge type / change type (unset dimension = match-all on that axis;
 setting only labels excludes edges and vice-versa; `change_types` is a kind-independent AND).
-The broadcast runs in the commit path **after** the write is durable + applied + visible and
+The broadcast runs in the commit path **after** the write is applied, visible and its flush wait is over (Issue #4183), and
 **outside every write-path lock** (the broadcaster's locks are leaves; records are built via a
 targeted O(txn-size) `historical.read()` of just that transaction's versions, so they are
 byte-identical to `list_changes`). Delivery is **best-effort at-least-once**; the durable

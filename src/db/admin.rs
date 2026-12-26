@@ -215,7 +215,8 @@ impl AletheiaDB {
                                 .to_string(),
                         })?;
                 let frontier = self.wal.current_lsn().0;
-                self.in_flight.min().unwrap_or(frontier)
+                let watermark = self.in_flight.min().unwrap_or(frontier);
+                tracker.map_or(watermark, |t| t.lsn_to_record(watermark))
             }; // current_timestamp released here — clones run WITHOUT the class-1 lock
 
             // Now take the coherent in-memory snapshot WITHOUT holding

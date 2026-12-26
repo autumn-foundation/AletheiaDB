@@ -29,7 +29,7 @@ mod phase1_basic_sql {
         let query = parse_sql("SELECT * FROM Person").unwrap();
         assert!(matches!(
             &query.ops[0],
-            QueryOp::ScanNodes { label: Some(l) } if l == "person"
+            QueryOp::ScanNodes { label: Some(l) } if l == "Person"
         ));
     }
 
@@ -645,7 +645,7 @@ mod phase2_temporal {
         // Must also have label scan (Person)
         assert!(query.ops.iter().any(|op| matches!(
             op,
-            QueryOp::ScanNodes { label: Some(l) } if l == "person"
+            QueryOp::ScanNodes { label: Some(l) } if l == "Person"
         )));
     }
 
@@ -1126,7 +1126,7 @@ mod phase3_graph {
 
         assert!(query.ops.iter().any(|op| matches!(
             op,
-            QueryOp::ScanNodes { label: Some(l) } if l == "person"
+            QueryOp::ScanNodes { label: Some(l) } if l == "Person"
         )));
         assert!(
             query
@@ -1886,7 +1886,7 @@ mod phase4_vector {
                 [
                     QueryOp::ScanNodes { label: Some(label) },
                     QueryOp::VectorSearch { k: 10, .. },
-                ] if label == "documents"
+                ] if label == "Documents"
             ),
             "{:?}",
             query.ops

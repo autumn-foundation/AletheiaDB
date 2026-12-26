@@ -68,6 +68,11 @@ impl AletheiaDB {
         // after the frontier below is read.
         drop(slot.take());
 
+        // From here a persist records replicated history, not the local WAL.
+        if let Some(tracker) = &self.persistence_tracker {
+            tracker.follow_primary(start_from);
+        }
+
         // Issue #4184: the history that this node already holds is visible to
         // `list_changes`, so live delivery starts after it. The clock lock waits
         // for a local commit that began before the role changed.
