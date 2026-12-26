@@ -2982,6 +2982,53 @@ impl CurrentStorage {
             .node_ids_by_label_property_scan(label_id, key_id, property_value)
     }
 
+    /// [`find_nodes_by_property`](Self::find_nodes_by_property) restricted to the
+    /// members of `namespaces`, by a probe of each member instead of each node
+    /// with the label. `namespaces` must not repeat a namespace.
+    ///
+    /// Returns `None` when that is not the cheaper way: an equality index
+    /// covers the pair, or the namespaces hold at least as many nodes as the
+    /// label. The caller then filters the unscoped result. Order is unspecified.
+    pub(crate) fn find_nodes_by_property_in_namespaces(
+        &self,
+        label: &str,
+        property_key: &str,
+        property_value: &PropertyValue,
+        namespaces: &[crate::core::namespace::Namespace],
+    ) -> Option<Vec<NodeId>> {
+        let label_id = GLOBAL_INTERNER.get_id(label)?;
+        let key_id = GLOBAL_INTERNER.get_id(property_key)?;
+        if self.indexes.has_property_index(label_id, key_id)
+            && crate::index::property_index::value_key(property_value).is_some()
+        {
+            return None;
+        }
+        let members: usize = namespaces
+            .iter()
+            .map(|ns| self.indexes.namespace_node_count(ns))
+            .sum();
+        if members >= self.indexes.label_node_count(label_id) {
+            return None;
+        }
+        let matches = |id: &NodeId| {
+            self.indexes
+                .with_node(*id, |n| {
+                    n.label == label_id
+                        && n.properties
+                            .get_by_interned_key(&key_id)
+                            .is_some_and(|v| v == property_value)
+                })
+                .unwrap_or(false)
+        };
+        Some(
+            namespaces
+                .iter()
+                .flat_map(|ns| self.indexes.namespace_node_ids(ns))
+                .filter(matches)
+                .collect(),
+        )
+    }
+
     /// Ids of the nodes with `label` for which the query predicate
     /// `property_key = property_value` is true.
     ///
